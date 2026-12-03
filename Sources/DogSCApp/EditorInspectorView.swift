@@ -139,7 +139,8 @@ struct EditorInspectorView: View {
     var cameraInventory: MediaAssetInventory { inspectedInventories.camera }
     var microphoneInventory: MediaAssetInventory { inspectedInventories.microphone }
     var sourcePixelSize: CGSize {
-        (isCropping ? cropSourceID : inspectedRecordingSourceID).flatMap { mediaSession.sourceDisplaySize(for: $0) } ?? mediaSession.primarySourceDisplaySize
+        if isCropping { return mediaSession.cropDisplaySize(sourceID: cropSourceID, segmentID: EditorCropScope.shared.segmentID) }
+        return inspectedRecordingSourceID.flatMap { mediaSession.sourceDisplaySize(for: $0) } ?? mediaSession.primarySourceDisplaySize
     }
     var timelineDuration: TimeInterval { mediaSession.outputDuration }
     var sourceHasAudio: Bool { sourceInventory.hasAudio }
@@ -600,7 +601,8 @@ struct EditorInspectorView: View {
 
     var inspectorHeader: (title: String, scope: String?) {
         if isCropping {
-            let name = cropSourceID.map { RecordingSourcePresentation.name($0, in: editorStore.project) } ?? ""
+            let name = cropSourceID.map { RecordingSourcePresentation.name($0, in: editorStore.project) }
+                ?? EditorCropScope.shared.segmentID.flatMap { editorStore.project.timeline.recordingSegment(id: $0)?.media?.name } ?? ""
             return (String(format: appLocalized("裁切 · %@"), name), nil)
         }
         if primarySelectionKeepsInspectorTask {
@@ -653,7 +655,10 @@ struct EditorInspectorView: View {
             return ("字幕", "当前字幕")
         case let .videoClip(id):
             let clip = editorStore.previewProject.timeline.videoClips.first { $0.id == id }
-            return ("叠加视频", clip.map { URL(fileURLWithPath: $0.sourcePath).lastPathComponent })
+            return ("叠加视频", clip.map { video in
+                video.recordingSourceID.map { RecordingSourcePresentation.name($0, in: editorStore.previewProject) }
+                    ?? URL(fileURLWithPath: video.sourcePath).lastPathComponent
+            })
         case nil:
             return (selectedInspector.localizedLabel, nil)
         }

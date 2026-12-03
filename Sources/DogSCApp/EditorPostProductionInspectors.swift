@@ -264,11 +264,39 @@ extension EditorStore {
             if rect.width > 0 { aspect = abs(rect.height) / abs(rect.width) }
         }
         guard project.timeline == original, ProjectFiles.package == package else { throw RecordingImportError.changed }
+        return try insertVideoOverlay(sourcePath: sourcePath, at: time, outputDuration: outputDuration,
+            sourceRange: sourceRange, fileDuration: fileDuration, aspect: aspect, configure: configure)
+    }
+
+    @discardableResult
+    func addRecordingOverlay(_ sourceID: UUID, at time: TimeInterval, outputDuration: TimeInterval,
+                             lane: EditorDropLane, sourceRange: ClosedRange<TimeInterval>?) async throws -> UUID {
+        guard let source = project.source(sourceID) else { throw RecordingImportError.missingRecording }
+        let original = project.timeline
+        let generation = recordingImportGeneration
+        let package = ProjectFiles.package
+        let (tracks, plan) = try await source.loadTracksAndPlan(includingCamera: false)
+        guard project.timeline == original, project.source(sourceID) == source,
+              generation == recordingImportGeneration, package == ProjectFiles.package else { throw RecordingImportError.changed }
+        let size = tracks.screen.displaySize ?? CGSize(width: 1920, height: 1080)
+        let sound = VideoAudioAttachment.recordingAudio(plan: plan, audio: project.audio)
+        return try insertVideoOverlay(sourcePath: source.media.screen.relativePath, at: time,
+            outputDuration: outputDuration, sourceRange: sourceRange, fileDuration: plan.outputDuration,
+            aspect: Double(size.height / size.width)) { clip in
+                clip.recordingSourceID = sourceID
+                clip.videoAudio = sound
+                if case let .layer(n) = lane { clip.layerIndex = n }
+            }
+    }
+
+    private func insertVideoOverlay(sourcePath: String, at time: TimeInterval, outputDuration: TimeInterval,
+                                    sourceRange: ClosedRange<TimeInterval>?, fileDuration: Double, aspect: Double,
+                                    configure: (inout VideoClip) -> Void) throws -> UUID {
         let start = min(max(time, 0), max(outputDuration - 0.25, 0))
         let sourceStart = max(sourceRange?.lowerBound ?? 0, 0)
         let sourceEnd = min(sourceRange?.upperBound ?? fileDuration, fileDuration)
         let length = min(sourceEnd - sourceStart, outputDuration - start)
-        guard length > 0 else { throw VideoSourceError.invalidRange(name: asset.url.lastPathComponent) }
+        guard length > 0 else { throw VideoSourceError.invalidRange(name: URL(fileURLWithPath: sourcePath).lastPathComponent) }
         let canvasAspect = PreviewSnapshot.latest.map { Double($0.extent.height / max($0.extent.width, 1)) } ?? (9.0 / 16.0)
         // Full width when it fits the frame, otherwise full height.
         let width = aspect <= canvasAspect ? 1 : canvasAspect / aspect
@@ -1174,18 +1202,19 @@ enum StillVideoMaker {
 
     /// One H.264 file, drawing each frame with `draw` (time in seconds).
     static func write(to output: URL, width: Int, height: Int, fps: Int32, duration: TimeInterval,
-                              draw: (CGContext, Double) -> Void) async throws {
+                              codec: AVVideoCodecType = .h264, draw: (CGContext, Double) -> Void) async throws {
         let writer = try AVAssetWriter(outputURL: output, fileType: .mov)
         defer { if writer.status == .writing { writer.cancelWriting() } }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+            AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height,
         ])
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
         ])
+        guard writer.canAdd(input) else { throw CocoaError(.fileWriteUnknown) }
         writer.add(input)
-        writer.startWriting()
+        guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
         writer.startSession(atSourceTime: .zero)
         let frames = max(Int((duration * Double(fps)).rounded(.up)), 1)
         for frame in 0...frames {
@@ -1201,8 +1230,13 @@ enum StillVideoMaker {
                 draw(context, Double(frame) / Double(fps))
             }
             CVPixelBufferUnlockBaseAddress(buffer, [])
-            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
-            adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: fps))
+            while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: fps)) else {
+                throw writer.error ?? CocoaError(.fileWriteUnknown)
+            }
         }
         input.markAsFinished()
         await writer.finishWriting()

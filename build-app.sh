@@ -45,6 +45,10 @@ cp Resources/Info.plist "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleName DogSC Dev' "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName DogSC Dev' "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier cn.laogou.dogsc.dev' "$app/Contents/Info.plist"
+preview_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+if [[ -f ".github/release-notes/v${preview_version}.md" ]]; then
+  cp ".github/release-notes/v${preview_version}.md" "$app/Contents/Resources/UpdatePreview.md"
+fi
 cp Resources/AppIcon.icns "$app/Contents/Resources/"
 for resource in en.lproj zh-Hans.lproj Fonts Onboarding Support Agent; do
   ditto "Resources/$resource" "$app/Contents/Resources/$resource"

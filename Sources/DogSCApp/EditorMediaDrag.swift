@@ -139,28 +139,25 @@ struct TimelineMediaDropDelegate: DropDelegate {
     let inspect: (EditorMediaDrag.Item?) -> Void
     let update: (CGPoint, Bool) -> Bool
     let exit: () -> Void
-    let prepare: (CGPoint) -> (@MainActor ([EditorMediaDrag.Item]) -> Void)?
+    let prepare: (CGPoint, Bool) -> (@MainActor ([EditorMediaDrag.Item]) -> Void)?
     let failed: @MainActor () -> Void
 
     func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: EditorMediaDrag.types) }
     func dropEntered(info: DropInfo) {
         Self.logger.notice("media drag entered timeline")
         inspect(EditorMediaDrag.previewItem(for: info))
-        _ = update(info.location, offersOverlay(info))
+        _ = update(info.location, info.hasItemsConforming(to: [EditorMediaDrag.recordingType]))
     }
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: update(info.location, offersOverlay(info)) ? .copy : .cancel)
+        DropProposal(operation: update(info.location, info.hasItemsConforming(to: [EditorMediaDrag.recordingType])) ? .copy : .cancel)
     }
     func dropExited(info: DropInfo) { exit() }
     func performDrop(info: DropInfo) -> Bool {
         // Resolve the row before dismissing the temporary empty overlay row.
-        let action = prepare(info.location)
+        let action = prepare(info.location, info.hasItemsConforming(to: [EditorMediaDrag.recordingType]))
         Self.logger.notice("timeline media drop destination=\(action == nil ? "unavailable" : "accepted", privacy: .public)")
         defer { exit(); EditorMediaDrag.endLocalDrag() }
         guard let action else { return false }
         return EditorMediaDrag.readAll(info.itemProviders(for: EditorMediaDrag.types), onFailure: failed, receive: action)
-    }
-    private func offersOverlay(_ info: DropInfo) -> Bool {
-        info.hasItemsConforming(to: [EditorMediaDrag.mediaType, .fileURL])
     }
 }

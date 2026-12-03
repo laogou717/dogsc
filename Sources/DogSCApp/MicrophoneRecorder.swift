@@ -12,7 +12,7 @@ final class MicrophoneRecorder: NSObject,
         subsystem: "cn.laogou.dogsc",
         category: "microphone-recorder"
     )
-    private let session = AVCaptureSession()
+    private let session: AVCaptureSession
     private let levelOutput = AVCaptureAudioDataOutput()
     private let sessionQueue = DispatchQueue(label: "cn.laogou.dogsc.microphone")
     private let sessionQueueKey = DispatchSpecificKey<UInt8>()
@@ -33,7 +33,10 @@ final class MicrophoneRecorder: NSObject,
     private var recordingOutputURL: URL?
     private var writer: AVAssetWriter?
     private var writerInput: AVAssetWriterInput?
-    private var expectedRecordingFormatDescription: CMFormatDescription?
+    private var normalizer: MicrophoneSampleNormalizer?
+    private var lastAppendUptime = 0.0
+    private var sessionObservers: [NSObjectProtocol] = []
+    private var completedStopError: (any Error)?
     private var firstRecordedSampleTime: CMTime?
     private var firstRawPresentationTime: CMTime?
     private var lastRawPresentationTime: CMTime?
@@ -51,6 +54,7 @@ final class MicrophoneRecorder: NSObject,
     private var invalidTimestampDrops = 0
     private var nonMonotonicTimestampDrops = 0
     private var formatChangeDrops = 0
+    private var needsFormatGapPadding = false
     private var otherSampleDrops = 0
     private var firstDiagnosticHostTime: TimeInterval?
     private var lastDiagnosticHostTime: TimeInterval?
@@ -61,7 +65,8 @@ final class MicrophoneRecorder: NSObject,
     private var recordedPauseStartedAt: TimeInterval?
     private var recordedAccumulatedPause: TimeInterval = 0
 
-    override init() {
+    init(session: AVCaptureSession = AVCaptureSession()) {
+        self.session = session
         super.init()
         sessionQueue.setSpecific(key: sessionQueueKey, value: 1)
         levelOutput.setSampleBufferDelegate(self, queue: sessionQueue)
@@ -218,11 +223,17 @@ final class MicrophoneRecorder: NSObject,
         if let speechTap, !recordingIsPaused {
             speechTap.sink.yield(MicrophoneSpeechSample(buffer: sampleBuffer))
         }
-        guard activity.recordingRequestID != nil else { return }
-        do {
-            try appendRecordingSampleLocked(sampleBuffer)
-        } catch {
-            failRecordingLocked(error, reportsUnexpectedStop: activity.isRecording)
+        receiveRecordingSample(sampleBuffer)
+    }
+
+    func receiveRecordingSample(_ sampleBuffer: CMSampleBuffer) {
+        syncOnSessionQueue {
+            guard activity.recordingRequestID != nil else { return }
+            do {
+                try appendRecordingSampleLocked(sampleBuffer)
+            } catch {
+                interruptRecordingLocked(error)
+            }
         }
     }
 
@@ -232,6 +243,13 @@ final class MicrophoneRecorder: NSObject,
         }
         try Task.checkCancellation()
 
+        try await startReceivingSamples(to: outputURL) { [self] in
+            try configureLocked(deviceUniqueID: deviceUniqueID)
+            if !session.isRunning { session.startRunning() }
+        }
+    }
+
+    func startReceivingSamples(to outputURL: URL, startCapture: @escaping @Sendable () throws -> Void) async throws {
         let requestID = UUID()
         let cancellation = CaptureCancellationFlag()
         try await withTaskCancellationHandler {
@@ -248,10 +266,6 @@ final class MicrophoneRecorder: NSObject,
                                 "上一次麦克风录制尚未结束"
                             )
                         }
-                        try configureLocked(deviceUniqueID: deviceUniqueID)
-                        guard !cancellation.isCancelled else {
-                            throw CancellationError()
-                        }
                         resetRecordingStateLocked(cancelWriter: true)
                         lastCompletedDiagnostics = nil
                         if FileManager.default.fileExists(atPath: outputURL.path) {
@@ -260,10 +274,14 @@ final class MicrophoneRecorder: NSObject,
                         recordingOutputURL = outputURL
                         activity = .starting(requestID)
                         startContinuation = (requestID, continuation)
-                        if !session.isRunning { session.startRunning() }
-                        Self.logger.notice(
-                            "microphone start requested device=\(deviceUniqueID ?? "automatic", privacy: .public)"
-                        )
+                        completedStopError = nil
+                        do {
+                            try startCapture()
+                        } catch {
+                            interruptRecordingLocked(error)
+                            return
+                        }
+                        observeSessionLocked(requestID: requestID)
                         scheduleStartTimeoutLocked(requestID: requestID)
                     } catch {
                         continuation.resume(throwing: error)
@@ -333,7 +351,7 @@ final class MicrophoneRecorder: NSObject,
             let resumedAt = CMClockGetTime(CMClockGetHostTimeClock()).seconds
             if let timing, let firstRawPresentationTime, let firstRecordedSampleTime {
                 accumulatedRawPauseDuration = SampleBufferTimeRetimer.audioPauseOffset(
-                    timing.accumulatedPauseDuration, format: expectedRecordingFormatDescription
+                    timing.accumulatedPauseDuration, format: normalizer?.description
                 )
                 recordedAccumulatedPause = accumulatedRawPauseDuration.seconds
                 expectedResumeRawTime = firstRawPresentationTime + CMTime(
@@ -346,6 +364,7 @@ final class MicrophoneRecorder: NSObject,
                 recordedAccumulatedPause += max(resumedAt - recordedPauseStartedAt, 0)
                 self.recordedPauseStartedAt = nil
             }
+            lastAppendUptime = ProcessInfo.processInfo.systemUptime
             recordingIsPaused = false
             isAwaitingResumeSample = expectedResumeRawTime != nil
         }
@@ -398,7 +417,8 @@ final class MicrophoneRecorder: NSObject,
             if session.isRunning { session.stopRunning() }
             activity = .idle
             resetNormalizedInputLevel()
-            continuation.resume()
+            if let completedStopError { continuation.resume(throwing: completedStopError) }
+            else { continuation.resume() }
         case let .starting(requestID):
             stopContinuations[waiterID] = continuation
             activity = .stopping(requestID)
@@ -448,6 +468,7 @@ final class MicrophoneRecorder: NSObject,
     private func cancelRecordingStartLocked(requestID: UUID) {
         dispatchPrecondition(condition: .onQueue(sessionQueue))
         guard activity.recordingRequestID == requestID else { return }
+        if case .stopping = activity { return }
         if let pending = startContinuation, pending.0 == requestID {
             startContinuation = nil
             pending.1.resume(throwing: CancellationError())
@@ -468,7 +489,7 @@ final class MicrophoneRecorder: NSObject,
     /// for a file-output delegate and a data-output sample independently; some
     /// USB devices opened one branch without ever completing the other, leaving
     /// preparation stuck or an unfinalized M4A writing after the editor opened.
-    private func appendRecordingSampleLocked(_ sampleBuffer: CMSampleBuffer) throws {
+    private func appendRecordingSampleLocked(_ incoming: CMSampleBuffer) throws {
         dispatchPrecondition(condition: .onQueue(sessionQueue))
         let requestID: UUID
         switch activity {
@@ -479,13 +500,13 @@ final class MicrophoneRecorder: NSObject,
         }
         guard !recordingIsPaused else { return }
         receivedSampleBuffers += 1
-        guard sampleBuffer.isValid,
-              CMSampleBufferDataIsReady(sampleBuffer) else {
+        guard incoming.isValid,
+              CMSampleBufferDataIsReady(incoming) else {
             droppedSamples += 1
             otherSampleDrops += 1
             return
         }
-        let rawTime = sampleBuffer.presentationTimeStamp
+        let rawTime = incoming.presentationTimeStamp
         guard rawTime.isNumeric else {
             droppedSamples += 1
             invalidTimestampDrops += 1
@@ -496,15 +517,29 @@ final class MicrophoneRecorder: NSObject,
             nonMonotonicTimestampDrops += 1
             return
         }
-        let sampleFormatDescription = CMSampleBufferGetFormatDescription(sampleBuffer)
-        if let expectedRecordingFormatDescription,
-           !CFEqual(sampleFormatDescription, expectedRecordingFormatDescription) {
+        guard let format = incoming.formatDescription,
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+              asbd.mFormatID == kAudioFormatLinearPCM, asbd.mSampleRate >= 1,
+              asbd.mSampleRate <= Double(Int32.max), asbd.mChannelsPerFrame > 0 else {
             droppedSamples += 1
             formatChangeDrops += 1
-            throw MicrophoneRecorderError.recordingFailed("麦克风格式在录制中发生变化")
+            needsFormatGapPadding = true
+            return
         }
-        expectedRecordingFormatDescription = expectedRecordingFormatDescription
-            ?? sampleFormatDescription
+        let normalizer = self.normalizer ?? MicrophoneSampleNormalizer(format)
+        self.normalizer = normalizer
+        let sampleBuffer: CMSampleBuffer
+        do {
+            guard let normalized = try normalizer.normalize(incoming) else { return }
+            sampleBuffer = normalized
+        } catch {
+            // A malformed individual packet need not end an otherwise viable take.
+            if formatChangeDrops == 0 { Self.logger.error("microphone PCM conversion failed: \(error.localizedDescription, privacy: .public)") }
+            droppedSamples += 1
+            formatChangeDrops += 1
+            needsFormatGapPadding = true
+            return
+        }
         let diagnosticHostTime = rawTime.seconds
         if diagnosticHostTime.isFinite {
             if let lastDiagnosticHostTime, !skipsNextDiagnosticSampleInterval {
@@ -565,7 +600,7 @@ final class MicrophoneRecorder: NSObject,
             return
         }
         var inputSample = adjusted
-        if padsResumeGap, let lastAdjustedPresentationTime {
+        if padsResumeGap || needsFormatGapPadding, let lastAdjustedPresentationTime {
             inputSample = try SampleBufferTimeRetimer.audioResumeSample(
                 matching: adjusted,
                 from: lastAdjustedPresentationTime + lastRawDuration,
@@ -583,6 +618,8 @@ final class MicrophoneRecorder: NSObject,
             resumeUsesSharedClock = false
         }
 
+        needsFormatGapPadding = false
+        lastAppendUptime = ProcessInfo.processInfo.systemUptime
         writerHasSamples = true
         appendedSampleBuffers += 1
         lastRawPresentationTime = rawTime
@@ -600,6 +637,7 @@ final class MicrophoneRecorder: NSObject,
             if let pending = startContinuation, pending.0 == requestID {
                 startContinuation = nil
                 activity = .recording(requestID)
+                checkWriteProgressLocked(requestID: requestID)
                 pending.1.resume()
                 Self.logger.notice(
                     "microphone first sample committed hostTime=\(hostTime, privacy: .public)"
@@ -672,11 +710,17 @@ final class MicrophoneRecorder: NSObject,
             completeStopLocked(requestID: requestID, result: .success(()))
             return
         }
+        guard writer.status == .writing else {
+            completeStopLocked(requestID: requestID, result: .failure(writer.error
+                ?? MicrophoneRecorderError.recordingFailed("麦克风文件没有完成封装")))
+            return
+        }
         writerInput.markAsFinished()
         scheduleStopTimeoutLocked(requestID: requestID)
         writer.finishWriting { [weak self] in
             self?.sessionQueue.async { [weak self] in
                 guard let self else { return }
+                guard case .stopping(requestID) = self.activity else { return }
                 guard let completedWriter = self.writer else {
                     self.completeStopLocked(
                         requestID: requestID,
@@ -723,34 +767,58 @@ final class MicrophoneRecorder: NSObject,
         case .success:
             pendingStops.forEach { $0.resume() }
         case let .failure(error):
+            completedStopError = error
             pendingStops.forEach { $0.resume(throwing: error) }
         }
     }
 
-    private func failRecordingLocked(
-        _ error: any Error,
-        reportsUnexpectedStop: Bool
-    ) {
-        dispatchPrecondition(condition: .onQueue(sessionQueue))
-        let failure = error as? MicrophoneRecorderError
-            ?? MicrophoneRecorderError.recordingFailed(error.localizedDescription)
+    private func interruptRecordingLocked(_ error: any Error) {
+        guard let requestID = activity.recordingRequestID else { return }
+        if case .stopping = activity { return }
+        let wasRecording = activity.isRecording
+        activity = .stopping(requestID)
         if let pending = startContinuation {
             startContinuation = nil
-            pending.1.resume(throwing: failure)
+            pending.1.resume(throwing: error)
         }
-        let pendingStops = Array(stopContinuations.values)
-        stopContinuations.removeAll()
-        pendingStops.forEach { $0.resume(throwing: failure) }
-        if let completed = currentDiagnosticsLocked() {
-            lastCompletedDiagnostics = completed
+        if wasRecording, let handler = unexpectedStopHandler {
+            Task { @MainActor in handler(error) }
         }
-        writer?.cancelWriting()
-        if session.isRunning { session.stopRunning() }
-        activity = .idle
-        resetNormalizedInputLevel()
-        resetRecordingStateLocked(cancelWriter: false)
-        guard reportsUnexpectedStop, let handler = unexpectedStopHandler else { return }
-        Task { @MainActor in handler(failure) }
+        // A disconnected input does not invalidate samples already accepted
+        // by the writer. Manual stop and interruption share the same finalizer.
+        finishWriterLocked(requestID: requestID)
+    }
+
+    private func observeSessionLocked(requestID: UUID) {
+        let center = NotificationCenter.default
+        for name in [AVCaptureSession.runtimeErrorNotification, AVCaptureSession.didStopRunningNotification] {
+            sessionObservers.append(center.addObserver(forName: name, object: session, queue: nil) { [weak self] event in
+                let error = event.userInfo?[AVCaptureSessionErrorKey] as? NSError
+                self?.sessionQueue.async { [weak self] in
+                    guard let self, activity.recordingRequestID == requestID else { return }
+                    interruptRecordingLocked(error ?? MicrophoneRecorderError.recordingFailed("麦克风采集已停止"))
+                }
+            })
+        }
+        sessionObservers.append(center.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification,
+            object: nil, queue: nil) { [weak self] event in
+            guard let id = (event.object as? AVCaptureDevice)?.uniqueID else { return }
+            self?.sessionQueue.async { [weak self] in
+                guard let self, activity.recordingRequestID == requestID, configuredDeviceUniqueID == id else { return }
+                interruptRecordingLocked(MicrophoneRecorderError.recordingFailed("麦克风设备已断开"))
+            }
+        })
+    }
+
+    private func checkWriteProgressLocked(requestID: UUID) {
+        sessionQueue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, case .recording(requestID) = activity else { return }
+            if !recordingIsPaused, ProcessInfo.processInfo.systemUptime - lastAppendUptime >= 2 {
+                interruptRecordingLocked(MicrophoneRecorderError.recordingFailed("麦克风已连续两秒没有写入音频"))
+                return
+            }
+            checkWriteProgressLocked(requestID: requestID)
+        }
     }
 
     private func resetRecordingStateLocked(cancelWriter: Bool) {
@@ -762,7 +830,9 @@ final class MicrophoneRecorder: NSObject,
         }
         writer = nil
         writerInput = nil
-        expectedRecordingFormatDescription = nil
+        normalizer = nil
+        sessionObservers.forEach(NotificationCenter.default.removeObserver)
+        sessionObservers.removeAll()
         recordingOutputURL = nil
         recordingStartedAtStorage = nil
         firstRecordedSampleTime = nil
@@ -782,6 +852,7 @@ final class MicrophoneRecorder: NSObject,
         invalidTimestampDrops = 0
         nonMonotonicTimestampDrops = 0
         formatChangeDrops = 0
+        needsFormatGapPadding = false
         otherSampleDrops = 0
         firstDiagnosticHostTime = nil
         lastDiagnosticHostTime = nil

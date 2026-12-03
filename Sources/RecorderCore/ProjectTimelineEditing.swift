@@ -354,7 +354,7 @@ public enum ProjectTimelineEditing {
                 return timeline
             }
             if outputTime > resolved.outputEnd + epsilon {
-                let availableDuration = resolved.media?.fileDuration ?? sourceDurations[resolved.sourceID] ?? 0
+                let availableDuration = resolved.media?.editableDuration ?? sourceDurations[resolved.sourceID] ?? 0
                 let nextSourceStart = availableDuration
                 let available = max(nextSourceStart - resolved.sourceEnd, 0)
                 let outputAmount = outputTime - resolved.outputEnd
@@ -825,10 +825,12 @@ public enum ProjectTimelineEditing {
         audioOverrides: [UUID: PrimarySegmentAudioOverrides] = [:],
         atOutputTime requestedTime: TimeInterval,
         sourceDurations: [UUID: TimeInterval],
-        splitEffectsAtInsertion: Bool = true
+        splitEffectsAtInsertion: Bool = true,
+        snapsToBoundaries: Bool = true
     ) throws -> ProjectTimeline {
         let map = try TimelineMap(sourceSequence: original.sourceSequence, sourceDurations: sourceDurations)
-        let requestedTime = RecordingProjectImport.insertionTime(requestedTime, map: map)
+        let requestedTime = snapsToBoundaries ? RecordingProjectImport.insertionTime(requestedTime, map: map)
+            : min(max(requestedTime, 0), map.outputDuration)
         let timeline = splitEffectsAtInsertion ? RecordingProjectImport.splitEdits(original, at: requestedTime) : original
         try validate(timeline, sourceDurations: sourceDurations)
         let duration = inserted.reduce(0) { $0 + $1.outputDuration }
@@ -837,15 +839,15 @@ public enum ProjectTimelineEditing {
         }
         var segments = map.segments.map(Self.authoredSegment)
         var overrides = timeline.primarySegmentAudioOverrides
-        // Snap to the nearest boundary when within a frame, otherwise split.
+        // The resolved insertion time is already snapped when the caller requests it.
         var insertIndex = segments.count
         var insertionTime = map.outputDuration
         if let resolved = map.segment(atOutputTime: min(max(requestedTime, 0), map.outputDuration)) {
             let index = segments.firstIndex { $0.id == resolved.id } ?? segments.count
-            if requestedTime - resolved.outputStart < 1.0 / 60 {
+            if requestedTime <= resolved.outputStart {
                 insertIndex = index
                 insertionTime = resolved.outputStart
-            } else if resolved.outputEnd - requestedTime < 1.0 / 60 {
+            } else if requestedTime >= resolved.outputEnd {
                 insertIndex = index + 1
                 insertionTime = resolved.outputEnd
             } else {

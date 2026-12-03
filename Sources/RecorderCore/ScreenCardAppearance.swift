@@ -92,8 +92,8 @@ public extension RecorderProject {
     /// never borrows a recording's crop.
     func resolvedCrop(for segment: RecordingSegment?) -> NormalizedCrop {
         guard let segment else { return canvas.crop }
-        guard segment.media == nil else { return .full }
         if let crop = segment.crop { return crop.clamped() }
+        if segment.media != nil { return segment.sceneStyle?.canvas.crop ?? .full }
         return source(segment.resolvedSourceID)?.crop ?? canvas.crop
     }
 

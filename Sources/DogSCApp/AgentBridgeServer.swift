@@ -371,7 +371,7 @@ final class AgentBridgeServer {
         ("timeline.addVideo", "params: {path, start, x?, y?, width?, volume?, maskShape?, maskCornerRadius?, cameraMode?} → fitted B-roll. Masks: 矩形, 圆角矩形, 圆形. Rounded radius is 0–0.5 of the short edge. pictureInPicture places the recording camera above the video; videoInFront reverses the order. Omit to use the last manual choice (initially camera above)."),
         ("subtitles.get", "All subtitle cues with stable IDs, text and output times."),
         ("subtitles.updateText", "params: {cues:[{id,text?,secondary?}]} → corrects only the named captions; IDs, timing and all other cues are preserved."),
-        ("subtitles.fromWords", "params: {analysisId?, cues:[{from,to,secondary?,start?,end?,holdToNext?}]} → uses the current transcript wording, filters profanity and aligns cue times. Use subtitles.updateText for specific recognition errors."),
+        ("subtitles.fromWords", "params: {analysisId?, cues:[{from,to,secondary?,start?,end?,holdToNext?}]} → uses the current transcript wording, filters fillers and profanity, and aligns cue times. Use subtitles.updateText for specific recognition errors."),
         ("subtitles.set", "params: {cues:[{start,end,text,secondary?}]} → replaces all subtitles at the supplied times (one undo step). Use subtitles.updateText for local text corrections."),
         ("subtitles.style", "params: {fontScale?, bottomMargin?, backgroundOpacity?, showsSecondary?}."),
         ("audio.export", "params: {path?} → writes the edited program audio (M4A, output time) for transcription."),
@@ -397,7 +397,7 @@ final class AgentBridgeServer {
         ("canvas.snapshot", "Render a specified output time independently of the editor playhead. Returns PNG path, requested/rendered time, decoded source timestamp, source/clip IDs and coordinate geometry. view canvas (default) includes all effects and reports the active caption’s subtitleRestingRect in top-left canvas pixels. source shows the uncropped recording. maxDimension defaults to 1280 (64...8192)."),
         ("audio.transcribe", "params: {language?} → transcribes the edited program's voice with the macOS recognizer; returns phrases and numbered tokens with recognizer timing ranges (output seconds)."),
         ("audio.analyzeEdits", "params: {language?,from?,to?,includeWords?,includeWaveform?,refresh?} → Raw speech, independent local waveform evidence, suggested cut times, pause IDs, utterance context spanning pauses, nearby repeated phrases with surrounding takes, and existing edit joins in output seconds. Suggestions can fall inside recognizer ranges; none is an automatic deletion or sentence verdict. from/to select a window (default 180 s, pages up to 300 s). includeWords adds token boundaries; includeWaveform adds broad peak dBFS bins. Joins always include fine local waveform; utterance context is not split by silence. pauseGroups combines brief-noise-separated pauses with text context and optional acousticInterior cut ranges. Cached with audio_transcribe; refresh reanalyses. analysisId ties word IDs and pauses to this audio snapshot. Frame counts use the current export videoFrameRate, independently of the audio measurementStep. Existing joins expose leftQuietFrames/rightQuietFrames; cutReview exposes left/right quietFrames and total retainedQuietFrames. Short includeWaveform windows give finer local detail."),
-        ("subtitles.fromWords", "Caption word ranges from the current analysis; optional start/end override exact times. Optional holdToNext on each cue extends its end to the next cue's start (true), preserves a gap (false), or retains ASR gap cleanup (omitted); explicit end takes priority. No duration threshold is imposed. Returns actual cue IDs/times and remaining gaps in seconds and video frames. Local alignment evidence is returned; display text does not change audio."),
+        ("subtitles.fromWords", "Caption word ranges from the current analysis. A start override may delay a cue to a later time. Split at subtitleAlignment.breakBeforeWords and translate each range separately. holdToNext extends the previous cue to the next spoken onset across any gap; explicit end takes priority. Returns actual cue IDs/times and remaining gaps in seconds and video frames. Local alignment evidence is returned; display text does not change audio."),
         ("subtitles.alignToSpeech", "params: {} → keeps text and refines measured silence inside each cue's existing edges; no neighboring cues move."),
     ]
 
@@ -1154,25 +1154,54 @@ final class AgentBridgeServer {
         var holdToNext: Bool? = nil
     }
 
+    /// Only transcript wording can be split locally. Translations and rewrites
+    /// need the caller to supply text for each resulting word range.
+    static func splitAtSpeechPauses(_ lines: [WordLine], alignment: SpeechSubtitleAlignment) throws -> [WordLine] {
+        var result: [WordLine] = []
+        var needsText: [String] = []
+        for line in lines {
+            let breaks = alignment.internalBreaks(in: line.from...line.to)
+            guard !breaks.isEmpty else { result.append(line); continue }
+            let starts = [line.from] + breaks
+            let ends = breaks.map { $0 - 1 } + [line.to]
+            if line.text != nil || line.secondary != nil {
+                needsText.append(zip(starts, ends).map { "\($0)-\($1)" }.joined(separator: ", "))
+                continue
+            }
+            for (from, to) in zip(starts, ends) {
+                result.append(WordLine(from: from, to: to, text: nil, secondary: nil,
+                    start: from == line.from ? line.start : nil,
+                    end: to == line.to ? line.end : nil,
+                    holdToNext: to == line.to ? line.holdToNext : (line.holdToNext ?? true)))
+            }
+        }
+        guard needsText.isEmpty else {
+            throw BridgeError(message: "Split these inclusive word ranges at the measured pauses and supply each range's own translation or rewrite: "
+                + needsText.joined(separator: "; ") + ". Resubmit the complete cue list. Nothing was written.")
+        }
+        return result
+    }
+
     /// Use the supplied aligned word endpoints or exact cue overrides. Display
     /// text cleanup and translation do not recompute those times.
     static func timed(_ lines: [WordLine], words: [SystemTranscriber.Word],
                       alignment: SpeechSubtitleAlignment? = nil) -> [SubtitleCue] {
         let transcriptText = words.map { $0.displayText ?? $0.text }
-        let captionText = SubtitleText.censoredSpeechTokens(transcriptText)
+        let wording = alignment?.captionWording ?? SubtitleText.removingSpeechFillers(transcriptText)
+        let captionText = SubtitleText.censoredSpeechTokens(wording)
         var rawBounds: [(start: Double, end: Double)] = []
         var cues = lines.map { line in
-            let spoken = words[line.from...line.to]
-            let voiced = spoken.filter { $0.text.contains { $0.isLetter || $0.isNumber } }
-            let first = voiced.first ?? spoken.first!
-            let last = voiced.last ?? spoken.last!
             let range = line.from...line.to
+            let voiced = range.filter { SpeechEditAnalysis.isSpoken(line.text == nil ? wording[$0] : words[$0].text) }
+            let firstIndex = voiced.first ?? line.from, lastIndex = voiced.last ?? line.to
+            let first = words[firstIndex], last = words[lastIndex]
             let reference = transcriptText[range].joined()
             let primary = line.text.map { SubtitleText.preservingNumericNotation($0, from: reference) }
                 ?? captionText[range].joined()
             rawBounds.append((first.start, last.end))
-            let bounds = alignment?.bounds(from: line.from, to: line.to)
-            let start = line.start ?? bounds?.start ?? first.start
+            let bounds = alignment?.bounds(from: firstIndex, to: lastIndex)
+            let onset = bounds?.start ?? first.start
+            let start = max(onset, line.start ?? onset)
             let end = line.end ?? bounds?.end ?? last.end
             return SubtitleCue(timing: OverlayTiming(startTime: start, duration: end - start),
                 text: SubtitleText.speechDisplay(primary),
@@ -1180,26 +1209,25 @@ final class AgentBridgeServer {
                     SubtitleText.speechDisplay(SubtitleText.preservingNumericNotation($0, from: reference))
                 }.flatMap { $0.isEmpty ? nil : $0 })
         }
-        // A caller may decide each gap individually. Explicit ends take
-        // priority; holding only extends the previous cue and never moves a
-        // following cue. Omitted choices retain the existing ASR cleanup.
-        for i in cues.indices where i > 0 {
-            guard lines[i - 1].end == nil,
-                  cues[i - 1].timing.endTime < cues[i].timing.startTime else { continue }
+        // A hold changes only the preceding cue's end, even across a long
+        // pause. A requested end takes priority over a hold.
+        var previousVisible: Int?
+        for i in cues.indices where !cues[i].text.isEmpty {
+            defer { previousVisible = i }
+            guard let previous = previousVisible, lines[previous].end == nil,
+                  cues[previous].timing.endTime < cues[i].timing.startTime else { continue }
             let correctionGap = alignment != nil && lines[i].start == nil
-                && abs(rawBounds[i - 1].end - rawBounds[i].start) < 0.000_01
+                && abs(rawBounds[previous].end - rawBounds[i].start) < 0.000_01
                 && cues[i].timing.startTime > rawBounds[i].start
-            guard lines[i - 1].holdToNext ?? correctionGap else { continue }
-            cues[i - 1].timing.duration = cues[i].timing.startTime - cues[i - 1].timing.startTime
+            guard lines[previous].holdToNext ?? correctionGap else { continue }
+            cues[previous].timing.duration = cues[i].timing.startTime - cues[previous].timing.startTime
         }
         return cues
     }
 
     /// Explicit edge cleanup stays inside each cue and never reassigns words.
     static func settled(_ cues: [SubtitleCue], speech: SpeechActivity?) -> [SubtitleCue] {
-        guard let speech, let acoustics = try? SpeechAcousticEvidence(activity: speech, regions: [
-            .init(segmentID: UUID(), sourceID: RecordingSource.primaryID, start: 0, end: speech.duration, audible: true)
-        ]) else { return cues }
+        guard let speech, let acoustics = try? SpeechAcousticEvidence(subtitleActivity: speech) else { return cues }
         return cues.map { original in
             var cue = original
             let bounds = SpeechSubtitleAlignment.refined(start: cue.timing.startTime, end: cue.timing.endTime,
@@ -1451,9 +1479,11 @@ final class AgentBridgeServer {
             }
             return id.uuidString
         case "subtitles.get":
-            return store.project.timeline.subtitleCues.map {
-                ["id": $0.id.uuidString, "start": $0.timing.startTime, "end": $0.timing.endTime,
-                 "text": $0.text, "secondary": $0.secondaryText ?? ""] as [String: Any]
+            return store.project.timeline.subtitleCues.map { cue in
+                var row: [String: Any] = ["id": cue.id.uuidString, "start": cue.timing.startTime,
+                    "end": cue.timing.endTime, "text": cue.text, "secondary": cue.secondaryText ?? ""]
+                row["segmentationReview"] = SubtitleText.segmentationReview(cue.text)
+                return row
             }
         case "subtitles.updateText":
             guard let patches = p["cues"] as? [[String: Any]], !patches.isEmpty else {
@@ -1482,7 +1512,12 @@ final class AgentBridgeServer {
                 }
             }
             try store.replaceTimeline(with: timeline, actionName: "AI 修改字幕文字")
-            return ["updated": updated.count, "timingUnchanged": true] as [String: Any]
+            let review = timeline.subtitleCues.filter { updated.contains($0.id) }.compactMap { cue -> [String: String]? in
+                guard let reason = SubtitleText.segmentationReview(cue.text) else { return nil }
+                return ["id": cue.id.uuidString, "text": cue.text, "reason": reason]
+            }
+            return ["updated": updated.count, "timingUnchanged": true, "segmentationReview": review,
+                    "note": "A text patch never splits a cue. Review each candidate in context and split distinct clauses at their spoken word IDs."] as [String: Any]
         case "subtitles.set":
             guard let raw = p["cues"] as? [[String: Any]] else { throw BridgeError(message: "cues is required") }
             let previous = store.project.timeline.subtitleCues
@@ -1802,9 +1837,14 @@ final class AgentBridgeServer {
                     ["start": r($0.start), "end": r($0.end), "text": $0.text, "from": $0.firstWord, "to": $0.lastWord] as [String: Any]
                 },
                 "words": transcript.words.enumerated().map { index, word in
-                    ["i": index, "s": r(word.start), "e": r(word.end), "t": word.text] as [String: Any]
+                    var row: [String: Any] = ["i": index, "s": r(word.start), "e": r(word.end), "t": word.text]
+                    let caption = analysis.subtitleAlignment.captionWording[index]
+                    if caption != (word.displayText ?? word.text) {
+                        row["captionText"] = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    return row
                 },
-                "next": "For captions, use subtitles_set_from_words with from/to and omit text to preserve the spoken wording. For speech editing use audio_analyze_edits for waveform evidence and cut candidates.",
+                "next": "For captions, use subtitles_set_from_words with from/to. Start a new cue at every subtitleAlignment.breakBeforeWords ID and translate each range separately. Omit text for cleaned wording. Translate captionText when present instead of the raw token t; skip filler-only cues. For speech editing use audio_analyze_edits for waveform evidence and cut candidates.",
             ] as [String: Any]
         case "audio.analyzeEdits":
             let analysis = try await analyzeSpeech(language: p["language"] as? String, refresh: p["refresh"] as? Bool ?? false)
@@ -1867,12 +1907,13 @@ final class AgentBridgeServer {
                 previousTo = to
             }
             let alignment = cached.analysis.subtitleAlignment
+            lines = try Self.splitAtSpeechPauses(lines, alignment: alignment)
             let timedCues = Self.timed(lines, words: words, alignment: alignment)
-            try Self.validateSubtitleTimes(timedCues, duration: duration)
             let cues = timedCues.filter { !$0.text.isEmpty }
+            try Self.validateSubtitleTimes(cues, duration: duration)
             try store.replaceSubtitles(cues, actionName: "AI 生成字幕")
             let covered = Set(lines.flatMap { Array($0.from...$0.to) })
-            let uncovered = words.indices.filter { !covered.contains($0) && SpeechEditAnalysis.isSpoken(words[$0].text) }
+            let uncovered = words.indices.filter { !covered.contains($0) && SpeechEditAnalysis.isSpoken(alignment.captionWording[$0]) }
             let frameRate = store.project.exportSettings.frameRate.rawValue
             let gaps = cues.indices.dropFirst().compactMap { i -> [String: Any]? in
                 let previous = cues[i - 1], next = cues[i]
@@ -1882,12 +1923,16 @@ final class AgentBridgeServer {
                     "start": previous.timing.endTime, "end": next.timing.startTime,
                     "duration": gap, "durationFrames": gap * Double(frameRate)]
             }
-            return ["count": cues.count, "analysisId": cached.analysis.id,
+            let review = zip(lines, timedCues).compactMap { line, cue -> [String: Any]? in
+                guard let reason = SubtitleText.segmentationReview(cue.text) else { return nil }
+                return ["id": cue.id.uuidString, "from": line.from, "to": line.to, "text": cue.text, "reason": reason]
+            }
+            return ["count": cues.count, "analysisId": cached.analysis.id, "segmentationReview": review,
                     "omittedEmptyCues": timedCues.count - cues.count,
                     "uncoveredWords": uncovered, "alignment": alignment.description(raw: words),
                     "videoFrameRate": frameRate, "gaps": gaps,
                     "cueTimes": cues.map { ["id": $0.id.uuidString, "start": $0.timing.startTime, "end": $0.timing.endTime, "text": $0.text] as [String: Any] },
-                    "note": "Cue edges retain waveform-supported alignment. holdToNext on the preceding cue extends its end to the next cue's start; false preserves a gap. Explicit end takes priority. Omitted choices retain existing ASR gap cleanup. No duration threshold is imposed. Next starts and audio are unchanged."] as [String: Any]
+                    "note": "Cue edges retain waveform-supported alignment. holdToNext extends only the previous cue to the next spoken onset across any gap. Explicit end takes priority. Next starts and audio are unchanged."] as [String: Any]
 
         case "subtitles.alignToSpeech":
             guard let prepared = playback?.preparedMedia,

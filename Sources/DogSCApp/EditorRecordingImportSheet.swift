@@ -173,13 +173,24 @@ extension EditorView {
                 if pendingRecordingImport == nil, !Task.isCancelled { advanceRecordingImportQueue() }
             }
             do {
+                guard let package = hostActions.projectPackageURL() else { throw RecordingImportError.changed }
+                let project = editorStore.project
+                let generation = editorStore.recordingImportGeneration
                 var previews: [RecordingImportPreview] = []
+                var existingID: UUID?
                 for url in urls {
                     try Task.checkCancellation()
-                    previews.append(try await RecordingProjectImporter.inspect(url))
+                    switch try await RecordingProjectImporter.inspect(url, existingIn: project, destination: package) {
+                    case let .existing(id): if existingID == nil { existingID = id }
+                    case let .new(preview): previews.append(preview)
+                    }
                 }
                 try Task.checkCancellation()
-                pendingRecordingImport = RecordingImportBatch(previews: previews)
+                guard editorStore.recordingImportGeneration == generation, editorStore.project == project else {
+                    throw RecordingImportError.changed
+                }
+                if previews.isEmpty, let existingID { editorStore.revealRecording(existingID) }
+                else { pendingRecordingImport = RecordingImportBatch(previews: previews) }
             } catch is CancellationError { }
             catch { hostActions.reportError(appErrorDescription(error)) }
         }

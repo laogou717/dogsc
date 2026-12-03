@@ -1,3 +1,5 @@
+import RecorderCore
+
 /// The three editor surfaces that change while a crop draft is active.
 /// Keeping these as distinct values makes presentation drift testable while
 /// resolving all of them atomically from the same `EditorStore.interaction`.
@@ -77,5 +79,35 @@ struct EditorCropPresentation: Equatable, Sendable {
 extension EditorStore {
     var cropPresentation: EditorCropPresentation {
         EditorCropPresentation(interaction: interaction)
+    }
+}
+
+extension EditorCropPresentation {
+    static func rawFrameProject(_ project: RecorderProject) -> RecorderProject {
+        var cropProject = project
+        cropProject.canvas = CanvasStyle(
+            aspectRatio: .adaptive,
+            backgroundSource: .safeFallback,
+            padding: 0,
+            contentScale: 1,
+            contentPosition: NormalizedPoint(x: 0.5, y: 0.5),
+            crop: .full,
+            cornerRadius: 0,
+            borderWidth: 0,
+            borderColor: .black,
+            shadowStrength: 0,
+            backgroundBlur: 0,
+            insetOpacity: 0
+        )
+        // The player already supplies the selected source's oriented pixels.
+        // Replaying its authored sequence here reapplies imported-source framing
+        // and occurrence crops underneath handles expressed in raw pixels.
+        cropProject.timeline = ProjectTimeline()
+        cropProject.additionalSources = []
+        cropProject.capture.source = .display
+        cropProject.openingSequence.isEnabled = false
+        cropProject.camera.isHidden = true
+        cropProject.cursorStyle.assetID = .hidden
+        return cropProject
     }
 }

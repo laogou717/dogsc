@@ -101,7 +101,8 @@ public enum VisualTrackTransfer {
             media.motionPath = c.sourcePath; media.properties = c.properties; media.elementEdits = c.elementEdits
             media.soundPath = c.soundtrack?.path; media.transferSound = c.soundtrack
         case let .video(c):
-            media.transferSound = VisualClipSound(path: c.sourcePath, volume: c.volume)
+            if c.isFreezeFrame { media.stillRole = .freeze }
+            else { media.transferSound = VisualClipSound(path: c.sourcePath, volume: c.volume) }
             detachedAudio = DetachedAudio(c.videoAudio, takingFrom: &timeline)
         case .sticker: break
         }
@@ -123,6 +124,10 @@ public enum VisualTrackTransfer {
         }
         if case let .video(video) = clip, let attachment = video.videoAudio {
             var settings = PrimarySegmentAudioOverrides(systemVolume: video.volume, isSystemMuted: false)
+            if video.recordingSourceID != nil {
+                settings.microphoneVolume = video.volume
+                settings.isMicrophoneMuted = false
+            }
             settings.videoAudio = attachment
             result.primarySegmentAudioOverrides[id] = settings
         }
@@ -188,6 +193,7 @@ public enum VisualTrackTransfer {
             clip.id = id; clip.timing = timing; clip.sourcePath = media.path
             clip.sourceStart = segment.sourceStart; clip.playbackRate = segment.playbackRate
             clip.sourceFileEnd = videoSourceEnd ?? clip.sourceFileEnd ?? media.fileDuration
+            clip.isFreezeFrame = media.stillRole != nil
             clip.videoAudio = overrides?.videoAudio
             clip.volume = volume; clip.layerIndex = targetLayer; clip.mainTrackStyle = style
             timeline.videoClips.append(clip)

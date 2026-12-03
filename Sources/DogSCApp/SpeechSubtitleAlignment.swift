@@ -1,4 +1,5 @@
 import Foundation
+import RecorderCore
 
 /// Inward corrections supported by measured quiet audio. An edit boundary
 /// alone never assigns a token to a different clip.
@@ -16,9 +17,12 @@ struct SpeechSubtitleAlignment: Sendable {
     }
 
     let words: [SystemTranscriber.Word]
+    let captionWording: [String]
     let adjustments: [Adjustment]
     let unresolvedWords: [Int]
     let lowEnergyWords: [Int]
+    /// IDs of the first spoken tokens after a measured pause between words.
+    let breakBeforeWords: Set<Int>
     private let rawWords: [SystemTranscriber.Word]
     private let acoustics: SpeechAcousticEvidence
 
@@ -41,13 +45,9 @@ struct SpeechSubtitleAlignment: Sendable {
             if pieces.count > 1 {
                 let nonQuiet = pieces.filter { region in
                     let a = max(start, region.start), b = min(end, region.end)
-                    return region.audible && quietCoverage(a, b) < b - a - tolerance
+                    return quietCoverage(a, b) < b - a - tolerance
                 }
-                if nonQuiet.count == 1, let owner = nonQuiet.first,
-                   pieces.filter({ $0.segmentID != owner.segmentID }).allSatisfy({ region in
-                       let a = max(start, region.start), b = min(end, region.end)
-                       return !region.audible || quietCoverage(a, b) >= b - a - tolerance
-                   }) {
+                if nonQuiet.count == 1, let owner = nonQuiet.first {
                     start = max(start, owner.start); end = min(end, owner.end)
                     basis.append("quiet_across_edit")
                 } else {
@@ -70,6 +70,25 @@ struct SpeechSubtitleAlignment: Sendable {
         lowEnergyWords = lowEnergy
         rawWords = transcript.words
         self.acoustics = acoustics
+        let wording = SubtitleText.removingSpeechFillers(transcript.words.map { $0.displayText ?? $0.text })
+        captionWording = wording
+        let spoken = wording.indices.filter { SpeechEditAnalysis.isSpoken(wording[$0]) }
+        breakBeforeWords = Set(zip(spoken, spoken.dropFirst()).compactMap { left, right in
+            Self.hasPause(from: result[left].end, to: result[right].start, acoustics: acoustics) ? right : nil
+        })
+    }
+
+    private static func hasPause(from start: Double, to end: Double, acoustics: SpeechAcousticEvidence) -> Bool {
+        let minimum = 0.4
+        guard end - start >= minimum else { return false }
+        return acoustics.groups(from: start, to: end).contains {
+            min(end, $0.end) - max(start, $0.start) >= minimum
+        }
+    }
+
+    func internalBreaks(in range: ClosedRange<Int>) -> [Int] {
+        guard let first = range.first(where: { SpeechEditAnalysis.isSpoken(captionWording[$0]) }) else { return [] }
+        return (first...range.upperBound).dropFirst().filter(breakBeforeWords.contains)
     }
 
     /// Work inside this caption's actual token span. Removing leading silence
@@ -92,7 +111,7 @@ struct SpeechSubtitleAlignment: Sendable {
         if let leading = groups.first(where: {
             $0.start <= start + tolerance && $0.end > start + 0.03 && $0.end < end - 0.03
         }) {
-            result.start = max(start, leading.end - 0.02)
+            result.start = max(start, leading.end)
             result.basis.append("measured_leading_pause")
         }
         // Some Chinese character ranges also include the preceding syllable's
@@ -104,8 +123,8 @@ struct SpeechSubtitleAlignment: Sendable {
            let gap = groups.last(where: {
                $0.start >= start && $0.start - first.start <= 0.18 && $0.end - $0.start >= 0.08
                    && $0.end <= first.end - 0.03
-           }), gap.end - 0.02 > result.start {
-            result.start = gap.end - 0.02
+           }), gap.end > result.start {
+            result.start = gap.end
             result.basis.append("onset_after_preceding_tail")
         }
         if let trailing = groups.last(where: {
@@ -121,6 +140,7 @@ struct SpeechSubtitleAlignment: Sendable {
         ["adjustments": adjustments.map {
             ["i": $0.index, "recognizerStart": raw[$0.index].start, "recognizerEnd": raw[$0.index].end,
              "start": $0.start, "end": $0.end, "basis": $0.basis] as [String: Any]
-        }, "unresolvedCrossingWords": unresolvedWords, "mostlyLowEnergyWords": lowEnergyWords]
+        }, "breakBeforeWords": breakBeforeWords.sorted(),
+         "unresolvedCrossingWords": unresolvedWords, "mostlyLowEnergyWords": lowEnergyWords]
     }
 }

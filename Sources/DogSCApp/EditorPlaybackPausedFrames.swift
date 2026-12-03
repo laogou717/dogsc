@@ -5,6 +5,12 @@ import AVFoundation
 /// `EditorPlaybackController.swift` 拆出以满足架构行数预算。主声明里放宽到
 /// 模块内访问的暂停帧任务/令牌/请求数组只允许这里的代码写入。
 extension EditorPlaybackController {
+    func cropStill(for segmentID: UUID?) -> NSImage? {
+        guard !isPlaying, hoverPreviewTime == nil, let segmentID, pausedScreenSegmentID == segmentID,
+              pausedScreenTime == latestOutputTime else { return nil }
+        return pausedScreenImage
+    }
+
     func refreshPausedFrames(at time: TimeInterval, seekToken: UInt64? = nil) {
         guard isPreviewActive, let preparedMedia, !isPlaying else { return }
         let requestedGeneration = preparedMedia.generation
@@ -62,6 +68,7 @@ extension EditorPlaybackController {
                       self.pausedFrameDecodeToken == requestedDecode,
                       !self.isPlaying else { return }
                 if let screenImage {
+                    self.pausedScreenTime = time
                     self.pausedScreenSegmentID = targetFrame.screenSlice?.segmentID
                     self.pausedScreenImage = NSImage(cgImage: screenImage,
                         size: NSSize(width: screenImage.width, height: screenImage.height))

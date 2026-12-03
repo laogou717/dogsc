@@ -7,6 +7,10 @@ import Foundation
 public struct InsertedMedia: Codable, Equatable, Sendable {
     /// Project-relative when inside the package, otherwise absolute.
     public var path: String
+    public enum StillRole: String, Codable, Sendable { case freeze, overlayTail }
+    public var stillRole: StillRole?
+    /// Still media consumes one image regardless of its authored trim range.
+    public var editableDuration: TimeInterval { stillRole == nil ? fileDuration : .greatestFiniteMagnitude }
     public var fileDuration: TimeInterval
     public var name: String
     /// EDT-067: false (default) fills the whole canvas, like a title card or
@@ -34,7 +38,7 @@ public struct InsertedMedia: Codable, Equatable, Sendable {
     /// motion sound, transferred overlay sound, or imported video file). Silent
     /// HTML motion stand-in videos and still images have no embedded audio.
     public var hasEmbeddedAudio: Bool {
-        guard imagePath == nil else { return false }
+        guard imagePath == nil, stillRole == nil else { return false }
         if transferSound != nil || soundPath != nil { return true }
         return motionPath == nil
     }
@@ -55,11 +59,12 @@ public struct InsertedMedia: Codable, Equatable, Sendable {
         self.soundPath = soundPath
     }
 
-    private enum CodingKeys: String, CodingKey { case cameraSlot, path, fileDuration, name, usesFrameStyle, motionPath, imagePath, properties, soundPath, elementEdits, screenAppearance, sourceAspectRatio, overlayOrigin, transferSound }
+    private enum CodingKeys: String, CodingKey { case stillRole, cameraSlot, path, fileDuration, name, usesFrameStyle, motionPath, imagePath, properties, soundPath, elementEdits, screenAppearance, sourceAspectRatio, overlayOrigin, transferSound }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         path = try c.decode(String.self, forKey: .path)
+        stillRole = try c.decodeIfPresent(StillRole.self, forKey: .stillRole)
         fileDuration = try c.decode(TimeInterval.self, forKey: .fileDuration)
         name = try c.decode(String.self, forKey: .name)
         usesFrameStyle = try c.decodeIfPresent(Bool.self, forKey: .usesFrameStyle) ?? false
@@ -102,7 +107,7 @@ public struct RecordingSegment: Codable, Equatable, Identifiable, Sendable {
     /// This occurrence's own crop. nil — the default — follows the recording
     /// source, so one re-crop still reframes the whole recording. A value
     /// detaches this clip alone, which is how the same recording can drop a
-    /// sidebar before a cut and keep it after. Ignored for inserted media,
+    /// sidebar before a cut and keep it after. Imported video crops belong to the occurrence,
     /// and deliberately not part of `sceneStyle`: restyling a clip must not
     /// reframe it, and dropping the style must not restore the old crop.
     public var crop: NormalizedCrop?

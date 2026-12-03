@@ -57,6 +57,9 @@ extension EditorTimelineView {
             do {
                 let segment = try TimelineMap(sourceSequence: original.sourceSequence, sourceDurations: sourceDurations)
                     .segments.first { $0.id == id }
+                if segment?.media?.stillRole != nil, let package {
+                    try await FreezeFrameMedia.prepareTail(in: package)
+                }
                 let videoEnd: Double?
                 if let media = segment?.media, media.imagePath == nil, media.motionPath == nil {
                     videoEnd = try await OverlayVideoSource.end(of: ProjectFiles.url(media.path))
@@ -130,7 +133,7 @@ extension EditorTimelineView {
         }
     }
 
-    private func revealTransferredOverlay() {
+    func revealTransferredOverlay() {
         visibleTracks.insert(.overlays)
         setPostLane(.layers, visible: true)
         collapsedTimelineGroupsRaw = collapsedLaneGroups.subtracting([TimelinePostLane.layers.rawValue]).sorted().joined(separator: ",")

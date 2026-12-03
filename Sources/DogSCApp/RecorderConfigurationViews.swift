@@ -312,17 +312,15 @@ struct RecorderCameraPreview: NSViewRepresentable {
     static func dismantleNSView(_ view: RecorderCameraPreviewView, coordinator: ()) { view.releasePreview() }
 }
 final class RecorderCameraPreviewView: NSView {
-    private let sink: ImmediateCameraPreviewFrameSink
-    private let displayLayer = AVSampleBufferDisplayLayer()
+    private let previewDisplay: LiveCameraPreviewDisplay
+    private var displayLayer: CALayer { previewDisplay.container }
     var mirrored = true
     init(sink: ImmediateCameraPreviewFrameSink) {
-        self.sink = sink
+        previewDisplay = LiveCameraPreviewDisplay(sink: sink, gravity: .resizeAspect)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.06).cgColor
-        displayLayer.videoGravity = .resizeAspect
         layer?.addSublayer(displayLayer)
-        sink.attach(displayLayer.sampleBufferRenderer)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func viewDidChangeEffectiveAppearance() {
@@ -339,5 +337,10 @@ final class RecorderCameraPreviewView: NSView {
         displayLayer.setAffineTransform(CGAffineTransform(scaleX: mirrored ? -1 : 1, y: 1))
         CATransaction.commit()
     }
-    func releasePreview() { sink.attach(nil); displayLayer.flushAndRemoveImage() }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        previewDisplay.observe(window)
+    }
+
+    func releasePreview() { previewDisplay.observe(nil) }
 }

@@ -301,6 +301,7 @@ jobs:
           appcast="$RUNNER_TEMP/appcast.xml"
           mkdir -p "$updates_dir"
           cp "$disk_image" "$updates_dir/"
+          cp ".github/release-notes/${GITHUB_REF_NAME}.md" "$updates_dir/DogSC-${GITHUB_REF_NAME}-macOS.md"
 
           generate_appcast="$(
             find .build/artifacts \
@@ -313,6 +314,7 @@ jobs:
           printf '%s' "$SPARKLE_PRIVATE_KEY" \
             | "$generate_appcast" \
                 --ed-key-file - \
+                --embed-release-notes \
                 --download-url-prefix \
                 "https://github.com/laogou717/dogsc/releases/download/${GITHUB_REF_NAME}/" \
                 --link "https://github.com/laogou717/dogsc" \

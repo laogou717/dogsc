@@ -7,6 +7,7 @@ public protocol TimedOverlayClip {
 }
 
 extension AnimationClip: TimedOverlayClip {}
+extension StickerClip: TimedOverlayClip {}
 
 public enum MediaAssetKind: String, Codable, CaseIterable, Sendable {
     case video
@@ -107,8 +108,11 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
     public var contentPosition = NormalizedPoint(x: 0.5, y: 0.5)
     public var contentScale: Double = 1
     public static let sourceTimeTolerance: TimeInterval = 1.0 / 120_000
-    /// Playable source seconds measured from the video track start. Older documents
-    /// acquire this metadata when their media is opened.
+    /// Recording-bin owner, retained across splits and track transfers.
+    public var recordingSourceID: UUID?
+    /// A freeze uses a silent still movie. Its output span can exceed the file duration.
+    public var isFreezeFrame = false
+    /// Playable source seconds measured from the video track start.
     public var sourceFileEnd: TimeInterval?
     public var playbackRate: Double = 1
     public var sourceDuration: TimeInterval { timing.duration * playbackRate }
@@ -122,7 +126,7 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
               !sourcePath.isEmpty else {
             throw VideoSourceError.invalidRange(name: URL(fileURLWithPath: sourcePath).lastPathComponent)
         }
-        if let end = sourceFileEnd, !(end.isFinite && sourceStart < end && sourceEnd <= end + Self.sourceTimeTolerance) {
+        if let end = sourceFileEnd, !(end.isFinite && end > 0 && (isFreezeFrame || (sourceStart < end && sourceEnd <= end + Self.sourceTimeTolerance))) {
             throw VideoSourceError.invalidRange(name: URL(fileURLWithPath: sourcePath).lastPathComponent)
         }
     }
@@ -175,7 +179,7 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
     }
 
     private enum CodingKeys: String, CodingKey {
-        case cameraMode, legacyAutoCoverage, cameraInsetMirrored, cameraInsetShape, cameraInsetPosition, cameraInsetSize
+        case recordingSourceID, isFreezeFrame, cameraMode, legacyAutoCoverage, cameraInsetMirrored, cameraInsetShape, cameraInsetPosition, cameraInsetSize
         case maskShape, maskCornerRadius, contentPosition, contentScale
         case id, timing, sourcePath, sourceStart, position, width, aspect, opacity, volume, layerIndex, playbackRate, mainTrackStyle, videoAudio, sourceFileEnd
     }
@@ -203,6 +207,8 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
         contentPosition = try c.decodeIfPresent(NormalizedPoint.self, forKey: .contentPosition) ?? NormalizedPoint(x: 0.5, y: 0.5)
         contentScale = try c.decodeIfPresent(Double.self, forKey: .contentScale) ?? 1
         playbackRate = try c.decodeIfPresent(Double.self, forKey: .playbackRate) ?? 1
+        recordingSourceID = try c.decodeIfPresent(UUID.self, forKey: .recordingSourceID)
+        isFreezeFrame = try c.decodeIfPresent(Bool.self, forKey: .isFreezeFrame) ?? false
         sourceFileEnd = try c.decodeIfPresent(Double.self, forKey: .sourceFileEnd)
         videoAudio = try c.decodeIfPresent(VideoAudioAttachment.self, forKey: .videoAudio)
         mainTrackStyle = try c.decodeIfPresent(MainTrackVisualStyle.self, forKey: .mainTrackStyle)
@@ -351,6 +357,7 @@ public extension ProjectTimeline {
 
     func programAudioClips(audio: AudioStyle) -> [AudioClip] {
         audioClips + linkedPrimaryAudioClips(audio: audio) + videoClips.flatMap { video -> [AudioClip] in
+            if video.isFreezeFrame { return [] }
             if let attachment = video.videoAudio {
                 return attachment.clips(for: video.id, timing: video.timing, sourceStart: video.sourceStart,
                                         rate: video.playbackRate, gain: { _ in video.volume })
@@ -540,13 +547,25 @@ public enum SubtitleText {
         text.unicodeScalars.reduce(0) { $0 + ($1.isASCII ? 0.5 : 1) }
     }
 
+    /// Surface candidates for semantic review; a long name, a list, or
+    /// whitespace between words does not determine a cut time.
+    public static func segmentationReview(_ text: String) -> String? {
+        if units(text) > maxUnits { return "long_line" }
+        if text.range(of: #"[。！？!?；;]\s*[\p{L}\p{N}]"#, options: .regularExpression) != nil {
+            return "internal_sentence_punctuation"
+        }
+        if text.range(of: #"\p{Han}\s+\p{Han}"#, options: .regularExpression) != nil {
+            return "space_between_chinese_phrases"
+        }
+        return nil
+    }
+
     /// Explicit subtitle cleanup also removes filler sounds.
     public static func clean(_ text: String) -> String {
         format(text, removesFillers: true)
     }
 
-    /// Speech captions retain recognizer wording, including fillers. Only
-    /// presentation punctuation and recognized profanity are filtered here.
+    /// Format supplied display wording, including explicit text corrections.
     public static func speechDisplay(_ text: String) -> String {
         format(censoredSpeechTokens([text])[0], removesFillers: false)
     }
@@ -572,27 +591,45 @@ public enum SubtitleText {
         options: .caseInsensitive
     )
 
+    // Keep lexical expressions and quoted sounds intact even when the
+    // recognizer gives one character per token (e.g. 哇 + 哦).
+    private static let speechFillers = try? NSRegularExpression(
+        pattern: #"([“‘「『"']\s*(?:\#(fillers))+\s*[”’」』"']|哇哦|吟哦|哦姆|哦豁|嗯哼|呃逆|啊[哈呀哟唷Qq]|天[啊呐]|唉声叹气|欸乃)|(?:\#(fillers))"#)
+
+    public static func removingSpeechFillers(_ tokens: [String]) -> [String] {
+        replacingSpeechMatches(in: tokens, using: speechFillers) { match in
+            match.range(at: 1).location == NSNotFound ? "" : nil
+        }
+    }
+
     /// Match across recognizer tokens before grouping captions. A cue may
     /// split a profane phrase, so retain one output element per original token.
     public static func censoredSpeechTokens(_ tokens: [String]) -> [String] {
-        guard let profanity, !tokens.isEmpty else { return tokens }
+        replacingSpeechMatches(in: tokens, using: profanity) { match in
+            match.range(at: 1).location == NSNotFound ? " " : "TM"
+        }
+    }
+
+    private static func replacingSpeechMatches(in tokens: [String], using expression: NSRegularExpression?,
+                                               replacement: (NSTextCheckingResult) -> String?) -> [String] {
+        guard let expression, !tokens.isEmpty else { return tokens }
         var offsets = [0]
         for token in tokens { offsets.append(offsets[offsets.count - 1] + token.utf16.count) }
         let joined = tokens.joined()
-        let matches = profanity.matches(in: joined, range: NSRange(location: 0, length: joined.utf16.count))
+        let matches = expression.matches(in: joined, range: NSRange(location: 0, length: joined.utf16.count))
         var output = tokens
         var tokenIndex = tokens.count - 1
         // Right-to-left replacements leave the original offsets of earlier
         // matches valid, even when several of them are in the same token.
         for match in matches.reversed() {
+            guard let value = replacement(match) else { continue }
             let start = match.range.location, end = NSMaxRange(match.range)
             while offsets[tokenIndex] >= end { tokenIndex -= 1 }
             while offsets[tokenIndex + 1] > start {
                 let lower = max(start, offsets[tokenIndex]), upper = min(end, offsets[tokenIndex + 1])
                 if lower < upper {
                     let range = NSRange(location: lower - offsets[tokenIndex], length: upper - lower)
-                    let replacement = lower == start ? (match.range(at: 1).location == NSNotFound ? " " : "TM") : ""
-                    output[tokenIndex] = (output[tokenIndex] as NSString).replacingCharacters(in: range, with: replacement)
+                    output[tokenIndex] = (output[tokenIndex] as NSString).replacingCharacters(in: range, with: lower == start ? value : "")
                 }
                 if offsets[tokenIndex] <= start { break }
                 tokenIndex -= 1

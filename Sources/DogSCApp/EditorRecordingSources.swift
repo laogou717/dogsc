@@ -115,7 +115,7 @@ extension EditorStore {
         isRemovingProjectMedia = true
         Task { @MainActor in
             defer { isRemovingProjectMedia = false }
-            let usage = ids.reduce(0) { $0 + RecordingSourceEditing.usageCount($1, in: project.timeline.sourceSequence) }
+            let usage = ids.reduce(0) { $0 + RecordingSourceEditing.usageCount($1, in: project.timeline) }
             if usage > 0 {
                 let answer = await AppDialogPresenter.response(to: AppDialog(
                     title: String(format: appLocalized("有 %ld 段在用，一起删除？"), usage),

@@ -155,9 +155,8 @@ final class AppModel: ObservableObject {
     /// Where the last completed take was saved (the completion card's
     /// "Saved" strip opens it from there).
     var lastSavedRecordingURL: URL?
-    /// Non-fatal mid-recording interruptions (e.g. microphone unplugged).
-    /// Merged into the stop-reporting message once recording finalizes.
-    var recordingInterruptionWarnings: [String] = []
+    @Published private(set) var microphoneInterruption: String?
+    let microphoneInterruptionNotice = MicrophoneInterruptionNotice()
     /// A stream terminal error that arrived while preparation was still in
     /// flight. Checked right before `.recording` so a dead stream surfaces as
     /// a preparation rollback instead of a silent "recording" phase.
@@ -333,15 +332,6 @@ final class AppModel: ObservableObject {
             guard let self, let runID = self.recordingRuns.active?.id else { return }
             self.handleUnexpectedCaptureStop(runID: runID, error: error)
         }
-        microphoneRecorder.onUnexpectedStop = { [weak self] error in
-            // 麦克风中途断连只丢失一条音轨：提示但不终止整段录制。
-            guard let self,
-                  self.recordingRuns.active?.startedTracks.contains(.microphone) == true
-            else { return }
-            self.recordingInterruptionWarnings.append(
-                String(format: appLocalized("麦克风连接已中断：%@"), appErrorDescription(error))
-            )
-        }
         // REC-PRE-001: present the newest capture sample immediately. The sink
         // is thread-safe and intentionally receives samples on the capture
         // queue, avoiding a per-frame MainActor task that could itself backlog.
@@ -463,15 +453,10 @@ final class AppModel: ObservableObject {
         cameraRecorder.onUnexpectedStop = { [weak self, runID = run.id] error in
             self?.handleUnexpectedCaptureStop(runID: runID, error: error)
         }
+        microphoneInterruption = nil
+        microphoneInterruptionNotice.dismiss()
         microphoneRecorder.onUnexpectedStop = { [weak self, runID = run.id] error in
-            // 麦克风中途断连只丢失一条音轨：提示但不终止整段录制。
-            guard let self,
-                  self.recordingRuns.isCurrent(runID),
-                  self.recordingRuns.active?.startedTracks.contains(.microphone) == true
-            else { return }
-            self.recordingInterruptionWarnings.append(
-                String(format: appLocalized("麦克风连接已中断：%@"), appErrorDescription(error))
-            )
+            self?.handleMicrophoneInterruption(runID: runID, error: error)
         }
         if let operation = recordingMicrophoneOperation,
            let microphoneID = plan.configuration.microphoneDeviceID {
@@ -738,6 +723,7 @@ final class AppModel: ObservableObject {
                     runID: run.id,
                     plan: plan
                 ) else { return }
+                microphoneInterruptionNotice.dismiss()
                 preparationTask = nil
                 errorMessage = message
                 recorderTransitionStage = .idle
@@ -749,6 +735,17 @@ final class AppModel: ObservableObject {
             }
         }
     }
+    func handleMicrophoneInterruption(runID: RecordingRunID, error: any Error) {
+        guard recordingRuns.isCurrent(runID), microphoneInterruption == nil else { return }
+        // The microphone can stop after its first committed packet while
+        // the primary video is still starting. Keep the file and warn now.
+        guard phase == .preparing || phase == .recording || phase == .finishing else { return }
+        let reason = appErrorDescription(error)
+        microphoneInterruption = String(format: appLocalized("麦克风录音已中断。%@"), reason)
+        microphoneInputLevel.update(0)
+        if phase != .finishing { microphoneInterruptionNotice.show(reason: reason) }
+    }
+
     private func startMicrophoneTrack(for run: RecordingRun, session: RecordingSession) async throws {
         recorderTransitionStage = .startingMicrophone
         // Own the writer during preparation too, so a partial start is finalized.
@@ -1003,9 +1000,8 @@ final class AppModel: ObservableObject {
                microphoneRecordingURL.map(isNonemptyFile) != true {
                 missingTracks.append("麦克风")
             }
-            if !recordingInterruptionWarnings.isEmpty {
-                finalizationErrors.append(contentsOf: recordingInterruptionWarnings)
-                recordingInterruptionWarnings.removeAll()
+            if let microphoneInterruption {
+                finalizationErrors.append(microphoneInterruption)
             }
             if recordingIsUsable {
                 if !missingTracks.isEmpty {

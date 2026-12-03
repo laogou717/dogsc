@@ -179,8 +179,9 @@ final class ExportTimelineVideoReader: @unchecked Sendable {
         guard let loaded else {
             throw VideoExporterError.cannotReadMediaTrack(role: role, media: .video)
         }
-        sourceStart = max(offset + slice.sourceStart, loaded.timeRange.start.seconds)
-        sourceEnd = min(offset + slice.sourceStart + slice.duration * slice.sourceTimeScale,
+        let localStart = slice.media?.stillRole != nil ? 0 : slice.sourceStart
+        sourceStart = max(offset + localStart, loaded.timeRange.start.seconds)
+        sourceEnd = min(offset + localStart + slice.duration * slice.sourceTimeScale,
                         loaded.timeRange.end.seconds)
         sourceScale = slice.media == nil ? slice.sourceTimeScale : (sourceEnd - sourceStart) / slice.duration
         guard sourceEnd > sourceStart else {

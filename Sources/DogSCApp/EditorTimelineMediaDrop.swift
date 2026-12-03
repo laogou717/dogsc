@@ -2,9 +2,18 @@ import RecorderCore
 import SwiftUI
 
 extension EditorTimelineView {
-    private enum MediaDropTarget {
+    enum MediaDropTarget {
         case main
         case overlay(TimelineLane)
+
+        var recordingLane: EditorDropLane? {
+            switch self {
+            case .main: .mainTrack
+            case let .overlay(.layer(n)): .layer(n)
+            case .overlay(.groupHeader(.layers)), .overlay(.moreLayers): .newLayer
+            default: nil
+            }
+        }
     }
 
     private func mediaDropTarget(at point: CGPoint) -> MediaDropTarget? {
@@ -18,18 +27,18 @@ extension EditorTimelineView {
         return nil
     }
 
-    func updateMediaDrop(at point: CGPoint, offersOverlay: Bool) -> Bool {
-        timelineMediaDragActive = offersOverlay
+    func updateMediaDrop(at point: CGPoint, isRecording: Bool) -> Bool {
+        timelineMediaDragActive = true
         mainTrackDropX = nil
         mediaDropLane = nil
-        switch mediaDropTarget(at: point) {
+        guard let target = mediaDropTarget(at: point), !isRecording || target.recordingLane != nil else { return false }
+        switch target {
         case .main:
             mainTrackDropX = point.x
             return true
-        case let .overlay(lane) where offersOverlay:
+        case let .overlay(lane):
             mediaDropLane = lane
             return true
-        default: return false
         }
     }
 
@@ -40,8 +49,8 @@ extension EditorTimelineView {
         recordingDropPreview.end()
     }
 
-    func prepareMediaDrop(at point: CGPoint, width: CGFloat, duration: TimeInterval) -> (@MainActor ([EditorMediaDrag.Item]) -> Void)? {
-        guard let target = mediaDropTarget(at: point) else { return nil }
+    func prepareMediaDrop(at point: CGPoint, width: CGFloat, duration: TimeInterval, isRecording: Bool) -> (@MainActor ([EditorMediaDrag.Item]) -> Void)? {
+        guard let target = mediaDropTarget(at: point), !isRecording || target.recordingLane != nil else { return nil }
         let time = mainTrackDropTime(atX: point.x, width: width, duration: duration)
         return { items in
             let projects = items.compactMap { item -> URL? in
@@ -58,11 +67,23 @@ extension EditorTimelineView {
             // A file dragged out of the monitor brings its in and out marks:
             // the drop lands the marked span at the point it was dropped on.
             if case let .recording(id) = item {
-                guard case .main = target else { return }
+                guard let lane = target.recordingLane else { return }
                 let range = editorStore.project.source(id)
                     .flatMap { RecordingSourcePresentation.url($0) }
                     .flatMap { EditorAssetMonitor.shared.sourceRange(forPath: $0.path) }
-                editorStore.insertRecording(id, at: time, sourceRange: range)
+                if lane == .mainTrack {
+                    editorStore.insertRecording(id, at: time, sourceRange: range)
+                } else {
+                    playbackController.seek(to: time, pausing: true)
+                    Task { @MainActor in
+                        do {
+                            try await editorStore.addRecordingOverlay(id, at: time, outputDuration: duration,
+                                lane: lane, sourceRange: range)
+                            EditorAssetMonitor.shared.returnToProgramme()
+                            revealTransferredOverlay()
+                        } catch { onError(appErrorDescription(error)) }
+                    }
+                }
                 return
             }
             guard let asset = EditorMediaDrag.asset(for: item, in: editorStore) else {

@@ -56,7 +56,8 @@ extension EditorTimelineView {
                 let timeline = primaryReorderPreviewTimeline ?? editorStore.interactionBaseProject.timeline
                 return .init(mosaics: timeline.mosaicClips, stickers: timeline.stickerClips, animations: timeline.animationClips,
                              animationAssets: timeline.mediaAssets.filter { $0.kind == .animation },
-                             audio: timeline.audioClips, subtitles: timeline.subtitleCues, videos: timeline.videoClips)
+                             audio: timeline.audioClips, subtitles: timeline.subtitleCues, videos: timeline.videoClips,
+                             recordingNames: Dictionary(uniqueKeysWithValues: editorStore.interactionBaseProject.additionalSources.map { ($0.id, $0.name) }))
             },
             build: { buildOverlayTimelineClips(from: primaryReorderPreviewTimeline ?? editorStore.interactionBaseProject.timeline) }
         )
@@ -127,7 +128,8 @@ extension EditorTimelineView {
             TimelineOverlayClip(
                 id: $0.id,
                 timing: $0.timing,
-                title: URL(fileURLWithPath: $0.sourcePath).deletingPathExtension().lastPathComponent,
+                title: $0.isFreezeFrame ? appLocalized("定格") : ($0.recordingSourceID.map { RecordingSourcePresentation.name($0, in: editorStore.interactionBaseProject) }
+                    ?? URL(fileURLWithPath: $0.sourcePath).deletingPathExtension().lastPathComponent),
                 kind: .video,
                 layerIndex: -2,
                 layer: $0.layerIndex
@@ -766,6 +768,7 @@ extension EditorTimelineView {
             splitCurrentTimelineSelectionAtPlayhead()
         }
         if clip.kind == .video, let video = editorStore.project.timeline.videoClips.first(where: { $0.id == clip.id }) {
+            freezeFrameMenu(.videoClip(video.id), start: video.timing.startTime, end: video.timing.endTime)
             timelinePlaybackRateMenu(currentRate: video.playbackRate, isOverlay: true) { rate in
                 do {
                     try editorStore.setOverlayPlaybackRate(rate, id: video.id)
@@ -815,8 +818,16 @@ extension EditorTimelineView {
         let dragged = overlayTimelineDrag?.id
         let selected = editorStore.selection
         let live = editorStore.timelinePreview.project(for: editorStore.interaction?.id)?.timeline
+        let ripple: (ids: Set<UUID>, delta: Double)? = {
+            guard let drag = overlayTimelineDrag, !drag.rippleFollowerIDs.isEmpty,
+                  let hold = live?.videoClips.first(where: { $0.id == drag.id }) else { return nil }
+            return (drag.rippleFollowerIDs, hold.timing.duration - drag.original.duration)
+        }()
         return clips.compactMap { source in
             var clip = source
+            if let ripple, ripple.ids.contains(clip.id) {
+                clip.timing.startTime += ripple.delta
+            }
             let selection = clip.kind.selection(id: clip.id)
             if let live, clip.id == dragged || selection == selected || overlayGroupOriginals[selection] != nil,
                let timing = persistedOverlayTiming(kind: clip.kind, id: clip.id, timeline: live) {
@@ -1013,12 +1024,13 @@ extension EditorTimelineView {
                     guard gestureOwnership.activeIntent == intent else { return }
                     let rawDelta = TimeInterval(value.translation.width / max(timelineWidth, 1)) * duration
                     let delta = magneticDelta(rawDelta, start: drag.original.startTime,
-                        end: drag.original.endTime, mode: drag.mode, width: timelineWidth, duration: duration)
+                        end: drag.original.endTime, mode: drag.mode, width: timelineWidth, duration: duration,
+                        followingEndOffsets: drag.followingEndOffsets)
                     var timing = adjustedOverlayTiming(
                         original: drag.original,
                         mode: drag.mode,
                         delta: delta,
-                        timelineDuration: duration,
+                        timelineDuration: drag.isFreezeFrame && drag.mode == .trailing ? max(duration, drag.original.endTime + delta) : duration,
                         minimumLeadingStartTime: drag.minimumLeadingStartTime,
                         maximumTrailingEndTime: drag.maximumTrailingEndTime
                     )
@@ -1041,8 +1053,8 @@ extension EditorTimelineView {
                             duration: duration
                         )
                     }
-                    timelineSnap.validate(edges: drag.mode == .move ? [timing.startTime, timing.endTime]
-                        : [drag.mode == .leading ? timing.startTime : timing.endTime])
+                    timelineSnap.validate(edges: drag.mode.movingEdges(start: timing.startTime, end: timing.endTime,
+                        followingEndOffsets: drag.followingEndOffsets))
                     updateOverlayTimingDraft(drag: drag, timing: timing)
                     if drag.mode == .move,
                        let clip = overlayTimelineClips.first(where: { $0.id == drag.id && $0.kind == drag.kind }),
@@ -1198,7 +1210,7 @@ extension EditorTimelineView {
         overlayDragOriginY = clipCenterY(clip)
         editorStore.beginInteraction(tool: .select, selection: selection)
         timelineInteractionID = editorStore.interaction?.id
-        overlayTimelineDrag = EditorOverlayTimelineDrag(
+        var drag = EditorOverlayTimelineDrag(
             kind: clip.kind,
             id: clip.id,
             mode: mode,
@@ -1208,23 +1220,28 @@ extension EditorTimelineView {
         switch clip.kind {
         case .sticker:
             if let c = timeline.stickerClips.first(where: { $0.id == clip.id }) {
-                overlayTimelineDrag?.sourceStart = c.sourceStart; overlayTimelineDrag?.playbackRate = c.playbackRate
+                drag.sourceStart = c.sourceStart; drag.playbackRate = c.playbackRate
             }
         case .animation:
             if let c = timeline.animationClips.first(where: { $0.id == clip.id }) {
-                overlayTimelineDrag?.sourceStart = c.timeOffset; overlayTimelineDrag?.playbackRate = c.playbackRate
+                drag.sourceStart = c.timeOffset; drag.playbackRate = c.playbackRate
             }
         case .video:
             if let c = timeline.videoClips.first(where: { $0.id == clip.id }) {
-                overlayTimelineDrag?.sourceFileEnd = c.sourceFileEnd
-                overlayTimelineDrag?.sourceStart = c.sourceStart; overlayTimelineDrag?.playbackRate = c.playbackRate
+                drag.isFreezeFrame = c.isFreezeFrame
+                drag.sourceFileEnd = c.sourceFileEnd
+                drag.sourceStart = c.sourceStart; drag.playbackRate = c.playbackRate
+                if c.isFreezeFrame, mode == .trailing {
+                    drag.captureFreezeFollowers(on: c.layerIndex, clips: overlayTimelineClips)
+                }
             }
         case .audio:
             if let c = timeline.audioClips.first(where: { $0.id == clip.id }) {
-                overlayTimelineDrag?.sourceStart = c.sourceStart; overlayTimelineDrag?.playbackRate = c.playbackRate
+                drag.sourceStart = c.sourceStart; drag.playbackRate = c.playbackRate
             }
         default: break
         }
+        overlayTimelineDrag = drag
     }
 
     func persistedOverlayTiming(
@@ -1277,6 +1294,14 @@ extension EditorTimelineView {
         drag: EditorOverlayTimelineDrag,
         timing: OverlayTiming
     ) {
+        if drag.isFreezeFrame, drag.mode == .trailing {
+            do {
+                let resized = try ProjectTimelineEditing.resizeOverlayFreeze(in: editorStore.project.timeline,
+                    id: drag.id, duration: timing.duration, tail: FreezeFrameMedia.tail, sourceDurations: sourceDurations)
+                editorStore.updateTimelineInteraction { $0.timeline = resized }
+            } catch { onError(appErrorDescription(error)) }
+            return
+        }
         let groupDelta = timing.startTime - drag.original.startTime
         let groupOriginals = overlayGroupOriginals
         let outputDuration = timelineDuration

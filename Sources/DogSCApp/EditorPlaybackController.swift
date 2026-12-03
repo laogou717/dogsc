@@ -245,6 +245,7 @@ final class EditorPlaybackController: ObservableObject {
     @Published private(set) var endpoints: EditorPlaybackMediaEndpoints?
     @Published var pausedScreenImage: NSImage?
     @Published var pausedCameraImage: NSImage?
+    var pausedScreenTime: TimeInterval?
     var pausedScreenSegmentID: UUID?
     var pausedCameraSourceID: UUID?
     /// Scrub and hover frames land tens of times per second. Only the canvas
@@ -612,6 +613,7 @@ final class EditorPlaybackController: ObservableObject {
         latestOutputTime = safeTime
         pausedScreenSegmentID = bundle.frameMetadata(at: safeTime).screenSlice?.segmentID
         pausedCameraSourceID = bundle.frameMetadata(at: safeTime).cameraSlice?.sourceID
+        pausedScreenTime = safeTime
         pausedScreenImage = firstScreenImage
         pausedCameraImage = firstCameraImage ?? cameraBridge
         endpoints = EditorPlaybackMediaEndpoints(

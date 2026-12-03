@@ -299,7 +299,7 @@ enum EditorPrimaryTimelinePresentation {
             return nil
         }
         let previousSourceEnd: TimeInterval = 0
-        let nextSourceStart = segment.media?.fileDuration ?? sourceDurations[segment.sourceID] ?? 0
+        let nextSourceStart = segment.media?.editableDuration ?? sourceDurations[segment.sourceID] ?? 0
         let minimumOutputTime = segment.outputStart
             - max(segment.sourceStart - previousSourceEnd, 0) / segment.playbackRate
         let maximumOutputTime = segment.outputEnd
@@ -598,6 +598,14 @@ enum EditorMotionTimelineEditMode: Equatable {
     case move
     case leading
     case trailing
+
+    func movingEdges(start: TimeInterval, end: TimeInterval, followingEndOffsets: [TimeInterval] = []) -> [TimeInterval] {
+        switch self {
+        case .move: [start, end]
+        case .leading: [start]
+        case .trailing: [end] + followingEndOffsets.map { end + $0 }
+        }
+    }
 }
 
 struct EditorMotionTimelineClip: Equatable, Identifiable {
@@ -698,9 +706,25 @@ struct EditorOverlayTimelineDrag: Equatable {
     var playbackRate: Double = 1
 
     var sourceFileEnd: TimeInterval?
+    var isFreezeFrame = false
+    private(set) var rippleFollowerIDs: Set<UUID> = []
+    private(set) var followingEndOffsets: [TimeInterval] = []
+
+    /// Capture the original lane once. All later visuals ripple, but only the
+    /// far edge of a clip touching the hold is a handle for this resize.
+    mutating func captureFreezeFollowers(on layer: Int, clips: [TimelineOverlayClip]) {
+        guard isFreezeFrame, mode == .trailing else { return }
+        for clip in clips where clip.layer == layer && clip.timing.startTime >= original.endTime - 1e-9
+            && (clip.kind == .video || clip.kind == .sticker || clip.kind == .animation) {
+            rippleFollowerIDs.insert(clip.id)
+            if abs(clip.timing.startTime - original.endTime) <= 1e-9 {
+                followingEndOffsets.append(clip.timing.endTime - original.endTime)
+            }
+        }
+    }
 
     var maximumTrailingEndTime: TimeInterval {
-        guard kind == .video else { return .infinity }
+        guard kind == .video, !isFreezeFrame else { return .infinity }
         guard let sourceFileEnd else { return original.endTime }
         return original.startTime + (sourceFileEnd - sourceStart) / playbackRate
     }

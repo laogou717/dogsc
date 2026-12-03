@@ -91,6 +91,7 @@ extension EditorTimelineView {
         if let origin = motionGestureOrigin {
             ids.formUnion(origin.partnerOrigins.map(\.id))
         }
+        if let drag = overlayTimelineDrag { ids.formUnion(drag.rippleFollowerIDs) }
         return ids
     }
 
@@ -99,9 +100,15 @@ extension EditorTimelineView {
     /// points. Recording markers count as playhead-like references.
     private func magneticTargets(duration: TimeInterval) -> [TimeInterval] {
         let excluded = snapExcludedIDs
-        var points: [Double] = [0, duration]
-        for clip in primaryDisplaySegments where !excluded.contains(clip.id) {
-            points += [clip.outputStart, clip.outputStart + clip.outputDuration]
+        let segments = primaryDisplaySegments
+        // The synthetic tail follows the overlays past the last real main clip.
+        // Its start is a fixed cut; its old end isn't a second stationary cut.
+        let resizingTail = overlayTimelineDrag?.isFreezeFrame == true && overlayTimelineDrag?.mode == .trailing
+            && segments.last?.media?.stillRole == .overlayTail
+        var points: [Double] = resizingTail ? [0] : [0, duration]
+        for clip in segments where !excluded.contains(clip.id) {
+            points.append(clip.outputStart)
+            if !resizingTail || clip.id != segments.last?.id { points.append(clip.outputEnd) }
         }
         let timeline = editorStore.project.timeline
         if showsZoomTimeline {
@@ -138,14 +145,11 @@ extension EditorTimelineView {
     }
 
     func magneticDelta(_ delta: TimeInterval, start: TimeInterval, end: TimeInterval,
-                       mode: EditorMotionTimelineEditMode, width: CGFloat, duration: TimeInterval) -> TimeInterval {
-        let offsets: [TimeInterval] = switch mode {
-        case .move: [0, end - start]
-        case .leading: [0]
-        case .trailing: [end - start]
-        }
+                       mode: EditorMotionTimelineEditMode, width: CGFloat, duration: TimeInterval,
+                       followingEndOffsets: [TimeInterval] = []) -> TimeInterval {
+        let offsets = mode.movingEdges(start: 0, end: end - start, followingEndOffsets: followingEndOffsets)
         return magneticTime(start + delta, width: width, duration: duration,
-            offsets: offsets, initial: [start, end]) - start
+            offsets: offsets, initial: [start, end] + followingEndOffsets.map { end + $0 }) - start
     }
 
     @ViewBuilder

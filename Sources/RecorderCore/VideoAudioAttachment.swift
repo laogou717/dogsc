@@ -18,6 +18,30 @@ public enum VideoAudioAttachment: Codable, Equatable, Sendable {
     /// Timing and playback rates here are relative to the video's source clock.
     case linked([AudioClip])
 
+    /// The bin recording spans one full source. Store its audio in video-local
+    /// time so trims, splits and speed edits use the existing linked-audio path.
+    public static func recordingAudio(plan: ProjectTimelineMediaPlan, audio: AudioStyle) -> Self {
+        func parts(_ track: TimelineMediaPlan?, microphone: Bool) -> [AudioClip] {
+            (track?.slices ?? []).compactMap { slice in
+                guard let source = plan.sources[slice.sourceID], let manifest = source.manifest,
+                      let range = microphone ? source.microphoneRange : source.systemAudioRange,
+                      let ref = microphone ? manifest.microphone : manifest.screen else { return nil }
+                var clip = AudioClip(timing: .init(startTime: slice.outputStart, duration: slice.duration),
+                    sourcePath: ref.relativePath, sourceStart: max(0, slice.sourceStart - range.start),
+                    volume: microphone ? audio.microphoneVolume : audio.systemVolume,
+                    isMuted: microphone ? audio.isMicrophoneMuted : audio.isSystemMuted,
+                    fadeIn: 0, fadeOut: 0, kind: .effect, playbackRate: slice.sourceTimeScale)
+                let ratio = 1 / slice.sourceTimeScale
+                clip.videoOrigin = VideoAudioOrigin(group: clip.id, isRecordingSound: true,
+                    normalizesAsVoice: microphone || manifest.microphone == nil, microphone: microphone,
+                    videoTimeAtAudioZero: slice.outputStart - clip.sourceStart * ratio,
+                    videoSecondsPerAudioSecond: ratio, videoRateAtDetach: 1)
+                return clip
+            }
+        }
+        return .linked(parts(plan.systemAudio, microphone: false) + parts(plan.microphone, microphone: true))
+    }
+
     public var detachedGroup: UUID? {
         if case let .detached(id, _) = self { return id }
         return nil

@@ -1144,22 +1144,32 @@ private struct ElapsedText: View {
 
 /// The one "working" row of a turn: what it is doing now, its live thinking
 /// (folded to two lines, expandable), and a progress bar for long work.
-private struct LiveActivityRow: View {
+struct LiveActivityRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let activity: AgentChatModel.Activity?
     let startedAt: Date?
     @State private var expanded = false
 
     var body: some View {
         let title = activity?.title ?? appLocalized("正在思考")
+        let initialOpacity = reduceMotion ? 1.0 : 0.72
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 StepSpinner()
                 Text(title)
                     .font(.appUI(size: 13, weight: .medium))
                     .foregroundStyle(EditorTheme.secondaryText)
-                    .contentTransition(.opacity)
-                if let startedAt { ElapsedText(since: startedAt) }
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .contentTransition(.identity)
+                    .keyframeAnimator(initialValue: 1.0, trigger: title) { text, opacity in
+                        text.opacity(opacity)
+                    } keyframes: { _ in
+                        MoveKeyframe(initialOpacity)
+                        CubicKeyframe(1.0, duration: 0.16)
+                    }
                 Spacer(minLength: 0)
+                if let startedAt { ElapsedText(since: startedAt).fixedSize() }
                 if let thought = activity?.thought, !thought.isEmpty {
                     Button {
                         withAnimation(SpringMotion.panel) { expanded.toggle() }
@@ -1202,7 +1212,6 @@ private struct LiveActivityRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .animation(SpringMotion.micro, value: title)
     }
 }
 

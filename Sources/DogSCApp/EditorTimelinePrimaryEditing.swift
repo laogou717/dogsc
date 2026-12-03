@@ -57,6 +57,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
             EditorSymbolLabel("在播放头处分割", systemImage: "scissors")
         }
         .disabled(!canSplitPrimarySegment(segment))
+        freezeFrameMenu(.primarySegment(segment.id), start: segment.outputStart, end: segment.outputEnd)
 
         Divider()
 

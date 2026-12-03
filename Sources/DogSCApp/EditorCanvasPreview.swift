@@ -75,6 +75,7 @@ struct CanvasPreview: View {
     /// 冻结，视图本身实时跟随新区域拉伸既有 drawable，松手后一次性按最终
     /// 尺寸重评估——避免每个拖动 tick 都全尺寸重渲染并抖动 drawable 池。
     let isSplitterResizing: Bool
+    let cropSourceID: UUID?
     @Binding var cropDraft: NormalizedCrop
     let wallpaperURLResolver: EditorSessionContext.WallpaperURLResolver
     let assetRootURL: URL?
@@ -146,7 +147,7 @@ struct CanvasPreview: View {
         isCropping: Bool,
         isSplitterResizing: Bool = false,
         showsEditingControls: Bool = true,
-        cropDraft: Binding<NormalizedCrop>,
+        cropDraft: Binding<NormalizedCrop>, cropSourceID: UUID? = nil,
         wallpaperURLResolver: @escaping EditorSessionContext.WallpaperURLResolver,
         projectAssetURLResolver: @escaping EditorSessionContext.ProjectAssetURLResolver,
         assetRootURL: URL? = nil,
@@ -164,6 +165,7 @@ struct CanvasPreview: View {
         self.isCropping = isCropping
         self.isSplitterResizing = isSplitterResizing
         self.showsEditingControls = showsEditingControls
+        self.cropSourceID = cropSourceID
         _cropDraft = cropDraft
         self.wallpaperURLResolver = wallpaperURLResolver
         self.projectAssetURLResolver = projectAssetURLResolver
@@ -195,7 +197,8 @@ struct CanvasPreview: View {
         mediaSession.sourceID(at: playbackController.hoverPreviewTime ?? playbackController.outputTime)
     }
     var sourcePixelSize: CGSize {
-        currentRecordingSourceID.flatMap { mediaSession.sourceDisplaySize(for: $0) } ?? mediaSession.primarySourceDisplaySize
+        if isCropping { return mediaSession.cropDisplaySize(sourceID: cropSourceID, segmentID: EditorCropScope.shared.segmentID) }
+        return currentRecordingSourceID.flatMap { mediaSession.sourceDisplaySize(for: $0) } ?? mediaSession.primarySourceDisplaySize
     }
 
     var sourceAspectRatio: CGFloat {
@@ -445,7 +448,6 @@ struct CanvasPreview: View {
 
             if showsEditingControls && isCropping {
                 cropEditor(canvasSize: liveCanvasSize, sourceAspect: sourceAspectRatio)
-                    .modifier(EditorCropReveal())
                     .transition(.identity)
             } else if showsEditingControls, let renderedFrame {
                 if !isSplitterResizing && isEditorActive {
@@ -696,6 +698,14 @@ struct CanvasPreview: View {
         )
         let isDragging = cropDragOrigin != nil
         return ZStack(alignment: .topLeading) {
+            if let image = playbackController.cropStill(for: EditorCropScope.shared.segmentID) {
+                Image(nsImage: image)
+                    .resizable()
+                    .frame(width: sourceSize.width, height: sourceSize.height)
+                    .position(x: canvasSize.width / 2, y: canvasSize.height / 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             cropDimming(sourceOrigin: sourceOrigin, sourceSize: sourceSize, selection: selectionRect)
 
             Rectangle()
@@ -759,34 +769,7 @@ struct CanvasPreview: View {
     }
 
     func cropSourceProject() -> RecorderProject {
-        var cropProject = project
-        cropProject.canvas = CanvasStyle(
-            aspectRatio: .adaptive,
-            backgroundSource: .safeFallback,
-            padding: 0,
-            contentScale: 1,
-            contentPosition: NormalizedPoint(x: 0.5, y: 0.5),
-            crop: .full,
-            cornerRadius: 0,
-            borderWidth: 0,
-            borderColor: .black,
-            shadowStrength: 0,
-            backgroundBlur: 0,
-            insetOpacity: 0
-        )
-        cropProject.timeline.sourceSequence = cropProject.timeline.sourceSequence.withoutSceneStyles
-        cropProject.zoomAnimations = []
-        cropProject.timeline.screenMotionClips = []
-        cropProject.timeline.cameraMotionClips = []
-        cropProject.timeline.mosaicClips = []
-        cropProject.timeline.stickerClips = []
-        cropProject.timeline.animationClips = []
-        cropProject.timeline.videoClips = []
-        cropProject.timeline.subtitleCues = []
-        cropProject.openingSequence.isEnabled = false
-        cropProject.camera.isHidden = true
-        cropProject.cursorStyle.assetID = .hidden
-        return cropProject
+        EditorCropPresentation.rawFrameProject(project)
     }
 
     func cropSourceScene(
@@ -1668,19 +1651,5 @@ private struct CropHandleGlyph: View {
         .frame(width: 30, height: 30)
         .onHover { hovered = $0 }
         .animation(SpringMotion.micro, value: hovered)
-    }
-}
-
-/// After the window's crossfade into crop mode, the frame settles in from
-/// slightly larger, so the crop reads as a frame closing around the picture.
-private struct EditorCropReveal: ViewModifier {
-    @State private var shown = false
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(shown || RecorderMotion.reduces ? 1 : 0)
-            .onAppear {
-                withAnimation(SpringMotion.fade) { shown = true }
-            }
     }
 }

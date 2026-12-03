@@ -9,10 +9,20 @@ public extension RecorderProject {
 }
 
 public enum RecordingSourceEditing {
+    private static func recordingID(media: InsertedMedia?, nativeID: UUID) -> UUID? {
+        guard let media else { return nativeID }
+        if case let .video(clip) = media.overlayOrigin { return clip.recordingSourceID }
+        return nil
+    }
+
+    public static func usageCount(_ sourceID: UUID, in timeline: ProjectTimeline) -> Int {
+        usageCount(sourceID, in: timeline.sourceSequence) + timeline.videoClips.filter { $0.recordingSourceID == sourceID }.count
+    }
+
     public static func usageCount(_ sourceID: UUID, in sequence: SourceSequence) -> Int {
         switch sequence {
         case .fullRecording: sourceID == RecordingSource.primaryID ? 1 : 0
-        case let .edited(segments): segments.filter { $0.media == nil && $0.resolvedSourceID == sourceID }.count
+        case let .edited(segments): segments.filter { recordingID(media: $0.media, nativeID: $0.resolvedSourceID) == sourceID }.count
         }
     }
 
@@ -60,10 +70,11 @@ public enum RecordingSourceEditing {
             throw ProjectTimelineEditingError.invalidSourceSequence
         }
         let map = try TimelineMap(sourceSequence: project.timeline.sourceSequence, sourceDurations: sourceDurations)
-        let removed = map.segments.filter { $0.media == nil && $0.sourceID == sourceID }
+        let removed = map.segments.filter { recordingID(media: $0.media, nativeID: $0.sourceID) == sourceID }
         guard removed.count < map.segments.count else { throw ProjectTimelineEditingError.cannotRemoveFinalSegment }
         var result = project
         result.stabilizeRecordingColors()
+        result.timeline.videoClips.removeAll { $0.recordingSourceID == sourceID }
         for segment in removed.reversed() {
             result.timeline = try ProjectTimelineEditing.removePrimarySegment(from: result.timeline,
                 segmentID: segment.id, sourceDurations: sourceDurations,

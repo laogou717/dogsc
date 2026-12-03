@@ -160,7 +160,8 @@ struct SpeechEditAnalysis: Sendable {
         self.acoustics = acoustics
         self.repetitions = try SpeechRepeatEvidence(words: words)
         self.utterances = SpeechUtteranceEvidence(words: words, regions: regions)
-        self.subtitleAlignment = SpeechSubtitleAlignment(transcript: transcript, acoustics: acoustics, regions: regions)
+        self.subtitleAlignment = try SpeechSubtitleAlignment(transcript: transcript,
+            acoustics: SpeechAcousticEvidence(subtitleActivity: activity), regions: regions)
     }
 
     private static func tokenCut(activity: SpeechActivity, start: Double, end: Double) -> Double? {

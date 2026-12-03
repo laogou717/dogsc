@@ -390,7 +390,7 @@ enum TimelineCompositionBuilder {
                 if allowsMissingSources { continue }
                 throw TimelineCompositionError.invalidSlice(role: role, segmentID: slice.segmentID)
             }
-            let actualSourceStart = offset + slice.sourceStart
+            let actualSourceStart = offset + (slice.media?.stillRole != nil ? 0 : slice.sourceStart)
             let sourceDuration = slice.media == nil ? slice.duration * slice.sourceTimeScale
                 : min(slice.duration * slice.sourceTimeScale, max(loaded.timeRange.end.seconds - actualSourceStart, 0))
             if sourceDuration <= 0, slice.media != nil {

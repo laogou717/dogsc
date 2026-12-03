@@ -237,7 +237,10 @@ struct RecordingBar: View {
                     .frame(minWidth: 46, alignment: .leading)
             }
             .accessibilityLabel(appLocalized(model.isRecordingPaused ? "已暂停" : "录制中"))
-            if model.configuration.recordsMicrophone {
+            if let warning = model.microphoneInterruption {
+                Image(systemName: "mic.slash.fill").foregroundStyle(EditorTheme.destructiveText)
+                    .help(warning).accessibilityLabel(warning)
+            } else if model.configuration.recordsMicrophone {
                 RecorderLevelBars(meter: model.microphoneInputLevel, active: !model.isRecordingPaused)
                     .help("麦克风实时音量")
             }

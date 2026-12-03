@@ -57,19 +57,15 @@ struct EditorLibraryPanel: View {
                 pageLayer(.media) {
                     VStack(spacing: 0) {
                         GeometryReader { viewport in
-                            ScrollView {
-                                EditorMediaLibrary(editorStore: editorStore,
-                                                   projectAssets: editorStore.project.timeline.mediaAssets,
-                                                   recordingSources: editorStore.project.sources,
-                                                   recordingSequence: editorStore.project.timeline.sourceSequence,
-                                                   revealedRecordingID: editorStore.revealedRecordingID,
-                                                   minimumHeight: max(viewport.size.height - 24, 0),
-                                                   isActive: page == .media,
-                                                   onImport: importFiles)
-                                    .equatable()
-                                    .padding(12)
-                            }
-                            .scrollIndicators(.never)
+                            EditorMediaLibrary(editorStore: editorStore,
+                                               projectAssets: editorStore.project.timeline.mediaAssets,
+                                               recordingSources: editorStore.project.sources,
+                                               recordingSequence: editorStore.project.timeline.sourceSequence,
+                                               mediaRevealID: editorStore.mediaRevealID,
+                                               minimumHeight: max(viewport.size.height - 24, 0),
+                                               isActive: page == .media,
+                                               onImport: importFiles)
+                                .equatable()
                         }
                         .overlay(alignment: .bottom) { EditorLibraryRemovalNotice() }
                         if !editorStore.project.sources.isEmpty || !editorStore.previewProject.timeline.mediaAssets.isEmpty || !AssetLibrary.shared.entries.isEmpty {
@@ -116,8 +112,7 @@ struct EditorLibraryPanel: View {
                         if case let .file(url) = item { return url }
                         return nil
                     }
-                    editorStore.importMediaAssets(urls)
-                    pageRaw = Page.media.rawValue
+                    importIntoBin(urls)
                 }
             }
             for provider in providers {
@@ -200,6 +195,19 @@ struct EditorLibraryPanel: View {
         .animation(SpringMotion.standard, value: pageRaw)
     }
 
+    private func importIntoBin(_ urls: [URL]) {
+        let assets = editorStore.importMediaAssets(urls)
+        pageRaw = Page.media.rawValue
+        if let asset = assets.first {
+            UserDefaults.standard.set("project", forKey: "editor.mediaLibrary.scope")
+            if let filter = UserDefaults.standard.string(forKey: "editor.mediaLibrary.filter"),
+               !filter.isEmpty, filter != asset.kind.rawValue {
+                UserDefaults.standard.set("", forKey: "editor.mediaLibrary.filter")
+            }
+            editorStore.mediaRevealID = asset.id
+        }
+    }
+
     private func importFiles() {
         if UserDefaults.standard.string(forKey: "editor.mediaLibrary.filter") == "recording" {
             EditorMenuBridge.shared.importRecordingRequest.send()
@@ -209,8 +217,7 @@ struct EditorLibraryPanel: View {
             directory: ProjectFiles.package?.deletingLastPathComponent() ?? ProjectStore.savedProjectsFolder,
             extensions: EditorMediaLibrary.extensions
         ) { urls in
-            editorStore.importMediaAssets(urls)
-            pageRaw = Page.media.rawValue
+            importIntoBin(urls)
         }
     }
 }
@@ -259,7 +266,7 @@ struct EditorMediaLibrary: View, Equatable {
     let projectAssets: [MediaAsset]
     let recordingSources: [RecordingSource]
     let recordingSequence: SourceSequence
-    let revealedRecordingID: UUID?
+    let mediaRevealID: UUID?
     var minimumHeight: CGFloat = 0
     var isActive = true
     let onImport: () -> Void
@@ -267,7 +274,7 @@ struct EditorMediaLibrary: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.editorStore === rhs.editorStore
             && lhs.projectAssets == rhs.projectAssets && lhs.recordingSources == rhs.recordingSources
-            && lhs.recordingSequence == rhs.recordingSequence && lhs.revealedRecordingID == rhs.revealedRecordingID
+            && lhs.recordingSequence == rhs.recordingSequence && lhs.mediaRevealID == rhs.mediaRevealID
             && lhs.minimumHeight == rhs.minimumHeight
             && lhs.isActive == rhs.isActive
     }
@@ -313,11 +320,45 @@ struct EditorMediaLibrary: View, Equatable {
             scope: scope.rawValue, filter: filterRaw, query: query)
     }
 
+    private var visibleRevealID: UUID? {
+        guard isActive, scope == .project, let id = mediaRevealID else { return nil }
+        return recordings.contains { $0.id == id } || assets.contains { $0.id == id } ? id : nil
+    }
+
     static let extensions = ["mov", "mp4", "m4v", "png", "jpg", "jpeg", "heic", "gif", "webp", "tiff",
                              "mp3", "m4a", "wav", "aiff", "aif", "aac", "caf", "flac", "html", "dmhtml", "dogscproject"]
 
     var body: some View {
         ScrollViewReader { proxy in
+            ScrollView { content.padding(12) }
+                .scrollIndicators(.never)
+                .onChange(of: mediaRevealID, initial: true) { _, id in
+                    if id != nil, !query.isEmpty { query = "" }
+                }
+                .task(id: visibleRevealID) {
+                    guard let id = visibleRevealID else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled, editorStore.mediaRevealID == id else { return }
+                    selection = [id]
+                    focused = true
+                    monitor.returnToProgramme()
+                    withAnimation(SpringMotion.standard) { proxy.scrollTo(id, anchor: .center) }
+                    editorStore.mediaRevealID = nil
+                }
+                .onChange(of: scopeRaw) { _, _ in
+                    if editorStore.mediaRevealID == nil { clearMediaSelection() }
+                    hoveredID = nil
+                    if scope == .library, filterRaw == "recording" { filterRaw = "" }
+                }
+                .onChange(of: filterRaw) { _, _ in
+                    guard editorStore.mediaRevealID == nil else { return }
+                    let visible = Set(recordings.map(\.id) + assets.map(\.id))
+                    if !selection.isSubset(of: visible) { clearMediaSelection() }
+                }
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 10) {
             scopeBar
             Group {
@@ -369,9 +410,6 @@ struct EditorMediaLibrary: View, Equatable {
             if selection.count == 1, let id = selection.first, recordings.contains(where: { $0.id == id }) {
                 insertRecording(id); return .handled
             }
-            if selection.isEmpty, let id = revealedRecordingID, recordings.contains(where: { $0.id == id }) {
-                insertRecording(id); return .handled
-            }
             guard selection.count == 1, let asset = assets.first(where: { selection.contains($0.id) }) else { return .ignored }
             place(asset)
             return .handled
@@ -396,21 +434,6 @@ struct EditorMediaLibrary: View, Equatable {
         }
         .onDisappear { editorStore.mediaLibraryHasKeyboardFocus = false; marquee.end(); monitor.returnToProgramme() }
         .onAppear { library.reload() }
-        .onChange(of: revealedRecordingID, initial: true) { _, id in
-            guard let id else { return }
-            selection = [id]
-            Task { @MainActor in
-                await Task.yield()
-                withAnimation(SpringMotion.standard) { proxy.scrollTo(id, anchor: .center) }
-            }
-        }
-        .onChange(of: scopeRaw) { _, _ in
-            clearMediaSelection(); hoveredID = nil
-            if scope == .library, filterRaw == "recording" { filterRaw = "" }
-        }
-        .onChange(of: filterRaw) { _, _ in clearMediaSelection() }
-        .onChange(of: query) { _, _ in clearMediaSelection() }
-        }
     }
 
     @ViewBuilder private var mediaItems: some View {
@@ -453,7 +476,7 @@ struct EditorMediaLibrary: View, Equatable {
     }
 
     private func clearMediaSelection() {
-        selection.removeAll(); editorStore.revealedRecordingID = nil; marquee.end()
+        selection.removeAll(); editorStore.mediaRevealID = nil; marquee.end()
         monitor.returnToProgramme()
     }
 
@@ -467,7 +490,7 @@ struct EditorMediaLibrary: View, Equatable {
                     let flags = NSEvent.modifierFlags
                     marquee.begin(at: drag.startLocation,
                         base: flags.contains(.shift) || flags.contains(.command) ? selection : [], frames: itemFrames)
-                    editorStore.revealedRecordingID = nil
+                    editorStore.mediaRevealID = nil
                     focused = true
                 }
                 let selected = marquee.update(to: drag.location)
@@ -601,7 +624,7 @@ struct EditorMediaLibrary: View, Equatable {
     private var searchField: some View {
         HStack(spacing: 6) {
             AppLineIcon(kind: .search, size: 12).foregroundStyle(EditorTheme.tertiaryText)
-            TextField(appLocalized("搜索素材"), text: $query).textFieldStyle(.plain).font(.appUI(size: 13))
+            TextField(appLocalized("搜索素材"), text: Binding(get: { query }, set: { query = $0; clearMediaSelection() })).textFieldStyle(.plain).font(.appUI(size: 13))
             if scope == .library {
                 Button { NSWorkspace.shared.activateFileViewerSelecting([library.folder]) } label: {
                     AppLineIcon(kind: .folder, size: 13).frame(width: 24, height: 24)
@@ -611,7 +634,7 @@ struct EditorMediaLibrary: View, Equatable {
                 .help(appLocalized("在访达中打开素材库文件夹"))
             }
             if !query.isEmpty {
-                Button { query = "" } label: {
+                Button { query = ""; clearMediaSelection() } label: {
                     EditorSymbol("xmark.circle.fill", size: 10).font(.system(size: 10)).foregroundStyle(EditorTheme.secondaryText)
                 }
                 .buttonStyle(.plain)
@@ -740,7 +763,7 @@ struct EditorMediaLibrary: View, Equatable {
 
     private func selectMedia(_ id: UUID) {
         focused = true
-        editorStore.revealedRecordingID = nil
+        editorStore.mediaRevealID = nil
         let flags = NSEvent.modifierFlags
         if NSApp.currentEvent?.type == .rightMouseDown || NSApp.currentEvent?.type == .rightMouseUp || flags.contains(.control) {
             if !selection.contains(id) { selection = [id] }
@@ -926,9 +949,7 @@ struct EditorMediaLibrary: View, Equatable {
     /// remove button, so nothing is ever one stray click from going.
     private func deleteSelection() {
         monitor.returnToProgramme()
-        if selection.isEmpty, let id = revealedRecordingID, recordings.contains(where: { $0.id == id }) {
-            editorStore.removeRecordingSource(id)
-        } else { removeSelection() }
+        removeSelection()
     }
 
     private func removeSelection(_ targets: Set<UUID>? = nil) {

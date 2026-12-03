@@ -23,6 +23,7 @@ final class EditorTimelineDerivedPresentationCache {
         let audio: [AudioClip]
         let subtitles: [SubtitleCue]
         let videos: [VideoClip]
+        var recordingNames: [UUID: String] = [:]
     }
     private var overlayKey: OverlayKey?
     /// Bumps whenever the overlay clip list is rebuilt.

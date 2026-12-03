@@ -236,6 +236,7 @@ extension AppModel {
     }
 
     func suspendLiveInputIndicators() {
+        microphoneInterruptionNotice.dismiss()
         guard purpose == .recording else { return }
         _ = captureDeviceLifecycle.begin(.camera)
         _ = captureDeviceLifecycle.begin(.microphone)

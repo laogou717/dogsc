@@ -46,15 +46,17 @@ Use the current timeline and `media_list` to discover project media. Consult pri
 - `audio_export` — writes the edited program audio (M4A, output time) if you prefer your own transcription.
 
 ## Making subtitles
-- 「识别字幕」按原话断句，保留口语、语气词和原意。只修正明确的识别错误；用户明确要求时才润色或改写。双语字幕只在 `secondary` 翻译。
-- 按原话分条。能独立表达的两句话即使连读也各写一条字幕，较长的句子在自然语意转折处拆开。每条用自己的字词范围，双语逐条翻译。原文的空格或逗号仅作线索。
+- 「识别字幕」保留原意和口语表达，省去只用来填停顿或习惯性收尾的语气词。转写中 `t` 是原话，有 `captionText` 的词按它生成字幕，空值表示略过。双语字幕按清理后的每条正文翻译到 `secondary`，跳过只有填充音的片段。保留有含义的感叹、答话和引用。确需保留被误判的词，可用 `text` 指定这一条的原话。
+- 按原话分条。能独立表达的两句话即使连读也各写一条字幕，较长的句子在自然语意转折处拆开。每条用自己的字词范围，双语逐条翻译。原文的空格或逗号仅作线索。转写结果中 `subtitleAlignment.breakBeforeWords` 列出的词必须另起一条，两侧分别翻译。
 - 按语境判断粗口，在字幕中省略或缩写，保留原录音和时序。
 - Run `audio_transcribe`, then `subtitles_set_from_words` with `analysisId` and inclusive
-  `from`/`to` token IDs. Omit `text` to use the transcript wording. Use `subtitles_update_text`
-  for specific recognition errors. Optional `start`/`end` override waveform-aligned cue edges.
+  `from`/`to` token IDs. Omit `text` to use the cleaned transcript wording. Use `subtitles_update_text`
+  for specific recognition errors. Omit `start`/`end` for automatic timing. Use these only for a requested timing edit. A start override can delay a word-timed cue.
   If validation fails, correct the reported cue and retry with word IDs.
-- 按剪后的语境和节奏判断间隙。连续口播中只会闪空的短间隙默认补齐，跨剪接点也一样。在前条设 `holdToNext: true` 并省略其 `end`，让它显示到后条实际开口。需要留白时保留间隙。
-- 主轨和字幕写完后，用 `subtitles_get` 读回最终字幕，逐条检查是否仍有合并的句子，逐对检查间隙（写入结果也有 `gaps`）。拆开漏分的句子，补齐会闪空的间隙。
+- 先按每条实际开口确定起点，再补显示间隙。需要连续显示时给前条设 `holdToNext: true` 并省略其 `end`，前条可一直显示到后条开口，跨剪接点和长停顿同样适用。补空只延长前条结尾。需要留白时设为 `false`。
+- 生成和校字后，用 `subtitles_get` 按时间顺序复核全片。长片分批核对到最后一条。把每条原文、译文和前后句对照，再核对对应词的开口时间和 `gaps`。工具的 `segmentationReview` 标出长行、句内标点或中文间空格供优先检查；其余字幕也要读。遇到起点过早、时长可疑或疑似漏拆的条目，用 `audio_analyze_edits` 查询该条所在的成片时段，带上前后词和波形再定切点。
+- 即使连读时没有静音或标点，完整陈述之后的补充说明也可以单独成条。拆分后的每条字幕从其首个保留词的实际起音开始显示。列举、专名和数字按语义保留。
+- 发现漏拆时，用 `subtitles_set_from_words` 提交分开的词范围、各自译文，并保留其余已核对的分句。读回检查新生成的两条字幕及共同切点。只改错字时才用 `subtitles_update_text`；给文字加空格不会产生新字幕。
 - Default appearance: `fontScale: 0.03`, `backgroundOpacity: 1`, `bottomMargin: 0.05`, no entrance
   animation. Existing custom styling is preserved.
 - Keep the default caption backplate fully opaque (`backgroundOpacity: 1`) during packaging;
@@ -64,7 +66,7 @@ Use the current timeline and `media_list` to discover project media. Consult pri
 ## Correcting existing subtitles
 Read `subtitles_get`, then use `subtitles_update_text` with the target cue IDs and corrected `text`
 or `secondary`. Keep the rest of each line as spoken. Cue times, lengths and neighboring captions stay unchanged.
-To close a display gap in existing captions, use `timeline_update` on the preceding cue with
+For a requested hold across a display gap in existing captions, use `timeline_update` on the preceding cue with
 `timing.duration` equal to the next cue's start minus the preceding cue's start.
 For speech-alignment corrections, use a fresh transcript and its token ranges. `subtitles_align_to_speech`
 refines measured silence inside existing cue edges. Use `subtitles_set` only when the user supplies

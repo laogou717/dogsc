@@ -23,26 +23,44 @@ struct SpeechAcousticEvidence: Sendable {
     let pauseGroups: [PauseGroup]
 
     init(activity: SpeechActivity, regions: [SpeechEditAnalysis.Region]) throws {
+        let ranges = regions.enumerated().compactMap { index, region in
+            region.audible ? (index, region.start, region.end) : nil
+        }
+        try self.init(activity: activity, ranges: ranges, forSubtitles: false)
+    }
+
+    /// Captions follow the rendered voice mix across edit points. A quiet clip
+    /// can contain only room tone, so its own peak is a poor reference for speech.
+    init(subtitleActivity activity: SpeechActivity) throws {
+        try self.init(activity: activity, ranges: [(0, 0, activity.duration)], forSubtitles: true)
+    }
+
+    private init(activity: SpeechActivity, ranges: [(Int, Double, Double)], forSubtitles: Bool) throws {
         self.activity = activity
         var result: [Quiet] = []
         let step = activity.frameDuration
-        for (regionID, region) in regions.enumerated() where region.audible {
+        for (regionID, start, end) in ranges {
             try Task.checkCancellation()
-            let lo = max(0, min(activity.levels.count, Int(ceil(region.start / step))))
-            let hi = max(lo, min(activity.levels.count, Int(floor(region.end / step))))
+            let lo = max(0, min(activity.levels.count, Int(ceil(start / step))))
+            let hi = max(lo, min(activity.levels.count, Int(floor(end / step))))
             var first: Int?
             var quietThreshold: Float = -65
             var threshold: Float = -65
-            let block = max(Int(2 / step), 1)
+            let block = max(Int((forSubtitles ? 1 : 2) / step), 1)
+            let context = forSubtitles ? Int(2.5 / step) : block
             for i in lo..<hi {
                 if (i - lo).isMultiple(of: block) {
                     try Task.checkCancellation()
-                    let window = activity.levels[max(lo, i - block)..<min(hi, i + 2 * block)].sorted()
+                    let window = activity.levels[max(lo, i - context)..<min(hi, i + block + context)].sorted()
                     let floor = window[Int(Double(window.count - 1) * 0.15)]
                     let peak = window[Int(Double(window.count - 1) * 0.9)]
                     // Without local contrast, energy alone cannot identify
                     // room tone as silence. Digital silence is still visible.
-                    threshold = peak - floor >= 10 ? max(-65, min(floor + 6, peak - 14)) : -65
+                    if forSubtitles {
+                        threshold = peak - floor >= 12 ? max(-65, min(-38, floor + 10, peak - 10)) : -65
+                    } else {
+                        threshold = peak - floor >= 10 ? max(-65, min(floor + 6, peak - 14)) : -65
+                    }
                 }
                 if activity.levels[i] <= threshold {
                     if first == nil { first = i; quietThreshold = threshold }
@@ -55,7 +73,7 @@ struct SpeechAcousticEvidence: Sendable {
                 }
             }
             if let a = first, Double(hi - a) * step >= 0.04 {
-                result.append(Quiet(start: Double(a) * step, end: min(region.end, Double(hi) * step),
+                result.append(Quiet(start: Double(a) * step, end: min(end, Double(hi) * step),
                                     region: regionID, thresholdDB: quietThreshold))
             }
         }

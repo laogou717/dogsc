@@ -35,6 +35,7 @@ enum OverlayVideoSource {
             }
             if let end = ends[path] {
                 clip.sourceFileEnd = end
+                if clip.isFreezeFrame { result.append(clip); continue }
                 guard clip.sourceStart < end else { empty += 1; continue }
                 if clip.sourceEnd > end + VideoClip.sourceTimeTolerance {
                     clip.timing.duration = (end - clip.sourceStart) / clip.playbackRate

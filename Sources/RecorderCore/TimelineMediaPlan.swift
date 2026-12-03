@@ -45,6 +45,7 @@ public struct TimelineMediaSlice: Equatable, Identifiable, Sendable {
         // timestamp that is a few ulps below a Double-authored cut to the next
         // slice. Clamp that representation-only delta to the slice start so a
         // second strict comparison cannot turn the selected slice into a gap.
+        if media?.stillRole != nil { return 0 }
         let elapsed = max(time - outputStart, 0)
         return sourceStart + elapsed * sourceTimeScale
     }

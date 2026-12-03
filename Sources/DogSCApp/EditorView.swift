@@ -675,7 +675,7 @@ struct EditorView: View {
                 EditorLibraryPanel.remember(.media)
                 UserDefaults.standard.set("project", forKey: "editor.mediaLibrary.scope")
                 UserDefaults.standard.set("recording", forKey: "editor.mediaLibrary.filter")
-                editorStore.revealedRecordingID = id
+                editorStore.mediaRevealID = id
                 if !showsLibraryPanel { performWorkspaceReflow { showsLibraryPanel = true } }
             }
             editorStore.requestRecordingImports = { urls, time in prepareRecordingImports(urls, at: time) }
@@ -885,7 +885,7 @@ struct EditorView: View {
             workspaceCanvas.crop = .full
         }
         let stageSourceSize = isCropping
-            ? (cropSourceID.flatMap { mediaSession.sourceDisplaySize(for: $0) } ?? mediaSession.primarySourceDisplaySize)
+            ? mediaSession.cropDisplaySize(sourceID: cropSourceID, segmentID: EditorCropScope.shared.segmentID)
             : mediaSession.primarySourceDisplaySize
         let targetRatio = EditorWorkspaceGeometry.aspectRatio(canvas: workspaceCanvas, sourceSize: stageSourceSize)
         let aspectInput = EditorStageAspectInput(
@@ -944,9 +944,9 @@ struct EditorView: View {
         ratio: CGFloat,
         transientAspect: CGFloat?
     ) -> some View {
-        let availableWidth = max(size.width - inset * 2, 160)
+        let availableWidth = max(size.width - inset * 2, 0)
         let availableHeight = max(size.height - inset * 2 - barHeight - barGap, 120)
-        let canvasWidth = min(availableWidth, availableHeight * ratio)
+        let canvasWidth = min(max(availableWidth, 160), availableHeight * ratio)
         let canvasHeight = canvasWidth / ratio
         return ZStack {
             EditorTheme.stage
@@ -1038,7 +1038,7 @@ struct EditorView: View {
                     }
                 }
                 .frame(width: canvasWidth, height: EditorCanvasBarMetrics.progressHitHeight)
-                canvasBar(width: max(canvasWidth, min(availableWidth, 560)))
+                canvasBar(canvasWidth: canvasWidth, availableWidth: availableWidth)
                     .firstUseTourTarget("editor.canvasbar", in: .editor, highlight: .rounded(EditorInterfaceRadius.group))
                     .zIndex(1)
             }
@@ -1252,64 +1252,58 @@ struct EditorView: View {
     /// left group, so the playhead stays reachable while framing. Previewing a
     /// bin file swaps all three: the one bar under the monitor always drives
     /// whatever the monitor is showing.
-    private func canvasBar(width: CGFloat) -> some View {
-        ZStack {
-            if let previewing = assetMonitor.previewing, !isCropping {
-                previewBar(previewing: previewing)
-            } else {
-                programmeBar
-            }
-        }
-        .frame(width: width, height: EditorCanvasBarMetrics.height)
-        .transaction(value: isCropping) { $0.animation = nil }
-    }
-
-    /// The same three groups, for the file in the monitor.
-    private func previewBar(previewing: EditorAssetMonitor.Previewing) -> some View {
-        ZStack {
-            HStack(spacing: 2) {
-                EditorAssetPreviewBarLeading(previewing: previewing)
-                Spacer(minLength: 0)
-            }
-            EditorAssetPreviewBarCenter(playback: assetMonitor.playback)
-            HStack(spacing: 10) {
-                Spacer(minLength: 0)
-                EditorAssetPreviewBarTrailing(playback: assetMonitor.playback) {
-                    assetMonitor.returnToProgramme()
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var programmeBar: some View {
-        ZStack {
-            HStack(spacing: 2) {
-                previewControls
-                if !isCropping {
-                    EditorActionMenu(title: "添加到画面", items: [
-                        .action("柔化或突出", systemImage: "camera.metering.spot") { addMosaicAtPlayhead() },
-                        .action("导入贴图…", systemImage: "photo.badge.plus") { addStickerAtPlayhead() },
-                        .action("粘贴图片", systemImage: "doc.on.clipboard", isEnabled: canPasteOverlayImage) { addPastedSticker() }
-                    ]) {
-                        EditorMonitorBarButtonSurface(accessibilityTitle: "添加到画面") {
-                            HStack(spacing: 6) {
-                                AppLineIcon(kind: .plus, size: 16)
-                                Text("添加")
+    private func canvasBar(canvasWidth: CGFloat, availableWidth: CGFloat) -> some View {
+        let layout = EditorMonitorBarLayout(canvasWidth: canvasWidth, availableWidth: availableWidth)
+        return ScrollView(.horizontal) {
+            Group {
+                if let previewing = assetMonitor.previewing, !isCropping {
+                    layout {
+                        EditorAssetPreviewBarLeading(previewing: previewing)
+                        HStack(spacing: 0) {
+                            // Still images leave the transport slot empty.
+                            EditorAssetPreviewBarCenter(playback: assetMonitor.playback)
+                        }
+                        EditorAssetPreviewBarTrailing(playback: assetMonitor.playback) {
+                            assetMonitor.returnToProgramme()
+                        }
+                    }
+                } else {
+                    layout {
+                        programmeBarLeading
+                        transportButtons
+                        HStack(spacing: 10) {
+                            transportTime
+                            if !isCropping {
+                                EditorPreviewQualityToggle(mode: $previewResolutionMode)
                             }
                         }
                     }
-                    .disabled(mediaSession.outputDuration <= 0)
                 }
-                Spacer(minLength: 0)
             }
-            transportButtons
-            HStack(spacing: 10) {
-                Spacer(minLength: 0)
-                transportTime
-                if !isCropping {
-                    EditorPreviewQualityToggle(mode: $previewResolutionMode)
+            .frame(minWidth: availableWidth)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .frame(width: availableWidth, height: EditorCanvasBarMetrics.height)
+        .transaction(value: isCropping) { $0.animation = nil }
+    }
+
+    private var programmeBarLeading: some View {
+        HStack(spacing: 2) {
+            previewControls
+            if !isCropping {
+                EditorActionMenu(title: "添加到画面", items: [
+                    .action("柔化或突出", systemImage: "camera.metering.spot") { addMosaicAtPlayhead() },
+                    .action("导入贴图…", systemImage: "photo.badge.plus") { addStickerAtPlayhead() },
+                    .action("粘贴图片", systemImage: "doc.on.clipboard", isEnabled: canPasteOverlayImage) { addPastedSticker() }
+                ]) {
+                    EditorMonitorBarButtonSurface(accessibilityTitle: "添加到画面") {
+                        HStack(spacing: 6) {
+                            AppLineIcon(kind: .plus, size: 16)
+                            Text("添加")
+                        }
+                    }
                 }
+                .disabled(mediaSession.outputDuration <= 0)
             }
         }
     }
@@ -1358,14 +1352,19 @@ struct EditorView: View {
     }
 
     private var transportTime: some View {
-        HStack(spacing: 4) {
-            NativePlaybackTimeView(playbackController: playbackController)
-                .frame(width: 70, height: 20)
-            Text("/ " + Self.transportTimestamp(mediaSession.outputDuration))
-                .font(.system(size: 14, weight: .medium, design: .monospaced))
+        let duration = Self.transportTimestamp(mediaSession.outputDuration)
+        return HStack(spacing: 4) {
+            // Reserve enough digits for the whole programme without laying out the bar on each tick.
+            Text(duration)
+                .hidden()
+                .fixedSize()
+                .frame(minWidth: 70, minHeight: 20)
+                .overlay { NativePlaybackTimeView(playbackController: playbackController) }
+            Text("/ " + duration)
                 .foregroundStyle(EditorTheme.tertiaryText)
                 .fixedSize()
         }
+        .font(.system(size: 14, weight: .medium, design: .monospaced))
     }
 
     static func transportTimestamp(_ time: TimeInterval) -> String {
@@ -1682,7 +1681,7 @@ struct EditorView: View {
                 previewResolutionMode: $previewResolutionMode,
                 isCropping: cropPresentation.canvasMode == .cropEditor,
                 isSplitterResizing: isWorkspaceReflowing,
-                cropDraft: cropDraftBinding,
+                cropDraft: cropDraftBinding, cropSourceID: cropSourceID,
                 wallpaperURLResolver: context.wallpaperURL,
                 projectAssetURLResolver: context.projectAssetURL,
                 assetRootURL: hostActions.projectPackageURL(),

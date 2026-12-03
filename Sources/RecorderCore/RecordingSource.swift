@@ -150,7 +150,7 @@ public extension ProjectTimeline {
     mutating func setSegmentCrop(_ crop: NormalizedCrop?, forSegmentID id: UUID) -> Bool {
         guard case var .edited(segments) = sourceSequence,
               let index = segments.firstIndex(where: { $0.id == id }),
-              segments[index].media == nil else { return false }
+              segments[index].media?.imagePath == nil, segments[index].media?.motionPath == nil else { return false }
         segments[index].crop = crop?.clamped()
         sourceSequence = .edited(segments)
         return true

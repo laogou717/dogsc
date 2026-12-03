@@ -730,7 +730,7 @@ enum ProjectReducer {
 final class EditorStore: ObservableObject {
     /// EDT-054: places a bin asset at the playhead; installed by EditorView,
     /// which owns playback time, media duration and project file import.
-    @Published var revealedRecordingID: UUID?
+    @Published var mediaRevealID: UUID?
     /// Library keyboard commands must not delete/copy the last timeline selection.
     var mediaLibraryHasKeyboardFocus = false
     var isRemovingProjectMedia = false

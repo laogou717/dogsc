@@ -52,6 +52,14 @@ final class ImmediateCameraPreviewFrameSink: @unchecked Sendable {
         lock.unlock()
     }
 
+    func detach(_ previous: AVSampleBufferVideoRenderer) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard renderer === previous else { return }
+        renderer = nil
+        pendingFrame = nil
+    }
+
     func enqueue(_ sampleBuffer: CMSampleBuffer) {
         var shouldScheduleDrain = false
         lock.lock()
@@ -95,16 +103,12 @@ final class ImmediateCameraPreviewFrameSink: @unchecked Sendable {
         _ sampleBuffer: CMSampleBuffer,
         using renderer: AVSampleBufferVideoRenderer
     ) {
-        if renderer.status == .failed {
-            renderer.flush(removingDisplayedImage: false, completionHandler: nil)
-            return
+        if renderer.requiresFlushToResumeDecoding || renderer.status == .failed {
+            renderer.flush()
         }
-        // This is a real-time source, not an offline producer that can pause
-        // until the renderer drains. Apple's AVQueuedSampleBufferRendering
-        // contract explicitly permits enqueueing while `isReady` is false;
-        // DisplayImmediately makes this newest image replace every previously
-        // enqueued image. Dropping the newest frame here retained an older
-        // pending frame and made the live camera preview visibly lag behind.
+        // WindowServer can stop consuming images during a Space animation.
+        // Do not exhaust the camera or beauty processor's IOSurface pool.
+        guard renderer.isReadyForMoreMediaData else { return }
         // The recording writer may still be consuming the capture sample on
         // its own queue. Sample attachment dictionaries are mutable, so never
         // add a renderer-only flag to that shared object concurrently. A
@@ -206,6 +210,7 @@ final class CameraPreviewWindowController {
 
     func hide() {
         presentationGeneration += 1
+        (panel?.contentView as? CameraPreviewSurface)?.suspendPreview()
         panel?.orderOut(nil)
     }
 
@@ -271,7 +276,7 @@ final class CameraPreviewWindowController {
         panel.animationBehavior = .none
         panel.hidesOnDeactivate = false
         panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .ignoresCycle]
         panel.sharingType = .readOnly
         panel.isMovableByWindowBackground = true
         let surface = CameraPreviewSurface(
@@ -356,8 +361,8 @@ private final class CameraPreviewPanel: NSPanel {
 
 private final class CameraPreviewSurface: NSView {
     var mirrored = true
-    private let frameSink: ImmediateCameraPreviewFrameSink
-    private let previewLayer: AVSampleBufferDisplayLayer
+    private let previewDisplay: LiveCameraPreviewDisplay
+    private var previewLayer: CALayer { previewDisplay.container }
     private let statusView = NSView()
     private let statusSpinner = NSProgressIndicator()
     private let statusTitle = NSTextField(labelWithString: "")
@@ -379,8 +384,7 @@ private final class CameraPreviewSurface: NSView {
         frame frameRect: NSRect,
         frameSink: ImmediateCameraPreviewFrameSink
     ) {
-        self.frameSink = frameSink
-        previewLayer = AVSampleBufferDisplayLayer()
+        previewDisplay = LiveCameraPreviewDisplay(sink: frameSink, gravity: .resizeAspectFill)
         super.init(frame: frameRect)
         wantsLayer = true
         layer = CALayer()
@@ -393,8 +397,6 @@ private final class CameraPreviewSurface: NSView {
         apertureBorderLayer.strokeColor = NSColor.white.withAlphaComponent(0.22).cgColor
         apertureBorderLayer.lineWidth = 1
         layer?.addSublayer(apertureBorderLayer)
-        previewLayer.videoGravity = .resizeAspectFill
-        frameSink.attach(previewLayer.sampleBufferRenderer)
         videoClipLayer.masksToBounds = true
         videoClipLayer.cornerCurve = .circular
         videoClipLayer.addSublayer(previewLayer)
@@ -427,6 +429,10 @@ private final class CameraPreviewSurface: NSView {
         }
     }
 
+    func suspendPreview() {
+        previewDisplay.observe(nil)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -439,10 +445,8 @@ private final class CameraPreviewSurface: NSView {
 
     func releaseResources() {
         statusSpinner.stopAnimation(nil)
-        previewLayer.stopRequestingMediaData()
-        previewLayer.flushAndRemoveImage()
+        previewDisplay.observe(nil)
         previewLayer.removeFromSuperlayer()
-        frameSink.attach(nil)
     }
 
     required init?(coder: NSCoder) {
@@ -452,7 +456,7 @@ private final class CameraPreviewSurface: NSView {
     override var mouseDownCanMoveWindow: Bool { true }
 
     func showConnecting(deviceName: String) {
-        previewLayer.flushAndRemoveImage()
+        suspendPreview()
         statusTitleKey = "正在连接"
         statusTitle.stringValue = appLocalized(statusTitleKey)
         statusDeviceName.stringValue = deviceName
@@ -463,6 +467,7 @@ private final class CameraPreviewSurface: NSView {
     }
 
     func showDisconnected(deviceName: String) {
+        suspendPreview()
         statusTitleKey = "设备已断开"
         statusTitle.stringValue = appLocalized(statusTitleKey)
         statusDeviceName.stringValue = deviceName
@@ -473,6 +478,7 @@ private final class CameraPreviewSurface: NSView {
     }
 
     func showPreview() {
+        previewDisplay.observe(window)
         statusSpinner.stopAnimation(nil)
         statusView.isHidden = true
         needsLayout = true
@@ -518,7 +524,6 @@ private final class CameraPreviewSurface: NSView {
         case .roundedSquare: videoClipLayer.cornerRadius = 42
         case .sourceAspect: videoClipLayer.cornerRadius = min(28, min(aperture.width, aperture.height) * 0.16)
         }
-        previewLayer.videoGravity = .resizeAspectFill
         previewLayer.bounds = CGRect(origin: .zero, size: viewport.size)
         previewLayer.position = CGPoint(x: viewport.midX, y: viewport.midY)
         let sourceWidth = Int(sourceSize?.width ?? 0)

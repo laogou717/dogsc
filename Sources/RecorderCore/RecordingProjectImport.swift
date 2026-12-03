@@ -95,6 +95,10 @@ public enum RecordingProjectImport {
                 throw ProjectTimelineEditingError.invalidSourceSequence
             }
             var media = resolved.media
+            if case var .video(origin) = media?.overlayOrigin, let oldID = origin.recordingSourceID {
+                origin.recordingSourceID = sourceIDs[oldID]
+                media?.overlayOrigin = .video(origin)
+            }
             if media?.screenAppearance == nil { media?.screenAppearance = ScreenCardAppearance(canvas: imported.canvas) }
             segments.append(RecordingSegment(id: id, sourceStart: resolved.sourceStart,
                 sourceDuration: resolved.sourceDuration, playbackRate: resolved.playbackRate,
@@ -140,6 +144,9 @@ public enum RecordingProjectImport {
         edits.animationClips = shifted(edits.animationClips, timing: \.timing, id: \.id, by: time)
         edits.audioClips = shifted(edits.audioClips, timing: \.timing, id: \.id, by: time)
         edits.videoClips = shifted(edits.videoClips, timing: \.timing, id: \.id, by: time)
+        for index in edits.videoClips.indices {
+            edits.videoClips[index].recordingSourceID = edits.videoClips[index].recordingSourceID.flatMap { sourceIDs[$0] }
+        }
         edits.isolateCopiedVideoAudio(ids: Set(segmentIDs.values).union(edits.videoClips.map(\.id)).union(edits.audioClips.map(\.id)))
         edits.subtitleCues = shifted(edits.subtitleCues, timing: \.timing, id: \.id, by: time)
         edits.mediaAssets = edits.mediaAssets.map { var a = $0; a.id = UUID(); return a }

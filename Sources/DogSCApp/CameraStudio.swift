@@ -329,8 +329,13 @@ private struct CameraStudioView: View {
             }
             .disabled(model.phase != .setup)
             .accessibilityValue(model.configuration.microphoneDeviceName ?? appLocalized("关闭"))
-            StudioMicrophoneMeter(meter: model.microphoneInputLevel,
-                                  active: model.configuration.recordsMicrophone && !model.isRecordingPaused)
+            if recording, let warning = model.microphoneInterruption {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(EditorTheme.destructiveText)
+                    .help(warning).accessibilityLabel(warning)
+            } else {
+                StudioMicrophoneMeter(meter: model.microphoneInputLevel,
+                                      active: model.configuration.recordsMicrophone && !model.isRecordingPaused)
+            }
         }
     }
 }

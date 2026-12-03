@@ -16,7 +16,18 @@ final class AppUpdateController: ObservableObject {
     @Published private(set) var isReady = false
     @Published private(set) var automaticallyChecksForUpdates = false
 
-    private var updaterController: SPUStandardUpdaterController?
+    @Published private(set) var statusMessage: String?
+    @Published private(set) var isChecking = false
+
+    private var updater: SPUUpdater?
+    private lazy var userDriver = AppUpdateUserDriver(currentVersion: shortVersion) { [weak self] status, checking in
+        self?.statusMessage = status
+        self?.isChecking = checking
+    }
+    private var shortVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+    }
+    var canPreview: Bool { Bundle.main.bundleIdentifier == "cn.laogou.dogsc.dev" }
     private var didStart = false
 
     private init() {}
@@ -26,13 +37,10 @@ final class AppUpdateController: ObservableObject {
     }
 
     var currentVersionDescription: String {
-        let version = Bundle.main.object(
-            forInfoDictionaryKey: "CFBundleShortVersionString"
-        ) as? String ?? "—"
         let build = Bundle.main.object(
             forInfoDictionaryKey: "CFBundleVersion"
         ) as? String ?? "—"
-        return String(format: appLocalized("%@（%@）"), version, build)
+        return String(format: appLocalized("%@（%@）"), shortVersion, build)
     }
 
     var availabilityDescription: String {
@@ -49,28 +57,42 @@ final class AppUpdateController: ObservableObject {
         didStart = true
         guard isFormalRelease else { return }
 
-        let controller = SPUStandardUpdaterController(
-            startingUpdater: true,
-            updaterDelegate: nil,
-            userDriverDelegate: nil
-        )
-        updaterController = controller
-        automaticallyChecksForUpdates = controller.updater.automaticallyChecksForUpdates
-        isReady = true
+        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: userDriver, delegate: nil)
+        do {
+            try updater.start()
+            self.updater = updater
+            automaticallyChecksForUpdates = updater.automaticallyChecksForUpdates
+            isReady = true
+        } catch {
+            statusMessage = error.localizedDescription
+        }
     }
 
     func checkForUpdates() {
         guard isFormalRelease else { return }
         startIfEligible()
-        guard let updaterController else { return }
-        NSApplication.shared.activate(ignoringOtherApps: true)
-        updaterController.checkForUpdates(nil)
+        if isChecking {
+            userDriver.cancelCheck()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            updater?.checkForUpdates()
+        }
+    }
+
+    func previewUpdate() {
+        guard canPreview else { return }
+        let dialog = userDriver.dialog
+        let notes = Bundle.main.url(forResource: "UpdatePreview", withExtension: "md")
+            .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        let close: () -> Void = { [weak dialog] in dialog?.dismiss() }
+        dialog.show(.init(title: "发现新版本", version: "\(AppIdentity.displayName) · \(shortVersion)",
+                          notes: notes, secondary: .init("稍后", close), primary: .init("立即更新", close)))
     }
 
     func setAutomaticallyChecksForUpdates(_ enabled: Bool) {
         guard isFormalRelease else { return }
         startIfEligible()
-        updaterController?.updater.automaticallyChecksForUpdates = enabled
+        updater?.automaticallyChecksForUpdates = enabled
         automaticallyChecksForUpdates = enabled
     }
 }

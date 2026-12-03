@@ -113,8 +113,8 @@ final class EditorCropScope: ObservableObject {
     /// current scope names.
     func crop(in store: EditorStore, sourceID: UUID?) -> NormalizedCrop {
         if isSegmentOnly, let segmentID,
-           let crop = store.previewProject.timeline.recordingSegment(id: segmentID)?.crop {
-            return crop
+           let segment = store.previewProject.timeline.recordingSegment(id: segmentID) {
+            return store.previewProject.resolvedCrop(for: segment)
         }
         return sourceID.flatMap { store.previewProject.source($0)?.crop } ?? .full
     }

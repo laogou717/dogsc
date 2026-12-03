@@ -37,10 +37,13 @@ struct AppAboutSettingsView: View {
                     .disabled(!updateController.isFormalRelease)
                     .accessibilityLabel(appLocalized("自动检查更新"))
                 }
-                SettingsRow("检查更新", detail: updateController.isFormalRelease ? nil : "开发版不检查更新", last: true) {
-                    Button(appLocalized("立即检查")) { updateController.checkForUpdates() }
+                SettingsRow("检查更新", detail: updateController.canPreview ? "开发版仅预览，不会安装更新" : updateController.statusMessage, last: true) {
+                    Button(appLocalized(updateController.canPreview ? "预览更新弹窗" : (updateController.isChecking ? "取消" : "立即检查"))) {
+                        if updateController.canPreview { updateController.previewUpdate() }
+                        else { updateController.checkForUpdates() }
+                    }
                         .buttonStyle(.appSheet)
-                        .disabled(!updateController.isFormalRelease || !updateController.isReady)
+                        .disabled(!updateController.canPreview && !updateController.isReady)
                 }
             }
             SettingsGroup {

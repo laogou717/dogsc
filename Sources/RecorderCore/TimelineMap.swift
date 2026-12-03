@@ -173,7 +173,7 @@ public struct TimelineMap: Equatable, Sendable {
                   segment.sourceEnd.isFinite else {
                 throw TimelineMapError.invalidSegment(segment.id)
             }
-            guard let availableDuration = segment.media?.fileDuration ?? sourceDurations[segment.resolvedSourceID],
+            guard let availableDuration = segment.media?.editableDuration ?? sourceDurations[segment.resolvedSourceID],
                   availableDuration.isFinite, availableDuration > 0,
                   segment.sourceStart < availableDuration,
                   segment.sourceEnd <= availableDuration + epsilon else {

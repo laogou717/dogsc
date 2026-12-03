@@ -75,6 +75,14 @@ extension EditorMediaSession {
         return plan.timelineMap.sourcePosition(atOutputTime: EditorPlaybackClockPolicy.frameLookupTime(outputTime, duration: plan.outputDuration))?.sourceID
     }
 
+    func cropDisplaySize(sourceID: UUID?, segmentID: UUID?) -> CGSize {
+        if let sourceID, let size = sourceDisplaySize(for: sourceID) { return size }
+        if let segmentID, let prepared,
+           let media = prepared.plan.timelineMap.segments.first(where: { $0.id == segmentID })?.media,
+           let size = prepared.composition.insertedSources[media.path]?.displaySize { return size }
+        return primarySourceDisplaySize
+    }
+
     func sourceDisplaySize(for sourceID: UUID) -> CGSize? {
         prepared?.composition.recordingSources[sourceID]?.screen.displaySize
     }

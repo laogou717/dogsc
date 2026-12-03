@@ -435,7 +435,7 @@ public struct FrameVideoScene: Equatable, Sendable {
     public init(clip: VideoClip, at time: TimeInterval) {
         id = clip.id
         sourcePath = clip.sourcePath
-        let mapped = clip.sourceStart + max(time - clip.timing.startTime, 0) * clip.playbackRate
+        let mapped = clip.isFreezeFrame ? 0 : clip.sourceStart + max(time - clip.timing.startTime, 0) * clip.playbackRate
         // A valid half-open tail can round onto the exclusive source boundary.
         if let end = clip.sourceFileEnd, mapped >= end, mapped <= end + VideoClip.sourceTimeTolerance {
             sourceTime = end.nextDown
@@ -1235,7 +1235,7 @@ public enum FrameSceneEvaluator {
         var presentedScreen = screen
         if cameraOnly { presentedScreen.opacity = 0 }
         if let inserted {
-            presentedScreen.sourceCrop = boundary.segment?.sceneStyle?.canvas.crop ?? .full
+            presentedScreen.sourceCrop = sourceProject.resolvedCrop(for: boundary.segment)
             presentedScreen.mosaics = []
             presentedScreen.focusEffect = nil
             presentedScreen.fillsFrame = inserted.imagePath == nil

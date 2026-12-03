@@ -518,7 +518,7 @@ extension EditorTimelineView {
             inspect: { item in recordingDropPreview.begin(item: item,
                 project: editorStore.project, durations: sourceDurations) },
             update: updateMediaDrop, exit: clearMediaDrop,
-            prepare: { point in prepareMediaDrop(at: point, width: width, duration: duration) },
+            prepare: { point, isRecording in prepareMediaDrop(at: point, width: width, duration: duration, isRecording: isRecording) },
             failed: { onError(appLocalized("无法读取拖入的素材，请重新拖入。")) }
         ))
         .onDisappear { clearMediaDrop() }
@@ -1516,7 +1516,7 @@ struct InsertedMediaFilmstrip: View {
                         let origin = CGFloat(index) * tile
                         InsertedMediaFrame(
                             media: media,
-                            time: sourceStart + sourceDuration * (Double(index) + 0.5) / Double(count),
+                            time: media.stillRole != nil ? 0 : sourceStart + sourceDuration * (Double(index) + 0.5) / Double(count),
                             // Tiles under the playhead's neighbourhood render
                             // first; the rest wait for the window to settle.
                             isEnabled: isEnabled

@@ -19,9 +19,6 @@ extension EditorView {
 
     func beginCrop(sourceID requestedSourceID: UUID? = nil) {
         guard cropPresentation.permits(.beginCrop) else { return }
-        // Cropping takes over the monitor and its bar, so a bin preview has
-        // to let go of both before the session starts.
-        EditorAssetMonitor.shared.returnToProgramme()
         playbackController.endHoverPreview()
         playbackController.pause()
         guard let map = try? TimelineMap(sourceSequence: editorStore.project.timeline.sourceSequence,
@@ -29,26 +26,46 @@ extension EditorView {
         let now = playbackController.latestOutputTime
         let time = EditorPlaybackClockPolicy.frameLookupTime(now, duration: map.outputDuration)
         let current = map.segment(atOutputTime: time)
+        let inserted = requestedSourceID == nil && current?.media?.imagePath == nil && current?.media?.motionPath == nil
+            ? current.flatMap { $0.media == nil ? nil : $0 } : nil
         let candidates = map.segments.filter { $0.media == nil && (requestedSourceID == nil || $0.sourceID == requestedSourceID) }
-        guard let target = candidates.first(where: { $0.id == current?.id }) ?? candidates.min(by: {
+        guard let target = inserted ?? candidates.first(where: { $0.id == current?.id }) ?? candidates.min(by: {
             min(abs($0.outputStart - now), abs($0.outputEnd - now)) < min(abs($1.outputStart - now), abs($1.outputEnd - now))
         }) else { return }
-        cropSourceID = target.sourceID
         if target.id != current?.id {
-            playbackController.seek(to: target.outputStart + min(0.05, target.outputDuration / 2))
+            playbackController.seek(to: target.outputStart + min(0.05, target.outputDuration / 2), loadsPausedFrame: false)
         }
-        // 裁切期间检查器由裁切面板接管，完成/取消后选择回到屏幕初始状态，
-        // 都落在合并后的"画面"页，无需在此预设页签。
-        EditorCropAspectLock.shared.beginSession()
-        // Reopen in the scope the clip is already in, so confirming a session
-        // the user only looked at cannot silently widen or narrow it.
-        EditorCropScope.shared.begin(
-            segmentID: target.id,
-            occurrences: editorStore.project.segmentCount(forSourceID: target.sourceID),
-            isSegmentOnly: editorStore.project.timeline.recordingSegment(id: target.id)?.crop != nil
-        )
-        WindowAppearanceTransition.crossfade(editorWindow, waitsForPreviewFrame: true) {
+        func enterCrop() {
+            EditorAssetMonitor.shared.returnToProgramme()
+            cropSourceID = target.media == nil ? target.sourceID : nil
+            EditorCropAspectLock.shared.beginSession()
+            EditorCropScope.shared.begin(
+                segmentID: target.id,
+                occurrences: target.media == nil ? editorStore.project.segmentCount(forSourceID: target.sourceID) : 1,
+                isSegmentOnly: target.media != nil || editorStore.project.timeline.recordingSegment(id: target.id)?.crop != nil
+            )
             editorStore.beginInteraction(tool: .crop, selection: .crop, commandScope: .project)
+        }
+
+        if playbackController.cropStill(for: target.id) != nil {
+            enterCrop()
+            return
+        }
+        // Pausing playback or choosing a different recording can require a decode.
+        // Keep the programme visible until that frame can appear with its handles.
+        let seek = playbackController.seekToken
+        let generation = editorStore.recordingImportGeneration
+        let selection = editorStore.selection
+        let project = editorStore.project
+        playbackController.refreshPausedFrames(at: playbackController.latestOutputTime)
+        let decode = playbackController.pausedFrameTask
+        Task { @MainActor in
+            await decode?.value
+            guard !Task.isCancelled, decode?.isCancelled != true,
+                  playbackController.seekToken == seek, !playbackController.isPlaying,
+                  editorStore.recordingImportGeneration == generation, editorStore.project == project,
+                  editorStore.selection == selection, cropPresentation.permits(.beginCrop) else { return }
+            enterCrop()
         }
     }
 
