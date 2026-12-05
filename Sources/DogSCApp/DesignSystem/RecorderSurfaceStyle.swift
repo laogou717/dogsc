@@ -32,7 +32,8 @@ enum RecorderStyle {
     static let muted = Color(nsColor: adaptive(NSColor(white: 0.36, alpha: 1), NSColor(white: 1, alpha: 0.56)))
     static let faint = Color(nsColor: adaptive(NSColor(white: 0.50, alpha: 1), NSColor(white: 1, alpha: 0.32)))
     /// Live indicators retain green; text/icons use a darker green on paper.
-    static let mint = Color(red: 0.30, green: 0.85, blue: 0.55)
+    static let mintNSColor = NSColor(calibratedRed: 0.30, green: 0.85, blue: 0.55, alpha: 1)
+    static let mint = Color(nsColor: mintNSColor)
     static let positiveInk = Color(nsColor: adaptive(
         NSColor(calibratedRed: 0.10, green: 0.46, blue: 0.28, alpha: 1),
         NSColor(calibratedRed: 0.30, green: 0.85, blue: 0.55, alpha: 1)))

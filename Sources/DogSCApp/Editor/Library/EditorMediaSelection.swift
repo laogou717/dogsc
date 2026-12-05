@@ -1,10 +1,12 @@
+import Observation
 import SwiftUI
 
 /// Context menus retain their actions while the grid is rebuilt. All actions
 /// read the same live selection instead of a card's earlier value snapshot.
 @MainActor
-final class EditorMediaSelection: ObservableObject {
-    @Published var ids: Set<UUID> = []
+@Observable
+final class EditorMediaSelection {
+    var ids: Set<UUID> = []
 
     func targets(for id: UUID) -> Set<UUID> { ids.contains(id) ? ids : [id] }
 }
@@ -23,12 +25,13 @@ struct EditorMediaContentTop: PreferenceKey {
 
 /// Only the box observes pointer movement; media tiles update on selection changes.
 @MainActor
-final class EditorMediaMarquee: ObservableObject {
-    @Published private(set) var rect: CGRect?
+@Observable
+final class EditorMediaMarquee {
+    private(set) var rect: CGRect?
     var isActive: Bool { rect != nil }
-    private var start = CGPoint.zero
-    private var base: Set<UUID> = []
-    private var frames: [UUID: CGRect] = [:]
+    @ObservationIgnored private var start = CGPoint.zero
+    @ObservationIgnored private var base: Set<UUID> = []
+    @ObservationIgnored private var frames: [UUID: CGRect] = [:]
 
     func begin(at start: CGPoint, base: Set<UUID>, frames: [UUID: CGRect]) {
         self.start = start; self.base = base; self.frames = frames
@@ -46,7 +49,7 @@ final class EditorMediaMarquee: ObservableObject {
 }
 
 struct EditorMediaMarqueeOverlay: View {
-    @ObservedObject var marquee: EditorMediaMarquee
+    let marquee: EditorMediaMarquee
     var body: some View {
         if let rect = marquee.rect {
             RoundedRectangle(cornerRadius: 4)

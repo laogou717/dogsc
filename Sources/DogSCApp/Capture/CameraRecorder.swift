@@ -36,10 +36,15 @@ final class CameraRecorder: NSObject,
     private var configuredCapturesDeviceAudio = false
     private var configuredCaptureResolution: CameraCaptureResolution?
     private var runtimeFormatHandler: (@MainActor (CameraRuntimeFormat) -> Void)?
-    private var previewSampleHandler: (@Sendable (CMSampleBuffer) -> Void)?
     private let runtimeFormatMonitor = CameraRuntimeFormatMonitor()
     private let sampleIntegrityGate = CameraSampleIntegrityGate()
-    private var unexpectedStopHandler: (@MainActor (any Error) -> Void)?
+    private let fastStateLock = OSAllocatedUnfairLock(initialState: FastState())
+    private struct FastState {
+        var unexpectedStopHandler: (@MainActor (any Error) -> Void)?
+        var previewSampleHandler: (@Sendable (CMSampleBuffer) -> Void)?
+        var recordingStartedAt: Date?
+        var firstFrameHostTime: TimeInterval?
+    }
     private var sampleWriter: AVAssetWriter?
     private var sampleWriterInput: AVAssetWriterInput?
     private var sampleWriterAdaptor: AVAssetWriterInputPixelBufferAdaptor?
@@ -84,8 +89,8 @@ final class CameraRecorder: NSObject,
     }
 
     var onUnexpectedStop: (@MainActor (any Error) -> Void)? {
-        get { syncOnSessionQueue { unexpectedStopHandler } }
-        set { syncOnSessionQueue { unexpectedStopHandler = newValue } }
+        get { fastStateLock.withLock { $0.unexpectedStopHandler } }
+        set { fastStateLock.withLock { $0.unexpectedStopHandler = newValue } }
     }
 
     var onRuntimeFormatChange: (@MainActor (CameraRuntimeFormat) -> Void)? {
@@ -98,16 +103,16 @@ final class CameraRecorder: NSObject,
     }
 
     var onPreviewSampleBuffer: (@Sendable (CMSampleBuffer) -> Void)? {
-        get { syncOnSessionQueue { previewSampleHandler } }
-        set { syncOnSessionQueue { previewSampleHandler = newValue } }
+        get { fastStateLock.withLock { $0.previewSampleHandler } }
+        set { fastStateLock.withLock { $0.previewSampleHandler = newValue } }
     }
 
     var firstFrameHostTime: TimeInterval? {
-        syncOnSessionQueue { sampleWriterFirstHostTime }
+        fastStateLock.withLock { $0.firstFrameHostTime }
     }
 
     var recordingStartedAt: Date? {
-        syncOnSessionQueue { recordingStartedAtStorage }
+        fastStateLock.withLock { $0.recordingStartedAt }
     }
 
     /// Returns file time on the host clock, anchored to the first video sample
@@ -275,6 +280,10 @@ final class CameraRecorder: NSObject,
                             audioWriter = try NativeSystemAudioCaptureOutput(outputURL: audioURL)
                         }
                         recordingStartedAtStorage = nil
+                        fastStateLock.withLock {
+                            $0.recordingStartedAt = nil
+                            $0.firstFrameHostTime = nil
+                        }
                         reportedCaptureSessionFailure = false
                         activity = .starting(requestID)
                         startContinuation = (requestID, continuation)
@@ -395,7 +404,7 @@ final class CameraRecorder: NSObject,
             layout: validated.layout,
             hostTime: hostTime
         )
-        previewSampleHandler?(sampleBuffer)
+        fastStateLock.withLock { $0.previewSampleHandler }?(sampleBuffer)
         appendSynchronizedCameraSampleLocked(
             sampleBuffer,
             imageBuffer: validated.imageBuffer,
@@ -490,6 +499,7 @@ final class CameraRecorder: NSObject,
 
             if sampleWriterFirstHostTime == nil {
                 sampleWriterFirstHostTime = rawTime
+                fastStateLock.withLock { $0.firstFrameHostTime = rawTime }
             }
             let firstHostTime = sampleWriterFirstHostTime ?? rawTime
             let outputTime = max(
@@ -548,7 +558,9 @@ final class CameraRecorder: NSObject,
             cameraDiagnostics.logIfDue(hostTime: rawTime)
             if recordingStartedAtStorage == nil,
                let requestID = activity.recordingRequestID {
-                recordingStartedAtStorage = Date()
+                let startedAt = Date()
+                recordingStartedAtStorage = startedAt
+                fastStateLock.withLock { $0.recordingStartedAt = startedAt }
                 if let pending = startContinuation, pending.0 == requestID {
                     startContinuation = nil
                     pending.1.resume()
@@ -739,6 +751,21 @@ final class CameraRecorder: NSObject,
             for: device, role: role, resolution: role == .camera ? captureResolution : nil
         )
         let hasCurrentOutput = session.outputs.contains { $0 === synchronizedVideoOutput }
+        // Fast path: when live camera preview is already running on the exact
+        // same device, resolution, and active hardware format, keep the session
+        // running seamlessly into recording instead of stopping/restarting the
+        // camera (which previously caused a 300-800ms black pause on Record).
+        if role == .camera,
+           isConfigured,
+           session.isRunning,
+           hasCurrentOutput,
+           !capturesDeviceAudio,
+           configuredDeviceUniqueID == device.uniqueID,
+           configuredCapturesDeviceAudio == capturesDeviceAudio,
+           configuredCaptureResolution == captureResolution,
+           device.activeFormat === format {
+            return
+        }
         // Both webcams and wired devices can renegotiate their format between
         // preview and recording, so reapply it at every configuration boundary.
         if session.isRunning { session.stopRunning() }
@@ -869,7 +896,7 @@ final class CameraRecorder: NSObject,
         dispatchPrecondition(condition: .onQueue(sessionQueue))
         guard activity.ownsRecordingOutput,
               !reportedCaptureSessionFailure,
-              let unexpectedStopHandler else { return }
+              let unexpectedStopHandler = fastStateLock.withLock({ $0.unexpectedStopHandler }) else { return }
         reportedCaptureSessionFailure = true
         let failure = CameraRecorderError.recordingFailed(role.displayName, reason)
         Task { @MainActor in unexpectedStopHandler(failure) }
@@ -1017,7 +1044,8 @@ final class CameraRecorder: NSObject,
             pendingStops.forEach { $0.resume() }
         }
         resetSampleWriterStateLocked()
-        guard stoppedUnexpectedly, let handler = unexpectedStopHandler else { return }
+        guard stoppedUnexpectedly,
+              let handler = fastStateLock.withLock({ $0.unexpectedStopHandler }) else { return }
         let failure = error ?? CameraRecorderError.recordingFailed(
             role.displayName,
             "摄像头采集连接已结束"
@@ -1034,6 +1062,7 @@ final class CameraRecorder: NSObject,
         sampleWriterFrameNormalizer.reset()
         sampleWriterOutputURL = nil
         sampleWriterFirstHostTime = nil
+        fastStateLock.withLock { $0.firstFrameHostTime = nil }
         sampleWriterLastRawHostTime = nil
         sampleWriterLastOutputTime = nil
         sampleWriterFrameDuration = 1.0 / 30.0

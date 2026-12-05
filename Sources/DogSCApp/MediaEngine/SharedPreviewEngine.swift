@@ -241,7 +241,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private var cameraFrameSourceID: UUID?
     private var pausedCameraFrameSourceID: UUID?
     private var cameraFrame: CIImage?
-    private let cameraBeautyTracker = CameraBeautyTracker()
+    private let cameraBeautyTracker = CameraBeautyTracker(runsDetectionAsynchronously: true)
     private var cameraFrameMediaGeneration: UInt64?
     private var cameraFrameDiscontinuityID: UInt64?
     private var pausedScreenImage: CIImage?

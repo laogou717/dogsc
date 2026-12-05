@@ -43,9 +43,9 @@ private enum EditorInspectorScrollContext: Hashable {
 struct EditorInspectorView: View {
     @ObservedObject var editorStore: EditorStore
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
-    @ObservedObject var mediaSession: EditorMediaSession
-    @ObservedObject var playbackController: EditorPlaybackController
-    @ObservedObject private var restingClock: EditorPlaybackRestingClock
+    let mediaSession: EditorMediaSession
+    let playbackController: EditorPlaybackController
+    private let restingClock: EditorPlaybackRestingClock
 
     let cursorAssets: [ResolvedCursorAsset]
     @Binding var selectedInspector: InspectorTab
@@ -95,9 +95,9 @@ struct EditorInspectorView: View {
     ) {
         _editorStore = ObservedObject(wrappedValue: editorStore)
         _timelinePreview = ObservedObject(wrappedValue: editorStore.timelinePreview)
-        _mediaSession = ObservedObject(wrappedValue: mediaSession)
-        _playbackController = ObservedObject(wrappedValue: playbackController)
-        _restingClock = ObservedObject(wrappedValue: playbackController.restingClock)
+        self.mediaSession = mediaSession
+        self.playbackController = playbackController
+        self.restingClock = playbackController.restingClock
         cursorAssets = CursorAssetLibrary.availableAssets
         _selectedInspector = selectedInspector
         _isCameraSyncEditing = isCameraSyncEditing

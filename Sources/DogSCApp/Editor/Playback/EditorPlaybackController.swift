@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Combine
 import CoreImage
+import Observation
 import QuartzCore
 import RecorderCore
 
@@ -201,8 +202,9 @@ extension AVPlayer: EditorPlaybackTransport {
 /// in EditorMediaSession; project evaluation and pixel composition stay in the
 /// scene/renderer layers.
 @MainActor
-final class EditorPlaybackRestingClock: ObservableObject {
-    @Published private(set) var time: TimeInterval = 0
+@Observable
+final class EditorPlaybackRestingClock {
+    private(set) var time: TimeInterval = 0
     func publish(_ value: TimeInterval) {
         if abs(value - time) > 0.000_5 { time = value }
     }
@@ -210,24 +212,26 @@ final class EditorPlaybackRestingClock: ObservableObject {
 
 /// Canvas-only publication of scrub/hover frame arrivals.
 @MainActor
-final class EditorPlaybackFrameClock: ObservableObject {
-    @Published var revision: UInt64 = 0
+@Observable
+final class EditorPlaybackFrameClock {
+    var revision: UInt64 = 0
 }
 
 @MainActor
-final class EditorPlaybackController: ObservableObject {
+@Observable
+final class EditorPlaybackController {
     typealias TransportFactory = (_ item: AVPlayerItem, _ isMuted: Bool) -> any EditorPlaybackTransport
     typealias InitialFrameProvider = @MainActor (
         _ output: AVPlayerItemVideoOutput,
         _ itemTime: CMTime,
         _ preferredTransform: CGAffineTransform
     ) async -> NSImage?
-    @Published private(set) var lifecycle: EditorPlaybackLifecycle = .empty {
+    private(set) var lifecycle: EditorPlaybackLifecycle = .empty {
         didSet { handleCameraSyncAuditionLifecycleChange() }
     }
     // 以下成员的写入放宽到模块内，仅供 EditorPlaybackScrubbing /
     // EditorPlaybackPausedFrames / EditorPlaybackHoverPreview 扩展使用。
-    @Published var isPlaying = false {
+    var isPlaying = false {
         didSet {
             if oldValue != isPlaying { notifyNativeTimelineObservers() }
             if !isPlaying { restingClock.publish(latestOutputTime) }
@@ -237,51 +241,51 @@ final class EditorPlaybackController: ObservableObject {
     /// Controls that depend on "where the playhead is" observe this instead
     /// of the per-frame clock, so they stay current without redrawing 60×/s.
     let restingClock = EditorPlaybackRestingClock()
-    @Published private(set) var duration: TimeInterval = 0 {
+    private(set) var duration: TimeInterval = 0 {
         didSet {
             if oldValue != duration { notifyNativeTimelineObservers() }
         }
     }
-    @Published private(set) var endpoints: EditorPlaybackMediaEndpoints?
+    private(set) var endpoints: EditorPlaybackMediaEndpoints?
     /// Narrow readiness bit observed by the editor root so opening/closing
     /// status overlays react without invalidating the whole window on every
     /// paused-frame replacement.
-    @Published private(set) var hasPausedScreenFrame = false
+    private(set) var hasPausedScreenFrame = false
     /// Paused screen/camera frames are consumed by the preview canvas (which
     /// observes `frameClock`) and inspector resting previews, never needing to
     /// broadcast on the root controller publisher for every seek/scrub/pause.
-    var pausedScreenImage: NSImage? {
+    @ObservationIgnored var pausedScreenImage: NSImage? {
         didSet {
             let hasFrame = pausedScreenImage != nil
             if hasPausedScreenFrame != hasFrame { hasPausedScreenFrame = hasFrame }
             if oldValue !== pausedScreenImage { frameClock.revision &+= 1 }
         }
     }
-    var pausedCameraImage: NSImage? {
+    @ObservationIgnored var pausedCameraImage: NSImage? {
         didSet {
             if oldValue !== pausedCameraImage { frameClock.revision &+= 1 }
         }
     }
-    var pausedScreenTime: TimeInterval?
-    var pausedScreenSegmentID: UUID?
-    var pausedCameraSourceID: UUID?
+    @ObservationIgnored var pausedScreenTime: TimeInterval?
+    @ObservationIgnored var pausedScreenSegmentID: UUID?
+    @ObservationIgnored var pausedCameraSourceID: UUID?
     /// Scrub and hover frames land tens of times per second. Only the canvas
     /// consumes them, so they publish through `frameClock` instead of this
     /// controller, which the editor root, timeline and inspector observe.
     let frameClock = EditorPlaybackFrameClock()
-    private(set) var discontinuityID: UInt64 = 0 {
+    @ObservationIgnored private(set) var discontinuityID: UInt64 = 0 {
         didSet { frameClock.revision &+= 1 }
     }
-    @Published private(set) var errorMessage: String?
+    private(set) var errorMessage: String?
     /// Acknowledges that the camera-only timing composition/player has been
     /// installed. Sync audition waits for this value, not merely for the
     /// project/media-session model to publish its new anchors.
-    @Published private(set) var cameraTimingRevision: UInt64 = 0 {
+    private(set) var cameraTimingRevision: UInt64 = 0 {
         didSet { startPendingCameraSyncAuditionIfReady() }
     }
     /// Latest UI progress report from the independent playback engine. Native
     /// chrome can lag a busy UI without holding back audio or video.
-    var latestOutputTime: TimeInterval = 0 {
+    @ObservationIgnored var latestOutputTime: TimeInterval = 0 {
         didSet {
             if !isPlaying, !scrubIsActive { restingClock.publish(latestOutputTime) }
             if abs(oldValue - latestOutputTime) > 0.000_001 {
@@ -378,13 +382,13 @@ final class EditorPlaybackController: ObservableObject {
     private let transportFactory: TransportFactory
     private let audioSourceCache: AudioSourceCache
     private let suppliedInitialFrameProvider: InitialFrameProvider?
-    private lazy var initialFrameColorProfile = try? CoreImageFrameColorProfile(
+    @ObservationIgnored private lazy var initialFrameColorProfile = try? CoreImageFrameColorProfile(
         contract: .sdrDesktop
     )
     /// One raster context per editor, shared by every media-generation handoff.
-    /// EditorView owns this controller as a StateObject, so closing the editor
+    /// EditorView owns this controller as a State, so closing the editor
     /// still releases the context instead of creating an app-lifetime cache.
-    private lazy var initialFrameContext: CIContext = initialFrameColorProfile?
+    @ObservationIgnored private lazy var initialFrameContext: CIContext = initialFrameColorProfile?
         .makeContext(cacheIntermediates: false)
         ?? CIContext(options: [.cacheIntermediates: false])
 

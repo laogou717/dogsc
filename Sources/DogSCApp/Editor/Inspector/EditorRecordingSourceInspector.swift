@@ -70,7 +70,7 @@ struct RecordingSourceCanvasBadge: View {
     @AppStorage(Self.visibilityKey) private var showsName = false
     let project: RecorderProject
     let mediaSession: EditorMediaSession
-    @ObservedObject var playback: EditorPlaybackController
+    let playback: EditorPlaybackController
     let isCropping: Bool
     let rename: (UUID) -> Void
     var body: some View {

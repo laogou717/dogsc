@@ -3,7 +3,7 @@ import RecorderCore
 import SwiftUI
 
 struct ZoomFocusMap: View {
-    @ObservedObject var mediaSession: EditorMediaSession
+    let mediaSession: EditorMediaSession
     let outputTime: TimeInterval
     let sourcePixelSize: CGSize
     var overlay: VideoClip? = nil

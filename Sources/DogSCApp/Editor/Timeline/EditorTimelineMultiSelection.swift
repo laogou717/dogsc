@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import RecorderCore
 import SwiftUI
 
@@ -6,20 +7,21 @@ import SwiftUI
 /// box layer observes it, so moving the pointer never re-renders the whole
 /// timeline; clip rectangles are captured once when the drag begins.
 @MainActor
-final class TimelineMarqueeModel: ObservableObject {
+@Observable
+final class TimelineMarqueeModel {
     struct Target {
         let rect: CGRect
         let item: EditorSelection?
         let primary: UUID?
     }
 
-    @Published private(set) var rect: CGRect?
-    private(set) var isActive = false
-    private var start: CGPoint = .zero
-    private(set) var baseItems: Set<EditorSelection> = []
-    private(set) var basePrimary: Set<UUID> = []
-    private var targets: [Target] = []
-    private var lastHit: (items: Set<EditorSelection>, primary: Set<UUID>)?
+    private(set) var rect: CGRect?
+    @ObservationIgnored private(set) var isActive = false
+    @ObservationIgnored private var start: CGPoint = .zero
+    @ObservationIgnored private(set) var baseItems: Set<EditorSelection> = []
+    @ObservationIgnored private(set) var basePrimary: Set<UUID> = []
+    @ObservationIgnored private var targets: [Target] = []
+    @ObservationIgnored private var lastHit: (items: Set<EditorSelection>, primary: Set<UUID>)?
 
     func begin(at point: CGPoint, baseItems: Set<EditorSelection>, basePrimary: Set<UUID>, targets: [Target]) {
         isActive = true
@@ -54,7 +56,7 @@ final class TimelineMarqueeModel: ObservableObject {
 }
 
 private struct TimelineMarqueeLayer: View {
-    @ObservedObject var model: TimelineMarqueeModel
+    let model: TimelineMarqueeModel
 
     var body: some View {
         if let rect = model.rect, rect.width > 1 || rect.height > 1 {

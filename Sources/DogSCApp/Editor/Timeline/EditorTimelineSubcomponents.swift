@@ -269,7 +269,7 @@ extension EditorTimelineView {
 /// Observes `EditorRecordingDropPreview` locally so inspecting dragged recordings
 /// only redraws the drop marker instead of the full timeline tree.
 private struct EditorMainTrackDropMarkerOverlay: View {
-    @ObservedObject var dropPreview: EditorRecordingDropPreview
+    let dropPreview: EditorRecordingDropPreview
     let markerX: CGFloat
     let width: CGFloat
     let duration: TimeInterval

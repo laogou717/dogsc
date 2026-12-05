@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import CoreGraphics
 import Foundation
+import Observation
 import OSLog
 import RecorderCore
 
@@ -476,7 +477,8 @@ enum EditorMediaSessionLifecycle: Equatable {
 /// preview compositions. AVPlayer transport stays outside this type until the
 /// dedicated playback-controller migration.
 @MainActor
-final class EditorMediaSession: ObservableObject {
+@Observable
+final class EditorMediaSession {
     typealias Preparation = (EditorMediaRequest) async throws -> EditorPreparedMediaPayload
 
     private static let logger = Logger(
@@ -484,18 +486,18 @@ final class EditorMediaSession: ObservableObject {
         category: "editor-media"
     )
 
-    @Published private(set) var state: EditorMediaSessionState = .empty
-    @Published private(set) var cameraTimingRevision: UInt64 = 0
-    @Published private(set) var cameraTimingErrorMessage: String?
+    private(set) var state: EditorMediaSessionState = .empty
+    private(set) var cameraTimingRevision: UInt64 = 0
+    private(set) var cameraTimingErrorMessage: String?
     /// The most recent ready media, kept across `.preparing` so an in-flight
     /// re-preparation (any timeline edit) does not blank the preview or
     /// silence the audio until the replacement generation is actually ready.
     /// `install` already early-returns when the generation matches, so keeping
     /// this value is enough to avoid tearing down the playing transport.
-    private var lastReadyMedia: EditorPreparedMedia?
+    @ObservationIgnored private var lastReadyMedia: EditorPreparedMedia?
 
-    private let preparation: Preparation
-    private var thumbnailDecoders: [String: EditorMediaThumbnailDecoder] = [:]
+    @ObservationIgnored private let preparation: Preparation
+    @ObservationIgnored private var thumbnailDecoders: [String: EditorMediaThumbnailDecoder] = [:]
     private final class FilmstripCache {
         let input: EditorMediaInput
         let asset: ImmutablePreviewAsset
@@ -507,8 +509,8 @@ final class EditorMediaSession: ObservableObject {
             self.asset = ImmutablePreviewAsset(AVURLAsset(url: input.url))
         }
     }
-    private var filmstripCaches: [UUID: FilmstripCache] = [:]
-    private var currentRequest: EditorMediaRequest?
+    @ObservationIgnored private var filmstripCaches: [UUID: FilmstripCache] = [:]
+    @ObservationIgnored private var currentRequest: EditorMediaRequest?
     /// The recorded pointer events of the open project, in source time (the
     /// AI reads clicks from here).
     var pointerEventsBySource: [UUID: [PointerEventRecord]] {

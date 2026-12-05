@@ -1,6 +1,6 @@
 import CoreImage
 import Foundation
-import Vision
+@preconcurrency import Vision
 
 struct CameraBeautyFrame: Sendable {
     struct Identity: Equatable, Sendable {
@@ -52,6 +52,15 @@ struct CameraBeautyContinuity {
                     if slot >= next.protectedRegions.count { next.protectedRegions.append(feature) }
                     else if !feature.isNull { next.protectedRegions[slot] = feature }
                 }
+                if !region.contourPoints.isEmpty {
+                    next.contourPoints = region.contourPoints
+                }
+                for slot in region.protectedPolygons.indices {
+                    let poly = region.protectedPolygons[slot]
+                    if slot >= next.protectedPolygons.count { next.protectedPolygons.append(poly) }
+                    else if !poly.isEmpty { next.protectedPolygons[slot] = poly }
+                }
+                next.roll = region.roll
                 tracks[index].target = next
                 tracks[index].lastDetection = time
             } else {
@@ -80,22 +89,61 @@ struct CameraBeautyContinuity {
         let a = old.bounds, b = target.bounds
         let size = max(a.width, a.height, 0.001)
         let movement = hypot(a.midX - b.midX, a.midY - b.midY)
-        let positionAlpha = 1 - exp(-dt / (0.055 / (1 + movement / size * 30)))
-        let sizeAlpha = 1 - exp(-dt / 0.18)
+        // Lock tightly to head motion (~22ms base, snapping faster on rapid turns)
+        // while keeping a small stationary deadband so still faces never pump.
+        let positionAlpha = 1 - exp(-dt / (0.022 / (1 + movement / size * 45)))
+        let sizeAlpha = 1 - exp(-dt / 0.055)
+        let rollAlpha = 1 - exp(-dt / 0.030)
         func approach(_ from: Double, _ to: Double, alpha: Double, tolerance: Double) -> Double {
             abs(to - from) <= tolerance ? from : from + (to - from) * alpha
         }
-        let width = approach(a.width, b.width, alpha: sizeAlpha, tolerance: a.width * 0.01)
-        let height = approach(a.height, b.height, alpha: sizeAlpha, tolerance: a.height * 0.01)
+        let width = approach(a.width, b.width, alpha: sizeAlpha, tolerance: a.width * 0.008)
+        let height = approach(a.height, b.height, alpha: sizeAlpha, tolerance: a.height * 0.008)
         let x = approach(a.midX, b.midX, alpha: positionAlpha, tolerance: size * 0.004)
         let y = approach(a.midY, b.midY, alpha: positionAlpha, tolerance: size * 0.004)
         let bounds = CGRect(x: x - width / 2, y: y - height / 2, width: width, height: height)
         var result = remap(old, to: bounds)
+        result.roll = approach(old.roll, target.roll, alpha: rollAlpha, tolerance: 0.008)
         let previousMapped = result.protectedRegions
         // Landmark slots are stable (left eye, right eye, brows, lips). Smooth
-        // in face-local coordinates so translating a face cannot pull its
-        // feature protection toward a different feature or behind the face.
-        let featureAlpha = 1 - exp(-dt / 0.09)
+        // in face-local coordinates with fast convergence so eyes/lips never lag
+        // behind the face during turns or nods.
+        let featureAlpha = 1 - exp(-dt / 0.025)
+        func localPoint(_ pt: CGPoint, in face: CGRect) -> CGPoint {
+            CGPoint(x: (pt.x - face.minX) / max(face.width, 0.0001),
+                    y: (pt.y - face.minY) / max(face.height, 0.0001))
+        }
+        func worldPoint(_ local: CGPoint, in face: CGRect) -> CGPoint {
+            CGPoint(x: face.minX + local.x * face.width,
+                    y: face.minY + local.y * face.height)
+        }
+        func smoothPoints(_ oldPts: [CGPoint], toward targetPts: [CGPoint]) -> [CGPoint] {
+            guard !targetPts.isEmpty else { return [] }
+            guard oldPts.count == targetPts.count else {
+                return targetPts.map { worldPoint(localPoint($0, in: b), in: bounds) }
+            }
+            return zip(oldPts, targetPts).map { oldPt, targetPt in
+                let lo = localPoint(oldPt, in: a)
+                let lt = localPoint(targetPt, in: b)
+                let nextLocal = CGPoint(
+                    x: approach(lo.x, lt.x, alpha: featureAlpha, tolerance: 0.006),
+                    y: approach(lo.y, lt.y, alpha: featureAlpha, tolerance: 0.006)
+                )
+                return worldPoint(nextLocal, in: bounds)
+            }
+        }
+        if !target.contourPoints.isEmpty {
+            result.contourPoints = smoothPoints(old.contourPoints, toward: target.contourPoints)
+        }
+        if !target.protectedPolygons.isEmpty {
+            result.protectedPolygons = target.protectedPolygons.enumerated().map { slot, poly in
+                let prev = slot < old.protectedPolygons.count ? old.protectedPolygons[slot] : []
+                guard !poly.isEmpty else {
+                    return slot < result.protectedPolygons.count ? result.protectedPolygons[slot] : []
+                }
+                return smoothPoints(prev, toward: poly)
+            }
+        }
         result.protectedRegions = target.protectedRegions.enumerated().map { slot, feature in
             let previous = slot < old.protectedRegions.count ? old.protectedRegions[slot] : .null
             guard !feature.isNull else {
@@ -129,8 +177,16 @@ struct CameraBeautyContinuity {
     private static func remap(_ region: CameraBeautyRenderer.FaceRegion, to bounds: CGRect) -> CameraBeautyRenderer.FaceRegion {
         let old = region.bounds
         guard old.width > 0, old.height > 0 else { return region }
+        func mapPoint(_ pt: CGPoint) -> CGPoint {
+            CGPoint(
+                x: bounds.minX + (pt.x - old.minX) / old.width * bounds.width,
+                y: bounds.minY + (pt.y - old.minY) / old.height * bounds.height
+            )
+        }
         var result = region
         result.bounds = bounds
+        result.contourPoints = region.contourPoints.map(mapPoint)
+        result.protectedPolygons = region.protectedPolygons.map { $0.map(mapPoint) }
         result.protectedRegions = region.protectedRegions.map {
             guard !$0.isNull else { return .null }
             return CGRect(x: bounds.minX + ($0.minX - old.minX) / old.width * bounds.width,
@@ -145,6 +201,11 @@ struct CameraBeautyContinuity {
 /// state is serialized; source changes and seeks cannot borrow another face.
 final class CameraBeautyTracker: @unchecked Sendable {
     private let lock = NSLock()
+    private let runsDetectionAsynchronously: Bool
+    private let analysisQueue = DispatchQueue(
+        label: "cn.laogou.dogsc.camera-beauty-vision",
+        qos: .utility
+    )
     private lazy var context = CIContext(options: [.cacheIntermediates: false])
     private var sequence = VNSequenceRequestHandler()
     private var requests: [UUID: VNTrackObjectRequest] = [:]
@@ -156,9 +217,30 @@ final class CameraBeautyTracker: @unchecked Sendable {
     private var lastDetection = -Double.infinity
     private var lastSource: CIImage?
     private var lastRegions: [CameraBeautyRenderer.FaceRegion] = []
+    private var epoch: UInt64 = 0
+    private var asyncAnalysisInFlight = false
+    private var cachedMaskExtent = CGRect.zero
+    private var cachedMaskRegions: [CameraBeautyRenderer.FaceRegion] = []
+    private var cachedMask: CIImage?
+    private struct AsyncVisionJob: @unchecked Sendable {
+        let epoch: UInt64
+        let shouldDetect: Bool
+        let frameTime: TimeInterval
+        let image: CIImage
+        let requests: [UUID: VNTrackObjectRequest]
+        let previousBounds: [UUID: CGRect]
+        let trackTargets: [UUID: CGRect]
+        let sequence: VNSequenceRequestHandler
+        let context: CIContext
+    }
+
     private let detect: (CIImage, CIContext) -> [CameraBeautyRenderer.FaceRegion]
 
-    init(detect: @escaping (CIImage, CIContext) -> [CameraBeautyRenderer.FaceRegion] = CameraBeautyRenderer.detectFaces) {
+    init(
+        runsDetectionAsynchronously: Bool = false,
+        detect: @escaping (CIImage, CIContext) -> [CameraBeautyRenderer.FaceRegion] = CameraBeautyRenderer.detectFaces
+    ) {
+        self.runsDetectionAsynchronously = runsDetectionAsynchronously
         self.detect = detect
     }
 
@@ -168,6 +250,7 @@ final class CameraBeautyTracker: @unchecked Sendable {
     }
 
     private func clear() {
+        epoch &+= 1
         sequence = VNSequenceRequestHandler()
         requests = [:]
         trackingBounds = [:]
@@ -177,62 +260,196 @@ final class CameraBeautyTracker: @unchecked Sendable {
         lastDetection = -.infinity
         lastSource = nil
         lastRegions = []
+        cachedMaskExtent = .zero
+        cachedMaskRegions = []
+        cachedMask = nil
+    }
+
+    /// Returns a cached blurred face mask when the tracked face geometry has
+    /// not changed (e.g. paused slider drags or a steady face), avoiding per-frame
+    /// CPU `CGContext` mask rasterization.
+    func faceMask(for source: CIImage, frame: CameraBeautyFrame) -> CIImage? {
+        let resolved = regions(for: source, frame: frame)
+        guard !resolved.isEmpty else { return nil }
+        lock.lock()
+        if cachedMaskExtent == source.extent, cachedMaskRegions == resolved, let cached = cachedMask {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+        guard let mask = CameraBeautyRenderer.faceMask(extent: source.extent, regions: resolved) else {
+            return nil
+        }
+        lock.lock()
+        cachedMaskExtent = source.extent
+        cachedMaskRegions = resolved
+        cachedMask = mask
+        lock.unlock()
+        return mask
     }
 
     func regions(for source: CIImage, frame: CameraBeautyFrame) -> [CameraBeautyRenderer.FaceRegion] {
-        lock.lock(); defer { lock.unlock() }
-        guard frame.time.isFinite else { clear(); return [] }
-        if identity != frame.identity || extent != source.extent
-            || lastTime.map({ frame.time < $0 || frame.time - $0 > 0.3 }) == true {
+        lock.lock()
+        guard frame.time.isFinite else {
+            clear()
+            lock.unlock()
+            return []
+        }
+        let isDiscontinuity = identity != frame.identity || extent != source.extent
+            || lastTime.map({ frame.time < $0 || frame.time - $0 > 0.3 }) == true
+        if isDiscontinuity {
             clear()
         }
         identity = frame.identity
         extent = source.extent
         lastTime = frame.time
-        if lastSource === source { return lastRegions }
-        let image = CameraBeautyRenderer.analysisImage(source)
-        var tracked: [UUID: CGRect] = [:]
-        if !requests.isEmpty {
-            do {
-                try sequence.perform(Array(requests.values), on: image, orientation: .up)
-                for (id, request) in requests {
-                    if let observation = request.results?.first as? VNDetectedObjectObservation, observation.confidence >= 0.5 {
-                        // Object-tracker scale differs from the face detector's
-                        // box. Use inter-frame translation only; face detection
-                        // remains the authority for face size and landmarks.
-                        let bounds = observation.boundingBox
-                        if let previous = trackingBounds[id], let face = continuity.tracks.first(where: { $0.id == id }) {
-                            let dx = bounds.midX - previous.midX, dy = bounds.midY - previous.midY
-                            if hypot(dx, dy) < max(face.target.bounds.width, face.target.bounds.height) * 0.35 {
-                                tracked[id] = face.target.bounds.offsetBy(dx: dx, dy: dy)
+        if lastSource === source {
+            let regions = lastRegions
+            lock.unlock()
+            return regions
+        }
+        // During continuous live preview playback, keep renderQueue free of
+        // 15-35ms Vision calls: interpolate smoothly on-frame while at most one
+        // background analysis job updates landmarks/tracking asynchronously.
+        if runsDetectionAsynchronously, !isDiscontinuity, !lastRegions.isEmpty {
+            let faces = continuity.update(at: frame.time, detected: nil, tracked: [:])
+            lastSource = source
+            lastRegions = faces.map(\.region)
+            let result = lastRegions
+            if !asyncAnalysisInFlight {
+                asyncAnalysisInFlight = true
+                let job = AsyncVisionJob(
+                    epoch: epoch,
+                    shouldDetect: frame.time - lastDetection >= 0.04,
+                    frameTime: frame.time,
+                    image: CameraBeautyRenderer.analysisImage(source),
+                    requests: requests,
+                    previousBounds: trackingBounds,
+                    trackTargets: Dictionary(
+                        uniqueKeysWithValues: continuity.tracks.map { ($0.id, $0.target.bounds) }
+                    ),
+                    sequence: sequence,
+                    context: context
+                )
+                lock.unlock()
+                analysisQueue.async { [weak self] in
+                    guard let self else { return }
+                    let (tracked, resetSequence) = Self.performTracking(
+                        requests: job.requests,
+                        previousBounds: job.previousBounds,
+                        trackTargets: job.trackTargets,
+                        sequence: job.sequence,
+                        image: job.image
+                    )
+                    let detected = job.shouldDetect ? self.detect(job.image, job.context) : nil
+                    self.lock.lock()
+                    self.asyncAnalysisInFlight = false
+                    if self.epoch == job.epoch {
+                        if resetSequence {
+                            self.sequence = VNSequenceRequestHandler()
+                            self.requests = [:]
+                            self.trackingBounds = [:]
+                        } else {
+                            for (id, bounds) in tracked.updatedBounds {
+                                self.trackingBounds[id] = bounds
                             }
                         }
-                        trackingBounds[id] = bounds
-                        request.inputObservation = observation
+                        if job.shouldDetect {
+                            self.lastDetection = job.frameTime
+                        }
+                        let updatedFaces = self.continuity.update(
+                            at: max(job.frameTime, self.lastTime ?? job.frameTime),
+                            detected: detected,
+                            tracked: tracked.remappedTargets
+                        )
+                        self.syncTrackRequestsLocked(for: updatedFaces)
+                        self.lastRegions = updatedFaces.map(\.region)
                     }
+                    self.lock.unlock()
                 }
-            } catch {
-                sequence = VNSequenceRequestHandler()
-                requests = [:]
-                trackingBounds = [:]
+                return result
+            }
+            lock.unlock()
+            return result
+        }
+
+        let image = CameraBeautyRenderer.analysisImage(source)
+        let trackTargets = Dictionary(
+            uniqueKeysWithValues: continuity.tracks.map { ($0.id, $0.target.bounds) }
+        )
+        let (tracked, resetSequence) = Self.performTracking(
+            requests: requests,
+            previousBounds: trackingBounds,
+            trackTargets: trackTargets,
+            sequence: sequence,
+            image: image
+        )
+        if resetSequence {
+            sequence = VNSequenceRequestHandler()
+            requests = [:]
+            trackingBounds = [:]
+        } else {
+            for (id, bounds) in tracked.updatedBounds {
+                trackingBounds[id] = bounds
             }
         }
         var detected: [CameraBeautyRenderer.FaceRegion]?
-        if frame.time - lastDetection >= 0.12 {
+        if frame.time - lastDetection >= 0.04 {
             detected = detect(image, context)
             lastDetection = frame.time
         }
-        let faces = continuity.update(at: frame.time, detected: detected, tracked: tracked)
+        let faces = continuity.update(at: frame.time, detected: detected, tracked: tracked.remappedTargets)
+        syncTrackRequestsLocked(for: faces)
+        lastSource = source
+        lastRegions = faces.map(\.region)
+        let result = lastRegions
+        lock.unlock()
+        return result
+    }
+
+    private func syncTrackRequestsLocked(for faces: [CameraBeautyContinuity.Track]) {
         let ids = Set(faces.map(\.id))
         requests = requests.filter { ids.contains($0.key) }
         trackingBounds = trackingBounds.filter { ids.contains($0.key) }
         for face in faces where requests[face.id] == nil {
-            let request = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: face.region.bounds))
-            request.trackingLevel = .accurate
+            let request = VNTrackObjectRequest(
+                detectedObjectObservation: VNDetectedObjectObservation(boundingBox: face.region.bounds)
+            )
+            request.trackingLevel = runsDetectionAsynchronously ? .fast : .accurate
             requests[face.id] = request
         }
-        lastSource = source
-        lastRegions = faces.map(\.region)
-        return lastRegions
+    }
+
+    private static func performTracking(
+        requests: [UUID: VNTrackObjectRequest],
+        previousBounds: [UUID: CGRect],
+        trackTargets: [UUID: CGRect],
+        sequence: VNSequenceRequestHandler,
+        image: CIImage
+    ) -> ((remappedTargets: [UUID: CGRect], updatedBounds: [UUID: CGRect]), resetSequence: Bool) {
+        guard !requests.isEmpty else { return (([:], [:]), false) }
+        var remappedTargets: [UUID: CGRect] = [:]
+        var updatedBounds: [UUID: CGRect] = [:]
+        do {
+            try sequence.perform(Array(requests.values), on: image, orientation: .up)
+            for (id, request) in requests {
+                if let observation = request.results?.first as? VNDetectedObjectObservation,
+                   observation.confidence >= 0.5 {
+                    let bounds = observation.boundingBox
+                    if let previous = previousBounds[id], let targetBounds = trackTargets[id] {
+                        let dx = bounds.midX - previous.midX
+                        let dy = bounds.midY - previous.midY
+                        if hypot(dx, dy) < max(targetBounds.width, targetBounds.height) * 0.35 {
+                            remappedTargets[id] = targetBounds.offsetBy(dx: dx, dy: dy)
+                        }
+                    }
+                    updatedBounds[id] = bounds
+                    request.inputObservation = observation
+                }
+            }
+            return ((remappedTargets, updatedBounds), false)
+        } catch {
+            return (([:], [:]), true)
+        }
     }
 }

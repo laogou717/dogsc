@@ -1,15 +1,17 @@
 import AppKit
+import Observation
 import RecorderCore
 import SwiftUI
 
 /// A gesture-local magnet with separate capture and release distances. Targets
 /// are cached from committed data, so a moving bar cannot attract itself.
 @MainActor
-final class EditorTimelineMagneticSnap: ObservableObject {
-    @Published private(set) var targetTime: TimeInterval?
-    private var candidates: [TimeInterval]?
-    private var heldOffset: TimeInterval = 0
-    private var suppressed: Set<TimeInterval> = []
+@Observable
+final class EditorTimelineMagneticSnap {
+    private(set) var targetTime: TimeInterval?
+    @ObservationIgnored private var candidates: [TimeInterval]?
+    @ObservationIgnored private var heldOffset: TimeInterval = 0
+    @ObservationIgnored private var suppressed: Set<TimeInterval> = []
 
     func reset() {
         candidates = nil
@@ -167,7 +169,7 @@ extension EditorTimelineView {
 /// Observes `EditorTimelineMagneticSnap` locally so snapping engages/releases
 /// redraw only the 1 px vertical guide instead of the entire timeline tree.
 private struct EditorTimelineMagneticGuideOverlay: View {
-    @ObservedObject var snap: EditorTimelineMagneticSnap
+    let snap: EditorTimelineMagneticSnap
     let isActive: Bool
     let width: CGFloat
     let duration: TimeInterval

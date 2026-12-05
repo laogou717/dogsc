@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 // MARK: - Page arrival
@@ -79,13 +80,14 @@ extension AnyTransition {
 /// what is changing: the frame corners draw in and a small readout appears.
 /// The inspector controls post here; the stage draws it.
 @MainActor
-final class EditorConsoleHUD: ObservableObject {
+@Observable
+final class EditorConsoleHUD {
     static let shared = EditorConsoleHUD()
 
-    @Published private(set) var label = ""
-    @Published private(set) var value = ""
-    @Published private(set) var isActive = false
-    private var hideTask: Task<Void, Never>?
+    private(set) var label = ""
+    private(set) var value = ""
+    private(set) var isActive = false
+    @ObservationIgnored private var hideTask: Task<Void, Never>?
 
     func show(title: String, text: String) { show(label: title, value: text) }
 
@@ -111,7 +113,7 @@ final class EditorConsoleHUD: ObservableObject {
 }
 
 struct EditorConsoleHUDOverlay: View {
-    @ObservedObject private var hud = EditorConsoleHUD.shared
+    private var hud = EditorConsoleHUD.shared
     var color: Color = .white
 
     var body: some View {

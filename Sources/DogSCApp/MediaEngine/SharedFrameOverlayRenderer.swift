@@ -165,17 +165,11 @@ enum SharedFrameOverlayRenderer {
     }
 
     private nonisolated static func normalized(_ image: CIImage) -> CIImage {
-        image.transformed(by: CGAffineTransform(
-            translationX: -image.extent.minX,
-            y: -image.extent.minY
-        ))
+        SharedFrameRenderer.normalized(image)
     }
 
-    private nonisolated static func roundedMask(
-        rect: CGRect,
-        radius: CGFloat
-    ) -> CIImage {
-        ContinuousCornerMask.mask(rect: rect, radius: radius)
+    private nonisolated static func roundedMask(rect: CGRect, radius: CGFloat) -> CIImage {
+        SharedFrameRenderer.roundedMask(rect: rect, radius: radius)
     }
 
     private nonisolated static func coloredLayer(
@@ -183,22 +177,7 @@ enum SharedFrameOverlayRenderer {
         mask: CIImage,
         canvasRect: CGRect
     ) -> CIImage {
-        // Preserve the former canvas clipping (including before a sticker's
-        // rotation), but do not turn its local border/shadow into a full-canvas
-        // intermediate just by adding a transparent background.
-        let extent = canvasRect.intersection(mask.extent)
-        guard !extent.isEmpty, !extent.isNull else {
-            return CIImage(color: .clear).cropped(to: .zero)
-        }
-        let foreground = CIImage(color: color).cropped(to: extent)
-        let transparent = CIImage(color: .clear).cropped(to: extent)
-        return foreground.applyingFilter(
-            "CIBlendWithMask",
-            parameters: [
-                kCIInputBackgroundImageKey: transparent,
-                kCIInputMaskImageKey: mask,
-            ]
-        ).cropped(to: extent)
+        SharedFrameRenderer.coloredLayer(color: color, mask: mask, canvasRect: canvasRect)
     }
 
     private nonisolated static func ringMask(
@@ -206,26 +185,10 @@ enum SharedFrameOverlayRenderer {
         inner: CIImage,
         canvasRect: CGRect
     ) -> CIImage {
-        let extent = canvasRect.intersection(outer.extent)
-        guard !extent.isEmpty, !extent.isNull else {
-            return CIImage(color: .clear).cropped(to: .zero)
-        }
-        return outer.applyingFilter(
-            "CISourceOutCompositing",
-            parameters: [kCIInputBackgroundImageKey: inner]
-        ).cropped(to: extent)
+        SharedFrameRenderer.ringMask(outer: outer, inner: inner, canvasRect: canvasRect)
     }
 
-    private nonisolated static func color(
-        _ value: HexColor,
-        alpha: CGFloat = 1
-    ) -> CIColor {
-        let components = value.components
-        return CIColor(
-            red: CGFloat(components.red),
-            green: CGFloat(components.green),
-            blue: CGFloat(components.blue),
-            alpha: alpha
-        )
+    private nonisolated static func color(_ value: HexColor, alpha: CGFloat = 1) -> CIColor {
+        CIColor(value, alpha: alpha)
     }
 }

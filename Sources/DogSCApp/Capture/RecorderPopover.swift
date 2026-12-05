@@ -151,6 +151,18 @@ private struct RecorderPopoverViewport: View {
 private final class RecorderConfigurationPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
+        let editor = super.fieldEditor(createFlag, for: object)
+        if let textView = editor as? NSTextView {
+            textView.insertionPointColor = RecorderStyle.mintNSColor
+            textView.selectedTextAttributes = [
+                .backgroundColor: RecorderStyle.mintNSColor.withAlphaComponent(0.24),
+                .foregroundColor: RecorderStyle.inkNSColor,
+            ]
+        }
+        return editor
+    }
 }
 
 struct RecorderPopoverButton<Label: View, Panel: View>: View {
@@ -227,6 +239,7 @@ struct RecorderPopoverSurface<Content: View>: View {
     var body: some View {
         content().padding(10).frame(width: width)
             .foregroundStyle(RecorderStyle.ink)
+            .tint(RecorderStyle.mint)
             .font(.appUI(size: 13))
             // The panel fades in; its content settles a few points behind it.
             .opacity(arrived ? 1 : 0)

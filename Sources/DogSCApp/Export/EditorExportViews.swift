@@ -84,8 +84,8 @@ struct ExportSheet: View {
     let exportScope: EditorExportScope
     @ObservedObject var exporter: VideoExporter
     @ObservedObject var editorStore: EditorStore
-    @ObservedObject var mediaSession: EditorMediaSession
-    @ObservedObject var playbackController: EditorPlaybackController
+    let mediaSession: EditorMediaSession
+    let playbackController: EditorPlaybackController
     @Environment(\.dismiss) private var dismiss
     @State private var requestErrorMessage: String?
     @State private var selectedOutputURL: URL?

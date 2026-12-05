@@ -12,8 +12,8 @@ struct EditorView: View {
     @ObservedObject var hostActions: EditorHostActions
     @ObservedObject var exporter: VideoExporter
     @StateObject var editorStore: EditorStore
-    @StateObject var mediaSession: EditorMediaSession
-    @StateObject var playbackController: EditorPlaybackController
+    @State var mediaSession: EditorMediaSession
+    @State var playbackController: EditorPlaybackController
     /// The bin's preview takes over the monitor, so the stage observes it:
     /// previewing swaps the progress row and the canvas bar for the file's.
     @ObservedObject var assetMonitor = EditorAssetMonitor.shared
@@ -111,8 +111,8 @@ struct EditorView: View {
                 selection: .canvas
             )
         )
-        _mediaSession = StateObject(wrappedValue: context.makeMediaSession())
-        _playbackController = StateObject(wrappedValue: EditorPlaybackController())
+        _mediaSession = State(initialValue: context.makeMediaSession())
+        _playbackController = State(initialValue: EditorPlaybackController())
         _timelineTrackVisibility = State(
             initialValue: AppPreferences.timelineTrackVisibility(
                 for: context.document.project

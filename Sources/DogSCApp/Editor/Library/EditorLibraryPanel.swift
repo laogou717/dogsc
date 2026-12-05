@@ -287,7 +287,7 @@ struct EditorMediaLibrary: View, Equatable {
     /// Narrower than this a card has no room for a legible name.
     private static let minimumTileWidth: CGFloat = 64
     @State private var hoveredID: UUID?
-    @StateObject private var mediaSelection = EditorMediaSelection()
+    @State private var mediaSelection = EditorMediaSelection()
     private var selection: Set<UUID> {
         get { mediaSelection.ids }
         nonmutating set { mediaSelection.ids = newValue }
@@ -296,7 +296,7 @@ struct EditorMediaLibrary: View, Equatable {
     @State private var presentationCache = EditorMediaPresentationCache()
     @State private var itemFrames: [UUID: CGRect] = [:]
     @State private var contentTop = CGFloat.infinity
-    @StateObject private var marquee = EditorMediaMarquee()
+    @State private var marquee = EditorMediaMarquee()
     @FocusState private var focused: Bool
     @ObservedObject private var audition = MediaAudition.shared
     @ObservedObject private var library = AssetLibrary.shared

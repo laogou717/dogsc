@@ -46,13 +46,13 @@ struct CanvasPreview: View {
     @Environment(\.displayScale) var displayScale
     @Environment(\.editorIsActive) var isEditorActive
     @Environment(\.accessibilityReduceMotion) var reducesMotion
-    @StateObject private var sleepPresentation = EditorCanvasSleepPresentation()
+    @State private var sleepPresentation = EditorCanvasSleepPresentation()
     @State private var loadedWallpaperSource: BackgroundSource?
     @ObservedObject var editorStore: EditorStore
-    @ObservedObject var mediaSession: EditorMediaSession
-    @ObservedObject var playbackController: EditorPlaybackController
+    let mediaSession: EditorMediaSession
+    let playbackController: EditorPlaybackController
     @ObservedObject var motionElementEditor = MotionElementEditor.shared
-    @ObservedObject private var frameClock: EditorPlaybackFrameClock
+    private let frameClock: EditorPlaybackFrameClock
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
     private let baseRenderProject: RecorderProject
     var renderProject: RecorderProject {

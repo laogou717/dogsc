@@ -8,12 +8,14 @@ struct CameraBeautyControls: View {
 
     var body: some View {
         VStack(spacing: 4) {
-            Toggle(isOn: Binding(get: { model.recordingCameraBeauty.isEnabled },
-                                 set: model.setRecordingBeautyEnabled)) {
-                Label(appLocalized("美颜"), systemImage: "sparkles").font(.appUI(size: 13))
-            }
-            .toggleStyle(RecorderInputToggleStyle(title: appLocalized("美颜")))
-            .padding(.horizontal, 8).frame(minHeight: 34)
+            RecorderSaveToggleRow(
+                title: "美颜",
+                symbol: "sparkles",
+                isOn: Binding(
+                    get: { model.recordingCameraBeauty.isEnabled },
+                    set: model.setRecordingBeautyEnabled
+                )
+            )
             if model.recordingCameraBeauty.isEnabled {
                 slider("磨皮", $model.recordingCameraBeauty.smoothing)
                 slider("美白", $model.recordingCameraBeauty.whitening)

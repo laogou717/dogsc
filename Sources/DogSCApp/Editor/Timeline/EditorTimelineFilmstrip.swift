@@ -5,7 +5,7 @@ import SwiftUI
 /// Height-sized source pictures, sampled only inside the buffered viewport.
 /// Clip duration changes the number of pictures, never their aspect ratio.
 struct EditorTimelineFilmstrip: View {
-    @ObservedObject var mediaSession: EditorMediaSession
+    let mediaSession: EditorMediaSession
     let sourceID: UUID
     let sourceStart: TimeInterval
     let sourceDuration: TimeInterval

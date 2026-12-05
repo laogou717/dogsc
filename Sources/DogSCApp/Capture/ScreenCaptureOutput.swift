@@ -183,13 +183,11 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
     private var lastReceivedVideoTime: CMTime?
     private var lastRawVideoTime: CMTime?
     private var lastAudioPresentationTime: CMTime?
-    /// First accepted audio sample's format. System audio routing changes
-    /// (an app starts/stops playback, sample rate changes) can switch SCK's
-    /// audio sample format mid-recording; AVAssetWriter performs no automatic
-    /// audio conversion, and appending an unexpected format permanently fails
-    /// the whole writer — video included. We verify the format up front and
-    /// drop (then permanently degrade) mismatched audio instead.
-    private var expectedAudioFormatDescription: CMFormatDescription?
+    /// Normalizes incoming SCK system audio samples to the first accepted
+    /// PCM contract so mid-recording sample-rate or channel routing changes
+    /// (e.g. plugging in headphones / switching Bluetooth profiles) resample
+    /// cleanly instead of degrading audio or failing AVAssetWriter.
+    private var audioNormalizer: RealtimeAudioSampleNormalizer?
     /// Once audio has failed or changed format, keep writing video and drop
     /// all further system-audio samples: the audio track is auxiliary and
     /// must never take the whole recording down.
@@ -379,13 +377,10 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         videoInput.expectsMediaDataInRealTime = true
 
         if recordsSystemAudio {
-            let settings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 48_000,
-                AVNumberOfChannelsKey: 2,
-                AVEncoderBitRateKey: 192_000,
-            ]
-            audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
+            audioInput = AVAssetWriterInput(
+                mediaType: .audio,
+                outputSettings: RealtimeAACWriterSettings.stereo48k
+            )
             audioInput?.expectsMediaDataInRealTime = true
         } else {
             audioInput = nil
@@ -625,10 +620,21 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
             audioOtherDrops += 1
             return
         }
-        let sampleFormat = CMSampleBufferGetFormatDescription(sampleBuffer)
-        if let expected = expectedAudioFormatDescription,
-           !CFEqual(sampleFormat, expected) {
-            let message = "system audio format changed mid-recording; "
+        guard let sampleFormat = CMSampleBufferGetFormatDescription(sampleBuffer) else {
+            droppedAudioSampleCount += 1
+            audioFormatChangeDrops += 1
+            return
+        }
+        let normalizer = audioNormalizer ?? RealtimeAudioSampleNormalizer(
+            sampleFormat,
+            failureMessage: "无法转换系统声音格式"
+        )
+        let normalizedAudioSample: CMSampleBuffer
+        do {
+            guard let normalized = try normalizer.normalize(sampleBuffer) else { return }
+            normalizedAudioSample = normalized
+        } catch {
+            let message = "system audio format changed to an unconvertible format mid-recording; "
                 + "degrading audio to keep the video recording"
             Self.logger.notice("\(message, privacy: .public)")
             audioDegraded = true
@@ -636,9 +642,7 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
             audioFormatChangeDrops += 1
             return
         }
-        if expectedAudioFormatDescription == nil {
-            expectedAudioFormatDescription = sampleFormat
-        }
+        audioNormalizer = normalizer
         if isAwaitingResumeVideo, let pauseStartRawVideoTime {
             // 视频侧仍停留在暂停前的最后一帧（静止桌面不会产生 complete 帧）。
             // 用恢复后首个音频样本的 PTS 测量暂停时长，让系统声音在视频帧恢复前
@@ -678,7 +682,7 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         }
         guard let sessionStartRawTime,
               let adjustedBuffer = SampleBufferTimeRetimer.retimed(
-                  sampleBuffer,
+                  normalizedAudioSample,
                   subtracting: accumulatedPauseDuration + sessionStartRawTime
               )
         else {

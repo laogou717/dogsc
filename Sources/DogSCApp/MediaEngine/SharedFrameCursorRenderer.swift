@@ -232,19 +232,11 @@ enum SharedFrameCursorRenderer {
     }
 
     private nonisolated static func normalized(_ image: CIImage) -> CIImage {
-        image.transformed(
-            by: CGAffineTransform(
-                translationX: -image.extent.minX,
-                y: -image.extent.minY
-            )
-        )
+        SharedFrameRenderer.normalized(image)
     }
 
-    private nonisolated static func roundedMask(
-        rect: CGRect,
-        radius: CGFloat
-    ) -> CIImage {
-        ContinuousCornerMask.mask(rect: rect, radius: radius)
+    private nonisolated static func roundedMask(rect: CGRect, radius: CGFloat) -> CIImage {
+        SharedFrameRenderer.roundedMask(rect: rect, radius: radius)
     }
 
     private nonisolated static func coloredLayer(
@@ -252,19 +244,7 @@ enum SharedFrameCursorRenderer {
         mask: CIImage,
         canvasRect: CGRect
     ) -> CIImage {
-        let extent = canvasRect.intersection(mask.extent)
-        guard !extent.isEmpty, !extent.isNull else {
-            return CIImage(color: .clear).cropped(to: .zero)
-        }
-        let foreground = CIImage(color: color).cropped(to: extent)
-        let transparent = CIImage(color: .clear).cropped(to: extent)
-        return foreground.applyingFilter(
-            "CIBlendWithMask",
-            parameters: [
-                kCIInputBackgroundImageKey: transparent,
-                kCIInputMaskImageKey: mask,
-            ]
-        ).cropped(to: extent)
+        SharedFrameRenderer.coloredLayer(color: color, mask: mask, canvasRect: canvasRect)
     }
 
     private nonisolated static func ringMask(
@@ -272,22 +252,6 @@ enum SharedFrameCursorRenderer {
         inner: CIImage,
         canvasRect: CGRect
     ) -> CIImage {
-        outer.applyingFilter(
-            "CISourceOutCompositing",
-            parameters: [kCIInputBackgroundImageKey: inner]
-        )
-        .cropped(to: canvasRect)
-    }
-}
-
-private extension CIColor {
-    convenience init(_ color: HexColor, alpha: CGFloat = 1) {
-        let components = color.components
-        self.init(
-            red: CGFloat(components.red),
-            green: CGFloat(components.green),
-            blue: CGFloat(components.blue),
-            alpha: alpha
-        )
+        SharedFrameRenderer.ringMask(outer: outer, inner: inner, canvasRect: canvasRect)
     }
 }

@@ -1,10 +1,12 @@
+import Observation
 import RecorderCore
 import SwiftUI
 
 /// Hover uses only metadata already owned by this process. External files
 /// are inspected after the user releases them, when payload access is valid.
 @MainActor
-final class EditorRecordingDropPreview: ObservableObject {
+@Observable
+final class EditorRecordingDropPreview {
     struct Item: Equatable {
         let name: String
         let duration: TimeInterval?
@@ -12,7 +14,7 @@ final class EditorRecordingDropPreview: ObservableObject {
             duration.map { name + " · " + RecordingSourcePresentation.duration($0) } ?? name
         }
     }
-    @Published private(set) var item: Item?
+    private(set) var item: Item?
     func end() { item = nil }
 
     func begin(item value: EditorMediaDrag.Item?, project: RecorderProject,

@@ -552,7 +552,8 @@ final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked
     private var lastRawPresentationTime: CMTime?
     private var lastRawDuration: CMTime = .zero
     private var lastAdjustedPresentationTime: CMTime?
-    private var expectedFormatDescription: CMFormatDescription?
+    private var audioNormalizer: RealtimeAudioSampleNormalizer?
+    private var expectedFormatDescription: CMFormatDescription? { audioNormalizer?.description }
     private var receivedSampleBufferCount = 0
     private var appendedSampleBufferCount = 0
     private var writerBackpressureDrops = 0
@@ -571,12 +572,7 @@ final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked
         writer = try AVAssetWriter(outputURL: outputURL, fileType: .m4a)
         audioInput = AVAssetWriterInput(
             mediaType: .audio,
-            outputSettings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 48_000,
-                AVNumberOfChannelsKey: 2,
-                AVEncoderBitRateKey: 192_000,
-            ]
+            outputSettings: RealtimeAACWriterSettings.stereo48k
         )
         audioInput.expectsMediaDataInRealTime = true
         guard writer.canAdd(audioInput) else {
@@ -633,18 +629,26 @@ final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked
         lastDiagnosticRawTime = rawSeconds
         skipsNextDiagnosticSampleInterval = false
 
-        let format = CMSampleBufferGetFormatDescription(sampleBuffer)
-        if let expectedFormatDescription,
-           !CFEqual(format, expectedFormatDescription) {
+        guard let format = CMSampleBufferGetFormatDescription(sampleBuffer) else {
+            formatChangeDrops += 1
+            return
+        }
+        let normalizer = audioNormalizer ?? RealtimeAudioSampleNormalizer(
+            format,
+            failureMessage: "无法转换系统声音格式"
+        )
+        let normalizedSampleBuffer: CMSampleBuffer
+        do {
+            guard let normalized = try normalizer.normalize(sampleBuffer) else { return }
+            normalizedSampleBuffer = normalized
+        } catch {
             terminalError = ScreenRecorderError.recordingFailed(
                 "系统声音格式在录制中发生变化"
             )
             formatChangeDrops += 1
             return
         }
-        if expectedFormatDescription == nil {
-            expectedFormatDescription = format
-        }
+        audioNormalizer = normalizer
 
         var padsResumeGap = false
         if isAwaitingResumeSample, let expectedResumeRawTime {
@@ -668,7 +672,7 @@ final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked
         let firstRawTime = firstRawPresentationTime ?? rawTime
         firstRawPresentationTime = firstRawTime
         guard let adjusted = SampleBufferTimeRetimer.retimed(
-            sampleBuffer,
+            normalizedSampleBuffer,
             subtracting: firstRawTime + accumulatedPauseDuration
         ) else {
             otherDrops += 1
@@ -735,7 +739,7 @@ final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked
         }
 
         lastRawPresentationTime = rawTime
-        let duration = sampleBuffer.duration
+        let duration = normalizedSampleBuffer.duration
         lastRawDuration = duration.isNumeric && duration > .zero ? duration : .zero
         lastAdjustedPresentationTime = adjustedTime
         appendedSampleBufferCount += 1

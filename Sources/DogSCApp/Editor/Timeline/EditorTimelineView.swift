@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import RecorderCore
 import SwiftUI
 
@@ -652,16 +653,17 @@ enum EditorTimelineWaveformLoader {
 /// EditorMediaSession; transport and the output clock come from the sole
 /// EditorPlaybackController.
 @MainActor
-final class EditorTimelineLaneHover: ObservableObject {
-    @Published var zoom: CGPoint?
-    @Published var motion: [EditorMotionTimelineTrack: CGPoint] = [:]
+@Observable
+final class EditorTimelineLaneHover {
+    var zoom: CGPoint?
+    var motion: [EditorMotionTimelineTrack: CGPoint] = [:]
     /// Subtitle and effect lanes, which also create on click.
-    @Published var post: [TimelineLane: CGPoint] = [:]
+    var post: [TimelineLane: CGPoint] = [:]
 }
 
 /// Draws a lane's "+" create hint from the observed hover position.
 struct EditorTimelineCreateIndicator: View {
-    @ObservedObject var hover: EditorTimelineLaneHover
+    let hover: EditorTimelineLaneHover
     let x: (EditorTimelineLaneHover) -> CGFloat?
     let fill: Color
     let ink: Color
@@ -683,10 +685,10 @@ struct EditorTimelineView: View {
     let context: EditorSessionContext
     @ObservedObject var editorStore: EditorStore
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
-    @ObservedObject var mediaSession: EditorMediaSession
-    @ObservedObject var playbackController: EditorPlaybackController
+    let mediaSession: EditorMediaSession
+    let playbackController: EditorPlaybackController
     /// Keeps playhead-dependent toolbar state (split enabled) current.
-    @ObservedObject var restingClock: EditorPlaybackRestingClock
+    let restingClock: EditorPlaybackRestingClock
     let isCameraSyncEditing: Bool
     /// Parent-window key-loss epoch. It changes even when the app itself stays
     /// active, for example when a system notification covers the editor.
@@ -827,9 +829,9 @@ struct EditorTimelineView: View {
         _usesWaveformClips = State(initialValue: UserDefaults.standard.bool(forKey: "cn.laogou.dogsc.editor.waveform-clips"))
         _editorStore = ObservedObject(wrappedValue: editorStore)
         _timelinePreview = ObservedObject(wrappedValue: editorStore.timelinePreview)
-        _mediaSession = ObservedObject(wrappedValue: mediaSession)
-        _playbackController = ObservedObject(wrappedValue: playbackController)
-        _restingClock = ObservedObject(wrappedValue: playbackController.restingClock)
+        self.mediaSession = mediaSession
+        self.playbackController = playbackController
+        self.restingClock = playbackController.restingClock
         self.isCameraSyncEditing = isCameraSyncEditing
         self.windowDeactivationRevision = windowDeactivationRevision
         self.panelHeight = panelHeight

@@ -1,14 +1,35 @@
 import AVFoundation
 
+/// Shared AAC encoder output settings for real-time screen, system-audio, and
+/// microphone capture writers.
+enum RealtimeAACWriterSettings {
+    static var stereo48k: [String: Any] {
+        [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2,
+            AVEncoderBitRateKey: 192_000,
+        ]
+    }
+}
+
 /// The AAC input has one PCM contract for the lifetime of a take. Device
-/// metadata can change between callbacks even when the PCM bytes do not.
-final class MicrophoneSampleNormalizer {
+/// metadata or hardware sample-rate/channel routing can change between callbacks
+/// (e.g. plugging in headphones or switching Bluetooth profiles). Fast-paths
+/// identical descriptions with zero copy, and resamples mismatches via
+/// `AVAudioConverter` so capture keeps running without losing audio.
+final class RealtimeAudioSampleNormalizer {
     let description: CMAudioFormatDescription
     private let target: AVAudioFormat
+    private let failureMessage: String
     private var converter: AVAudioConverter?
 
-    init(_ description: CMAudioFormatDescription) {
+    init(
+        _ description: CMAudioFormatDescription,
+        failureMessage: String = "无法转换麦克风音频格式"
+    ) {
         self.description = description
+        self.failureMessage = failureMessage
         target = AVAudioFormat(cmAudioFormatDescription: description)
     }
 
@@ -73,6 +94,8 @@ final class MicrophoneSampleNormalizer {
     }
 
     private var formatError: MicrophoneRecorderError {
-        .recordingFailed("无法转换麦克风音频格式")
+        .recordingFailed(failureMessage)
     }
 }
+
+typealias MicrophoneSampleNormalizer = RealtimeAudioSampleNormalizer

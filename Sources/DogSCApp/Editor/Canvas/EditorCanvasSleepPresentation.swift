@@ -1,13 +1,15 @@
+import Observation
 import SwiftUI
 
 /// Owns only the sleep cover animation. Playback and Metal retirement stay
 /// with their native owners; the completion releases a frozen drawable.
 @MainActor
-final class EditorCanvasSleepPresentation: ObservableObject {
-    @Published private(set) var opacity: Double = 0
-    private var animationRevision: UInt64 = 0
-    private var isAnimating = false
-    private var pendingCompletion: (() -> Void)?
+@Observable
+final class EditorCanvasSleepPresentation {
+    private(set) var opacity: Double = 0
+    @ObservationIgnored private var animationRevision: UInt64 = 0
+    @ObservationIgnored private var isAnimating = false
+    @ObservationIgnored private var pendingCompletion: (() -> Void)?
 
     var isPresenting: Bool { opacity > 0 || isAnimating }
 
