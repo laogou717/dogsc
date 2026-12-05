@@ -33,10 +33,15 @@ let package = Package(
             name: "RecorderCore",
             path: "Sources/RecorderCore"
         ),
+        .target(
+            name: "DogSCAgentProtocol",
+            path: "Sources/DogSCAgentProtocol"
+        ),
         .executableTarget(
             name: "DogSCApp",
             dependencies: [
                 "RecorderCore",
+                "DogSCAgentProtocol",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             path: "Sources/DogSCApp",
@@ -51,6 +56,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "DogSCMCP",
+            dependencies: ["DogSCAgentProtocol"],
             path: "Sources/DogSCMCP",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

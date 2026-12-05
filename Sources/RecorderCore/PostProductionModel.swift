@@ -8,6 +8,7 @@ public protocol TimedOverlayClip {
 
 extension AnimationClip: TimedOverlayClip {}
 extension StickerClip: TimedOverlayClip {}
+extension MosaicClip: TimedOverlayClip {}
 
 public enum MediaAssetKind: String, Codable, CaseIterable, Sendable {
     case video

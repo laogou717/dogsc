@@ -1,0 +1,214 @@
+import AppKit
+import RecorderCore
+import SwiftUI
+
+/// A gesture-local magnet with separate capture and release distances. Targets
+/// are cached from committed data, so a moving bar cannot attract itself.
+@MainActor
+final class EditorTimelineMagneticSnap: ObservableObject {
+    @Published private(set) var targetTime: TimeInterval?
+    private var candidates: [TimeInterval]?
+    private var heldOffset: TimeInterval = 0
+    private var suppressed: Set<TimeInterval> = []
+
+    func reset() {
+        candidates = nil
+        suppressed.removeAll()
+        release()
+    }
+
+    private func release() {
+        if targetTime != nil { targetTime = nil }
+        heldOffset = 0
+    }
+
+    func resolve(_ proposed: TimeInterval, offsets: [TimeInterval], initial: [TimeInterval],
+                 pointsPerSecond: Double, targets: () -> [TimeInterval]) -> TimeInterval {
+        guard proposed.isFinite, pointsPerSecond > 0 else { return proposed }
+        let capture = 7 / pointsPerSecond
+        let escape = 14 / pointsPerSecond
+        if candidates == nil {
+            candidates = Array(Set(targets().filter(\.isFinite))).sorted()
+            suppressed = Set((candidates ?? []).filter { point in
+                initial.contains { abs($0 - point) < 0.000_01 }
+            })
+        }
+        suppressed = suppressed.filter { point in
+            offsets.contains { abs(proposed + $0 - point) <= escape }
+        }
+        // ⌘ held while dragging suspends the magnet (Shift kept as before).
+        if !NSEvent.modifierFlags.intersection([.command, .shift]).isEmpty { release(); return proposed }
+        if let targetTime, abs(proposed + heldOffset - targetTime) <= escape {
+            return targetTime - heldOffset
+        }
+        release()
+        let points = candidates ?? []
+        var best: (distance: Double, time: Double, offset: Double)?
+        for offset in offsets {
+            let position = proposed + offset
+            var lo = 0, hi = points.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if points[mid] < position { lo = mid + 1 } else { hi = mid }
+            }
+            for index in [lo - 1, lo] where points.indices.contains(index) {
+                let point = points[index]
+                let distance = abs(point - position)
+                guard !suppressed.contains(point), distance <= capture,
+                      distance < (best?.distance ?? .infinity) else { continue }
+                best = (distance, point, offset)
+            }
+        }
+        guard let best else { return proposed }
+        heldOffset = best.offset
+        if targetTime != best.time {
+            // The alignment tick a Force Touch trackpad gives Finder and Keynote.
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+        targetTime = best.time
+        return best.time - best.offset
+    }
+
+    /// Existing overlap/minimum-duration rules remain authoritative. Never
+    /// advertise a magnetic alignment that the legal timing did not reach.
+    func validate(edges: [TimeInterval]) {
+        guard let targetTime else { return }
+        if !edges.contains(where: { abs($0 - targetTime) < 0.000_1 }) { release() }
+    }
+}
+
+extension EditorTimelineView {
+    private var snapExcludedIDs: Set<UUID> {
+        var ids: Set<UUID> = []
+        if let draggedPrimarySegmentID { ids.insert(draggedPrimarySegmentID) }
+        switch gestureOwnership.activeIntent {
+        case let .primaryTrim(id, _), let .primaryRetime(id), let .zoomMove(id),
+             let .zoomResize(id, _), let .motion(_, id, _), let .overlay(_, id, _):
+            ids.insert(id)
+        default: break
+        }
+        // Linked screen/camera motion edits must not snap to their own partner.
+        if let origin = motionGestureOrigin {
+            ids.formUnion(origin.partnerOrigins.map(\.id))
+        }
+        if let drag = overlayTimelineDrag { ids.formUnion(drag.rippleFollowerIDs) }
+        return ids
+    }
+
+    /// The magnet catches three things only: the playhead, neighbouring
+    /// clip edges (any lane, so stacked clips line up) and subtitle in/out
+    /// points. Recording markers count as playhead-like references.
+    private func magneticTargets(duration: TimeInterval) -> [TimeInterval] {
+        let excluded = snapExcludedIDs
+        let segments = primaryDisplaySegments
+        // The synthetic tail follows the overlays past the last real main clip.
+        // Its start is a fixed cut; its old end isn't a second stationary cut.
+        let resizingTail = overlayTimelineDrag?.isFreezeFrame == true && overlayTimelineDrag?.mode == .trailing
+            && segments.last?.media?.stillRole == .overlayTail
+        var points: [Double] = resizingTail ? [0] : [0, duration]
+        for clip in segments where !excluded.contains(clip.id) {
+            points.append(clip.outputStart)
+            if !resizingTail || clip.id != segments.last?.id { points.append(clip.outputEnd) }
+        }
+        let timeline = editorStore.project.timeline
+        if showsZoomTimeline {
+            for clip in timeline.zoomClips where !excluded.contains(clip.id) {
+                points += [clip.startTime, clip.endTime]
+            }
+        }
+        if showsScreenMotionTimeline {
+            for clip in timeline.screenMotionClips where !excluded.contains(clip.id) {
+                points += [clip.timing.startTime, clip.timing.endTime]
+            }
+        }
+        if showsCameraMotionTimeline {
+            for clip in timeline.cameraMotionClips where !excluded.contains(clip.id) {
+                points += [clip.timing.startTime, clip.timing.endTime]
+            }
+        }
+        // Added material: subtitles, overlays, regions and audio.
+        for clip in overlayTimelineClips where !excluded.contains(clip.id) {
+            points += [clip.timing.startTime, clip.timing.endTime]
+        }
+        points += recordingMarkers.map(\.outputTime)
+        if gestureOwnership.activeIntent != .scrub { points.append(playbackTime) }
+        return points.filter { $0 >= 0 && $0 <= duration }
+    }
+
+    func magneticTime(_ time: TimeInterval, width: CGFloat, duration: TimeInterval,
+                      offsets: [TimeInterval] = [0], initial: [TimeInterval] = []) -> TimeInterval {
+        guard isSnappingEnabled else { timelineSnap.reset(); return time }
+        return timelineSnap.resolve(time, offsets: offsets, initial: initial,
+            pointsPerSecond: Double(width) / max(duration, 0.001)) {
+                magneticTargets(duration: duration)
+            }
+    }
+
+    func magneticDelta(_ delta: TimeInterval, start: TimeInterval, end: TimeInterval,
+                       mode: EditorMotionTimelineEditMode, width: CGFloat, duration: TimeInterval,
+                       followingEndOffsets: [TimeInterval] = []) -> TimeInterval {
+        let offsets = mode.movingEdges(start: 0, end: end - start, followingEndOffsets: followingEndOffsets)
+        return magneticTime(start + delta, width: width, duration: duration,
+            offsets: offsets, initial: [start, end] + followingEndOffsets.map { end + $0 }) - start
+    }
+
+    func magneticGuide(width: CGFloat, duration: TimeInterval) -> some View {
+        EditorTimelineMagneticGuideOverlay(
+            snap: timelineSnap,
+            isActive: gestureOwnership.activeIntent != nil || draggedPrimarySegmentID != nil,
+            width: width,
+            duration: duration,
+            height: max(timelineCanvasHeight - timelineRulerHeight, 0),
+            rulerHeight: timelineRulerHeight
+        )
+    }
+}
+
+/// Observes `EditorTimelineMagneticSnap` locally so snapping engages/releases
+/// redraw only the 1 px vertical guide instead of the entire timeline tree.
+private struct EditorTimelineMagneticGuideOverlay: View {
+    @ObservedObject var snap: EditorTimelineMagneticSnap
+    let isActive: Bool
+    let width: CGFloat
+    let duration: TimeInterval
+    let height: CGFloat
+    let rulerHeight: CGFloat
+
+    var body: some View {
+        if let time = snap.targetTime, isActive {
+            Path { path in
+                path.move(to: CGPoint(x: 0.5, y: 0))
+                path.addLine(to: CGPoint(x: 0.5, y: height))
+            }
+            .stroke(EditorTheme.accent.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            .frame(width: 1, height: height)
+            .overlay(alignment: .top) {
+                EditorSnapPulse(color: EditorTheme.accent).id(time)
+            }
+            .offset(x: CGFloat(time / max(duration, 0.001)) * width - 0.5, y: rulerHeight)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .zIndex(40)
+        }
+    }
+}
+
+/// The magnet's dot lands with a small pulse each time it catches a new edge.
+private struct EditorSnapPulse: View {
+    let color: Color
+    @State private var landed = false
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(color.opacity(landed ? 0 : 0.6), lineWidth: 1.5)
+                .frame(width: landed ? 18 : 5, height: landed ? 18 : 5)
+            Circle().fill(color).frame(width: 6, height: 6)
+        }
+        .frame(width: 18, height: 18)
+        .offset(y: -6)
+        .onAppear {
+            guard !RecorderMotion.reduces else { landed = true; return }
+            withAnimation(.easeOut(duration: 0.45)) { landed = true }
+        }
+    }
+}

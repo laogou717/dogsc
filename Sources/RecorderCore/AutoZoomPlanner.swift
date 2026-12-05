@@ -84,6 +84,21 @@ public enum AutoZoomPlanner {
               animations.allSatisfy({ $0.origin == .automatic }) else {
             return animations
         }
+        // Fast-path for modern projects: skip scanning hundreds of thousands of
+        // pointer events when automatic clips already match the merged modern
+        // envelope with current easing and cannot match any legacy 0.42s plan.
+        let tolerance = 0.000_001
+        let needsCurrentEnvelopeUpgrade = animations.contains(where: { $0.easing != easing })
+            || mergingConnectedAutomaticEnvelopes(animations) != animations
+        let couldMatchLegacy042Planner = animations.allSatisfy { clip in
+            abs(clip.enterDuration - 0.42) <= tolerance
+                && abs(clip.scale - 1.6) <= tolerance
+                && (clip.easing == easing || clip.easing == .cubic)
+        }
+        guard needsCurrentEnvelopeUpgrade || couldMatchLegacy042Planner else {
+            return animations
+        }
+
         let clicks = pointerEvents.compactMap { event -> PointerClick? in
             guard event.kind == .leftClick || event.kind == .rightClick else { return nil }
             return PointerClick(time: event.time, location: event.location)
@@ -108,27 +123,31 @@ public enum AutoZoomPlanner {
         // and duration, but persisted every spatial focus group as another
         // touching clip. Fold the stored clips themselves so a source-clamped
         // final range keeps its real recording boundary.
-        let currentSegmentedPlans = legacyEasings.flatMap { legacyEasing -> [[ZoomAnimationClip]] in
-            let currentSegmented = makeAnimations(
-                for: clicks,
-                enterDuration: currentDuration,
-                exitDuration: currentDuration,
-                easing: legacyEasing
-            )
-            let activityExtendedCurrentSegmented = extendingAutomaticHoldsThroughPointerActivity(
-                currentSegmented,
-                clicks: clicks,
-                pointerEvents: pointerEvents
-            )
-            return [currentSegmented, activityExtendedCurrentSegmented]
-        }
-        if currentSegmentedPlans.contains(where: matchesExpectedPlan) {
-            return mergingConnectedAutomaticEnvelopes(animations).map { clip in
-                var upgraded = clip
-                upgraded.easing = easing
-                return upgraded
+        if needsCurrentEnvelopeUpgrade {
+            let currentSegmentedPlans = legacyEasings.flatMap { legacyEasing -> [[ZoomAnimationClip]] in
+                let currentSegmented = makeAnimations(
+                    for: clicks,
+                    enterDuration: currentDuration,
+                    exitDuration: currentDuration,
+                    easing: legacyEasing
+                )
+                let activityExtendedCurrentSegmented = extendingAutomaticHoldsThroughPointerActivity(
+                    currentSegmented,
+                    clicks: clicks,
+                    pointerEvents: pointerEvents
+                )
+                return [currentSegmented, activityExtendedCurrentSegmented]
+            }
+            if currentSegmentedPlans.contains(where: matchesExpectedPlan) {
+                return mergingConnectedAutomaticEnvelopes(animations).map { clip in
+                    var upgraded = clip
+                    upgraded.easing = easing
+                    return upgraded
+                }
             }
         }
+
+        guard couldMatchLegacy042Planner else { return animations }
 
         let knownLegacyPlans = legacyEasings.flatMap { legacyEasing -> [[ZoomAnimationClip]] in
             let currentLegacy = makeAnimations(

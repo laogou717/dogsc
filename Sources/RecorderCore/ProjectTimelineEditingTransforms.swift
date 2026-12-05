@@ -25,13 +25,13 @@ extension ProjectTimelineEditing {
             try ripple($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
         }
         result.mosaicClips = timeline.mosaicClips.compactMap {
-            ripple($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
+            rippleTimed($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
         }
         result.stickerClips = timeline.stickerClips.compactMap {
-            ripple($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
+            rippleTimed($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
         }
         result.animationClips = timeline.animationClips.compactMap {
-            ripple($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
+            rippleTimed($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
         }
         result.audioClips = timeline.audioClips.compactMap {
             rippleTimed($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
@@ -160,26 +160,6 @@ extension ProjectTimelineEditing {
         return edited
     }
 
-    static func inserting(
-        _ clip: MosaicClip,
-        at insertionTime: TimeInterval,
-        duration: TimeInterval
-    ) -> MosaicClip {
-        var edited = clip
-        edited.timing = inserting(clip.timing, at: insertionTime, duration: duration)
-        return edited
-    }
-
-    static func inserting(
-        _ clip: StickerClip,
-        at insertionTime: TimeInterval,
-        duration: TimeInterval
-    ) -> StickerClip {
-        var edited = clip
-        edited.timing = inserting(clip.timing, at: insertionTime, duration: duration)
-        return edited
-    }
-
     /// An insertion opens a gap between source frames. Stretching an overlay across
     /// that gap would consume additional footage and could read beyond the asset.
     static func insertingVideoGap(in clips: [VideoClip], at time: Double, duration: Double) -> [VideoClip] {
@@ -211,6 +191,15 @@ extension ProjectTimelineEditing {
                 video.sourceStart += removedPrefix * video.playbackRate
                 return video as? C
             }
+            if var sticker = edited as? StickerClip {
+                // Keep the authored entry/exit ratio; FrameScene fits both windows to a short clip.
+                sticker.sourceStart += removedPrefix * sticker.playbackRate
+                return sticker as? C
+            }
+            if var animation = edited as? AnimationClip {
+                animation.timeOffset += removedPrefix * animation.playbackRate
+                return animation as? C
+            }
         }
         return edited
     }
@@ -225,53 +214,6 @@ extension ProjectTimelineEditing {
             moved.timing.duration = min(clip.timing.duration, max(outputDuration - moved.timing.startTime, 0))
             return moved.timing.duration > epsilon ? moved : nil
         }
-    }
-
-    static func inserting(
-        _ clip: AnimationClip,
-        at insertionTime: TimeInterval,
-        duration: TimeInterval
-    ) -> AnimationClip {
-        var edited = clip
-        edited.timing = inserting(clip.timing, at: insertionTime, duration: duration)
-        return edited
-    }
-
-    static func ripple(
-        _ clip: AnimationClip,
-        deleting deletion: OutputDeletion,
-        deletesOutputTail: Bool
-    ) -> AnimationClip? {
-        guard let timing = ripple(
-            clip.timing,
-            deleting: deletion,
-            deletesOutputTail: deletesOutputTail
-        ) else { return nil }
-        var edited = clip
-        edited.timing = timing
-        if clip.timing.startTime >= deletion.start, clip.timing.startTime < deletion.end {
-            edited.timeOffset += (deletion.end - clip.timing.startTime) * clip.playbackRate
-        }
-        return edited
-    }
-
-    static func remappedAnimationClips(
-        _ clips: [AnimationClip],
-        oldMap: TimelineMap,
-        newStarts: [UUID: TimeInterval],
-        outputDuration: TimeInterval
-    ) -> [AnimationClip] {
-        clips.compactMap { clip in
-            let delta = reorderedOutputOffset(
-                at: clip.timing.startTime,
-                oldMap: oldMap,
-                newStarts: newStarts
-            )
-            var moved = clip
-            moved.timing.startTime = min(max(clip.timing.startTime + delta, 0), outputDuration)
-            moved.timing.duration = min(clip.timing.duration, max(outputDuration - moved.timing.startTime, 0))
-            return moved.timing.duration > epsilon ? moved : nil
-        }.sorted { $0.layerIndex == $1.layerIndex ? $0.id.uuidString < $1.id.uuidString : $0.layerIndex < $1.layerIndex }
     }
 
     static func ripple(
@@ -301,41 +243,6 @@ extension ProjectTimelineEditing {
         let end = deletion.map(timing.endTime)
         guard end - start > epsilon else { return nil }
         return OverlayTiming(startTime: start, duration: end - start)
-    }
-
-    static func ripple(
-        _ clip: MosaicClip,
-        deleting deletion: OutputDeletion,
-        deletesOutputTail: Bool
-    ) -> MosaicClip? {
-        guard let timing = ripple(
-            clip.timing,
-            deleting: deletion,
-            deletesOutputTail: deletesOutputTail
-        ) else { return nil }
-        var edited = clip
-        edited.timing = timing
-        return edited
-    }
-
-    static func ripple(
-        _ clip: StickerClip,
-        deleting deletion: OutputDeletion,
-        deletesOutputTail: Bool
-    ) -> StickerClip? {
-        guard let timing = ripple(
-            clip.timing,
-            deleting: deletion,
-            deletesOutputTail: deletesOutputTail
-        ) else { return nil }
-        var edited = clip
-        edited.timing = timing
-        // Keep the authored entry/exit ratio. FrameScene fits both windows to
-        // a short clip together; editing media must not overwrite that intent.
-        if clip.timing.startTime >= deletion.start, clip.timing.startTime < deletion.end {
-            edited.sourceStart += (deletion.end - clip.timing.startTime) * clip.playbackRate
-        }
-        return edited
     }
 
     static func ripple(
@@ -502,9 +409,10 @@ extension ProjectTimelineEditing {
         mapped: [ZoomAnimationClip],
         deletion: OutputDeletion
     ) -> [ZoomAnimationClip] {
+        let originals = Dictionary(original.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var result = mapped
         for index in result.indices {
-            guard let old = original.first(where: { $0.id == result[index].id }),
+            guard let old = originals[result[index].id],
                   let entry = restoredEntryAfterRipple(
                     startTime: old.startTime,
                     entryDuration: min(old.enterDuration, old.duration),
@@ -524,14 +432,12 @@ extension ProjectTimelineEditing {
         mapped: [ScreenMotionClip],
         deletion: OutputDeletion
     ) -> [ScreenMotionClip] {
-        var result = mapped
-        for index in result.indices {
-            guard let old = original.first(where: { $0.id == result[index].id }) else { continue }
-            result[index].timing = restoringEntryAfterRipple(
-                original: old.timing, mapped: result[index].timing, deletion: deletion
-            )
-        }
-        return result
+        restoredMotionLeadIns(
+            original: original,
+            mapped: mapped,
+            deletion: deletion,
+            timing: \.timing
+        )
     }
 
     static func restoredCameraLeadInsAtRippleJunction(
@@ -539,11 +445,28 @@ extension ProjectTimelineEditing {
         mapped: [CameraMotionClip],
         deletion: OutputDeletion
     ) -> [CameraMotionClip] {
+        restoredMotionLeadIns(
+            original: original,
+            mapped: mapped,
+            deletion: deletion,
+            timing: \.timing
+        )
+    }
+
+    private static func restoredMotionLeadIns<Clip: Identifiable>(
+        original: [Clip],
+        mapped: [Clip],
+        deletion: OutputDeletion,
+        timing: WritableKeyPath<Clip, TransitionTiming>
+    ) -> [Clip] where Clip.ID == UUID {
+        let originals = Dictionary(original.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var result = mapped
         for index in result.indices {
-            guard let old = original.first(where: { $0.id == result[index].id }) else { continue }
-            result[index].timing = restoringEntryAfterRipple(
-                original: old.timing, mapped: result[index].timing, deletion: deletion
+            guard let old = originals[result[index].id] else { continue }
+            result[index][keyPath: timing] = restoringEntryAfterRipple(
+                original: old[keyPath: timing],
+                mapped: result[index][keyPath: timing],
+                deletion: deletion
             )
         }
         return result
@@ -595,9 +518,10 @@ extension ProjectTimelineEditing {
         deletion: OutputDeletion,
         defaultTransition: TimeInterval
     ) -> [ZoomAnimationClip] {
+        let originals = Dictionary(original.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var result = mapped.sorted(by: zoomOrder)
         for index in result.indices {
-            guard let old = original.first(where: { $0.id == result[index].id }) else { continue }
+            guard let old = originals[result[index].id] else { continue }
             let requested = old.requestedExitDuration(defaultTransition: defaultTransition)
             let next = result.indices.contains(index + 1) ? result[index + 1] : nil
             let gap = next.map { max($0.startTime - result[index].endTime, 0) }
@@ -621,34 +545,14 @@ extension ProjectTimelineEditing {
         deletion: OutputDeletion,
         defaultTransition: TimeInterval
     ) -> [ScreenMotionClip] {
-        let originals = Dictionary(original.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let oldOrdered = original.sorted(by: screenMotionOrder)
-        var result = mapped.sorted(by: screenMotionOrder)
-        for index in result.indices {
-            guard let old = originals[result[index].id] else { continue }
-            // Legacy zero-return clips intentionally hold their target. Only
-            // revive one when this edit breaks its former adjacent successor.
-            let oldIndex = oldOrdered.firstIndex { $0.id == old.id }!
-            let touchedOldSuccessor = oldOrdered.indices.contains(oldIndex + 1)
-                && abs(oldOrdered[oldIndex + 1].timing.startTime - old.timing.endTime)
-                    <= ZoomInterpolator.adjacencyTolerance
-            if old.timing.returnDuration <= epsilon,
-               old.timing.preferredReturnDuration == nil, !touchedOldSuccessor {
-                result[index].timing.preferredReturnDuration = 0
-                continue
-            }
-            let requested = old.timing.requestedReturnDuration(defaultTransition: defaultTransition)
-            result[index].timing.preferredReturnDuration = requested
-            let gap: TimeInterval? = result.indices.contains(index + 1)
-                ? max(result[index + 1].timing.startTime - result[index].timing.endTime, 0)
-                : nil
-            if let gap, gap <= ZoomInterpolator.adjacencyTolerance { continue }
-            result[index].timing.returnDuration = min(requested, gap ?? requested)
-            result[index].timing.returnProgressOffset = old.timing.endTime >= deletion.start - epsilon
-                && old.timing.endTime < deletion.end - epsilon ? 0 : old.timing.returnProgressOffset
-            if old.timing.returnDuration <= epsilon { result[index].timing.returnProgressOffset = 0 }
-        }
-        return result
+        restoredMotionReturns(
+            original: original,
+            mapped: mapped,
+            deletion: deletion,
+            defaultTransition: defaultTransition,
+            order: screenMotionOrder,
+            timing: \.timing
+        )
     }
 
     static func restoredCameraReturnsAtRippleJunction(
@@ -657,32 +561,55 @@ extension ProjectTimelineEditing {
         deletion: OutputDeletion,
         defaultTransition: TimeInterval
     ) -> [CameraMotionClip] {
-        let originals = Dictionary(original.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let oldOrdered = original.sorted(by: cameraMotionOrder)
-        var result = mapped.sorted(by: cameraMotionOrder)
+        restoredMotionReturns(
+            original: original,
+            mapped: mapped,
+            deletion: deletion,
+            defaultTransition: defaultTransition,
+            order: cameraMotionOrder,
+            timing: \.timing
+        )
+    }
+
+    private static func restoredMotionReturns<Clip: Identifiable>(
+        original: [Clip],
+        mapped: [Clip],
+        deletion: OutputDeletion,
+        defaultTransition: TimeInterval,
+        order: (Clip, Clip) -> Bool,
+        timing: WritableKeyPath<Clip, TransitionTiming>
+    ) -> [Clip] where Clip.ID == UUID {
+        let oldOrdered = original.sorted(by: order)
+        let oldIndexByID = Dictionary(
+            oldOrdered.enumerated().map { ($0.element.id, $0.offset) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var result = mapped.sorted(by: order)
         for index in result.indices {
-            guard let old = originals[result[index].id] else { continue }
+            guard let oldIndex = oldIndexByID[result[index].id] else { continue }
+            let oldTiming = oldOrdered[oldIndex][keyPath: timing]
             // Legacy zero-return clips intentionally hold their target. Only
             // revive one when this edit breaks its former adjacent successor.
-            let oldIndex = oldOrdered.firstIndex { $0.id == old.id }!
             let touchedOldSuccessor = oldOrdered.indices.contains(oldIndex + 1)
-                && abs(oldOrdered[oldIndex + 1].timing.startTime - old.timing.endTime)
+                && abs(oldOrdered[oldIndex + 1][keyPath: timing].startTime - oldTiming.endTime)
                     <= ZoomInterpolator.adjacencyTolerance
-            if old.timing.returnDuration <= epsilon,
-               old.timing.preferredReturnDuration == nil, !touchedOldSuccessor {
-                result[index].timing.preferredReturnDuration = 0
+            if oldTiming.returnDuration <= epsilon,
+               oldTiming.preferredReturnDuration == nil, !touchedOldSuccessor {
+                result[index][keyPath: timing].preferredReturnDuration = 0
                 continue
             }
-            let requested = old.timing.requestedReturnDuration(defaultTransition: defaultTransition)
-            result[index].timing.preferredReturnDuration = requested
+            let requested = oldTiming.requestedReturnDuration(defaultTransition: defaultTransition)
+            result[index][keyPath: timing].preferredReturnDuration = requested
             let gap: TimeInterval? = result.indices.contains(index + 1)
-                ? max(result[index + 1].timing.startTime - result[index].timing.endTime, 0)
+                ? max(result[index + 1][keyPath: timing].startTime - result[index][keyPath: timing].endTime, 0)
                 : nil
             if let gap, gap <= ZoomInterpolator.adjacencyTolerance { continue }
-            result[index].timing.returnDuration = min(requested, gap ?? requested)
-            result[index].timing.returnProgressOffset = old.timing.endTime >= deletion.start - epsilon
-                && old.timing.endTime < deletion.end - epsilon ? 0 : old.timing.returnProgressOffset
-            if old.timing.returnDuration <= epsilon { result[index].timing.returnProgressOffset = 0 }
+            result[index][keyPath: timing].returnDuration = min(requested, gap ?? requested)
+            result[index][keyPath: timing].returnProgressOffset = oldTiming.endTime >= deletion.start - epsilon
+                && oldTiming.endTime < deletion.end - epsilon ? 0 : oldTiming.returnProgressOffset
+            if oldTiming.returnDuration <= epsilon {
+                result[index][keyPath: timing].returnProgressOffset = 0
+            }
         }
         return result
     }
@@ -814,64 +741,6 @@ extension ProjectTimelineEditing {
         }
         sortCameraMotion(&translated)
         return normalizedCameraMotionSequence(translated)
-    }
-
-    static func remappedMosaicClips(
-        _ clips: [MosaicClip],
-        oldMap: TimelineMap,
-        newStarts: [UUID: TimeInterval],
-        outputDuration: TimeInterval
-    ) -> [MosaicClip] {
-        clips.compactMap { clip in
-            let delta = reorderedOutputOffset(
-                at: clip.timing.startTime,
-                oldMap: oldMap,
-                newStarts: newStarts
-            )
-            var moved = clip
-            moved.timing.startTime = min(
-                max(clip.timing.startTime + delta, 0),
-                outputDuration
-            )
-            moved.timing.duration = min(
-                clip.timing.duration,
-                max(outputDuration - moved.timing.startTime, 0)
-            )
-            return moved.timing.duration > epsilon ? moved : nil
-        }.sorted {
-            $0.timing.startTime == $1.timing.startTime
-                ? $0.id.uuidString < $1.id.uuidString
-                : $0.timing.startTime < $1.timing.startTime
-        }
-    }
-
-    static func remappedStickerClips(
-        _ clips: [StickerClip],
-        oldMap: TimelineMap,
-        newStarts: [UUID: TimeInterval],
-        outputDuration: TimeInterval
-    ) -> [StickerClip] {
-        clips.compactMap { clip in
-            let delta = reorderedOutputOffset(
-                at: clip.timing.startTime,
-                oldMap: oldMap,
-                newStarts: newStarts
-            )
-            var moved = clip
-            moved.timing.startTime = min(
-                max(clip.timing.startTime + delta, 0),
-                outputDuration
-            )
-            moved.timing.duration = min(
-                clip.timing.duration,
-                max(outputDuration - moved.timing.startTime, 0)
-            )
-            // As with ripple cuts, only fit the playback windows in FrameScene.
-            return moved.timing.duration > epsilon ? moved : nil
-        }.sorted {
-            if $0.layerIndex != $1.layerIndex { return $0.layerIndex < $1.layerIndex }
-            return $0.id.uuidString < $1.id.uuidString
-        }
     }
 
     static func normalizedScreenMotionSequence(

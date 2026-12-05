@@ -1,0 +1,495 @@
+import Foundation
+
+/// Typed, Sendable JSON Schema representation shared across `DogSCApp` (OpenAI tool
+/// calling & local RPC bridge) and `dogsc-mcp` (stdio MCP server).
+public indirect enum AgentToolSchema: Sendable {
+    case string
+    case number
+    case integer
+    case boolean
+    case stringEnum([String])
+    case numberRange(minimum: Double, maximum: Double)
+    case describedString(String)
+    case array(AgentToolSchema)
+    case anyObject
+    case object(
+        properties: [String: AgentToolSchema],
+        required: [String] = [],
+        additionalProperties: Bool? = nil
+    )
+
+    public func toDictionary() -> [String: Any] {
+        switch self {
+        case .string:
+            return ["type": "string"]
+        case .number:
+            return ["type": "number"]
+        case .integer:
+            return ["type": "integer"]
+        case .boolean:
+            return ["type": "boolean"]
+        case let .stringEnum(values):
+            return ["type": "string", "enum": values]
+        case let .numberRange(minimum, maximum):
+            return ["type": "number", "minimum": minimum, "maximum": maximum]
+        case let .describedString(description):
+            return ["type": "string", "description": description]
+        case let .array(items):
+            return ["type": "array", "items": items.toDictionary()]
+        case .anyObject:
+            return ["type": "object"]
+        case let .object(properties, required, additionalProperties):
+            var dict: [String: Any] = [
+                "type": "object",
+                "properties": properties.mapValues { $0.toDictionary() },
+            ]
+            if !required.isEmpty {
+                dict["required"] = required
+            }
+            if let additionalProperties {
+                dict["additionalProperties"] = additionalProperties
+            }
+            return dict
+        }
+    }
+}
+
+/// Single source of truth for every tool exposed through MCP (`dogsc-mcp`),
+/// OpenAI-compatible tool calling (`AgentChat`), and the local bridge (`AgentBridgeServer`).
+public struct AgentToolSpec: Sendable {
+    public let name: String
+    public let method: String
+    public let description: String
+    public let properties: [String: AgentToolSchema]
+    public let required: [String]
+
+    public init(
+        name: String,
+        method: String,
+        description: String,
+        properties: [String: AgentToolSchema] = [:],
+        required: [String] = []
+    ) {
+        self.name = name
+        self.method = method
+        self.description = description
+        self.properties = properties
+        self.required = required
+    }
+
+    public func inputSchemaDictionary() -> [String: Any] {
+        [
+            "type": "object",
+            "properties": properties.mapValues { $0.toDictionary() },
+            "required": required,
+        ]
+    }
+
+    public func mcpToolDictionary() -> [String: Any] {
+        [
+            "name": name,
+            "description": description,
+            "inputSchema": inputSchemaDictionary(),
+        ]
+    }
+
+    public func openAIToolDictionary() -> [String: Any] {
+        [
+            "type": "function",
+            "function": [
+                "name": name,
+                "description": description,
+                "parameters": inputSchemaDictionary(),
+            ] as [String: Any],
+        ]
+    }
+}
+
+public enum AgentToolCatalog {
+    public static let all: [AgentToolSpec] = [
+        AgentToolSpec(
+            name: "project_summary",
+            method: "project.summary",
+            description: "Open project's title, duration, playhead, clip counts, motionUsage by template/source, and footage (recording sources and timed main/overlay visuals)."
+        ),
+        AgentToolSpec(
+            name: "media_list",
+            method: "media.list",
+            description: "List existing media: scope project (default), shared (reusable files), library (favorites), or all; optional kind video/image/audio/animation. Returns IDs, names, paths and missing status.",
+            properties: ["scope": .string, "kind": .string]
+        ),
+        AgentToolSpec(
+            name: "media_import",
+            method: "media.import",
+            description: "Import media into the project bin. External files get a project-owned copy.",
+            properties: ["paths": .array(.string)],
+            required: ["paths"]
+        ),
+        AgentToolSpec(
+            name: "image_download",
+            method: "image.download",
+            description: "Import a direct HTTPS PNG, JPEG, WebP or standalone SVG (imported as PNG) into shared media and the project bin. Supply the source page URL and optional display name. Returns assetId, path and projectPath for image slots.",
+            properties: ["url": .string, "sourceURL": .string, "name": .string],
+            required: ["url", "sourceURL"]
+        ),
+        AgentToolSpec(
+            name: "sound_download",
+            method: "sound.download",
+            description: "Download an existing CC0 sound into shared media and keep a project copy; retries reuse files. Supply its direct audio url, source page sourceURL and verified CC0 licenseURL. Returns local path/duration; place with timeline_add_audio or attach via html_create soundPath.",
+            properties: ["url": .string, "sourceURL": .string, "licenseURL": .string, "name": .string],
+            required: ["url", "sourceURL", "licenseURL"]
+        ),
+        AgentToolSpec(
+            name: "timeline_add_audio",
+            method: "timeline.addAudio",
+            description: "Place background music or a sound effect. volume 0-1, fades in seconds. Reuses the same path/start/kind on a retry.",
+            properties: [
+                "path": .string,
+                "start": .number,
+                "kind": .stringEnum(["music", "effect"]),
+                "volume": .number,
+                "fadeIn": .number,
+                "fadeOut": .number,
+            ],
+            required: ["path", "start"]
+        ),
+        AgentToolSpec(
+            name: "timeline_add_video",
+            method: "timeline.addVideo",
+            description: "Place fitted B-roll. maskShape and maskCornerRadius control the video mask (radius as a fraction of its short edge, default 0.12). pictureInPicture puts the camera above the video; videoInFront puts the video above. Omit cameraMode to use the last manual choice, initially camera above.",
+            properties: [
+                "path": .string,
+                "start": .number,
+                "x": .number,
+                "y": .number,
+                "width": .number,
+                "volume": .number,
+                "maskShape": .stringEnum(["矩形", "圆角矩形", "圆形"]),
+                "maskCornerRadius": .numberRange(minimum: 0, maximum: 0.5),
+                "cameraMode": .stringEnum(["videoInFront", "pictureInPicture"]),
+            ],
+            required: ["path", "start"]
+        ),
+        AgentToolSpec(
+            name: "subtitles_get",
+            method: "subtitles.get",
+            description: "Current subtitle cues with stable IDs, text and output times. segmentationReview flags candidates for semantic review; check the entire sequence."
+        ),
+        AgentToolSpec(
+            name: "subtitles_update_text",
+            method: "subtitles.updateText",
+            description: "Correct text/translation on specific subtitle IDs. Preserves every cue's start, end and order. Use for local corrections; a space does not create a second timed cue. Review segmentationReview in the result. Read subtitles_get for IDs.",
+            properties: [
+                "cues": .array(.object(
+                    properties: ["id": .string, "text": .string, "secondary": .string],
+                    required: ["id"]
+                )),
+            ],
+            required: ["cues"]
+        ),
+        AgentToolSpec(
+            name: "subtitles_set",
+            method: "subtitles.set",
+            description: "Replace all subtitles at the supplied times in one undoable step. Each cue: id (optional), start, end, text, secondary (optional). Use subtitles_update_text for local corrections.",
+            properties: [
+                "cues": .array(.object(
+                    properties: ["id": .string, "start": .number, "end": .number, "text": .string, "secondary": .string],
+                    required: ["start", "end", "text"]
+                )),
+            ],
+            required: ["cues"]
+        ),
+        AgentToolSpec(
+            name: "subtitles_style",
+            method: "subtitles.style",
+            description: "Subtitle style: fontScale (of canvas height; default 0.03), bottomMargin (default 0.05), backgroundOpacity (default 1), showsSecondary. Existing custom styles are preserved.",
+            properties: [
+                "fontScale": .number,
+                "bottomMargin": .number,
+                "backgroundOpacity": .number,
+                "showsSecondary": .boolean,
+            ]
+        ),
+        AgentToolSpec(
+            name: "template_read",
+            method: "template.read",
+            description: "Browse local style packs. Folders return immediate entries and all nested HTML paths in templates. Folder and template results include applicable README paths and introductions in styleGuides. Pass a returned relative path to read a README or inspect template properties, editable imageSlots, camera placement and soundCues. includeSource returns authored HTML.",
+            properties: ["path": .string, "includeSource": .boolean]
+        ),
+        AgentToolSpec(
+            name: "html_create",
+            method: "html.create",
+            description: "Create and place an HTML motion (format in the skill). Supply html or a templatePath from template_read. For a speech-timed overlay, supply speechAnchor instead of start. It aligns a local visual beat (seconds, default 0) with the onset of a numbered transcript word. placement overlay puts it above the recording; main inserts a full-screen clip. Identical retries reuse the file and placement. Revise with html_update; copy:true creates an independent asset. Both tracks use the HTML score unless sound or soundPath overrides it.",
+            properties: [
+                "name": .string,
+                "html": .string,
+                "templatePath": .string,
+                "start": .number,
+                "speechAnchor": .object(
+                    properties: ["analysisId": .string, "word": .integer, "localTime": .number],
+                    required: ["analysisId", "word"],
+                    additionalProperties: false
+                ),
+                "duration": .number,
+                "placement": .stringEnum(["overlay", "main"]),
+                "x": .number,
+                "y": .number,
+                "width": .number,
+                "framed": .boolean,
+                "copy": .boolean,
+                "soundPath": .string,
+                "sound": .array(.anyObject),
+            ],
+            required: ["name", "placement"]
+        ),
+        AgentToolSpec(
+            name: "html_update",
+            method: "html.update",
+            description: "Revise an existing HTML motion used by this project. Supply exactly one current clip/asset id or path, plus the full html. One undoable edit preserves IDs, timing, per-instance fields and user edits, with one bin item. Returns the new path; other projects retain their source.",
+            properties: ["id": .string, "path": .string, "html": .string],
+            required: ["html"]
+        ),
+        AgentToolSpec(
+            name: "html_preview",
+            method: "html.preview",
+            description: "Render PNG frames of an HTML motion page at given times (seconds) to check the design and the timing.",
+            properties: ["path": .string, "times": .array(.number)],
+            required: ["path"]
+        ),
+        AgentToolSpec(
+            name: "sound_create",
+            method: "sound.create",
+            description: "Synthesise a sound effect from layered events and save it to the project; with start, also place it on an audio track. Event types: whoosh (rising air), swoosh_down, riser (build-up), hit, boom (low impact), click, tick, pop, ding, chime (3-note), shimmer (sparkle), glitch, tone. Each event: {type, at (s), duration?, volume 0-1.5?, pitch Hz?, pan -1..1?}.",
+            properties: [
+                "name": .string,
+                "events": .array(.anyObject),
+                "start": .number,
+                "volume": .number,
+            ],
+            required: ["name", "events"]
+        ),
+        AgentToolSpec(
+            name: "timeline_insert_black",
+            method: "timeline.insertBlack",
+            description: "Insert a black clip into the main track at start (default 2 s); everything after it moves later.",
+            properties: ["start": .number, "duration": .number],
+            required: ["start"]
+        ),
+        AgentToolSpec(
+            name: "timeline_get",
+            method: "timeline.get",
+            description: "Everything on the timeline in output seconds, with ids: main-track segments, zooms, 3D moves, highlights, overlays, audio. Object IDs address individual occurrences. Zooms include authored transitions/easing; zoomJoins reports evaluated gap, leftExitDuration, rightEnterDuration, fullFrameHold at 1x and continuous handoff. These expose timing for editorial choices, not automatic merging. Overlays include layerIndex."
+        ),
+        AgentToolSpec(
+            name: "timeline_inspect",
+            method: "timeline.inspect",
+            description: "Read native editable values for timeline objects, optionally filtered by ids. Returns a project revision and objects {id,kind,value}. Main clip value exposes source {start,end,speed}, audio, sceneStyle and media. source uses media seconds; output timing and availableSource bounds are reported separately.",
+            properties: ["ids": .array(.string)]
+        ),
+        AgentToolSpec(
+            name: "timeline_update",
+            method: "timeline.update",
+            description: "Apply partial patches to existing native objects in one undoable edit. changes [{id,patch}] uses the value shape from timeline_inspect; omitted fields stay unchanged. Supports zoom, 3D, camera motion, highlight, sticker, animation, video, audio, subtitle, and main clip source/media/appearance/audio. On a video, patch maskShape (矩形/圆角矩形/圆形), maskCornerRadius (0–0.5 of short edge), cameraMode (pictureInPicture/videoInFront), or layerIndex among visual overlays. Main patch.source {start?,end?,speed?} trims or extends media-source edges and ripples dependent tracks, like manual edge dragging. Optional revision detects intervening edits. Returns actual updated values.",
+            properties: [
+                "revision": .string,
+                "changes": .array(.object(
+                    properties: ["id": .string, "patch": .anyObject],
+                    required: ["id", "patch"]
+                )),
+            ],
+            required: ["changes"]
+        ),
+        AgentToolSpec(
+            name: "timeline_add_sticker",
+            method: "timeline.addSticker",
+            description: "Place an image as a native editable sticker over the program. start/end are output seconds; x/y are canvas centre coordinates (0-1); width is canvas width fraction.",
+            properties: [
+                "path": .string,
+                "start": .number,
+                "end": .number,
+                "x": .number,
+                "y": .number,
+                "width": .number,
+                "opacity": .number,
+            ],
+            required: ["path", "start", "end"]
+        ),
+        AgentToolSpec(
+            name: "timeline_cut",
+            method: "timeline.cut",
+            description: "Cut output-time ranges in one undoable edit; dependent tracks follow. Use ranges [{start,end}], or analysisId with wordRanges [{from,to,start?,end?}] and pauses [{id,keep}]. Word IDs are inclusive; defaults are recognizer endpoints, optional start/end are exact overrides. keep is remaining pause seconds (default 0.25, minimum 0). Acoustic evidence is advisory, not permission. analysisId checks the audio snapshot; explicit ranges may be included with it. Optional revision from timeline_get binds any cut to that project state. Returns appliedRanges and, when matching speech analysis is cached, cutReview for every new join: fine edge waveform, retained quiet, utterance context and current segment IDs/source bounds for further timeline_update edits. remainingPauses lists all retained pause candidates, including those within kept sentences, in the new output clock.",
+            properties: [
+                "revision": .string,
+                "analysisId": .string,
+                "wordRanges": .array(.object(
+                    properties: ["from": .integer, "to": .integer, "start": .number, "end": .number],
+                    required: ["from", "to"]
+                )),
+                "pauses": .array(.object(
+                    properties: ["id": .integer, "keep": .number],
+                    required: ["id"]
+                )),
+                "ranges": .array(.object(
+                    properties: ["start": .number, "end": .number],
+                    required: ["start", "end"]
+                )),
+            ]
+        ),
+        AgentToolSpec(
+            name: "timeline_remove",
+            method: "timeline.remove",
+            description: "Delete clips by id (zoom, 3D, highlight, overlay, audio, subtitle, video or main-track segment) in one undoable step. Ids come from timeline_get.",
+            properties: ["ids": .array(.string)],
+            required: ["ids"]
+        ),
+        AgentToolSpec(
+            name: "pointer_events",
+            method: "pointer.events",
+            description: "Recorded mouse clicks (and optionally moves) in output seconds with x,y (0-1 of the recording). Clicks show where the viewer's attention was — good zoom targets.",
+            properties: [
+                "from": .number,
+                "to": .number,
+                "kinds": .array(.stringEnum(["click", "move"])),
+            ]
+        ),
+        AgentToolSpec(
+            name: "zoom_add",
+            method: "zoom.add",
+            description: "Zoom the recording (default target recording) or the frontmost active imported video (target overlayVideo). x,y = focus in the targeted source (0-1), scale 1.05-4 (default: the project's). start begins entrance; end begins return; transition is seconds per leg. Choose the span around the actual explanation or action. Touching zooms on the same surface continue without a 1x reset. Existing target, startTime/endTime, focus, scale and separate transition durations are editable with timeline_update; timeline_get reports zoomJoins.",
+            properties: [
+                "start": .number,
+                "end": .number,
+                "x": .number,
+                "y": .number,
+                "scale": .number,
+                "transition": .number,
+                "target": .stringEnum(["recording", "overlayVideo"]),
+            ],
+            required: ["start", "end", "x", "y"]
+        ),
+        AgentToolSpec(
+            name: "motion3d_add",
+            method: "motion3d.add",
+            description: "Add a 3D move of the recording (tilt in degrees). Position and timing are editable.",
+            properties: [
+                "start": .number,
+                "end": .number,
+                "rotationX": .number,
+                "rotationY": .number,
+                "rotationZ": .number,
+                "scale": .number,
+                "x": .number,
+                "y": .number,
+                "leadIn": .number,
+            ],
+            required: ["start", "end"]
+        ),
+        AgentToolSpec(
+            name: "highlight_add",
+            method: "highlight.add",
+            description: "Highlight a box on the recording: 'spotlight' dims everything else to draw the eye, 'blur' hides the box (passwords, private data). Box is 0-1 of the recording, top-left origin.",
+            properties: [
+                "start": .number,
+                "end": .number,
+                "x": .number,
+                "y": .number,
+                "width": .number,
+                "height": .number,
+                "style": .stringEnum(["spotlight", "blur"]),
+                "dim": .number,
+            ],
+            required: ["start", "end", "x", "y", "width", "height"]
+        ),
+        AgentToolSpec(
+            name: "settings_get",
+            method: "settings.get",
+            description: "The whole-video settings as JSON: canvas (background, padding, corners, device frame), camera bubble, audio levels, cursor, motion defaults, export settings."
+        ),
+        AgentToolSpec(
+            name: "settings_set",
+            method: "settings.set",
+            description: "Change whole-video settings with a JSON patch in the same shape as settings_get (merged, one undoable step). Invalid values are refused with the reason — read settings_get first.",
+            properties: ["patch": .anyObject],
+            required: ["patch"]
+        ),
+        AgentToolSpec(
+            name: "app_help",
+            method: "app.help",
+            description: "How DogSC itself is used: where each setting lives, shortcuts and step-by-step paths. Use it to answer the user's 'how do I…' questions accurately.",
+            properties: ["topic": .string]
+        ),
+        AgentToolSpec(
+            name: "canvas_snapshot",
+            method: "canvas.snapshot",
+            description: "Render a specified output time independently of the editor playhead. Returns PNG path, requested/rendered time, decoded source timestamp, source/clip IDs and coordinate geometry. view canvas (default) includes all effects and reports the active caption’s subtitleRestingRect in top-left canvas pixels. source shows the uncropped recording. maxDimension defaults to 1280 (64...8192).",
+            properties: ["time": .number, "view": .string, "maxDimension": .number]
+        ),
+        AgentToolSpec(
+            name: "audio_transcribe",
+            method: "audio.transcribe",
+            description: "Transcribe the edited program voice with the macOS recognizer. Returns phrases and numbered tokens {i,s,e,t} in output seconds. Cached with audio_analyze_edits; refresh forces reanalysis. For captions split at subtitleAlignment.breakBeforeWords. For speech cuts use audio_analyze_edits for waveform boundaries.",
+            properties: ["language": .string, "refresh": .boolean]
+        ),
+        AgentToolSpec(
+            name: "audio_analyze_edits",
+            method: "audio.analyzeEdits",
+            description: "Raw speech, independent local waveform evidence, suggested cut times, pause IDs, utterance context spanning pauses, nearby repeated phrases with surrounding takes, and existing edit joins in output seconds. Suggestions can fall inside recognizer ranges; none is an automatic deletion or sentence verdict. from/to select a window (default 180 s, pages up to 300 s). includeWords adds token boundaries; includeWaveform adds broad peak dBFS bins. Joins always include fine local waveform; utterance context is not split by silence. pauseGroups combines brief-noise-separated pauses with text context and optional acousticInterior cut ranges. Cached with audio_transcribe; refresh reanalyses. analysisId ties word IDs and pauses to this audio snapshot. Frame counts use the current export videoFrameRate, independently of the audio measurementStep. Existing joins expose leftQuietFrames/rightQuietFrames; cutReview exposes left/right quietFrames and total retainedQuietFrames. Short includeWaveform windows give finer local detail.",
+            properties: [
+                "language": .string,
+                "from": .number,
+                "to": .number,
+                "includeWords": .boolean,
+                "includeWaveform": .boolean,
+                "refresh": .boolean,
+            ]
+        ),
+        AgentToolSpec(
+            name: "subtitles_set_from_words",
+            method: "subtitles.fromWords",
+            description: "Generate captions from inclusive from/to word IDs. Omit text to filter filler sounds and profanity. Translate the cleaned words (captionText when present, otherwise t) into secondary. Supply text for an intentional wording override. Start a new cue at each subtitleAlignment.breakBeforeWords ID. Translate each range separately. holdToNext extends only the previous cue's end to the next spoken onset, across any gap. An optional start can delay the cue; explicit end takes priority. Returns cue IDs, times and gaps.",
+            properties: [
+                "analysisId": .string,
+                "cues": .array(.object(
+                    properties: [
+                        "from": .integer,
+                        "to": .integer,
+                        "text": .describedString("Omit for automatic cleanup. Use to retain meaningful wording omitted by the filter, or for a requested rewrite."),
+                        "secondary": .string,
+                        "start": .number,
+                        "end": .number,
+                        "holdToNext": .boolean,
+                    ],
+                    required: ["from", "to"]
+                )),
+            ],
+            required: ["cues"]
+        ),
+        AgentToolSpec(
+            name: "subtitles_align_to_speech",
+            method: "subtitles.alignToSpeech",
+            description: "Refine measured silence inside existing subtitle edges without shifting neighboring cues. Regenerate from a fresh transcript for incorrect word alignment."
+        ),
+        AgentToolSpec(
+            name: "audio_export",
+            method: "audio.export",
+            description: "Write the edited program audio (M4A, aligned to output time) and return its path, for transcription.",
+            properties: ["path": .string]
+        ),
+    ]
+
+    public static let methodByToolName: [String: String] = Dictionary(
+        uniqueKeysWithValues: all.map { ($0.name, $0.method) }
+    )
+
+    public static let bridgeMethodSummaries: [(name: String, summary: String)] = all.map {
+        ($0.method, $0.description)
+    }
+
+    public static func mcpToolDictionaries() -> [[String: Any]] {
+        all.map { $0.mcpToolDictionary() }
+    }
+
+    public static func openAIToolDictionaries() -> [[String: Any]] {
+        all.map { $0.openAIToolDictionary() }
+    }
+}

@@ -225,11 +225,7 @@ public enum ProjectTimelineEditing {
         newRightSegmentID: UUID,
         sourceDurations: [UUID: TimeInterval]
     ) throws -> ProjectTimeline {
-        try validate(timeline, sourceDurations: sourceDurations)
-        let map = try TimelineMap(
-            sourceSequence: timeline.sourceSequence,
-            sourceDurations: sourceDurations
-        )
+        let map = try validateAndMap(timeline, sourceDurations: sourceDurations)
         guard outputTime.isFinite,
               let resolved = map.segment(atOutputTime: outputTime),
               outputTime > resolved.outputStart + epsilon,
@@ -278,11 +274,7 @@ public enum ProjectTimelineEditing {
         sourceDurations: [UUID: TimeInterval],
         defaultTransitionDuration: TimeInterval = 0.7
     ) throws -> ProjectTimeline {
-        try validate(timeline, sourceDurations: sourceDurations)
-        let map = try TimelineMap(
-            sourceSequence: timeline.sourceSequence,
-            sourceDurations: sourceDurations
-        )
+        let map = try validateAndMap(timeline, sourceDurations: sourceDurations)
         guard let resolved = map.segments.first(where: { $0.id == segmentID }) else {
             throw ProjectTimelineEditingError.segmentNotFound(segmentID)
         }
@@ -311,32 +303,8 @@ public enum ProjectTimelineEditing {
                 }
                 segments[index].sourceStart -= sourceAmount
                 segments[index].sourceDuration += sourceAmount
-                var result = timeline
+                var result = shiftingAllTracks(of: timeline, insertingDuration: outputAmount, at: resolved.outputStart)
                 result.sourceSequence = .edited(segments)
-                result.zoomClips = timeline.zoomClips.map {
-                    inserting($0, at: resolved.outputStart, duration: outputAmount)
-                }
-                result.screenMotionClips = timeline.screenMotionClips.map {
-                    inserting($0, at: resolved.outputStart, duration: outputAmount)
-                }
-                result.cameraMotionClips = timeline.cameraMotionClips.map {
-                    inserting($0, at: resolved.outputStart, duration: outputAmount)
-                }
-                result.mosaicClips = timeline.mosaicClips.map {
-                    inserting($0, at: resolved.outputStart, duration: outputAmount)
-                }
-                result.stickerClips = timeline.stickerClips.map {
-                    inserting($0, at: resolved.outputStart, duration: outputAmount)
-                }
-                result.animationClips = timeline.animationClips.map {
-                    inserting($0, at: resolved.outputStart, duration: outputAmount)
-                }
-                result.audioClips = timeline.audioClips.map { insertingTimed($0, at: resolved.outputStart, duration: outputAmount) }
-                result.videoClips = insertingVideoGap(in: timeline.videoClips, at: resolved.outputStart, duration: outputAmount)
-                result.subtitleCues = timeline.subtitleCues.map { insertingTimed($0, at: resolved.outputStart, duration: outputAmount) }
-                sortZoom(&result.zoomClips)
-                sortScreenMotion(&result.screenMotionClips)
-                sortCameraMotion(&result.cameraMotionClips)
                 try validate(result, sourceDurations: sourceDurations)
                 return result
             }
@@ -363,32 +331,8 @@ public enum ProjectTimelineEditing {
                     throw ProjectTimelineEditingError.trimOutsideSegment(segmentID)
                 }
                 segments[index].sourceDuration += sourceAmount
-                var result = timeline
+                var result = shiftingAllTracks(of: timeline, insertingDuration: outputAmount, at: resolved.outputEnd)
                 result.sourceSequence = .edited(segments)
-                result.zoomClips = timeline.zoomClips.map {
-                    inserting($0, at: resolved.outputEnd, duration: outputAmount)
-                }
-                result.screenMotionClips = timeline.screenMotionClips.map {
-                    inserting($0, at: resolved.outputEnd, duration: outputAmount)
-                }
-                result.cameraMotionClips = timeline.cameraMotionClips.map {
-                    inserting($0, at: resolved.outputEnd, duration: outputAmount)
-                }
-                result.mosaicClips = timeline.mosaicClips.map {
-                    inserting($0, at: resolved.outputEnd, duration: outputAmount)
-                }
-                result.stickerClips = timeline.stickerClips.map {
-                    inserting($0, at: resolved.outputEnd, duration: outputAmount)
-                }
-                result.animationClips = timeline.animationClips.map {
-                    inserting($0, at: resolved.outputEnd, duration: outputAmount)
-                }
-                result.audioClips = timeline.audioClips.map { insertingTimed($0, at: resolved.outputEnd, duration: outputAmount) }
-                result.videoClips = insertingVideoGap(in: timeline.videoClips, at: resolved.outputEnd, duration: outputAmount)
-                result.subtitleCues = timeline.subtitleCues.map { insertingTimed($0, at: resolved.outputEnd, duration: outputAmount) }
-                sortZoom(&result.zoomClips)
-                sortScreenMotion(&result.screenMotionClips)
-                sortCameraMotion(&result.cameraMotionClips)
                 try validate(result, sourceDurations: sourceDurations)
                 return result
             }
@@ -417,11 +361,7 @@ public enum ProjectTimelineEditing {
         sourceDurations: [UUID: TimeInterval],
         defaultTransitionDuration: TimeInterval = 0.7
     ) throws -> ProjectTimeline {
-        try validate(timeline, sourceDurations: sourceDurations)
-        let map = try TimelineMap(
-            sourceSequence: timeline.sourceSequence,
-            sourceDurations: sourceDurations
-        )
+        let map = try validateAndMap(timeline, sourceDurations: sourceDurations)
         guard let removed = map.segments.first(where: { $0.id == segmentID }) else {
             throw ProjectTimelineEditingError.segmentNotFound(segmentID)
         }
@@ -463,8 +403,7 @@ public enum ProjectTimelineEditing {
         toIndex requestedIndex: Int,
         sourceDurations: [UUID: TimeInterval]
     ) throws -> ProjectTimeline {
-        try validate(timeline, sourceDurations: sourceDurations)
-        let oldMap = try TimelineMap(sourceSequence: timeline.sourceSequence, sourceDurations: sourceDurations)
+        let oldMap = try validateAndMap(timeline, sourceDurations: sourceDurations)
         guard !segmentIDs.isEmpty else { return timeline }
         let existingIDs = Set(oldMap.segments.map(\.id))
         if let missing = segmentIDs.subtracting(existingIDs).first {
@@ -503,24 +442,32 @@ public enum ProjectTimelineEditing {
             newStarts: newStarts,
             outputDuration: newMap.outputDuration
         )
-        result.mosaicClips = remappedMosaicClips(
+        result.mosaicClips = remappedTimed(
             timeline.mosaicClips,
             oldMap: oldMap,
             newStarts: newStarts,
             outputDuration: newMap.outputDuration
-        )
-        result.stickerClips = remappedStickerClips(
+        ).sorted {
+            $0.timing.startTime == $1.timing.startTime
+                ? $0.id.uuidString < $1.id.uuidString
+                : $0.timing.startTime < $1.timing.startTime
+        }
+        result.stickerClips = remappedTimed(
             timeline.stickerClips,
             oldMap: oldMap,
             newStarts: newStarts,
             outputDuration: newMap.outputDuration
-        )
-        result.animationClips = remappedAnimationClips(
+        ).sorted {
+            $0.layerIndex != $1.layerIndex ? $0.layerIndex < $1.layerIndex : $0.id.uuidString < $1.id.uuidString
+        }
+        result.animationClips = remappedTimed(
             timeline.animationClips,
             oldMap: oldMap,
             newStarts: newStarts,
             outputDuration: newMap.outputDuration
-        )
+        ).sorted {
+            $0.layerIndex == $1.layerIndex ? $0.id.uuidString < $1.id.uuidString : $0.layerIndex < $1.layerIndex
+        }
         result.audioClips = remappedTimed(timeline.audioClips, oldMap: oldMap, newStarts: newStarts, outputDuration: newMap.outputDuration)
         result.videoClips = remappedTimed(timeline.videoClips, oldMap: oldMap, newStarts: newStarts, outputDuration: newMap.outputDuration)
         result.subtitleCues = remappedTimed(timeline.subtitleCues, oldMap: oldMap, newStarts: newStarts, outputDuration: newMap.outputDuration)
@@ -539,11 +486,7 @@ public enum ProjectTimelineEditing {
         restoredSegmentID: UUID,
         sourceDurations: [UUID: TimeInterval]
     ) throws -> ProjectTimeline {
-        try validate(timeline, sourceDurations: sourceDurations)
-        let map = try TimelineMap(
-            sourceSequence: timeline.sourceSequence,
-            sourceDurations: sourceDurations
-        )
+        let map = try validateAndMap(timeline, sourceDurations: sourceDurations)
         guard !map.segments.contains(where: { $0.id == restoredSegmentID }) else {
             throw ProjectTimelineEditingError.duplicateSegmentID(restoredSegmentID)
         }
@@ -580,34 +523,10 @@ public enum ProjectTimelineEditing {
             at: previousIndex + 1
         )
         let insertionTime = previous.outputEnd
-        var result = timeline
+        var result = shiftingAllTracks(of: timeline, insertingDuration: restoredDuration, at: insertionTime)
         result.sourceSequence = .edited(segments)
         result.primarySegmentAudioOverrides[restoredSegmentID] =
             timeline.primarySegmentAudioOverrides[previousSegmentID]
-        result.zoomClips = timeline.zoomClips.map {
-            inserting($0, at: insertionTime, duration: restoredDuration)
-        }
-        result.screenMotionClips = timeline.screenMotionClips.map {
-            inserting($0, at: insertionTime, duration: restoredDuration)
-        }
-        result.cameraMotionClips = timeline.cameraMotionClips.map {
-            inserting($0, at: insertionTime, duration: restoredDuration)
-        }
-        result.mosaicClips = timeline.mosaicClips.map {
-            inserting($0, at: insertionTime, duration: restoredDuration)
-        }
-        result.stickerClips = timeline.stickerClips.map {
-            inserting($0, at: insertionTime, duration: restoredDuration)
-        }
-        result.animationClips = timeline.animationClips.map {
-            inserting($0, at: insertionTime, duration: restoredDuration)
-        }
-        result.audioClips = timeline.audioClips.map { insertingTimed($0, at: insertionTime, duration: restoredDuration) }
-        result.videoClips = insertingVideoGap(in: timeline.videoClips, at: insertionTime, duration: restoredDuration)
-        result.subtitleCues = timeline.subtitleCues.map { insertingTimed($0, at: insertionTime, duration: restoredDuration) }
-        sortZoom(&result.zoomClips)
-        sortScreenMotion(&result.screenMotionClips)
-        sortCameraMotion(&result.cameraMotionClips)
         try validate(result, sourceDurations: sourceDurations)
         return result
     }
@@ -620,11 +539,7 @@ public enum ProjectTimelineEditing {
         restoredSegmentID: UUID,
         sourceDurations: [UUID: TimeInterval]
     ) throws -> ProjectTimeline {
-        try validate(timeline, sourceDurations: sourceDurations)
-        let map = try TimelineMap(
-            sourceSequence: timeline.sourceSequence,
-            sourceDurations: sourceDurations
-        )
+        let map = try validateAndMap(timeline, sourceDurations: sourceDurations)
         guard let first = map.segments.first, first.media == nil,
               first.sourceStart > epsilon else {
             throw ProjectTimelineEditingError.noRestorableLeadingSourceGap(
@@ -647,34 +562,10 @@ public enum ProjectTimelineEditing {
             ),
             at: 0
         )
-        var result = timeline
+        var result = shiftingAllTracks(of: timeline, insertingDuration: restoredDuration, at: 0)
         result.sourceSequence = .edited(segments)
         result.primarySegmentAudioOverrides[restoredSegmentID] =
             timeline.primarySegmentAudioOverrides[first.id]
-        result.zoomClips = timeline.zoomClips.map {
-            inserting($0, at: 0, duration: restoredDuration)
-        }
-        result.screenMotionClips = timeline.screenMotionClips.map {
-            inserting($0, at: 0, duration: restoredDuration)
-        }
-        result.cameraMotionClips = timeline.cameraMotionClips.map {
-            inserting($0, at: 0, duration: restoredDuration)
-        }
-        result.mosaicClips = timeline.mosaicClips.map {
-            inserting($0, at: 0, duration: restoredDuration)
-        }
-        result.stickerClips = timeline.stickerClips.map {
-            inserting($0, at: 0, duration: restoredDuration)
-        }
-        result.animationClips = timeline.animationClips.map {
-            inserting($0, at: 0, duration: restoredDuration)
-        }
-        result.audioClips = timeline.audioClips.map { insertingTimed($0, at: 0, duration: restoredDuration) }
-        result.videoClips = insertingVideoGap(in: timeline.videoClips, at: 0, duration: restoredDuration)
-        result.subtitleCues = timeline.subtitleCues.map { insertingTimed($0, at: 0, duration: restoredDuration) }
-        sortZoom(&result.zoomClips)
-        sortScreenMotion(&result.screenMotionClips)
-        sortCameraMotion(&result.cameraMotionClips)
         try validate(result, sourceDurations: sourceDurations)
         return result
     }
@@ -688,11 +579,7 @@ public enum ProjectTimelineEditing {
         restoredSegmentID: UUID,
         sourceDurations: [UUID: TimeInterval]
     ) throws -> ProjectTimeline {
-        try validate(timeline, sourceDurations: sourceDurations)
-        let map = try TimelineMap(
-            sourceSequence: timeline.sourceSequence,
-            sourceDurations: sourceDurations
-        )
+        let map = try validateAndMap(timeline, sourceDurations: sourceDurations)
         guard let last = map.segments.last else {
             throw ProjectTimelineEditingError.noRestorableTrailingSourceGap(
                 restoredSegmentID
@@ -735,11 +622,7 @@ public enum ProjectTimelineEditing {
         nextSegmentID: UUID,
         sourceDurations: [UUID: TimeInterval]
     ) throws -> ProjectTimeline {
-        try validate(timeline, sourceDurations: sourceDurations)
-        let map = try TimelineMap(
-            sourceSequence: timeline.sourceSequence,
-            sourceDurations: sourceDurations
-        )
+        let map = try validateAndMap(timeline, sourceDurations: sourceDurations)
         guard let previousIndex = map.segments.firstIndex(where: {
             $0.id == previousSegmentID
         }),
@@ -871,21 +754,9 @@ public enum ProjectTimelineEditing {
         }
         segments.insert(contentsOf: inserted, at: insertIndex)
         for segment in inserted { overrides[segment.id] = audioOverrides[segment.id] }
-        var result = timeline
+        var result = shiftingAllTracks(of: timeline, insertingDuration: duration, at: insertionTime)
         result.primarySegmentAudioOverrides = overrides
         result.sourceSequence = .edited(segments)
-        result.zoomClips = timeline.zoomClips.map { inserting($0, at: insertionTime, duration: duration) }
-        result.screenMotionClips = timeline.screenMotionClips.map { inserting($0, at: insertionTime, duration: duration) }
-        result.cameraMotionClips = timeline.cameraMotionClips.map { inserting($0, at: insertionTime, duration: duration) }
-        result.mosaicClips = timeline.mosaicClips.map { inserting($0, at: insertionTime, duration: duration) }
-        result.stickerClips = timeline.stickerClips.map { inserting($0, at: insertionTime, duration: duration) }
-        result.animationClips = timeline.animationClips.map { inserting($0, at: insertionTime, duration: duration) }
-        result.audioClips = timeline.audioClips.map { insertingTimed($0, at: insertionTime, duration: duration) }
-        result.videoClips = insertingVideoGap(in: timeline.videoClips, at: insertionTime, duration: duration)
-        result.subtitleCues = timeline.subtitleCues.map { insertingTimed($0, at: insertionTime, duration: duration) }
-        sortZoom(&result.zoomClips)
-        sortScreenMotion(&result.screenMotionClips)
-        sortCameraMotion(&result.cameraMotionClips)
         try validate(result, sourceDurations: sourceDurations)
         return result
     }
@@ -1050,15 +921,44 @@ public enum ProjectTimelineEditing {
         for video in timeline.videoClips { try video.validateSourceRange() }
     }
 
-    public static func validate(
+    private static func validateAndMap(
         _ timeline: ProjectTimeline,
         sourceDurations: [UUID: TimeInterval]
-    ) throws {
-        _ = try TimelineMap(
+    ) throws -> TimelineMap {
+        let map = try TimelineMap(
             sourceSequence: timeline.sourceSequence,
             sourceDurations: sourceDurations
         )
         try validate(timeline)
+        return map
+    }
+
+    private static func shiftingAllTracks(
+        of timeline: ProjectTimeline,
+        insertingDuration duration: TimeInterval,
+        at insertionTime: TimeInterval
+    ) -> ProjectTimeline {
+        var result = timeline
+        result.zoomClips = timeline.zoomClips.map { inserting($0, at: insertionTime, duration: duration) }
+        result.screenMotionClips = timeline.screenMotionClips.map { inserting($0, at: insertionTime, duration: duration) }
+        result.cameraMotionClips = timeline.cameraMotionClips.map { inserting($0, at: insertionTime, duration: duration) }
+        result.mosaicClips = timeline.mosaicClips.map { insertingTimed($0, at: insertionTime, duration: duration) }
+        result.stickerClips = timeline.stickerClips.map { insertingTimed($0, at: insertionTime, duration: duration) }
+        result.animationClips = timeline.animationClips.map { insertingTimed($0, at: insertionTime, duration: duration) }
+        result.audioClips = timeline.audioClips.map { insertingTimed($0, at: insertionTime, duration: duration) }
+        result.videoClips = insertingVideoGap(in: timeline.videoClips, at: insertionTime, duration: duration)
+        result.subtitleCues = timeline.subtitleCues.map { insertingTimed($0, at: insertionTime, duration: duration) }
+        sortZoom(&result.zoomClips)
+        sortScreenMotion(&result.screenMotionClips)
+        sortCameraMotion(&result.cameraMotionClips)
+        return result
+    }
+
+    public static func validate(
+        _ timeline: ProjectTimeline,
+        sourceDurations: [UUID: TimeInterval]
+    ) throws {
+        _ = try validateAndMap(timeline, sourceDurations: sourceDurations)
     }
 }
 
