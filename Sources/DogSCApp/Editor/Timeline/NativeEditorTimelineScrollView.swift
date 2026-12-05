@@ -8,7 +8,21 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     let documentWidth: CGFloat
     let documentHeight: CGFloat
     let onResolve: (NSScrollView?) -> Void
-    let content: Content
+    private let contentBuilder: () -> Content
+
+    init(
+        playbackController: EditorPlaybackController,
+        documentWidth: CGFloat,
+        documentHeight: CGFloat,
+        onResolve: @escaping (NSScrollView?) -> Void,
+        content: @autoclosure @escaping () -> Content
+    ) {
+        self.playbackController = playbackController
+        self.documentWidth = documentWidth
+        self.documentHeight = documentHeight
+        self.onResolve = onResolve
+        self.contentBuilder = content
+    }
 
     @MainActor
     final class Coordinator: NSObject, EditorPlaybackTimelineObserver {
@@ -101,7 +115,7 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsets()
         scroll.scrollerInsets = NSEdgeInsets()
-        let document = NSHostingView(rootView: NativeTimelineHostedContent(content: content, environment: context.environment))
+        let document = NSHostingView(rootView: NativeTimelineHostedContent(content: contentBuilder(), environment: context.environment))
         document.sizingOptions = []
         document.frame = CGRect(x: 0, y: 0, width: max(documentWidth, 1), height: max(documentHeight, 1))
         scroll.documentView = document
@@ -113,8 +127,15 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.configure(playbackController: playbackController)
+        if let window = scroll.window,
+           window.inLiveResize || EditorWindowZoomState.isAnimating(window) {
+            // Keep the existing timeline document live while the NSScrollView
+            // viewport resizes smoothly at 0 ms; do not evaluate `content()`
+            // until the resize finishes.
+            return
+        }
         guard let document = scroll.documentView as? NSHostingView<NativeTimelineHostedContent<Content>> else { return }
-        document.rootView = NativeTimelineHostedContent(content: content, environment: context.environment)
+        document.rootView = NativeTimelineHostedContent(content: contentBuilder(), environment: context.environment)
         let size = CGSize(width: max(documentWidth, 1), height: max(documentHeight, 1))
         if document.frame.size != size { document.setFrameSize(size) }
     }

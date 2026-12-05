@@ -17,8 +17,9 @@ extension SpeechEditAnalysis {
         }
         func side(segment: ResolvedRecordingSegment, oldTime: Double, lower: Double, upper: Double,
                   isLeft: Bool) -> [String: Any] {
-            let region = regions.first { isLeft ? (oldTime > $0.start && oldTime <= $0.end + 0.000_01) :
+            let regionIndex = regions.firstIndex { isLeft ? (oldTime > $0.start && oldTime <= $0.end + 0.000_01) :
                 (oldTime >= $0.start - 0.000_01 && oldTime < $0.end) }
+            let region = regionIndex.map { regions[$0] }
             let a = max(lower, region?.start ?? 0), b = min(upper, region?.end ?? duration)
             let tolerance = acoustics.activity.frameDuration * 1.1
             let quiet = acoustics.intervals(from: max(a, oldTime - 2), to: min(b, oldTime + 2)).first {
@@ -46,7 +47,7 @@ extension SpeechEditAnalysis {
                     isLeft ? (oldTime > $0.outputStart && oldTime <= $0.outputEnd + 0.000_01) :
                         (oldTime >= $0.outputStart - 0.000_01 && oldTime < $0.outputEnd)
                 }), let candidate = acoustics.candidate(from: max(region.start, oldTime - 0.3),
-                    to: min(region.end, oldTime + 0.3), anchor: oldTime, region: nil) {
+                    to: min(region.end, oldTime + 0.3), anchor: oldTime, region: regionIndex) {
                     let start = max(candidate.start, old.outputStart, oldTime - 0.3)
                     let end = min(candidate.end, old.outputEnd, oldTime + 0.3)
                     if end > start {

@@ -40,7 +40,7 @@ private enum EditorInspectorScrollContext: Hashable {
 
 /// Owns inspector navigation, controls, and interactive undo grouping. The
 /// parent editor coordinates crop completion and provides system-facing work.
-struct EditorInspectorView: View {
+struct EditorInspectorView: View, Equatable {
     @ObservedObject var editorStore: EditorStore
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
     let mediaSession: EditorMediaSession
@@ -75,6 +75,24 @@ struct EditorInspectorView: View {
     @State private var swipeProgress: CGFloat?
     @ObservedObject private var systemWallpaperCatalog = SystemWallpaperCatalog.shared
     /// Set only while a frame sub-page change is being presented.
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        MainActor.assumeIsolated {
+            lhs.editorStore === rhs.editorStore
+                && lhs.mediaSession === rhs.mediaSession
+                && lhs.playbackController === rhs.playbackController
+                && lhs.selectedInspector == rhs.selectedInspector
+                && lhs.isCameraSyncEditing == rhs.isCameraSyncEditing
+                && lhs.settingsPage == rhs.settingsPage
+                && lhs.visibleTimelineTracks == rhs.visibleTimelineTracks
+                && lhs.isCropping == rhs.isCropping
+                && lhs.cropDraft == rhs.cropDraft
+                && lhs.cropSourceID == rhs.cropSourceID
+                && lhs.contentWidth == rhs.contentWidth
+                && lhs.contentHeight == rhs.contentHeight
+                && lhs.tabMovesDown == rhs.tabMovesDown
+        }
+    }
 
     init(
         editorStore: EditorStore,

@@ -1,31 +1,26 @@
 import AppKit
 import DogSCAgentProtocol
 import Foundation
-import ImageIO
-import Security
 
-/// EDT-054: the in-app AI conversation. A provider is either a coding agent
-/// already installed on this Mac (Codex / Claude Code, reaching DogSC through
-/// the bundled `dogsc-mcp`) or any OpenAI-compatible API key (DogSC runs the
-/// tool loop itself). Every edit flows through AgentBridgeServer, which
+/// EDT-054: the in-app AI conversation backed by three first-class local coding
+/// CLIs (Codex, Claude Code, Antigravity CLI), reaching DogSC through the
+/// bundled `dogsc-mcp`. Every edit flows through AgentBridgeServer, which
 /// reports progress into this conversation.
 @MainActor
 final class AgentChatModel: ObservableObject {
     static let shared = AgentChatModel()
 
-    /// In-app providers: a coding-agent CLI the user installed and signed in
-    /// to themselves (DogSC only launches it; it never sees credentials), or
-    /// an OpenAI-compatible API key.
+    /// Three first-class local coding CLIs the user installed and signed in to
+    /// themselves (DogSC only launches them and never handles credentials).
+    /// Keep the `gemini` rawValue so existing preferences migrate cleanly.
     enum Provider: String, CaseIterable, Identifiable {
-        case codex, claude, gemini, kimi, api
+        case codex, claude, gemini
         var id: String { rawValue }
         var title: String {
             switch self {
             case .codex: "Codex"
             case .claude: "Claude Code"
             case .gemini: "Antigravity CLI"
-            case .kimi: "Kimi Code"
-            case .api: appLocalized("API Key")
             }
         }
         /// For the narrow AI switcher.
@@ -34,28 +29,19 @@ final class AgentChatModel: ObservableObject {
             case .codex: "Codex"
             case .claude: "Claude"
             case .gemini: "Antigravity"
-            case .kimi: "Kimi"
-            case .api: "API"
             }
         }
-        var executable: String? {
+        var executable: String {
             switch self {
             case .codex: "codex"
             case .claude: "claude"
             case .gemini: "agy"
-            case .kimi: "kimi"
-            case .api: nil
             }
         }
-        /// CLIs whose model and effort DogSC keeps per provider.
-        var isCLI: Bool { executable != nil }
     }
 
     /// Keep the persisted `gemini` provider ID so existing conversations and
     /// preferences migrate without losing their selected provider.
-    private static var antigravityDefaultModel: CodexModel {
-        CodexModel(slug: "", name: appLocalized("CLI 默认"), summary: "", efforts: [], defaultEffort: "")
-    }
 
     /// Claude Code's model aliases (always the latest of each family).
     static let claudeModels: [CodexModel] = [
@@ -69,14 +55,22 @@ final class AgentChatModel: ObservableObject {
 
     enum CodexAccount: Equatable { case unknown, checking, signedIn, signedOut, signingIn }
 
-    /// One entry of Codex's own model catalog (`codex debug models`).
+    /// One entry of a CLI's model catalog (`codex debug models`, `agy models`, or Claude aliases).
     struct CodexModel: Identifiable, Hashable {
         let slug: String
         let name: String
         let summary: String
         let efforts: [String]
         let defaultEffort: String
+        /// Optional mapping from effort level to provider-specific model slug
+        /// (used when a CLI exposes effort variants as separate model IDs).
+        var variantSlugs: [String: String] = [:]
         var id: String { slug }
+
+        func resolvedSlug(forEffort effort: String) -> String {
+            guard !variantSlugs.isEmpty else { return slug }
+            return variantSlugs[effort] ?? variantSlugs[defaultEffort] ?? slug
+        }
     }
 
     /// EDT-060: a reference sent with a request — an image the AI looks at,
@@ -88,6 +82,9 @@ final class AgentChatModel: ObservableObject {
         var kind: Kind
         var path: String
         var name: String
+        /// Cached at attach time so SwiftUI never reads disk inside `body`.
+        var byteSize: Int? = nil
+        var lineCount: Int? = nil
     }
 
     /// One edit the AI made during a turn, shown as a row in the turn's
@@ -107,8 +104,6 @@ final class AgentChatModel: ObservableObject {
             if let method {
                 return Self.readOnlyMethods.contains(method) ? method : nil
             }
-            // Narrow compatibility for old steps emitted by our own bridge.
-            // Never group an unknown title or an edit based on text similarity.
             let legacy: [(String, String)] = [
                 ("分析了语音与停顿", "audio.analyzeEdits"),
                 ("读取了项目信息", "project.summary"),
@@ -158,11 +153,13 @@ final class AgentChatModel: ObservableObject {
         var attachments: [Attachment]? = nil
         var steps: [Step]? = nil
         var changes: [Change]? = nil
-        /// "GPT-6.1 · 中 · 41 秒" under a reply.
+        /// "GPT-5.4 · 中 · 41 秒" under a reply.
         var meta: String? = nil
         /// The turn whose edits a result card can undo.
         var turn: UUID? = nil
         var reverted: Bool? = nil
+        /// Structured marker so provider-switch history doesn't rely on localized string prefixes.
+        var isProviderSwitch: Bool? = nil
     }
 
     /// A past conversation of this project, newest first in the history list.
@@ -186,6 +183,14 @@ final class AgentChatModel: ObservableObject {
         return folder
     }
 
+    private static func computeAttachmentMetadata(url: URL, kind: Attachment.Kind) -> (byteSize: Int?, lineCount: Int?) {
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int)
+        guard kind == .text else { return (size, nil) }
+        guard let content = try? String(contentsOf: url, encoding: .utf8) else { return (size, nil) }
+        let lines = max(1, content.split(separator: "\n", omittingEmptySubsequences: false).count)
+        return (size, lines)
+    }
+
     /// Copies dropped/picked images and text files into the AI folder.
     @discardableResult
     func attach(_ urls: [URL]) -> Bool {
@@ -199,7 +204,11 @@ final class AgentChatModel: ObservableObject {
             else { continue }
             let destination = folder.appendingPathComponent("\(UUID().uuidString.prefix(8))-\(url.lastPathComponent)")
             guard (try? FileManager.default.copyItem(at: url, to: destination)) != nil else { continue }
-            pendingAttachments.append(Attachment(kind: kind, path: destination.path, name: url.lastPathComponent))
+            let meta = Self.computeAttachmentMetadata(url: destination, kind: kind)
+            pendingAttachments.append(Attachment(
+                kind: kind, path: destination.path, name: url.lastPathComponent,
+                byteSize: meta.byteSize, lineCount: meta.lineCount
+            ))
             added = true
         }
         return added
@@ -214,7 +223,9 @@ final class AgentChatModel: ObservableObject {
         let name = String(format: appLocalized("粘贴的图片 %lld.png"), Int64(pendingAttachments.count + 1))
         let destination = folder.appendingPathComponent("\(UUID().uuidString.prefix(8))-pasted.png")
         guard (try? png.write(to: destination)) != nil else { return false }
-        pendingAttachments.append(Attachment(kind: .image, path: destination.path, name: name))
+        pendingAttachments.append(Attachment(
+            kind: .image, path: destination.path, name: name, byteSize: png.count, lineCount: nil
+        ))
         return true
     }
 
@@ -234,7 +245,8 @@ final class AgentChatModel: ObservableObject {
         return true
     }
 
-    /// Text files inlined into the request, images described by path.
+    /// Text files inlined into the request, images described by path + name
+    /// consistently across all three CLIs.
     private static func attachmentNote(_ attachments: [Attachment]) -> String {
         guard !attachments.isEmpty else { return "" }
         var note = "\n\nAttachments from the user:"
@@ -252,10 +264,14 @@ final class AgentChatModel: ObservableObject {
     }
 
     @Published private(set) var provider: Provider?
+    private var lastDisconnectedProvider: Provider?
     @Published private(set) var messages: [Message] = [] {
         didSet { messagesRevision &+= 1; saveConversation() }
     }
     private(set) var messagesRevision: UInt64 = 0
+    /// Explicitly identifies the single assistant message currently receiving
+    /// streamed tokens (so finished historical messages never flicker).
+    @Published private(set) var streamingMessageID: UUID?
     private let conversationPersistence = AgentConversationPersistence()
     private var historyRevision: UInt64 = 0
     private var conversationWorkspace: URL?
@@ -275,8 +291,6 @@ final class AgentChatModel: ObservableObject {
     private var turnID: UUID?
     private var turnStepsMessage: UUID?
     @Published private(set) var threads: [ThreadSummary] = []
-    @Published var apiBaseURL: String
-    @Published var apiModel: String
     @Published private(set) var codexAccount: CodexAccount = .unknown
     /// Empty uses Codex's default model for the signed-in account. DogSC runs
     /// Codex with its own settings, so a broken global config cannot break it.
@@ -293,7 +307,7 @@ final class AgentChatModel: ObservableObject {
         didSet { UserDefaults.standard.set(claudeEffort, forKey: "agent.claude.effort") }
     }
     @Published private(set) var claudeAccount: CodexAccount = .unknown
-    /// Model / effort chosen for Antigravity and Kimi (empty = the CLI's default).
+    /// Model / effort chosen for Antigravity (empty = the CLI's default).
     @Published var otherModel: [String: String] = [:] {
         didSet { UserDefaults.standard.set(otherModel, forKey: "agent.cli.model") }
     }
@@ -302,14 +316,15 @@ final class AgentChatModel: ObservableObject {
     }
     @Published private(set) var otherAccount: [String: CodexAccount] = [:]
     @Published private(set) var antigravityModels: [CodexModel] = []
-    /// Models Kimi Code's own config declares.
-    @Published private(set) var kimiModels: [CodexModel] = []
-    /// Models the API endpoint lists (`GET /models`); empty until loaded.
-    @Published private(set) var apiModels: [String] = []
-    @Published private(set) var apiModelsState: CodexAccount = .unknown
     @Published private(set) var codexModels: [CodexModel] = []
     @Published private(set) var codexModelsFailed = false
     private var isLoadingCodexModels = false
+
+    private var process: Process?
+    private var codexLoginProcess: Process?
+    private var antigravitySession: AntigravitySession?
+    private var streamingFlushTask: Task<Void, Never>?
+    private var pendingStreamTexts: [(key: String, value: String)] = []
 
     var selectedCodexModel: CodexModel? {
         codexModels.first { $0.slug == codexModel } ?? codexModels.first
@@ -323,26 +338,28 @@ final class AgentChatModel: ObservableObject {
     var cliModels: [CodexModel] {
         switch provider {
         case .claude: Self.claudeModels
-        case .gemini: [Self.antigravityDefaultModel] + antigravityModels
-        case .kimi: kimiModels
-        default: codexModels
+        case .gemini: antigravityModels
+        case .codex, nil: codexModels
         }
     }
 
     var selectedCLIModel: CodexModel? {
         switch provider {
-        case .claude: selectedClaudeModel
-        case .gemini, .kimi:
-            cliModels.first { $0.slug == otherModel[provider!.rawValue] } ?? cliModels.first
-        default: selectedCodexModel
+        case .claude:
+            return selectedClaudeModel
+        case .gemini:
+            let saved = otherModel[Provider.gemini.rawValue] ?? ""
+            return cliModels.first { $0.slug == saved || $0.variantSlugs.values.contains(saved) } ?? cliModels.first
+        case .codex, nil:
+            return selectedCodexModel
         }
     }
 
     var cliEffort: String {
         switch provider {
         case .claude: claudeEffort
-        case .gemini, .kimi: otherEffort[provider!.rawValue] ?? ""
-        default: codexEffort
+        case .gemini: otherEffort[Provider.gemini.rawValue] ?? ""
+        case .codex, nil: codexEffort
         }
     }
 
@@ -351,11 +368,11 @@ final class AgentChatModel: ObservableObject {
         case .claude:
             claudeModel = model.slug
             if !model.efforts.contains(claudeEffort) { claudeEffort = model.defaultEffort }
-        case .gemini, .kimi:
-            let key = provider!.rawValue
+        case .gemini:
+            let key = Provider.gemini.rawValue
             otherModel[key] = model.slug
             if !model.efforts.contains(otherEffort[key] ?? "") { otherEffort[key] = model.defaultEffort }
-        default:
+        case .codex, nil:
             UserDefaults.standard.set(true, forKey: "agent.codex.modelChosen")
             codexModel = model.slug
             if !model.efforts.contains(codexEffort) { codexEffort = model.defaultEffort }
@@ -365,26 +382,22 @@ final class AgentChatModel: ObservableObject {
     func setCLIEffort(_ effort: String) {
         switch provider {
         case .claude: claudeEffort = effort
-        case .gemini, .kimi: otherEffort[provider!.rawValue] = effort
-        default: codexEffort = effort
+        case .gemini: otherEffort[Provider.gemini.rawValue] = effort
+        case .codex, nil: codexEffort = effort
         }
     }
 
     /// Whether the connected CLI is signed in (for the dot on the model button).
     var cliAccount: CodexAccount {
-        switch provider {
-        case .claude: claudeAccount
-        case .gemini, .kimi: otherAccount[provider!.rawValue] ?? .unknown
-        default: codexAccount
-        }
+        guard let provider else { return .unknown }
+        return account(for: provider)
     }
 
     func account(for candidate: Provider) -> CodexAccount {
         switch candidate {
         case .codex: codexAccount
         case .claude: claudeAccount
-        case .gemini, .kimi: otherAccount[candidate.rawValue] ?? .unknown
-        case .api: .signedIn
+        case .gemini: otherAccount[Provider.gemini.rawValue] ?? .unknown
         }
     }
 
@@ -393,8 +406,6 @@ final class AgentChatModel: ObservableObject {
         case .codex: refreshCodexAccount()
         case .claude: refreshClaudeAccount()
         case .gemini: refreshAntigravityAccount()
-        case .kimi: refreshKimiAccount()
-        case .api: break
         }
     }
 
@@ -402,94 +413,76 @@ final class AgentChatModel: ObservableObject {
         switch candidate {
         case .codex: signInToCodex()
         case .claude: signInToClaude()
-        case .gemini, .kimi:
-            guard let executable = AgentCLI.path(for: candidate.executable!) else { return }
-            otherAccount[candidate.rawValue] = .signingIn
-            // Both sign in inside their own terminal UI.
-            let command = candidate == .kimi ? "'\(executable)' login" : "'\(executable)'"
-            let script = "tell application \"Terminal\" to do script \"\(command)\"\ntell application \"Terminal\" to activate"
-            NSAppleScript(source: script)?.executeAndReturnError(nil)
-        case .api: break
+        case .gemini:
+            guard let executable = AgentCLI.path(for: candidate.executable) else { return }
+            otherAccount[Provider.gemini.rawValue] = .signingIn
+            let quoted = executable.replacingOccurrences(of: "'", with: "'\\''")
+            _ = AgentCLI.runInTerminal("'\(quoted)'")
         }
     }
 
     /// Listing the CLI's catalog checks its own saved login without sending
     /// a model prompt or copying credentials out of the system keychain.
     func refreshAntigravityAccount() {
-        guard otherAccount["gemini"] != .checking else { return }
-        guard AgentCLI.isInstalled("agy") else { otherAccount["gemini"] = .unknown; return }
-        otherAccount["gemini"] = .checking
+        guard otherAccount[Provider.gemini.rawValue] != .checking else { return }
+        guard AgentCLI.isInstalled("agy") else { otherAccount[Provider.gemini.rawValue] = .unknown; return }
+        otherAccount[Provider.gemini.rawValue] = .checking
         Self.run("agy", ["models"], timeout: 30, mergesStandardError: true) { status, output in
-            let catalog = AntigravityCLI.models(from: output)
+            let catalog = AntigravityCLI.groupedModels(from: AntigravityCLI.models(from: output))
             Task { @MainActor in
                 if status == 0, !catalog.isEmpty {
                     self.antigravityModels = catalog.map {
-                        CodexModel(slug: $0.slug, name: $0.name, summary: "", efforts: [], defaultEffort: "")
+                        CodexModel(slug: $0.slug, name: $0.name,
+                                   summary: Self.antigravitySummary(name: $0.name, slug: $0.slug),
+                                   efforts: $0.efforts, defaultEffort: $0.defaultEffort,
+                                   variantSlugs: $0.variantSlugs)
                     }
-                    self.otherAccount["gemini"] = .signedIn
+                    let key = Provider.gemini.rawValue
+                    let saved = self.otherModel[key] ?? ""
+                    if !saved.isEmpty,
+                       let matched = self.antigravityModels.first(where: { $0.variantSlugs.values.contains(saved) }),
+                       let matchedEffort = matched.variantSlugs.first(where: { $0.value == saved })?.key {
+                        self.otherModel[key] = matched.slug
+                        self.otherEffort[key] = matchedEffort
+                    } else if let first = self.antigravityModels.first,
+                              saved.isEmpty || !self.antigravityModels.contains(where: { $0.slug == saved }) {
+                        self.otherModel[key] = first.slug
+                        if (self.otherEffort[key] ?? "").isEmpty || !first.efforts.contains(self.otherEffort[key] ?? "") {
+                            self.otherEffort[key] = first.defaultEffort
+                        }
+                    }
+                    self.otherAccount[Provider.gemini.rawValue] = .signedIn
+                    self.messages.removeAll { $0.action == .signIn }
                 } else {
-                    self.otherAccount["gemini"] = Self.cliProblem(in: output, name: "Antigravity CLI")?.action == .signIn
+                    self.otherAccount[Provider.gemini.rawValue] = Self.cliProblem(in: output, name: "Antigravity CLI")?.action == .signIn
                         ? .signedOut : .unknown
                 }
             }
         }
     }
 
-    /// Kimi Code keeps its own sign-in and model list under ~/.kimi-code.
-    func refreshKimiAccount() {
-        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".kimi-code")
-        let credentials = (try? FileManager.default.contentsOfDirectory(atPath: home.appendingPathComponent("credentials").path)) ?? []
-        otherAccount["kimi"] = credentials.isEmpty ? .signedOut : .signedIn
-        kimiModels = Self.kimiModels(from: home.appendingPathComponent("config.toml"))
+    nonisolated static func antigravitySummary(name: String, slug: String) -> String {
+        let lower = (name + " " + slug).lowercased()
+        if lower.contains("orchestrator") {
+            return appLocalized("多步编排模式，适合复杂串联任务")
+        }
+        if lower.contains("opus") || lower.contains("carbon") || lower.contains("ultra") {
+            return appLocalized("最强，适合复杂的多步修改和创作")
+        }
+        if lower.contains("sonnet") || lower.contains("neon") || lower.contains("pro") {
+            return appLocalized("主力模型，日常修改的首选")
+        }
+        if lower.contains("hydrogen") || lower.contains("flash") || lower.contains("haiku") || lower.contains("mini") {
+            return appLocalized("更快，适合改字幕、调参数")
+        }
+        return appLocalized("均衡，适合常规修改")
     }
 
-    /// `[models."alias"]` tables with display_name / support_efforts.
-    static func kimiModels(from url: URL) -> [CodexModel] {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        var models: [CodexModel] = []
-        var current: (slug: String, name: String, efforts: [String], effort: String)?
-        func flush() {
-            if let c = current {
-                models.append(CodexModel(slug: c.slug, name: c.name.isEmpty ? c.slug : c.name, summary: "",
-                                         efforts: c.efforts, defaultEffort: c.effort))
-            }
-            current = nil
-        }
-        for raw in text.split(separator: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("[") {
-                flush()
-                if line.hasPrefix("[models.\""), let end = line.dropFirst(9).firstIndex(of: "\"") {
-                    current = (String(line.dropFirst(9)[..<end]), "", [], "")
-                }
-                continue
-            }
-            guard current != nil, let eq = line.firstIndex(of: "=") else { continue }
-            let key = line[..<eq].trimmingCharacters(in: .whitespaces)
-            let value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
-            let unquoted = value.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            switch key {
-            case "display_name": current?.name = unquoted
-            case "default_effort": current?.effort = unquoted
-            case "support_efforts":
-                current?.efforts = value.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
-                    .split(separator: ",").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\" ")) }
-            default: break
-            }
-        }
-        flush()
-        return models
-    }
-
-    /// What the user is actually talking to, e.g. "GPT-5.6-Sol · 中".
+    /// What the user is actually talking to, e.g. "GPT-5.4 · 中".
     var modelLabel: String {
-        switch provider {
-        case .codex, .claude, .gemini, .kimi:
-            guard let model = selectedCLIModel else { return provider?.title ?? "" }
-            return effortLabel.isEmpty ? model.name : "\(model.name) · \(effortLabel)"
-        case .api: return apiModel
-        case nil: return ""
-        }
+        guard let provider else { return "" }
+        guard let model = selectedCLIModel else { return provider.title }
+        return effortLabel.isEmpty ? model.name : "\(model.name) · \(effortLabel)"
     }
 
     var effortLabel: String {
@@ -556,34 +549,31 @@ final class AgentChatModel: ObservableObject {
         }
     }
 
-    private var process: Process?
-    private var antigravitySession: AntigravitySession?
-    private var apiTask: Task<Void, Never>?
-
     private init() {
         let defaults = UserDefaults.standard
         provider = defaults.string(forKey: "agent.provider").flatMap(Provider.init(rawValue:))
-        apiBaseURL = defaults.string(forKey: "agent.api.baseURL") ?? "https://api.openai.com/v1"
-        apiModel = defaults.string(forKey: "agent.api.model") ?? "gpt-4.1"
         codexModel = defaults.string(forKey: "agent.codex.model") ?? ""
         codexEffort = defaults.string(forKey: "agent.codex.effort") ?? ""
         claudeModel = defaults.string(forKey: "agent.claude.model") ?? "sonnet"
         claudeEffort = defaults.string(forKey: "agent.claude.effort") ?? ""
         otherModel = defaults.dictionary(forKey: "agent.cli.model") as? [String: String] ?? [:]
         otherEffort = defaults.dictionary(forKey: "agent.cli.effort") as? [String: String] ?? [:]
-        if provider == .api, Keychain.read() == nil { provider = nil }
-        if let executable = provider?.executable, !AgentCLI.isInstalled(executable) { provider = nil }
-        AgentCLI.prewarm(Provider.allCases.compactMap(\.executable))
+        if let p = provider, !AgentCLI.isInstalled(p.executable) { provider = nil }
+        AgentCLI.prewarm(Provider.allCases.map(\.executable))
         if provider == .codex { loadCodexModels() }
+        if provider == .gemini { refreshAntigravityAccount() }
+        // Warm catalogs/accounts for installed providers so switching in the
+        // model popover is instant instead of flashing "检查中…".
+        for candidate in Provider.allCases where isAvailable(candidate) {
+            if account(for: candidate) == .unknown { refreshAccount(candidate) }
+        }
     }
 
     // MARK: Connection
 
     func isAvailable(_ candidate: Provider) -> Bool {
-        candidate.executable.map { AgentCLI.isInstalled($0) } ?? true
+        AgentCLI.isInstalled(candidate.executable)
     }
-
-    var hasStoredKey: Bool { Keychain.read() != nil }
 
     /// Asks the installed Codex whether it is signed in (`codex login status`).
     func refreshCodexAccount() {
@@ -622,59 +612,35 @@ final class AgentChatModel: ObservableObject {
     func signInToClaude() {
         guard let executable = AgentCLI.path(for: "claude") else { return }
         claudeAccount = .signingIn
-        let script = "tell application \"Terminal\" to do script \"'\(executable)' auth login\"\ntell application \"Terminal\" to activate"
-        NSAppleScript(source: script)?.executeAndReturnError(nil)
+        let quoted = executable.replacingOccurrences(of: "'", with: "'\\''")
+        _ = AgentCLI.runInTerminal("'\(quoted)' auth login")
     }
 
-    /// Reads the models an OpenAI-compatible endpoint offers (`GET /models`).
-    func loadAPIModels(apiKey: String? = nil) {
-        guard let key = apiKey.flatMap({ $0.isEmpty ? nil : $0 }) ?? Keychain.read(),
-              let url = URL(string: apiBaseURL.trimmingCharacters(in: .whitespaces))?.appendingPathComponent("models") else {
-            apiModels = []; apiModelsState = .unknown; return
-        }
-        apiModelsState = .checking
-        Task {
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 15
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            // Anthropic's API lists models with its own headers.
-            request.setValue(key, forHTTPHeaderField: "x-api-key")
-            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-            let models: [String]
-            if let (data, response) = try? await URLSession.shared.data(for: request),
-               (response as? HTTPURLResponse)?.statusCode == 200,
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let list = json["data"] as? [[String: Any]] {
-                models = list.compactMap { $0["id"] as? String }.filter(Self.isChatModel).sorted(by: Self.newerFirst)
-            } else {
-                models = []
-            }
-            await MainActor.run {
-                self.apiModels = models
-                self.apiModelsState = models.isEmpty ? .signedOut : .signedIn
-                if !models.isEmpty, !models.contains(self.apiModel) { self.apiModel = models[0] }
-            }
-        }
-    }
-
-    /// Hides embedding, audio, image and moderation models from the picker.
-    private static func isChatModel(_ id: String) -> Bool {
-        let lower = id.lowercased()
-        return !["embed", "whisper", "tts", "dall-e", "moderation", "audio", "transcribe", "image", "realtime", "search"]
-            .contains { lower.contains($0) }
-    }
-
-    private static func newerFirst(_ a: String, _ b: String) -> Bool {
-        a.compare(b, options: .numeric) == .orderedDescending
-    }
-
-    /// Starts Codex's own sign-in, which opens the browser. DogSC never sees
-    /// or stores the account credentials.
+    /// Starts Codex's own sign-in, which opens the browser. Tracked so we
+    /// cancel any earlier login process cleanly on retry or app quit.
     func signInToCodex() {
-        guard AgentCLI.isInstalled("codex") else { return }
+        guard let executable = AgentCLI.path(for: "codex") else { return }
+        if let existing = codexLoginProcess, existing.isRunning {
+            AgentProcessCancellation.request(existing)
+        }
         codexAccount = .signingIn
-        Self.run("codex", ["login"], timeout: nil) { _, _ in
-            Task { @MainActor in self.refreshCodexAccount() }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: executable)
+        task.arguments = ["login"]
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = AgentCLI.searchPath
+        task.environment = env
+        task.standardInput = FileHandle.nullDevice
+        do {
+            try AgentCLICommand.start(task, mergesStandardError: true, consume: { _ in }, finished: { [weak self] _ in
+                Task { @MainActor in
+                    if self?.codexLoginProcess === task { self?.codexLoginProcess = nil }
+                    self?.refreshCodexAccount()
+                }
+            })
+            codexLoginProcess = task
+        } catch {
+            codexAccount = .signedOut
         }
     }
 
@@ -691,28 +657,24 @@ final class AgentChatModel: ObservableObject {
         }
     }
 
-    func connect(_ candidate: Provider, apiKey: String? = nil) {
-        if candidate == .api {
-            if let apiKey, !apiKey.isEmpty { Keychain.write(apiKey) }
-            guard Keychain.read() != nil else { return }
-            UserDefaults.standard.set(apiBaseURL, forKey: "agent.api.baseURL")
-            UserDefaults.standard.set(apiModel, forKey: "agent.api.model")
-        } else if !isAvailable(candidate) {
-            return
-        }
+    func connect(_ candidate: Provider) {
+        guard isAvailable(candidate) else { return }
+        let previous = provider ?? lastDisconnectedProvider
         if candidate != .gemini { closeIdleAntigravitySession() }
         provider = candidate
+        lastDisconnectedProvider = nil
         UserDefaults.standard.set(candidate.rawValue, forKey: "agent.provider")
         if candidate == .codex, codexModels.isEmpty { loadCodexModels() }
-        if candidate == .claude { refreshClaudeAccount() }
-        if candidate == .gemini { refreshAntigravityAccount() }
-        if candidate == .kimi { refreshKimiAccount() }
+        if candidate == .claude, claudeAccount != .signedIn { refreshClaudeAccount() }
+        if candidate == .gemini, (otherAccount[Provider.gemini.rawValue] != .signedIn || antigravityModels.isEmpty) {
+            refreshAntigravityAccount()
+        }
+        recordProviderSwitchIfNeeded(from: previous, to: candidate)
     }
 
-    /// AIs that can take over this conversation right now: installed CLIs
-    /// (and the API when a key is stored).
+    /// Installed CLIs that can take over this conversation right now.
     var switchableProviders: [Provider] {
-        Provider.allCases.filter { $0 == .api ? hasStoredKey : isAvailable($0) }
+        Provider.allCases.filter { isAvailable($0) }
     }
 
     /// Hands the open conversation to another AI. DogSC keeps the history and
@@ -721,29 +683,57 @@ final class AgentChatModel: ObservableObject {
     func switchProvider(to candidate: Provider) {
         guard candidate != provider, !isRunning else { return }
         connect(candidate)
-        guard provider == candidate, !messages.isEmpty else { return }
-        messages.append(Message(role: .activity, text: String(format: appLocalized("已切换到 %@，接着这段对话继续"), candidate.title)))
     }
 
-    /// After a quota error: the same request again, on another AI.
+    private func recordProviderSwitchIfNeeded(from previous: Provider?, to candidate: Provider) {
+        guard provider == candidate, !messages.isEmpty else { return }
+        let hadTrailingSwitch = messages.last.map(Self.isProviderSwitchNotice) ?? false
+        guard (previous != nil && previous != candidate) || hadTrailingSwitch else { return }
+        let notice = String(format: appLocalized("已切换到 %@，接着这段对话继续"), candidate.title)
+        messages = Self.updatingTrailingProviderSwitch(in: messages, notice: notice)
+    }
+
+    static func isProviderSwitchNotice(_ message: Message) -> Bool {
+        message.role == .activity
+            && (message.isProviderSwitch == true || message.text.hasPrefix(appLocalized("已切换到")))
+    }
+
+    /// Collapses any run of consecutive trailing provider-switch notices into a
+    /// single line updated in place, so switching AIs never spams the log.
+    static func updatingTrailingProviderSwitch(in list: [Message], notice: String) -> [Message] {
+        var result = list
+        var tailStart = result.count
+        while tailStart > 0, isProviderSwitchNotice(result[tailStart - 1]) {
+            tailStart -= 1
+        }
+        if tailStart < result.count {
+            if result.count - tailStart > 1 {
+                result.removeSubrange((tailStart + 1)..<result.count)
+            }
+            result[tailStart].text = notice
+            result[tailStart].isProviderSwitch = true
+        } else {
+            result.append(Message(role: .activity, text: notice, isProviderSwitch: true))
+        }
+        return result
+    }
+
+    /// After a quota error: the same request again (preserving attachments), on another AI.
     func continueElsewhere(_ candidate: Provider, from messageID: UUID) {
         guard !isRunning else { return }
         dismiss(messageID)
         switchProvider(to: candidate)
         guard let last = messages.last(where: { $0.role == .user }) else { return }
+        pendingAttachments = last.attachments ?? []
         send(last.text)
     }
 
     func disconnect() {
         stop()
         closeIdleAntigravitySession()
+        if let current = provider { lastDisconnectedProvider = current }
         provider = nil
         UserDefaults.standard.removeObject(forKey: "agent.provider")
-    }
-
-    func forgetKey() {
-        Keychain.delete()
-        if provider == .api { disconnect() }
     }
 
     /// Each project keeps its own conversation in its AI workspace.
@@ -771,6 +761,7 @@ final class AgentChatModel: ObservableObject {
         historyRevision &+= 1
         conversationWorkspace = nil
         conversationURL = nil
+        streamingMessageID = nil
         messages = []
         threads = []
         queued = []
@@ -785,6 +776,7 @@ final class AgentChatModel: ObservableObject {
     private func open(_ url: URL, messages list: [Message]) {
         closeIdleAntigravitySession()
         conversationURL = nil
+        streamingMessageID = nil
         pendingAttachments = []
         queued = []
         messages = Self.groupingLegacyActivity(list)
@@ -792,10 +784,22 @@ final class AgentChatModel: ObservableObject {
     }
 
     /// Earlier builds stored each edit as its own line; show a run of them
-    /// as one step list like new turns.
-    private static func groupingLegacyActivity(_ list: [Message]) -> [Message] {
+    /// as one step list like new turns, and collapse any consecutive
+    /// provider-switch notices down to a single line.
+    static func groupingLegacyActivity(_ list: [Message]) -> [Message] {
         var out: [Message] = []
         for message in list {
+            if isProviderSwitchNotice(message) {
+                var normalized = message
+                normalized.isProviderSwitch = true
+                if let last = out.indices.last, isProviderSwitchNotice(out[last]) {
+                    out[last].text = normalized.text
+                    out[last].isProviderSwitch = true
+                } else {
+                    out.append(normalized)
+                }
+                continue
+            }
             guard message.role == .activity else { out.append(message); continue }
             let step = Step(title: message.text)
             if let last = out.indices.last, out[last].role == .steps {
@@ -845,7 +849,7 @@ final class AgentChatModel: ObservableObject {
     }
 
     func deleteThread(_ id: String) {
-        guard let workspace = AgentBridgeServer.shared.conversationRootURL else { return }
+        guard !isRunning, let workspace = AgentBridgeServer.shared.conversationRootURL else { return }
         AntigravityCheckpoint.save(nil, thread: id, workspace: AgentBridgeServer.workspace(for: id, in: workspace))
         let url = threadURL(id, in: workspace)
         let isCurrent = currentThreadID == id
@@ -864,17 +868,21 @@ final class AgentChatModel: ObservableObject {
 
     func clear() {
         stop()
+        if isRunning { finish(reply: nil, turn: turnID, collectMedia: false) }
         closeIdleAntigravitySession()
         if let thread = currentThreadID, let workspace = AgentBridgeServer.shared.workspaceURL {
             AntigravityCheckpoint.save(nil, thread: thread, workspace: workspace)
         }
+        if let url = conversationURL {
+            conversationPersistence.remove(url)
+        }
+        streamingMessageID = nil
         messages.removeAll()
+        refreshThreads()
     }
 
     /// Short, readable model names for the picker: one line of use each.
     func modelUse(_ model: CodexModel) -> String {
-        // These catalogs already contain localized usage descriptions. The
-        // keyword mapping below is only needed for external model summaries.
         if provider == .claude || provider == .gemini { return model.summary }
         let text = (model.summary + " " + model.slug).lowercased()
         let older = Self.isOlder(model)
@@ -911,30 +919,26 @@ final class AgentChatModel: ObservableObject {
     /// One line describing what the AI can see in the open project.
     var projectContext: [String] { AgentBridgeServer.shared.contextLabels() }
 
-    /// One message for any other agent: install the skill and the MCP server.
+    /// Concise 3-line prompt for any external AI tool using stable Application Support paths.
     static var installInstructions: String {
-        // Stable paths (refreshed at every launch), so moving or updating
-        // DogSC never breaks the connection.
         let mcp = AgentIntegrations.mcpLauncher.path
-        let skill = AgentIntegrations.bundledSkill?.path ?? ""
+        let skillDir = AgentIntegrations.stableSkillFolder.path
         return """
-        请帮我安装 DogSC 的编辑能力，之后你就可以直接编辑我在 DogSC 里打开的项目：
-        1. 添加一个名为 "dogsc" 的 MCP 服务器（stdio，用户级），启动命令：\(String(reflecting: mcp))，不需要参数。工具调用超时请设为 15 分钟（渲染动效、转写会比较久）。使用时 DogSC 需要保持打开。
-        2. 把这个 Skill 复制到你的技能目录，技能名 dogsc-editor（目录里放 SKILL.md）：\(String(reflecting: skill))
-           常见位置：Claude Code ~/.claude/skills/dogsc-editor/；Codex ~/.codex/skills/dogsc-editor/；Antigravity CLI ~/.gemini/antigravity-cli/skills/dogsc-editor/；其他支持 Agent Skills 的工具 ~/.agents/skills/dogsc-editor/。不支持技能的工具可跳过，MCP 服务器连接时会自带使用说明。
-        3. 装好后调用 dogsc 的 project_summary 工具，确认已连接并告诉我项目名称。
-        4. 一次性的工作文件放在当前 project_summary 返回的 workspace。
+        请帮我配置 DogSC（丝滑录屏）的 MCP 编辑能力，之后即可直接剪辑我在 DogSC 中打开的项目：
+        1. 添加用户级 stdio MCP 服务器 "dogsc"，命令：\(String(reflecting: mcp))（无参数，超时建议 900 秒）。
+        2. 如支持 Agent Skills，请将 \(String(reflecting: skillDir)) 目录同步到你的技能目录（名称 dogsc-editor）；不支持可跳过，MCP 连接会自动提供核心指南。
+        3. 配置完成后调用 dogsc 的 project_summary 验证连接（需保持 DogSC 打开项目）。
         """
     }
 
     // MARK: Conversation
 
-    func send(_ text: String) {
+    func send(_ text: String, includePendingAttachments: Bool = true) {
         var request = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachments = pendingAttachments
+        let attachments = includePendingAttachments ? pendingAttachments : []
         guard !isStopping, !request.isEmpty || !attachments.isEmpty, let provider else { return }
         if request.isEmpty { request = appLocalized("参考附件") }
-        pendingAttachments = []
+        if includePendingAttachments { pendingAttachments = [] }
         if isRunning {
             queued.append(QueuedMessage(text: request, attachments: attachments))
             return
@@ -945,20 +949,30 @@ final class AgentChatModel: ObservableObject {
     private func startTurn(_ request: String, attachments: [Attachment], provider: Provider) {
         let history = messages.compactMap { message -> Message? in
             switch message.role {
-            case .user, .assistant: return message
+            case .user:
+                var text = message.text
+                if let atts = message.attachments, !atts.isEmpty {
+                    let names = atts.map(\.name).joined(separator: ", ")
+                    text += " [Attachments: \(names)]"
+                }
+                return Message(role: .user, text: text)
+            case .assistant:
+                return message
             case .steps:
-                // Earlier edits, so a follow-up (or a turn after an
-                // interruption) knows what is already in the project.
                 let titles = (message.steps ?? []).map(\.title).joined(separator: "; ")
                 return titles.isEmpty ? nil : Message(role: .assistant, text: "[Done in DogSC: \(titles)]")
-            case .activity where message.text.hasPrefix(appLocalized("已切换到")):
+            case .result where message.reverted == true:
+                return Message(role: .assistant, text: "[User reverted the previous turn's edits.]")
+            case .activity where message.isProviderSwitch == true || message.text.hasPrefix(appLocalized("已切换到")):
                 return Message(role: .assistant, text: "[The conversation moved to another AI here; continue it.]")
-            default: return nil
+            default:
+                return nil
             }
         }.reduced()
         messages.append(Message(role: .user, text: request, attachments: attachments.isEmpty ? nil : attachments))
         isRunning = true
         turnStartedAt = Date()
+        streamingMessageID = nil
         activity = Activity(kind: .thinking, title: appLocalized("正在思考"))
         let turn = UUID()
         turnID = turn
@@ -968,10 +982,9 @@ final class AgentChatModel: ObservableObject {
             let skill = Self.skillText
             AgentBridgeServer.shared.recordDiagnostics("turn.started", turn: turn, fields: [
                 "provider": provider.rawValue,
-                "requestedModel": provider == .api ? apiModel
-                    : (provider == .codex ? codexModel : selectedCLIModel?.slug ?? ""),
+                "requestedModel": provider == .codex ? codexModel : (selectedCLIModel?.slug ?? ""),
                 "modelLabel": modelLabel,
-                "effort": provider == .api ? "" : cliEffort,
+                "effort": cliEffort,
                 "request": request,
                 "skillSHA256": AgentOperationLog.digest(Data(skill.utf8)),
                 "skill": skill,
@@ -994,20 +1007,15 @@ final class AgentChatModel: ObservableObject {
             if provider == .gemini { self.antigravitySession?.noteProgress() }
             self.activity = Activity(kind: .rendering, title: title, progress: progress, detail: detail)
         }
-        if let command = provider.executable {
-            Task {
-                let executable = await AgentCLI.resolvedPath(for: command)
-                guard acceptsOutput(from: turn) else { return }
-                switch provider {
-                case .codex: runCodex(executable: executable, request: request, attachments: attachments, history: history)
-                case .claude: runClaude(executable: executable, request: request, attachments: attachments, history: history)
-                case .gemini: runAntigravity(executable: executable, request: request, attachments: attachments, history: history)
-                case .kimi: runKimi(executable: executable, request: request, attachments: attachments, history: history)
-                case .api: break
-                }
+        let command = provider.executable
+        Task {
+            let executable = await AgentCLI.resolvedPath(for: command)
+            guard acceptsOutput(from: turn) else { return }
+            switch provider {
+            case .codex: runCodex(executable: executable, request: request, attachments: attachments, history: history)
+            case .claude: runClaude(executable: executable, request: request, attachments: attachments, history: history)
+            case .gemini: runAntigravity(executable: executable, request: request, attachments: attachments, history: history)
             }
-        } else {
-            runAPI(request: request, attachments: attachments, history: history)
         }
     }
 
@@ -1029,9 +1037,8 @@ final class AgentChatModel: ObservableObject {
         if let session = antigravitySession, process === session.process {
             session.cancel()
         } else if let process { AgentProcessCancellation.request(process) }
-        apiTask?.cancel()
         AgentBridgeServer.shared.cancelRunning()
-        if process == nil, apiTask == nil { finish(reply: nil, turn: turnID) }
+        if process == nil { finish(reply: nil, turn: turnID) }
     }
 
     /// Stops the running turn and sends the queued messages right away.
@@ -1050,7 +1057,9 @@ final class AgentChatModel: ObservableObject {
     private var interruptRequested = false
     private var stopRequested = false
 
-    var needsTerminationWait: Bool { isRunning || antigravitySession?.process.isRunning == true }
+    var needsTerminationWait: Bool {
+        isRunning || antigravitySession?.process.isRunning == true || codexLoginProcess?.isRunning == true
+    }
 
     private func closeIdleAntigravitySession() {
         guard !isRunning else { return }
@@ -1059,18 +1068,34 @@ final class AgentChatModel: ObservableObject {
     }
 
     func prepareForTermination() async -> Bool {
-        stop()
+        if let login = codexLoginProcess, login.isRunning {
+            AgentProcessCancellation.request(login)
+        }
+        let idle = isRunning ? nil : antigravitySession
+        if isRunning { stop() }
+        idle?.cancel()
+        if idle != nil { antigravitySession = nil }
         let deadline = Date().addingTimeInterval(8)
-        while isRunning, Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        while (isRunning || idle?.process.isRunning == true || codexLoginProcess?.isRunning == true),
+              Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
         guard !isRunning else { return false }
-        let idle = antigravitySession
-        closeIdleAntigravitySession()
-        while idle?.process.isRunning == true, Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        if let leftover = antigravitySession {
+            closeIdleAntigravitySession()
+            while leftover.process.isRunning, Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return !leftover.process.isRunning
+        }
         return idle?.process.isRunning != true
     }
 
     func closeIdleSessionsForTermination() {
         closeIdleAntigravitySession()
+        if let login = codexLoginProcess, login.isRunning {
+            AgentProcessCancellation.request(login)
+        }
     }
 
     private func sendQueued() {
@@ -1091,7 +1116,6 @@ final class AgentChatModel: ObservableObject {
     /// Live progress from a CLI's stream (thinking text, tool in use).
     func setLiveActivity(_ update: Activity) {
         guard isRunning, !isStopping else { return }
-        // A DogSC render in progress keeps its own row.
         if activity?.kind == .rendering, update.kind != .rendering { return }
         activity = update
     }
@@ -1099,8 +1123,6 @@ final class AgentChatModel: ObservableObject {
     /// Every edit of the running turn lands in one step list, placed after
     /// whatever the assistant has said so far.
     private func appendStep(_ step: Step) {
-        // A card collects consecutive edits; once the assistant has said
-        // something after it, the next edit opens a new card below.
         if let id = turnStepsMessage, let index = messages.lastIndex(where: { $0.id == id }), index == messages.count - 1 {
             messages[index].steps = (messages[index].steps ?? []) + [step]
         } else {
@@ -1117,24 +1139,29 @@ final class AgentChatModel: ObservableObject {
     private func finish(reply: String?, error: String? = nil, action: Message.Action? = nil,
                         detail: String? = nil, turn expectedTurn: UUID? = nil, collectMedia: Bool = true) {
         guard isRunning, expectedTurn == nil || expectedTurn == turnID else { return }
+        streamingFlushTask?.cancel()
+        streamingFlushTask = nil
+        pendingStreamTexts = []
+        streamingMessageID = nil
         if collectMedia { AgentBridgeServer.shared.collectWorkspaceMedia() }
         let changes = AgentBridgeServer.shared.endUndoBatch()
         let elapsed = turnStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+        let stopped = stopRequested
         if !changes.isEmpty, let turnID {
             messages.append(Message(role: .result, text: appLocalized("本轮修改已应用"),
                                     changes: changes, turn: turnID))
         }
-        if let reply, !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !stopped, let reply, !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             messages.append(Message(role: .assistant, text: reply.trimmingCharacters(in: .whitespacesAndNewlines)))
         }
-        if error == nil, let last = messages.lastIndex(where: { $0.role == .assistant }),
+        if !stopped, error == nil, let last = messages.lastIndex(where: { $0.role == .assistant }),
            last > (messages.lastIndex(where: { $0.role == .user }) ?? -1) {
             messages[last].meta = [modelLabel, Self.elapsedText(elapsed)].filter { !$0.isEmpty }.joined(separator: " · ")
         }
         if AgentOperationLog.shared != nil {
             let first = messages.lastIndex(where: { $0.role == .user }) ?? messages.startIndex
             AgentBridgeServer.shared.recordDiagnostics("turn.finished", turn: turnID, fields: [
-                "status": stopRequested ? "cancelled" : (error == nil ? "succeeded" : "failed"),
+                "status": stopped ? "cancelled" : (error == nil ? "succeeded" : "failed"),
                 "durationMS": elapsed * 1_000,
                 "error": error as Any? ?? NSNull(),
                 "detail": detail as Any? ?? NSNull(),
@@ -1145,7 +1172,6 @@ final class AgentChatModel: ObservableObject {
                 "changes": changes.map { ["label": $0.label, "value": $0.value] },
             ])
         }
-        let stopped = stopRequested
         let continues = interruptRequested && !queued.isEmpty
         stopRequested = false
         if let error, !stopped { messages.append(Message(role: .error, text: error, action: action, detail: detail)) }
@@ -1157,12 +1183,9 @@ final class AgentChatModel: ObservableObject {
         turnID = nil
         turnStepsMessage = nil
         process = nil
-        apiTask = nil
         AgentBridgeServer.shared.activityHandler = nil
         AgentBridgeServer.shared.stepHandler = nil
         AgentBridgeServer.shared.progressHandler = nil
-        // Queued follow-ups go out now; after an interruption the stop
-        // notice is not an error the user needs to read.
         interruptRequested = false
         if continues {
             messages.append(Message(role: .activity, text: appLocalized("已打断，继续处理你的新消息")))
@@ -1224,6 +1247,11 @@ final class AgentChatModel: ObservableObject {
         messages[index].reverted = true
     }
 
+    func canRevert(_ message: Message) -> Bool {
+        guard message.reverted != true, let turn = message.turn else { return false }
+        return AgentBridgeServer.shared.canRevert(turn: turn)
+    }
+
     /// Plays the programme from a time the AI changed.
     func preview(at time: Double) { AgentBridgeServer.shared.preview(at: time) }
     func locate(_ time: Double) { AgentBridgeServer.shared.locate(time) }
@@ -1234,9 +1262,6 @@ final class AgentChatModel: ObservableObject {
         guard !isRunning, let index = messages.firstIndex(where: { $0.id == messageID }),
               let userIndex = messages[..<index].lastIndex(where: { $0.role == .user }) else { return }
         let user = messages[userIndex]
-        // The latest reply is replaced in place; an older one is asked again
-        // at the end, so nothing said since is lost. Edits the earlier turn
-        // made stay (and stay revertible from their own card).
         if !messages[(index + 1)...].contains(where: { $0.role == .user }) {
             messages.removeSubrange(index...)
             if userIndex == messages.count - 1 { messages.removeLast() }
@@ -1245,27 +1270,50 @@ final class AgentChatModel: ObservableObject {
         send(user.text)
     }
 
-    private static var skillText: String {
-        Bundle.main.url(forResource: "DogSC-Skill", withExtension: "md", subdirectory: "Agent")
-            .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
-    }
+    // MARK: Prompt Building (Cached Static System Prompt + Dynamic User Prompt)
 
-    private static func briefing(history: [Message]) -> String {
-        var text = """
-        You are the editing assistant inside DogSC, a macOS screen-recording editor. Use the DogSC tools \
-        within the scope of the user's request. Reply briefly in the user's language and report what you inspected or changed.
+    /// Cached once at first read with YAML frontmatter stripped.
+    private static let skillText: String = {
+        guard let url = Bundle.main.url(forResource: "DogSC-Skill", withExtension: "md", subdirectory: "Agent"),
+              var text = try? String(contentsOf: url, encoding: .utf8) else { return "" }
+        if text.hasPrefix("---"),
+           let end = text.range(of: "\n---", range: text.index(text.startIndex, offsetBy: 3)..<text.endIndex) {
+            text = String(text[end.upperBound...])
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }()
+
+    /// Strictly static system prompt per workspace so prompt caches (especially
+    /// Anthropic's prefix cache) hit on every multi-turn request.
+    private static func staticSystemBriefing(workspace: URL) -> String {
+        """
+        你是 DogSC（丝滑录屏）内置的剪辑助手。请在用户需求范围内调用 DogSC MCP 工具完成操作，并用用户的语言简短汇报你检查或修改的内容。
+        本次对话的临时工作目录为：\(workspace.path)（用于存放临时脚本、转写或预览文件）。
 
         \(skillText)
         """
-        if !history.isEmpty {
-            text += "\n\nConversation so far:\n" + history.map {
-                ($0.role == .user ? "User: " : "Assistant: ") + $0.text
-            }.joined(separator: "\n")
-        }
-        return text
     }
 
-    // MARK: Codex (the user's own install and sign-in)
+    private static func historyBlock(_ history: [Message]) -> String {
+        guard !history.isEmpty else { return "" }
+        let lines = history.map { ($0.role == .user ? "User: " : "Assistant: ") + $0.text }
+        return "Conversation so far:\n" + lines.joined(separator: "\n") + "\n\n"
+    }
+
+    private static func tomlQuoted(_ value: String) -> String {
+        let escaped = value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+        return "\"\(escaped)\""
+    }
+
+    private static var mcpPath: String {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/dogsc-mcp").path
+    }
+
+    // MARK: Codex
 
     private func runCodex(executable: String?, request: String, attachments: [Attachment], history: [Message]) {
         let runningTurn = turnID
@@ -1277,27 +1325,26 @@ final class AgentChatModel: ObservableObject {
             finish(reply: nil, error: appLocalized("项目还没有准备好，请稍后再试。"))
             return
         }
-        let mcp = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/dogsc-mcp").path
-        let prompt = Self.briefing(history: history)
-            + "\n\nYour working folder is this conversation's workspace: \(workspace.path). Keep one-off working files there (transcripts, previews)."
-            + "\n\nUser request: " + request + Self.attachmentNote(attachments)
+        let prompt = Self.staticSystemBriefing(workspace: workspace)
+            + "\n\n" + Self.historyBlock(history)
+            + "User request:\n" + request + Self.attachmentNote(attachments)
         let replyURL = FileManager.default.temporaryDirectory.appendingPathComponent("dogsc-agent-\(UUID().uuidString).txt")
         var arguments = [
             "--search", "exec", "--json", "--skip-git-repo-check", "--ignore-user-config", "--ephemeral",
             "--cd", workspace.path, "--sandbox", "workspace-write",
-            "-c", "mcp_servers.dogsc.command=\"\(mcp)\"",
+            "-c", "mcp_servers.dogsc.command=\(Self.tomlQuoted(Self.mcpPath))",
             "-c", "mcp_servers.dogsc.default_tools_approval_mode=\"approve\"",
             "-c", "mcp_servers.dogsc.tool_timeout_sec=900",
             "--output-last-message", replyURL.path,
         ]
         let model = codexModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !model.isEmpty { arguments += ["-c", "model=\"\(model)\""] }
+        if !model.isEmpty { arguments += ["-c", "model=\(Self.tomlQuoted(model))"] }
         let effort = codexEffort.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !effort.isEmpty { arguments += ["-c", "model_reasoning_effort=\"\(effort)\""] }
-        // Images go to the model itself; `--` keeps the prompt from being
-        // read as one more image path.
+        if !effort.isEmpty { arguments += ["-c", "model_reasoning_effort=\(Self.tomlQuoted(effort))"] }
+        // Images go to the model itself; `-` reads the prompt from stdin so large
+        // histories and attachments never hit ARG_MAX.
         arguments += attachments.filter { $0.kind == .image }.map { "--image=\($0.path)" }
-        arguments += ["--", prompt]
+        arguments += ["-"]
 
         let task = Process()
         task.executableURL = URL(fileURLWithPath: executable)
@@ -1306,20 +1353,21 @@ final class AgentChatModel: ObservableObject {
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = AgentCLI.searchPath
         task.environment = environment
-        task.standardInput = FileHandle.nullDevice
-        /// `--json` prints one event per line; the agent's own messages are
-        /// shown as they arrive, everything else stays in the log for details.
+
         final class Stream: @unchecked Sendable {
             var log = ""
             var lastMessage: String?
+            func appendLog(_ line: String) {
+                log = String((log + line + "\n").suffix(32_000))
+            }
         }
         let stream = Stream()
         let consume: @Sendable ([Data], Data) -> Void = { [weak self] lines, _ in
-            var messages: [String] = []
+            var texts: [String] = []
             for line in lines {
                 guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                       let type = event["type"] as? String else {
-                    stream.log += String(decoding: line, as: UTF8.self) + "\n"
+                    stream.appendLog(String(decoding: line, as: UTF8.self))
                     continue
                 }
                 if type == "item.started" || type == "item.updated", let item = event["item"] as? [String: Any] {
@@ -1340,19 +1388,19 @@ final class AgentChatModel: ObservableObject {
                 }
                 if type == "item.completed", let item = event["item"] as? [String: Any],
                    item["type"] as? String == "agent_message", let text = item["text"] as? String {
-                    messages.append(text)
+                    texts.append(text)
                     stream.lastMessage = text
                 } else if type == "error", let message = event["message"] as? String {
-                    stream.log += "ERROR: \(message)\n"
+                    stream.appendLog("ERROR: \(message)")
                 } else if type == "turn.failed", let error = event["error"] as? [String: Any],
                           let message = error["message"] as? String {
-                    stream.log += "ERROR: \(message)\n"
+                    stream.appendLog("ERROR: \(message)")
                 }
             }
-            guard !messages.isEmpty else { return }
+            guard !texts.isEmpty else { return }
             DispatchQueue.main.async {
                 guard self?.acceptsOutput(from: runningTurn) == true else { return }
-                for text in messages where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                for text in texts where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self?.messages.append(Message(role: .assistant, text: text.trimmingCharacters(in: .whitespacesAndNewlines)))
                 }
             }
@@ -1380,14 +1428,21 @@ final class AgentChatModel: ObservableObject {
             }
         }
         do {
-            try AgentCLICommand.startLines(task, consume: consume, finished: complete)
+            try AgentCLICommand.startLines(
+                task,
+                standardInputData: Data(prompt.utf8),
+                consume: consume,
+                consumeError: { lines in for line in lines { stream.appendLog(line) } },
+                finished: complete
+            )
             process = task
         } catch {
+            try? FileManager.default.removeItem(at: replyURL)
             finish(reply: nil, error: error.localizedDescription)
         }
     }
 
-    // MARK: Claude Code (the user's own install and sign-in)
+    // MARK: Claude Code
 
     private func runClaude(executable: String?, request: String, attachments: [Attachment], history: [Message]) {
         let runningTurn = turnID
@@ -1399,28 +1454,27 @@ final class AgentChatModel: ObservableObject {
             finish(reply: nil, error: appLocalized("项目还没有准备好，请稍后再试。"))
             return
         }
-        let mcp = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/dogsc-mcp").path
-        let config = workspace.appendingPathComponent(".dogsc-mcp.json")
-        let configJSON: [String: Any] = ["mcpServers": ["dogsc": ["type": "stdio", "command": mcp, "args": [] as [String]]]]
+        // Turn-scoped MCP config prevents overlapping cleanup races.
+        let suffix = runningTurn?.uuidString.prefix(8) ?? "turn"
+        let config = workspace.appendingPathComponent(".dogsc-mcp-\(suffix).json")
+        let configJSON: [String: Any] = ["mcpServers": ["dogsc": ["type": "stdio", "command": Self.mcpPath, "args": [] as [String]]]]
         if let data = try? JSONSerialization.data(withJSONObject: configJSON) { try? data.write(to: config, options: .atomic) }
-        let system = Self.briefing(history: history)
-            + "\n\nYour working folder is this conversation's workspace: \(workspace.path). Keep one-off working files there (transcripts, previews)."
-        // Claude Code reads images itself from a path in the prompt.
-        let images = attachments.filter { $0.kind == .image }.map { "\n- Look at this reference image: \($0.path)" }.joined()
-        let prompt = request + Self.attachmentNote(attachments.filter { $0.kind == .text }) + images
+        // Keep `--append-system-prompt` strictly static for Anthropic prompt caching;
+        // put dynamic conversation history in the user prompt via stdin.
+        let system = Self.staticSystemBriefing(workspace: workspace)
+        let prompt = Self.historyBlock(history)
+            + "Current user request:\n" + request + Self.attachmentNote(attachments)
         var arguments = [
             "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--no-session-persistence",
             "--strict-mcp-config", "--mcp-config", config.path,
             "--append-system-prompt", system,
-            // Project editing and read-only source research for requested assets.
             "--permission-mode", "acceptEdits",
             "--allowedTools", "mcp__dogsc", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch",
             "--model", selectedClaudeModel.slug,
         ]
         let effort = claudeEffort.trimmingCharacters(in: .whitespacesAndNewlines)
         if !effort.isEmpty { arguments += ["--effort", effort] }
-        arguments += ["--", prompt]
 
         let task = Process()
         task.executableURL = URL(fileURLWithPath: executable)
@@ -1428,11 +1482,9 @@ final class AgentChatModel: ObservableObject {
         task.currentDirectoryURL = workspace
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = AgentCLI.searchPath
-        // DogSC tools can run for minutes (transcribing a long recording);
-        // the default per-tool timeout would give up and make it retry.
         environment["MCP_TOOL_TIMEOUT"] = "900000"
         task.environment = environment
-        task.standardInput = FileHandle.nullDevice
+
         final class Stream: @unchecked Sendable {
             var log = ""
             var result: String?
@@ -1440,6 +1492,9 @@ final class AgentChatModel: ObservableObject {
             var lastText: String?
             var thinking = ""
             var writing = ""
+            func appendLog(_ line: String) {
+                log = String((log + line + "\n").suffix(32_000))
+            }
         }
         let stream = Stream()
         let consume: @Sendable ([Data], Data) -> Void = { [weak self] lines, _ in
@@ -1448,7 +1503,7 @@ final class AgentChatModel: ObservableObject {
             for line in lines {
                 guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                       let type = event["type"] as? String else {
-                    stream.log += String(decoding: line, as: UTF8.self) + "\n"
+                    stream.appendLog(String(decoding: line, as: UTF8.self))
                     continue
                 }
                 switch type {
@@ -1480,7 +1535,7 @@ final class AgentChatModel: ObservableObject {
                 case "result":
                     stream.result = event["result"] as? String
                     stream.resultIsError = (event["is_error"] as? Bool) ?? false
-                    if stream.resultIsError { stream.log += "ERROR: \(stream.result ?? "")\n" }
+                    if stream.resultIsError { stream.appendLog("ERROR: \(stream.result ?? "")") }
                 default:
                     break
                 }
@@ -1515,14 +1570,21 @@ final class AgentChatModel: ObservableObject {
             }
         }
         do {
-            try AgentCLICommand.startLines(task, consume: consume, finished: complete)
+            try AgentCLICommand.startLines(
+                task,
+                standardInputData: Data(prompt.utf8),
+                consume: consume,
+                consumeError: { lines in for line in lines { stream.appendLog(line) } },
+                finished: complete
+            )
             process = task
         } catch {
+            try? FileManager.default.removeItem(at: config)
             finish(reply: nil, error: error.localizedDescription)
         }
     }
 
-    // MARK: Antigravity CLI and Kimi Code
+    // MARK: Antigravity CLI
 
     private func runAntigravity(executable: String?, request: String, attachments: [Attachment], history: [Message]) {
         let runningTurn = turnID
@@ -1543,48 +1605,44 @@ final class AgentChatModel: ObservableObject {
             servers["dogsc"] = ["command": Self.mcpPath, "args": [] as [String], "timeoutSeconds": 900] as [String: Any]
             settings["mcpServers"] = servers
             try JSONSerialization.data(withJSONObject: settings).write(to: config, options: .atomic)
-            // Remove only the briefing generated by the former adapter. User
-            // instruction files must survive both a turn and a provider switch.
-            let legacy = workspace.appendingPathComponent("GEMINI.md")
-            if let text = try? String(contentsOf: legacy, encoding: .utf8),
-               text.hasPrefix("You are the editing assistant inside DogSC, a macOS screen-recording editor.") {
-                try fm.removeItem(at: legacy)
-            }
         } catch {
             finish(reply: nil, error: error.localizedDescription)
             return
         }
-        let images = attachments.filter { $0.kind == .image }.map { "\n- Inspect this reference image at its exact path: \($0.path)" }.joined()
-        let model = selectedCLIModel?.slug ?? ""
-        let key = [workspace.path, thread, model, cliEffort].joined(separator: "\n")
+        let selectedModel = selectedCLIModel
+        let model = selectedModel?.resolvedSlug(forEffort: cliEffort) ?? ""
+        let effortFlag = (selectedModel?.variantSlugs.isEmpty ?? true) ? cliEffort : ""
+        let key = [workspace.path, thread, model, effortFlag].joined(separator: "\n")
         var checkpoint = AntigravityCheckpoint.load(thread: thread, workspace: workspace)
         if let message = checkpoint?.messageID, !messages.contains(where: { $0.id == message }) {
             checkpoint = nil
         }
-        let digest = AgentOperationLog.digest(Data(Self.systemBriefing(history: [], workspace: workspace).utf8))
+        let staticBriefing = Self.staticSystemBriefing(workspace: workspace)
+        let digest = AgentOperationLog.digest(Data(staticBriefing.utf8))
         var context = history
         if let message = checkpoint?.messageID, let index = messages.firstIndex(where: { $0.id == message }) {
-            // Changes made by another provider since the last native turn are
-            // context, not another request to repeat its tool calls.
             context = messages.dropFirst(index + 1).dropLast().compactMap { message in
                 switch message.role {
                 case .user, .assistant: return message
                 case .steps:
-                    return Message(role: .assistant, text: "[Done in DogSC: \((message.steps ?? []).map(\.title).joined(separator: "; "))]")
+                    let titles = (message.steps ?? []).map(\.title).joined(separator: "; ")
+                    return titles.isEmpty ? nil : Message(role: .assistant, text: "[Done in DogSC: \(titles)]")
+                case .result where message.reverted == true:
+                    return Message(role: .assistant, text: "[User reverted the previous turn's edits.]")
                 default: return nil
                 }
             }
         }
         let needsBriefing = checkpoint == nil || checkpoint?.briefingDigest != digest
-        var prompt = needsBriefing ? Self.systemBriefing(history: context, workspace: workspace) + "\n\n" : ""
+        var prompt = needsBriefing ? staticBriefing + "\n\n" + Self.historyBlock(context) : ""
         if !needsBriefing, !context.isEmpty {
             prompt += "Context added in DogSC since your previous turn (already happened):\n"
                 + context.map { ($0.role == .user ? "User: " : "Assistant: ") + $0.text }.joined(separator: "\n") + "\n\n"
         }
-        prompt += "Current user request:\n" + request + Self.attachmentNote(attachments.filter { $0.kind == .text }) + images
+        prompt += "Current user request:\n" + request + Self.attachmentNote(attachments)
         var arguments = ["--input-format", "stream-json", "--output-format", "stream-json", "--dangerously-skip-permissions"]
         if !model.isEmpty { arguments += ["--model", model] }
-        if !cliEffort.isEmpty { arguments += ["--effort", cliEffort] }
+        if !effortFlag.isEmpty { arguments += ["--effort", effortFlag] }
         if let id = checkpoint?.conversationID { arguments += ["--conversation", id] }
         do {
             let session: AntigravitySession
@@ -1599,6 +1657,24 @@ final class AgentChatModel: ObservableObject {
             let previous = checkpoint
             var succeeded = false
             var textMessages: [String: UUID] = [:]
+
+            func applyPendingTexts() {
+                guard !pendingStreamTexts.isEmpty else { return }
+                let batch = pendingStreamTexts
+                pendingStreamTexts = []
+                for item in batch where !item.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if let id = textMessages[item.key], let index = self.messages.firstIndex(where: { $0.id == id }) {
+                        self.messages[index].text = item.value
+                        self.streamingMessageID = id
+                    } else {
+                        let message = Message(role: .assistant, text: item.value)
+                        textMessages[item.key] = message.id
+                        self.messages.append(message)
+                        self.streamingMessageID = message.id
+                    }
+                }
+            }
+
             try session.send(prompt, onSilence: { [weak self] silence in
                 guard let self, self.acceptsOutput(from: runningTurn) else { return }
                 switch silence {
@@ -1635,13 +1711,26 @@ final class AgentChatModel: ObservableObject {
                     AgentBridgeServer.shared.recordDiagnostics(update.status == nil ? "antigravity.progress" : "antigravity.result", turn: runningTurn, fields: fields)
                 }
                 guard self.acceptsOutput(from: runningTurn) else { return }
-                for text in update.texts where !text.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    if let id = textMessages[text.key], let index = self.messages.firstIndex(where: { $0.id == id }) {
-                        self.messages[index].text = text.value
-                    } else {
-                        let message = Message(role: .assistant, text: text.value)
-                        textMessages[text.key] = message.id
-                        self.messages.append(message)
+                if !update.texts.isEmpty {
+                    for item in update.texts {
+                        if let existingIdx = self.pendingStreamTexts.lastIndex(where: { $0.key == item.key }) {
+                            self.pendingStreamTexts[existingIdx] = (item.key, item.value)
+                        } else {
+                            self.pendingStreamTexts.append((item.key, item.value))
+                        }
+                    }
+                    // Coalesce token bursts at ~30Hz unless turn is finishing now.
+                    if update.status != nil {
+                        self.streamingFlushTask?.cancel()
+                        self.streamingFlushTask = nil
+                        applyPendingTexts()
+                    } else if self.streamingFlushTask == nil {
+                        self.streamingFlushTask = Task { @MainActor [weak self] in
+                            try? await Task.sleep(for: .milliseconds(35))
+                            guard let self, self.acceptsOutput(from: runningTurn) else { return }
+                            self.streamingFlushTask = nil
+                            applyPendingTexts()
+                        }
                     }
                 }
                 if update.finishedTool {
@@ -1653,6 +1742,9 @@ final class AgentChatModel: ObservableObject {
                 }
             }, completion: { [weak self] error, detail in
                 guard let self, self.turnID == runningTurn else { return }
+                self.streamingFlushTask?.cancel()
+                self.streamingFlushTask = nil
+                if !self.stopRequested { applyPendingTexts() }
                 if let error, let problem = Self.cliProblem(in: error + "\n" + detail, name: "Antigravity CLI") {
                     self.finish(reply: nil, error: problem.message, action: problem.action, detail: detail, turn: runningTurn)
                 } else {
@@ -1666,7 +1758,10 @@ final class AgentChatModel: ObservableObject {
                     self.antigravitySession?.cancel()
                     self.antigravitySession = nil
                 } else if let nativeID {
-                    AntigravityCheckpoint.save(.init(conversationID: nativeID, messageID: self.messages.last?.id,
+                    // Only anchor on persisted non-error messages so an error card
+                    // never invalidates the native session on reopen.
+                    let anchorID = self.messages.last(where: { $0.role != .error })?.id ?? previous?.messageID
+                    AntigravityCheckpoint.save(.init(conversationID: nativeID, messageID: anchorID,
                         briefingDigest: succeeded ? digest : previous?.briefingDigest ?? ""), thread: thread, workspace: workspace)
                 }
             })
@@ -1678,134 +1773,7 @@ final class AgentChatModel: ObservableObject {
         }
     }
 
-    private func runKimi(executable: String?, request: String, attachments: [Attachment], history: [Message]) {
-        guard let executable else {
-            finish(reply: nil, error: appLocalized("没有找到 Kimi Code，请先安装。")); return
-        }
-        guard let workspace = AgentBridgeServer.shared.workspaceURL else {
-            finish(reply: nil, error: appLocalized("项目还没有准备好，请稍后再试。")); return
-        }
-        let fm = FileManager.default
-        // Kimi reads a project-level MCP file from <cwd>/.kimi-code/mcp.json.
-        let dir = workspace.appendingPathComponent(".kimi-code", isDirectory: true)
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let mcp: [String: Any] = ["mcpServers": ["dogsc": ["command": Self.mcpPath, "args": [] as [String]]]]
-        if let data = try? JSONSerialization.data(withJSONObject: mcp) {
-            try? data.write(to: dir.appendingPathComponent("mcp.json"), options: .atomic)
-        }
-        let images = attachments.filter { $0.kind == .image }.map { "\n- Look at this reference image: \($0.path)" }.joined()
-        let prompt = Self.systemBriefing(history: history, workspace: workspace) + "\n\nCurrent user request:\n" + request
-        var arguments = ["-p", prompt + Self.attachmentNote(attachments.filter { $0.kind == .text }) + images,
-                         "--output-format", "stream-json"]
-        if let model = selectedCLIModel?.slug, !model.isEmpty { arguments += ["-m", model] }
-        runStreamJSON(executable: executable, arguments: arguments, workspace: workspace,
-                      environment: ["KIMI_CODE_TRUST_WORKSPACE": "1"], name: "Kimi Code")
-    }
-
-    private static var mcpPath: String {
-        Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/dogsc-mcp").path
-    }
-
-    private static func systemBriefing(history: [Message], workspace: URL) -> String {
-        briefing(history: history)
-            + "\n\nYour working folder is this conversation's workspace: \(workspace.path). Keep one-off working files there (transcripts, previews)."
-    }
-
-    /// Kimi's independent `role` / `content` headless stream.
-    private func runStreamJSON(executable: String, arguments: [String], workspace: URL,
-                               environment extra: [String: String], name: String) {
-        let runningTurn = turnID
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: executable)
-        task.arguments = arguments
-        task.currentDirectoryURL = workspace
-        var environment = ProcessInfo.processInfo.environment
-        environment["PATH"] = AgentCLI.searchPath
-        environment.merge(extra) { _, new in new }
-        task.environment = environment
-        task.standardInput = FileHandle.nullDevice
-
-        final class Stream: @unchecked Sendable {
-            var log = ""
-            var partial = ""
-            var lastText: String?
-            var failed: String?
-        }
-        let stream = Stream()
-        let consume: @Sendable ([Data], Data) -> Void = { [weak self] lines, pending in
-            var texts: [String] = []
-            for line in lines {
-                guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
-                    let text = String(decoding: line, as: UTF8.self)
-                    stream.log += text + "\n"
-                    continue
-                }
-                let type = event["type"] as? String
-                let role = event["role"] as? String
-                if type == "error" || type == "result" && (event["status"] as? String) == "error" {
-                    stream.failed = (event["message"] as? String) ?? (event["error"] as? [String: Any])?["message"] as? String ?? "error"
-                    stream.log += "ERROR: \(stream.failed!)\n"
-                    continue
-                }
-                // Kimi's assistant messages carry tool_calls and content.
-                if let calls = event["tool_calls"] as? [[String: Any]],
-                   let name = (calls.first?["function"] as? [String: Any])?["name"] as? String {
-                    self?.postActivity(Activity(kind: .tool, title: AgentChatModel.toolTitle(name)), turn: runningTurn)
-                } else if type == "tool_use", let name = (event["tool_name"] as? String) ?? (event["name"] as? String) {
-                    self?.postActivity(Activity(kind: .tool, title: AgentChatModel.toolTitle(name)), turn: runningTurn)
-                } else if role == "tool" || type == "tool_result" {
-                    self?.postActivity(Activity(kind: .thinking, title: appLocalized("正在思考")), turn: runningTurn)
-                }
-                guard role == "assistant", let content = event["content"] as? String else {
-                    if type == "message", role == nil, let content = event["content"] as? String { stream.log += content + "\n" }
-                    continue
-                }
-                if (event["delta"] as? Bool) == true {
-                    stream.partial += content
-                } else {
-                    let text = (stream.partial + content).trimmingCharacters(in: .whitespacesAndNewlines)
-                    stream.partial = ""
-                    if !text.isEmpty { texts.append(text); stream.lastText = text }
-                }
-            }
-            // A signed-out CLI asks to open the browser and waits forever.
-            let wantsSignIn = (stream.log + String(decoding: pending, as: UTF8.self))
-                .contains("Opening authentication page")
-            let cancelForSignIn = wantsSignIn && stream.failed == nil
-            if cancelForSignIn { stream.failed = "Opening authentication page" }
-            if cancelForSignIn { AgentProcessCancellation.request(task) }
-            guard !texts.isEmpty else { return }
-            DispatchQueue.main.async {
-                guard self?.acceptsOutput(from: runningTurn) == true else { return }
-                for text in texts { self?.messages.append(Message(role: .assistant, text: text)) }
-            }
-        }
-        let complete: @Sendable (Process) -> Void = { finished in
-            var finalTexts: [String] = []
-            let partial = stream.partial
-            if !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { finalTexts.append(partial) }
-            let log = stream.log, failed = stream.failed
-            let leftover = finalTexts.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            let status = finished.terminationStatus, reason = finished.terminationReason
-            DispatchQueue.main.async {
-                if reason == .uncaughtSignal, failed == nil {
-                    self.finish(reply: nil, error: appLocalized("已停止。"), turn: runningTurn)
-                } else if status == 0, failed == nil {
-                    self.finish(reply: leftover.isEmpty ? nil : leftover, turn: runningTurn)
-                } else if let problem = Self.cliProblem(in: log + (failed ?? ""), name: name) {
-                    self.finish(reply: nil, error: problem.message, action: problem.action, detail: Self.tail(log), turn: runningTurn)
-                } else {
-                    self.finish(reply: nil, error: String(format: appLocalized("%@ 没有完成这次请求。"), name), detail: Self.tail(log), turn: runningTurn)
-                }
-            }
-        }
-        do {
-            try AgentCLICommand.startLines(task, consume: consume, finished: complete)
-            process = task
-        } catch {
-            finish(reply: nil, error: error.localizedDescription)
-        }
-    }
+    // MARK: Error Classification
 
     private static func classifyCLIProblem(
         in lowercasedText: String,
@@ -1873,197 +1841,8 @@ final class AgentChatModel: ObservableObject {
         )
     }
 
-    /// A reference image as a JPEG data URL, at most 2048 px on its long side.
-    private static func imageDataURL(_ attachment: Attachment) -> String? {
-        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: attachment.path) as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 2048,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-              ] as CFDictionary),
-              let data = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.85])
-        else { return nil }
-        return "data:image/jpeg;base64," + data.base64EncodedString()
-    }
-
     private static func tail(_ log: String) -> String {
         log.split(separator: "\n").filter { !$0.contains("User request:") }.suffix(8).joined(separator: "\n")
-    }
-
-    // MARK: OpenAI-compatible API with tool calling
-
-    nonisolated(unsafe) private static let tools: [[String: Any]] = AgentToolCatalog.openAIToolDictionaries()
-
-    private static let toolMethods: [String: String] = AgentToolCatalog.methodByToolName
-
-    private func runAPI(request: String, attachments: [Attachment], history: [Message]) {
-        let runningTurn = turnID
-        guard let key = Keychain.read(), let url = URL(string: apiBaseURL.trimmingCharacters(in: .whitespaces))?
-            .appendingPathComponent("chat/completions") else {
-            finish(reply: nil, error: appLocalized("API 设置不完整。"))
-            return
-        }
-        let model = apiModel
-        var conversation: [[String: Any]] = [["role": "system", "content": Self.briefing(history: [])]]
-        for message in history {
-            conversation.append(["role": message.role == .user ? "user" : "assistant", "content": message.text])
-        }
-        let images = attachments.filter { $0.kind == .image }.compactMap(Self.imageDataURL)
-        let text = request + Self.attachmentNote(attachments)
-        if images.isEmpty {
-            conversation.append(["role": "user", "content": text])
-        } else {
-            conversation.append(["role": "user", "content": [["type": "text", "text": text]]
-                + images.map { ["type": "image_url", "image_url": ["url": $0]] }])
-        }
-        apiTask = Task { [weak self] in
-            do {
-                // The same tools as the MCP server; DogSC runs the agent loop itself.
-                var seesImages = true
-                var pendingImages: [String] = []
-                for _ in 0..<40 {
-                    try Task.checkCancellation()
-                    var body = try JSONSerialization.data(withJSONObject: ["model": model, "messages": conversation, "tools": Self.tools])
-                    var (data, status) = try await Self.post(url: url, key: key, body: body)
-                    try Task.checkCancellation()
-                    // A text-only model refuses image parts: drop them once and continue without.
-                    if status == 400, seesImages, Self.hasImageParts(conversation) {
-                        seesImages = false
-                        conversation = Self.withoutImageParts(conversation)
-                        body = try JSONSerialization.data(withJSONObject: ["model": model, "messages": conversation, "tools": Self.tools])
-                        (data, status) = try await Self.post(url: url, key: key, body: body)
-                    }
-                    try Task.checkCancellation()
-                    let reply = try Self.parseReply(data: data, status: status)
-                    let calls = reply["tool_calls"] as? [[String: Any]] ?? []
-                    var assistant: [String: Any] = ["role": "assistant", "content": reply["content"] as? String ?? ""]
-                    if !calls.isEmpty { assistant["tool_calls"] = calls }
-                    // DeepSeek's thinking models expect their reasoning back
-                    // between the tool calls of one turn.
-                    if let reasoning = reply["reasoning_content"] as? String, !reasoning.isEmpty {
-                        assistant["reasoning_content"] = reasoning
-                    }
-                    conversation.append(assistant)
-                    if calls.isEmpty {
-                        self?.finish(reply: reply["content"] as? String, turn: runningTurn)
-                        return
-                    }
-                    for call in calls {
-                        try Task.checkCancellation()
-                        let function = call["function"] as? [String: Any] ?? [:]
-                        let name = function["name"] as? String ?? ""
-                        let arguments = (function["arguments"] as? String)
-                            .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
-                        var content: String
-                        do {
-                            guard let method = Self.toolMethods[name] else { throw AgentBridgeServer.BridgeError(message: "Unknown tool \(name)") }
-                            let result = try await AgentBridgeServer.shared.perform(method, arguments)
-                            try Task.checkCancellation()
-                            if seesImages {
-                                let paths: [String]
-                                switch method {
-                                case "canvas.snapshot": paths = ((result as? [String: Any])?["path"] as? String).map { [$0] } ?? []
-                                case "html.preview": paths = result as? [String] ?? []
-                                default: paths = []
-                                }
-                                pendingImages += paths.prefix(6).compactMap {
-                                    Self.imageDataURL(Attachment(kind: .image, path: $0, name: ""))
-                                }
-                            }
-                            content = JSONSerialization.isValidJSONObject(result)
-                                ? String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self)
-                                : "\(result)"
-                        } catch {
-                            content = "Error: \(error.localizedDescription)"
-                        }
-                        conversation.append(["role": "tool", "tool_call_id": call["id"] as? String ?? "", "content": content])
-                    }
-                    if !pendingImages.isEmpty {
-                        conversation.append(["role": "user", "content": [["type": "text", "text": Self.renderedFramesNote]]
-                            + pendingImages.map { ["type": "image_url", "image_url": ["url": $0]] }])
-                        pendingImages = []
-                    }
-                }
-                self?.finish(reply: nil, error: appLocalized("步骤太多，已停止。"), turn: runningTurn)
-            } catch is CancellationError {
-                self?.finish(reply: nil, error: appLocalized("已停止。"), turn: runningTurn)
-            } catch {
-                self?.finish(reply: nil, error: error.localizedDescription, turn: runningTurn)
-            }
-        }
-    }
-
-    private nonisolated static let renderedFramesNote = "The frames you just rendered:"
-
-    private nonisolated static func hasImageParts(_ conversation: [[String: Any]]) -> Bool {
-        conversation.contains { message in
-            (message["content"] as? [[String: Any]])?.contains { $0["type"] as? String == "image_url" } == true
-        }
-    }
-
-    /// The conversation as text only: rendered-frame notes go, an image
-    /// the user attached becomes its text part.
-    private nonisolated static func withoutImageParts(_ conversation: [[String: Any]]) -> [[String: Any]] {
-        conversation.compactMap { message in
-            guard let parts = message["content"] as? [[String: Any]] else { return message }
-            let text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
-            if text == renderedFramesNote { return nil }
-            var copy = message
-            copy["content"] = text
-            return copy
-        }
-    }
-
-    private nonisolated static func post(url: URL, key: String, body: Data) async throws -> (Data, Int) {
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 180
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = body
-        let (data, response) = try await URLSession.shared.data(for: request)
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
-    }
-
-    private static func parseReply(data: Data, status: Int) throws -> [String: Any] {
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        if status >= 400 || status == 0 {
-            let message = (json["error"] as? [String: Any])?["message"] as? String ?? "HTTP \(status)"
-            throw AgentBridgeServer.BridgeError(message: message)
-        }
-        guard let message = ((json["choices"] as? [[String: Any]])?.first)?["message"] as? [String: Any] else {
-            throw AgentBridgeServer.BridgeError(message: appLocalized("模型没有返回内容。"))
-        }
-        return message
-    }
-}
-
-/// The API key lives in the login keychain, never in preferences.
-enum Keychain {
-    private static var query: [String: Any] { [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "cn.laogou.dogsc.agent",
-        kSecAttrAccount as String: "api-key",
-    ] }
-
-    static func read() -> String? {
-        var item: CFTypeRef?
-        var lookup = query
-        lookup[kSecReturnData as String] = true
-        guard SecItemCopyMatching(lookup as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    static func write(_ value: String) {
-        delete()
-        var item = query
-        item[kSecValueData as String] = Data(value.utf8)
-        SecItemAdd(item as CFDictionary, nil)
-    }
-
-    static func delete() {
-        SecItemDelete(query as CFDictionary)
     }
 }
 

@@ -21,8 +21,7 @@ enum RemoteSoundImport {
             $0.kind == .audio && $0.exists && $0.remoteSource?.sha256 == download.source.sha256
         }) { return Result(entry: existing, reused: true) }
         let raw = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let base = String((raw.isEmpty ? "音效" : raw).replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: ":", with: "-").prefix(100))
+        let base = String(AssetLibrary.sanitized(raw.isEmpty ? "音效" : raw).prefix(100))
         let folder = library.folder(for: .audio)
         var target = folder.appendingPathComponent(base).appendingPathExtension(download.file.pathExtension)
         var suffix = 2
@@ -30,7 +29,8 @@ enum RemoteSoundImport {
             target = folder.appendingPathComponent("\(base) \(suffix)").appendingPathExtension(download.file.pathExtension)
             suffix += 1
         }
-        try FileManager.default.moveItem(at: download.file, to: target)
+        try FileManager.default.copyItem(at: download.file, to: target)
+        try? FileManager.default.removeItem(at: download.file)
         let entry = AssetLibrary.Entry(path: target.path, kind: .audio, name: target.lastPathComponent,
             favorite: false, generated: true, remoteSource: download.source)
         do { try library.publish(entry) }

@@ -34,8 +34,9 @@ struct SpeechRepeatEvidence: Sendable {
                 words[owners[b]].start - words[owners[$0]].start <= Self.searchWindow
             }
             for a in nearby where owners[a + 3] < owners[b] {
-                // Only expand each maximal match once, from its first seed.
-                if a > 0, b > 0, characters[a - 1] == characters[b - 1] { continue }
+                // Only expand each maximal match once, from its first in-window seed.
+                if a > 0, b > 0, characters[a - 1] == characters[b - 1],
+                   words[owners[b - 1]].start - words[owners[a - 1]].start <= Self.searchWindow { continue }
                 var count = 4
                 while b + count < characters.count, a + count < b,
                       characters[a + count] == characters[b + count] { count += 1 }

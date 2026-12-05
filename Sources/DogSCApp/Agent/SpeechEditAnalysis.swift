@@ -88,7 +88,7 @@ struct SpeechEditAnalysis: Sendable {
         let words = transcript.words
         for (i, word) in words.enumerated() {
             guard word.start.isFinite, word.end.isFinite, word.start >= 0,
-                  word.end > word.start, word.end <= duration + 0.05,
+                  word.end > word.start, word.end <= duration + 0.12,
                   i == 0 || word.start >= words[i - 1].start else {
                 throw AnalysisError(message: "Recognizer token times are not ordered within this program. Transcribe again before editing.")
             }
@@ -119,10 +119,12 @@ struct SpeechEditAnalysis: Sendable {
                     cutBeforeRight: rightOwner.map { regions[$0].start } ?? leftOwner.map { regions[$0].end }, tokenCut: nil))
                 continue
             }
-            let searchStart = max(leftOwner.map { regions[$0].start } ?? 0,
-                                  left.map { Self.isSpoken($0.text) ? a - 0.25 : $0.start } ?? 0)
-            let searchEnd = min(rightOwner.map { regions[$0].end } ?? duration,
-                                right.map { Self.isSpoken($0.text) ? b + 0.25 : $0.end } ?? duration)
+            let rawStart = max(leftOwner.map { regions[$0].start } ?? 0,
+                               left.map { Self.isSpoken($0.text) ? a - 0.25 : $0.start } ?? 0)
+            let rawEnd = min(rightOwner.map { regions[$0].end } ?? duration,
+                             right.map { Self.isSpoken($0.text) ? b + 0.25 : $0.end } ?? duration)
+            let searchStart = min(rawStart, rawEnd)
+            let searchEnd = max(rawStart, rawEnd)
             let best = acoustics.candidate(from: searchStart, to: searchEnd, anchor: (a + b) / 2,
                                            region: sameRegion ? leftOwner : nil)
             let quiet = best.map { Span(start: max(searchStart, $0.start), end: min(searchEnd, $0.end)) }

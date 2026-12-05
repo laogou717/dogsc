@@ -1,16 +1,17 @@
 import AppKit
 import SwiftUI
 
-/// Settings → AI: which AI the editor talks to, its model and effort, and
-/// the connection state of every provider. Everything reads and writes
-/// `AgentChatModel.shared`, the same state the AI panel uses.
+/// Settings → AI: which local CLI the editor talks to (Codex, Claude Code,
+/// Antigravity CLI), its model and effort, one-click CLI install / version
+/// updates, and external MCP integrations.
 struct AppSettingsAIPage: View {
     @ObservedObject private var chat = AgentChatModel.shared
     @ObservedObject private var integrations = AgentIntegrations.shared
-    @State private var showsAPIKeySheet = false
+    @ObservedObject private var cliStatus = AgentCLIStatusStore.shared
     @State private var copiedInstructions = false
+    @State private var copiedConfig = false
 
-    private static let cliProviders: [AgentChatModel.Provider] = [.codex, .claude, .gemini, .kimi]
+    private static let cliProviders: [AgentChatModel.Provider] = [.codex, .claude, .gemini]
 
     var body: some View {
         SettingsPageHeader(title: "AI", lead: "AI 剪辑、字幕和动效用哪一家")
@@ -27,7 +28,7 @@ struct AppSettingsAIPage: View {
                                 Text(candidate.title)
                             }
                         }
-                        .disabled(!isSelectable(candidate))
+                        .disabled(!chat.isAvailable(candidate))
                     }
                 }
                 .disabled(chat.isRunning)
@@ -50,22 +51,38 @@ struct AppSettingsAIPage: View {
                 }
             }
         }
-        SettingsGroup("连接") {
+        SettingsGroup("本地 CLI 与版本") {
             ForEach(Self.cliProviders) { candidate in
                 connectionRow(candidate)
             }
-            SettingsRow("API Key", detail: "OpenAI 兼容接口", last: true) {
-                if chat.hasStoredKey { SettingsStatusPill(text: "已保存", kind: .ok) }
-                Button(appLocalized("设置…")) { showsAPIKeySheet = true }
-                    .buttonStyle(.appSheet)
+            SettingsRow("版本更新", detail: cliStatus.statusNotice ?? "自动检测新版本，支持在应用内直接安装与更新", last: true) {
+                Button {
+                    cliStatus.refresh(forceLocal: true, checkRemote: true)
+                    integrations.refresh()
+                } label: {
+                    if cliStatus.isCheckingUpdates {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Text(appLocalized("检查更新"))
+                    }
+                }
+                .buttonStyle(.appSheet)
+                .disabled(cliStatus.isCheckingUpdates)
             }
         }
         SettingsGroup("在其他 AI 里编辑 DogSC") {
             ForEach(AgentIntegrations.Target.allCases) { target in
                 integrationRow(target)
             }
-            SettingsRow("其他 AI", detail: "复制一段安装说明，发给任意支持 MCP 的 AI", last: true) {
-                Button(appLocalized(copiedInstructions ? "已复制" : "复制说明")) {
+            SettingsRow("其他 MCP 客户端", detail: "适用于 Cursor、Windsurf 等；编辑时需保持 DogSC 打开", last: true) {
+                Button(appLocalized(copiedConfig ? "已复制配置" : "复制 MCP 配置")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(AgentIntegrations.mcpConfigJSON, forType: .string)
+                    copiedConfig = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copiedConfig = false }
+                }
+                .buttonStyle(.appSheetGhost)
+                Button(appLocalized(copiedInstructions ? "已复制说明" : "复制安装提示词")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(AgentChatModel.installInstructions, forType: .string)
                     copiedInstructions = true
@@ -75,66 +92,57 @@ struct AppSettingsAIPage: View {
             }
         }
         .onAppear {
+            cliStatus.refresh(forceLocal: false, checkRemote: false)
             integrations.refresh()
-            for candidate in Self.cliProviders
-            where chat.isAvailable(candidate) && chat.account(for: candidate) == .unknown {
-                chat.refreshAccount(candidate)
-            }
+            refreshAccounts(onlyUnknown: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            for candidate in Self.cliProviders where chat.account(for: candidate) == .signingIn {
+            cliStatus.refresh(forceLocal: true, checkRemote: false)
+            integrations.refresh()
+            for candidate in Self.cliProviders {
+                let account = chat.account(for: candidate)
+                if account == .signingIn || (chat.isAvailable(candidate) && account == .unknown) {
+                    chat.refreshAccount(candidate)
+                }
+            }
+        }
+    }
+
+    private func refreshAccounts(onlyUnknown: Bool) {
+        for candidate in Self.cliProviders {
+            guard chat.isAvailable(candidate) else { continue }
+            if !onlyUnknown || chat.account(for: candidate) == .unknown {
                 chat.refreshAccount(candidate)
             }
         }
-        .sheet(isPresented: $showsAPIKeySheet) { SettingsAPIKeySheet(chat: chat) }
-    }
-
-    private func isSelectable(_ candidate: AgentChatModel.Provider) -> Bool {
-        candidate == .api ? chat.hasStoredKey : chat.isAvailable(candidate)
     }
 
     // MARK: Model
 
-    @ViewBuilder
     private var modelMenu: some View {
-        if chat.provider == .api {
-            SettingsMenu(chat.apiModel.isEmpty ? appLocalized("模型") : chat.apiModel) {
-                if chat.apiModels.isEmpty {
-                    Button(appLocalized("读取模型列表")) { chat.loadAPIModels() }
-                } else {
-                    ForEach(chat.apiModels, id: \.self) { model in
-                        Button(model) {
-                            chat.apiModel = model
-                            UserDefaults.standard.set(model, forKey: "agent.api.model")
-                        }
+        SettingsMenu(chat.selectedCLIModel.map { model in
+            chat.effortLabel.isEmpty ? model.name : "\(model.name) · \(chat.effortLabel)"
+        } ?? appLocalized("默认模型")) {
+            ForEach(chat.cliModels) { model in
+                Button {
+                    chat.selectCLIModel(model)
+                } label: {
+                    if chat.selectedCLIModel?.slug == model.slug {
+                        Label(model.name, systemImage: "checkmark")
+                    } else {
+                        Text(model.name)
                     }
                 }
             }
-            .onAppear { if chat.apiModels.isEmpty, chat.hasStoredKey { chat.loadAPIModels() } }
-        } else {
-            SettingsMenu(chat.selectedCLIModel.map { model in
-                chat.effortLabel.isEmpty ? model.name : "\(model.name) · \(chat.effortLabel)"
-            } ?? appLocalized("默认模型")) {
-                ForEach(chat.cliModels) { model in
-                    Button {
-                        chat.selectCLIModel(model)
-                    } label: {
-                        if chat.selectedCLIModel?.slug == model.slug {
-                            Label(model.name, systemImage: "checkmark")
-                        } else {
-                            Text(model.name)
-                        }
-                    }
-                }
-            }
-            .disabled(chat.cliModels.isEmpty)
-            .onAppear { if chat.provider == .codex, chat.codexModels.isEmpty { chat.loadCodexModels() } }
+        }
+        .disabled(chat.cliModels.isEmpty)
+        .onAppear {
+            if chat.provider == .codex, chat.codexModels.isEmpty { chat.loadCodexModels() }
         }
     }
 
     private var efforts: [String] {
-        guard chat.provider != .api else { return [] }
-        return chat.selectedCLIModel?.efforts ?? []
+        chat.selectedCLIModel?.efforts ?? []
     }
 
     private var currentEffort: String {
@@ -145,25 +153,124 @@ struct AppSettingsAIPage: View {
     // MARK: Connections
 
     private func connectionRow(_ candidate: AgentChatModel.Provider) -> some View {
-        let installed = chat.isAvailable(candidate)
+        let executable = candidate.executable
+        let info = cliStatus.info(for: executable)
+        let actionState = cliStatus.actionState(for: executable)
+        let installed = info.isInstalled || chat.isAvailable(candidate)
         let account = chat.account(for: candidate)
-        return SettingsRow(candidate.title, detail: connectionDetail(installed: installed, account: account)) {
-            if !installed {
-                SettingsStatusPill(text: "未安装", kind: .later)
-            } else {
-                switch account {
-                case .signedIn:
-                    SettingsStatusPill(text: "已连接", kind: .ok)
-                case .signedOut:
-                    SettingsStatusPill(text: "未登录", kind: .missing)
-                    Button(appLocalized("登录")) { chat.signIn(candidate) }.buttonStyle(.appSheet)
-                case .signingIn:
-                    Button(appLocalized("已登录")) { chat.refreshAccount(candidate) }.buttonStyle(.appSheet)
-                case .checking, .unknown:
-                    ProgressView().controlSize(.small)
+        let isCurrent = chat.provider == candidate
+        let detail = connectionDetail(candidate, installed: installed, info: info, account: account, actionState: actionState)
+        return HStack(spacing: 12) {
+            AgentProviderLogo(provider: candidate, size: 28)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(candidate.title)
+                    .font(.appUI(size: 14, weight: .medium))
+                    .foregroundStyle(EditorTheme.primaryText)
+                if let detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.appUI(size: 12.5))
+                        .foregroundStyle(actionStateFailed(actionState) ? EditorTheme.amberAccent : EditorTheme.tertiaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: 12)
+            HStack(spacing: 8) {
+                if case .running(let label, _) = actionState {
+                    ProgressView().controlSize(.mini)
+                    Text(label)
+                        .font(.appUI(size: 12))
+                        .foregroundStyle(EditorTheme.secondaryText)
+                } else if case .failed(_, let command) = actionState {
+                    Button(appLocalized("复制命令")) {
+                        cliStatus.copyCommand(command)
+                    }
+                    .buttonStyle(.appSheetGhost)
+                    Button(appLocalized("重试")) {
+                        if installed { cliStatus.update(executable) } else { cliStatus.install(executable) }
+                    }
+                    .buttonStyle(.appSheet)
+                } else if !installed {
+                    SettingsStatusPill(text: "未安装", kind: .later)
+                    let isDownload: Bool = {
+                        if case .openURL = AgentCLI.installPlan(for: executable) { return true }
+                        return false
+                    }()
+                    Button(appLocalized(isDownload ? "前往下载" : "一键安装")) {
+                        cliStatus.install(executable)
+                    }
+                    .buttonStyle(.appSheet)
+                } else {
+                    if info.hasUpdate, let latest = info.latestVersion {
+                        Button(String(format: appLocalized("更新 v%@"), latest)) {
+                            cliStatus.update(executable)
+                        }
+                        .buttonStyle(.appSheet)
+                    } else if executable == "agy" {
+                        Button(appLocalized("更新")) {
+                            cliStatus.update(executable)
+                        }
+                        .buttonStyle(.appSheetGhost)
+                        .help(appLocalized("在应用内直接运行 agy update 检查并更新"))
+                    }
+                    switch account {
+                    case .signedIn:
+                        SettingsStatusPill(text: isCurrent ? "当前使用" : "已就绪", kind: .ok)
+                    case .signedOut:
+                        SettingsStatusPill(text: "未登录", kind: .missing)
+                        Button(appLocalized("登录")) { chat.signIn(candidate) }.buttonStyle(.appSheet)
+                    case .signingIn:
+                        Button(appLocalized("已登录")) { chat.refreshAccount(candidate) }.buttonStyle(.appSheet)
+                    case .checking, .unknown:
+                        ProgressView().controlSize(.small)
+                    }
                 }
             }
         }
+        .padding(.vertical, 8)
+        .frame(minHeight: 52)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(EditorTheme.chrome(0.075)).frame(height: 1)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func actionStateFailed(_ state: AgentCLIStatusStore.ActionState) -> Bool {
+        if case .failed = state { return true }
+        return false
+    }
+
+    private func connectionDetail(_ candidate: AgentChatModel.Provider, installed: Bool,
+                                  info: AgentCLIStatusStore.Info, account: AgentChatModel.CodexAccount,
+                                  actionState: AgentCLIStatusStore.ActionState) -> String? {
+        if case .running(_, let progress) = actionState {
+            return progress ?? appLocalized("正在应用内后台执行，完成后自动刷新版本号…")
+        }
+        if case .failed(let message, _) = actionState {
+            return message
+        }
+        guard installed else {
+            return switch candidate {
+            case .codex: appLocalized("支持 ChatGPT 订阅账号或 OpenAI API")
+            case .claude: appLocalized("支持 Claude 订阅账号，也可通过环境变量接入自定义 API Key")
+            case .gemini: appLocalized("使用本机 Antigravity CLI 与 Google 账号")
+            }
+        }
+        var parts: [String] = []
+        if let v = info.installedVersion {
+            if info.hasUpdate, let latest = info.latestVersion {
+                parts.append("v\(v) → v\(latest)")
+            } else {
+                parts.append("v\(v)")
+            }
+        }
+        switch account {
+        case .signedIn: parts.append(appLocalized("已登录"))
+        case .signedOut: parts.append(appLocalized("登录后即可使用"))
+        case .signingIn: parts.append(appLocalized("完成登录后点“已登录”"))
+        case .checking, .unknown: parts.append(appLocalized("检查中…"))
+        }
+        return parts.joined(separator: " · ")
     }
 
     // MARK: Other AIs
@@ -194,176 +301,5 @@ struct AppSettingsAIPage: View {
             }
         }
         .help(appLocalized("在它自己的用户配置里添加名为 dogsc 的 MCP 服务器，并安装 dogsc-editor 技能；使用时 DogSC 需要保持打开。"))
-    }
-
-    private func connectionDetail(installed: Bool, account: AgentChatModel.CodexAccount) -> String? {
-        guard installed else { return nil }
-        switch account {
-        case .signedIn: return "已登录"
-        case .signedOut: return "在终端或浏览器中登录后即可使用"
-        case .signingIn: return "完成登录后点“已登录”"
-        case .checking, .unknown: return "检查中…"
-        }
-    }
-}
-
-/// The OpenAI-compatible endpoint: address, key (kept in the keychain),
-/// model. The same fields the AI panel's setup used.
-private struct SettingsAPIKeySheet: View {
-    @ObservedObject var chat: AgentChatModel
-
-    /// Common OpenAI-compatible endpoints and a sensible first model.
-    static let apiPresets: [(name: String, url: String, model: String)] = [
-        ("DeepSeek", "https://api.deepseek.com", "deepseek-v4-flash"),
-        ("OpenAI", "https://api.openai.com/v1", "gpt-4.1"),
-        // Model lists change often; these load the service's own list.
-        ("Kimi（月之暗面）", "https://api.moonshot.cn/v1", ""),
-        ("通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", ""),
-        ("智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", ""),
-        ("OpenRouter", "https://openrouter.ai/api/v1", ""),
-    ]
-
-    static func presetName(for url: String) -> String {
-        apiPresets.first { url.trimmingCharacters(in: .whitespaces).hasPrefix($0.url) }?.name ?? appLocalized("自定义")
-    }
-    @Environment(\.dismiss) private var dismiss
-    @State private var apiKey = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("API Key").font(.appUI(size: 17, weight: .semibold))
-                Spacer()
-                Button { dismiss() } label: { AppLineIcon(kind: .close, size: 16) }
-                    .buttonStyle(.editorDismissIcon(size: 28))
-                    .accessibilityLabel(appLocalized("关闭"))
-            }
-            Text("OpenAI 兼容接口。Key 只保存在本机钥匙串里。")
-                .font(.appUI(size: 12.5))
-                .foregroundStyle(EditorTheme.tertiaryText)
-                .padding(.bottom, 8)
-            SettingsRow("服务商", detail: "选一个自动填好地址") {
-                SettingsMenu(Self.presetName(for: chat.apiBaseURL)) {
-                    ForEach(Self.apiPresets, id: \.url) { preset in
-                        Button(preset.name) {
-                            chat.apiBaseURL = preset.url
-                            // A model name from another service would fail here.
-                            chat.apiModel = preset.model
-                            if chat.hasStoredKey { chat.loadAPIModels() }
-                        }
-                    }
-                }
-            }
-            SettingsRow("地址") {
-                TextField("https://api.openai.com/v1", text: $chat.apiBaseURL)
-                    .textFieldStyle(.plain).font(.appUI(size: 13))
-                    .padding(.horizontal, 10).frame(width: 260, height: 30)
-                    .background(EditorTheme.chrome(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            SettingsRow("Key") {
-                SecureField(chat.hasStoredKey ? appLocalized("已保存") : "sk-…", text: $apiKey)
-                    .textFieldStyle(.plain).font(.appUI(size: 13))
-                    .padding(.horizontal, 10).frame(width: 260, height: 30)
-                    .background(EditorTheme.chrome(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            SettingsRow("模型", last: true) {
-                if chat.apiModels.isEmpty {
-                    TextField("gpt-4.1", text: $chat.apiModel)
-                        .textFieldStyle(.plain).font(.appUI(size: 13))
-                        .padding(.horizontal, 10).frame(width: 180, height: 30)
-                        .background(EditorTheme.chrome(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                } else {
-                    SettingsMenu(chat.apiModel) {
-                        ForEach(chat.apiModels, id: \.self) { model in
-                            Button(model) { chat.apiModel = model }
-                        }
-                    }
-                }
-                Button {
-                    chat.loadAPIModels(apiKey: apiKey)
-                } label: {
-                    if chat.apiModelsState == .checking { ProgressView().controlSize(.mini) } else { Text("读取列表") }
-                }
-                .buttonStyle(.appSheetGhost)
-                .disabled(apiKey.isEmpty && !chat.hasStoredKey)
-            }
-            HStack(spacing: 10) {
-                if chat.hasStoredKey {
-                    Button(appLocalized("删除 Key")) { chat.forgetKey() }
-                        .buttonStyle(.appSheetGhost)
-                }
-                Spacer()
-                Button(appLocalized("取消")) { dismiss() }.buttonStyle(.appSheet(.ghost, large: true))
-                Button(appLocalized("保存并连接")) {
-                    chat.connect(.api, apiKey: apiKey)
-                    apiKey = ""
-                    dismiss()
-                }
-                .buttonStyle(.appSheet(.primary, large: true))
-                .keyboardShortcut(.defaultAction)
-                .disabled(apiKey.isEmpty && !chat.hasStoredKey)
-            }
-            .padding(.top, 16)
-        }
-        .padding(.horizontal, 22).padding(.vertical, 18)
-        .frame(width: 500)
-        .background(EditorTheme.panelSurface)
-        .appControlFocusAppearance()
-        .onExitCommand { dismiss() }
-        .onChange(of: apiKey) { _, key in
-            if key.count > 20 { chat.loadAPIModels(apiKey: key) }
-        }
-    }
-}
-
-/// Settings → 快捷键: the editor's real shortcuts, read-only.
-struct AppSettingsShortcutsPage: View {
-    private struct Entry: Identifiable {
-        let action: String
-        let keys: [String]
-        var id: String { action }
-    }
-
-    private let groups: [(String, [Entry])] = [
-        ("播放", [
-            Entry(action: "播放 / 暂停", keys: ["空格"]),
-            Entry(action: "逐帧", keys: ["←", "→"]),
-            Entry(action: "前后移动 5 帧", keys: ["⇧←", "⇧→"]),
-        ]),
-        ("剪辑", [
-            Entry(action: "选择 / 切割工具", keys: ["A", "B"]),
-            Entry(action: "在播放头切开", keys: ["S"]),
-            Entry(action: "波纹删除前 / 后", keys: ["Q", "W"]),
-            Entry(action: "删除选中项", keys: ["D", "Delete"]),
-            Entry(action: "复制 / 粘贴效果片段", keys: ["⌘C", "⌘V"]),
-            Entry(action: "粘贴属性", keys: ["⌘⇧V"]),
-        ]),
-        ("通用", [
-            Entry(action: "让 AI 修改", keys: ["⌘K"]),
-            Entry(action: "导出", keys: ["⌘E"]),
-            Entry(action: "导出选中的主片段", keys: ["⌥X"]),
-            Entry(action: "撤销 / 重做", keys: ["⌘Z", "⌘⇧Z"]),
-            Entry(action: "显示 / 隐藏素材面板", keys: ["⌥⌘L"]),
-            Entry(action: "导入录屏项目", keys: ["⌥⌘I"]),
-            Entry(action: "快捷键速查", keys: ["⌘/"]),
-            Entry(action: "设置", keys: ["⌘,"]),
-        ]),
-    ]
-
-    var body: some View {
-        SettingsPageHeader(title: "快捷键", lead: "编辑器里最常用的操作")
-        ForEach(groups, id: \.0) { title, entries in
-            SettingsGroup(title) {
-                ForEach(entries) { entry in
-                    SettingsRow(entry.action, last: entry.id == entries.last?.id) {
-                        HStack(spacing: 4) {
-                            ForEach(entry.keys, id: \.self) { SettingsKeyCap(key: $0) }
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(entry.keys.map(appLocalized).joined(separator: " "))
-                    }
-                }
-            }
-        }
     }
 }

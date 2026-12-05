@@ -35,27 +35,68 @@ enum SoundSynth {
     }
 
     static let sampleRate = 48_000.0
+    static let maxEvents = 256
+    static let maxDurationSeconds = 60.0
+
+    private struct DeterministicRNG: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E3779B97F4A7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+            z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+            return z ^ (z >> 31)
+        }
+    }
 
     /// Renders events into a stereo 48 kHz M4A at `url`. Returns its length.
     @discardableResult
     static func render(_ events: [Event], length: Double? = nil, to url: URL) throws -> Double {
         guard !events.isEmpty else { throw SpecError(message: "sound needs at least one event") }
+        guard events.count <= maxEvents else {
+            throw SpecError(message: "sound supports at most \(maxEvents) events")
+        }
         let known = ["whoosh", "riser", "hit", "boom", "click", "pop", "ding", "chime", "shimmer",
                      "swoosh_down", "tick", "glitch", "tone"]
-        if let bad = events.first(where: { !known.contains($0.type) }) {
-            throw SpecError(message: "unknown sound type \(bad.type); use one of \(known.joined(separator: ", "))")
+        for event in events {
+            guard known.contains(event.type) else {
+                throw SpecError(message: "unknown sound type \(event.type); use one of \(known.joined(separator: ", "))")
+            }
+            guard event.at.isFinite, event.at >= 0, event.at <= maxDurationSeconds else {
+                throw SpecError(message: "event 'at' must be between 0 and \(Int(maxDurationSeconds)) seconds")
+            }
+            if let d = event.duration {
+                guard d.isFinite, d > 0, d <= maxDurationSeconds else {
+                    throw SpecError(message: "event 'duration' must be between 0 and \(Int(maxDurationSeconds)) seconds")
+                }
+            }
+            if let p = event.pitch {
+                guard p.isFinite, p >= 20, p <= 20_000 else {
+                    throw SpecError(message: "event 'pitch' must be between 20 and 20000 Hz")
+                }
+            }
+            guard event.volume.isFinite, event.pan.isFinite else {
+                throw SpecError(message: "event volume and pan must be finite numbers")
+            }
+        }
+        if let length, (!length.isFinite || length <= 0 || length > maxDurationSeconds) {
+            throw SpecError(message: "sound length must be between 0 and \(Int(maxDurationSeconds)) seconds")
         }
         let end = events.map { $0.at + ($0.duration ?? defaultDuration($0.type)) }.max() ?? 1
         let total = max(length ?? end + 0.05, 0.05)
+        guard total <= maxDurationSeconds else {
+            throw SpecError(message: "total sound duration cannot exceed \(Int(maxDurationSeconds)) seconds")
+        }
         let frames = Int(total * sampleRate)
         var left = [Float](repeating: 0, count: frames)
         var right = [Float](repeating: 0, count: frames)
-        for event in events {
+        for (index, event) in events.enumerated() {
             let duration = max(event.duration ?? defaultDuration(event.type), 0.01)
             let start = Int(max(event.at, 0) * sampleRate)
             let count = min(Int(duration * sampleRate), frames - start)
             guard count > 0 else { continue }
-            let mono = voice(event, duration: duration, count: count)
+            let seed = UInt64(bitPattern: Int64(index + 1)) ^ UInt64(event.at * 1000) ^ 0xD065C001
+            let mono = voice(event, duration: duration, count: count, seed: seed)
             let pan = min(max(event.pan, -1), 1)
             let gl = Float(cos((pan + 1) * .pi / 4)), gr = Float(sin((pan + 1) * .pi / 4))
             let gain = Float(min(max(event.volume, 0), 1.5))
@@ -91,9 +132,9 @@ enum SoundSynth {
 
     // MARK: Voices
 
-    private static func voice(_ e: Event, duration: Double, count: Int) -> [Float] {
+    private static func voice(_ e: Event, duration: Double, count: Int, seed: UInt64) -> [Float] {
         var out = [Float](repeating: 0, count: count)
-        var rng = SystemRandomNumberGenerator()
+        var rng = DeterministicRNG(state: seed)
         func noise() -> Float { Float.random(in: -1...1, using: &rng) }
         func t(_ i: Int) -> Double { Double(i) / sampleRate }
         func p(_ i: Int) -> Double { Double(i) / Double(max(count - 1, 1)) }
@@ -114,10 +155,11 @@ enum SoundSynth {
                 out[i] = band * env * 0.9
             }
         case "riser":
+            var phase = 0.0
             for i in 0..<count {
                 let x = p(i)
                 let freq = (e.pitch ?? 180) * pow(2, 2.5 * x)
-                let phase = 2 * .pi * freq * t(i)
+                phase += 2 * .pi * freq / sampleRate
                 let tone = sin(phase) * 0.5 + sin(phase * 1.5) * 0.2
                 out[i] = Float(tone) * Float(pow(x, 2)) * 0.6 + noise() * Float(pow(x, 3)) * 0.25
             }
@@ -141,10 +183,12 @@ enum SoundSynth {
             }
         case "pop":
             let base = e.pitch ?? 500
+            var phase = 0.0
             for i in 0..<count {
                 let time = t(i)
                 let freq = base * (1 + 1.8 * exp(-time * 60))
-                out[i] = Float(sin(2 * .pi * freq * time) * exp(-time * 35))
+                phase += 2 * .pi * freq / sampleRate
+                out[i] = Float(sin(phase) * exp(-time * 35))
             }
         case "ding", "chime", "shimmer", "tone":
             // Bell partials (or a plain tone) with a soft attack.

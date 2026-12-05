@@ -327,6 +327,23 @@ enum AppPreferences {
         "cn.laogou.dogsc.editor-window-frame"
     static let editorWindowFullScreenKey =
         "cn.laogou.dogsc.editor-window-full-screen"
+    /// Remembers whether the editor was filled to its screen's visible work
+    /// area (non-fullscreen maximized). Defaults to true so fresh opens and
+    /// cross-display moves fill the active monitor instead of shrinking to a
+    /// smaller display's saved pixel dimensions.
+    static let editorWindowFilledKey =
+        "cn.laogou.dogsc.editor-window-filled"
+
+    static var editorWindowPrefersFilled: Bool {
+        get {
+            let defaults = UserDefaults.standard
+            guard defaults.object(forKey: editorWindowFilledKey) != nil else { return true }
+            return defaults.bool(forKey: editorWindowFilledKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: editorWindowFilledKey)
+        }
+    }
     static let exportDirectoryKey =
         "cn.laogou.dogsc.export-directory"
     private static let overlayCameraAboveKey = "editor.video.last-camera-above"
@@ -624,5 +641,6 @@ enum AppPreferences {
             forKey: "NSWindow Frame \(editorWindowFrameAutosaveName)"
         )
         defaults.removeObject(forKey: editorWindowFullScreenKey)
+        defaults.removeObject(forKey: editorWindowFilledKey)
     }
 }

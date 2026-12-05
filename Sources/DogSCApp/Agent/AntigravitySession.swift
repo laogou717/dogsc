@@ -39,9 +39,10 @@ final class AntigravitySession {
             let updates = reader.decode(bytes)
             if !updates.isEmpty { DispatchQueue.main.async { self?.receive(updates) } }
         }, consumeError: { bytes in
-            reader.appendDetail(String(decoding: bytes, as: UTF8.self))
+            reader.appendErrorBytes(bytes)
         }, finished: { [weak self] task in
             let updates = reader.decode(Data(), atEnd: true)
+            reader.flushErrorBytes()
             let status = task.terminationStatus
             let detail = reader.detail
             DispatchQueue.main.async {
@@ -63,9 +64,9 @@ final class AntigravitySession {
         updateHandler = update
         completionHandler = completion
         monitorSilence(onSilence)
-        let input = input.fileHandleForWriting
+        let inputHandle = input.fileHandleForWriting
         writes.async { [weak self] in
-            do { try input.write(contentsOf: payload) }
+            do { try inputHandle.write(contentsOf: payload) }
             catch {
                 let message = error.localizedDescription
                 DispatchQueue.main.async { self?.writeFailed(message) }
@@ -135,7 +136,9 @@ final class AntigravitySession {
         let completion = completionHandler
         completionHandler = nil
         updateHandler = nil
-        try? input.fileHandleForWriting.close()
+        // Close write handle on the same serial queue that writes to it.
+        let handle = input.fileHandleForWriting
+        writes.async { try? handle.close() }
         // A result, rather than process teardown, normally finishes the turn.
         completion?(exitError ?? "Antigravity CLI exited before its result (\(status)).", detail)
     }
@@ -143,10 +146,52 @@ final class AntigravitySession {
     private final class Reader: @unchecked Sendable {
         private let lock = NSLock()
         private var diagnostics = ""
-        var detail: String { lock.withLock { diagnostics } }
-        func resetDetail() { lock.withLock { diagnostics = "" } }
+        private var errorPending = Data()
+
+        var detail: String {
+            lock.withLock {
+                if errorPending.isEmpty { return diagnostics }
+                return String((diagnostics + String(decoding: errorPending, as: UTF8.self)).suffix(16_000))
+            }
+        }
+
+        func resetDetail() {
+            lock.withLock {
+                diagnostics = ""
+                errorPending.removeAll(keepingCapacity: false)
+            }
+        }
+
         func appendDetail(_ text: String) {
             lock.withLock { diagnostics = String((diagnostics + text + "\n").suffix(16_000)) }
+        }
+
+        /// Buffers stderr bytes until `\n` so multi-byte UTF-8 sequences and
+        /// error lines are never torn across pipe read chunks.
+        func appendErrorBytes(_ bytes: Data) {
+            lock.withLock {
+                errorPending.append(bytes)
+                var cursor = errorPending.startIndex
+                while let newline = errorPending[cursor...].firstIndex(of: 0x0A) {
+                    let line = String(decoding: errorPending[cursor..<newline], as: UTF8.self)
+                    diagnostics = String((diagnostics + line + "\n").suffix(16_000))
+                    cursor = errorPending.index(after: newline)
+                }
+                if cursor > errorPending.startIndex {
+                    errorPending = cursor == errorPending.endIndex ? Data() : Data(errorPending[cursor...])
+                } else if errorPending.count > 16_000 {
+                    errorPending = Data(errorPending.suffix(16_000))
+                }
+            }
+        }
+
+        func flushErrorBytes() {
+            lock.withLock {
+                guard !errorPending.isEmpty else { return }
+                let tail = String(decoding: errorPending, as: UTF8.self)
+                errorPending.removeAll(keepingCapacity: false)
+                diagnostics = String((diagnostics + tail + "\n").suffix(16_000))
+            }
         }
 
         // Only the command's serial output queue owns pending bytes and parser.
@@ -157,15 +202,19 @@ final class AntigravitySession {
             pending.append(bytes)
             if atEnd && !pending.isEmpty { pending.append(0x0A) }
             var updates: [AntigravityCLI.StreamUpdate] = []
-            while let newline = pending.firstIndex(of: 0x0A) {
-                let line = pending[..<newline]
-                pending.removeSubrange(pending.startIndex...newline)
+            var cursor = pending.startIndex
+            while let newline = pending[cursor...].firstIndex(of: 0x0A) {
+                let line = pending[cursor..<newline]
+                cursor = pending.index(after: newline)
                 guard !line.isEmpty else { continue }
                 if let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
                     updates.append(decoder.consume(event))
                 } else {
                     appendDetail(String(decoding: line, as: UTF8.self))
                 }
+            }
+            if cursor > pending.startIndex {
+                pending = cursor == pending.endIndex ? Data() : Data(pending[cursor...])
             }
             return updates
         }

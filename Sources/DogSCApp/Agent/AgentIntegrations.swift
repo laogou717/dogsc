@@ -1,20 +1,19 @@
 import AppKit
 import Foundation
 
-/// Lets AIs outside DogSC (Claude Code, Codex, Antigravity CLI, Kimi Code,
-/// OpenCode, DeepSeek Harness) edit the open project: one click registers
-/// the "dogsc" MCP server in that tool's own user config and installs the
-/// dogsc-editor skill where the tool looks for skills.
+/// Lets external AIs (Claude Code, Codex, Antigravity CLI, OpenCode) edit the
+/// open DogSC project: one click registers the "dogsc" MCP server in that
+/// tool's user config and installs the dogsc-editor skill files.
 ///
-/// Everything points at stable files under Application Support, refreshed
-/// on every launch, so moving or updating DogSC never breaks a connection
-/// and an installed skill never goes stale.
+/// Everything points at stable paths under Application Support, refreshed on
+/// every launch, so moving or updating DogSC never breaks a connection and
+/// installed skills never go stale.
 @MainActor
 final class AgentIntegrations: ObservableObject {
     static let shared = AgentIntegrations()
 
     enum Target: String, CaseIterable, Identifiable {
-        case claude, codex, gemini, kimi, opencode, deepseek
+        case claude, codex, gemini, opencode
         var id: String { rawValue }
 
         var title: String {
@@ -22,9 +21,7 @@ final class AgentIntegrations: ObservableObject {
             case .claude: "Claude Code"
             case .codex: "Codex"
             case .gemini: "Antigravity CLI"
-            case .kimi: "Kimi Code"
             case .opencode: "OpenCode"
-            case .deepseek: "DeepSeek Harness"
             }
         }
 
@@ -33,9 +30,7 @@ final class AgentIntegrations: ObservableObject {
             case .claude: "claude"
             case .codex: "codex"
             case .gemini: "agy"
-            case .kimi: "kimi"
             case .opencode: "opencode"
-            case .deepseek: "dsh"
             }
         }
 
@@ -46,22 +41,13 @@ final class AgentIntegrations: ObservableObject {
             switch self {
             case .claude: return home.appendingPathComponent(".claude/skills/dogsc-editor", isDirectory: true)
             case .codex: return home.appendingPathComponent(".codex/skills/dogsc-editor", isDirectory: true)
-            // DeepSeek Harness scans ~/.agents/skills (shared with other agents).
-            case .deepseek: return home.appendingPathComponent(".agents/skills/dogsc-editor", isDirectory: true)
             case .gemini: return home.appendingPathComponent(".gemini/antigravity-cli/skills/dogsc-editor", isDirectory: true)
-            case .kimi, .opencode: return nil
+            case .opencode: return nil
             }
         }
 
-        /// The desktop app counts too: DeepSeek Harness reads ~/.dsh.
         var isInstalled: Bool {
-            if AgentCLI.isInstalled(executable) { return true }
-            let home = FileManager.default.homeDirectoryForCurrentUser
-            switch self {
-            case .deepseek: return FileManager.default.fileExists(atPath: home.appendingPathComponent(".dsh").path)
-            case .kimi: return FileManager.default.fileExists(atPath: home.appendingPathComponent(".kimi-code").path)
-            default: return false
-            }
+            AgentCLI.isInstalled(executable)
         }
     }
 
@@ -79,6 +65,32 @@ final class AgentIntegrations: ObservableObject {
     /// A launcher that always runs the dogsc-mcp of the DogSC opened last.
     nonisolated static var mcpLauncher: URL { supportFolder.appendingPathComponent("bin/dogsc-mcp") }
 
+    /// Stable skill directory under Application Support, referenced by copyable
+    /// instructions so external AIs never point inside a transient `.app` path.
+    nonisolated static var stableSkillFolder: URL {
+        supportFolder.appendingPathComponent("skills/dogsc-editor", isDirectory: true)
+    }
+
+    nonisolated static var stableSkillFile: URL {
+        stableSkillFolder.appendingPathComponent("SKILL.md")
+    }
+
+    nonisolated static var mcpConfigJSON: String {
+        let escaped = mcpLauncher.path
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return """
+        {
+          "mcpServers": {
+            "dogsc": {
+              "command": "\(escaped)",
+              "args": []
+            }
+          }
+        }
+        """
+    }
+
     private static var bundledMCP: String {
         Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/dogsc-mcp").path
     }
@@ -87,29 +99,62 @@ final class AgentIntegrations: ObservableObject {
         Bundle.main.url(forResource: "DogSC-Skill", withExtension: "md", subdirectory: "Agent")
     }
 
-    /// Call once at launch: rewrite the launcher for this copy of DogSC and
-    /// bring every installed skill up to date.
+    /// Bundled skill files mapped to their destination filename inside a skill folder.
+    nonisolated static var bundledSkillFiles: [(source: URL, destinationName: String)] {
+        let names: [(resource: String, dest: String)] = [
+            ("DogSC-Skill", "SKILL.md"),
+            ("Skill-SpeechCut", "Skill-SpeechCut.md"),
+            ("Skill-Subtitles", "Skill-Subtitles.md"),
+            ("Skill-MotionPackaging", "Skill-MotionPackaging.md"),
+        ]
+        return names.compactMap { item in
+            guard let url = Bundle.main.url(forResource: item.resource, withExtension: "md", subdirectory: "Agent") else {
+                return nil
+            }
+            return (url, item.dest)
+        }
+    }
+
+    /// Call once at launch: refresh the launcher (only when this bundle ships
+    /// `dogsc-mcp`), refresh the stable skill folder, and update every already-
+    /// installed external CLI skill folder.
     func refreshStableFiles() {
         let fm = FileManager.default
-        let launcher = Self.mcpLauncher
-        try? fm.createDirectory(at: launcher.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let quoted = Self.bundledMCP.replacingOccurrences(of: "'", with: "'\\''")
-        let script = "#!/bin/sh\n# Written by DogSC at launch; runs the DogSC opened most recently.\nexec '\(quoted)' \"$@\"\n"
-        if (try? String(contentsOf: launcher, encoding: .utf8)) != script {
-            try? script.write(to: launcher, atomically: true, encoding: .utf8)
+        if fm.isExecutableFile(atPath: Self.bundledMCP) {
+            let launcher = Self.mcpLauncher
+            try? fm.createDirectory(at: launcher.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let quoted = Self.bundledMCP.replacingOccurrences(of: "'", with: "'\\''")
+            let script = "#!/bin/sh\n# Written by DogSC at launch; runs the DogSC opened most recently.\nexec '\(quoted)' \"$@\"\n"
+            if (try? String(contentsOf: launcher, encoding: .utf8)) != script {
+                try? script.write(to: launcher, atomically: true, encoding: .utf8)
+            }
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
         }
-        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
 
-        if let source = Self.bundledSkill, let skill = try? Data(contentsOf: source) {
+        let files = Self.bundledSkillFiles
+        if !files.isEmpty {
+            Self.syncSkillFiles(files, to: Self.stableSkillFolder)
             for target in Target.allCases {
                 guard let folder = target.skillFolder else { continue }
-                let file = folder.appendingPathComponent("SKILL.md")
-                if fm.fileExists(atPath: file.path), (try? Data(contentsOf: file)) != skill {
-                    try? skill.write(to: file, options: .atomic)
+                let mainFile = folder.appendingPathComponent("SKILL.md")
+                if fm.fileExists(atPath: mainFile.path) {
+                    Self.syncSkillFiles(files, to: folder)
                 }
             }
         }
         refresh()
+    }
+
+    nonisolated private static func syncSkillFiles(_ files: [(source: URL, destinationName: String)], to folder: URL) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        for item in files {
+            guard let data = try? Data(contentsOf: item.source) else { continue }
+            let dest = folder.appendingPathComponent(item.destinationName)
+            if (try? Data(contentsOf: dest)) != data {
+                try? data.write(to: dest, options: .atomic)
+            }
+        }
     }
 
     // MARK: State
@@ -135,9 +180,8 @@ final class AgentIntegrations: ObservableObject {
         switch target {
         case .claude: return (".claude.json", "mcpServers")
         case .gemini: return (".gemini/config/mcp_config.json", "mcpServers")
-        case .kimi: return (".kimi-code/mcp.json", "mcpServers")
         case .opencode: return (".config/opencode/opencode.json", "mcp")
-        case .codex, .deepseek: return nil
+        case .codex: return nil
         }
     }
 
@@ -152,37 +196,25 @@ final class AgentIntegrations: ObservableObject {
                 ? (entry?["command"] as? [String])?.first
                 : entry?["command"] as? String
         }
-        switch target {
-        case .codex:
-            guard let text = try? String(contentsOf: home.appendingPathComponent(".codex/config.toml"), encoding: .utf8),
-                  let header = text.range(of: "[mcp_servers.dogsc]") else { return nil }
-            let rest = text[header.upperBound...]
-            let table = rest.range(of: "\n[").map { rest[..<$0.lowerBound] } ?? rest
-            for line in table.split(separator: "\n") {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("command") , let q1 = trimmed.firstIndex(of: "\""), let q2 = trimmed.lastIndex(of: "\""), q1 < q2 {
-                    return String(trimmed[trimmed.index(after: q1)..<q2])
-                }
+        guard target == .codex,
+              let text = try? String(contentsOf: home.appendingPathComponent(".codex/config.toml"), encoding: .utf8),
+              let header = text.range(of: "[mcp_servers.dogsc]") else { return nil }
+        let rest = text[header.upperBound...]
+        let table = rest.range(of: "\n[").map { rest[..<$0.lowerBound] } ?? rest
+        for line in table.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("command"), let q1 = trimmed.firstIndex(of: "\""),
+               let q2 = trimmed.lastIndex(of: "\""), q1 < q2 {
+                return String(trimmed[trimmed.index(after: q1)..<q2])
             }
-            return ""
-        case .deepseek:
-            guard let text = try? String(contentsOf: Self.dshPatchFile, encoding: .utf8),
-                  let start = text.range(of: Self.dshBegin), let end = text.range(of: Self.dshEnd),
-                  start.upperBound < end.lowerBound else { return nil }
-            let block = text[start.upperBound..<end.lowerBound]
-            for line in block.split(separator: "\n") where line.contains("command:") {
-                return line.split(separator: ":", maxSplits: 1).last?
-                    .trimmingCharacters(in: CharacterSet(charactersIn: " '\""))
-            }
-            return ""
-        case .claude, .gemini, .kimi, .opencode:
-            return nil
         }
+        return ""
     }
 
     // MARK: Connect / disconnect
 
     func connect(_ target: Target) {
+        guard states[target] != .working else { return }
         states[target] = .working
         let launcher = Self.mcpLauncher.path
         Task.detached(priority: .userInitiated) {
@@ -195,6 +227,7 @@ final class AgentIntegrations: ObservableObject {
     }
 
     func disconnect(_ target: Target) {
+        guard states[target] != .working else { return }
         states[target] = .working
         Task.detached(priority: .userInitiated) {
             Self.unregister(target)
@@ -204,10 +237,10 @@ final class AgentIntegrations: ObservableObject {
     }
 
     nonisolated private static func installSkill(_ target: Target) {
-        guard let folder = target.skillFolder, let source = bundledSkill,
-              let skill = try? Data(contentsOf: source) else { return }
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? skill.write(to: folder.appendingPathComponent("SKILL.md"), options: .atomic)
+        guard let folder = target.skillFolder else { return }
+        let files = bundledSkillFiles
+        guard !files.isEmpty else { return }
+        syncSkillFiles(files, to: folder)
     }
 
     /// Returns an error message, or nil on success.
@@ -222,17 +255,19 @@ final class AgentIntegrations: ObservableObject {
             // Rendering a motion or transcribing can outlast Codex's 60 s default.
             let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/config.toml")
             if var text = try? String(contentsOf: config, encoding: .utf8),
-               let header = text.range(of: "[mcp_servers.dogsc]\n"),
-               !text[header.upperBound...].prefix(400).contains("tool_timeout_sec") {
-                text.insert(contentsOf: "tool_timeout_sec = 900\n", at: header.upperBound)
-                try? text.write(to: config, atomically: true, encoding: .utf8)
+               let header = text.range(of: "[mcp_servers.dogsc]\n") {
+                let rest = text[header.upperBound...]
+                let table = rest.range(of: "\n[").map { rest[..<$0.lowerBound] } ?? rest
+                if !table.contains("tool_timeout_sec") {
+                    text.insert(contentsOf: "tool_timeout_sec = 900\n", at: header.upperBound)
+                    try? text.write(to: config, atomically: true, encoding: .utf8)
+                }
             }
             return nil
-        case .gemini, .kimi, .opencode:
+        case .gemini, .opencode:
             guard let loc = jsonConfigLocation(for: target) else { return nil }
             let entry: [String: Any] = switch target {
             case .gemini: ["command": command, "args": [] as [String], "timeoutSeconds": 900]
-            case .kimi: ["command": command, "args": [] as [String]]
             case .opencode: ["type": "local", "command": [command], "enabled": true, "timeout": 900_000]
             default: [:]
             }
@@ -241,8 +276,6 @@ final class AgentIntegrations: ObservableObject {
                 servers["dogsc"] = entry
                 root[loc.rootKey] = servers
             }
-        case .deepseek:
-            return editDSHPatch(command: command)
         }
     }
 
@@ -250,73 +283,13 @@ final class AgentIntegrations: ObservableObject {
         switch target {
         case .claude: _ = runCLI("claude", ["mcp", "remove", "-s", "user", "dogsc"])
         case .codex: _ = runCLI("codex", ["mcp", "remove", "dogsc"])
-        case .gemini, .kimi, .opencode:
+        case .gemini, .opencode:
             guard let loc = jsonConfigLocation(for: target) else { return }
             _ = editJSON(loc.path) { root in
                 var servers = root[loc.rootKey] as? [String: Any] ?? [:]
                 servers["dogsc"] = nil
                 root[loc.rootKey] = servers
             }
-        case .deepseek: _ = editDSHPatch(command: nil)
-        }
-    }
-
-    // MARK: DeepSeek Harness (~/.dsh/cordis.patch.yml)
-
-    nonisolated static var dshPatchFile: URL {
-        let env = ProcessInfo.processInfo.environment["DSH_HOME"]
-        let home = env.map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".dsh")
-        return home.appendingPathComponent("cordis.patch.yml")
-    }
-    nonisolated static let dshBegin = "# >>> DogSC (managed by DogSC; edit in DogSC Settings › AI)"
-    nonisolated static let dshEnd = "# <<< DogSC"
-
-    /// The MCP client entry, as a Harness patch `insert` item.
-    nonisolated static func dshEntry(command: String) -> String {
-        let escaped = command.replacingOccurrences(of: "'", with: "''")
-        return """
-        - insert:
-            - id: mcp-dogsc
-              name: '@deepseek-ai/dsh-mcp-client'
-              config:
-                serverName: dogsc
-                transport: stdio
-                command: '\(escaped)'
-                toolCallTimeoutMs: 900000
-        """
-    }
-
-    /// Adds (or with nil removes) DogSC's block in the home patch layer,
-    /// leaving everything else the user wrote untouched.
-    nonisolated private static func editDSHPatch(command: String?) -> String? {
-        let file = dshPatchFile
-        let fm = FileManager.default
-        var text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-        if let start = text.range(of: dshBegin), let end = text.range(of: dshEnd, range: start.upperBound..<text.endIndex) {
-            var upper = end.upperBound
-            if upper < text.endIndex, text[upper] == "\n" { upper = text.index(after: upper) }
-            text.removeSubrange(start.lowerBound..<upper)
-        }
-        // An empty list literal cannot be followed by list items.
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-            .filter { $0.trimmingCharacters(in: .whitespaces) != "[]" }
-        text = lines.joined(separator: "\n").trimmingCharacters(in: .newlines)
-        if let command {
-            text += (text.isEmpty ? "" : "\n\n") + dshBegin + "\n" + dshEntry(command: command) + "\n" + dshEnd
-        }
-        // The Harness rejects an empty or comments-only layer.
-        let meaningful = text.split(separator: "\n").contains {
-            let t = $0.trimmingCharacters(in: .whitespaces)
-            return !t.isEmpty && !t.hasPrefix("#")
-        }
-        if !meaningful { text += (text.isEmpty ? "" : "\n") + "[]" }
-        do {
-            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try (text + "\n").write(to: file, atomically: true, encoding: .utf8)
-            return nil
-        } catch {
-            return error.localizedDescription
         }
     }
 

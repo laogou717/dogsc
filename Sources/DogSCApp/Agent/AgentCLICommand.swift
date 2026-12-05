@@ -42,12 +42,20 @@ enum AgentCLICommand {
     }
 
     static func start(_ process: Process, mergesStandardError: Bool = false,
+                      standardInputData: Data? = nil,
                       consume: @escaping @Sendable (Data) -> Void,
                       consumeError: (@Sendable (Data) -> Void)? = nil,
                       finished: @escaping @Sendable (Process) -> Void) throws {
         let queue = DispatchQueue(label: "cn.laogou.dogsc.cli-output", qos: .userInitiated)
         let output = try Reader(queue: queue, consume: consume)
         let errors = try consumeError.map { try Reader(queue: queue, consume: $0) }
+        var inputPipe: Pipe?
+        if standardInputData != nil {
+            let pipe = Pipe()
+            _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+            process.standardInput = pipe
+            inputPipe = pipe
+        }
         process.standardOutput = output.pipe
         if let errors { process.standardError = errors.pipe }
         else { process.standardError = mergesStandardError ? output.pipe : FileHandle.nullDevice }
@@ -64,7 +72,14 @@ enum AgentCLICommand {
         do { try process.run() }
         catch {
             process.terminationHandler = nil
+            try? inputPipe?.fileHandleForWriting.close()
             throw error
+        }
+        if let data = standardInputData, let writeHandle = inputPipe?.fileHandleForWriting {
+            DispatchQueue.global(qos: .userInitiated).async {
+                try? writeHandle.write(contentsOf: data)
+                try? writeHandle.close()
+            }
         }
     }
 
@@ -95,21 +110,55 @@ enum AgentCLICommand {
     }
 
     /// All callbacks run on the same reader queue, in stream order. The final
-    /// event is also delivered when stdout ends without a trailing newline.
-    static func startLines(_ process: Process, consume: @escaping @Sendable ([Data], Data) -> Void,
+    /// line is also delivered when stdout ends without a trailing newline.
+    /// Stderr is kept separate from stdout so diagnostic warnings never corrupt
+    /// NDJSON streams.
+    static func startLines(_ process: Process,
+                           standardInputData: Data? = nil,
+                           consume: @escaping @Sendable ([Data], Data) -> Void,
+                           consumeError: (@Sendable ([String]) -> Void)? = nil,
                            finished: @escaping @Sendable (Process) -> Void) throws {
-        final class Lines: @unchecked Sendable { var pending = Data() }
-        let lines = Lines()
-        try start(process, mergesStandardError: true, consume: { chunk in
-            lines.pending.append(chunk)
-            var complete: [Data] = []
-            while let newline = lines.pending.firstIndex(of: 0x0A) {
-                complete.append(lines.pending[..<newline])
-                lines.pending.removeSubrange(lines.pending.startIndex...newline)
+        final class LineBuffer: @unchecked Sendable {
+            var pending = Data()
+            func append(_ chunk: Data) -> [Data] {
+                pending.append(chunk)
+                var complete: [Data] = []
+                var cursor = pending.startIndex
+                while let newline = pending[cursor...].firstIndex(of: 0x0A) {
+                    complete.append(Data(pending[cursor..<newline]))
+                    cursor = pending.index(after: newline)
+                }
+                if cursor > pending.startIndex {
+                    pending = cursor == pending.endIndex ? Data() : Data(pending[cursor...])
+                }
+                return complete
             }
-            consume(complete, lines.pending)
-        }, finished: { task in
-            if !lines.pending.isEmpty { consume([lines.pending], Data()) }
+            func flush() -> Data? {
+                guard !pending.isEmpty else { return nil }
+                let rest = pending
+                pending = Data()
+                return rest
+            }
+        }
+        let stdoutLines = LineBuffer()
+        let stderrLines = LineBuffer()
+        let errHandler: (@Sendable (Data) -> Void)?
+        if let callback = consumeError {
+            errHandler = { chunk in
+                let lines = stderrLines.append(chunk).map { String(decoding: $0, as: UTF8.self) }
+                if !lines.isEmpty { callback(lines) }
+            }
+        } else {
+            errHandler = nil
+        }
+        try start(process, mergesStandardError: false, standardInputData: standardInputData, consume: { chunk in
+            let complete = stdoutLines.append(chunk)
+            consume(complete, stdoutLines.pending)
+        }, consumeError: errHandler, finished: { task in
+            if let trailing = stdoutLines.flush() { consume([trailing], Data()) }
+            if let callback = consumeError, let trailing = stderrLines.flush() {
+                callback([String(decoding: trailing, as: UTF8.self)])
+            }
             finished(task)
         })
     }

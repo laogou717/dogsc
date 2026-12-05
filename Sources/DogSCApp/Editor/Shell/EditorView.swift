@@ -76,6 +76,7 @@ struct EditorView: View {
     @State var isPreviewUpdateStatusRevealed = false
     @State var workspaceScreenSize = NSScreen.main?.visibleFrame.size
     @State var isWorkspaceReflowing = false
+    @State var isWindowResizing = false
     /// Preview-only canvas shape transition (ratio / orientation changes).
     @State var canvasAspectMorph: EditorCanvasAspectMorph?
     @State var settledStageAspect: EditorStageAspectInput?
@@ -146,6 +147,7 @@ struct EditorView: View {
                                     EditorLibraryPanel(editorStore: editorStore) {
                                         performWorkspaceReflow { showsLibraryPanel = false }
                                     }
+                                    .equatable()
                                     .frame(width: libraryResizeDraft ?? libraryPanelWidth)
                                     .firstUseTourTarget("editor.library", in: .editor, highlight: .rounded(0))
                                     .overlay(alignment: .trailing) { libraryResizeHandle }
@@ -231,7 +233,8 @@ struct EditorView: View {
                     isEditorActive = active
                     playbackController.setPreviewActive(active)
                 },
-                onScreenSizeChanged: { workspaceScreenSize = $0 }
+                onScreenSizeChanged: { workspaceScreenSize = $0 },
+                onWindowResizingChanged: { isWindowResizing = $0 }
             )
             .frame(width: 0, height: 0)
         }

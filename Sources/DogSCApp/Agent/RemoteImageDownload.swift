@@ -35,20 +35,48 @@ enum RemoteImageDownload {
         }
         guard response.expectedContentLength <= Int64(limit) else { throw CocoaError(.fileReadTooLarge) }
         var data = Data()
+        var chunk = [UInt8]()
+        chunk.reserveCapacity(65_536)
         for try await byte in stream {
-            guard data.count < limit else { throw CocoaError(.fileReadTooLarge) }
-            data.append(byte)
+            chunk.append(byte)
+            if chunk.count >= 65_536 {
+                guard data.count + chunk.count <= limit else { throw CocoaError(.fileReadTooLarge) }
+                data.append(contentsOf: chunk)
+                chunk.removeAll(keepingCapacity: true)
+                try Task.checkCancellation()
+            }
+        }
+        if !chunk.isEmpty {
+            guard data.count + chunk.count <= limit else { throw CocoaError(.fileReadTooLarge) }
+            data.append(contentsOf: chunk)
         }
         try Task.checkCancellation()
-        return try decoded(data)
+        return try await decodeAsync(data)
     }
 
+    private static func decodeAsync(_ data: Data) async throws -> Image {
+        if isSVG(data) {
+            let png = try await MainActor.run { try rasterizedSVG(data) }
+            return Image(bytes: png, suffix: "png", digest: digest(data))
+        }
+        return try decodeRaster(data)
+    }
+
+    @MainActor
     static func decoded(_ data: Data) throws -> Image {
-        let prefix = String(decoding: data.prefix(256), as: UTF8.self)
-        if prefix.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))).first == "<" {
+        if isSVG(data) {
             let png = try rasterizedSVG(data)
             return Image(bytes: png, suffix: "png", digest: digest(data))
         }
+        return try decodeRaster(data)
+    }
+
+    private static func isSVG(_ data: Data) -> Bool {
+        let prefix = String(decoding: data.prefix(256), as: UTF8.self)
+        return prefix.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))).first == "<"
+    }
+
+    private static func decodeRaster(_ data: Data) throws -> Image {
         let types = [UTType.png.identifier: "png", UTType.jpeg.identifier: "jpg", UTType.webP.identifier: "webp"]
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetStatus(source) == .statusComplete,
@@ -72,10 +100,13 @@ enum RemoteImageDownload {
 
     /// Rasterize self-contained vector artwork using the native image loader. A
     /// fixed pixel buffer also gives small favicon viewBoxes a usable editing size.
+    @MainActor
     private static func rasterizedSVG(_ data: Data) throws -> Data {
         let invalid = RemoteSoundDownloader.Failure(message: "Use a self-contained SVG logo or its PNG version.")
         guard data.count <= 2 * 1024 * 1024, let xml = String(data: data, encoding: .utf8),
               xml.range(of: "<!ENTITY", options: .caseInsensitive) == nil,
+              xml.range(of: "<!DOCTYPE", options: .caseInsensitive) == nil,
+              xml.range(of: "<?xml-stylesheet", options: .caseInsensitive) == nil,
               let doc = try? XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]),
               let root = doc.rootElement(), root.localName == "svg", root.uri == "http://www.w3.org/2000/svg",
               (try doc.nodes(forXPath: "//*[local-name()='image' or local-name()='script' or local-name()='foreignObject'] | //@*[local-name()='href' and not(starts-with(., '#'))]")).isEmpty,

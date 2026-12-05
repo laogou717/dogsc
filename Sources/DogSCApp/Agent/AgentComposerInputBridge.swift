@@ -10,11 +10,22 @@ enum AgentAttachmentPasteboard {
 
     static func read(_ pasteboard: NSPasteboard) -> Content? {
         let supported = AgentChatModel.imageExtensions.union(AgentChatModel.textExtensions)
-        let urls = (pasteboard.readObjects(forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).filter {
-                $0.isFileURL && supported.contains($0.pathExtension.lowercased())
-            }
-        if !urls.isEmpty { return .files(urls) }
+        let allFileURLs = (pasteboard.readObjects(forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).filter(\.isFileURL)
+        // If Finder copied files, never fall back to NSImage (which would grab
+        // a file icon for unsupported extensions like .mp4 or .pdf).
+        if !allFileURLs.isEmpty {
+            let matching = allFileURLs.filter { supported.contains($0.pathExtension.lowercased()) }
+            return matching.isEmpty ? nil : .files(matching)
+        }
+        // Rich text / HTML copies from editors often attach a TIFF/PDF preview
+        // alongside styled text; prefer normal text paste unless raw PNG is present.
+        let types = Set(pasteboard.types ?? [])
+        let hasRichText = types.contains(.rtf) || types.contains(.rtfd) || types.contains(.html)
+        if hasRichText && !types.contains(.png) {
+            return nil
+        }
+        guard types.contains(.png) || types.contains(.tiff) else { return nil }
         if let image = NSImage(pasteboard: pasteboard) { return .image(image) }
         return nil
     }
@@ -72,7 +83,7 @@ final class AgentComposerInputAnchor: NSView {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if event.keyCode == 36 || event.keyCode == 76 {
             guard !editor.hasMarkedText() else { return event }
-            if modifiers == [.shift] {
+            if modifiers == [.shift] || modifiers == [.option] {
                 editor.insertText("\n", replacementRange: editor.selectedRange())
                 return nil
             }
@@ -81,7 +92,9 @@ final class AgentComposerInputAnchor: NSView {
                 return nil
             }
         }
-        if event.charactersIgnoringModifiers?.lowercased() == "v", modifiers == [.command] {
+        // KeyCode 9 is ANSI 'V', keeping ⌘V working across non-Latin keyboard layouts.
+        let isPasteKey = event.keyCode == 9 || event.charactersIgnoringModifiers?.lowercased() == "v"
+        if isPasteKey, modifiers == [.command] {
             return onPaste() ? nil : event
         }
         return event

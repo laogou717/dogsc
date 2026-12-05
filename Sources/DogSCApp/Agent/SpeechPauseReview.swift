@@ -69,8 +69,8 @@ extension SpeechEditAnalysis {
                 "durationFrames": (candidate.end - candidate.start) * Double(frameRate),
                 "containsBriefActivity": candidate.briefActivity,
                 "acousticInterior": ["start": candidate.start + 0.02, "end": candidate.end - 0.02],
-                "before": pauseContext(from: first.start, to: first.start),
-                "after": pauseContext(from: last.end, to: last.end)]
+                "before": pauseContext(from: max(0, first.start - 1), to: first.start),
+                "after": pauseContext(from: last.end, to: min(duration, last.end + 1))]
             row["originalPieces"] = candidate.originals.map { ["start": $0.start, "end": $0.end] }
             return row
         }

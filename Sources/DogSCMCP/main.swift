@@ -2,6 +2,7 @@ import DogSCAgentProtocol
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import os
 
 // dogsc-mcp: a stdio MCP server that forwards tool calls to the open DogSC
 // editor's local bridge (EDT-054). It holds no project state itself.
@@ -9,29 +10,87 @@ import UniformTypeIdentifiers
 let infoURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     .appendingPathComponent("DogSC/agent-bridge.json")
 
-func bridgeCall(_ method: String, _ params: [String: Any]) -> (Any?, String?) {
+let outputQueue = DispatchQueue(label: "cn.laogou.dogsc-mcp.stdout")
+let rpcGroup = DispatchGroup()
+let inFlight = OSAllocatedUnfairLock(initialState: [String: URLSessionDataTask]())
+
+let bridgeSession: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 600
+    config.timeoutIntervalForResource = 900
+    return URLSession(configuration: config)
+}()
+
+func requestKey(_ id: Any) -> String {
+    if let s = id as? String { return "s:\(s)" }
+    if let n = id as? NSNumber { return "n:\(n)" }
+    return String(describing: id)
+}
+
+func send(_ object: [String: Any]) {
+    guard JSONSerialization.isValidJSONObject(object),
+          let data = try? JSONSerialization.data(withJSONObject: object) else { return }
+    outputQueue.async {
+        FileHandle.standardOutput.write(data + Data("\n".utf8))
+    }
+}
+
+func startBridgeCall(requestID: Any, method: String, params: [String: Any]) {
+    let notOpenMessage = "DogSC 编辑器当前未打开项目，请先在 DogSC 中打开要编辑的项目再重试。(DogSC is not running with an open project.)"
     guard let data = try? Data(contentsOf: infoURL),
           let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let port = info["port"] as? Int, let token = info["token"] as? String else {
-        return (nil, "DogSC is not running with an editor open.")
+          let port = info["port"] as? Int, (1...65535).contains(port),
+          let token = info["token"] as? String, !token.isEmpty,
+          let url = URL(string: "http://127.0.0.1:\(port)/rpc") else {
+        sendToolResult(id: requestID, method: method, result: nil, error: notOpenMessage)
+        return
     }
-    var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/rpc")!)
+    var request = URLRequest(url: url)
     request.httpMethod = "POST"
-    request.timeoutInterval = 600
+    request.timeoutInterval = 900
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.httpBody = try? JSONSerialization.data(withJSONObject: ["method": method, "params": params])
-    let semaphore = DispatchSemaphore(value: 0)
-    final class Box: @unchecked Sendable { var value: (Any?, String?) = (nil, "No response") }
-    let box = Box()
-    URLSession.shared.dataTask(with: request) { data, _, error in
-        defer { semaphore.signal() }
-        if let error { box.value = (nil, error.localizedDescription); return }
-        guard let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        box.value = (json["result"], json["error"] as? String)
-    }.resume()
-    semaphore.wait()
-    return box.value
+
+    let key = requestKey(requestID)
+    rpcGroup.enter()
+    let task = bridgeSession.dataTask(with: request) { data, _, error in
+        defer { rpcGroup.leave() }
+        let stillTracked = inFlight.withLock { dict -> Bool in
+            dict.removeValue(forKey: key) != nil
+        }
+        guard stillTracked else { return }
+        if let error {
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
+            let message = nsError.code == NSURLErrorCannotConnectToHost ? notOpenMessage : error.localizedDescription
+            sendToolResult(id: requestID, method: method, result: nil, error: message)
+            return
+        }
+        guard let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            sendToolResult(id: requestID, method: method, result: nil, error: "Invalid response from DogSC bridge.")
+            return
+        }
+        sendToolResult(id: requestID, method: method, result: json["result"], error: json["error"] as? String)
+    }
+    inFlight.withLock { $0[key] = task }
+    task.resume()
+}
+
+func sendToolResult(id: Any, method: String, result: Any?, error: String?) {
+    let text: String
+    if let error {
+        text = error
+    } else if let result, JSONSerialization.isValidJSONObject(result),
+              let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
+        text = String(decoding: data, as: UTF8.self)
+    } else {
+        text = result.map { "\($0)" } ?? "ok"
+    }
+    send(["jsonrpc": "2.0", "id": id, "result": [
+        "content": [["type": "text", "text": text]] + previewImages(method: method, result: result),
+        "isError": error != nil,
+    ]])
 }
 
 /// The editing guide (the dogsc-editor skill) travels with the server, so
@@ -46,11 +105,6 @@ let instructions: String? = {
     }
     return text.trimmingCharacters(in: .whitespacesAndNewlines)
 }()
-
-func send(_ object: [String: Any]) {
-    guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
-    FileHandle.standardOutput.write(data + Data("\n".utf8))
-}
 
 /// Keep the original PNG paths and geometry in the text result. Attach bounded
 /// previews so vision clients can inspect the frame in the same tool call.
@@ -87,9 +141,16 @@ while let line = readLine(strippingNewline: true) {
     guard let data = line.data(using: .utf8),
           let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let method = message["method"] as? String else { continue }
-    let id = message["id"]
-    guard let id else { continue } // notifications need no reply
     let params = message["params"] as? [String: Any] ?? [:]
+    if method == "notifications/cancelled" {
+        if let cancelledID = params["requestId"] {
+            let key = requestKey(cancelledID)
+            let task = inFlight.withLock { $0.removeValue(forKey: key) }
+            task?.cancel()
+        }
+        continue
+    }
+    guard let id = message["id"] else { continue } // other notifications need no reply
     switch method {
     case "initialize":
         var result: [String: Any] = [
@@ -109,21 +170,12 @@ while let line = readLine(strippingNewline: true) {
             send(["jsonrpc": "2.0", "id": id, "error": ["code": -32602, "message": "Unknown tool \(name)"]])
             continue
         }
-        let (result, error) = bridgeCall(methodName, params["arguments"] as? [String: Any] ?? [:])
-        let text: String
-        if let error {
-            text = error
-        } else if let result, JSONSerialization.isValidJSONObject(result),
-                  let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
-            text = String(decoding: data, as: UTF8.self)
-        } else {
-            text = result.map { "\($0)" } ?? "ok"
-        }
-        send(["jsonrpc": "2.0", "id": id, "result": [
-            "content": [["type": "text", "text": text]] + previewImages(method: methodName, result: result),
-            "isError": error != nil,
-        ]])
+        startBridgeCall(requestID: id, method: methodName, params: params["arguments"] as? [String: Any] ?? [:])
     default:
         send(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Method not found"]])
     }
 }
+
+// Drain in-flight work and stdout before exiting on stdin EOF.
+rpcGroup.wait()
+outputQueue.sync {}

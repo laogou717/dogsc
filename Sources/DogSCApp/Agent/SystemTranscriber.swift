@@ -100,8 +100,13 @@ enum SystemTranscriber {
             return Transcript(words: words, segments: segments)
         }
         defer { collector.cancel() }
-        try await analyzer.start(inputAudioFile: file, finishAfterFile: true)
-        return try await collector.value
+        return try await withTaskCancellationHandler {
+            try await analyzer.start(inputAudioFile: file, finishAfterFile: true)
+            return try await collector.value
+        } onCancel: {
+            collector.cancel()
+            Task { await analyzer.cancelAndFinishNow() }
+        }
     }
 }
 
@@ -155,20 +160,5 @@ struct SpeechActivity: Sendable {
         return SpeechActivity(levels: all, threshold: threshold,
                               frameDuration: Double(hop) / reader.processingFormat.sampleRate,
                               duration: Double(reader.length) / reader.processingFormat.sampleRate)
-    }
-
-    /// A small, inward-only adjustment. Silence elsewhere in a sentence is
-    /// not evidence that its first word should be moved to a later word.
-    func trimmedBounds(start: Double, end: Double) -> (start: Double, end: Double) {
-        guard start.isFinite, end.isFinite, end > start, !levels.isEmpty else { return (start, end) }
-        let lo = max(Int(ceil(start / frameDuration)), 0)
-        let hi = min(Int(floor(end / frameDuration)), levels.count - 1)
-        guard hi > lo, levels.indices.contains(lo) else { return (start, end) }
-        let headEnd = min(lo + 12, hi), tailStart = max(hi - 12, lo)
-        let first = (lo...headEnd).first { levels[$0] > threshold }
-        let last = (tailStart...hi).last { levels[$0] > threshold }
-        let a = first.map { max(start, Double($0) * frameDuration - 0.02) } ?? start
-        let b = last.map { min(end, Double($0 + 1) * frameDuration + 0.02) } ?? end
-        return b > a ? (a, b) : (start, end)
     }
 }

@@ -43,9 +43,11 @@ final class AgentOperationLog: @unchecked Sendable {
     private init() {
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
         let timestamp = Date().formatted(.iso8601).replacingOccurrences(of: ":", with: "-")
-        directory = library.appendingPathComponent("Logs/DogSC/AI", isDirectory: true)
+        let logRoot = library.appendingPathComponent("Logs/DogSC/AI", isDirectory: true)
+        directory = logRoot
             .appendingPathComponent("\(timestamp)-\(ProcessInfo.processInfo.processIdentifier)-\(sessionID.prefix(8))",
                                     isDirectory: true)
+        queue.async { Self.pruneOldSessions(in: logRoot, keeping: 30) }
         let bundle = Bundle.main
         var metadata: [String: Any] = [
             "bundleID": bundle.bundleIdentifier ?? "",
@@ -190,16 +192,44 @@ final class AgentOperationLog: @unchecked Sendable {
         return ["$ref": path, "sha256": hash, "bytes": data.count]
     }
 
+    private static func pruneOldSessions(in root: URL, keeping limit: Int) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let dirs = entries.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            .sorted { lhs, rhs in
+                let a = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let b = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return a > b
+            }
+        guard dirs.count > limit else { return }
+        for obsolete in dirs.dropFirst(limit) {
+            try? fm.removeItem(at: obsolete)
+        }
+    }
+
     private static func json(_ value: Any) throws -> Data {
-        try JSONSerialization.data(withJSONObject: value,
-                                   options: [.sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed])
+        let safeValue: Any
+        if JSONSerialization.isValidJSONObject(value) {
+            safeValue = value
+        } else if value is String || value is NSNumber || value is NSNull {
+            safeValue = value
+        } else {
+            safeValue = String(describing: value)
+        }
+        return try JSONSerialization.data(withJSONObject: safeValue,
+                                          options: [.sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed])
     }
 
     private static func sanitized(_ value: Any) -> Any {
         if let object = value as? [String: Any] {
             return object.mapValuesWithKeys { key, value in
                 let name = key.lowercased().filter { $0.isLetter || $0.isNumber }
-                if ["authorization", "apikey", "accesstoken", "refreshtoken", "clientsecret", "password"].contains(name) {
+                let sensitive = ["authorization", "apikey", "token", "secret", "password", "cookie", "credential"]
+                if sensitive.contains(where: { name.contains($0) }) {
                     return "[redacted]"
                 }
                 return sanitized(value)
@@ -207,7 +237,8 @@ final class AgentOperationLog: @unchecked Sendable {
         }
         if let array = value as? [Any] { return array.map(sanitized) }
         if let number = value as? NSNumber, !number.doubleValue.isFinite { return number.stringValue }
-        return value
+        if value is String || value is NSNumber || value is NSNull { return value }
+        return String(describing: value)
     }
 }
 

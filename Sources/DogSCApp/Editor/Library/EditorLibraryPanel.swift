@@ -9,7 +9,12 @@ import UniformTypeIdentifiers
 /// inspector. A compact header (text tabs with a thin sliding underline,
 /// import and collapse on the panel itself), and the whole panel accepts
 /// dropped files. Pages swap with a short crossfade.
-struct EditorLibraryPanel: View {
+struct EditorLibraryPanel: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        MainActor.assumeIsolated {
+            lhs.editorStore === rhs.editorStore
+        }
+    }
     enum Page: String, CaseIterable, Identifiable {
         case media = "素材"
         case subtitles = "字幕"
@@ -62,7 +67,7 @@ struct EditorLibraryPanel: View {
                                                recordingSources: editorStore.project.sources,
                                                recordingSequence: editorStore.project.timeline.sourceSequence,
                                                mediaRevealID: editorStore.mediaRevealID,
-                                               minimumHeight: max(viewport.size.height - 24, 0),
+                                               minimumHeight: page == .media ? max(viewport.size.height - 24, 0) : 0,
                                                isActive: page == .media,
                                                onImport: importFiles)
                                 .equatable()

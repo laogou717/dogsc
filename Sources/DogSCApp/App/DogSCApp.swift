@@ -608,12 +608,17 @@ enum WindowCoordinator {
     }
 
     static func prepareExternalProjectPresentation() {
-        guard let visibleFrame = systemMainScreen()?.visibleFrame else { return }
+        guard let visibleFrame = (activeCursorScreen() ?? systemMainScreen())?.visibleFrame else { return }
         if editorWindowController.moveVisibleWindow(to: visibleFrame) {
             pendingExternalProjectVisibleFrame = nil
         } else {
             pendingExternalProjectVisibleFrame = visibleFrame
         }
+    }
+
+    private static func activeCursorScreen() -> NSScreen? {
+        let location = NSEvent.mouseLocation
+        return NSScreen.screens.first { $0.frame.contains(location) }
     }
 
     private static func systemMainScreen() -> NSScreen? {
@@ -699,15 +704,17 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
     private var isClosingForPhaseChange = false
     private var isRequestingProjectClose = false
 
-    /// Finder/Dock project opens are explicit navigation requests. If an editor
-    /// already exists, move that same authoritative window to the system main
-    /// display instead of leaving it on the autosaved secondary display.
+    /// Finder/Dock project opens target the active screen under the cursor.
+    /// Preserve the user's filled state across displays of different sizes.
     func moveVisibleWindow(to visibleFrame: NSRect) -> Bool {
         guard let window = windowController?.window else { return false }
-        window.setFrame(
-            centeredFrame(preserving: window.frame, inside: visibleFrame),
-            display: true
-        )
+        let currentlyFilled = window.screen.map {
+            EditorWindowTitlebarDoubleClickAction.isFrameFilled(window.frame, in: $0.visibleFrame)
+        } ?? false
+        let target = (currentlyFilled || AppPreferences.editorWindowPrefersFilled)
+            ? visibleFrame
+            : centeredFrame(preserving: window.frame, inside: visibleFrame)
+        window.setFrame(target, display: true)
         return true
     }
 
@@ -718,13 +725,13 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         if let window = windowController?.window {
             NSApplication.shared.activate(ignoringOtherApps: true)
             if let preferredVisibleFrame {
-                window.setFrame(
-                    centeredFrame(
-                        preserving: window.frame,
-                        inside: preferredVisibleFrame
-                    ),
-                    display: true
-                )
+                let currentlyFilled = window.screen.map {
+                    EditorWindowTitlebarDoubleClickAction.isFrameFilled(window.frame, in: $0.visibleFrame)
+                } ?? false
+                let target = (currentlyFilled || AppPreferences.editorWindowPrefersFilled)
+                    ? preferredVisibleFrame
+                    : centeredFrame(preserving: window.frame, inside: preferredVisibleFrame)
+                window.setFrame(target, display: true)
             }
             if window.isMiniaturized {
                 window.deminiaturize(nil)
@@ -744,7 +751,9 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         hostingView.sizingOptions = []
         self.hostingView = hostingView
         hostingController.view = hostingView
-        let initialFrame = preferredVisibleFrame ?? systemMainScreen()?.visibleFrame
+        let targetVisibleFrame = preferredVisibleFrame
+            ?? activeCursorScreen()?.visibleFrame
+            ?? systemMainScreen()?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1728, height: 900)
         let styleMask: NSWindow.StyleMask = [
             .titled,
@@ -755,7 +764,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         ]
         let window = NSWindow(
             contentRect: NSWindow.contentRect(
-                forFrameRect: initialFrame,
+                forFrameRect: targetVisibleFrame,
                 styleMask: styleMask
             ),
             styleMask: styleMask,
@@ -780,26 +789,26 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         window.contentMinSize = editorMinimumSize()
         window.contentViewController = hostingController
         window.delegate = self
-        let restoredFrame = window.setFrameUsingName(
-            AppPreferences.editorWindowFrameAutosaveName
-        )
-        if !restoredFrame {
-            // Apply the whole-window frame after installing its content.
-            // Centering the host's current frame can preserve a small fitting
-            // size on a fresh install instead of the intended work area.
-            window.setFrame(initialFrame, display: false)
-        } else if let preferredVisibleFrame {
-            window.setFrame(
-                centeredFrame(
-                    preserving: window.frame,
-                    inside: preferredVisibleFrame
-                ),
-                display: false
+        if AppPreferences.editorWindowPrefersFilled {
+            // Fill the target display's work area cleanly, even if the last
+            // session ran on a smaller or larger monitor.
+            window.setFrame(targetVisibleFrame, display: false)
+        } else {
+            let restoredFrame = window.setFrameUsingName(
+                AppPreferences.editorWindowFrameAutosaveName
             )
+            if !restoredFrame {
+                window.setFrame(targetVisibleFrame, display: false)
+            } else if let preferredVisibleFrame {
+                window.setFrame(
+                    centeredFrame(
+                        preserving: window.frame,
+                        inside: preferredVisibleFrame
+                    ),
+                    display: false
+                )
+            }
         }
-        _ = window.setFrameAutosaveName(
-            AppPreferences.editorWindowFrameAutosaveName
-        )
         let controller = NSWindowController(window: window)
         windowController = controller
         installFirstMouseActivationMonitor(for: window)
@@ -833,6 +842,8 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         hostingView?.rootView = AnyView(EmptyView())
         hostingView?.layoutSubtreeIfNeeded()
         if let window = controller.window {
+            EditorWindowZoomState.forget(window)
+            persistWindowFrameState(window)
             CaptureEditorWindows.shared.unregister(window)
             window.delegate = nil
             window.orderOut(nil)
@@ -923,6 +934,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        persistWindowFrameState(sender)
         guard !isClosingForPhaseChange else { return true }
         guard !isRequestingProjectClose else { return false }
         isRequestingProjectClose = true
@@ -953,6 +965,41 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
             false,
             forKey: AppPreferences.editorWindowFullScreenKey
         )
+    }
+
+    func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
+        window.screen?.visibleFrame ?? newFrame
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        if let window = notification.object as? NSWindow {
+            persistWindowFrameState(window)
+        }
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              !window.inLiveResize,
+              !EditorWindowZoomState.isAnimating(window) else { return }
+        persistWindowFrameState(window)
+    }
+
+    private func persistWindowFrameState(_ window: NSWindow) {
+        guard !window.styleMask.contains(.fullScreen), !window.isMiniaturized,
+              let screen = window.screen else { return }
+        let filled = EditorWindowTitlebarDoubleClickAction.isFrameFilled(
+            window.frame,
+            in: screen.visibleFrame
+        )
+        AppPreferences.editorWindowPrefersFilled = filled
+        if !filled {
+            window.saveFrame(usingName: AppPreferences.editorWindowFrameAutosaveName)
+        }
+    }
+
+    private func activeCursorScreen() -> NSScreen? {
+        let location = NSEvent.mouseLocation
+        return NSScreen.screens.first { $0.frame.contains(location) }
     }
 
     private func editorMinimumSize() -> NSSize {

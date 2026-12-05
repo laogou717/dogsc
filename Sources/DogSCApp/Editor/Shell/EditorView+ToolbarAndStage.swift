@@ -294,9 +294,12 @@ extension EditorView {
     func editorInspectorColumn() -> some View {
         GeometryReader { column in
             VStack(spacing: 0) {
+                // EditorInspectorView only branches on `contentHeight < 340`;
+                // passing a discrete threshold avoids diffing the entire
+                // inspector on every vertical pixel during window resize.
                 editorInspector(
                     contentWidth: resolvedInspectorWidth,
-                    contentHeight: column.size.height
+                    contentHeight: column.size.height < 340 ? 300 : 800
                 )
                 .frame(maxHeight: .infinity, alignment: .top)
                 .firstUseTourTarget("editor.inspector", in: .editor, highlight: .rounded(0))
@@ -636,7 +639,7 @@ extension EditorView {
                 transientAspectRatio: transientAspect,
                 previewResolutionMode: $previewResolutionMode,
                 isCropping: cropPresentation.canvasMode == .cropEditor,
-                isSplitterResizing: isWorkspaceReflowing,
+                isSplitterResizing: isWorkspaceReflowing || isWindowResizing,
                 cropDraft: cropDraftBinding, cropSourceID: cropSourceID,
                 wallpaperURLResolver: context.wallpaperURL,
                 projectAssetURLResolver: context.projectAssetURL,
@@ -804,7 +807,7 @@ extension EditorView {
             visibleTracks: timelineTrackVisibilityBinding,
             selectedPrimarySegmentIDs: $selectedPrimarySegmentIDs,
             onError: hostActions.reportError,
-            isLayoutTransitioning: isWorkspaceReflowing,
+            isLayoutTransitioning: isWorkspaceReflowing || isWindowResizing,
             onPreferredHeightChange: updatePreferredTimelineHeight
         )
         .disabled(isCropping)

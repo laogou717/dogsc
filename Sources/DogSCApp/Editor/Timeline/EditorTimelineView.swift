@@ -1025,6 +1025,11 @@ struct EditorTimelineView: View {
             GeometryReader { geometry in
                 let viewportWidth = max(geometry.size.width - presentedLabelWidth, 1)
                 let contentWidth = viewportWidth * CGFloat(timelineZoom)
+                // Freeze timeline canvas width during animated window zoom /
+                // workspace reflow so 50+ subtitles and clips don't re-layout
+                // on every intermediate animation tick.
+                let renderedContentWidth = (isLayoutTransitioning && timelineContentWidth > 1)
+                    ? timelineContentWidth : contentWidth
 
                 ScrollView(.vertical, showsIndicators: true) {
                 HStack(alignment: .top, spacing: 0) {
@@ -1033,14 +1038,14 @@ struct EditorTimelineView: View {
 
                     NativeEditorTimelineScrollView(
                         playbackController: playbackController,
-                        documentWidth: contentWidth,
+                        documentWidth: renderedContentWidth,
                         documentHeight: timelineDocumentHeight,
                         onResolve: { resolved in
                             guard timelineScrollView !== resolved else { return }
                             timelineScrollView = resolved
                             installTimelineBoundsObservation(on: resolved)
                         },
-                        content: timelineCanvas(width: contentWidth, duration: duration)
+                        content: timelineCanvas(width: renderedContentWidth, duration: duration)
                             .allowsHitTesting(!isLayoutTransitioning)
                     )
                     .onContinuousHover(coordinateSpace: .local) { phase in
@@ -1059,7 +1064,7 @@ struct EditorTimelineView: View {
                         part: .knob,
                         scrollView: timelineScrollView,
                         leadingInset: presentedLabelWidth,
-                        documentWidth: contentWidth,
+                        documentWidth: renderedContentWidth,
                         isEmphasized: gestureOwnership.activeIntent == .scrub
                     )
                     .frame(height: timelineCanvasHeight)
@@ -1068,7 +1073,13 @@ struct EditorTimelineView: View {
                 }
                 .onAppear { timelineContentWidth = contentWidth }
                 .onChange(of: contentWidth) { _, newValue in
+                    guard !isLayoutTransitioning else { return }
                     timelineContentWidth = newValue
+                }
+                .onChange(of: isLayoutTransitioning) { _, transitioning in
+                    if !transitioning, timelineContentWidth != contentWidth {
+                        timelineContentWidth = contentWidth
+                    }
                 }
             }
             .frame(height: timelineViewportHeight)

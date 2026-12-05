@@ -8,16 +8,104 @@ enum AntigravityCLI {
         let name: String
     }
 
+    struct GroupedModel: Equatable, Sendable {
+        let slug: String
+        let name: String
+        let efforts: [String]
+        let defaultEffort: String
+        let variantSlugs: [String: String]
+    }
+
+    private static let effortOrder = ["minimal", "low", "medium", "high", "xhigh", "max"]
+
+    /// Collapses flat `(Low)/(Medium)/(High)/(XHigh)` Antigravity model rows
+    /// into one model entry with selectable effort variants, while preserving
+    /// non-effort models (such as `Orchestrator (Neon)`) untouched.
+    static func groupedModels(from models: [Model]) -> [GroupedModel] {
+        struct Bucket {
+            let baseName: String
+            var variants: [(effort: String, slug: String)] = []
+            var rawModel: Model?
+        }
+        var order: [String] = []
+        var buckets: [String: Bucket] = [:]
+
+        func parseEffortSuffix(_ name: String) -> (base: String, effort: String)? {
+            guard name.hasSuffix(")"),
+                  let open = name.lastIndex(of: "("),
+                  open > name.startIndex else { return nil }
+            let inside = name[name.index(after: open)..<name.index(before: name.endIndex)]
+                .trimmingCharacters(in: .whitespaces)
+                .lowercased()
+            guard effortOrder.contains(inside) else { return nil }
+            let base = name[..<open].trimmingCharacters(in: .whitespaces)
+            guard !base.isEmpty else { return nil }
+            return (base, inside)
+        }
+
+        for model in models {
+            if let parsed = parseEffortSuffix(model.name) {
+                let key = "family:\(parsed.base.lowercased())"
+                if buckets[key] == nil {
+                    order.append(key)
+                    buckets[key] = Bucket(baseName: parsed.base)
+                }
+                if !buckets[key]!.variants.contains(where: { $0.effort == parsed.effort }) {
+                    buckets[key]!.variants.append((parsed.effort, model.slug))
+                }
+            } else {
+                let key = "single:\(model.slug)"
+                if buckets[key] == nil {
+                    order.append(key)
+                    buckets[key] = Bucket(baseName: model.name, variants: [], rawModel: model)
+                }
+            }
+        }
+
+        return order.compactMap { key -> GroupedModel? in
+            guard let bucket = buckets[key] else { return nil }
+            if let raw = bucket.rawModel {
+                return GroupedModel(slug: raw.slug, name: raw.name, efforts: [], defaultEffort: "", variantSlugs: [:])
+            }
+            let sorted = bucket.variants.sorted { a, b in
+                (effortOrder.firstIndex(of: a.effort) ?? 99) < (effortOrder.firstIndex(of: b.effort) ?? 99)
+            }
+            let efforts = sorted.map(\.effort)
+            let defaultEffort = efforts.contains("medium") ? "medium"
+                : (efforts.contains("high") ? "high" : (efforts.first ?? ""))
+            let map = Dictionary(uniqueKeysWithValues: sorted.map { ($0.effort, $0.slug) })
+            if sorted.count == 1, let only = sorted.first {
+                return GroupedModel(
+                    slug: only.slug,
+                    name: "\(bucket.baseName) (\(only.effort.capitalized))",
+                    efforts: [],
+                    defaultEffort: "",
+                    variantSlugs: [:]
+                )
+            }
+            return GroupedModel(
+                slug: "family:\(bucket.baseName)",
+                name: bucket.baseName,
+                efforts: efforts,
+                defaultEffort: defaultEffort,
+                variantSlugs: map
+            )
+        }
+    }
+
     static func models(from output: String) -> [Model] {
         var seen = Set<String>()
+        let headerSlugs: Set<String> = ["slug", "id", "model", "name", "alias"]
         return output.components(separatedBy: .newlines).compactMap { raw in
             let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, !line.hasPrefix("-"), !line.hasPrefix("=") else { return nil }
             let separator = line.range(of: "\t")
                 ?? line.range(of: #"\s{2,}"#, options: .regularExpression)
             guard let separator else { return nil }
             let slug = String(line[..<separator.lowerBound])
             let name = line[separator.upperBound...].trimmingCharacters(in: .whitespaces)
-            guard slug.range(of: #"^[A-Za-z0-9][A-Za-z0-9._/-]*$"#, options: .regularExpression) != nil,
+            guard !headerSlugs.contains(slug.lowercased()),
+                  slug.range(of: #"^[A-Za-z0-9][A-Za-z0-9._/-]*$"#, options: .regularExpression) != nil,
                   !name.isEmpty, seen.insert(slug).inserted else { return nil }
             return Model(slug: slug, name: name)
         }

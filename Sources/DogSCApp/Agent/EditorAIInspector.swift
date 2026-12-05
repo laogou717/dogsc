@@ -23,94 +23,112 @@ struct EditorAIInspector: View {
     }
 }
 
-enum AgentCLI {
-    static let searchPath = [
-        "\(NSHomeDirectory())/.local/bin", "/opt/homebrew/bin", "/usr/local/bin",
-        "\(NSHomeDirectory())/.npm-global/bin", "\(NSHomeDirectory())/.bun/bin",
-        "\(NSHomeDirectory())/.volta/bin", "/usr/bin", "/bin",
-    ].joined(separator: ":")
+// MARK: - Brand Logos
 
-    /// Official Codex builds that ship inside OpenAI's desktop apps.
-    private static let bundledCodex = [
-        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
-        "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
-        "\(NSHomeDirectory())/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
-    ]
+/// Crisp pure-vector brand marks for the three built-in coding CLIs.
+struct AgentProviderLogo: View {
+    let provider: AgentChatModel.Provider
+    var size: CGFloat = 28
 
-    private final class Cache: @unchecked Sendable {
-        let lock = NSLock()
-        var resolved: [String: (path: String, version: String)?] = [:]
-    }
-    private static let cache = Cache()
-
-    static func path(for name: String) -> String? { resolve(name)?.path }
-
-    /// Cheap check for views: is any copy on disk? Never runs the tool, so it
-    /// is safe inside SwiftUI updates.
-    static func isInstalled(_ name: String) -> Bool {
-        cache.lock.lock()
-        if let hit = cache.resolved[name] { cache.lock.unlock(); return hit != nil }
-        cache.lock.unlock()
-        return candidates(for: name).contains { FileManager.default.isExecutableFile(atPath: $0) }
-    }
-
-    /// Finds every CLI's newest copy off the main thread, once.
-    static func prewarm(_ names: [String]) {
-        DispatchQueue.global(qos: .utility).async { for name in names { _ = resolve(name) } }
-    }
-
-    private static func candidates(for name: String) -> [String] {
-        var list = searchPath.split(separator: ":").map { "\($0)/\(name)" }
-        if name == "codex" { list += bundledCodex }
-        // DeepSeek Harness desktop ships its command inside the app.
-        if name == "dsh" {
-            list += ["/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
-                     "\(NSHomeDirectory())/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"]
-        }
-        return list
-    }
-
-    static func resolvedPath(for name: String) async -> String? {
-        await Task.detached(priority: .userInitiated) { path(for: name) }.value
-    }
-
-    /// Several copies of a CLI can be installed (npm, Homebrew, the one inside
-    /// the ChatGPT app). An outdated copy cannot use newer models, so always
-    /// pick the newest version found.
-    private static func resolve(_ name: String) -> (path: String, version: String)? {
-        cache.lock.lock()
-        if let hit = cache.resolved[name] { cache.lock.unlock(); return hit }
-        cache.lock.unlock()
-        var seen = Set<String>()
-        let found = candidates(for: name)
-            .filter { FileManager.default.isExecutableFile(atPath: $0) }
-            .filter { seen.insert(URL(fileURLWithPath: $0).resolvingSymlinksInPath().path).inserted }
-            .compactMap { path -> (path: String, version: String)? in
-                guard let version = versionString(of: path) else { return nil }
-                return (path, version)
+    var body: some View {
+        let iconSize = size * 0.56
+        Group {
+            switch provider {
+            case .codex:
+                CodexKnotShape()
+                    .stroke(EditorTheme.primaryText, style: StrokeStyle(lineWidth: max(1.2, size * 0.052), lineCap: .round, lineJoin: .round))
+                    .frame(width: iconSize, height: iconSize)
+            case .claude:
+                ClaudeStarburstShape()
+                    .fill(Color(red: 0.85, green: 0.46, blue: 0.31))
+                    .frame(width: iconSize, height: iconSize)
+            case .gemini:
+                AntigravityMarkShape()
+                    .stroke(Color(red: 0.26, green: 0.52, blue: 0.96), style: StrokeStyle(lineWidth: max(1.35, size * 0.062), lineCap: .round, lineJoin: .round))
+                    .frame(width: iconSize, height: iconSize)
             }
-            .max { compare($0.version, $1.version) }
-        cache.lock.lock(); cache.resolved[name] = found; cache.lock.unlock()
-        return found
-    }
-
-    private static func versionString(of path: String) -> String? {
-        let (status, text) = AgentCLICommand.run(path, ["--version"], timeout: 10)
-        guard status == 0 else { return nil }
-        return text.split(separator: " ").last.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-    }
-
-    /// Numeric comparison of the leading "major.minor.patch".
-    private static func compare(_ lhs: String, _ rhs: String) -> Bool {
-        func parts(_ v: String) -> [Int] {
-            v.split(separator: "-").first.map { $0.split(separator: ".").map { Int($0) ?? 0 } } ?? []
         }
-        let a = parts(lhs), b = parts(rhs)
-        for i in 0..<max(a.count, b.count) {
-            let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0
-            if x != y { return x < y }
+        .frame(width: size, height: size)
+        .background(
+            RoundedRectangle(cornerRadius: max(6, size * 0.25), style: .continuous)
+                .fill(EditorTheme.chrome(0.065))
+        )
+        .accessibilityHidden(true)
+    }
+}
+
+/// Six-petal geometric knot inspired by OpenAI / Codex.
+private struct CodexKnotShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let cx = rect.midX, cy = rect.midY
+        let r = min(rect.width, rect.height) * 0.44
+        let inner = r * 0.42
+        let loopW = r * 0.52
+        for i in 0..<6 {
+            let a = CGFloat(i) * (.pi / 3) - .pi / 2
+            let aNext = a + .pi / 3
+            let p0 = CGPoint(x: cx + cos(a) * inner, y: cy + sin(a) * inner)
+            let p1 = CGPoint(x: cx + cos(a) * r + cos(a + .pi / 2) * loopW * 0.38,
+                             y: cy + sin(a) * r + sin(a + .pi / 2) * loopW * 0.38)
+            let p2 = CGPoint(x: cx + cos(aNext) * r - cos(aNext + .pi / 2) * loopW * 0.38,
+                             y: cy + sin(aNext) * r - sin(aNext + .pi / 2) * loopW * 0.38)
+            let p3 = CGPoint(x: cx + cos(aNext) * inner, y: cy + sin(aNext) * inner)
+            path.move(to: p0)
+            path.addCurve(to: p3, control1: p1, control2: p2)
         }
-        return false
+        return path
+    }
+}
+
+/// Ten-ray starburst inspired by Claude.
+private struct ClaudeStarburstShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let cx = rect.midX, cy = rect.midY
+        let outer = min(rect.width, rect.height) * 0.49
+        let inner = outer * 0.24
+        let rays = 10
+        let halfStep = .pi / CGFloat(rays)
+        for i in 0..<rays {
+            let a = CGFloat(i) * (2 * .pi / CGFloat(rays)) - .pi / 2
+            let tip = i.isMultiple(of: 2) ? outer : outer * 0.82
+            let tipPt = CGPoint(x: cx + cos(a) * tip, y: cy + sin(a) * tip)
+            let valleyPt = CGPoint(x: cx + cos(a + halfStep) * inner, y: cy + sin(a + halfStep) * inner)
+            if i == 0 {
+                path.move(to: tipPt)
+            } else {
+                path.addLine(to: tipPt)
+            }
+            path.addLine(to: valleyPt)
+        }
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// Ascending delta arch with orbital horizon inspired by Google Antigravity.
+private struct AntigravityMarkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let w = rect.width, h = rect.height
+        // Rising A-arch
+        path.move(to: CGPoint(x: rect.minX + w * 0.14, y: rect.maxY - h * 0.14))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.midX, y: rect.minY + h * 0.12),
+            control: CGPoint(x: rect.minX + w * 0.34, y: rect.minY + h * 0.30)
+        )
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX - w * 0.14, y: rect.maxY - h * 0.14),
+            control: CGPoint(x: rect.maxX - w * 0.34, y: rect.minY + h * 0.30)
+        )
+        // Curved orbital crossbar
+        path.move(to: CGPoint(x: rect.minX + w * 0.24, y: rect.maxY - h * 0.34))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX - w * 0.24, y: rect.maxY - h * 0.34),
+            control: CGPoint(x: rect.midX, y: rect.maxY - h * 0.48)
+        )
+        return path
     }
 }
 
@@ -118,18 +136,19 @@ enum AgentCLI {
 
 private struct AgentSetupView: View {
     @ObservedObject var chat: AgentChatModel
-    @State private var showsAPIForm = false
-    @State private var apiKey = ""
-    @State private var copied = false
+    @ObservedObject private var cliStatus = AgentCLIStatusStore.shared
+    @State private var copiedPrompt = false
+
+    private static let providers: [AgentChatModel.Provider] = [.codex, .claude, .gemini]
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 22) {
+            VStack(spacing: 18) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(appLocalized("AI 助手"))
                         .font(EditorTypography.pageTitle)
                         .foregroundStyle(EditorTheme.primaryText)
-                    Text(appLocalized("连接后可以用文字让它剪辑、加字幕、做动效。"))
+                    Text(appLocalized("选择一个本地 AI 助手开始剪辑、加字幕或做动效。"))
                         .font(EditorTypography.helper)
                         .foregroundStyle(EditorTheme.secondaryText)
                 }
@@ -137,228 +156,220 @@ private struct AgentSetupView: View {
                 .padding(.top, 6)
 
                 VStack(spacing: 0) {
-                    ForEach([AgentChatModel.Provider.codex, .claude, .gemini, .kimi]) { candidate in
+                    ForEach(Array(Self.providers.enumerated()), id: \.element.id) { index, candidate in
                         cliRow(candidate)
-                        Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.leading, 44)
+                        if index < Self.providers.count - 1 {
+                            Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.leading, 48)
+                        }
                     }
-                    apiRow
                 }
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(EditorTheme.groupSurface))
 
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(AgentChatModel.installInstructions, forType: .string)
-                    withAnimation(.easeOut(duration: 0.15)) { copied = true }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { withAnimation { copied = false } }
-                } label: {
-                    HStack(spacing: 5) {
-                        EditorSymbol(copied ? "checkmark" : "arrow.up.forward.app", size: 10)
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(appLocalized(copied ? "已复制，发给你的 AI 工具即可" : "在其他工具中使用（如 Claude Code 或 Codex 等）"))
-                            .font(.appUI(size: 11))
-                    }
-                    .foregroundStyle(EditorTheme.secondaryText)
-                    .contentShape(Rectangle())
+                if let notice = cliStatus.statusNotice {
+                    Text(notice)
+                        .font(.appUI(size: 11.5))
+                        .foregroundStyle(EditorTheme.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.plain)
-                .help(appLocalized("复制一段安装说明，发给你的 AI 工具，它会自己装好 DogSC 的技能"))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(appLocalized("在其他 AI 工具中使用 DogSC"))
+                        .font(.appUI(size: 11.5, weight: .medium))
+                        .foregroundStyle(EditorTheme.tertiaryText)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(AgentChatModel.installInstructions, forType: .string)
+                        withAnimation(.easeOut(duration: 0.15)) { copiedPrompt = true }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { withAnimation { copiedPrompt = false } }
+                    } label: {
+                        HStack(spacing: 5) {
+                            EditorSymbol(copiedPrompt ? "checkmark" : "doc.on.doc", size: 10.5)
+                            Text(appLocalized(copiedPrompt ? "已复制接入提示词" : "复制给其他 AI 的接入提示词"))
+                        }
+                        .font(.appUI(size: 11.5))
+                        .foregroundStyle(EditorTheme.secondaryText)
+                        .padding(.horizontal, 10).frame(height: 28)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(EditorTheme.groupSurface))
+                    }
+                    .buttonStyle(.plain)
+                    .help(appLocalized("发送给 Cursor、Claude Desktop、OpenCode 等支持 MCP 的 AI 即可自动配置"))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 14)
         }
         .scrollIndicators(.never)
+        .onAppear {
+            cliStatus.refresh(forceLocal: false, checkRemote: false)
+            for candidate in Self.providers where chat.isAvailable(candidate) && chat.account(for: candidate) == .unknown {
+                chat.refreshAccount(candidate)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            cliStatus.refresh(forceLocal: true, checkRemote: false)
+            for candidate in Self.providers where chat.isAvailable(candidate) {
+                let account = chat.account(for: candidate)
+                if account == .signingIn || account == .unknown {
+                    chat.refreshAccount(candidate)
+                }
+            }
+        }
     }
 
-    private func optionIcon(_ symbol: String) -> some View {
-        EditorSymbol(symbol, size: 12)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(EditorTheme.primaryText)
-            .frame(width: 28, height: 28)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(EditorTheme.chrome(0.07)))
-    }
-
-    private func pill(_ title: String, action: @escaping () -> Void) -> some View {
+    private func pill(_ title: String, filled: Bool = true, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.appUI(size: 11, weight: .semibold))
-                .foregroundStyle(EditorTheme.onAccentFill)
-                .padding(.horizontal, 12)
+                .foregroundStyle(filled ? EditorTheme.onAccentFill : EditorTheme.secondaryText)
+                .padding(.horizontal, 10)
                 .frame(height: 26)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(EditorTheme.accent))
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(filled ? EditorTheme.accent : EditorTheme.chrome(0.07)))
         }
         .buttonStyle(.plain)
     }
 
-    /// One row per installed coding CLI: name, sign-in state, connect.
+    /// One row per supported coding CLI: brand logo, version, clear readiness dot, and in-app install/update/use actions.
     private func cliRow(_ candidate: AgentChatModel.Provider) -> some View {
-        let installed = chat.isAvailable(candidate)
+        let executable = candidate.executable
+        let info = cliStatus.info(for: executable)
+        let actionState = cliStatus.actionState(for: executable)
+        let installed = info.isInstalled || chat.isAvailable(candidate)
         let account = chat.account(for: candidate)
-        return HStack(spacing: 10) {
-            optionIcon("terminal")
-            VStack(alignment: .leading, spacing: 1) {
-                Text(candidate.title)
-                    .font(.appUI(size: 13, weight: .semibold))
-                    .foregroundStyle(EditorTheme.primaryText)
-                Text(cliStatus(candidate, installed: installed, account: account))
-                    .font(.appUI(size: 11))
-                    .foregroundStyle(EditorTheme.secondaryText)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            if installed {
-                switch account {
-                case .signedIn: pill(appLocalized("连接")) { chat.connect(candidate) }
-                case .signedOut: pill(appLocalized("登录")) { chat.signIn(candidate) }
-                case .signingIn: pill(appLocalized("已登录")) { chat.refreshAccount(candidate) }
-                case .checking, .unknown: ProgressView().controlSize(.small)
+        let dotColor = cliDotColor(installed: installed, account: account, actionState: actionState)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                AgentProviderLogo(provider: candidate, size: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(candidate.title)
+                            .font(.appUI(size: 13, weight: .semibold))
+                            .foregroundStyle(EditorTheme.primaryText)
+                        if let version = info.installedVersion {
+                            Text("v\(version)")
+                                .font(.appUI(size: 10.5).monospacedDigit())
+                                .foregroundStyle(info.hasUpdate ? EditorTheme.accent : EditorTheme.tertiaryText)
+                        }
+                    }
+                    HStack(spacing: 5) {
+                        Circle().fill(dotColor).frame(width: 6, height: 6)
+                        Text(cliStatusText(candidate, installed: installed, info: info, account: account, actionState: actionState))
+                            .font(.appUI(size: 11))
+                            .foregroundStyle(EditorTheme.secondaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
+                Spacer(minLength: 4)
+                cliActionButtons(candidate, installed: installed, info: info, account: account, actionState: actionState)
+            }
+            if case .failed(let message, let command) = actionState {
+                HStack(spacing: 6) {
+                    Text(message)
+                        .font(.appUI(size: 10.5))
+                        .foregroundStyle(EditorTheme.amberAccent)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button(appLocalized("复制命令")) {
+                        cliStatus.copyCommand(command)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.appUI(size: 10.5, weight: .medium))
+                    .foregroundStyle(EditorTheme.accent)
+                }
+                .padding(.leading, 38)
             }
         }
         .padding(10)
-        .opacity(installed ? 1 : 0.5)
         .onAppear { if installed, account == .unknown { chat.refreshAccount(candidate) } }
     }
 
-    private func cliStatus(_ candidate: AgentChatModel.Provider, installed: Bool, account: AgentChatModel.CodexAccount) -> String {
-        guard installed else { return appLocalized("未安装") }
-        switch account {
-        case .signedIn:
-            switch candidate {
-            case .codex: return appLocalized("你的 ChatGPT 账号")
-            case .claude: return appLocalized("你的 Claude 账号或 API Key")
-            case .gemini: return appLocalized("你的 Google 账号")
-            case .kimi: return appLocalized("你的 Kimi 账号")
-            case .api: return ""
-            }
-        case .signedOut: return appLocalized("未登录")
-        case .signingIn: return candidate == .codex ? appLocalized("在浏览器中完成登录") : appLocalized("在终端中完成登录后点“已登录”")
-        case .checking, .unknown: return appLocalized("检查中…")
-        }
-    }
-
-    private var apiRow: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                optionIcon("key")
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(appLocalized("API Key"))
-                        .font(.appUI(size: 13, weight: .semibold))
-                        .foregroundStyle(EditorTheme.primaryText)
-                    Text(appLocalized("OpenAI 兼容接口"))
-                        .font(.appUI(size: 11))
-                        .foregroundStyle(EditorTheme.secondaryText)
-                }
-                Spacer(minLength: 0)
-                EditorSymbol("chevron.down", size: 10)
-                    .font(.system(size: 10, weight: .semibold))
+    @ViewBuilder
+    private func cliActionButtons(_ candidate: AgentChatModel.Provider, installed: Bool,
+                                  info: AgentCLIStatusStore.Info, account: AgentChatModel.CodexAccount,
+                                  actionState: AgentCLIStatusStore.ActionState) -> some View {
+        let executable = candidate.executable
+        if case .running(let label, _) = actionState {
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text(label)
+                    .font(.appUI(size: 11, weight: .medium))
                     .foregroundStyle(EditorTheme.secondaryText)
-                    .rotationEffect(.degrees(showsAPIForm ? 180 : 0))
             }
-            .padding(10)
-            .contentShape(Rectangle())
-            .onTapGesture { withAnimation(.snappy(duration: 0.22)) { showsAPIForm.toggle() } }
-            if showsAPIForm {
-                VStack(spacing: 0) {
-                    field(appLocalized("地址"), text: $chat.apiBaseURL, secure: false)
-                    field(appLocalized("Key"), text: $apiKey, secure: true,
-                          placeholder: chat.hasStoredKey ? appLocalized("已保存") : "sk-…")
-                    apiModelField
-                    HStack {
-                        Spacer()
-                        pill(appLocalized("连接")) {
-                            chat.connect(.api, apiKey: apiKey)
-                            apiKey = ""
-                        }
-                        .disabled(apiKey.isEmpty && !chat.hasStoredKey)
-                        .opacity(apiKey.isEmpty && !chat.hasStoredKey ? 0.4 : 1)
-                    }
-                    .padding(10)
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(EditorTheme.chrome(0.06)))
+        } else if !installed {
+            let isDownload: Bool = {
+                if case .openURL = AgentCLI.installPlan(for: executable) { return true }
+                return false
+            }()
+            pill(appLocalized(isDownload ? "下载" : "安装"), filled: false) {
+                cliStatus.install(executable)
+            }
+        } else {
+            if info.hasUpdate {
+                pill(appLocalized("更新"), filled: false) {
+                    cliStatus.update(executable)
                 }
-                .transition(.opacity)
+            }
+            switch account {
+            case .signedIn: pill(appLocalized("使用")) { chat.connect(candidate) }
+            case .signedOut: pill(appLocalized("登录"), filled: false) { chat.signIn(candidate) }
+            case .signingIn: pill(appLocalized("已登录")) { chat.refreshAccount(candidate) }
+            case .checking, .unknown: ProgressView().controlSize(.small)
             }
         }
     }
 
-    /// The models the endpoint offers, read with the key; typing a name
-    /// stays possible for endpoints that do not list models.
-    private var apiModelField: some View {
-        HStack(spacing: 10) {
-            Text(appLocalized("模型"))
-                .font(.appUI(size: 11))
-                .foregroundStyle(EditorTheme.secondaryText)
-                .frame(width: 36, alignment: .leading)
-            if chat.apiModels.isEmpty {
-                TextField("gpt-4.1", text: $chat.apiModel)
-                    .textFieldStyle(.plain)
-                    .font(.appUI(size: 12))
-            } else {
-                Menu {
-                    ForEach(chat.apiModels, id: \.self) { model in
-                        Button(model) { chat.apiModel = model }
-                    }
-                } label: {
-                    Text(chat.apiModel).font(.appUI(size: 12)).foregroundStyle(EditorTheme.primaryText)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                Spacer(minLength: 0)
-            }
-            Spacer(minLength: 0)
-            Button {
-                chat.loadAPIModels(apiKey: apiKey)
-            } label: {
-                if chat.apiModelsState == .checking {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Text(appLocalized(chat.apiModels.isEmpty ? "读取列表" : "刷新"))
-                        .font(.appUI(size: 11))
-                        .foregroundStyle(EditorTheme.secondaryText)
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(apiKey.isEmpty && !chat.hasStoredKey)
-            .help(appLocalized("用这个 Key 读取接口提供的模型"))
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 32)
-        .overlay(alignment: .top) { Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.leading, 12) }
-        .onAppear { if chat.apiModels.isEmpty, chat.hasStoredKey { chat.loadAPIModels() } }
-        .onChange(of: apiKey) { _, key in
-            if key.count > 20 { chat.loadAPIModels(apiKey: key) }
+    private func cliDotColor(installed: Bool, account: AgentChatModel.CodexAccount,
+                             actionState: AgentCLIStatusStore.ActionState) -> Color {
+        if case .failed = actionState { return EditorTheme.amberAccent }
+        if actionState.isRunning { return EditorTheme.accent }
+        guard installed else { return EditorTheme.tertiaryText.opacity(0.45) }
+        switch account {
+        case .signedIn: return EditorTheme.success
+        case .signedOut: return EditorTheme.amberAccent
+        case .signingIn, .checking, .unknown: return EditorTheme.tertiaryText
         }
     }
 
-    private func field(_ title: String, text: Binding<String>, secure: Bool, placeholder: String? = nil) -> some View {
-        HStack(spacing: 10) {
-            Text(title)
-                .font(.appUI(size: 11))
-                .foregroundStyle(EditorTheme.secondaryText)
-                .frame(width: 36, alignment: .leading)
-            Group {
-                if secure {
-                    SecureField(placeholder ?? title, text: text)
-                } else {
-                    TextField(placeholder ?? title, text: text)
-                }
-            }
-            .textFieldStyle(.plain)
-            .font(.appUI(size: 12))
+    private func cliStatusText(_ candidate: AgentChatModel.Provider, installed: Bool,
+                               info: AgentCLIStatusStore.Info, account: AgentChatModel.CodexAccount,
+                               actionState: AgentCLIStatusStore.ActionState) -> String {
+        if case .running(_, let progress) = actionState {
+            return progress ?? appLocalized("正在后台执行，完成后自动刷新…")
         }
-        .padding(.horizontal, 12)
-        .frame(height: 32)
-        .overlay(alignment: .top) { Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.leading, 12) }
+        if case .failed = actionState {
+            return appLocalized("执行失败")
+        }
+        guard installed else {
+            if case .openURL = AgentCLI.installPlan(for: candidate.executable) {
+                return appLocalized("未安装 · 点击前往下载")
+            }
+            return appLocalized("未安装 · 点击一键安装")
+        }
+        if info.hasUpdate, let latest = info.latestVersion {
+            return String(format: appLocalized("已就绪 · 有新版 v%@"), latest)
+        }
+        switch account {
+        case .signedIn: return appLocalized("已登录 · 可直接使用")
+        case .signedOut: return appLocalized("已安装 · 未登录")
+        case .signingIn: return candidate == .codex ? appLocalized("在浏览器中完成登录") : appLocalized("完成后点“已登录”")
+        case .checking, .unknown: return appLocalized("检查登录状态…")
+        }
     }
 }
 
 // MARK: - Conversation
 
 /// EDT-064: the conversation, Claude-style. The user's words sit in a light
-/// bubble on the right; the assistant writes plain prose. Each turn's edits
-/// form one step list, and a finished turn ends in a result card that says
-/// what changed and can play it or put it all back.
+/// bubble on the right; the assistant writes formatted Markdown prose. Each
+/// turn's edits form one step list, and a finished turn ends in a result card
+/// that says what changed and can play it or put it all back.
 private struct AgentConversationView: View {
     @ObservedObject var chat: AgentChatModel
-    @State private var draft = ""
     @State private var showsModelSettings = false
     @State private var showsHistory = false
     @State private var followsLatest = true
@@ -366,7 +377,6 @@ private struct AgentConversationView: View {
     @State private var viewportHeight: CGFloat = 0
     @State private var followLatestUpdate = EditorMainAction()
     @State private var scrollFollow = AIConversationFollowState()
-    @FocusState private var composerFocused: Bool
 
     private let suggestions: [(icon: AppLineIcon.Kind, text: String, prompt: String?)] = [
         (.list, "生成中英双语字幕", nil),
@@ -375,6 +385,10 @@ private struct AgentConversationView: View {
         (.scissors, "智能剪辑", "帮我智能剪辑这个项目。"),
     ]
 
+    private var threadResetKey: String {
+        "\(AgentBridgeServer.shared.workspaceURL?.path ?? "")::\(chat.currentThreadID ?? "")"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if !chat.messages.isEmpty { threadHeader }
@@ -382,8 +396,16 @@ private struct AgentConversationView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         ForEach(chat.messages) { message in
-                            MessageRow(chat: chat, message: message, isRunning: chat.isRunning, provider: chat.provider,
-                                switchableProviders: message.role == .error ? chat.switchableProviders : [], onDismiss: { chat.dismiss(message.id) }) { action in
+                            MessageRow(
+                                chat: chat,
+                                message: message,
+                                isRunning: chat.isRunning,
+                                isStreaming: chat.streamingMessageID == message.id,
+                                canRevert: message.role == .result ? chat.canRevert(message) : false,
+                                provider: chat.provider,
+                                switchableProviders: message.role == .error ? chat.switchableProviders : [],
+                                onDismiss: { chat.dismiss(message.id) }
+                            ) { action in
                                 switch action {
                                 case .signIn: if let provider = chat.provider { chat.signIn(provider) }
                                 case .chooseModel, .switchProvider: showsModelSettings = true
@@ -449,7 +471,7 @@ private struct AgentConversationView: View {
                         .padding(.bottom, 8)
                     }
                 }
-                .onChange(of: chat.currentThreadID) { _, _ in
+                .onChange(of: threadResetKey) { _, _ in
                     scrollFollow.reset()
                     followsLatest = true
                     hasNewOutput = false
@@ -460,16 +482,13 @@ private struct AgentConversationView: View {
                 }
                 .onChange(of: chat.messagesRevision) { _, _ in
                     guard followsLatest else { hasNewOutput = true; return }
-                    // Streaming produces many updates. Do not restart a scroll
-                    // animation for every token or drag readers out of history.
                     followLatestUpdate.submit {
                         guard followsLatest else { return }
                         proxy.scrollTo("ai-bottom", anchor: .bottom)
                     }
                 }
-
             }
-            composer
+            AgentComposerView(chat: chat, showsModelSettings: $showsModelSettings)
         }
         // History drops down from the header inside the panel, like a menu.
         .overlay(alignment: .topTrailing) {
@@ -483,6 +502,7 @@ private struct AgentConversationView: View {
                     .padding(.top, 40).padding(.horizontal, 8)
                     .transition(.opacity.combined(with: .offset(y: -6)))
                 }
+                .focusable(false)
                 .onExitCommand { withAnimation(SpringMotion.panel) { showsHistory = false } }
             }
         }
@@ -515,14 +535,17 @@ private struct AgentConversationView: View {
                 Button(appLocalized("打开 AI 工作区")) {
                     if let url = AgentBridgeServer.shared.workspaceURL { NSWorkspace.shared.open(url) }
                 }
-                Button(appLocalized("复制给其他 AI 工具的安装说明")) {
+                Button(appLocalized("复制给其他 AI 的接入提示词")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(AgentChatModel.installInstructions, forType: .string)
                 }
                 Divider()
-                Button(appLocalized("更换 AI")) { chat.disconnect() }
-                if chat.provider == .api {
-                    Button(appLocalized("删除保存的 API Key"), role: .destructive) { chat.forgetKey() }
+                if !chat.messages.isEmpty {
+                    Button(appLocalized("清空当前对话")) { chat.clear() }
+                        .disabled(chat.isRunning)
+                }
+                Button(appLocalized("AI 助手设置…")) {
+                    AppSettingsWindowController.shared.show(section: .ai)
                 }
             } label: {
                 EditorSymbol("ellipsis", size: 13)
@@ -587,9 +610,28 @@ private struct AgentConversationView: View {
         .padding(.leading, 14).padding(.trailing, 8).padding(.bottom, 16)
         .padding(.top, 6)
     }
+}
+
+// MARK: - Isolated Composer (owns draft state so typing never rebuilds the chat list)
+
+private struct AgentComposerView: View {
+    @ObservedObject var chat: AgentChatModel
+    @Binding var showsModelSettings: Bool
+    @State private var draft = ""
+    @FocusState private var composerFocused: Bool
 
     private var canSend: Bool {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.pendingAttachments.isEmpty
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            queueBar
+            composerBox
+        }
+        .animation(SpringMotion.panel, value: chat.queued)
+        .onChange(of: chat.currentThreadID) { _, _ in draft = "" }
+        .onDisappear { composerFocused = false }
     }
 
     private func pickAttachments() {
@@ -601,14 +643,6 @@ private struct AgentConversationView: View {
         }) { urls in
             if let urls { chat.attach(urls) }
         }
-    }
-
-    private var composer: some View {
-        VStack(spacing: 0) {
-            queueBar
-            composerBox
-        }
-        .animation(SpringMotion.panel, value: chat.queued)
     }
 
     private var composerBox: some View {
@@ -647,7 +681,10 @@ private struct AgentConversationView: View {
                 }
                 Spacer(minLength: 4)
                 modelButton
-                sendButton
+                if chat.isRunning && canSend {
+                    stopButton
+                }
+                primaryActionButton
             }
         }
         .padding(8)
@@ -682,28 +719,46 @@ private struct AgentConversationView: View {
         }
         .buttonStyle(AIPressStyle())
         .help(chat.modelLabel)
-        .editorContentSizedPopover(isPresented: $showsModelSettings, width: 300) {
+        .editorContentSizedPopover(isPresented: $showsModelSettings, width: 310) {
             ComposerModelPopover(chat: chat)
         }
     }
 
     private var modelButtonTitle: String {
-        switch chat.provider {
-        case .codex, .claude, .gemini, .kimi:
-            guard let model = chat.selectedCLIModel else { return chat.provider?.title ?? appLocalized("模型") }
-            return chat.effortLabel.isEmpty ? model.name : model.name + " · " + chat.effortLabel
-        case .api: return chat.apiModel
-        case nil: return ""
-        }
+        guard let model = chat.selectedCLIModel else { return chat.provider?.title ?? appLocalized("模型") }
+        return chat.effortLabel.isEmpty ? model.name : model.name + " · " + chat.effortLabel
     }
 
-    private var sendButton: some View {
+    /// Dedicated Stop button shown alongside Queue/Send whenever a turn is running
+    /// and the user has started typing a follow-up draft.
+    private var stopButton: some View {
+        Button { chat.stop() } label: {
+            ZStack {
+                if chat.isStopping {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(EditorTheme.destructiveText)
+                        .frame(width: 9, height: 9)
+                }
+            }
+            .frame(width: 28, height: 30)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(EditorTheme.destructiveText.opacity(0.12)))
+        }
+        .buttonStyle(AIPressStyle())
+        .disabled(chat.isStopping)
+        .help(appLocalized(chat.isStopping ? "正在停止…" : "停止当前任务"))
+        .accessibilityLabel(appLocalized("停止"))
+    }
+
+    private var primaryActionButton: some View {
         let stops = chat.isRunning && !canSend
         return Button {
             stops ? chat.stop() : submit()
         } label: {
             ZStack {
-                if chat.isStopping {
+                if chat.isStopping && stops {
                     ProgressView().controlSize(.mini).tint(EditorTheme.onAccentFill)
                 } else if stops {
                     RoundedRectangle(cornerRadius: 2, style: .continuous).frame(width: 10, height: 10)
@@ -728,8 +783,6 @@ private struct AgentConversationView: View {
         draft = ""
     }
 
-    /// Messages typed during a run wait here: send now (interrupting, the
-    /// work so far is kept) or let them go out when the turn ends.
     @ViewBuilder
     private var queueBar: some View {
         if !chat.queued.isEmpty {
@@ -762,15 +815,20 @@ private struct AgentConversationView: View {
     }
 }
 
+// MARK: - Message Rows
+
 private struct MessageRow: View, @MainActor Equatable {
     let chat: AgentChatModel
     let message: AgentChatModel.Message
     let isRunning: Bool
+    let isStreaming: Bool
+    let canRevert: Bool
     let provider: AgentChatModel.Provider?
     let switchableProviders: [AgentChatModel.Provider]
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.chat === rhs.chat && lhs.message == rhs.message && lhs.isRunning == rhs.isRunning
+            && lhs.isStreaming == rhs.isStreaming && lhs.canRevert == rhs.canRevert
             && lhs.provider == rhs.provider && lhs.switchableProviders == rhs.switchableProviders
     }
 
@@ -778,7 +836,7 @@ private struct MessageRow: View, @MainActor Equatable {
     let onAction: (AgentChatModel.Message.Action) -> Void
     @State private var showsDetail = false
     @State private var stepsExpanded = false
-    @State private var stepContentHeight: CGFloat = 44
+    @State private var showAllStepGroups = false
     @State private var copied = false
 
     var body: some View {
@@ -786,8 +844,9 @@ private struct MessageRow: View, @MainActor Equatable {
         case .user: userTurn
         case .assistant: assistantText
         case .activity:
-            // A stop the user asked for is a quiet note, not a success tick.
-            let neutral = message.text == appLocalized("已停止") || message.text == appLocalized("已打断，继续处理你的新消息")
+            let neutral = message.isProviderSwitch == true
+                || message.text == appLocalized("已停止")
+                || message.text == appLocalized("已打断，继续处理你的新消息")
                 || message.text.hasPrefix(appLocalized("已切换到"))
             HStack(spacing: 6) {
                 if neutral {
@@ -827,11 +886,7 @@ private struct MessageRow: View, @MainActor Equatable {
 
     private var assistantText: some View {
         VStack(alignment: .leading, spacing: 6) {
-            // Parsed here, not through LocalizedStringKey: with the app in
-            // Chinese that path lays text out with extra space after every
-            // full-width comma and colon.
-            AIFoldableText(text: message.text, markdown: true, isStreaming: isRunning && message.meta == nil)
-                // A comfortable line when the panel is dragged wide.
+            AgentMarkdownView(text: message.text, isStreaming: isStreaming)
                 .frame(maxWidth: 620, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let meta = message.meta {
@@ -861,10 +916,13 @@ private struct MessageRow: View, @MainActor Equatable {
         }
     }
 
-    /// The turn's edits, one row each. A row that touched the timeline can
-    /// move the playhead there.
+    /// The turn's edits, one row each without a nested ScrollView that would
+    /// hijack trackpad scrolling from the outer conversation list.
     private var stepList: some View {
         let steps = message.steps ?? []
+        let groups = AgentStepGroup.collect(steps)
+        let cap = 12
+        let visibleGroups = showAllStepGroups || groups.count <= cap ? groups : Array(groups.prefix(cap))
         return VStack(spacing: 0) {
             Button {
                 withAnimation(.easeOut(duration: 0.16)) { stepsExpanded.toggle() }
@@ -886,20 +944,26 @@ private struct MessageRow: View, @MainActor Equatable {
             }
             .buttonStyle(.plain)
             if stepsExpanded {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(AgentStepGroup.collect(steps)) { group in
-                            Rectangle().fill(EditorTheme.hairline).frame(height: 1)
-                            AIStepGroupRow(group: group, onLocate: chat.locate)
-                        }
+                VStack(spacing: 0) {
+                    ForEach(visibleGroups) { group in
+                        Rectangle().fill(EditorTheme.hairline).frame(height: 1)
+                        AIStepGroupRow(group: group, onLocate: chat.locate)
                     }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        if abs(stepContentHeight - height) > 1 { stepContentHeight = height }
+                    if !showAllStepGroups && groups.count > cap {
+                        Rectangle().fill(EditorTheme.hairline).frame(height: 1)
+                        Button {
+                            showAllStepGroups = true
+                        } label: {
+                            Text(String(format: appLocalized("展开其余 %lld 项"), Int64(groups.count - cap)))
+                                .font(.appUI(size: 12))
+                                .foregroundStyle(EditorTheme.accent)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .scrollIndicators(.visible)
-                .frame(height: min(340, max(44, stepContentHeight)))
-
             }
         }
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(EditorTheme.panelRaised))
@@ -907,7 +971,7 @@ private struct MessageRow: View, @MainActor Equatable {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    /// What the turn changed, with play and undo.
+    /// What the turn changed, with play and live-verified undo.
     private var resultCard: some View {
         let reverted = message.reverted == true
         return VStack(alignment: .leading, spacing: 8) {
@@ -937,8 +1001,11 @@ private struct MessageRow: View, @MainActor Equatable {
                         }
                         .buttonStyle(AISmallButtonStyle(filled: true))
                     }
-                    Button(appLocalized("撤销全部")) { chat.revert(message.id) }
-                        .buttonStyle(AISmallButtonStyle(filled: false))
+                    if canRevert {
+                        Button(appLocalized("撤销全部")) { chat.revert(message.id) }
+                            .buttonStyle(AISmallButtonStyle(filled: false))
+                            .disabled(isRunning)
+                    }
                 }
             }
         }
@@ -950,8 +1017,11 @@ private struct MessageRow: View, @MainActor Equatable {
 
     private var firstStepTime: Double? {
         guard let turn = message.turn else { return nil }
-        return chat.messages.first { $0.role == .steps && $0.turn == turn }?
-            .steps?.compactMap(\.time).min()
+        return chat.messages
+            .filter { $0.role == .steps && $0.turn == turn }
+            .flatMap { $0.steps ?? [] }
+            .compactMap(\.time)
+            .min()
     }
 
     private var errorCard: some View {
@@ -969,15 +1039,14 @@ private struct MessageRow: View, @MainActor Equatable {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 if message.action == .switchProvider {
-                    // Quota used up: the same request on another AI, same conversation.
                     let others = switchableProviders.filter { $0 != provider }
                     if others.isEmpty {
                         Button(appLocalized("换一个模型")) { onAction(.chooseModel) }
                             .buttonStyle(AISmallButtonStyle(filled: true))
                     } else {
                         Menu {
-                            ForEach(others) { provider in
-                                Button(provider.title) { chat.continueElsewhere(provider, from: message.id) }
+                            ForEach(others) { candidate in
+                                Button(candidate.title) { chat.continueElsewhere(candidate, from: message.id) }
                             }
                         } label: {
                             Text(appLocalized("换个 AI 继续"))
@@ -1220,9 +1289,14 @@ struct LiveActivityRow: View {
 private struct StepThumbnail: View {
     let path: String
     @State private var image: NSImage?
+
+    init(path: String) {
+        self.path = path
+        self._image = State(initialValue: AttachmentThumbnails.cached(path))
+    }
+
     var body: some View {
         ZStack {
-            // A checker-free dark ground so transparent overlays read.
             Color(white: 0.16)
             if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) }
         }
@@ -1232,7 +1306,9 @@ private struct StepThumbnail: View {
         .contentShape(Rectangle())
         .onTapGesture { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
         .help(URL(fileURLWithPath: path).lastPathComponent)
-        .task(id: path) { image = await AttachmentThumbnails.load(path) }
+        .task(id: path) {
+            if image == nil { image = await AttachmentThumbnails.load(path) }
+        }
     }
 }
 
@@ -1243,6 +1319,12 @@ private struct SentImage: View {
     let attachment: AgentChatModel.Attachment
     let size: CGSize
     @State private var image: NSImage?
+
+    init(attachment: AgentChatModel.Attachment, size: CGSize) {
+        self.attachment = attachment
+        self.size = size
+        self._image = State(initialValue: AttachmentThumbnails.cached(attachment.path))
+    }
 
     var body: some View {
         ZStack {
@@ -1255,26 +1337,44 @@ private struct SentImage: View {
         .contentShape(Rectangle())
         .onTapGesture { NSWorkspace.shared.open(URL(fileURLWithPath: attachment.path)) }
         .help(attachment.name)
-        .task(id: attachment.path) { image = await AttachmentThumbnails.load(attachment.path) }
+        .task(id: attachment.path) {
+            if image == nil { image = await AttachmentThumbnails.load(attachment.path) }
+        }
     }
 }
 
-/// A text file the user sent: name and size.
+/// A text file the user sent: name and precomputed size (zero main-thread I/O).
 private struct FileChip: View {
     let attachment: AgentChatModel.Attachment
+    @State private var sizeLabel: String
+
+    init(attachment: AgentChatModel.Attachment) {
+        self.attachment = attachment
+        if let bytes = attachment.byteSize {
+            self._sizeLabel = State(initialValue: ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))
+        } else {
+            self._sizeLabel = State(initialValue: "")
+        }
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             AppLineIcon(kind: .list, size: 13).foregroundStyle(EditorTheme.secondaryText)
             Text(attachment.name).font(.appUI(size: 13)).lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(EditorTheme.primaryText)
-            Text(AttachmentThumbnails.sizeText(attachment.path))
-                .font(.appUI(size: 12)).foregroundStyle(EditorTheme.tertiaryText)
+            if !sizeLabel.isEmpty {
+                Text(sizeLabel)
+                    .font(.appUI(size: 12)).foregroundStyle(EditorTheme.tertiaryText)
+            }
         }
         .padding(.horizontal, 10)
         .frame(height: 30)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(EditorTheme.panelRaised))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(EditorTheme.hairline, lineWidth: 1))
         .onTapGesture { NSWorkspace.shared.open(URL(fileURLWithPath: attachment.path)) }
+        .task(id: attachment.path) {
+            if sizeLabel.isEmpty { sizeLabel = await AttachmentThumbnails.sizeTextAsync(attachment.path) }
+        }
     }
 }
 
@@ -1283,6 +1383,18 @@ private struct PendingAttachmentTile: View {
     let attachment: AgentChatModel.Attachment
     let onRemove: () -> Void
     @State private var image: NSImage?
+    @State private var lineLabel: String
+
+    init(attachment: AgentChatModel.Attachment, onRemove: @escaping () -> Void) {
+        self.attachment = attachment
+        self.onRemove = onRemove
+        self._image = State(initialValue: attachment.kind == .image ? AttachmentThumbnails.cached(attachment.path) : nil)
+        if let lines = attachment.lineCount {
+            self._lineLabel = State(initialValue: String(format: appLocalized("%lld 行"), Int64(lines)))
+        } else {
+            self._lineLabel = State(initialValue: "")
+        }
+    }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -1301,8 +1413,10 @@ private struct PendingAttachmentTile: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(attachment.name).font(.appUI(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                             .foregroundStyle(EditorTheme.primaryText)
-                        Text(AttachmentThumbnails.lineText(attachment.path))
-                            .font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
+                        if !lineLabel.isEmpty {
+                            Text(lineLabel)
+                                .font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
+                        }
                     }
                     .padding(.horizontal, 8)
                     .frame(width: 100, height: 56, alignment: .leading)
@@ -1323,16 +1437,31 @@ private struct PendingAttachmentTile: View {
             .accessibilityLabel(appLocalized("移除附件"))
         }
         .task(id: attachment.path) {
-            guard attachment.kind == .image else { return }
-            image = await AttachmentThumbnails.load(attachment.path)
+            if attachment.kind == .image {
+                if image == nil { image = await AttachmentThumbnails.load(attachment.path) }
+            } else if lineLabel.isEmpty {
+                lineLabel = await AttachmentThumbnails.lineTextAsync(attachment.path)
+            }
         }
     }
 }
 
-/// Small, downsampled thumbnails so a 5K screenshot never stalls the panel.
+/// Cached, downsampled thumbnails so scrolling never re-decodes 5K screenshots.
+@MainActor
 private enum AttachmentThumbnails {
+    private static let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 64
+        return c
+    }()
+
+    static func cached(_ path: String) -> NSImage? {
+        cache.object(forKey: path as NSString)
+    }
+
     static func load(_ path: String) async -> NSImage? {
-        await Task.detached(priority: .userInitiated) { () -> NSImage? in
+        if let hit = cached(path) { return hit }
+        let decoded = await Task.detached(priority: .userInitiated) { () -> NSImage? in
             let url = URL(fileURLWithPath: path) as CFURL
             guard let source = CGImageSourceCreateWithURL(url, nil),
                   let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -1342,26 +1471,38 @@ private enum AttachmentThumbnails {
                   ] as CFDictionary) else { return nil }
             return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         }.value
+        if let decoded { cache.setObject(decoded, forKey: path as NSString) }
+        return decoded
     }
 
-    static func sizeText(_ path: String) -> String {
-        let bytes = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
-        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    static func sizeTextAsync(_ path: String) async -> String {
+        await Task.detached(priority: .utility) {
+            let bytes = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
+            return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        }.value
     }
 
-    static func lineText(_ path: String) -> String {
-        let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
-        return String(format: appLocalized("%lld 行"), Int64(text.split(separator: "\n", omittingEmptySubsequences: false).count))
+    static func lineTextAsync(_ path: String) async -> String {
+        await Task.detached(priority: .utility) {
+            let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+            let count = max(1, text.split(separator: "\n", omittingEmptySubsequences: false).count)
+            return String(format: appLocalized("%lld 行"), Int64(count))
+        }.value
     }
 }
 
 // MARK: Model picker
 
-/// Claude-style picker: each model with one line on what it is for, a tick
-/// on the current one; the thinking level as four named choices.
+/// Fixed-height model picker so switching between Codex, Claude, and
+/// Antigravity never moves or resizes the popover under the pointer. Shows the
+/// top 3 mainstream models by default; remaining models fold under "更多模型".
 private struct ComposerModelPopover: View {
     @ObservedObject var chat: AgentChatModel
-    @State private var showsOlder = false
+    @State private var showsMoreModels = false
+
+    private static let popoverWidth: CGFloat = 310
+    private static let popoverHeight: CGFloat = 460
+    private static let primaryLimit = 3
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1369,79 +1510,96 @@ private struct ComposerModelPopover: View {
                 providerSection
                 divider
             }
-            if chat.provider == .api {
-                apiSection
-            } else if chat.provider == .codex, chat.codexModels.isEmpty, chat.codexModelsFailed {
+            modelListArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            if let model = chat.selectedCLIModel, model.efforts.count > 1 {
+                divider
+                effortSection(model: model, efforts: model.efforts)
+            }
+            divider
+            accountRow
+        }
+        .padding(6)
+        .frame(width: Self.popoverWidth, height: Self.popoverHeight)
+        .transaction { transaction in
+            transaction.animation = nil
+            transaction.disablesAnimations = true
+        }
+        .onChange(of: chat.provider) { _, _ in showsMoreModels = false }
+    }
+
+    @ViewBuilder
+    private var modelListArea: some View {
+        if chat.provider == .codex, chat.codexModels.isEmpty, chat.codexModelsFailed {
+            VStack(alignment: .leading, spacing: 8) {
+                section("模型")
                 HStack(spacing: 8) {
                     Text(appLocalized("没能读取模型列表。"))
                         .font(.appUI(size: 13)).foregroundStyle(EditorTheme.secondaryText)
                     Button(appLocalized("重试")) { chat.loadCodexModels() }
                         .buttonStyle(AISmallButtonStyle(filled: false))
                 }
-                .padding(12)
-            } else if chat.cliModels.isEmpty {
-                ProgressView().controlSize(.small)
-                    .frame(maxWidth: .infinity).padding(20)
-                    .onAppear { chat.loadCodexModels() }
-            } else {
+                .padding(.horizontal, 10)
+            }
+        } else if chat.cliModels.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
                 section("模型")
-                let current = chat.cliModels.filter { !AgentChatModel.isOlder($0) }
-                let older = chat.cliModels.filter { AgentChatModel.isOlder($0) }
-                ForEach(current.isEmpty ? chat.cliModels : current) { model in
-                    modelRow(model)
-                }
-                if !current.isEmpty, !older.isEmpty {
-                    Button {
-                        showsOlder.toggle()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(appLocalized("旧版模型")).font(.appUI(size: 13))
-                            Text(verbatim: "\(older.count)").font(.appUI(size: 13).monospacedDigit())
-                                .foregroundStyle(EditorTheme.tertiaryText)
-                            Spacer()
-                            AppLineIcon(kind: showsOlder ? .chevronUp : .chevronDown, size: 11)
+                ProgressView().controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onAppear {
+                        if chat.provider == .codex { chat.loadCodexModels() }
+                        else if chat.provider == .gemini { chat.refreshAntigravityAccount() }
+                    }
+            }
+        } else {
+            let current = chat.cliModels.filter { !AgentChatModel.isOlder($0) }
+            let older = chat.cliModels.filter { AgentChatModel.isOlder($0) }
+            let ordered = current.isEmpty ? chat.cliModels : current
+            let primary = Array(ordered.prefix(Self.primaryLimit))
+            let extra = Array(ordered.dropFirst(Self.primaryLimit)) + (current.isEmpty ? [] : older)
+            let selectedInExtra = extra.contains { $0.slug == chat.selectedCLIModel?.slug }
+            let expanded = showsMoreModels || selectedInExtra
+
+            VStack(alignment: .leading, spacing: 0) {
+                section("模型")
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(primary) { model in
+                            modelRow(model)
                         }
-                        .foregroundStyle(EditorTheme.secondaryText)
-                        .padding(.horizontal, 10).frame(height: 32)
-                        .contentShape(Rectangle())
+                        if !extra.isEmpty {
+                            Button {
+                                showsMoreModels.toggle()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(appLocalized("更多模型")).font(.appUI(size: 12.5))
+                                    Text(verbatim: "\(extra.count)").font(.appUI(size: 12).monospacedDigit())
+                                        .foregroundStyle(EditorTheme.tertiaryText)
+                                    Spacer()
+                                    AppLineIcon(kind: expanded ? .chevronUp : .chevronDown, size: 10)
+                                }
+                                .foregroundStyle(EditorTheme.secondaryText)
+                                .padding(.horizontal, 10).frame(height: 30)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(AIPressStyle(radius: 8))
+                            if expanded {
+                                ForEach(extra) { model in modelRow(model) }
+                            }
+                        }
                     }
-                    .buttonStyle(AIPressStyle(radius: 8))
-                    if showsOlder || older.contains(where: { $0.slug == chat.selectedCLIModel?.slug }) {
-                        ForEach(older) { model in modelRow(model) }
-                    }
+                    .padding(.bottom, 4)
                 }
-                if let model = chat.selectedCLIModel {
-                    let efforts = Self.efforts(for: model)
-                    if efforts.count > 1 {
-                        divider
-                        effortSection(model: model, efforts: efforts)
-                    }
-                }
-                divider
-                accountRow
+                .scrollIndicators(.automatic)
+                .clipped()
             }
         }
-        .padding(6)
-        .frame(width: 300)
-        // Measure the complete list independently of the floating viewport.
-        // The presenter sizes the window and scrolls only at the screen edge.
-        .fixedSize(horizontal: false, vertical: true)
-        .transaction { transaction in
-            transaction.animation = nil
-            transaction.disablesAnimations = true
-        }
-        .onChange(of: chat.provider) { _, _ in showsOlder = false }
     }
 
-    /// The AI answering this conversation. Switching keeps the conversation:
-    /// the next message goes to the new one with everything said so far.
     private var providerSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             section("AI")
             let providers = chat.switchableProviders
-            // The same segmented control the thinking level uses, so switching
-            // AI slides like every other choice in the editor instead of
-            // snapping. It was the only hand-rolled segmented row left here.
             EditorSegmentedControl(
                 options: providers,
                 title: { $0.shortTitle },
@@ -1461,12 +1619,6 @@ private struct ComposerModelPopover: View {
                     .padding(.horizontal, 10).padding(.top, 2)
             }
         }
-    }
-
-    private static func efforts(for model: AgentChatModel.CodexModel) -> [String] {
-        let preferred = ["low", "medium", "high", "xhigh"]
-        let list = model.efforts.filter { preferred.contains($0) }
-        return list.isEmpty ? model.efforts : list
     }
 
     private func section(_ title: String) -> some View {
@@ -1490,10 +1642,13 @@ private struct ComposerModelPopover: View {
                     Text(model.name)
                         .font(.appUI(size: 14, weight: .medium))
                         .foregroundStyle(EditorTheme.primaryText)
-                    Text(chat.modelUse(model))
-                        .font(.appUI(size: 12))
-                        .foregroundStyle(EditorTheme.secondaryText)
-                        .lineLimit(1)
+                    let desc = chat.modelUse(model)
+                    if !desc.isEmpty {
+                        Text(desc)
+                            .font(.appUI(size: 12))
+                            .foregroundStyle(EditorTheme.secondaryText)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 4)
                 AppLineIcon(kind: .check, size: 14)
@@ -1532,76 +1687,37 @@ private struct ComposerModelPopover: View {
 
     private var accountRow: some View {
         HStack(spacing: 8) {
-            let signedOut = chat.cliAccount == .signedOut
-            Circle().fill(signedOut ? EditorTheme.amberAccent : EditorTheme.success)
-                .frame(width: 6, height: 6)
-            Text((chat.provider?.title ?? "") + " · " + appLocalized(signedOut ? "未登录" : "已登录"))
+            let statusColor: Color = switch chat.cliAccount {
+            case .signedIn: EditorTheme.success
+            case .signedOut: EditorTheme.amberAccent
+            case .signingIn, .checking, .unknown: EditorTheme.tertiaryText
+            }
+            let statusText: String = switch chat.cliAccount {
+            case .signedIn: appLocalized("已登录")
+            case .signedOut: appLocalized("未登录")
+            case .signingIn: appLocalized("等待登录…")
+            case .checking, .unknown: appLocalized("检查中…")
+            }
+            Circle().fill(statusColor).frame(width: 6, height: 6)
+            Text((chat.provider?.title ?? "") + " · " + statusText)
                 .font(.appUI(size: 13)).foregroundStyle(EditorTheme.secondaryText)
             Spacer()
-            if signedOut {
+            if chat.cliAccount == .signedOut {
                 Button(appLocalized("登录")) {
                     if let provider = chat.provider { chat.signIn(provider) }
                 }
                 .buttonStyle(AISmallButtonStyle(filled: true))
+            } else if chat.cliAccount == .signingIn {
+                Button(appLocalized("刷新")) {
+                    if let provider = chat.provider { chat.refreshAccount(provider) }
+                }
+                .buttonStyle(AISmallButtonStyle(filled: false))
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .onAppear {
             if let provider = chat.provider, chat.cliAccount == .unknown { chat.refreshAccount(provider) }
         }
-    }
-
-    /// API models as the same Claude-style list, read from the endpoint;
-    /// a field to type a name when the endpoint does not list models.
-    private var apiSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            section("模型")
-            if chat.apiModels.isEmpty {
-                TextField("gpt-4.1", text: $chat.apiModel)
-                    .textFieldStyle(.plain)
-                    .font(.appUI(size: 14))
-                    .padding(.horizontal, 10)
-                    .frame(height: 34)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(EditorTheme.controlWell))
-                    .padding(.horizontal, 6).padding(.bottom, 4)
-                    .onSubmit { UserDefaults.standard.set(chat.apiModel, forKey: "agent.api.model") }
-            } else {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(chat.apiModels, id: \.self) { model in
-                            Button {
-                                chat.apiModel = model
-                                UserDefaults.standard.set(model, forKey: "agent.api.model")
-                            } label: {
-                                HStack {
-                                    Text(model).font(.appUI(size: 14)).foregroundStyle(EditorTheme.primaryText)
-                                    Spacer()
-                                    if model == chat.apiModel {
-                                        AppLineIcon(kind: .check, size: 14).foregroundStyle(EditorTheme.accent)
-                                    }
-                                }
-                                .padding(.horizontal, 10).frame(height: 34)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(AIPressStyle(radius: 8))
-                        }
-                    }
-                }
-                .frame(maxHeight: 280)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            divider
-            HStack {
-                Text(chat.apiBaseURL)
-                    .font(.appUI(size: 12)).foregroundStyle(EditorTheme.tertiaryText)
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer()
-                Button(appLocalized("刷新列表")) { chat.loadAPIModels() }
-                    .buttonStyle(AISmallButtonStyle(filled: false))
-            }
-            .padding(.horizontal, 10).padding(.bottom, 2)
-        }
-        .onAppear { if chat.apiModels.isEmpty { chat.loadAPIModels() } }
     }
 }
 
@@ -1640,7 +1756,7 @@ private struct ThreadHistoryPopover: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(others) { thread in
-                            ThreadRow(thread: thread) {
+                            ThreadRow(thread: thread, disabled: chat.isRunning) {
                                 chat.openThread(thread.id)
                                 onClose()
                             } onDelete: {
@@ -1664,6 +1780,7 @@ private struct ThreadHistoryPopover: View {
 
 private struct ThreadRow: View {
     let thread: AgentChatModel.ThreadSummary
+    let disabled: Bool
     let onOpen: () -> Void
     let onDelete: () -> Void
     @State private var hovered = false
@@ -1677,14 +1794,15 @@ private struct ThreadRow: View {
                     .font(.appUI(size: 12)).foregroundStyle(EditorTheme.tertiaryText)
             }
             Spacer(minLength: 4)
-            if hovered {
+            if hovered && !disabled {
                 AIIconButton(icon: .trash, help: "删除这段对话", size: 24, action: onDelete)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(EditorTheme.chrome(hovered ? 0.045 : 0)))
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(EditorTheme.chrome(hovered && !disabled ? 0.045 : 0)))
         .contentShape(Rectangle())
-        .onTapGesture(perform: onOpen)
+        .opacity(disabled ? 0.5 : 1)
+        .onTapGesture { if !disabled { onOpen() } }
         .onHover { hovered = $0 }
         .animation(SpringMotion.micro, value: hovered)
     }
@@ -1788,8 +1906,8 @@ private struct AIFlowLayout: Layout {
     }
 }
 
-/// ⌘K: a one-line request over the canvas. Sending hands it to the AI page
-/// in the library, which then shows the conversation at full height.
+/// ⌘K: a one-line request over the canvas. Always dismissible via Esc or close
+/// button, even before a provider is connected, and never steals sidebar attachments.
 struct EditorQuickPrompt: View {
     @ObservedObject private var chat = AgentChatModel.shared
     let onSend: () -> Void
@@ -1806,26 +1924,30 @@ struct EditorQuickPrompt: View {
                 .font(.appUI(size: 15))
                 .foregroundStyle(EditorTheme.primaryText)
                 .focused($focused)
-                .disabled(chat.provider == nil)
+                .disabled(chat.provider == nil || chat.isStopping)
                 .onSubmit(send)
-                .onExitCommand(perform: onClose)
-            Text(appLocalized("↵ 发送"))
-                .font(.appUI(size: 12))
-                .foregroundStyle(EditorTheme.tertiaryText)
+            if chat.provider != nil {
+                Text(appLocalized("↵ 发送"))
+                    .font(.appUI(size: 12))
+                    .foregroundStyle(EditorTheme.tertiaryText)
+            }
+            AIIconButton(icon: .close, help: "关闭", size: 24, action: onClose)
+                .keyboardShortcut(.cancelAction)
         }
-        .padding(.horizontal, 14)
+        .padding(.leading, 14).padding(.trailing, 8)
         .frame(width: 520, height: 48)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(EditorTheme.panelRaised))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(EditorTheme.hairline, lineWidth: 1))
         .shadow(color: .black.opacity(0.12), radius: 20, y: 8)
-        .onAppear { focused = true }
-        .onChange(of: focused) { _, isFocused in if !isFocused, draft.isEmpty { onClose() } }
+        .onExitCommand(perform: onClose)
+        .onAppear { if chat.provider != nil { focused = true } }
+        .onChange(of: focused) { _, isFocused in if !isFocused, draft.isEmpty, chat.provider != nil { onClose() } }
     }
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        chat.send(text)
+        guard !text.isEmpty, chat.provider != nil, !chat.isStopping else { return }
+        chat.send(text, includePendingAttachments: false)
         draft = ""
         onSend()
     }

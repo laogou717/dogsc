@@ -415,7 +415,7 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "app_help",
             method: "app.help",
-            description: "How DogSC itself is used: where each setting lives, shortcuts and step-by-step paths. Use it to answer the user's 'how do I…' questions accurately.",
+            description: "Read DogSC's user guide or on-demand specialist skill guides. Pass topic '口播剪辑', '字幕', or '动效包装' for detailed workflow specs, or any feature keyword to answer 'how do I…' questions.",
             properties: ["topic": .string]
         ),
         AgentToolSpec(

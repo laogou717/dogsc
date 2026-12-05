@@ -1,27 +1,376 @@
+import AppKit
+import os
 import RecorderCore
 import SwiftUI
 
-/// Finished messages keep their parsed text across unrelated chat updates.
-actor AgentMarkdownCache {
+// MARK: - Block-Level Markdown Parser & Cache
+
+/// Lightweight, fast block-level Markdown parser supporting headings, bullet and
+/// numbered lists, blockquotes, horizontal rules, fenced code blocks (with
+/// language labels & copy buttons), and inline formatting.
+enum AgentMarkdownBlock: Equatable, Sendable {
+    case heading(level: Int, text: AttributedString)
+    case paragraph(text: AttributedString)
+    case bulletItem(text: AttributedString)
+    case orderedItem(number: String, text: AttributedString)
+    case quote(text: AttributedString)
+    case codeBlock(language: String?, code: String)
+    case divider
+}
+
+enum AgentMarkdownParser {
+    static func parse(_ source: String) -> [AgentMarkdownBlock] {
+        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var blocks: [AgentMarkdownBlock] = []
+        var paragraphLines: [String] = []
+        var index = 0
+
+        func flushParagraph() {
+            guard !paragraphLines.isEmpty else { return }
+            let joined = paragraphLines.joined(separator: "\n")
+            paragraphLines.removeAll(keepingCapacity: true)
+            if !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                blocks.append(.paragraph(text: inline(joined)))
+            }
+        }
+
+        while index < lines.count {
+            let line = lines[index]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+
+            // Fenced code block: ```lang
+            if trimmed.hasPrefix("```") {
+                flushParagraph()
+                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                var codeLines: [String] = []
+                index += 1
+                while index < lines.count {
+                    let nextTrimmed = lines[index].trimmingCharacters(in: .whitespaces)
+                    if nextTrimmed.hasPrefix("```") {
+                        index += 1
+                        break
+                    }
+                    codeLines.append(lines[index])
+                    index += 1
+                }
+                blocks.append(.codeBlock(language: lang.isEmpty ? nil : lang, code: codeLines.joined(separator: "\n")))
+                continue
+            }
+
+            // Blank line separates paragraphs
+            if trimmed.isEmpty {
+                flushParagraph()
+                index += 1
+                continue
+            }
+
+            // Horizontal rule (---, ***, ___)
+            if trimmed.count >= 3,
+               (trimmed.allSatisfy({ $0 == "-" || $0 == " " }) && trimmed.filter({ $0 == "-" }).count >= 3)
+                || (trimmed.allSatisfy({ $0 == "*" || $0 == " " }) && trimmed.filter({ $0 == "*" }).count >= 3) {
+                flushParagraph()
+                blocks.append(.divider)
+                index += 1
+                continue
+            }
+
+            // Heading (# .. ####)
+            if trimmed.hasPrefix("#") {
+                var level = 0
+                for ch in trimmed {
+                    if ch == "#" { level += 1 } else { break }
+                }
+                if (1...4).contains(level), trimmed.dropFirst(level).first == " " {
+                    flushParagraph()
+                    let content = String(trimmed.dropFirst(level + 1)).trimmingCharacters(in: .whitespaces)
+                    if !content.isEmpty {
+                        blocks.append(.heading(level: level, text: inline(content)))
+                    }
+                    index += 1
+                    continue
+                }
+            }
+
+            // Blockquote (> ...)
+            if trimmed.hasPrefix("> ") || trimmed == ">" {
+                flushParagraph()
+                var quoteLines: [String] = []
+                while index < lines.count {
+                    let q = lines[index].trimmingCharacters(in: .whitespaces)
+                    if q.hasPrefix("> ") {
+                        quoteLines.append(String(q.dropFirst(2)))
+                        index += 1
+                    } else if q == ">" {
+                        quoteLines.append("")
+                        index += 1
+                    } else {
+                        break
+                    }
+                }
+                let joined = quoteLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !joined.isEmpty {
+                    blocks.append(.quote(text: inline(joined)))
+                }
+                continue
+            }
+
+            // Bullet list item (- / * / •)
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
+                flushParagraph()
+                let content = String(trimmed.dropFirst(2))
+                blocks.append(.bulletItem(text: inline(content)))
+                index += 1
+                continue
+            }
+
+            // Ordered list item (1. / 2. / 10.)
+            if let dot = trimmed.firstIndex(of: "."), dot > trimmed.startIndex {
+                let prefix = trimmed[..<dot]
+                let afterDot = trimmed.index(after: dot)
+                if prefix.count <= 3, prefix.allSatisfy(\.isNumber),
+                   afterDot < trimmed.endIndex, trimmed[afterDot] == " " {
+                    flushParagraph()
+                    let content = String(trimmed[trimmed.index(after: afterDot)...])
+                    blocks.append(.orderedItem(number: String(prefix), text: inline(content)))
+                    index += 1
+                    continue
+                }
+            }
+
+            paragraphLines.append(line)
+            index += 1
+        }
+
+        flushParagraph()
+        return blocks
+    }
+
+    static func inline(_ source: String) -> AttributedString {
+        (try? AttributedString(markdown: source,
+                               options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(source)
+    }
+}
+
+/// Thread-safe synchronous-read cache so finished messages render immediately
+/// without a raw-Markdown flash on scroll or layout refresh.
+final class AgentMarkdownCache: @unchecked Sendable {
     static let shared = AgentMarkdownCache()
-    private final class Value: NSObject {
+
+    private final class BlockBox: NSObject {
+        let blocks: [AgentMarkdownBlock]
+        init(_ blocks: [AgentMarkdownBlock]) { self.blocks = blocks }
+    }
+
+    private final class TextBox: NSObject {
         let text: AttributedString
         init(_ text: AttributedString) { self.text = text }
     }
-    private let cache = NSCache<NSString, Value>()
 
-    init() { cache.countLimit = 128; cache.totalCostLimit = 1_000_000 }
+    private let cache = NSCache<NSString, BlockBox>()
+    private let textCache = NSCache<NSString, TextBox>()
 
-    func text(_ source: String) -> AttributedString? {
+    private init() {
+        cache.countLimit = 160
+        cache.totalCostLimit = 2_000_000
+        textCache.countLimit = 128
+        textCache.totalCostLimit = 1_000_000
+    }
+
+    func text(_ source: String) async -> AttributedString? {
         guard !Task.isCancelled else { return nil }
-        if let value = cache.object(forKey: source as NSString) { return value.text }
-        let parsed = (try? AttributedString(markdown: source,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(source)
+        if let value = textCache.object(forKey: source as NSString) { return value.text }
+        let parsed = AgentMarkdownParser.inline(source)
         guard !Task.isCancelled else { return nil }
-        cache.setObject(Value(parsed), forKey: source as NSString, cost: source.utf8.count)
+        textCache.setObject(TextBox(parsed), forKey: source as NSString, cost: source.utf8.count)
+        return parsed
+    }
+
+    func cachedBlocks(for source: String) -> [AgentMarkdownBlock]? {
+        cache.object(forKey: source as NSString)?.blocks
+    }
+
+    func blocks(for source: String, store: Bool = true) -> [AgentMarkdownBlock] {
+        if let hit = cache.object(forKey: source as NSString) { return hit.blocks }
+        let parsed = AgentMarkdownParser.parse(source)
+        if store {
+            cache.setObject(BlockBox(parsed), forKey: source as NSString, cost: source.utf8.count)
+        }
         return parsed
     }
 }
+
+/// Renders assistant Markdown replies with headings, lists, blockquotes, and
+/// copyable fenced code blocks. Uses synchronous cache hits for finished replies
+/// and skips cache writes while streaming to prevent flicker and cache thrash.
+struct AgentMarkdownView: View {
+    let text: String
+    var isStreaming: Bool = false
+    @State private var expanded = false
+    @State private var fullHeight: CGFloat = 0
+    @State private var foldedHeight: CGFloat = 0
+
+    private var blocks: [AgentMarkdownBlock] {
+        if isStreaming {
+            return AgentMarkdownParser.parse(text)
+        }
+        return AgentMarkdownCache.shared.blocks(for: text, store: true)
+    }
+
+    var body: some View {
+        let rendered = blocks
+        let shouldFold = !isStreaming && !expanded && text.count > 700
+        VStack(alignment: .leading, spacing: 6) {
+            blockStack(rendered)
+                .frame(maxHeight: shouldFold ? 260 : nil, alignment: .topLeading)
+                .clipped()
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if shouldFold { foldedHeight = height }
+                }
+                .background(alignment: .topLeading) {
+                    if shouldFold {
+                        blockStack(rendered)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .hidden()
+                            .accessibilityHidden(true)
+                            .allowsHitTesting(false)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
+                    }
+                }
+            if !isStreaming, (expanded || (shouldFold && fullHeight > foldedHeight + 4)) {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(appLocalized(expanded ? "收起" : "展开全文"))
+                        AppLineIcon(kind: expanded ? .chevronUp : .chevronDown, size: 10)
+                    }
+                    .font(.appUI(size: 12))
+                    .foregroundStyle(EditorTheme.accent)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(appLocalized(expanded ? "已展开" : "已收起"))
+            }
+        }
+        .textSelection(.enabled)
+    }
+
+    @ViewBuilder
+    private func blockStack(_ blocks: [AgentMarkdownBlock]) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                switch block {
+                case let .heading(level, attributed):
+                    Text(attributed)
+                        .font(.appUI(size: level == 1 ? 16 : level == 2 ? 15 : 14, weight: .semibold))
+                        .foregroundStyle(EditorTheme.primaryText)
+                        .padding(.top, level <= 2 ? 4 : 2)
+                case let .paragraph(attributed):
+                    Text(attributed)
+                        .font(.appUI(size: 14))
+                        .lineSpacing(4)
+                        .foregroundStyle(EditorTheme.primaryText)
+                case let .bulletItem(attributed):
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text("•")
+                            .font(.appUI(size: 14, weight: .semibold))
+                            .foregroundStyle(EditorTheme.secondaryText)
+                        Text(attributed)
+                            .font(.appUI(size: 14))
+                            .lineSpacing(3)
+                            .foregroundStyle(EditorTheme.primaryText)
+                    }
+                    .padding(.leading, 4)
+                case let .orderedItem(number, attributed):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("\(number).")
+                            .font(.appUI(size: 13, weight: .medium).monospacedDigit())
+                            .foregroundStyle(EditorTheme.secondaryText)
+                        Text(attributed)
+                            .font(.appUI(size: 14))
+                            .lineSpacing(3)
+                            .foregroundStyle(EditorTheme.primaryText)
+                    }
+                    .padding(.leading, 4)
+                case let .quote(attributed):
+                    HStack(spacing: 8) {
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(EditorTheme.accent.opacity(0.55))
+                            .frame(width: 2.5)
+                        Text(attributed)
+                            .font(.appUI(size: 13.5))
+                            .lineSpacing(3)
+                            .foregroundStyle(EditorTheme.secondaryText)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                case let .codeBlock(language, code):
+                    AgentCodeBlockView(language: language, code: code)
+                case .divider:
+                    Rectangle()
+                        .fill(EditorTheme.hairline)
+                        .frame(height: 1)
+                        .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+}
+
+private struct AgentCodeBlockView: View {
+    let language: String?
+    let code: String
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text(language?.isEmpty == false ? language! : "code")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(EditorTheme.tertiaryText)
+                Spacer()
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(code, forType: .string)
+                    copied = true
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copied = false
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        AppLineIcon(kind: copied ? .check : .paste, size: 11)
+                        Text(appLocalized(copied ? "已复制" : "复制"))
+                            .font(.appUI(size: 11))
+                    }
+                    .foregroundStyle(copied ? EditorTheme.accent : EditorTheme.secondaryText)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(EditorTheme.chrome(0.04))
+
+            Rectangle().fill(EditorTheme.hairline).frame(height: 1)
+
+            ScrollView(.horizontal) {
+                Text(code)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(EditorTheme.primaryText)
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(EditorTheme.panelRaised))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(EditorTheme.hairline, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+// MARK: - Step Grouping & Foldable Plain Text
 
 /// Display grouping never changes the actual operations or the agent's input.
 struct AgentStepGroup: Identifiable {
@@ -50,28 +399,14 @@ struct AgentStepGroup: Identifiable {
 /// the same number of lines. The full original string remains selectable.
 struct AIFoldableText: View {
     let text: String
-    var markdown = false
     var lineLimit = 6
-    var isStreaming = false
     var lineSpacing: CGFloat = 4
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
     @State private var foldedHeight: CGFloat = 0
-    @State private var parsed: ParsedText?
-
-    private struct ParsedText {
-        let source: String
-        let value: AttributedString
-    }
-
-    private var content: AttributedString {
-        guard markdown else { return AttributedString(text) }
-        if let parsed, parsed.source == text { return parsed.value }
-        return AttributedString(text)
-    }
 
     private var textView: some View {
-        Text(content)
+        Text(verbatim: text)
             .font(.appUI(size: 14))
             .lineSpacing(lineSpacing)
             .foregroundStyle(EditorTheme.primaryText)
@@ -80,25 +415,21 @@ struct AIFoldableText: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             textView
-                .lineLimit(expanded || isStreaming ? nil : lineLimit)
+                .lineLimit(expanded ? nil : lineLimit)
                 .textSelection(.enabled)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if !expanded, !isStreaming { foldedHeight = height }
+                    if !expanded { foldedHeight = height }
                 }
                 .background(alignment: .topLeading) {
-                    if !isStreaming {
-                        textView
-                            .fixedSize(horizontal: false, vertical: true)
-                            .hidden()
-                            .accessibilityHidden(true)
-                            .allowsHitTesting(false)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
-                    }
+                    textView
+                        .fixedSize(horizontal: false, vertical: true)
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
                 }
-            if !isStreaming, fullHeight > foldedHeight + 2 {
+            if fullHeight > foldedHeight + 2 {
                 Button {
-                    // Large paragraphs open immediately; no height animation
-                    // repeatedly relays out thousands of selectable glyphs.
                     expanded.toggle()
                 } label: {
                     HStack(spacing: 4) {
@@ -113,14 +444,10 @@ struct AIFoldableText: View {
                 .accessibilityValue(appLocalized(expanded ? "已展开" : "已收起"))
             }
         }
-        .task(id: markdown ? text : nil) {
-            guard markdown else { return }
-            let source = text
-            guard let value = await AgentMarkdownCache.shared.text(source), !Task.isCancelled else { return }
-            parsed = ParsedText(source: source, value: value)
-        }
     }
 }
+
+// MARK: - Scroll Follow State
 
 struct AIConversationBottomKey: PreferenceKey {
     static let defaultValue = AIConversationScrollMetrics(originY: 0, height: 0)
@@ -133,8 +460,8 @@ struct AIConversationScrollMetrics: Equatable, Sendable {
     var bottom: CGFloat { originY + height }
 }
 
-/// Content growth and async text formatting are not user scroll intent.
-/// This unobserved state avoids publishing every scroll geometry sample.
+/// Content growth and async text formatting are not user scroll intent, whereas
+/// explicit upward scrolling always yields control back to the reader.
 @MainActor
 final class AIConversationFollowState {
     enum Decision: Equatable { case atBottom, follow, readingHistory, none }
@@ -144,9 +471,11 @@ final class AIConversationFollowState {
 
     func observe(_ next: AIConversationScrollMetrics, viewportHeight: CGFloat, following: Bool) -> Decision {
         let resized = abs(next.height - previous.height) > 0.5
+        let scrolledUp = next.originY > previous.originY + 2.0
         let moved = abs(next.originY - previous.originY) > 0.5
         previous = next
         if next.bottom <= viewportHeight + 40 { return .atBottom }
+        if scrolledUp { return .readingHistory }
         if resized { return following ? .follow : .none }
         return moved ? .readingHistory : .none
     }

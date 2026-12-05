@@ -7,22 +7,30 @@ import SwiftUI
 /// Backing pixels and recording/export sizes never enter this calculation.
 struct EditorWorkspaceLayout: Equatable {
     static let minimumWindowSize = CGSize(width: 840, height: 600)
-    let size: CGSize
-    var screenSize: CGSize? = nil
 
-    var compression: CGFloat {
+    /// Store only the quantized layout metrics instead of the raw window `CGSize`
+    /// so SwiftUI does not treat every pixel of a desktop window resize as a
+    /// layout change when `compression` and compact breakpoints remain identical.
+    let compression: CGFloat
+    let compactTimelineControls: Bool
+    let iconOnlyTimelineControls: Bool
+
+    init(size: CGSize, screenSize: CGSize? = nil) {
         let windowPressure = max((1440 - size.width) / 360, (820 - size.height) / 220)
         let screenPressure = screenSize.map {
             max((2048 - $0.width) / 640, (1200 - $0.height) / 260)
         } ?? 0
-        return min(max(max(windowPressure, screenPressure), 0), 1)
+        let clamped = min(max(max(windowPressure, screenPressure), 0), 1)
+        let quantized = (clamped * 100).rounded() / 100
+        self.compression = quantized
+        let compact = quantized > 0
+        self.compactTimelineControls = compact && size.width < 1320
+        self.iconOnlyTimelineControls = compact && size.width < 1120
     }
 
     var isCompact: Bool { compression > 0 }
     var outerInset: CGFloat { value(regular: 16, compact: 10) }
     var timelineGap: CGFloat { value(regular: 12, compact: 8) }
-    var compactTimelineControls: Bool { isCompact && size.width < 1320 }
-    var iconOnlyTimelineControls: Bool { isCompact && size.width < 1120 }
 
     func value(regular: CGFloat, compact: CGFloat) -> CGFloat {
         regular + (compact - regular) * compression

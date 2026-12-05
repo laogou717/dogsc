@@ -8,7 +8,59 @@ struct RemoteSoundDownloader: Sendable {
     static let shared = RemoteSoundDownloader()
     let fetch: @Sendable (URLRequest) async throws -> (URL, URLResponse)
 
-    init(session: URLSession = .shared) {
+    private final class HTTPSRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            let valid = (try? RemoteSoundDownloader.remoteURL(request.url?.absoluteString ?? "")) != nil
+            completionHandler(valid ? request : nil)
+        }
+    }
+
+    static let maxBytes = 64 * 1_024 * 1_024
+
+    init() {
+        fetch = { request in
+            let config = URLSessionConfiguration.ephemeral
+            config.httpShouldSetCookies = false
+            config.urlCredentialStorage = nil
+            config.timeoutIntervalForResource = 90
+            let session = URLSession(configuration: config, delegate: HTTPSRedirects(), delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+            let (stream, response) = try await session.bytes(for: request)
+            if response.expectedContentLength > Int64(Self.maxBytes) {
+                throw Failure(message: "Choose a sound file smaller than 64 MB.")
+            }
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent("dogsc-dl-\(UUID().uuidString)")
+            var keep = false
+            defer { if !keep { try? FileManager.default.removeItem(at: temp) } }
+            FileManager.default.createFile(atPath: temp.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: temp)
+            defer { try? handle.close() }
+            var total = 0
+            var buffer = Data()
+            buffer.reserveCapacity(65_536)
+            for try await byte in stream {
+                buffer.append(byte)
+                if buffer.count >= 65_536 {
+                    total += buffer.count
+                    guard total <= Self.maxBytes else { throw Failure(message: "Choose a sound file smaller than 64 MB.") }
+                    try handle.write(contentsOf: buffer)
+                    buffer.removeAll(keepingCapacity: true)
+                    try Task.checkCancellation()
+                }
+            }
+            if !buffer.isEmpty {
+                total += buffer.count
+                guard total <= Self.maxBytes else { throw Failure(message: "Choose a sound file smaller than 64 MB.") }
+                try handle.write(contentsOf: buffer)
+            }
+            keep = true
+            return (temp, response)
+        }
+    }
+
+    init(session: URLSession) {
         fetch = { try await session.download(for: $0) }
     }
 
@@ -29,10 +81,26 @@ struct RemoteSoundDownloader: Sendable {
 
     static func remoteURL(_ raw: String) throws -> URL {
         guard let url = URL(string: raw), url.scheme?.lowercased() == "https",
-              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else {
-            throw Failure(message: "Use an absolute HTTPS URL without embedded credentials.")
+              let host = url.host?.lowercased(), !host.isEmpty, url.user == nil, url.password == nil,
+              !isPrivateOrLoopbackHost(host) else {
+            throw Failure(message: "Use an absolute public HTTPS URL without embedded credentials.")
         }
         return url
+    }
+
+    private static func isPrivateOrLoopbackHost(_ rawHost: String) -> Bool {
+        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if host == "localhost" || host == "::1" || host == "0.0.0.0" || host.hasSuffix(".local") || host.hasSuffix(".localhost") {
+            return true
+        }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        if parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) {
+            if parts[0] == 127 || parts[0] == 10 || parts[0] == 0 { return true }
+            if parts[0] == 169 && parts[1] == 254 { return true }
+            if parts[0] == 192 && parts[1] == 168 { return true }
+            if parts[0] == 172 && (16...31).contains(parts[1]) { return true }
+        }
+        return false
     }
 
     static func isCC0(_ raw: String) -> Bool {
@@ -97,12 +165,13 @@ struct RemoteSoundDownloader: Sendable {
     }
 
     private static func audioExtension(_ mime: String?) -> String? {
-        switch mime {
-        case "audio/mpeg": "mp3"
+        switch mime?.lowercased() {
+        case "audio/mpeg", "audio/mp3", "audio/x-mpeg": "mp3"
         case "audio/wav", "audio/x-wav", "audio/wave": "wav"
         case "audio/mp4", "audio/x-m4a": "m4a"
         case "audio/aac": "aac"
         case "audio/aiff", "audio/x-aiff": "aiff"
+        case "audio/caf", "audio/x-caf": "caf"
         case "audio/flac", "audio/x-flac": "flac"
         default: nil
         }

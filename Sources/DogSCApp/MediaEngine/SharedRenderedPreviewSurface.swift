@@ -126,17 +126,32 @@ final class SharedRenderedPreviewNSView: NSView {
         }
     }
     required init?(coder: NSCoder) { nil }
+    private var windowResizeObservers: [NSObjectProtocol] = []
+    private var isWindowLiveResizingOrZooming: Bool {
+        guard let window else { return false }
+        return window.inLiveResize || EditorWindowZoomState.isAnimating(window)
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func layout() {
         super.layout()
+        guard !isWindowLiveResizingOrZooming else { return }
         guard input?.bounds != bounds else { return }
         renderCurrentFrame()
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        windowResizeObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        windowResizeObservers.removeAll()
         windowVisibilityController.attach(to: self)
-        if window != nil {
+        if let window {
             MotionElementEditor.onLiveDragChange = { [weak self] in self?.renderCurrentFrame() }
+            let center = NotificationCenter.default
+            for name in [NSWindow.didEndLiveResizeNotification, .dogscEditorWindowDidResize] {
+                windowResizeObservers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.renderCurrentFrame() }
+                })
+            }
         }
     }
     func configurePlayback(controller: EditorPlaybackController?, frameProvider: SharedPreviewPlaybackFrameProvider?) {
@@ -151,6 +166,8 @@ final class SharedRenderedPreviewNSView: NSView {
     func preparePresentationTransition() { layer?.removeAnimation(forKey: "cropPresentation") }
     func suspendRendering() { engine.suspend() }
     func invalidate() {
+        windowResizeObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        windowResizeObservers.removeAll()
         windowVisibilityController.invalidate()
         playbackController?.removeNativeTimelineObserver(self)
         playbackController = nil; playbackFrameProvider = nil; input = nil
@@ -199,6 +216,10 @@ final class SharedRenderedPreviewNSView: NSView {
             stickers: stickers, suppressCamera: suppressCameraContent, suppressScreen: suppressScreenContent,
             liveDrag: MotionElementEditor.liveDrag, assetRootURL: assetRootURL?.standardizedFileURL, motionStarts: motionStarts,
             isPointerPreview: playbackController?.scrubIsActive == true || playbackController?.hoverPreviewTime != nil)
+        // During native window zoom or live border drag, let CAMetalLayer
+        // hardware-scale the existing crisp drawable at 0 ms instead of
+        // reallocating 4K Metal textures on every animation tick.
+        if isWindowLiveResizingOrZooming, playbackController?.isPlaying != true { return }
         if let input { engine.configure(input) }
     }
     private func convert(_ image: NSImage?) -> CIImage? {

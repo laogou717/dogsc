@@ -9,13 +9,15 @@ struct EditorWindowLifecycleBridge: NSViewRepresentable {
     let onResignKey: @MainActor () -> Void
     var onActivityChanged: @MainActor (Bool) -> Void = { _ in }
     var onScreenSizeChanged: @MainActor (CGSize?) -> Void = { _ in }
+    var onWindowResizingChanged: @MainActor (Bool) -> Void = { _ in }
 
     func makeNSView(context: Context) -> WindowObservationView {
         WindowObservationView(
             projectTitle: projectTitle,
             onResignKey: onResignKey,
             onActivityChanged: onActivityChanged,
-            onScreenSizeChanged: onScreenSizeChanged
+            onScreenSizeChanged: onScreenSizeChanged,
+            onWindowResizingChanged: onWindowResizingChanged
         )
     }
 
@@ -24,6 +26,7 @@ struct EditorWindowLifecycleBridge: NSViewRepresentable {
         view.onResignKey = onResignKey
         view.onActivityChanged = onActivityChanged
         view.onScreenSizeChanged = onScreenSizeChanged
+        view.onWindowResizingChanged = onWindowResizingChanged
         view.updateWindowTitle()
     }
 
@@ -38,19 +41,23 @@ final class WindowObservationView: NSView {
     var onActivityChanged: @MainActor (Bool) -> Void
     private var observers: [NSObjectProtocol] = []
     var onScreenSizeChanged: @MainActor (CGSize?) -> Void
+    var onWindowResizingChanged: @MainActor (Bool) -> Void
     private var lastScreenSize: CGSize?
     private var lastActivity: Bool?
+    private var isResizing = false
 
     init(
         projectTitle: String,
         onResignKey: @escaping @MainActor () -> Void,
         onActivityChanged: @escaping @MainActor (Bool) -> Void,
-        onScreenSizeChanged: @escaping @MainActor (CGSize?) -> Void
+        onScreenSizeChanged: @escaping @MainActor (CGSize?) -> Void,
+        onWindowResizingChanged: @escaping @MainActor (Bool) -> Void
     ) {
         self.projectTitle = projectTitle
         self.onResignKey = onResignKey
         self.onActivityChanged = onActivityChanged
         self.onScreenSizeChanged = onScreenSizeChanged
+        self.onWindowResizingChanged = onWindowResizingChanged
         super.init(frame: .zero)
     }
 
@@ -94,6 +101,16 @@ final class WindowObservationView: NSView {
             object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateScreenSize() }
             })
+        for name in [NSWindow.willStartLiveResizeNotification, .dogscEditorWindowWillResize] {
+            observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setWindowResizing(true) }
+            })
+        }
+        for name in [NSWindow.didEndLiveResizeNotification, .dogscEditorWindowDidResize] {
+            observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setWindowResizing(false) }
+            })
+        }
         for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification,
                      NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
                      NSWindow.didExitFullScreenNotification, NSWindow.didChangeBackingPropertiesNotification] {
@@ -136,6 +153,12 @@ final class WindowObservationView: NSView {
         }
     }
 
+    private func setWindowResizing(_ resizing: Bool) {
+        guard resizing != isResizing else { return }
+        isResizing = resizing
+        onWindowResizingChanged(resizing)
+    }
+
     private func updateScreenSize() {
         guard let size = window?.screen?.visibleFrame.size, size != lastScreenSize else { return }
         lastScreenSize = size
@@ -174,6 +197,7 @@ final class WindowObservationView: NSView {
         observers.removeAll()
         lastActivity = nil
         lastScreenSize = nil
+        isResizing = false
     }
 }
 

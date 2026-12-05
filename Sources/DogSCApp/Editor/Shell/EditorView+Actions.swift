@@ -411,5 +411,6 @@ extension EditorView {
             onChooseWallpaper: hostActions.chooseWallpaper,
             onError: hostActions.reportError
         )
+        .equatable()
     }
 }

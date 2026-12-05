@@ -261,15 +261,19 @@ struct CanvasPreview: View {
                 // and plan caching for a ratio that lives 16 ms would only
                 // compete with the visible frame.
                 let isMorphing = transientAspectRatio != nil
-                let effectPrewarmPlans = isEditorActive && !isMorphing ? makeEffectPrewarmPlans(for: renderedFrame) : []
-                let playbackPlanCacheHandle = renderedFrame.flatMap {
-                    playbackPlanCache.prepare(
-                        around: playbackController.outputTime,
-                        using: $0.layout.playbackEvaluation,
-                        isPlaying: playbackController.isPlaying,
-                        isInteracting: editorStore.interaction != nil || !isEditorActive || isMorphing
-                    )
-                }
+                let suppressPrewarm = isMorphing || isSplitterResizing
+                let effectPrewarmPlans = isEditorActive && !suppressPrewarm ? makeEffectPrewarmPlans(for: renderedFrame) : []
+                let playbackPlanCacheHandle: EditorCanvasPlaybackPlanCache.Handle? =
+                    (isSplitterResizing && !playbackController.isPlaying)
+                    ? nil
+                    : renderedFrame.flatMap {
+                        playbackPlanCache.prepare(
+                            around: playbackController.outputTime,
+                            using: $0.layout.playbackEvaluation,
+                            isPlaying: playbackController.isPlaying,
+                            isInteracting: editorStore.interaction != nil || !isEditorActive || suppressPrewarm
+                        )
+                    }
 
                 canvasContent(
                     liveCanvasSize: liveCanvasSize,
