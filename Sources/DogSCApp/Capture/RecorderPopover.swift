@@ -184,7 +184,7 @@ struct RecorderPopoverButton<Label: View, Panel: View>: View {
                             in: RoundedRectangle(cornerRadius: cornerRadius))
                 .modifier(RecorderPressFeedback(isPressed: pressed))
                 .accessibilityHidden(true)
-            RecorderPopoverTrigger(id: id, title: title, content: AnyView(panel()), panelWidth: panelWidth,
+            RecorderPopoverTrigger(id: id, title: title, content: { AnyView(panel()) }, panelWidth: panelWidth,
                                    cornerRadius: cornerRadius,
                                    onPressChange: { pressed = $0 })
         }
@@ -197,7 +197,7 @@ private struct RecorderPopoverTrigger: NSViewRepresentable {
     @Environment(\.locale) private var locale
     let id: String
     let title: String
-    let content: AnyView
+    let content: () -> AnyView
     let panelWidth: CGFloat
     let cornerRadius: CGFloat
     let onPressChange: (Bool) -> Void
@@ -224,10 +224,10 @@ private struct RecorderPopoverTrigger: NSViewRepresentable {
     }
     @MainActor final class Coordinator: NSObject {
         var id = ""
-        var content = AnyView(EmptyView())
+        var content: () -> AnyView = { AnyView(EmptyView()) }
         var width: CGFloat = 290
         @objc func show(_ sender: NSView) {
-            RecorderPopoverPresenter.shared.toggle(id: id, anchor: sender, content: content, width: width)
+            RecorderPopoverPresenter.shared.toggle(id: id, anchor: sender, content: content(), width: width)
         }
     }
 }

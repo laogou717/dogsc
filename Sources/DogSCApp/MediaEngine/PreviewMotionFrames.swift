@@ -30,6 +30,8 @@ final class PreviewMotionFrames: @unchecked Sendable {
         var failures = Set<Int>()
         var sourceIsMissing = false
         var scheduled = false
+        var lastProcessedContent: Content?
+        var lastProcessedWanted: Int?
         var changed: (@Sendable () -> Void)?
         var wanted = 0
     }
@@ -77,17 +79,22 @@ final class PreviewMotionFrames: @unchecked Sendable {
                let image = s.frames[index] {
                 s.lastFrame = (index, image)
             }
-            // Play and pause can both ask for a frame behind the display
-            // deadline. Keep the last image used for this content until an
-            // eligible sample arrives. A prefetched frame alone can't fill it.
-            let schedule = !s.scheduled; s.scheduled = true
-            // Capture readiness and pixels together. A WebKit completion
-            // between two separate reads could admit a job with a nil image.
+            let failed = s.sourceIsMissing || s.failures.contains(s.wanted)
             let fallback = s.lastFrame.flatMap { frame in
                 frame.index >= floor && (playbackEpoch == nil || frame.index <= s.wanted + 1) ? frame.image : nil
             }
-            let failed = s.sourceIsMissing || s.failures.contains(s.wanted)
             let pixels = exact && !failed ? s.frames[s.wanted] : fallback
+            let needsMainWork = !failed && (
+                s.lastProcessedContent != content
+                || s.lastProcessedWanted != s.wanted
+                || pixels == nil
+            )
+            let schedule = needsMainWork && !s.scheduled
+            if schedule {
+                s.scheduled = true
+                s.lastProcessedContent = content
+                s.lastProcessedWanted = s.wanted
+            }
             return (Sample(image: pixels, pending: pixels == nil && !failed), schedule)
         }
         if schedule { EditorMainRunLoop.perform { [self] in process() } }
@@ -98,6 +105,7 @@ final class PreviewMotionFrames: @unchecked Sendable {
         let reset = state.withLock { s in
             guard s.content != nil || !s.frames.isEmpty else { return false }
             s.content = nil; s.frames.removeAll(); s.lastFrame = nil; s.failures.removeAll(); s.changed = nil
+            s.lastProcessedContent = nil; s.lastProcessedWanted = nil
             return true
         }
         guard reset else { return }

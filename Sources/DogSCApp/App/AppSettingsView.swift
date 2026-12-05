@@ -85,7 +85,6 @@ struct AppSettingsView: View {
     @AppStorage(CaptureDevicePreferenceKey.microphoneName)
     private var preferredMicrophoneName = ""
 
-    @State private var hoveredSection: AppSettingsSection?
     @State private var didResetWindowState = false
     @State private var isPlayingSoundPreview = false
     @State private var microphones: [CaptureDeviceInfo] = []
@@ -181,45 +180,15 @@ struct AppSettingsView: View {
     }
 
     private func sidebarItem(_ section: AppSettingsSection) -> some View {
-        let selected = navigation.selectedSection == section
-        let hovered = hoveredSection == section && !selected
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        return Button {
-            guard !selected else { return }
-            navigation.selectedSection = section
-        } label: {
-            HStack(spacing: 9) {
-                Group {
-                    if let icon = section.icon {
-                        AppLineIcon(kind: icon, size: 16)
-                    } else {
-                        EditorSymbol("keyboard", size: 16).font(.system(size: 13))
-                    }
-                }
-                .frame(width: 16, height: 16)
-                Text(section.label)
-                    .font(.appUI(size: 13.5, weight: selected ? .medium : .regular))
-                Spacer(minLength: 0)
-                if section == .permissions && !requiredPermissionsReady {
-                    Circle().fill(EditorTheme.destructiveText).frame(width: 6, height: 6)
-                        .accessibilityLabel(appLocalized("有权限未开启"))
-                }
+        SettingsSidebarRow(
+            section: section,
+            selected: navigation.selectedSection == section,
+            showsAlertDot: section == .permissions && !requiredPermissionsReady
+        ) {
+            if navigation.selectedSection != section {
+                navigation.selectedSection = section
             }
-            .foregroundStyle(selected || hovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
-            .padding(.horizontal, 9)
-            .frame(height: 32)
-            .background(shape.fill(EditorTheme.chrome(selected ? 0.08 : hovered ? 0.045 : 0)))
-            .contentShape(shape)
         }
-        .buttonStyle(.plain)
-        .appButtonKeyboardFocus(in: shape)
-        .onHover { inside in
-            if inside { hoveredSection = section } else if hoveredSection == section { hoveredSection = nil }
-        }
-        .animation(SpringMotion.micro, value: hovered)
-        .accessibilityLabel(section.label)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("settings.section.\(section.rawValue)")
     }
 
     // MARK: - Pages
@@ -501,5 +470,50 @@ struct AppSettingsView: View {
             panel.canCreateDirectories = true
             panel.directoryURL = initialURL
         }?.first
+    }
+}
+
+/// Isolated sidebar item so hover transitions never rebuild the active Settings page.
+private struct SettingsSidebarRow: View {
+    let section: AppSettingsSection
+    let selected: Bool
+    let showsAlertDot: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        let hovered = isHovered && !selected
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Group {
+                    if let icon = section.icon {
+                        AppLineIcon(kind: icon, size: 16)
+                    } else {
+                        EditorSymbol("keyboard", size: 16).font(.system(size: 13))
+                    }
+                }
+                .frame(width: 16, height: 16)
+                Text(section.label)
+                    .font(.appUI(size: 13.5, weight: selected ? .medium : .regular))
+                Spacer(minLength: 0)
+                if showsAlertDot {
+                    Circle().fill(EditorTheme.destructiveText).frame(width: 6, height: 6)
+                        .accessibilityLabel(appLocalized("有权限未开启"))
+                }
+            }
+            .foregroundStyle(selected || hovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
+            .padding(.horizontal, 9)
+            .frame(height: 32)
+            .background(shape.fill(EditorTheme.chrome(selected ? 0.08 : hovered ? 0.045 : 0)))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .appButtonKeyboardFocus(in: shape)
+        .onHover { isHovered = $0 }
+        .animation(SpringMotion.micro, value: hovered)
+        .accessibilityLabel(section.label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("settings.section.\(section.rawValue)")
     }
 }

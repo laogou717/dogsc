@@ -127,12 +127,7 @@ enum SharedFrameRenderer {
             // Only stickers that opt in contribute camera blur.
             let cameraBlur = scene.stickers.isEmpty ? 0 : scene.stickerBackdrop.cameraBlur
             if cameraBlur > 0.01 {
-                cameraLayer = cameraLayer.clampedToExtent()
-                    .applyingFilter(
-                        "CIGaussianBlur",
-                        parameters: [kCIInputRadiusKey: cameraBlur]
-                    )
-                    .cropped(to: canvasRect)
+                cameraLayer = Self.fastGaussianBlur(cameraLayer, radius: cameraBlur, extent: canvasRect)
             }
             let visibleCamera = applyingOpacity(cameraLayer, cameraVisibility)
             return visibleCamera.composited(over: base).cropped(to: canvasRect)
@@ -204,9 +199,7 @@ enum SharedFrameRenderer {
                     let baseBlur = scene.stickerBackdrop.screenBlur
                         * (1 - min(max(screenSuppression, 0), 1))
                     if baseBlur > 0.01 {
-                        result = result.clampedToExtent()
-                            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: baseBlur])
-                            .cropped(to: canvasRect)
+                        result = Self.fastGaussianBlur(result, radius: baseBlur, extent: canvasRect)
                     }
                 }
                 enum Item { case video(FrameVideoScene), sticker(FrameStickerScene), animation(FrameAnimationScene) }
@@ -1513,6 +1506,30 @@ enum SharedFrameRenderer {
                 parameters: [kCIInputRadiusKey: radius * scale]
             )
             .transformed(by: CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+    }
+
+    /// Bandlimited Gaussian blur: downsamples before blurring when radius > 8px
+    /// so 4K/5K wallpaper, camera, and backdrop blurs run 4×–16× faster on GPU
+    /// with virtually identical perceptual output.
+    nonisolated static func fastGaussianBlur(
+        _ image: CIImage,
+        radius: CGFloat,
+        extent: CGRect
+    ) -> CIImage {
+        let minEdge = min(extent.width, extent.height)
+        guard radius > 8, minEdge >= 64 else {
+            return image
+                .clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                .cropped(to: extent)
+        }
+        let scale = max(0.25, min(0.5, 8.0 / radius))
+        return image
+            .clampedToExtent()
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius * scale])
+            .transformed(by: CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+            .cropped(to: extent)
     }
 
     nonisolated static func normalized(_ image: CIImage) -> CIImage {

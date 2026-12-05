@@ -81,10 +81,14 @@ struct EditorZoomEnvelope: View {
                             _ = editorStore.beginContinuousInteraction(commandScope: .selection)
                         }
                         guard let node = activeNode else { return }
-                        _ = editorStore.beginContinuousInteraction(commandScope: .selection)
-                        move(node, to: drag.location, plot: plot)
+                        let location = drag.location
+                        EditorDragFrameCoalescer.shared.submit {
+                            _ = editorStore.beginContinuousInteraction(commandScope: .selection)
+                            move(node, to: location, plot: plot)
+                        }
                     }
                     .onEnded { _ in
+                        EditorDragFrameCoalescer.shared.flush()
                         guard activeNode != nil else { return }
                         activeNode = nil
                         frozenTotal = nil

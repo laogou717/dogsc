@@ -14,6 +14,7 @@ struct EditorColorPalette: View {
     @State private var brightness: Double
     @State private var hexText: String
     @State private var lastPreview: HexColor
+    @State private var recentColors: [HexColor]
 
     init(title: String, value: HexColor, onPreview: @escaping (HexColor) -> Void) {
         self.title = title
@@ -25,6 +26,7 @@ struct EditorColorPalette: View {
         _brightness = State(initialValue: hsb.brightness)
         _hexText = State(initialValue: value.hexString)
         _lastPreview = State(initialValue: value)
+        _recentColors = State(initialValue: EditorColorHistory.colors)
     }
 
     var body: some View {
@@ -72,7 +74,7 @@ struct EditorColorPalette: View {
                     .font(.appUI(size: 11)).foregroundStyle(EditorTheme.popoverSecondaryText)
             }
 
-            let recent = EditorColorHistory.colors.filter { $0 != lastPreview }.prefix(8)
+            let recent = recentColors.filter { $0 != lastPreview }.prefix(8)
             if !recent.isEmpty {
                 chipSection("最近用过", Array(recent))
             }
@@ -153,9 +155,15 @@ struct EditorColorPalette: View {
             .clipShape(RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { gesture in
-                saturation = clamp(gesture.location.x / max(geometry.size.width, 1))
-                brightness = 1 - clamp(gesture.location.y / max(geometry.size.height, 1))
-                publishColor()
+                let nextSaturation = clamp(gesture.location.x / max(geometry.size.width, 1))
+                let nextBrightness = 1 - clamp(gesture.location.y / max(geometry.size.height, 1))
+                EditorDragFrameCoalescer.shared.submit {
+                    saturation = nextSaturation
+                    brightness = nextBrightness
+                    publishColor()
+                }
+            }.onEnded { _ in
+                EditorDragFrameCoalescer.shared.flush()
             })
         }
         .frame(height: 150)
@@ -188,8 +196,13 @@ struct EditorColorPalette: View {
             .frame(height: 20)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { gesture in
-                hue = clamp((gesture.location.x - inset) / travel)
-                publishColor()
+                let nextHue = clamp((gesture.location.x - inset) / travel)
+                EditorDragFrameCoalescer.shared.submit {
+                    hue = nextHue
+                    publishColor()
+                }
+            }.onEnded { _ in
+                EditorDragFrameCoalescer.shared.flush()
             })
         }
         .frame(height: 20)

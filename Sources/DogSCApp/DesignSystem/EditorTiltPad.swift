@@ -127,10 +127,13 @@ struct EditorTiltPad: View {
                     if dragOrigin == nil { dragOrigin = origin }
                     let x = clamped(origin.x - Double(value.translation.height) * Self.dragGain, Self.maximumX)
                     let y = clamped(origin.y + Double(value.translation.width) * Self.dragGain, Self.maximumY)
-                    onChanged(x, y)
+                    EditorDragFrameCoalescer.shared.submit {
+                        onChanged(x, y)
+                    }
                 }
                 .onEnded { _ in
                     guard dragOrigin != nil else { return }
+                    EditorDragFrameCoalescer.shared.flush()
                     dragOrigin = nil
                     onEnded()
                 }

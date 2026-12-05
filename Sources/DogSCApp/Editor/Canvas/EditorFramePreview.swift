@@ -16,6 +16,12 @@ struct EditorFramePreview: View {
     var canvasAspectRatio: Double? = nil
     var height: CGFloat = 146
     @State private var rasterImage: CGImage?
+    @State private var projectBackgroundImage: NSImage?
+
+    private var projectImagePath: String? {
+        if case let .projectImage(relativePath) = canvas.backgroundSource { return relativePath }
+        return nil
+    }
 
     var body: some View {
         EditorInspectorStage(height: height) {
@@ -25,9 +31,8 @@ struct EditorFramePreview: View {
                     PatternMiniatureView(preset: preset)
                 case let .dynamicFlow(preset):
                     DynamicFlowMiniatureView(preset: preset)
-                case let .projectImage(relativePath):
-                    if let package = ProjectFiles.package,
-                       let image = NSImage(contentsOf: package.appendingPathComponent(relativePath)) {
+                case .projectImage:
+                    if let image = projectBackgroundImage {
                         Color.clear.overlay { Image(nsImage: image).resizable().scaledToFill() }.clipped()
                     }
                 default:
@@ -51,6 +56,24 @@ struct EditorFramePreview: View {
         // Dragging a slider repaints this live; animating each value would
         // make the picture trail the pointer.
         .transaction { $0.animation = nil }
+        .task(id: projectImagePath) {
+            guard let relativePath = projectImagePath,
+                  let package = ProjectFiles.package else {
+                projectBackgroundImage = nil
+                return
+            }
+            let url = package.appendingPathComponent(relativePath)
+            projectBackgroundImage = await Task.detached(priority: .userInitiated) {
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil as NSImage? }
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 640,
+                ]
+                guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+                return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            }.value
+        }
     }
 
     private struct RasterRequest: Equatable {

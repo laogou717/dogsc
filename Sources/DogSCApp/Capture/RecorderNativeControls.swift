@@ -62,7 +62,10 @@ final class RecorderMenuButtonNSView: NSButton {
     }
 
     var hoverCornerRadius: CGFloat = 10 {
-        didSet { updateHoverShape() }
+        didSet {
+            guard hoverCornerRadius != oldValue else { return }
+            updateHoverShape()
+        }
     }
     var hoverHighlightOpacity: CGFloat = 0.065
     private var hoverTrackingArea: NSTrackingArea?
@@ -101,7 +104,10 @@ final class RecorderMenuButtonNSView: NSButton {
     }
 
     override var isEnabled: Bool {
-        didSet { updateKeyboardFocusTracking() }
+        didSet {
+            guard isEnabled != oldValue else { return }
+            updateKeyboardFocusTracking()
+        }
     }
 
     override func becomeFirstResponder() -> Bool {

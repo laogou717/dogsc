@@ -186,6 +186,15 @@ struct EditorSymbolLabel: View {
 /// item). A template image, so AppKit tints it like any symbol. Names
 /// without a drawn glyph fall back to the system symbol.
 enum EditorSymbolImage {
+    private struct CacheKey: Hashable {
+        let kind: AppLineIcon.Kind
+        let pixelSize: Int
+        let scale: Int
+    }
+
+    @MainActor
+    private static var cache: [CacheKey: NSImage] = [:]
+
     @MainActor
     static func image(_ systemName: String, size: CGFloat = 16, description: String? = nil) -> NSImage? {
         guard let kind = EditorSymbolCatalog.kind(for: systemName) else {
@@ -196,12 +205,28 @@ enum EditorSymbolImage {
 
     @MainActor
     static func image(_ kind: AppLineIcon.Kind, size: CGFloat = 16, description: String? = nil) -> NSImage? {
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let key = CacheKey(
+            kind: kind,
+            pixelSize: Int((size * 10).rounded()),
+            scale: Int((scale * 10).rounded())
+        )
+        if let cached = cache[key] {
+            if let description, cached.accessibilityDescription != description {
+                let copy = cached.copy() as? NSImage ?? cached
+                copy.accessibilityDescription = description
+                return copy
+            }
+            return cached
+        }
         let renderer = ImageRenderer(content: AppLineIcon(kind: kind, size: size).foregroundStyle(.black))
-        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
+        renderer.scale = scale
         guard let cg = renderer.cgImage else { return nil }
         let image = NSImage(cgImage: cg, size: NSSize(width: size, height: size))
         image.isTemplate = true
         image.accessibilityDescription = description
+        if cache.count > 128 { cache.removeAll(keepingCapacity: true) }
+        cache[key] = image
         return image
     }
 }

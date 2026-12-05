@@ -130,8 +130,9 @@ final class NativePlaybackTimeNSView: NSView {
         CATransaction.setDisableActions(true)
         textLayer.string = currentText
         CATransaction.commit()
-        setAccessibilityValue(currentText)
     }
+
+    override func accessibilityValue() -> Any? { currentText }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
@@ -274,12 +275,20 @@ final class NativeTimelinePlayheadNSView: NSView {
         leadingInset: CGFloat,
         documentWidth: CGFloat?
     ) {
+        let clampedDuration = max(duration, 0)
+        let unchanged = self.playbackController === playbackController
+            && self.duration == clampedDuration
+            && self.part == part
+            && self.trackedScrollView === scrollView
+            && self.leadingInset == leadingInset
+            && self.documentWidth == documentWidth
+        guard !unchanged else { return }
         if self.playbackController !== playbackController {
             self.playbackController?.removeNativeTimelineObserver(self)
             playbackController.addNativeTimelineObserver(self)
         }
         self.playbackController = playbackController
-        self.duration = max(duration, 0)
+        self.duration = clampedDuration
         self.part = part
         self.leadingInset = leadingInset
         self.documentWidth = documentWidth
@@ -321,25 +330,29 @@ final class NativeTimelinePlayheadNSView: NSView {
 
     private func updateLayers(time: TimeInterval? = nil) {
         let time = time ?? playbackController?.outputTime ?? 0
-        let contentWidth = part == .line ? bounds.width : max(
-            trackedScrollView?.documentView?.bounds.width ?? documentWidth ?? 0,
-            0
-        )
         let fraction = min(max(time / max(duration, 0.001), 0), 1)
-        let lineX = contentWidth * CGFloat(fraction)
-        let visible = trackedScrollView?.documentVisibleRect
-        let knobX = leadingInset + lineX - (visible?.minX ?? 0)
-        let viewportWidth = visible?.width ?? max(bounds.width - leadingInset, 0)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        lineRimLayer.isHidden = part != .line
-        lineLayer.isHidden = part != .line
-        // An offscreen playhead must disappear, never stick to a viewport edge.
-        knobLayer.isHidden = part != .knob || knobX < leadingInset
-            || knobX > leadingInset + viewportWidth
-        lineLayer.frame = CGRect(x: lineX - 0.75, y: 0, width: 1.5, height: bounds.height)
-        lineRimLayer.frame = CGRect(x: lineX - 1.75, y: 0, width: 3.5, height: bounds.height)
-        knobLayer.position = CGPoint(x: knobX, y: bounds.height - NativeTimelinePlayheadPart.knobCenterY)
+        switch part {
+        case .line:
+            let lineX = bounds.width * CGFloat(fraction)
+            lineRimLayer.isHidden = false
+            lineLayer.isHidden = false
+            knobLayer.isHidden = true
+            lineLayer.frame = CGRect(x: lineX - 0.75, y: 0, width: 1.5, height: bounds.height)
+            lineRimLayer.frame = CGRect(x: lineX - 1.75, y: 0, width: 3.5, height: bounds.height)
+        case .knob:
+            let contentWidth = max(trackedScrollView?.documentView?.bounds.width ?? documentWidth ?? 0, 0)
+            let lineX = contentWidth * CGFloat(fraction)
+            let visible = trackedScrollView?.documentVisibleRect
+            let knobX = leadingInset + lineX - (visible?.minX ?? 0)
+            let viewportWidth = visible?.width ?? max(bounds.width - leadingInset, 0)
+            lineRimLayer.isHidden = true
+            lineLayer.isHidden = true
+            // An offscreen playhead must disappear, never stick to a viewport edge.
+            knobLayer.isHidden = knobX < leadingInset || knobX > leadingInset + viewportWidth
+            knobLayer.position = CGPoint(x: knobX, y: bounds.height - NativeTimelinePlayheadPart.knobCenterY)
+        }
         CATransaction.commit()
     }
 
@@ -448,6 +461,12 @@ final class NativeTimelineOverviewNSView: NSView {
         duration: TimeInterval,
         markers: [EditorOverviewMarker] = []
     ) {
+        let clampedDuration = max(duration, 0)
+        let unchanged = trackedScrollView === scrollView
+            && self.playbackController === playbackController
+            && self.duration == clampedDuration
+            && self.markers == markers
+        guard !unchanged else { return }
         if markers != self.markers {
             self.markers = markers
             markerLayers.forEach { $0.removeFromSuperlayer() }
@@ -465,7 +484,7 @@ final class NativeTimelineOverviewNSView: NSView {
             playbackController.addNativeTimelineObserver(self)
         }
         self.playbackController = playbackController
-        self.duration = max(duration, 0)
+        self.duration = clampedDuration
         if trackedScrollView !== scrollView { observe(scrollView) }
         updateLayers()
     }
@@ -740,12 +759,19 @@ final class NativeMonitorProgressNSView: NSView {
     private func updateLayers() {
         let track = trackRect
         let fraction = duration > 0 ? min(max(time / duration, 0), 1) : 0
+        let fillWidth = track.width * CGFloat(fraction)
+        if trackLayer.frame == track, abs(fillLayer.frame.width - fillWidth) < 0.25 {
+            return
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         trackLayer.frame = track
-        fillLayer.frame = CGRect(x: track.minX, y: track.minY, width: track.width * CGFloat(fraction), height: track.height)
+        fillLayer.frame = CGRect(x: track.minX, y: track.minY, width: fillWidth, height: track.height)
         CATransaction.commit()
-        setAccessibilityValue(EditorView.transportTimestamp(time))
+    }
+
+    override func accessibilityValue() -> Any? {
+        EditorView.transportTimestamp(time)
     }
 
     private func updateColors(animated: Bool) {
@@ -793,8 +819,8 @@ final class NativeMonitorProgressNSView: NSView {
         let fraction = min(max((local.x - track.minX) / track.width, 0), 1)
         let target = duration * TimeInterval(fraction)
         time = target
-        updateLayers()
         playbackController?.updateScrubbing(to: target)
+        updateLayers()
     }
 
     override func resetCursorRects() {

@@ -291,7 +291,6 @@ struct EditorMediaLibrary: View, Equatable {
     @State private var gridWidth: CGFloat = 0
     /// Narrower than this a card has no room for a legible name.
     private static let minimumTileWidth: CGFloat = 64
-    @State private var hoveredID: UUID?
     @State private var mediaSelection = EditorMediaSelection()
     private var selection: Set<UUID> {
         get { mediaSelection.ids }
@@ -299,8 +298,10 @@ struct EditorMediaLibrary: View, Equatable {
     }
     @State private var query = ""
     @State private var presentationCache = EditorMediaPresentationCache()
-    @State private var itemFrames: [UUID: CGRect] = [:]
-    @State private var contentTop = CGFloat.infinity
+    /// Geometry collected for marquee hit-testing only. Kept in a non-observed
+    /// reference box so ScrollView frame preference updates never rebuild the
+    /// entire library view hierarchy on every scroll frame.
+    @State private var geometryBox = EditorMediaGeometryBox()
     @State private var marquee = EditorMediaMarquee()
     @FocusState private var focused: Bool
     @ObservedObject private var audition = MediaAudition.shared
@@ -352,7 +353,6 @@ struct EditorMediaLibrary: View, Equatable {
                 }
                 .onChange(of: scopeRaw) { _, _ in
                     if editorStore.mediaRevealID == nil { clearMediaSelection() }
-                    hoveredID = nil
                     if scope == .library, filterRaw == "recording" { filterRaw = "" }
                 }
                 .onChange(of: filterRaw) { _, _ in
@@ -389,14 +389,14 @@ struct EditorMediaLibrary: View, Equatable {
             Color.clear.contentShape(Rectangle())
                 .gesture(marqueeGesture)
                 .simultaneousGesture(SpatialTapGesture(count: 2, coordinateSpace: .named(selectionSpace)).onEnded { tap in
-                    if tap.location.y >= contentTop { onImport() }
+                    if tap.location.y >= geometryBox.contentTop { onImport() }
                 })
         }
         .overlay(alignment: .topLeading) { EditorMediaMarqueeOverlay(marquee: marquee) }
         .clipped()
         .coordinateSpace(name: selectionSpace)
-        .onPreferenceChange(EditorMediaItemFrames.self) { if itemFrames != $0 { itemFrames = $0 } }
-        .onPreferenceChange(EditorMediaContentTop.self) { if contentTop != $0 { contentTop = $0 } }
+        .onPreferenceChange(EditorMediaItemFrames.self) { geometryBox.itemFrames = $0 }
+        .onPreferenceChange(EditorMediaContentTop.self) { geometryBox.contentTop = $0 }
         .focusable(isActive)
         .focusEffectDisabled()
         .focused($focused)
@@ -438,7 +438,7 @@ struct EditorMediaLibrary: View, Equatable {
             if !value { focused = false; editorStore.mediaLibraryHasKeyboardFocus = false; marquee.end() }
         }
         .onDisappear { editorStore.mediaLibraryHasKeyboardFocus = false; marquee.end(); monitor.returnToProgramme() }
-        .onAppear { library.reload() }
+        .onAppear { library.reloadInBackground() }
     }
 
     @ViewBuilder private var mediaItems: some View {
@@ -488,13 +488,14 @@ struct EditorMediaLibrary: View, Equatable {
     private var marqueeGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(selectionSpace))
             .onChanged { drag in
-                guard drag.startLocation.y >= contentTop,
-                      !itemFrames.values.contains(where: { $0.contains(drag.startLocation) }) else { return }
+                let frames = geometryBox.itemFrames
+                guard drag.startLocation.y >= geometryBox.contentTop,
+                      !frames.values.contains(where: { $0.contains(drag.startLocation) }) else { return }
                 guard marquee.isActive || hypot(drag.translation.width, drag.translation.height) > 3 else { return }
                 if !marquee.isActive {
                     let flags = NSEvent.modifierFlags
                     marquee.begin(at: drag.startLocation,
-                        base: flags.contains(.shift) || flags.contains(.command) ? selection : [], frames: itemFrames)
+                        base: flags.contains(.shift) || flags.contains(.command) ? selection : [], frames: frames)
                     editorStore.mediaRevealID = nil
                     focused = true
                 }
@@ -503,8 +504,8 @@ struct EditorMediaLibrary: View, Equatable {
             }
             .onEnded { drag in
                 defer { marquee.end() }
-                guard drag.startLocation.y >= contentTop else { return }
-                if !marquee.isActive, !itemFrames.values.contains(where: { $0.contains(drag.startLocation) }) {
+                guard drag.startLocation.y >= geometryBox.contentTop else { return }
+                if !marquee.isActive, !geometryBox.itemFrames.values.contains(where: { $0.contains(drag.startLocation) }) {
                     clearMediaSelection(); focused = true
                 }
             }
@@ -762,62 +763,62 @@ struct EditorMediaLibrary: View, Equatable {
 
     private func tile(_ asset: MediaAsset) -> some View {
         let missing = isMissing(asset)
-        let hovered = hoveredID == asset.id
         let selected = selection.contains(asset.id)
         let favorite = library.isFavorite(absolutePath(asset))
-        return VStack(alignment: .leading, spacing: 4) {
-            EditorMediaThumbnail(selected: selected, isFocused: editorStore.mediaLibraryHasKeyboardFocus) {
-                ZStack {
-                    MediaPreview(asset: asset,
-                                 isHovered: hovered && !missing)
-                        .frame(maxWidth: .infinity)
-                        .opacity(missing ? 0.35 : 1)
-                    if missing {
-                        if scope == .project {
-                            Button(appLocalized("重新关联")) { relink(asset) }
-                                .font(.appUI(size: 12, weight: .semibold))
-                                .buttonStyle(.plain)
-                                .padding(.horizontal, 10).frame(height: 24)
-                                .background(Capsule().fill(EditorTheme.amberAccent.opacity(0.9)))
-                                .foregroundStyle(.white)
-                        } else {
-                            Text(appLocalized("文件缺失")).font(.appUI(size: 12, weight: .semibold)).foregroundStyle(RecorderStyle.amberInk)
-                        }
-                    }
-                    VStack {
-                        // One cluster in the corner the pointer reaches for,
-                        // trimmed to what the tile's width can hold.
-                        HStack(spacing: 0) {
-                            Spacer(minLength: 0)
-                            EditorMediaCardActions(
-                                items: cardActions(asset, missing: missing, hovered: hovered, favorite: favorite),
-                                available: tileWidth - 8)
-                        }
-                        Spacer(minLength: 0)
-                        HStack {
-                            Spacer(minLength: 0)
-                            if !missing, asset.kind == .video || asset.kind == .audio {
-                                MediaDurationBadge(path: absolutePath(asset))
+        return EditorHoverStateContainer(animated: true) { hovered in
+            VStack(alignment: .leading, spacing: 4) {
+                EditorMediaThumbnail(selected: selected, isFocused: editorStore.mediaLibraryHasKeyboardFocus) {
+                    ZStack {
+                        MediaPreview(asset: asset,
+                                     isHovered: hovered && !missing)
+                            .frame(maxWidth: .infinity)
+                            .opacity(missing ? 0.35 : 1)
+                        if missing {
+                            if scope == .project {
+                                Button(appLocalized("重新关联")) { relink(asset) }
+                                    .font(.appUI(size: 12, weight: .semibold))
+                                    .buttonStyle(.plain)
+                                    .padding(.horizontal, 10).frame(height: 24)
+                                    .background(Capsule().fill(EditorTheme.amberAccent.opacity(0.9)))
+                                    .foregroundStyle(.white)
+                            } else {
+                                Text(appLocalized("文件缺失")).font(.appUI(size: 12, weight: .semibold)).foregroundStyle(RecorderStyle.amberInk)
                             }
                         }
+                        VStack {
+                            // One cluster in the corner the pointer reaches for,
+                            // trimmed to what the tile's width can hold.
+                            HStack(spacing: 0) {
+                                Spacer(minLength: 0)
+                                EditorMediaCardActions(
+                                    items: cardActions(asset, missing: missing, hovered: hovered, favorite: favorite),
+                                    available: tileWidth - 8)
+                            }
+                            Spacer(minLength: 0)
+                            HStack {
+                                Spacer(minLength: 0)
+                                if !missing, asset.kind == .video || asset.kind == .audio {
+                                    MediaDurationBadge(path: absolutePath(asset))
+                                }
+                            }
+                        }
+                        .padding(4)
                     }
-                    .padding(4)
                 }
+                // A tile is 120pt wide: keep the start, which is what tells two
+                // generated motions apart, and put the full name in the tooltip.
+                Text(asset.displayName)
+                    .font(.appUI(size: 12))
+                    .lineLimit(1).truncationMode(.tail)
+                    // Takes the card's width and truncates. Left to size itself, a
+                    // very narrow card wrapped the name one character per line.
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(missing ? EditorTheme.secondaryText : EditorTheme.primaryText)
+                    .help(asset.name)
             }
-            // A tile is 120pt wide: keep the start, which is what tells two
-            // generated motions apart, and put the full name in the tooltip.
-            Text(asset.displayName)
-                .font(.appUI(size: 12))
-                .lineLimit(1).truncationMode(.tail)
-                // Takes the card's width and truncates. Left to size itself, a
-                // very narrow card wrapped the name one character per line.
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(missing ? EditorTheme.secondaryText : EditorTheme.primaryText)
-                .help(asset.name)
+            .contentShape(Rectangle())
         }
-        .contentShape(Rectangle())
-        .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hoveredID = inside ? asset.id : (hoveredID == asset.id ? nil : hoveredID) } }
         // Not simultaneous: a click on the star or the plus is a click on
         // that button, and must not also select the tile and take over the
         // monitor. A button inside the card wins over the card's own tap.
@@ -829,46 +830,46 @@ struct EditorMediaLibrary: View, Equatable {
 
     private func row(_ asset: MediaAsset) -> some View {
         let missing = isMissing(asset)
-        let hovered = hoveredID == asset.id
         let selected = selection.contains(asset.id)
         let favorite = library.isFavorite(absolutePath(asset))
-        return HStack(spacing: 8) {
-            MediaPreview(asset: asset, isHovered: hovered && !missing)
-                .frame(width: 52, height: 32)
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                .opacity(missing ? 0.35 : 1)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    if favorite { EditorSymbol("star.fill", size: 8).font(.system(size: 8)).foregroundStyle(EditorTheme.amberAccent) }
-                    Text(asset.displayName)
-                        .font(.appUI(size: 13, weight: .medium))
-                        .lineLimit(1).truncationMode(.middle)
-                        .foregroundStyle(EditorTheme.primaryText)
-                        .help(asset.name)
-                }
-                HStack(spacing: 4) {
-                    Text(missing ? appLocalized("文件缺失") : kindName(asset.kind))
-                        .foregroundStyle(missing ? RecorderStyle.amberInk : EditorTheme.secondaryText)
-                    if !missing, asset.kind == .video || asset.kind == .audio {
-                        MediaDurationBadge(path: absolutePath(asset), plain: true)
+        return EditorHoverStateContainer(animated: false) { hovered in
+            HStack(spacing: 8) {
+                MediaPreview(asset: asset, isHovered: hovered && !missing)
+                    .frame(width: 52, height: 32)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .opacity(missing ? 0.35 : 1)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        if favorite { EditorSymbol("star.fill", size: 8).font(.system(size: 8)).foregroundStyle(EditorTheme.amberAccent) }
+                        Text(asset.displayName)
+                            .font(.appUI(size: 13, weight: .medium))
+                            .lineLimit(1).truncationMode(.middle)
+                            .foregroundStyle(EditorTheme.primaryText)
+                            .help(asset.name)
                     }
+                    HStack(spacing: 4) {
+                        Text(missing ? appLocalized("文件缺失") : kindName(asset.kind))
+                            .foregroundStyle(missing ? RecorderStyle.amberInk : EditorTheme.secondaryText)
+                        if !missing, asset.kind == .video || asset.kind == .audio {
+                            MediaDurationBadge(path: absolutePath(asset), plain: true)
+                        }
+                    }
+                    .font(.appUI(size: 11))
                 }
-                .font(.appUI(size: 11))
-            }
-            Spacer(minLength: 4)
-            if hovered {
-                if missing, scope == .project {
-                    Button(appLocalized("重新关联")) { relink(asset) }.buttonStyle(.plain).font(.appUI(size: 12, weight: .semibold))
+                Spacer(minLength: 4)
+                if hovered {
+                    if missing, scope == .project {
+                        Button(appLocalized("重新关联")) { relink(asset) }.buttonStyle(.plain).font(.appUI(size: 12, weight: .semibold))
+                    }
+                    // Same actions as the grid card, in the same order.
+                    EditorMediaCardActions(items: cardActions(asset, missing: missing, hovered: hovered, favorite: favorite))
                 }
-                // Same actions as the grid card, in the same order.
-                EditorMediaCardActions(items: cardActions(asset, missing: missing, hovered: hovered, favorite: favorite))
             }
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(selected ? EditorTheme.selectionWash : hovered ? EditorTheme.chrome(0.04) : .clear))
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 6).padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .fill(selected ? EditorTheme.selectionWash : hovered ? EditorTheme.chrome(0.04) : .clear))
-        .contentShape(Rectangle())
-        .onHover { inside in hoveredID = inside ? asset.id : (hoveredID == asset.id ? nil : hoveredID) }
         .onTapGesture(count: 2) { if !missing { place(asset) } }
         .onTapGesture { tap(asset) }
         .onDrag { dragPayload(asset) }
@@ -1163,11 +1164,44 @@ struct WaveformBars: View {
     }
 }
 
+private actor MediaThumbnailDecodeGate {
+    private var permits: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int) {
+        permits = max(limit, 1)
+    }
+
+    func acquire() async {
+        if permits > 0 {
+            permits -= 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            permits += 1
+        } else {
+            waiters.removeFirst().resume()
+        }
+    }
+}
+
 actor MediaThumbnailCache {
     static let shared = MediaThumbnailCache()
-    private var images: [String: NSImage] = [:]
+    private let images: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 180
+        cache.totalCostLimit = 96 * 1_024 * 1_024
+        return cache
+    }()
     private var waveforms: [String: [Double]] = [:]
     private static let context = CIContext(options: [.cacheIntermediates: false])
+    private static let videoDecodeGate = MediaThumbnailDecodeGate(limit: 3)
 
     /// A preview-only scene with its own renderer instance id per file.
     nonisolated static func motionScene(for asset: MediaAsset, at time: Double) -> FrameAnimationScene {
@@ -1182,32 +1216,39 @@ actor MediaThumbnailCache {
     }
 
     func thumbnail(for asset: MediaAsset) async -> NSImage? {
-        if let cached = images[asset.path] { return cached }
+        let cacheKey = asset.path as NSString
+        if let cached = images.object(forKey: cacheKey) { return cached }
         let url = ProjectFiles.url(asset.path)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         var result: NSImage?
         switch asset.kind {
         case .image:
-            if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-               let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                   kCGImageSourceCreateThumbnailFromImageAlways: true,
-                   kCGImageSourceThumbnailMaxPixelSize: 400,
-                   kCGImageSourceCreateThumbnailWithTransform: true,
-               ] as CFDictionary) {
-                result = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-            }
+            result = await Task.detached(priority: .utility) {
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                      let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                          kCGImageSourceCreateThumbnailFromImageAlways: true,
+                          kCGImageSourceThumbnailMaxPixelSize: 400,
+                          kCGImageSourceCreateThumbnailWithTransform: true,
+                      ] as CFDictionary) else { return nil as NSImage? }
+                return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            }.value
         case .video:
             result = await videoFrame(for: asset, fraction: 0.1)
         case .animation:
             let scene = Self.motionScene(for: asset, at: 1)
             if let image = await AnimationFrames.image(
                 for: scene, frameRate: 30, pixelSize: CGSize(width: 320, height: 200), projectURL: nil) {
-                result = Self.nsImage(from: image)
+                result = await Task.detached(priority: .utility) {
+                    Self.nsImage(from: image)
+                }.value
             }
         case .audio:
             return nil
         }
-        if let result { images[asset.path] = result }
+        if let result {
+            let cost = max(Int(result.size.width * result.size.height * 4), 1)
+            images.setObject(result, forKey: cacheKey, cost: cost)
+        }
         return result
     }
 
@@ -1216,6 +1257,11 @@ actor MediaThumbnailCache {
     }
 
     private nonisolated static func frame(path: String, fraction: Double) async -> NSImage? {
+        await videoDecodeGate.acquire()
+        if Task.isCancelled {
+            await videoDecodeGate.release()
+            return nil
+        }
         let asset = AVURLAsset(url: URL(fileURLWithPath: path))
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
@@ -1224,7 +1270,9 @@ actor MediaThumbnailCache {
         generator.requestedTimeToleranceAfter = CMTime(seconds: 0.2, preferredTimescale: 600)
         let duration = (try? await asset.load(.duration).seconds) ?? 0
         let time = CMTime(seconds: max(duration * fraction, 0), preferredTimescale: 600)
-        guard let cg = try? await generator.image(at: time).image else { return nil }
+        let cg = try? await generator.image(at: time).image
+        await videoDecodeGate.release()
+        guard let cg, !Task.isCancelled else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 
@@ -1506,6 +1554,32 @@ final class EditorMediaPresence {
     }
 
     func invalidate(_ path: String) { missing.removeValue(forKey: path) }
+}
+
+/// Reference storage for media card rects and content origin used only by
+/// marquee drag hit-testing, avoiding SwiftUI state invalidations while scrolling.
+private final class EditorMediaGeometryBox {
+    var itemFrames: [UUID: CGRect] = [:]
+    var contentTop: CGFloat = .infinity
+}
+
+/// Isolates hover state to an individual media tile or row so pointer motion
+/// across the library does not re-evaluate the entire grid.
+private struct EditorHoverStateContainer<Content: View>: View {
+    let animated: Bool
+    @ViewBuilder let content: (Bool) -> Content
+    @State private var isHovered = false
+
+    var body: some View {
+        content(isHovered)
+            .onHover { inside in
+                if animated {
+                    withAnimation(.easeOut(duration: 0.12)) { isHovered = inside }
+                } else {
+                    isHovered = inside
+                }
+            }
+    }
 }
 
 /// The grid's own width, so adaptive columns can be clamped to what the panel

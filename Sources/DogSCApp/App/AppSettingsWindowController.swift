@@ -174,7 +174,7 @@ final class AppSettingsWindowController {
 /// the window's content height, anchored to the top edge. A new target
 /// continues from the current height and velocity, so interruptions stay smooth.
 @MainActor
-private final class WindowHeightSpring {
+private final class WindowHeightSpring: NSObject {
     private weak var window: NSWindow?
     private let width: CGFloat
     private let spring = RecorderMotion.morphSpring
@@ -182,23 +182,26 @@ private final class WindowHeightSpring {
     private var to: CGFloat
     private var initialVelocity: CGFloat = 0
     private var startTime: CFTimeInterval = 0
-    private var timer: Timer?
-    var isRunning: Bool { timer != nil }
+    private var displayLink: CADisplayLink?
+    var isRunning: Bool { displayLink != nil }
 
     init(window: NSWindow, width: CGFloat, from: CGFloat, to: CGFloat) {
         self.window = window
         self.width = width
         self.from = from
         self.to = to
+        super.init()
     }
 
     func start() {
-        startTime = CACurrentMediaTime()
-        let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
+        guard let view = window?.contentView else {
+            if let window { Self.apply(to, to: window, width: width) }
+            return
         }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        startTime = CACurrentMediaTime()
+        let link = view.displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
     }
 
     func retarget(_ target: CGFloat) {
@@ -212,11 +215,11 @@ private final class WindowHeightSpring {
     }
 
     func stop() {
-        timer?.invalidate()
-        timer = nil
+        displayLink?.invalidate()
+        displayLink = nil
     }
 
-    private func tick() {
+    @objc private func handleDisplayLink(_ link: CADisplayLink) {
         guard let window else { stop(); return }
         let elapsed = CACurrentMediaTime() - startTime
         if elapsed >= spring.settlingDuration {
@@ -233,6 +236,6 @@ private final class WindowHeightSpring {
         var frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: height))
         frame.origin.x = window.frame.minX
         frame.origin.y = top - frame.height
-        window.setFrame(frame, display: true)
+        window.setFrame(frame, display: false)
     }
 }

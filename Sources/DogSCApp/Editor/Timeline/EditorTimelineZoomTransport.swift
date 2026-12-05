@@ -1011,7 +1011,6 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
                   point.y >= bounds.minY, point.y <= bounds.maxY else { return event }
 
             let viewportX = point.x - bounds.origin.x
-            setTimelineHoverLocation(CGPoint(x: viewportX, y: hoveredTimelineViewportY ?? 0))
 
             switch event.type {
             case .scrollWheel:
@@ -1025,11 +1024,13 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
                     deltaX: event.deltaX,
                     deltaY: delta
                 ) == .zoom else { return event }
+                setTimelineHoverLocation(CGPoint(x: viewportX, y: hoveredTimelineViewportY ?? 0))
                 enqueueTimelineZoomWithWheel(deltaY: delta)
                 return nil
             case .magnify:
                 let delta = event.magnification
                 guard delta.isFinite, abs(delta) > 0.001 else { return event }
+                setTimelineHoverLocation(CGPoint(x: viewportX, y: hoveredTimelineViewportY ?? 0))
                 enqueueTimelineZoomWithWheel(deltaY: delta * 5)
                 return nil
             default:

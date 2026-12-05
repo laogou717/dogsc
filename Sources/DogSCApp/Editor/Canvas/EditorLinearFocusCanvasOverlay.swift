@@ -208,11 +208,18 @@ struct EditorLinearFocusCanvasOverlay: View {
                 case let .feather(side):
                     updated.softness = min(max(updated.softness + normalDelta * Double(side) / max(shortEdge * 0.4, 1), 0), 1)
                 }
-                editorStore.updateInteraction { project in
-                    guard let index = project.timeline.screenMotionClips.firstIndex(where: { $0.id == clipID }) else { return }
-                    project.timeline.screenMotionClips[index].focusEffect = updated
+                let nextEffect = updated
+                EditorDragFrameCoalescer.shared.submit {
+                    guard editorStore.interaction?.id == interactionID else { return }
+                    editorStore.updateInteraction { project in
+                        guard let index = project.timeline.screenMotionClips.firstIndex(where: { $0.id == clipID }) else { return }
+                        project.timeline.screenMotionClips[index].focusEffect = nextEffect
+                    }
                 }
-            }.onEnded { _ in finish() }
+            }.onEnded { _ in
+                EditorDragFrameCoalescer.shared.flush()
+                finish()
+            }
     }
     private func finish() {
         defer { origin = nil; interactionID = nil }

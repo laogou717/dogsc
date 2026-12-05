@@ -23,6 +23,7 @@ struct EditorContentSizedPopoverAnchor<Content: View>: NSViewRepresentable {
     func updateNSView(_ view: EditorPopoverAnchorView, context: Context) {
         context.coordinator.anchor = view
         context.coordinator.configuration = self
+        guard isPresented || context.coordinator.hasPanel else { return }
         context.coordinator.scheduleUpdate()
     }
 
@@ -46,7 +47,10 @@ struct EditorContentSizedPopoverAnchor<Content: View>: NSViewRepresentable {
         private var globalMonitor: Any?
         private var observers: [NSObjectProtocol] = []
 
+        var hasPanel: Bool { panel != nil }
+
         func scheduleUpdate() {
+            guard configuration?.isPresented == true || panel != nil else { return }
             guard !updateScheduled else { return }
             updateScheduled = true
             DispatchQueue.main.async { [weak self] in

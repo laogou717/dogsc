@@ -169,12 +169,15 @@ extension EditorTimelineView {
                                basePrimary: additive ? selectedPrimarySegmentIDs : [],
                                targets: marqueeTargets(width: width, duration: duration))
         }
-        guard let hit = marqueeModel.update(to: value.location) else { return }
-        var instant = Transaction(animation: nil)
-        instant.disablesAnimations = true
-        withTransaction(instant) {
-            multiSelection = hit.items
-            selectedPrimarySegmentIDs = hit.primary
+        let location = value.location
+        EditorDragFrameCoalescer.shared.submit {
+            guard marqueeModel.isActive, let hit = marqueeModel.update(to: location) else { return }
+            var instant = Transaction(animation: nil)
+            instant.disablesAnimations = true
+            withTransaction(instant) {
+                multiSelection = hit.items
+                selectedPrimarySegmentIDs = hit.primary
+            }
         }
     }
 
@@ -182,7 +185,11 @@ extension EditorTimelineView {
         _ value: DragGesture.Value, width: CGFloat, duration: TimeInterval, onClick: ((CGPoint) -> Void)? = nil
     ) {
         if marqueeModel.isActive {
-            updateTimelineMarquee(value, width: width, duration: duration)
+            EditorDragFrameCoalescer.shared.flush()
+            if let hit = marqueeModel.update(to: value.location) {
+                multiSelection = hit.items
+                selectedPrimarySegmentIDs = hit.primary
+            }
             finishTimelineMarquee()
             return
         }
@@ -197,6 +204,9 @@ extension EditorTimelineView {
 
     func finishTimelineMarquee() {
         guard marqueeModel.isActive else { return }
+        if editorStore.groupSelection != multiSelection {
+            editorStore.groupSelection = multiSelection
+        }
         if let first = timelineMap?.segments.first(where: { selectedPrimarySegmentIDs.contains($0.id) }) {
             editorStore.selection = .primarySegment(first.id)
         } else {

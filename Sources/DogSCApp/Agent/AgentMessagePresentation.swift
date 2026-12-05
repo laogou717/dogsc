@@ -199,11 +199,79 @@ final class AgentMarkdownCache: @unchecked Sendable {
         }
         return parsed
     }
+
+    /// Incremental Markdown parsing for live streaming replies: completed
+    /// leading paragraphs outside open fenced code blocks are parsed once and
+    /// served from `NSCache`, so only the active trailing paragraph is re-parsed
+    /// per streaming tick ($O(1)$ amortized instead of $O(N^2)$).
+    func streamingBlocks(for source: String) -> [AgentMarkdownBlock] {
+        let (stable, tail) = Self.splitStableStreamingPrefix(source)
+        guard !stable.isEmpty else {
+            return AgentMarkdownParser.parse(source)
+        }
+        let prefixBlocks = blocks(for: stable, store: true)
+        guard !tail.isEmpty else { return prefixBlocks }
+        return prefixBlocks + AgentMarkdownParser.parse(tail)
+    }
+
+    /// Splits a streaming Markdown buffer after the last blank line outside any
+    /// open fenced code block (` ``` ` or `~~~`).
+    static func splitStableStreamingPrefix(_ source: String) -> (stable: String, tail: String) {
+        var inFence = false
+        var fenceChar: Character = "`"
+        var fenceLength = 0
+        var lastSafeBoundary: String.Index?
+        var index = source.startIndex
+
+        while index < source.endIndex {
+            let lineEnd = source[index...].firstIndex(of: "\n") ?? source.endIndex
+            let nextIndex = lineEnd < source.endIndex ? source.index(after: lineEnd) : source.endIndex
+            var line = source[index..<lineEnd]
+            if line.last == "\r" { line = line.dropLast() }
+
+            // Strip up to 3 leading spaces per CommonMark fence rules.
+            var trimmed = line
+            var leadingSpaces = 0
+            while leadingSpaces < 3, trimmed.first == " " {
+                trimmed = trimmed.dropFirst()
+                leadingSpaces += 1
+            }
+
+            if !inFence {
+                if let first = trimmed.first, (first == "`" || first == "~") {
+                    let count = trimmed.prefix(while: { $0 == first }).count
+                    if count >= 3 {
+                        let rest = trimmed.dropFirst(count)
+                        // Backtick info strings cannot contain backticks.
+                        if first == "~" || !rest.contains("`") {
+                            inFence = true
+                            fenceChar = first
+                            fenceLength = count
+                        }
+                    }
+                } else if trimmed.allSatisfy({ $0 == " " || $0 == "\t" }), index > source.startIndex, nextIndex < source.endIndex {
+                    lastSafeBoundary = nextIndex
+                }
+            } else if trimmed.first == fenceChar {
+                let count = trimmed.prefix(while: { $0 == fenceChar }).count
+                if count >= fenceLength, trimmed.dropFirst(count).allSatisfy({ $0 == " " || $0 == "\t" }) {
+                    inFence = false
+                }
+            }
+
+            index = nextIndex
+        }
+
+        guard let boundary = lastSafeBoundary, boundary > source.startIndex else {
+            return ("", source)
+        }
+        return (String(source[..<boundary]), String(source[boundary...]))
+    }
 }
 
 /// Renders assistant Markdown replies with headings, lists, blockquotes, and
-/// copyable fenced code blocks. Uses synchronous cache hits for finished replies
-/// and skips cache writes while streaming to prevent flicker and cache thrash.
+/// copyable fenced code blocks. Uses incremental prefix caching while streaming
+/// and synchronous full-document cache hits for finished replies.
 struct AgentMarkdownView: View {
     let text: String
     var isStreaming: Bool = false
@@ -213,7 +281,7 @@ struct AgentMarkdownView: View {
 
     private var blocks: [AgentMarkdownBlock] {
         if isStreaming {
-            return AgentMarkdownParser.parse(text)
+            return AgentMarkdownCache.shared.streamingBlocks(for: text)
         }
         return AgentMarkdownCache.shared.blocks(for: text, store: true)
     }
@@ -412,36 +480,48 @@ struct AIFoldableText: View {
             .foregroundStyle(EditorTheme.primaryText)
     }
 
+    /// Short single-line messages cannot wrap past `lineLimit`, so skip the
+    /// hidden duplicate Text layout measurement pass.
+    private var canOverflowLineLimit: Bool {
+        text.count >= 80 || text.contains("\n")
+    }
+
     var body: some View {
+        let needsMeasurement = canOverflowLineLimit
         VStack(alignment: .leading, spacing: 5) {
-            textView
-                .lineLimit(expanded ? nil : lineLimit)
-                .textSelection(.enabled)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if !expanded { foldedHeight = height }
-                }
-                .background(alignment: .topLeading) {
-                    textView
-                        .fixedSize(horizontal: false, vertical: true)
-                        .hidden()
-                        .accessibilityHidden(true)
-                        .allowsHitTesting(false)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
-                }
-            if fullHeight > foldedHeight + 2 {
-                Button {
-                    expanded.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(appLocalized(expanded ? "收起" : "展开全文"))
-                        AppLineIcon(kind: expanded ? .chevronUp : .chevronDown, size: 10)
+            if needsMeasurement {
+                textView
+                    .lineLimit(expanded ? nil : lineLimit)
+                    .textSelection(.enabled)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if !expanded { foldedHeight = height }
                     }
-                    .font(.appUI(size: 12))
-                    .foregroundStyle(EditorTheme.accent)
-                    .contentShape(Rectangle())
+                    .background(alignment: .topLeading) {
+                        textView
+                            .fixedSize(horizontal: false, vertical: true)
+                            .hidden()
+                            .accessibilityHidden(true)
+                            .allowsHitTesting(false)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
+                    }
+                if fullHeight > foldedHeight + 2 {
+                    Button {
+                        expanded.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(appLocalized(expanded ? "收起" : "展开全文"))
+                            AppLineIcon(kind: expanded ? .chevronUp : .chevronDown, size: 10)
+                        }
+                        .font(.appUI(size: 12))
+                        .foregroundStyle(EditorTheme.accent)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(appLocalized(expanded ? "已展开" : "已收起"))
                 }
-                .buttonStyle(.plain)
-                .accessibilityValue(appLocalized(expanded ? "已展开" : "已收起"))
+            } else {
+                textView
+                    .textSelection(.enabled)
             }
         }
     }

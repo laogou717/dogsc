@@ -194,11 +194,13 @@ extension EditorTimelineView {
                         let localX = point.x + hitRange.lowerBound
                         if primaryPointerSession == nil, !isOptionHeld, !isCutToolActive {
                             let edge = primaryTrimEdge(at: localX, segmentWidth: segmentWidth)
-                            (edge == nil ? NSCursor.arrow : NSCursor.resizeLeftRight).set()
+                            let target: NSCursor = edge == nil ? .arrow : .resizeLeftRight
+                            if NSCursor.current != target { target.set() }
                         }
                     case .ended:
                         if hoveredPrimarySegmentID == segment.id { hoveredPrimarySegmentID = nil }
-                        if primaryPointerSession == nil, !isOptionHeld, !isCutToolActive { NSCursor.arrow.set() }
+                        if primaryPointerSession == nil, !isOptionHeld, !isCutToolActive,
+                           NSCursor.current != .arrow { NSCursor.arrow.set() }
                     }
                 }
                 .offset(x: hitRange.lowerBound)

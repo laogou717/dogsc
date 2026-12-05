@@ -101,7 +101,6 @@ struct ExportSheet: View {
     @State private var didPrepareOutput = false
     /// A job finished while the sheet was closed; keep its result on reopen.
     @State private var showsBackgroundResult = false
-    @State private var hoverFraction: Double?
     @State private var showsResolutionNotice = false
 
     init(
@@ -350,9 +349,8 @@ struct ExportSheet: View {
         let duration = max(exportScope.outputRange?.duration ?? mediaSession.outputDuration, 0)
         let restingFraction = duration > 0
             ? min(max((playbackController.outputTime - start) / duration, 0), 1) : 0
-        let fraction: Double = phase == .running
-            ? min(max(exporter.exportProgress, 0), 1)
-            : (hoverFraction ?? restingFraction)
+        let runningFraction: Double? = phase == .running
+            ? min(max(exporter.exportProgress, 0), 1) : nil
         return ZStack {
             EditorCanvasRestingCover(showsNote: false)
             CanvasPreview(
@@ -369,58 +367,22 @@ struct ExportSheet: View {
             if selectedOutputKind == .audio {
                 Color(red: 20 / 255, green: 22 / 255, blue: 26 / 255).opacity(0.18)
             }
-            VStack {
-                HStack {
-                    Text(Self.clockText(fraction * duration))
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    Spacer()
-                }
-                Spacer()
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.45))
-                        Capsule().fill(Color.white).frame(width: proxy.size.width * fraction)
-                    }
-                }
-                .frame(height: 3)
-            }
-            .padding(10)
-            .allowsHitTesting(false)
+            ExportPreviewScrubOverlay(
+                start: start,
+                duration: duration,
+                restingFraction: restingFraction,
+                runningFraction: runningFraction,
+                canHoverScrub: phase == .options || phase == .done,
+                playbackController: playbackController
+            )
         }
         .aspectRatio(16 / 9, contentMode: .fit)
         .clipShape(shape)
         .overlay(shape.strokeBorder(EditorTheme.chrome(0.075), lineWidth: 1))
         .contentShape(shape)
-        .onContinuousHover { hover in
-            guard phase == .options || phase == .done else { return }
-            switch hover {
-            case let .active(location):
-                // The preview's own width is the full clip; map by fraction.
-                hoverLocation(location.x, start: start, duration: duration)
-            case .ended:
-                hoverFraction = nil
-                playbackController.endHoverPreview()
-            }
-        }
-        .background(GeometryReader { proxy in
-            Color.clear.preference(key: ExportPreviewWidthKey.self, value: proxy.size.width)
-        })
-        .onPreferenceChange(ExportPreviewWidthKey.self) { previewWidth = $0 }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(appLocalized("成片预览"))
         .accessibilityHint(appLocalized("在预览上左右移动指针可以快速浏览全片"))
-    }
-
-    @State private var previewWidth: CGFloat = 1
-
-    private func hoverLocation(_ x: CGFloat, start: TimeInterval, duration: TimeInterval) {
-        guard duration > 0, previewWidth > 0 else { return }
-        let p = min(max(Double(x / previewWidth), 0), 1)
-        hoverFraction = p
-        playbackController.updateHoverPreview(to: start + p * duration)
     }
 
     private var facts: some View {
@@ -1238,9 +1200,58 @@ struct ExportSheet: View {
     }
 }
 
-private struct ExportPreviewWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 1
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+/// Isolates 60–120 Hz hover scrubbing so hovering over the export preview never
+/// rebuilds `ExportSheet` or the live Metal `CanvasPreview` underneath.
+private struct ExportPreviewScrubOverlay: View {
+    let start: TimeInterval
+    let duration: TimeInterval
+    let restingFraction: Double
+    let runningFraction: Double?
+    let canHoverScrub: Bool
+    let playbackController: EditorPlaybackController
+    @State private var hoverFraction: Double?
+
+    var body: some View {
+        let fraction = runningFraction ?? hoverFraction ?? restingFraction
+        GeometryReader { proxy in
+            VStack {
+                HStack {
+                    Text(Self.clockText(fraction * duration))
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    Spacer()
+                }
+                Spacer()
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.45))
+                    Capsule().fill(Color.white).frame(width: max(0, (proxy.size.width - 20) * fraction))
+                }
+                .frame(height: 3)
+            }
+            .padding(10)
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .contentShape(Rectangle())
+            .onContinuousHover { hover in
+                guard canHoverScrub, duration > 0, proxy.size.width > 0 else { return }
+                switch hover {
+                case let .active(location):
+                    let p = min(max(Double(location.x / proxy.size.width), 0), 1)
+                    hoverFraction = p
+                    playbackController.updateHoverPreview(to: start + p * duration)
+                case .ended:
+                    hoverFraction = nil
+                    playbackController.endHoverPreview()
+                }
+            }
+        }
+    }
+
+    private static func clockText(_ seconds: TimeInterval) -> String {
+        let total = max(Int(seconds.rounded(.down)), 0)
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
 }
 
 /// The quiet coffee line under a finished export.

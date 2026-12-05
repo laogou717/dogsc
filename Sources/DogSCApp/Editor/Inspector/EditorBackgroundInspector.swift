@@ -329,13 +329,7 @@ struct EditorBackgroundInspector: View {
             selectedBackgroundTab = .wallpaper
         case let .systemImage(absolutePath), let .systemVideo(absolutePath):
             selectedBackgroundTab = .wallpaper
-            let normalized = URL(fileURLWithPath: absolutePath)
-                .standardizedFileURL
-                .resolvingSymlinksInPath()
-                .path
-            selectedSystemAssetID = systemWallpaperCatalog.assets.first(where: {
-                $0.url.standardizedFileURL.resolvingSymlinksInPath().path == normalized
-            })?.id
+            selectedSystemAssetID = systemWallpaperCatalog.asset(forPath: absolutePath)?.id
         }
     }
 
@@ -353,13 +347,7 @@ struct EditorBackgroundInspector: View {
             return
         }
 
-        let normalized = URL(fileURLWithPath: absolutePath)
-            .standardizedFileURL
-            .resolvingSymlinksInPath()
-            .path
-        selectedSystemAssetID = systemWallpaperCatalog.assets.first(where: {
-            $0.url.standardizedFileURL.resolvingSymlinksInPath().path == normalized
-        })?.id
+        selectedSystemAssetID = systemWallpaperCatalog.asset(forPath: absolutePath)?.id
     }
 
     var patternGrid: some View {

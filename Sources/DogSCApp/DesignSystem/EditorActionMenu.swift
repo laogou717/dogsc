@@ -4,11 +4,25 @@ import SwiftUI
 /// placement, focus and outside-click dismissal.
 struct EditorActionMenu<Label: View>: View {
     let title: String
-    let items: [RecorderMenuItem]
-    var showsHover = true
-    var arrowEdge: Edge = .bottom
-    @ViewBuilder let label: () -> Label
+    private let itemsProvider: () -> [RecorderMenuItem]
+    let showsHover: Bool
+    let arrowEdge: Edge
+    let label: () -> Label
     @State private var isPresented = false
+
+    init(
+        title: String,
+        items: @autoclosure @escaping () -> [RecorderMenuItem],
+        showsHover: Bool = true,
+        arrowEdge: Edge = .bottom,
+        @ViewBuilder label: @escaping () -> Label
+    ) {
+        self.title = title
+        self.itemsProvider = items
+        self.showsHover = showsHover
+        self.arrowEdge = arrowEdge
+        self.label = label
+    }
 
     var body: some View {
         Button { isPresented.toggle() } label: { label() }
@@ -19,9 +33,10 @@ struct EditorActionMenu<Label: View>: View {
             .accessibilityLabel(appLocalized(title))
             .editorPopoverKeyboardEntry { isPresented = true }
             .editorPopover(isPresented: $isPresented, arrowEdge: arrowEdge) {
+                let resolvedItems = itemsProvider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        ForEach(Array(resolvedItems.enumerated()), id: \.offset) { _, item in
                             switch item.kind {
                             case .separator:
                                 Rectangle().fill(EditorTheme.hairline)
@@ -39,9 +54,9 @@ struct EditorActionMenu<Label: View>: View {
                     }
                 }
                 .scrollIndicators(.hidden)
-                .frame(height: menuContentHeight)
+                .frame(height: menuContentHeight(for: resolvedItems))
                 .padding(4)
-                .frame(width: menuWidth)
+                .frame(width: menuWidth(for: resolvedItems))
             }
     }
 
@@ -95,7 +110,7 @@ struct EditorActionMenu<Label: View>: View {
         item.handler?()
     }
 
-    private var menuWidth: CGFloat {
+    private func menuWidth(for items: [RecorderMenuItem]) -> CGFloat {
         let contentWidth = items.map { item -> CGFloat in
             switch item.kind {
             case .separator:
@@ -115,7 +130,7 @@ struct EditorActionMenu<Label: View>: View {
         return min(320, max(180, ceil(contentWidth) + 2))
     }
 
-    private var menuContentHeight: CGFloat {
+    private func menuContentHeight(for items: [RecorderMenuItem]) -> CGFloat {
         min(items.reduce(CGFloat(0)) { result, item in
             switch item.kind {
             case .separator: result + 9

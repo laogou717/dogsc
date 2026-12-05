@@ -66,8 +66,17 @@ final class MicrophoneRecorder: NSObject,
     private var recordedPauseStartedAt: TimeInterval?
     private var recordedAccumulatedPause: TimeInterval = 0
 
-    init(session: AVCaptureSession = AVCaptureSession()) {
+    private let stallCheckInterval: TimeInterval
+    private let stallTimeout: TimeInterval
+
+    init(
+        session: AVCaptureSession = AVCaptureSession(),
+        stallCheckInterval: TimeInterval = 0.5,
+        stallTimeout: TimeInterval = 2.0
+    ) {
         self.session = session
+        self.stallCheckInterval = max(stallCheckInterval, 0.01)
+        self.stallTimeout = max(stallTimeout, 0.05)
         super.init()
         sessionQueue.setSpecific(key: sessionQueueKey, value: 1)
         levelOutput.setSampleBufferDelegate(self, queue: sessionQueue)
@@ -812,9 +821,9 @@ final class MicrophoneRecorder: NSObject,
     }
 
     private func checkWriteProgressLocked(requestID: UUID) {
-        sessionQueue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        sessionQueue.asyncAfter(deadline: .now() + stallCheckInterval) { [weak self] in
             guard let self, case .recording(requestID) = activity else { return }
-            if !recordingIsPaused, ProcessInfo.processInfo.systemUptime - lastAppendUptime >= 2 {
+            if !recordingIsPaused, ProcessInfo.processInfo.systemUptime - lastAppendUptime >= stallTimeout {
                 interruptRecordingLocked(MicrophoneRecorderError.recordingFailed("麦克风已连续两秒没有写入音频"))
                 return
             }

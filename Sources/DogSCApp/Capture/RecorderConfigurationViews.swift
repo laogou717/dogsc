@@ -148,31 +148,35 @@ struct RecorderInputPopover: View {
 /// The last couple of seconds of the microphone, scrolling. Quiet rooms draw
 /// a resting line; speech draws itself.
 struct RecorderLevelWave: View {
-    @ObservedObject var meter: LiveMicrophoneLevelState
+    /// Only the 20 Hz clock reads `meter.value`; observing `meter` here would
+    /// double-invalidate the waveform view on every audio meter sample.
+    let meter: LiveMicrophoneLevelState
     @State private var samples = [Double](repeating: 0, count: 44)
     private let clock = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        GeometryReader { proxy in
+        Canvas { context, size in
+            let count = samples.count
+            guard count > 1, size.width > 0, size.height > 0 else { return }
             let spacing: CGFloat = 2.5
-            let width = max(1, (proxy.size.width - spacing * CGFloat(samples.count - 1)) / CGFloat(samples.count))
-            HStack(alignment: .center, spacing: spacing) {
-                ForEach(samples.indices, id: \.self) { index in
-                    let value = samples[index]
-                    Capsule()
-                        .fill(value > 0.03 ? RecorderStyle.mint : RecorderStyle.faint)
-                        .opacity(0.35 + 0.65 * Double(index) / Double(samples.count - 1))
-                        .frame(width: width, height: max(2.5, proxy.size.height * min(1, value * 1.5)))
-                }
+            let barWidth = max(1, (size.width - spacing * CGFloat(count - 1)) / CGFloat(count))
+            for index in 0..<count {
+                let value = samples[index]
+                let barHeight = max(2.5, size.height * min(1, value * 1.5))
+                let x = CGFloat(index) * (barWidth + spacing)
+                let y = (size.height - barHeight) * 0.5
+                let rect = CGRect(x: x, y: y, width: barWidth, height: barHeight)
+                let path = Path(roundedRect: rect, cornerRadius: barWidth * 0.5)
+                let baseColor = value > 0.03 ? RecorderStyle.mint : RecorderStyle.faint
+                let opacity = 0.35 + 0.65 * Double(index) / Double(count - 1)
+                context.fill(path, with: .color(baseColor.opacity(opacity)))
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .onReceive(clock) { _ in
             var next = samples
             next.removeFirst()
             next.append(min(max(meter.value, 0), 1))
-            if RecorderMotion.reduces { samples = next }
-            else { withAnimation(.linear(duration: 0.05)) { samples = next } }
+            samples = next
         }
     }
 }
@@ -308,7 +312,11 @@ struct RecorderCameraPreview: NSViewRepresentable {
     let sink: ImmediateCameraPreviewFrameSink
     let mirrored: Bool
     func makeNSView(context: Context) -> RecorderCameraPreviewView { RecorderCameraPreviewView(sink: sink) }
-    func updateNSView(_ view: RecorderCameraPreviewView, context: Context) { view.mirrored = mirrored; view.needsLayout = true }
+    func updateNSView(_ view: RecorderCameraPreviewView, context: Context) {
+        guard view.mirrored != mirrored else { return }
+        view.mirrored = mirrored
+        view.needsLayout = true
+    }
     static func dismantleNSView(_ view: RecorderCameraPreviewView, coordinator: ()) { view.releasePreview() }
 }
 final class RecorderCameraPreviewView: NSView {

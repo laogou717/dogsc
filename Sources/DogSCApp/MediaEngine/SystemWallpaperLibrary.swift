@@ -626,8 +626,29 @@ final class SystemWallpaperCatalog: ObservableObject {
     @Published private(set) var videoGroups: [SystemWallpaperGroup] = []
     @Published private(set) var isLoading = false
     @Published private(set) var currentDesktopIssue: String?
+    private var assetsByCanonicalPath: [String: SystemWallpaperAsset] = [:]
+    private var canonicalPathCache: [String: String] = [:]
     private var didLoad = false
     private var lastChangeToken = ""
+
+    /// O(1) wallpaper lookup by path without scanning the catalog or issuing
+    /// per-asset `realpath` syscalls during inspector slider redraws.
+    func asset(forPath path: String) -> SystemWallpaperAsset? {
+        if let direct = assetsByCanonicalPath[path] {
+            return direct
+        }
+        let canonical: String
+        if let cached = canonicalPathCache[path] {
+            canonical = cached
+        } else {
+            canonical = URL(fileURLWithPath: path)
+                .standardizedFileURL
+                .resolvingSymlinksInPath()
+                .path
+            canonicalPathCache[path] = canonical
+        }
+        return assetsByCanonicalPath[canonical]
+    }
 
     var currentDesktopGroup: SystemWallpaperGroup? {
         let current = assets.filter { $0.kind == .current }
@@ -667,6 +688,12 @@ final class SystemWallpaperCatalog: ObservableObject {
                 return
             }
             assets = result.assets
+            var byPath: [String: SystemWallpaperAsset] = [:]
+            byPath.reserveCapacity(result.assets.count)
+            for asset in result.assets where byPath[asset.url.path] == nil {
+                byPath[asset.url.path] = asset
+            }
+            assetsByCanonicalPath = byPath
             imageGroups = images
             videoGroups = videos
         }
@@ -788,15 +815,24 @@ enum SystemWallpaperThumbnailLoader {
         cache.object(forKey: cacheKey(for: url))
     }
 
+    /// `SystemWallpaperAsset.url` is already standardized and symlink-resolved
+    /// during the background scan, so tile lookup avoids `realpath` syscalls.
+    static func cachedImage(for asset: SystemWallpaperAsset) -> NSImage? {
+        cache.object(forKey: asset.url.path as NSString)
+    }
+
     static func image(for asset: SystemWallpaperAsset) async -> NSImage? {
-        await image(at: asset.url, isVideo: asset.isVideo)
+        if let cached = cachedImage(for: asset) {
+            return cached
+        }
+        return await image(at: asset.url, isVideo: asset.isVideo, precomputedKey: asset.url.path as NSString)
     }
 
     /// The selected tile and canvas preview share one path-keyed cache. A
     /// visible tile can therefore become an immediate poster for a 6K HEIC or
     /// 4K screensaver instead of making the canvas repeat the same decode.
-    static func image(at url: URL, isVideo: Bool) async -> NSImage? {
-        let key = cacheKey(for: url)
+    static func image(at url: URL, isVideo: Bool, precomputedKey: NSString? = nil) async -> NSImage? {
+        let key = precomputedKey ?? cacheKey(for: url)
         if let cached = cache.object(forKey: key) {
             return cached
         }
@@ -843,6 +879,11 @@ struct SystemWallpaperThumbnail: View {
     let asset: SystemWallpaperAsset
     @State private var image: NSImage?
 
+    init(asset: SystemWallpaperAsset) {
+        self.asset = asset
+        _image = State(initialValue: SystemWallpaperThumbnailLoader.cachedImage(for: asset))
+    }
+
     var body: some View {
         Group {
             if let image {
@@ -859,6 +900,12 @@ struct SystemWallpaperThumbnail: View {
         }
         .clipped()
         .task(id: asset.id) {
+            if let cached = SystemWallpaperThumbnailLoader.cachedImage(for: asset) {
+                if image !== cached {
+                    image = cached
+                }
+                return
+            }
             image = nil
             image = await SystemWallpaperThumbnailLoader.image(for: asset)
         }

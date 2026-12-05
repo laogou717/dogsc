@@ -100,7 +100,7 @@ final class EditorDragFrameCoalescer: NSObject {
     private var lastFlushTime: CFTimeInterval = 0
 
     func submit(file: String = #fileID, line: Int = #line, _ work: @escaping () -> Void) {
-        guard let screen = NSApp.keyWindow?.screen ?? NSScreen.main else {
+        guard let screen = NSApp?.keyWindow?.screen ?? NSScreen.main else {
             work()
             return
         }

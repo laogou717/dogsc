@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import ImageIO
 import RecorderCore
 import SwiftUI
 
@@ -467,7 +468,21 @@ private struct EditorAssetMonitorContent: View {
         .task(id: previewing.path) {
             switch previewing.asset.kind {
             case .image:
-                image = NSImage(contentsOf: url)
+                let imageURL = url
+                let decoded = await Task.detached(priority: .userInitiated) { () -> NSImage? in
+                    if let source = CGImageSourceCreateWithURL(imageURL as CFURL, nil),
+                       let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                           kCGImageSourceCreateThumbnailFromImageAlways: true,
+                           kCGImageSourceThumbnailMaxPixelSize: 2560,
+                           kCGImageSourceCreateThumbnailWithTransform: true,
+                       ] as CFDictionary) {
+                        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                    }
+                    return NSImage(contentsOf: imageURL)
+                }.value
+                if !Task.isCancelled {
+                    image = decoded
+                }
             case .audio:
                 waveform = await MediaThumbnailCache.shared.waveform(
                     for: MediaAsset(path: previewing.path, kind: .audio, name: previewing.asset.name))

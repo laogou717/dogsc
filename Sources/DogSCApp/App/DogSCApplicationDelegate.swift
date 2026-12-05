@@ -37,6 +37,8 @@ final class DogSCApplicationDelegate: NSObject,
         return (nil, incomingURL ?? pendingURL)
     }
     private var statusItem: NSStatusItem?
+    private var cachedRecentSummaries: [RecentProjectSummary] = []
+    private var isRefreshingRecentSummaries = false
     private let projectMediaMenuIdentifier = NSUserInterfaceItemIdentifier(
         "cn.laogou.dogsc.project-media-menu"
     )
@@ -273,32 +275,39 @@ final class DogSCApplicationDelegate: NSObject,
         item.menu = menu
         statusItem = item
         rebuildStatusMenu(menu)
+        refreshRecentSummariesInBackground()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === statusItem?.menu else { return }
         rebuildStatusMenu(menu)
+        refreshRecentSummariesInBackground()
     }
 
-    private func rebuildStatusMenu(_ menu: NSMenu) {
-        menu.removeAllItems()
-        let applicationName = AppIdentity.displayName
+    private func refreshRecentSummariesInBackground() {
+        guard !isRefreshingRecentSummaries else { return }
+        isRefreshingRecentSummaries = true
+        Task.detached(priority: .utility) { [weak self] in
+            let summaries = ProjectStore.recentProjectSummaries(limit: 8)
+            await MainActor.run {
+                guard let self else { return }
+                self.isRefreshingRecentSummaries = false
+                if summaries != self.cachedRecentSummaries {
+                    self.cachedRecentSummaries = summaries
+                    if let targetMenu = self.statusItem?.menu {
+                        self.populateRecentProjectsSubmenu(in: targetMenu)
+                    }
+                }
+            }
+        }
+    }
 
-        let showApp = NSMenuItem(
-            title: String(format: appLocalized("显示%@"), applicationName),
-            action: #selector(showCurrentWindowFromStatusItem(_:)),
-            keyEquivalent: ""
-        )
-        showApp.target = self
-        menu.addItem(showApp)
-
-        let recentRoot = NSMenuItem(
-            title: appLocalized("最近项目"),
-            action: nil,
-            keyEquivalent: ""
-        )
-        let recentMenu = NSMenu(title: appLocalized("最近项目"))
-        let summaries = ProjectStore.recentProjectSummaries(limit: 8)
+    private func populateRecentProjectsSubmenu(in menu: NSMenu) {
+        guard let recentMenu = menu.items.first(where: { $0.submenu?.title == appLocalized("最近项目") })?.submenu else {
+            return
+        }
+        recentMenu.removeAllItems()
+        let summaries = cachedRecentSummaries
         if summaries.isEmpty {
             recentMenu.addItem(
                 NSMenuItem(
@@ -320,8 +329,29 @@ final class DogSCApplicationDelegate: NSObject,
                 recentMenu.addItem(recentItem)
             }
         }
+    }
+
+    private func rebuildStatusMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let applicationName = AppIdentity.displayName
+
+        let showApp = NSMenuItem(
+            title: String(format: appLocalized("显示%@"), applicationName),
+            action: #selector(showCurrentWindowFromStatusItem(_:)),
+            keyEquivalent: ""
+        )
+        showApp.target = self
+        menu.addItem(showApp)
+
+        let recentRoot = NSMenuItem(
+            title: appLocalized("最近项目"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        let recentMenu = NSMenu(title: appLocalized("最近项目"))
         recentRoot.submenu = recentMenu
         menu.addItem(recentRoot)
+        populateRecentProjectsSubmenu(in: menu)
         menu.addItem(.separator())
 
         let sound = NSMenuItem(

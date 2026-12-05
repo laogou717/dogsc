@@ -52,10 +52,12 @@ struct PreviewVisualSignature: Equatable {
     /// Same decoded frame has a stable identity in ImageMediaFrameCache.
     /// Static images stay idle; GIF changes bypass the stand-in video's cadence.
     var insertedImageFrame: CIImage? = nil
+    var suppressCamera: Bool = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         guard lhs.contentRevision == rhs.contentRevision,
               lhs.insertedImageFrame === rhs.insertedImageFrame,
+              lhs.suppressCamera == rhs.suppressCamera,
               lhs.backingScale == rhs.backingScale,
               lhs.destinationPixelSize == rhs.destinationPixelSize,
               lhs.colorContract == rhs.colorContract,
@@ -72,19 +74,21 @@ struct PreviewVisualSignature: Equatable {
         // visible phase is evaluated by the renderer from scene.time.
         return scenesMatchVisually(
             lhs.plan.scene,
-            rhs.plan.scene
+            rhs.plan.scene,
+            ignoreCamera: lhs.suppressCamera
         )
     }
 
     private static func scenesMatchVisually(
         _ lhs: FrameScene,
-        _ rhs: FrameScene
+        _ rhs: FrameScene,
+        ignoreCamera: Bool
     ) -> Bool {
         guard lhs.canvasSize == rhs.canvasSize,
               lhs.color == rhs.color,
               lhs.background == rhs.background,
               lhs.screen == rhs.screen,
-              lhs.camera == rhs.camera,
+              ignoreCamera || lhs.camera == rhs.camera,
               lhs.stickers == rhs.stickers,
               lhs.stickerBackdrop == rhs.stickerBackdrop,
               animationsMatch(lhs.animations, rhs.animations),

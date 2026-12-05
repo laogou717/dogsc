@@ -111,6 +111,10 @@ final class EditorStore: ObservableObject {
     /// Bumps whenever `previewProject` may have changed: a draft update or a
     /// committed document change. Lets derived caches skip deep comparisons.
     private(set) var previewRevision: UInt64 = 0
+    /// Bumps only when `project.timeline` structurally changes on commit/load,
+    /// letting `EditorTimelineView` skip O(N) deep timeline equality checks.
+    private(set) var timelineRevision: UInt64 = 0
+    private var lastCommittedTimeline: ProjectTimeline
 
     private(set) var revision: UInt64
     private weak var undoManager: UndoManager?
@@ -126,6 +130,7 @@ final class EditorStore: ObservableObject {
     ) {
         self.sessionID = sessionID
         self.document = document
+        self.lastCommittedTimeline = document.project.timeline
         self.selection = selection
         self.interaction = nil
         self.revision = 0
@@ -140,9 +145,15 @@ final class EditorStore: ObservableObject {
             .store(in: &documentSubscriptions)
         document.$project
             .dropFirst()
-            .sink { [weak self] _ in
-                guard let self, self.interaction != nil else { return }
-                self.endInteraction()
+            .sink { [weak self] updated in
+                guard let self else { return }
+                if updated.timeline != self.lastCommittedTimeline {
+                    self.lastCommittedTimeline = updated.timeline
+                    self.timelineRevision &+= 1
+                }
+                if self.interaction != nil {
+                    self.endInteraction()
+                }
             }
             .store(in: &documentSubscriptions)
     }
@@ -270,30 +281,30 @@ final class EditorStore: ObservableObject {
         _ position: NormalizedPoint,
         scope: EditorCanvasEditScope
     ) {
-        updateLivePreviewInteraction { project in
+        updateLivePreviewInteraction(domains: [.visual, .inspector]) { project in
             _ = scope.setPosition(position, in: &project)
         }
     }
 
     func updateCanvasScale(_ scale: Double, scope: EditorCanvasEditScope) {
-        updateLivePreviewInteraction { project in
+        updateLivePreviewInteraction(domains: [.visual, .inspector]) { project in
             _ = scope.setScale(scale, in: &project)
         }
     }
 
-    /// High-frequency canvas manipulation updates `timelinePreview` without
-    /// broadcasting on `EditorStore.objectWillChange`, keeping the editor root,
-    /// toolbar, and library panel out of 60–120 Hz drag rebuilds.
-    private func updateLivePreviewInteraction(_ update: (inout RecorderProject) -> Void) {
+    private func updateLivePreviewInteraction(
+        domains: EditorPreviewDomains,
+        _ update: (inout RecorderProject) -> Void
+    ) {
         guard let draft = interaction else { return }
         if let id = draft.sceneSegmentID {
-            timelinePreview.update(id: draft.id, base: draft.previewProject) { project in
+            timelinePreview.update(id: draft.id, base: draft.previewProject, domains: domains) { project in
                 var presented = project.sceneProject(forSegmentID: id)
                 update(&presented)
                 project = Self.storingSceneEdit(presented, in: project, segmentID: id)
             }
         } else {
-            timelinePreview.update(id: draft.id, base: draft.previewProject, update)
+            timelinePreview.update(id: draft.id, base: draft.previewProject, domains: domains, update)
         }
         previewRevision &+= 1
     }
@@ -303,15 +314,49 @@ final class EditorStore: ObservableObject {
         let before = previewProject
         let previousAspect = before.canvas.aspectRatio
         let previousCustomAspect = before.canvas.customAspectRatio
-        // Route continuous inspector/slider updates through `timelinePreview`
-        // (which CanvasPreview, EditorInspectorView, and EditorTimelineView
-        // observe) without firing root `EditorStore.objectWillChange`, keeping
-        // EditorView, toolbar, and library panel out of 60–120 Hz drag rebuilds.
-        updateLivePreviewInteraction(update)
-        let after = previewProject
-        if after.canvas.aspectRatio != previousAspect
-            || after.canvas.customAspectRatio != previousCustomAspect {
-            draft.previewProject = after
+        // Compute the next preview once so we only wake the preview channels
+        // whose domain actually changed (visual vs timeline vs audio).
+        var next = before
+        if let id = draft.sceneSegmentID {
+            var presented = next.sceneProject(forSegmentID: id)
+            update(&presented)
+            next = Self.storingSceneEdit(presented, in: next, segmentID: id)
+        } else {
+            update(&next)
+        }
+        let audioChanged = next.audio != before.audio
+            || next.timeline.audioClips != before.timeline.audioClips
+            || next.timeline.sourceSequence != before.timeline.sourceSequence
+        let subtitleStyleChanged = next.timeline.subtitleStyle != before.timeline.subtitleStyle
+        let timelineChanged: Bool = {
+            if next.zoomAnimations != before.zoomAnimations { return true }
+            if next.timeline == before.timeline { return false }
+            if subtitleStyleChanged {
+                var normalized = next.timeline
+                normalized.subtitleStyle = before.timeline.subtitleStyle
+                return normalized != before.timeline
+            }
+            return true
+        }()
+        let visualChanged = next.canvas != before.canvas
+            || next.camera != before.camera
+            || next.motion != before.motion
+            || subtitleStyleChanged
+            || next.segmentSceneStyles != before.segmentSceneStyles
+            || next.openingSequence != before.openingSequence
+            || timelineChanged
+        var domains: EditorPreviewDomains = [.inspector]
+        if visualChanged { domains.insert(.visual) }
+        if timelineChanged { domains.insert(.timeline) }
+        if audioChanged { domains.insert(.audio) }
+
+        timelinePreview.update(id: draft.id, base: draft.previewProject, domains: domains) { project in
+            project = next
+        }
+        previewRevision &+= 1
+        if next.canvas.aspectRatio != previousAspect
+            || next.canvas.customAspectRatio != previousCustomAspect {
+            draft.previewProject = next
             timelinePreview.clear()
             interaction = draft
         }
@@ -319,7 +364,13 @@ final class EditorStore: ObservableObject {
 
     func updateTimelineInteraction(_ update: (inout RecorderProject) -> Void) {
         guard let draft = interaction else { return }
-        timelinePreview.update(id: draft.id, base: draft.previewProject, update)
+        timelinePreview.update(
+            id: draft.id,
+            base: draft.previewProject,
+            domains: [.visual, .timeline, .inspector],
+            update
+        )
+        previewRevision &+= 1
     }
 
     func cancelInteraction() {

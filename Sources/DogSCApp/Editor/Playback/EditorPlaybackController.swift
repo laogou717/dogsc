@@ -336,9 +336,9 @@ final class EditorPlaybackController {
     private var installedExternalClips: [AudioClip]?
     private var installedSpeech: [OverlayTiming]?
     private var installToken: UInt64 = 0
-    var seekToken: UInt64 = 0
-    var playbackStartToken: UInt64 = 0
-    var cameraSeekToken: UInt64 = 0
+    @ObservationIgnored var seekToken: UInt64 = 0
+    @ObservationIgnored var playbackStartToken: UInt64 = 0
+    @ObservationIgnored var cameraSeekToken: UInt64 = 0
     private var pendingCameraSyncAudition: EditorCameraSyncAuditionRequest?
     private var cameraSyncAuditionTask: Task<Void, Never>?
     private var activeCameraSyncAuditionID: UUID?
@@ -346,15 +346,15 @@ final class EditorPlaybackController {
     var cameraSyncAuditionIsActive: Bool {
         pendingCameraSyncAudition != nil || activeCameraSyncAuditionID != nil
     }
-    var cameraSeekIsPending = false
-    private var lastCameraAvailability = false
-    var pausedFrameTask: Task<Void, Never>?
-    var pausedFrameDecodeToken: UInt64 = 0
-    var scrubSeekTask: Task<Void, Never>?
-    var scrubSeekCoalescer = EditorScrubSeekCoalescer()
+    @ObservationIgnored var cameraSeekIsPending = false
+    @ObservationIgnored private var lastCameraAvailability = false
+    @ObservationIgnored var pausedFrameTask: Task<Void, Never>?
+    @ObservationIgnored var pausedFrameDecodeToken: UInt64 = 0
+    @ObservationIgnored var scrubSeekTask: Task<Void, Never>?
+    @ObservationIgnored var scrubSeekCoalescer = EditorScrubSeekCoalescer()
     var scrubIsActive = false
-    var scrubSeekGeneration: UInt64 = 0
-    var scrubPreviewTime: TimeInterval?
+    @ObservationIgnored var scrubSeekGeneration: UInt64 = 0
+    @ObservationIgnored var scrubPreviewTime: TimeInterval?
     /// EDT-030 悬浮预览轴：暂停时指针扫过时间线，画布实时显示所指帧，但
     /// 逻辑时钟（`latestOutputTime`、播放头、时间码、总览）保持不动；只有
     /// 传输层被物理 seek 到所指帧。悬浮结束时传输层回到播放头，下一次播
@@ -362,18 +362,18 @@ final class EditorPlaybackController {
     /// 机器实现拆在 `EditorPlaybackHoverPreview.swift` 扩展（架构行数预算）；
     /// 存储属性只能留在主声明里，访问级别随之放宽到模块内，但仍只允许该
     /// 扩展写入。
-    var hoverPreviewTime: TimeInterval? {
+    @ObservationIgnored var hoverPreviewTime: TimeInterval? {
         didSet { if oldValue != hoverPreviewTime { frameClock.revision &+= 1 } }
     }
-    var hoverSeekTask: Task<Void, Never>?
-    var hoverSeekCoalescer = EditorScrubSeekCoalescer()
-    var hoverSeekGeneration: UInt64 = 0
-    var hoverSeekInFlightCount = 0
-    var primarySeekIsPending = false // Transport and single-flight scrub lifecycle only.
+    @ObservationIgnored var hoverSeekTask: Task<Void, Never>?
+    @ObservationIgnored var hoverSeekCoalescer = EditorScrubSeekCoalescer()
+    @ObservationIgnored var hoverSeekGeneration: UInt64 = 0
+    @ObservationIgnored var hoverSeekInFlightCount = 0
+    @ObservationIgnored var primarySeekIsPending = false // Transport and single-flight scrub lifecycle only.
     /// Every AVAssetImageGenerator backing `pausedFrameTask`. A camera project
     /// owns both a screen and camera generator; cancelling only one leaves the
     /// other decoding a retired seek in the background.
-    var pausedFrameRequests: [PausedPreviewFrameRequest] = []
+    @ObservationIgnored var pausedFrameRequests: [PausedPreviewFrameRequest] = []
     private(set) var frameRate = 60
     /// Each recording's own capture rate, so an exact paused frame lands on
     /// the grid of the source under the playhead, not the primary recording's.
@@ -1178,7 +1178,7 @@ final class EditorPlaybackController {
         errorMessage = nil
     }
 
-    func synchronizeCamera(to time: TimeInterval, force: Bool = false) {
+    func synchronizeCamera(to time: TimeInterval, force: Bool = false, exact: Bool = true) {
         guard let primaryPlayer, let cameraPlayer, let preparedMedia else { return }
         // Control changes may start a primed camera once. Continuous drift and
         // gap handling belong to the render engine, with no UI seek loop.
@@ -1226,12 +1226,13 @@ final class EditorPlaybackController {
             let requestedGeneration = endpoints?.generation
             cameraSeekIsPending = true
             if force { cameraPlayer.cancelPendingSeeks() }
-            let toleranceTime = CMTime(seconds: tolerance, preferredTimescale: 60_000)
+            let toleranceTime = CMTime(seconds: exact ? tolerance : max(tolerance, 0.12), preferredTimescale: 60_000)
+            let seekTolerance = (force && exact) ? CMTime.zero : toleranceTime
             Task { [weak self] in
                 let finished = await cameraPlayer.seekTransport(
                     to: CMTime(seconds: target, preferredTimescale: 60_000),
-                    toleranceBefore: force ? .zero : toleranceTime,
-                    toleranceAfter: force ? .zero : toleranceTime
+                    toleranceBefore: seekTolerance,
+                    toleranceAfter: seekTolerance
                 )
                 guard let self,
                       self.cameraSeekToken == requestedCameraSeek,

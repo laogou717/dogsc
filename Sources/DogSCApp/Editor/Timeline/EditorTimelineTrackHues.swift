@@ -5,7 +5,7 @@ import SwiftUI
 /// low chroma, so the lanes read as a family. Clips are light tints of their
 /// lane hue (mixed into the panel), with a deeper same-hue ink for text. Only
 /// the selected clip carries the accent frame and handles.
-enum EditorTimelineHue: Equatable {
+enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
     case subtitle, overlay, zoom, motion3D, cameraMotion, region, audio
 
     private var hex: UInt32 {
@@ -23,49 +23,69 @@ enum EditorTimelineHue: Equatable {
         }
     }
 
-    private var base: NSColor {
-        NSColor(
-            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
-            green: CGFloat((hex >> 8) & 0xFF) / 255,
-            blue: CGFloat(hex & 0xFF) / 255,
-            alpha: 1
-        )
-    }
-
-    // The same panel and ink the editor uses (mockup --panel / --ink).
     private static let lightPanel = NSColor(srgbRed: 0.984, green: 0.980, blue: 0.969, alpha: 1)
     private static let darkPanel = NSColor(srgbRed: 0.133, green: 0.129, blue: 0.122, alpha: 1)
     private static let lightInk = NSColor(srgbRed: 0.118, green: 0.114, blue: 0.102, alpha: 1)
     private static let darkInk = NSColor(srgbRed: 0.929, green: 0.922, blue: 0.898, alpha: 1)
 
-    /// `color-mix(in srgb, hue fraction, other)`, resolved per appearance.
-    private func mix(_ fraction: CGFloat, light: NSColor, dark: NSColor) -> Color {
-        let hue = base
-        return Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let other = isDark ? dark : light
-            return other.blended(withFraction: fraction, of: hue) ?? hue
-        })
+    /// Precomputed dynamic `Color` tables so clip views keep stable `Color`
+    /// identity across renders instead of allocating fresh `NSColor` closures
+    /// per clip per frame.
+    private struct Palette {
+        let solid: Color
+        let occupancy: Color
+        let idleFill: Color
+        let hoveredFill: Color
+        let selectedFill: Color
+        let clipInk: Color
     }
 
+    private static let palettes: [EditorTimelineHue: Palette] = Dictionary(
+        uniqueKeysWithValues: Self.allCases.map { hue in
+            let base = NSColor(
+                srgbRed: CGFloat((hue.hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hue.hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hue.hex & 0xFF) / 255,
+                alpha: 1
+            )
+            func dynamicMix(_ fraction: CGFloat, light: NSColor, dark: NSColor) -> Color {
+                Color(nsColor: NSColor(name: nil) { appearance in
+                    let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                    let other = isDark ? dark : light
+                    return other.blended(withFraction: fraction, of: base) ?? base
+                })
+            }
+            let solid = Color(nsColor: base)
+            return (hue, Palette(
+                solid: solid,
+                occupancy: solid.opacity(0.4),
+                idleFill: dynamicMix(0.15, light: lightPanel, dark: darkPanel),
+                hoveredFill: dynamicMix(0.24, light: lightPanel, dark: darkPanel),
+                selectedFill: dynamicMix(0.26, light: lightPanel, dark: darkPanel),
+                clipInk: dynamicMix(0.72, light: lightInk, dark: darkInk)
+            ))
+        }
+    )
+
+    private var palette: Palette { Self.palettes[self]! }
+
     /// The lane hue itself (create "+" disc, collapsed occupancy bands).
-    var solid: Color { Color(nsColor: base) }
+    var solid: Color { palette.solid }
 
     /// Clip ground at rest / hovered / selected (15% / 24% / 26%).
     func clipFill(_ emphasis: EditorTimelineClipEmphasis) -> Color {
-        let fraction: CGFloat = switch emphasis {
-        case .idle: 0.15
-        case .hovered: 0.24
-        case .selected, .editing: 0.26
+        switch emphasis {
+        case .idle: palette.idleFill
+        case .hovered: palette.hoveredFill
+        case .selected, .editing: palette.selectedFill
         }
-        return mix(fraction, light: Self.lightPanel, dark: Self.darkPanel)
     }
 
     /// Clip text: the hue deepened toward ink (72% hue).
-    var clipInk: Color { mix(0.72, light: Self.lightInk, dark: Self.darkInk) }
+    var clipInk: Color { palette.clipInk }
 
     /// A collapsed group's band: the hue at 40% over the lane.
-    var occupancy: Color { solid.opacity(0.4) }
+    var occupancy: Color { palette.occupancy }
 }
 
 extension EditorTimelineHue {

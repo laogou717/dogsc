@@ -837,10 +837,7 @@ struct EditorInspectorView: View, Equatable {
         case let .systemImage(absolutePath), let .systemVideo(absolutePath): path = absolutePath
         default: return nil
         }
-        let normalized = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
-        return systemWallpaperCatalog.assets.first {
-            $0.url.standardizedFileURL.resolvingSymlinksInPath().path == normalized
-        }
+        return systemWallpaperCatalog.asset(forPath: path)
     }
 
     /// Project-wide choreography is a distinct authoring task. Keeping it in
@@ -1145,8 +1142,10 @@ struct EditorInspectorView: View, Equatable {
            let context = primarySegmentContext(id: id) {
             return context.segment.media == nil ? .recording(context.segment.sourceID) : .insertedSegment(id)
         }
-        if let map = try? TimelineMap(sourceSequence: editorStore.previewProject.timeline.sourceSequence,
-                                      sourceDurations: mediaSession.sourceDurations),
+        let timelineMap: TimelineMap? = mediaSession.mediaPlan?.timelineMap
+            ?? (try? TimelineMap(sourceSequence: editorStore.previewProject.timeline.sourceSequence,
+                                 sourceDurations: mediaSession.sourceDurations))
+        if let map = timelineMap,
            let segment = map.segment(atOutputTime: EditorPlaybackClockPolicy.frameLookupTime(playbackTime, duration: map.outputDuration)) {
             return segment.media == nil ? .recording(segment.sourceID) : .insertedSegment(segment.id)
         }
@@ -1158,14 +1157,17 @@ struct EditorInspectorView: View, Equatable {
     }
 
     private func screenAppearanceBinding<Value>(
-        _ keyPath: WritableKeyPath<CanvasStyle, Value>, actionName: String
+        _ keyPath: WritableKeyPath<CanvasStyle, Value>,
+        target: ScreenAppearanceTarget? = nil,
+        actionName: String
     ) -> Binding<Value> {
-        editorScreenAppearanceBinding(store: editorStore, target: screenAppearanceTarget,
+        editorScreenAppearanceBinding(store: editorStore, target: target ?? screenAppearanceTarget,
             keyPath: keyPath, actionName: actionName, onError: onError)
     }
 
     var screenSurfaceAppearanceSection: some View {
-        let canvas = screenAppearanceCanvas
+        let target = screenAppearanceTarget
+        let canvas = editorStore.previewProject.screenCanvas(for: target)
         return EditorInspectorSection("画面与外观") {
             EditorKnobRow {
                 knob(
@@ -1176,7 +1178,7 @@ struct EditorInspectorView: View, Equatable {
                 if canvas.screenFrame == .none {
                     knob(
                         "画面圆角", label: "圆角",
-                        value: screenAppearanceBinding(\.cornerRadius, actionName: "调整画面圆角"),
+                        value: screenAppearanceBinding(\.cornerRadius, target: target, actionName: "调整画面圆角"),
                         range: 0...160, interactionScope: .project, format: .points
                     )
                 } else {
@@ -1185,6 +1187,7 @@ struct EditorInspectorView: View, Equatable {
                         value: screenFrameRadiusBinding(
                             \.screenFrameContentCornerRadius,
                             fallback: canvas.screenFrame.defaultContentCornerRadius,
+                            target: target,
                             actionName: "调整样机内容圆角"
                         ),
                         range: 0...160, interactionScope: .project, format: .points
@@ -1192,12 +1195,12 @@ struct EditorInspectorView: View, Equatable {
                 }
                 knob(
                     "外描边", label: "描边",
-                    value: screenAppearanceBinding(\.borderWidth, actionName: "调整屏幕描边"),
+                    value: screenAppearanceBinding(\.borderWidth, target: target, actionName: "调整屏幕描边"),
                     range: 0...40, interactionScope: .project, format: .points
                 )
                 knob(
                     "阴影强度", label: "阴影",
-                    value: screenAppearanceBinding(\.shadowStrength, actionName: "调整屏幕阴影"),
+                    value: screenAppearanceBinding(\.shadowStrength, target: target, actionName: "调整屏幕阴影"),
                     range: 0...1, interactionScope: .project, format: .percent
                 )
             }
@@ -1207,6 +1210,7 @@ struct EditorInspectorView: View, Equatable {
                     title: "描边颜色",
                     value: screenAppearanceBinding(
                         \.borderColor,
+                        target: target,
                         actionName: "调整描边颜色"
                     ),
                     commandScope: .project,
@@ -1215,7 +1219,7 @@ struct EditorInspectorView: View, Equatable {
                 )
                 sliderRow(
                     "描边不透明度",
-                    value: screenAppearanceBinding(\.insetOpacity, actionName: "调整描边不透明度"),
+                    value: screenAppearanceBinding(\.insetOpacity, target: target, actionName: "调整描边不透明度"),
                     range: 0...1,
                     interactionScope: .project,
                     format: .percent
@@ -1225,27 +1229,29 @@ struct EditorInspectorView: View, Equatable {
     }
 
     var screenMockupSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let target = screenAppearanceTarget
+        let canvas = editorStore.previewProject.screenCanvas(for: target)
+        return VStack(alignment: .leading, spacing: 14) {
 
             EditorInspectorSection("样机", showsTitle: false) {
                 EditorScreenFramePicker(editorStore: editorStore,
-                                        target: screenAppearanceTarget,
+                                        target: target,
                                         screenImage: playbackController.pausedScreenImage,
                                         onError: onError)
-                    .id(screenAppearanceTarget)
+                    .id(target)
 
-                if screenAppearanceCanvas.screenFrame != .none {
+                if canvas.screenFrame != .none {
                     EditorKnobRow {
                         knob(
                             "框体比例",
-                            value: screenAppearanceBinding(\.screenFrameScale, actionName: "调整屏幕样机大小"),
+                            value: screenAppearanceBinding(\.screenFrameScale, target: target, actionName: "调整屏幕样机大小"),
                             range: 0.6...1.6, interactionScope: .project, format: .multiplier
                         )
-                        if screenAppearanceCanvas.screenFrame.isWindowFrame
-                            || screenAppearanceCanvas.screenFrame.isBrowserFrame {
+                        if canvas.screenFrame.isWindowFrame
+                            || canvas.screenFrame.isBrowserFrame {
                             knob(
                                 "顶栏高度",
-                                value: screenAppearanceBinding(\.screenFrameToolbarScale, actionName: "调整样机顶栏高度"),
+                                value: screenAppearanceBinding(\.screenFrameToolbarScale, target: target, actionName: "调整样机顶栏高度"),
                                 range: 0.65...1.6, interactionScope: .project, format: .multiplier
                             )
                         }
@@ -1253,8 +1259,9 @@ struct EditorInspectorView: View, Equatable {
                             "框体外圆角", label: "外圆角",
                             value: screenFrameRadiusBinding(
                                 \.screenFrameOuterCornerRadius,
-                                fallback: screenAppearanceCanvas.screenFrame
+                                fallback: canvas.screenFrame
                                     .defaultOuterCornerRadius,
+                                target: target,
                                 actionName: "调整样机外圆角"
                             ),
                             range: 0...160, interactionScope: .project, format: .points
@@ -1269,9 +1276,10 @@ struct EditorInspectorView: View, Equatable {
     private func screenFrameRadiusBinding(
         _ keyPath: WritableKeyPath<CanvasStyle, Double?>,
         fallback: Double,
+        target: ScreenAppearanceTarget? = nil,
         actionName: String
     ) -> Binding<Double> {
-        let optionalBinding = screenAppearanceBinding(keyPath, actionName: actionName)
+        let optionalBinding = screenAppearanceBinding(keyPath, target: target, actionName: actionName)
         return Binding(
             get: { optionalBinding.wrappedValue ?? fallback },
             set: { optionalBinding.wrappedValue = $0 }

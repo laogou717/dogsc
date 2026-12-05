@@ -141,9 +141,12 @@ public struct PointerTrack: Equatable, Sendable {
         let lowerIndex = upperIndex > events.startIndex ? upperIndex - 1 : events.startIndex
         let lower = events[lowerIndex]
         let upper = upperIndex < events.endIndex ? events[upperIndex] : nil
+        let cachedSpringSamples: [PointerSpringSample]? = motion.cursor == .smooth
+            ? springSamples(for: motion)
+            : nil
         let rawLocation: NormalizedPoint
-        if motion.cursor == .smooth {
-            rawLocation = springLocation(at: time, motion: motion) ?? lower.location
+        if let samples = cachedSpringSamples {
+            rawLocation = Self.sampleSpring(samples, at: time) ?? lower.location
         } else if let upper, upper.time > lower.time {
             rawLocation = interpolatedLocation(
                 lowerIndex: lowerIndex,
@@ -156,8 +159,11 @@ public struct PointerTrack: Equatable, Sendable {
         }
         let cursorIsVisible = style.assetID != .hidden
             && (!style.hideWhenIdle || time - lower.time <= style.idleDelay)
+        guard cursorIsVisible else {
+            return PointerTrackEvaluation(position: rawLocation, cursor: nil)
+        }
         let clickPhase: PointerClickPhase?
-        if cursorIsVisible, style.clickEffectStyle != .none, style.clickEffectStyle.duration > 0 {
+        if style.clickEffectStyle != .none, style.clickEffectStyle.duration > 0 {
             if let click = mostRecentClick(
                 from: time - style.clickEffectStyle.duration,
                 through: time
@@ -175,7 +181,7 @@ public struct PointerTrack: Equatable, Sendable {
         }
         let clicking = clickPhase != nil
         let pressScale: Double
-        if cursorIsVisible, style.pressesOnClick,
+        if style.pressesOnClick,
            let press = mostRecentClick(
                from: time - CursorRenderGeometry.pressDuration,
                through: time
@@ -187,21 +193,21 @@ public struct PointerTrack: Equatable, Sendable {
         let rotationRadians = cursorRotationRadians(
             at: time,
             currentLocation: rawLocation,
+            lowerEventTime: lower.time,
             motion: motion,
-            strength: style.motionTiltStrength
+            strength: style.motionTiltStrength,
+            springSamples: cachedSpringSamples
         )
         return PointerTrackEvaluation(
             position: rawLocation,
-            cursor: cursorIsVisible
-                ? PointerSample(
-                    location: rawLocation,
-                    isClicking: clicking,
-                    clickPhase: clickPhase,
-                    rotationRadians: rotationRadians,
-                    recordedCursorAssetID: lower.cursorAssetID,
-                    pressScale: pressScale
-                )
-                : nil
+            cursor: PointerSample(
+                location: rawLocation,
+                isClicking: clicking,
+                clickPhase: clickPhase,
+                rotationRadians: rotationRadians,
+                recordedCursorAssetID: lower.cursorAssetID,
+                pressScale: pressScale
+            )
         )
     }
 
@@ -213,8 +219,10 @@ public struct PointerTrack: Equatable, Sendable {
     private func cursorRotationRadians(
         at time: TimeInterval,
         currentLocation: NormalizedPoint,
+        lowerEventTime: TimeInterval,
         motion: MotionStyle,
-        strength: Double
+        strength: Double,
+        springSamples: [PointerSpringSample]?
     ) -> Double {
         let boundedStrength = min(max(strength, 2), 4)
 
@@ -243,10 +251,12 @@ public struct PointerTrack: Equatable, Sendable {
         }
         guard let previous = resolvedLocation(
             at: time - sampleWindow,
-            motion: motion
+            motion: motion,
+            springSamples: springSamples
         ), let older = resolvedLocation(
             at: time - sampleWindow * 2,
-            motion: motion
+            motion: motion,
+            springSamples: springSamples
         ) else { return 0 }
 
         let recentVelocityX = (currentLocation.x - previous.x) / sampleWindow
@@ -282,11 +292,7 @@ public struct PointerTrack: Equatable, Sendable {
             0
         ), 1)
         let smoothResponse = response * response * (3 - 2 * response)
-        let idleDecay: Double = {
-            let lowerIndex = max(firstIndex(after: time) - 1, events.startIndex)
-            let elapsed = max(time - events[lowerIndex].time, 0)
-            return min(max(1 - elapsed / 0.18, 0), 1)
-        }()
+        let idleDecay = min(max(1 - max(time - lowerEventTime, 0) / 0.18, 0), 1)
         let amplitudeScale = 0.35 + 0.65 * boundedStrength
         let degrees = -maximumDegrees
             * amplitudeScale
@@ -298,16 +304,25 @@ public struct PointerTrack: Equatable, Sendable {
 
     private func resolvedLocation(
         at time: TimeInterval,
-        motion: MotionStyle
+        motion: MotionStyle,
+        springSamples: [PointerSpringSample]? = nil
     ) -> NormalizedPoint? {
         guard let first = events.first, time >= first.time else { return nil }
+        if motion.cursor == .smooth {
+            if let samples = springSamples, let point = Self.sampleSpring(samples, at: time) {
+                return point
+            }
+            if let point = springLocation(at: time, motion: motion) {
+                return point
+            }
+        }
         let upperIndex = firstIndex(after: time)
         let lowerIndex = upperIndex > events.startIndex
             ? upperIndex - 1
             : events.startIndex
         let lower = events[lowerIndex]
         if motion.cursor == .smooth {
-            return springLocation(at: time, motion: motion) ?? lower.location
+            return lower.location
         }
         if upperIndex < events.endIndex, events[upperIndex].time > lower.time {
             return interpolatedLocation(
@@ -320,6 +335,16 @@ public struct PointerTrack: Equatable, Sendable {
         return lower.location
     }
 
+    private func springSamples(for motion: MotionStyle) -> [PointerSpringSample] {
+        let key = springCacheKey(for: motion)
+        return springCache.value(for: key) {
+            makeSpringSamples(
+                motion: motion,
+                cancellationCheck: { false }
+            ) ?? []
+        }
+    }
+
     /// A real second-order spring for the reconstructed cursor. Unlike easing
     /// each 8-16 ms input interval independently, this keeps velocity and lag
     /// continuous across event boundaries and suppresses sub-pixel device
@@ -328,13 +353,13 @@ public struct PointerTrack: Equatable, Sendable {
         at time: TimeInterval,
         motion: MotionStyle
     ) -> NormalizedPoint? {
-        let key = springCacheKey(for: motion)
-        let samples = springCache.value(for: key) {
-            makeSpringSamples(
-                motion: motion,
-                cancellationCheck: { false }
-            ) ?? []
-        }
+        Self.sampleSpring(springSamples(for: motion), at: time)
+    }
+
+    private static func sampleSpring(
+        _ samples: [PointerSpringSample],
+        at time: TimeInterval
+    ) -> NormalizedPoint? {
         guard let first = samples.first else { return nil }
         guard time > first.time else { return first.location }
         guard let last = samples.last, time < last.time else {

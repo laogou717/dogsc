@@ -230,9 +230,13 @@ extension EditorView {
                         beginSplitterDrag()
                         let origin = libraryResizeOrigin ?? libraryResizeDraft ?? libraryPanelWidth
                         libraryResizeOrigin = origin
-                        instantly { libraryResizeDraft = min(max(origin + value.translation.width, 240), 480) }
+                        let nextWidth = min(max(origin + value.translation.width, 240), 480)
+                        EditorDragFrameCoalescer.shared.submit {
+                            instantly { libraryResizeDraft = nextWidth }
+                        }
                     }
                     .onEnded { _ in
+                        EditorDragFrameCoalescer.shared.flush()
                         if let draft = libraryResizeDraft {
                             libraryPanelWidth = draft
                             libraryResizeDraft = nil
@@ -263,12 +267,14 @@ extension EditorView {
                         beginSplitterDrag()
                         let origin = inspectorResizeOrigin ?? inspectorResizeDraft ?? inspectorWidth
                         inspectorResizeOrigin = origin
-                        instantly {
-                            inspectorResizeDraft = Double(EditorInspectorSizing.clampedContentWidth(
-                                CGFloat(origin) - value.translation.width))
+                        let nextWidth = Double(EditorInspectorSizing.clampedContentWidth(
+                            CGFloat(origin) - value.translation.width))
+                        EditorDragFrameCoalescer.shared.submit {
+                            instantly { inspectorResizeDraft = nextWidth }
                         }
                     }
                     .onEnded { _ in
+                        EditorDragFrameCoalescer.shared.flush()
                         if let draft = inspectorResizeDraft {
                             inspectorWidth = draft
                             inspectorResizeDraft = nil
@@ -292,13 +298,18 @@ extension EditorView {
     }
 
     func editorInspectorColumn() -> some View {
-        GeometryReader { column in
+        // Freeze the width passed into `EditorInspectorView` during active
+        // splitter dragging so `.equatable()` skips diffing the 2,200-line
+        // inspector tree on every drag pixel; the outer container clips smoothly
+        // and commits the exact width once on release.
+        let stableContentWidth = EditorInspectorSizing.clampedContentWidth(CGFloat(inspectorWidth))
+        return GeometryReader { column in
             VStack(spacing: 0) {
                 // EditorInspectorView only branches on `contentHeight < 340`;
                 // passing a discrete threshold avoids diffing the entire
                 // inspector on every vertical pixel during window resize.
                 editorInspector(
-                    contentWidth: resolvedInspectorWidth,
+                    contentWidth: stableContentWidth,
                     contentHeight: column.size.height < 340 ? 300 : 800
                 )
                 .frame(maxHeight: .infinity, alignment: .top)
@@ -826,11 +837,13 @@ extension EditorView {
                         beginSplitterDrag()
                         let origin = timelineResizeOrigin ?? current
                         timelineResizeOrigin = origin
-                        instantly {
-                            timelineHeightDraft = Double(min(max(origin - value.translation.height, 150), maximum))
+                        let nextHeight = Double(min(max(origin - value.translation.height, 150), maximum))
+                        EditorDragFrameCoalescer.shared.submit {
+                            instantly { timelineHeightDraft = nextHeight }
                         }
                     }
                     .onEnded { _ in
+                        EditorDragFrameCoalescer.shared.flush()
                         if let draft = timelineHeightDraft {
                             userTimelineHeight = draft
                             timelineHeightDraft = nil

@@ -59,8 +59,11 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             }
             playbackSource = input.source; playbackFrameProvider = input.provider
             liveMotionDrag = input.liveDrag
-            motionStarts = input.motionStarts.sorted { $0.time < $1.time }
-            lastMotionWarmTime = -.infinity
+            let nextMotionStarts = input.motionStarts.sorted { $0.time < $1.time }
+            if nextMotionStarts != motionStarts {
+                motionStarts = nextMotionStarts
+                lastMotionWarmTime = -.infinity
+            }
             if pendingRetirement?.generation != previewRetirementGeneration { pendingRetirement = nil }
             displayDriver.configure(layer: layer, active: !input.suspended && input.source != nil && !input.paused)
             update(screenOutput: input.screenOutput, cameraOutput: input.cameraOutput,
@@ -294,6 +297,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private var preparedBackgroundCache = PreviewPreparedBackgroundCache()
     private var cursorAssetID: CursorAssetID?
     private var cursorFrame: CIImage?
+    private var cursorFrameCache: [CursorAssetID: CIImage] = [:]
     private var contentRevision: UInt64 = 0
     var lastSubmittedSignature: PreviewVisualSignature?
     private var lastSubmittedPrewarmPlans: [FrameRenderPlan] = []
@@ -476,7 +480,14 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         if let assetID = renderPlan.scene.cursor?.assetID,
            cursorAssetID != assetID || cursorFrame == nil {
             cursorAssetID = assetID
-            cursorFrame = CursorAssetLibrary.resolvedAsset(for: assetID)?.renderSource()?.image
+            if let cached = cursorFrameCache[assetID] {
+                cursorFrame = cached
+            } else if let rendered = CursorAssetLibrary.resolvedAsset(for: assetID)?.renderSource()?.image {
+                cursorFrameCache[assetID] = rendered
+                cursorFrame = rendered
+            } else {
+                cursorFrame = nil
+            }
             contentRevision &+= 1
         }
 
@@ -650,7 +661,8 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             backingScale: backingScale,
             destinationPixelSize: destinationPixelSize,
             colorContract: semanticScene.color,
-            insertedImageFrame: resources.insertedImage
+            insertedImageFrame: resources.insertedImage,
+            suppressCamera: suppressCameraContent
         )
         guard signature != lastSubmittedSignature
             || (usesPausedFrame && effectPrewarmPlans != lastSubmittedPrewarmPlans)

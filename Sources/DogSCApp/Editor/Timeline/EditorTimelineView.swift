@@ -684,7 +684,7 @@ struct EditorTimelineCreateIndicator: View {
 struct EditorTimelineView: View {
     let context: EditorSessionContext
     @ObservedObject var editorStore: EditorStore
-    @ObservedObject private var timelinePreview: EditorTimelineInteractionState
+    @ObservedObject private var timelinePreviewChannel: EditorPreviewChannel
     let mediaSession: EditorMediaSession
     let playbackController: EditorPlaybackController
     /// Keeps playhead-dependent toolbar state (split enabled) current.
@@ -828,7 +828,7 @@ struct EditorTimelineView: View {
         self.isLayoutTransitioning = isLayoutTransitioning
         _usesWaveformClips = State(initialValue: UserDefaults.standard.bool(forKey: "cn.laogou.dogsc.editor.waveform-clips"))
         _editorStore = ObservedObject(wrappedValue: editorStore)
-        _timelinePreview = ObservedObject(wrappedValue: editorStore.timelinePreview)
+        _timelinePreviewChannel = ObservedObject(wrappedValue: editorStore.timelinePreview.timelineChannel)
         self.mediaSession = mediaSession
         self.playbackController = playbackController
         self.restingClock = playbackController.restingClock
@@ -1073,7 +1073,7 @@ struct EditorTimelineView: View {
                 }
                 .onAppear { timelineContentWidth = contentWidth }
                 .onChange(of: contentWidth) { _, newValue in
-                    guard !isLayoutTransitioning else { return }
+                    guard !isLayoutTransitioning, abs(timelineContentWidth - newValue) > 0.5 else { return }
                     timelineContentWidth = newValue
                 }
                 .onChange(of: isLayoutTransitioning) { _, transitioning in
@@ -1121,7 +1121,7 @@ struct EditorTimelineView: View {
         // The floating island beneath supplies the lit material.
         // The parent freezes the preview raster during workspace reflow; the
         // timeline may animate its layout without issuing intermediate renders.
-        .onChange(of: editorStore.project.timeline) { _, _ in
+        .onChange(of: editorStore.timelineRevision) { _, _ in
             // A ripple edit can remove the SwiftUI view that owned the current
             // mouse sequence before `onEnded` arrives. End every local gesture
             // together with the structural timeline change; otherwise a dead
@@ -1202,7 +1202,10 @@ struct EditorTimelineView: View {
             }
         }
         // The inspector's multi-select page ("3 个柔化") reads the group.
+        // Defer publishing onto `editorStore.groupSelection` until marquee ends
+        // so sweeping across 50 clips does not rebuild the whole EditorView per clip.
         .onChange(of: multiSelection, initial: true) { _, group in
+            guard !marqueeModel.isActive else { return }
             if editorStore.groupSelection != group { editorStore.groupSelection = group }
         }
         .onChange(of: cameraSyncAnchors) { _, anchors in

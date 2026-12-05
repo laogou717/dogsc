@@ -42,9 +42,8 @@ final class NativeTimelineHoverGuideNSView: NSView, EditorTimelineHoverLocationO
     private var badgeY: CGFloat = 0
     private var isEnabled = false
     private let guideLayer = CAShapeLayer()
-    private let badge = NSView()
     private let badgeBackground = CAGradientLayer()
-    private let label = NSTextField(labelWithString: "0:00.00")
+    private let labelLayer = CATextLayer()
     private var lastCentiseconds: Int?
 
     override var isFlipped: Bool { true }
@@ -55,8 +54,9 @@ final class NativeTimelineHoverGuideNSView: NSView, EditorTimelineHoverLocationO
         guideLayer.lineWidth = 1
         guideLayer.lineDashPattern = [3, 4]
         layer?.addSublayer(guideLayer)
-        badge.wantsLayer = true
-        badgeBackground.frame = CGRect(x: 0, y: 0, width: 62, height: 18)
+
+        badgeBackground.bounds = CGRect(x: 0, y: 0, width: 62, height: 18)
+        badgeBackground.anchorPoint = .zero
         badgeBackground.cornerRadius = 9
         badgeBackground.borderWidth = 0.75
         badgeBackground.shadowColor = NSColor.black.cgColor
@@ -66,17 +66,15 @@ final class NativeTimelineHoverGuideNSView: NSView, EditorTimelineHoverLocationO
         badgeBackground.shadowPath = CGPath(
             roundedRect: badgeBackground.bounds, cornerWidth: 9, cornerHeight: 9, transform: nil
         )
-        badge.layer?.addSublayer(badgeBackground)
-        label.font = .monospacedDigitSystemFont(ofSize: 9, weight: .medium)
-        label.alignment = .center
-        label.isBezeled = false
-        label.drawsBackground = false
-        label.isEditable = false
-        label.isSelectable = false
-        let labelHeight = ceil(label.intrinsicContentSize.height)
-        label.frame = CGRect(x: 0, y: floor((18 - labelHeight) / 2), width: 62, height: labelHeight)
-        badge.addSubview(label)
-        addSubview(badge)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
+        labelLayer.font = font
+        labelLayer.fontSize = 9
+        labelLayer.alignmentMode = .center
+        labelLayer.string = "0:00.00"
+        let textHeight = ceil(font.ascender - font.descender + font.leading)
+        labelLayer.frame = CGRect(x: 0, y: floor((18 - textHeight) / 2), width: 62, height: textHeight)
+        badgeBackground.addSublayer(labelLayer)
+        layer?.addSublayer(badgeBackground)
         updateColors()
         updatePosition()
     }
@@ -149,6 +147,7 @@ final class NativeTimelineHoverGuideNSView: NSView, EditorTimelineHoverLocationO
         CATransaction.setDisableActions(true)
         guideLayer.contentsScale = scale
         badgeBackground.contentsScale = scale
+        labelLayer.contentsScale = scale
         CATransaction.commit()
     }
 
@@ -169,7 +168,7 @@ final class NativeTimelineHoverGuideNSView: NSView, EditorTimelineHoverLocationO
             badgeBackground.colors = [NSColor(EditorTheme.cardElevated).cgColor,
                                       NSColor(EditorTheme.panelRaised).cgColor]
             badgeBackground.borderColor = NSColor.labelColor.withAlphaComponent(0.18).cgColor
-            label.textColor = NSColor.labelColor.withAlphaComponent(0.92)
+            labelLayer.foregroundColor = NSColor.labelColor.withAlphaComponent(0.92).cgColor
         }
         CATransaction.commit()
     }
@@ -180,22 +179,21 @@ final class NativeTimelineHoverGuideNSView: NSView, EditorTimelineHoverLocationO
         defer { CATransaction.commit() }
         guard isEnabled, let point = location?.viewportPoint, bounds.width > 0 else {
             guideLayer.isHidden = true
-            badge.isHidden = true
+            badgeBackground.isHidden = true
             return
         }
         let visible = trackedScrollView?.documentVisibleRect ?? bounds
         let x = min(max(point.x + visible.minX, 0), bounds.width)
         guideLayer.isHidden = false
-        badge.isHidden = false
+        badgeBackground.isHidden = false
         guideLayer.frame = CGRect(x: x - 0.5, y: 0, width: 1, height: canvasHeight)
         let badgeMinX = max(visible.minX, 0) + 3
         let badgeMaxX = max(min(visible.maxX, bounds.width) - 65, badgeMinX)
-        badge.frame = CGRect(x: min(max(x - 31, badgeMinX), badgeMaxX),
-                             y: badgeY, width: 62, height: 18)
+        badgeBackground.position = CGPoint(x: min(max(x - 31, badgeMinX), badgeMaxX), y: badgeY)
         let centiseconds = max(Int((Double(x / bounds.width) * duration * 100).rounded(.down)), 0)
         if centiseconds != lastCentiseconds {
             lastCentiseconds = centiseconds
-            label.stringValue = String(format: "%d:%02d.%02d", centiseconds / 6_000,
+            labelLayer.string = String(format: "%d:%02d.%02d", centiseconds / 6_000,
                                        (centiseconds / 100) % 60, centiseconds % 100)
         }
     }

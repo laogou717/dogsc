@@ -132,7 +132,11 @@ final class AreaPresetButton: CaptureSelectionNativeButton {
         updateAppearance()
     }
 
+    private var hasAppliedScale = false
+
     func updateScale(_ scale: CGFloat) {
+        guard !hasAppliedScale || abs(layoutScale - scale) > 0.001 else { return }
+        hasAppliedScale = true
         layoutScale = scale
         captureKeyboardFocusLineWidth = 1.5 * scale
         // A ratio is its own name; the pill needs no pictogram beside it.
@@ -214,7 +218,11 @@ final class AreaActionButton: CaptureSelectionNativeButton {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var hasAppliedScale = false
+
     func updateScale(_ scale: CGFloat) {
+        guard !hasAppliedScale || abs(layoutScale - scale) > 0.001 else { return }
+        hasAppliedScale = true
         layoutScale = scale
         captureKeyboardFocusLineWidth = 1.5 * scale
         buttonTitleLabel.font = .systemFont(ofSize: (plain ? 12 : 13) * scale, weight: .semibold)
@@ -305,7 +313,11 @@ final class AreaDimensionLinkButton: CaptureSelectionNativeButton {
         image?.accessibilityDescription = appLocalized("锁定宽高比例")
     }
 
+    private var lastAppliedScale: CGFloat = -1
+
     func updateScale(_ scale: CGFloat) {
+        guard abs(lastAppliedScale - scale) > 0.001 else { return }
+        lastAppliedScale = scale
         captureKeyboardFocusLineWidth = 1.5 * scale
         image = EditorSymbolImage.image(.link, size: 16 * scale, description: appLocalized("锁定宽高比例"))
         layer?.cornerRadius = 8 * scale

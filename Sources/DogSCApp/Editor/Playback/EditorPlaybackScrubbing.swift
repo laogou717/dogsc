@@ -78,7 +78,7 @@ extension EditorPlaybackController {
             self.primarySeekIsPending = false
             if finished {
                 self.scrubPreviewTime = target
-                self.synchronizeCamera(to: target, force: true)
+                self.synchronizeCamera(to: target, force: true, exact: false)
                 self.advanceDiscontinuity()
             }
             self.scheduleScrubSeekIfNeeded()

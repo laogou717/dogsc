@@ -707,6 +707,7 @@ struct EditorOverlayTimelineDrag: Equatable {
 
     var sourceFileEnd: TimeInterval?
     var isFreezeFrame = false
+    var subtitleConstraints: EditorSubtitleDragConstraints?
     private(set) var rippleFollowerIDs: Set<UUID> = []
     private(set) var followingEndOffsets: [TimeInterval] = []
 

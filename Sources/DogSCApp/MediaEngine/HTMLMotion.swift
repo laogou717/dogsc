@@ -47,6 +47,7 @@ enum HTMLMotion {
     /// Read once per file version: every frame and every inspector redraw
     /// asks, and reading the page from disk each time cost playback frames.
     static func declaredParams(path: String) -> [(name: String, value: MotionParam)] {
+        if let fresh = ParamsCache.shared.getRecent(path, maxAge: 0.5) { return fresh }
         let modified = (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.contentModificationDateKey]))?
             .contentModificationDate ?? .distantPast
         if let hit = ParamsCache.shared.get(path, modified) { return hit }
@@ -58,15 +59,25 @@ enum HTMLMotion {
     private final class ParamsCache: @unchecked Sendable {
         static let shared = ParamsCache()
         private let lock = NSLock()
-        private var entries: [String: (Date, [(name: String, value: MotionParam)])] = [:]
-        func get(_ path: String, _ modified: Date) -> [(name: String, value: MotionParam)]? {
+        private var entries: [String: (modified: Date, checkedAt: CFTimeInterval, params: [(name: String, value: MotionParam)])] = [:]
+        func getRecent(_ path: String, maxAge: CFTimeInterval) -> [(name: String, value: MotionParam)]? {
+            let now = CACurrentMediaTime()
             lock.lock(); defer { lock.unlock() }
-            guard let entry = entries[path], entry.0 == modified else { return nil }
-            return entry.1
+            guard let entry = entries[path], now - entry.checkedAt < maxAge else { return nil }
+            return entry.params
+        }
+        func get(_ path: String, _ modified: Date) -> [(name: String, value: MotionParam)]? {
+            let now = CACurrentMediaTime()
+            lock.lock(); defer { lock.unlock() }
+            guard var entry = entries[path], entry.modified == modified else { return nil }
+            entry.checkedAt = now
+            entries[path] = entry
+            return entry.params
         }
         func set(_ path: String, _ modified: Date, _ value: [(name: String, value: MotionParam)]) {
+            let now = CACurrentMediaTime()
             lock.lock(); defer { lock.unlock() }
-            entries[path] = (modified, value)
+            entries[path] = (modified, now, value)
         }
     }
 
@@ -210,7 +221,9 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         var loaded = false
         var waiters: [CheckedContinuation<Void, Never>] = []
         var appliedProperties = ""
+        var appliedPropertiesValue: [String: AnimationPropertyValue]?
         var appliedEdits: String?
+        var appliedEditsValue: [String: MotionElementEdit]?
         var viewport: CGSize
         var modified: Date
         var busy = false
@@ -248,7 +261,9 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         page.window.setContentSize(size)
         page.web.frame = CGRect(origin: .zero, size: size)
         page.appliedProperties = ""
+        page.appliedPropertiesValue = nil
         page.appliedEdits = nil
+        page.appliedEditsValue = nil
     }
 
     private func retire(_ page: Page) {
@@ -336,17 +351,24 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
 
     /// Writes fields, then element edits, only when they changed.
     private func prepare(_ page: Page, merged: [String: AnimationPropertyValue], edits: [String: MotionElementEdit]) async {
-        let props = Self.propertiesScript(merged)
-        if props != page.appliedProperties || !page.splitApplied {
+        if !page.splitApplied || page.appliedPropertiesValue != merged {
+            let props = Self.propertiesScript(merged)
             page.splitApplied = true
-            page.appliedProperties = props
-            page.appliedEdits = nil
-            _ = try? await page.web.callAsyncJavaScript(props, contentWorld: .page)
+            page.appliedPropertiesValue = merged
+            if props != page.appliedProperties {
+                page.appliedProperties = props
+                page.appliedEdits = nil
+                page.appliedEditsValue = nil
+                _ = try? await page.web.callAsyncJavaScript(props, contentWorld: .page)
+            }
         }
-        let editsScript = Self.editsScript(edits)
-        if editsScript != page.appliedEdits {
-            page.appliedEdits = editsScript
-            _ = try? await page.web.callAsyncJavaScript(editsScript, contentWorld: .page)
+        if page.appliedEditsValue != edits {
+            page.appliedEditsValue = edits
+            let editsScript = Self.editsScript(edits)
+            if editsScript != page.appliedEdits {
+                page.appliedEdits = editsScript
+                _ = try? await page.web.callAsyncJavaScript(editsScript, contentWorld: .page)
+            }
         }
     }
 
@@ -405,7 +427,7 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
             }
             object[key] = entry
         }
-        let json = (try? JSONSerialization.data(withJSONObject: object)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let json = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         return """
             \(elementKeyScript)
             const edits = \(json);
@@ -691,7 +713,7 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
             case let .color(hex): "#" + hex.hexString.replacingOccurrences(of: "#", with: "")
             }
         }
-        let json = (try? JSONSerialization.data(withJSONObject: pairs)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let json = (try? JSONSerialization.data(withJSONObject: pairs, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         return "const p = \(json);\n" + HTMLMotionPage.applyPropertiesScript
     }
 

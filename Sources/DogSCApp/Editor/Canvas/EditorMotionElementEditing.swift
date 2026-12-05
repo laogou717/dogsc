@@ -357,10 +357,14 @@ struct MotionElementEditingLayer: View {
                     editorStore.beginInteraction(tool: .select, selection: placement.target.selection)
                 }
                 let t = snapped(value.translation)
-                drag = t
                 let offset = CGSize(width: t.width / placement.scale, height: t.height / placement.scale)
-                MotionElementEditor.liveDrag = .init(target: placement.target, ids: editor.selected, offset: offset)
-                MotionElementEditor.onLiveDragChange?()
+                let target = placement.target
+                let selectedIDs = editor.selected
+                EditorDragFrameCoalescer.shared.submit {
+                    drag = t
+                    MotionElementEditor.liveDrag = .init(target: target, ids: selectedIDs, offset: offset)
+                    MotionElementEditor.onLiveDragChange?()
+                }
             }
             .onEnded { value in
                 EditorDragFrameCoalescer.shared.flush()

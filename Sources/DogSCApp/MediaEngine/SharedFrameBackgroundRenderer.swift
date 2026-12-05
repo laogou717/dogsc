@@ -336,13 +336,11 @@ extension SharedFrameRenderer {
                 )
                 .cropped(to: canvasRect)
             if scene.blurRadius > 0 {
-                background = background
-                    .clampedToExtent()
-                    .applyingFilter(
-                        "CIGaussianBlur",
-                        parameters: [kCIInputRadiusKey: scene.blurRadius]
-                    )
-                    .cropped(to: canvasRect)
+                background = SharedFrameRenderer.fastGaussianBlur(
+                    background,
+                    radius: scene.blurRadius,
+                    extent: canvasRect
+                )
             }
             return background
         }

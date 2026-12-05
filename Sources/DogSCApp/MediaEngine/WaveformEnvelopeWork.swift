@@ -72,7 +72,13 @@ final class WaveformEnvelopeModel: ObservableObject {
             worker?.cancel()
             displayed = hit
         } else {
-            if displayed?.request.channels != request.channels { displayed = nil }
+            // Only clear the displayed waveform when the underlying source audio
+            // data changes; keep it visible during trim/retime plan updates so
+            // waveforms never flash blank while dragging clip edges.
+            if let existing = displayed,
+               existing.request.channels.map(\.data) != request.channels.map(\.data) {
+                displayed = nil
+            }
             worker?.submit(request)
         }
     }

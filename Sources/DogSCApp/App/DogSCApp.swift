@@ -701,6 +701,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
     /// the recorder phase.
     private var hostingView: EditorFirstMouseHostingView<AnyView>?
     private var firstMouseActivationMonitor: Any?
+    private var framePersistTask: Task<Void, Never>?
     private var isClosingForPhaseChange = false
     private var isRequestingProjectClose = false
 
@@ -973,6 +974,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
 
     func windowDidEndLiveResize(_ notification: Notification) {
         if let window = notification.object as? NSWindow {
+            framePersistTask?.cancel()
             persistWindowFrameState(window)
         }
     }
@@ -981,7 +983,13 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         guard let window = notification.object as? NSWindow,
               !window.inLiveResize,
               !EditorWindowZoomState.isAnimating(window) else { return }
-        persistWindowFrameState(window)
+        // Debounce UserDefaults frame writes while dragging the window across displays.
+        framePersistTask?.cancel()
+        framePersistTask = Task { @MainActor [weak self, weak window] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self, let window else { return }
+            self.persistWindowFrameState(window)
+        }
     }
 
     private func persistWindowFrameState(_ window: NSWindow) {

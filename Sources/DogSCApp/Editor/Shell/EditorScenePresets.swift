@@ -20,13 +20,11 @@ extension EditorView {
     }
 
     private func isKnownScenePresetBackground(_ source: BackgroundSource, for preset: EditorStylePreset) -> Bool {
-        guard activeStylePresetID == preset.id,
-              let asset = preset.backgroundAsset, asset.isAvailable,
-              activeStyleSnapshot?.backgroundAsset == asset,
-              activeStylePresetBackgroundSources.contains(source),
-              let url = context.wallpaperURL(for: source)
-        else { return false }
-        return FileManager.default.fileExists(atPath: url.path)
+        activeStylePresetID == preset.id
+            && preset.backgroundAsset != nil
+            && activeStyleSnapshot?.backgroundAsset == preset.backgroundAsset
+            && activeStylePresetBackgroundSources.contains(source)
+            && context.wallpaperURL(for: source) != nil
     }
 
     var stylePresetNameConflict: Bool {
@@ -126,7 +124,8 @@ extension EditorView {
     }
 
     private func scenePresetLabel(title: String, showsMenu: Bool) -> some View {
-        EditorToolbarControlSurface(accessibilityTitle: title) {
+        let modified = scenePresetIsModified
+        return EditorToolbarControlSurface(accessibilityTitle: title) {
             HStack(spacing: 6) {
                 AppLineIcon(kind: .layers, size: 15)
                 Text(title)
@@ -134,7 +133,7 @@ extension EditorView {
                     .truncationMode(.middle)
                     .frame(maxWidth: 160)
                     .fixedSize(horizontal: true, vertical: false)
-                if scenePresetIsModified {
+                if modified {
                     Circle()
                         .fill(EditorTheme.amberAccent)
                         .frame(width: 5, height: 5)
@@ -146,7 +145,7 @@ extension EditorView {
                 }
             }
         }
-        .accessibilityValue(scenePresetIsModified ? appLocalized("已修改") : appLocalized("场景预设"))
+        .accessibilityValue(modified ? appLocalized("已修改") : appLocalized("场景预设"))
     }
 
     private func setDefaultScenePreset(_ id: UUID?) {

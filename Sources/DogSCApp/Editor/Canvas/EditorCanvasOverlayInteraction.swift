@@ -492,9 +492,8 @@ extension CanvasPreview {
             CompositionPoint(x: content.x + content.width * localX0, y: content.y + content.height * localY1),
         ]
         let projectionRect = screen.projectionRect
-        let projected = authored.compactMap {
-            screen.projectedQuad.project($0, from: projectionRect)
-        }
+        guard let projector = screen.projectedQuad.projector(from: projectionRect) else { return nil }
+        let projected = authored.compactMap { projector.project($0) }
         guard projected.count == 4 else { return nil }
         return ProjectedScreenQuad(
             topLeft: projected[0],

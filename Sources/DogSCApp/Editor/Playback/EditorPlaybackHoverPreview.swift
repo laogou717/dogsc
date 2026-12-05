@@ -144,9 +144,12 @@ extension EditorPlaybackController {
                   finished else { return }
             // 帧已进视频输出再发布：画布这一次重绘即可取到所指帧，避免
             // “先发布时刻、后等 seek”造成的双倍求值与旧帧闪回。
+            let alreadySameTime = self.hoverPreviewTime == target
             self.hoverPreviewTime = target
-            self.synchronizeCamera(to: target, force: true)
-            self.advanceDiscontinuity()
+            self.synchronizeCamera(to: target, force: true, exact: false)
+            if alreadySameTime {
+                self.advanceDiscontinuity()
+            }
         }
     }
 }

@@ -727,14 +727,14 @@ struct FontFamilyPicker: View {
 /// every line in one list, and set the look all subtitles share.
 struct EditorTextLibrary: View {
     @ObservedObject var editorStore: EditorStore
-    @ObservedObject private var timelinePreview: EditorTimelineInteractionState
+    @ObservedObject private var timelineChannel: EditorPreviewChannel
     let onAskAI: () -> Void
     @AppStorage("editor.subtitles.styleExpanded") private var showsStyle = false
 
     init(editorStore: EditorStore, onAskAI: @escaping () -> Void) {
         self.editorStore = editorStore
         self.onAskAI = onAskAI
-        _timelinePreview = ObservedObject(wrappedValue: editorStore.timelinePreview)
+        _timelineChannel = ObservedObject(wrappedValue: editorStore.timelinePreview.timelineChannel)
     }
 
     private var cues: [SubtitleCue] { editorStore.previewProject.timeline.subtitleCues }

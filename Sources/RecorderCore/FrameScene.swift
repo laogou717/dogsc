@@ -1213,9 +1213,29 @@ public enum FrameSceneEvaluator {
         if !stickers.isEmpty { order.append(.stickers) }
         if !animations.isEmpty { order.append(.animations) }
         if !cameraBehindOverlays, let camera, camera.opacity > 0 { order.append(.camera) }
-        let subtitle = project.timeline.subtitleCues
-            .first { $0.timing.contains(sampleTime) && !$0.text.isEmpty }
-            .map {
+        let subtitle: FrameSubtitleScene? = {
+            let cues = project.timeline.subtitleCues
+            guard !cues.isEmpty else { return nil }
+            // Fast binary-search lookup for sorted non-overlapping cues (O(log N)),
+            // with linear fallback if an authoring pass left cues temporarily unsorted.
+            var lo = 0, hi = cues.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if cues[mid].timing.endTime <= sampleTime {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            let matched: SubtitleCue?
+            if lo < cues.count, cues[lo].timing.contains(sampleTime), !cues[lo].text.isEmpty {
+                matched = cues[lo]
+            } else if lo > 0, cues[lo - 1].timing.contains(sampleTime), !cues[lo - 1].text.isEmpty {
+                matched = cues[lo - 1]
+            } else {
+                matched = cues.first { $0.timing.contains(sampleTime) && !$0.text.isEmpty }
+            }
+            return matched.map {
                 FrameSubtitleScene(
                     cueID: $0.id,
                     text: $0.text,
@@ -1225,6 +1245,7 @@ public enum FrameSceneEvaluator {
                     remaining: max($0.timing.endTime - sampleTime, 0)
                 )
             }
+        }()
         if subtitle != nil { order.append(.subtitles) }
         // EDT-054: inside a main-track inserted video the recording's camera,
         // cursor and regions do not apply. An explicitly scoped preset may

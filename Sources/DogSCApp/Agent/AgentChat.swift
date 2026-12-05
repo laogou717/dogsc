@@ -266,12 +266,20 @@ final class AgentChatModel: ObservableObject {
     @Published private(set) var provider: Provider?
     private var lastDisconnectedProvider: Provider?
     @Published private(set) var messages: [Message] = [] {
-        didSet { messagesRevision &+= 1; saveConversation() }
+        didSet {
+            messagesRevision &+= 1
+            saveConversationIfDue()
+        }
     }
     private(set) var messagesRevision: UInt64 = 0
     /// Explicitly identifies the single assistant message currently receiving
     /// streamed tokens (so finished historical messages never flicker).
     @Published private(set) var streamingMessageID: UUID?
+    private var lastStreamingSaveAt: CFAbsoluteTime = 0
+    private var hasUnsavedStreamingEdits = false
+    private var lastActivityPublishAt: CFAbsoluteTime = 0
+    private var pendingLiveActivity: Activity?
+    private var pendingActivityFlushTask: Task<Void, Never>?
     private let conversationPersistence = AgentConversationPersistence()
     private var historyRevision: UInt64 = 0
     private var conversationWorkspace: URL?
@@ -857,8 +865,25 @@ final class AgentChatModel: ObservableObject {
         if isCurrent { newThread() } else { refreshThreads() }
     }
 
+    private func saveConversationIfDue() {
+        guard streamingMessageID != nil else {
+            hasUnsavedStreamingEdits = false
+            saveConversation()
+            return
+        }
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastStreamingSaveAt >= 2.5 {
+            lastStreamingSaveAt = now
+            hasUnsavedStreamingEdits = false
+            saveConversation()
+        } else {
+            hasUnsavedStreamingEdits = true
+        }
+    }
+
     private func saveConversation() {
         guard let conversationURL, !messages.isEmpty else { return }
+        hasUnsavedStreamingEdits = false
         conversationPersistence.save(messages, to: conversationURL)
     }
 
@@ -1114,9 +1139,38 @@ final class AgentChatModel: ObservableObject {
     }
 
     /// Live progress from a CLI's stream (thinking text, tool in use).
+    /// Coalesces rapid same-phase thought/writing text updates (~60ms) so
+    /// token-by-token stdout chunks do not flood MainActor SwiftUI updates.
     func setLiveActivity(_ update: Activity) {
         guard isRunning, !isStopping else { return }
         if activity?.kind == .rendering, update.kind != .rendering { return }
+        if activity == update { return }
+
+        let now = CFAbsoluteTimeGetCurrent()
+        let samePhase = activity?.kind == update.kind && activity?.title == update.title
+        if samePhase, now - lastActivityPublishAt < 0.06 {
+            pendingLiveActivity = update
+            if pendingActivityFlushTask == nil {
+                pendingActivityFlushTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(60))
+                    guard let self, !Task.isCancelled else { return }
+                    self.pendingActivityFlushTask = nil
+                    guard self.isRunning, !self.isStopping, let pending = self.pendingLiveActivity else { return }
+                    self.pendingLiveActivity = nil
+                    if self.activity?.kind == .rendering, pending.kind != .rendering { return }
+                    if self.activity != pending {
+                        self.lastActivityPublishAt = CFAbsoluteTimeGetCurrent()
+                        self.activity = pending
+                    }
+                }
+            }
+            return
+        }
+
+        pendingActivityFlushTask?.cancel()
+        pendingActivityFlushTask = nil
+        pendingLiveActivity = nil
+        lastActivityPublishAt = now
         activity = update
     }
 
@@ -1141,8 +1195,14 @@ final class AgentChatModel: ObservableObject {
         guard isRunning, expectedTurn == nil || expectedTurn == turnID else { return }
         streamingFlushTask?.cancel()
         streamingFlushTask = nil
+        pendingActivityFlushTask?.cancel()
+        pendingActivityFlushTask = nil
+        pendingLiveActivity = nil
         pendingStreamTexts = []
         streamingMessageID = nil
+        if hasUnsavedStreamingEdits {
+            saveConversation()
+        }
         if collectMedia { AgentBridgeServer.shared.collectWorkspaceMedia() }
         let changes = AgentBridgeServer.shared.endUndoBatch()
         let elapsed = turnStartedAt.map { Date().timeIntervalSince($0) } ?? 0

@@ -10,7 +10,9 @@ import UniformTypeIdentifiers
 struct EditorView: View {
     let context: EditorSessionContext
     @ObservedObject var hostActions: EditorHostActions
-    @ObservedObject var exporter: VideoExporter
+    /// `ExportSheet` observes `exporter` directly; observing it on the root
+    /// `EditorView` would rebuild the entire studio 15×/s behind the sheet.
+    let exporter: VideoExporter
     @StateObject var editorStore: EditorStore
     @State var mediaSession: EditorMediaSession
     @State var playbackController: EditorPlaybackController
@@ -104,7 +106,7 @@ struct EditorView: View {
     init(context: EditorSessionContext) {
         self.context = context
         _hostActions = ObservedObject(wrappedValue: context.hostActions)
-        _exporter = ObservedObject(wrappedValue: context.exporter)
+        self.exporter = context.exporter
         _editorStore = StateObject(
             wrappedValue: EditorStore(
                 sessionID: context.id,
@@ -398,7 +400,7 @@ struct EditorView: View {
         .background {
             EditorLiveAudioMixSyncView(
                 editorStore: editorStore,
-                timelinePreview: editorStore.timelinePreview,
+                audioPreviewChannel: editorStore.timelinePreview.audioChannel,
                 playbackController: playbackController
             )
         }
@@ -611,10 +613,11 @@ struct EditorView: View {
 /// rebuilds on every slider tick.
 private struct EditorLiveAudioMixSyncView: View {
     @ObservedObject var editorStore: EditorStore
-    @ObservedObject var timelinePreview: EditorTimelineInteractionState
+    @ObservedObject var audioPreviewChannel: EditorPreviewChannel
     let playbackController: EditorPlaybackController
 
     var body: some View {
+        let _ = audioPreviewChannel.generation
         let mix = EditorLiveAudioMixState(project: editorStore.previewProject)
         Color.clear
             .frame(width: 0, height: 0)

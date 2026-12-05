@@ -901,6 +901,7 @@ extension EditorTimelineView {
                     .overlay {
                         if clip.kind == .audio, let path = clip.sourcePath, clipWidth >= 24 {
                             TimelineAudioClipWaveform(path: path, sourceStart: clip.sourceStart, duration: clip.timing.duration, ink: hue.clipInk)
+                                .equatable()
                                 .padding(.horizontal, 4).padding(.vertical, 4)
                                 .opacity(0.35)
                                 .allowsHitTesting(false)
@@ -1055,7 +1056,14 @@ extension EditorTimelineView {
                         minimumLeadingStartTime: drag.minimumLeadingStartTime,
                         maximumTrailingEndTime: drag.maximumTrailingEndTime
                     )
-                    if drag.kind == .subtitle, drag.mode == .move, !overlayGroupOriginals.isEmpty {
+                    if drag.kind == .subtitle, let constraints = drag.subtitleConstraints {
+                        if drag.mode == .move, !overlayGroupOriginals.isEmpty {
+                            let moved = constraints.resolvedGroupDelta(wanted: timing.startTime - drag.original.startTime)
+                            timing.startTime = drag.original.startTime + moved
+                        } else {
+                            timing = constraints.resolvedSingle(timing, original: drag.original, mode: drag.mode)
+                        }
+                    } else if drag.kind == .subtitle, drag.mode == .move, !overlayGroupOriginals.isEmpty {
                         let originals = [drag.kind.selection(id: drag.id): drag.original].merging(overlayGroupOriginals) { a, _ in a }
                         let moved = EditorSubtitleTrackPlacement.groupDelta(
                             wanted: timing.startTime - drag.original.startTime, originals: Array(originals.values),
@@ -1077,7 +1085,7 @@ extension EditorTimelineView {
                     timelineSnap.validate(edges: drag.mode.movingEdges(start: timing.startTime, end: timing.endTime,
                         followingEndOffsets: drag.followingEndOffsets))
                     updateOverlayTimingDraft(drag: drag, timing: timing)
-                    if drag.mode == .move,
+                    if drag.mode == .move, drag.kind.changesLaneByDrag,
                        let clip = overlayTimelineClips.first(where: { $0.id == drag.id && $0.kind == drag.kind }),
                        let origin = overlayDragOriginY ?? clipCenterY(clip) {
                         overlayDragOffsetY = value.translation.height
@@ -1259,6 +1267,28 @@ extension EditorTimelineView {
         case .audio:
             if let c = timeline.audioClips.first(where: { $0.id == clip.id }) {
                 drag.sourceStart = c.sourceStart; drag.playbackRate = c.playbackRate
+            }
+        case .subtitle:
+            if mode == .move, !overlayGroupOriginals.isEmpty {
+                let originals = [clip.kind.selection(id: clip.id): timing].merging(overlayGroupOriginals) { a, _ in a }
+                let subtitles = originals.compactMap { sel, t -> OverlayTiming? in
+                    if case .subtitle = sel { return t }
+                    return nil
+                }
+                let others = timeline.subtitleCues.filter { originals[.subtitle($0.id)] == nil }.map(\.timing)
+                drag.subtitleConstraints = EditorSubtitleDragConstraints.forGroup(
+                    originals: Array(originals.values),
+                    subtitles: subtitles,
+                    others: others,
+                    duration: duration
+                )
+            } else {
+                let others = timeline.subtitleCues.filter { $0.id != clip.id }.map(\.timing)
+                drag.subtitleConstraints = EditorSubtitleDragConstraints.forSingle(
+                    original: timing,
+                    others: others,
+                    duration: duration
+                )
             }
         default: break
         }
@@ -1488,22 +1518,29 @@ enum TimelineLane: Hashable {
 }
 
 /// The audio file's own waveform for the part this clip plays.
-struct TimelineAudioClipWaveform: View {
+struct TimelineAudioClipWaveform: View, Equatable {
     let path: String
     let sourceStart: TimeInterval
     let duration: TimeInterval
     var ink: Color = EditorConsole.Track.music.softInk
     @State private var data: (samples: [Double], length: Double)?
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.path == rhs.path
+            && lhs.sourceStart == rhs.sourceStart
+            && lhs.duration == rhs.duration
+            && lhs.ink == rhs.ink
+    }
+
     var body: some View {
-        Canvas { context, size in
+        Canvas(rendersAsynchronously: true) { context, size in
             guard let data, data.length > 0, !data.samples.isEmpty else { return }
             let count = data.samples.count
             let startIdx = max(Int(Double(count) * sourceStart / data.length), 0)
             let endIdx = min(Int(Double(count) * (sourceStart + duration) / data.length), count)
             let span = endIdx - startIdx
             guard span > 0 else { return }
-            let bars = min(span, max(Int(size.width / 3), 1))
+            let bars = min(span, max(Int(size.width / 3), 1), 1200)
             let step = size.width / CGFloat(bars)
             let barWidth = max(step - 1, 1)
             var path = Path()
@@ -1563,6 +1600,137 @@ extension EditorOverlayTimelineKind {
         switch self {
         case .video, .sticker, .animation, .audio: true
         case .subtitle, .mosaic: false
+        }
+    }
+}
+
+/// Precomputed invariant subtitle placement constraints captured once at drag
+/// start so every 60–120 Hz drag tick resolves in O(1)/O(log N) instead of
+/// re-sorting all subtitles or computing O(K×N) Cartesian products per pixel.
+struct EditorSubtitleDragConstraints: Equatable {
+    let leadingFloor: TimeInterval
+    let trailingCeiling: TimeInterval
+    let freeGaps: [ClosedRange<TimeInterval>]
+    let groupLower: Double
+    let groupUpper: Double
+    let mergedBlockedDeltas: [ClosedRange<Double>]
+
+    static func forSingle(
+        original: OverlayTiming,
+        others: [OverlayTiming],
+        duration: TimeInterval
+    ) -> Self {
+        let sorted = others.sorted { $0.startTime < $1.startTime }
+        let floor = sorted.last(where: { $0.endTime <= original.startTime + 0.005 })?.endTime ?? 0
+        let ceiling = sorted.first(where: { $0.startTime >= original.endTime - 0.005 })?.startTime ?? duration
+        let length = original.duration
+        var gaps: [ClosedRange<TimeInterval>] = []
+        var cursor: TimeInterval = 0
+        for other in sorted {
+            if other.startTime - cursor >= length - 0.000_5 { gaps.append(cursor...other.startTime) }
+            cursor = max(cursor, other.endTime)
+        }
+        if duration - cursor >= length - 0.000_5 { gaps.append(cursor...duration) }
+        return Self(
+            leadingFloor: floor,
+            trailingCeiling: ceiling,
+            freeGaps: gaps,
+            groupLower: 0,
+            groupUpper: 0,
+            mergedBlockedDeltas: []
+        )
+    }
+
+    static func forGroup(
+        originals: [OverlayTiming],
+        subtitles: [OverlayTiming],
+        others: [OverlayTiming],
+        duration: Double
+    ) -> Self {
+        guard let first = originals.map(\.startTime).min(),
+              let last = originals.map(\.endTime).max() else {
+            return Self(leadingFloor: 0, trailingCeiling: duration, freeGaps: [], groupLower: 0, groupUpper: 0, mergedBlockedDeltas: [])
+        }
+        let lower = -first
+        let upper = max(duration - last, lower)
+        var blocked: [(Double, Double)] = []
+        blocked.reserveCapacity(min(subtitles.count * others.count, 512))
+        for moving in subtitles {
+            for other in others {
+                let a = other.startTime - moving.endTime + 0.000_5
+                let b = other.endTime - moving.startTime - 0.000_5
+                if a < b, b > lower, a < upper { blocked.append((a, b)) }
+            }
+        }
+        blocked.sort { $0.0 < $1.0 }
+        var merged: [ClosedRange<Double>] = []
+        for range in blocked {
+            if let last = merged.last, range.0 < last.upperBound {
+                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, range.1)
+            } else {
+                merged.append(range.0...range.1)
+            }
+        }
+        return Self(
+            leadingFloor: 0,
+            trailingCeiling: duration,
+            freeGaps: [],
+            groupLower: lower,
+            groupUpper: upper,
+            mergedBlockedDeltas: merged
+        )
+    }
+
+    func resolvedGroupDelta(wanted: Double) -> Double {
+        let target = min(max(wanted, groupLower), groupUpper)
+        // Binary search sorted non-overlapping blocked delta ranges.
+        var lo = 0, hi = mergedBlockedDeltas.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let range = mergedBlockedDeltas[mid]
+            if target <= range.lowerBound {
+                hi = mid
+            } else if target >= range.upperBound {
+                lo = mid + 1
+            } else {
+                return [range.lowerBound, range.upperBound]
+                    .filter { $0 >= groupLower && $0 <= groupUpper }
+                    .min { abs($0 - wanted) < abs($1 - wanted) } ?? 0
+            }
+        }
+        return target
+    }
+
+    func resolvedSingle(
+        _ proposed: OverlayTiming,
+        original: OverlayTiming,
+        mode: EditorMotionTimelineEditMode
+    ) -> OverlayTiming {
+        switch mode {
+        case .leading:
+            var timing = proposed
+            if timing.startTime < leadingFloor {
+                timing = OverlayTiming(startTime: leadingFloor, duration: max(proposed.endTime - leadingFloor, 0.1))
+            }
+            return timing
+        case .trailing:
+            var timing = proposed
+            if timing.endTime > trailingCeiling {
+                timing.duration = max(trailingCeiling - timing.startTime, 0.1)
+            }
+            return timing
+        case .move:
+            let length = proposed.duration
+            guard !freeGaps.isEmpty else { return original }
+            let wanted = proposed.startTime
+            var best = original.startTime
+            var bestDistance = TimeInterval.infinity
+            for gap in freeGaps {
+                let start = min(max(wanted, gap.lowerBound), gap.upperBound - length)
+                let distance = abs(start - wanted)
+                if distance < bestDistance { best = start; bestDistance = distance }
+            }
+            return OverlayTiming(startTime: best, duration: length)
         }
     }
 }

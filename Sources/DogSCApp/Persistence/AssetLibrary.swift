@@ -19,7 +19,7 @@ final class AssetLibrary: ObservableObject {
         var sha256: String
     }
 
-    struct Entry: Codable, Identifiable, Equatable {
+    struct Entry: Codable, Identifiable, Equatable, Sendable {
         var id = UUID()
         /// Absolute path (library files and user files alike).
         var path: String
@@ -84,8 +84,10 @@ final class AssetLibrary: ObservableObject {
     @Published private(set) var lastRemoval: Removal?
 
     private let folderOverride: URL?
-    private enum Purpose { case favorites, project, sharedMedia }
+    private enum Purpose: Sendable { case favorites, project, sharedMedia }
     private let purpose: Purpose
+    private var reloadGeneration: UInt64 = 0
+    private var backgroundReloadTask: Task<Void, Never>?
     private static var currentProject: AssetLibrary?
 
     convenience init(folder: URL? = nil, isProject: Bool = false) {
@@ -122,7 +124,7 @@ final class AssetLibrary: ObservableObject {
         reload()
     }
 
-    static func subfolderName(for kind: MediaAssetKind) -> String {
+    nonisolated static func subfolderName(for kind: MediaAssetKind) -> String {
         switch kind {
         case .animation: "动效"
         case .image: "图片"
@@ -148,16 +150,52 @@ final class AssetLibrary: ObservableObject {
         fileKey(url.path).hasPrefix(fileKey(sharedMediaFolder.path) + "/")
     }
 
-    static func sharedMediaKind(_ url: URL) -> MediaAssetKind? {
+    nonisolated static func sharedMediaKind(_ url: URL) -> MediaAssetKind? {
         url.pathExtension.lowercased() == "svg" ? .image : MediaAssetKind.kind(forExtension: url.pathExtension)
     }
 
     func reload() {
+        reloadGeneration &+= 1
+        backgroundReloadTask?.cancel()
+        backgroundReloadTask = nil
         favoriteKeys = nil
         favoriteQueries.removeAll(keepingCapacity: true)
+        let result = Self.scanEntries(folder: folder, indexURL: indexURL, purpose: purpose)
+        if result.loaded != entries { entries = result.loaded }
+        if result.needsSave { save() }
+    }
+
+    /// Scans the catalog folder off the main thread for UI lifecycle hooks
+    /// (e.g. panel appear) so disk enumeration never stalls editor launch.
+    func reloadInBackground() {
+        reloadGeneration &+= 1
+        let generation = reloadGeneration
+        let scanFolder = folder
+        let scanIndexURL = indexURL
+        let scanPurpose = purpose
+        backgroundReloadTask?.cancel()
+        backgroundReloadTask = Task.detached(priority: .utility) { [weak self] in
+            let result = AssetLibrary.scanEntries(folder: scanFolder, indexURL: scanIndexURL, purpose: scanPurpose)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.reloadGeneration == generation else { return }
+                self.backgroundReloadTask = nil
+                self.favoriteKeys = nil
+                self.favoriteQueries.removeAll(keepingCapacity: true)
+                if result.loaded != self.entries { self.entries = result.loaded }
+                if result.needsSave { self.save() }
+            }
+        }
+    }
+
+    private nonisolated static func scanEntries(
+        folder: URL,
+        indexURL: URL,
+        purpose: Purpose
+    ) -> (loaded: [Entry], needsSave: Bool) {
         let stored = (try? JSONDecoder().decode([Entry].self, from: Data(contentsOf: indexURL))) ?? []
         var loaded = stored.map { entry in
-            mapPaths(entry) { $0.hasPrefix("/") ? $0 : folder.appendingPathComponent($0).path }
+            mapPaths(entry, purpose: purpose) { $0.hasPrefix("/") ? $0 : folder.appendingPathComponent($0).path }
         }
         let previous = loaded
         let known = Set(loaded.flatMap { [$0.path] + ($0.revisionPaths ?? []) }.map(Self.fileKey))
@@ -187,11 +225,12 @@ final class AssetLibrary: ObservableObject {
         // AI files that were deleted in Finder leave the library; favourites
         // stay visible as missing so they can be relinked or removed.
         loaded.removeAll { $0.generated && !$0.favorite && !$0.exists }
-        if loaded != entries { entries = loaded }
-        if loaded != previous || (purpose != .project && !FileManager.default.fileExists(atPath: indexURL.path)) { save() }
+        let needsSave = loaded != previous || (purpose != .project && !FileManager.default.fileExists(atPath: indexURL.path))
+        return (loaded, needsSave)
     }
 
     private func save() {
+        reloadGeneration &+= 1
         try? writeIndex(entries)
     }
 
@@ -199,12 +238,12 @@ final class AssetLibrary: ObservableObject {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let prefix = folder.path + "/"
         let stored = values.map { entry in
-            mapPaths(entry) { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : $0 }
+            Self.mapPaths(entry, purpose: purpose) { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : $0 }
         }
         try JSONEncoder().encode(stored).write(to: indexURL, options: .atomic)
     }
 
-    private func mapPaths(_ entry: Entry, using transform: (String) -> String) -> Entry {
+    private nonisolated static func mapPaths(_ entry: Entry, purpose: Purpose, using transform: (String) -> String) -> Entry {
         guard purpose != .favorites else { return entry }
         var copy = entry
         copy.path = transform(entry.path)

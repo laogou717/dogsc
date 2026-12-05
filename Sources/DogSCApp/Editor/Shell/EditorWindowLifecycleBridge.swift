@@ -22,12 +22,15 @@ struct EditorWindowLifecycleBridge: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WindowObservationView, context: Context) {
+        let titleChanged = view.projectTitle != projectTitle
         view.projectTitle = projectTitle
         view.onResignKey = onResignKey
         view.onActivityChanged = onActivityChanged
         view.onScreenSizeChanged = onScreenSizeChanged
         view.onWindowResizingChanged = onWindowResizingChanged
-        view.updateWindowTitle()
+        if titleChanged {
+            view.updateWindowTitle()
+        }
     }
 
     static func dismantleNSView(_ view: WindowObservationView, coordinator: Void) {
@@ -183,9 +186,12 @@ final class WindowObservationView: NSView {
     func updateWindowTitle() {
         guard let window else { return }
         let trimmed = projectTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        window.title = trimmed.isEmpty
+        let nextTitle = trimmed.isEmpty
             ? "\(AppIdentity.displayName) \(appLocalized("编辑器"))"
             : "\(trimmed) — \(AppIdentity.displayName)"
+        if window.title != nextTitle {
+            window.title = nextTitle
+        }
     }
 
     func invalidate() {

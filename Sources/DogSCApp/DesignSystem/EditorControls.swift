@@ -63,10 +63,16 @@ struct EditorSlider: View {
                         if let dragStartValue {
                             proposed = scale.fraction(dragStartValue, in: range) + Double(drag.translation.width / travel)
                         } else { proposed = Double((drag.location.x - inset) / travel) }
-                        value = scale.value(proposed, in: range)
+                        let next = scale.value(proposed, in: range)
+                        let span = max(range.upperBound - range.lowerBound, 1e-6)
+                        guard abs(next - value) > span * 1e-5 else { return }
+                        EditorDragFrameCoalescer.shared.submit {
+                            value = next
+                        }
                     }
                     .onEnded { _ in
                         guard isDragging else { return }
+                        EditorDragFrameCoalescer.shared.flush()
                         isDragging = false; dragStartValue = nil; onEditingChanged(false)
                     })
             }.frame(height: 28)
@@ -471,11 +477,14 @@ struct EditorScrubField: View {
                     if dragStart == nil { dragStart = value; onBegin() }
                     let fine = NSEvent.modifierFlags.contains(.shift) ? 0.1 : 1
                     let span = range.upperBound - range.lowerBound
-                    let next = (dragStart ?? value) + Double(gesture.translation.width) / 300 * span * fine
-                    onScrub(min(max(next, range.lowerBound), range.upperBound))
+                    let next = min(max((dragStart ?? value) + Double(gesture.translation.width) / 300 * span * fine, range.lowerBound), range.upperBound)
+                    EditorDragFrameCoalescer.shared.submit {
+                        onScrub(next)
+                    }
                 }
                 .onEnded { _ in
                     guard dragStart != nil else { return }
+                    EditorDragFrameCoalescer.shared.flush()
                     dragStart = nil
                     onFinish(true)
                 }

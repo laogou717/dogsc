@@ -50,6 +50,12 @@ enum AgentCLI {
     /// Only positive resolutions are cached so newly installed CLIs are picked
     /// up immediately without restarting DogSC.
     private static let cache = OSAllocatedUnfairLock(initialState: [String: Installation]())
+    /// Short-TTL cache for `isInstalled` so SwiftUI rows/popovers do not stat
+    /// 15+ PATH entries on every body evaluation.
+    private static let availabilityCache = OSAllocatedUnfairLock(
+        initialState: [String: (installed: Bool, checkedAt: CFAbsoluteTime)]()
+    )
+    private static let availabilityTTL: CFAbsoluteTime = 2.0
 
     static func path(for name: String) -> String? { resolve(name)?.path }
 
@@ -66,16 +72,30 @@ enum AgentCLI {
             if let name { $0[name] = nil }
             else { $0.removeAll() }
         }
+        availabilityCache.withLock {
+            if let name { $0[name] = nil }
+            else { $0.removeAll() }
+        }
     }
 
     /// Cheap check for views: is any copy on disk? Never runs the tool, so it
-    /// is safe inside SwiftUI updates.
+    /// is safe inside SwiftUI updates. Uses a short TTL so repeated SwiftUI
+    /// body evaluations avoid hitting `stat()` across every PATH directory.
     static func isInstalled(_ name: String) -> Bool {
+        let now = CFAbsoluteTimeGetCurrent()
+        if let entry = availabilityCache.withLock({ $0[name] }),
+           now - entry.checkedAt < availabilityTTL {
+            return entry.installed
+        }
+        let installed: Bool
         if let hit = cache.withLock({ $0[name] }),
            FileManager.default.isExecutableFile(atPath: hit.path) {
-            return true
+            installed = true
+        } else {
+            installed = candidates(for: name).contains { FileManager.default.isExecutableFile(atPath: $0) }
         }
-        return candidates(for: name).contains { FileManager.default.isExecutableFile(atPath: $0) }
+        availabilityCache.withLock { $0[name] = (installed, now) }
+        return installed
     }
 
     /// Finds every CLI's newest copy off the main thread.

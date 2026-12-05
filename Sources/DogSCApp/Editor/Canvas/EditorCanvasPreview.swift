@@ -53,10 +53,11 @@ struct CanvasPreview: View {
     let playbackController: EditorPlaybackController
     @ObservedObject var motionElementEditor = MotionElementEditor.shared
     private let frameClock: EditorPlaybackFrameClock
-    @ObservedObject private var timelinePreview: EditorTimelineInteractionState
+    @ObservedObject private var visualPreviewChannel: EditorPreviewChannel
     private let baseRenderProject: RecorderProject
     var renderProject: RecorderProject {
-        var result = timelinePreview.project(for: editorStore.interaction?.id) ?? baseRenderProject
+        _ = visualPreviewChannel.generation
+        var result = editorStore.timelinePreview.project(for: editorStore.interaction?.id) ?? baseRenderProject
         if let transientAspectRatio, !isCropping {
             result.canvas.aspectRatio = .custom
             result.canvas.customAspectRatio = .init(width: Double(transientAspectRatio), height: 1)
@@ -160,7 +161,7 @@ struct CanvasPreview: View {
         self.frameClock = playbackController.frameClock
         self.transientAspectRatio = transientAspectRatio
         self.baseRenderProject = renderProject
-        _timelinePreview = ObservedObject(wrappedValue: editorStore.timelinePreview)
+        _visualPreviewChannel = ObservedObject(wrappedValue: editorStore.timelinePreview.visualChannel)
         _previewResolutionMode = previewResolutionMode
         self.isCropping = isCropping
         self.isSplitterResizing = isSplitterResizing
@@ -264,7 +265,7 @@ struct CanvasPreview: View {
                 let suppressPrewarm = isMorphing || isSplitterResizing
                 let effectPrewarmPlans = isEditorActive && !suppressPrewarm ? makeEffectPrewarmPlans(for: renderedFrame) : []
                 let playbackPlanCacheHandle: EditorCanvasPlaybackPlanCache.Handle? =
-                    (isSplitterResizing && !playbackController.isPlaying)
+                    (isMorphing || (isSplitterResizing && !playbackController.isPlaying))
                     ? nil
                     : renderedFrame.flatMap {
                         playbackPlanCache.prepare(

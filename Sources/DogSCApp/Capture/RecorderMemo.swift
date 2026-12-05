@@ -183,7 +183,9 @@ final class RecorderMemoController: NSObject, ObservableObject, NSWindowDelegate
         panel = nil
     }
 
-    func windowDidMove(_ notification: Notification) { saveFrame() }
+    private var frameSaveTask: Task<Void, Never>?
+
+    func windowDidMove(_ notification: Notification) { scheduleSaveFrame() }
     func windowDidEndLiveResize(_ notification: Notification) {
         constrainToScreen()
         saveFrame()
@@ -191,7 +193,18 @@ final class RecorderMemoController: NSObject, ObservableObject, NSWindowDelegate
     func windowDidResignKey(_ notification: Notification) { store.save() }
     func windowShouldClose(_ sender: NSWindow) -> Bool { hide(); return false }
 
+    private func scheduleSaveFrame() {
+        frameSaveTask?.cancel()
+        frameSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            self?.saveFrame()
+        }
+    }
+
     private func saveFrame() {
+        frameSaveTask?.cancel()
+        frameSaveTask = nil
         guard let panel else { return }
         defaults.set(NSStringFromRect(panel.frame), forKey: frameKey)
     }

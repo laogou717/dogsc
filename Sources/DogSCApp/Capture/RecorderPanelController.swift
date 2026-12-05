@@ -109,6 +109,7 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
     private var contentPresentationRevision: UInt64 = 0
     private var selectionIsActive = false
     private var selectionSource: RecorderSourceMode?
+    private var framePersistTask: Task<Void, Never>?
     private let transition = RecorderPanelTransition()
     private let logger = Logger(
         subsystem: "cn.laogou.dogsc",
@@ -407,10 +408,15 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             RecorderPanelPolicy.frame(centeredOn: panel.frame,
                 contentSize: $0.placementSize, visibleFrame: nil)
         } ?? panel.frame
-        UserDefaults.standard.set(
-            NSStringFromRect(savedFrame),
-            forKey: RecorderPanelPolicy.savedFrameKey
-        )
+        framePersistTask?.cancel()
+        framePersistTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            UserDefaults.standard.set(
+                NSStringFromRect(savedFrame),
+                forKey: RecorderPanelPolicy.savedFrameKey
+            )
+        }
     }
 }
 

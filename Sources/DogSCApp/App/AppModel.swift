@@ -179,12 +179,24 @@ final class AppModel: ObservableObject {
             cameraPreviewController.setMirrored(recordingCameraMirrored)
         }
     }
+    private var beautyPersistenceTask: Task<Void, Never>?
     @Published var recordingCameraBeauty = UserDefaults.standard.data(forKey: "recording.camera-beauty")
         .flatMap { try? JSONDecoder().decode(CameraBeautySettings.self, from: $0) } ?? CameraBeautySettings() {
         didSet {
-            UserDefaults.standard.set(try? JSONEncoder().encode(recordingCameraBeauty), forKey: "recording.camera-beauty")
+            guard recordingCameraBeauty != oldValue else { return }
             cameraBeautyPreviewProcessor.setSettings(recordingCameraBeauty)
-            if phase == .recording || phase == .preparing { project.camera.beauty = recordingCameraBeauty }
+            // Debounce JSON encoding, UserDefaults writes, and project sync so
+            // dragging beauty sliders runs smoothly at 60–120 Hz.
+            let latest = recordingCameraBeauty
+            beautyPersistenceTask?.cancel()
+            beautyPersistenceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(220))
+                guard !Task.isCancelled, let self else { return }
+                UserDefaults.standard.set(try? JSONEncoder().encode(latest), forKey: "recording.camera-beauty")
+                if self.phase == .recording || self.phase == .preparing {
+                    self.project.camera.beauty = latest
+                }
+            }
         }
     }
     @Published var editorSessionID = UUID()
