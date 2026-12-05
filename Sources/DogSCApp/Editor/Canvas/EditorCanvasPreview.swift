@@ -42,6 +42,40 @@ private struct CanvasRenderedFrame {
     let layout: CanvasPreviewLayout
 }
 
+private struct CanvasSceneWallpaperTaskID: Equatable {
+    let sources: [BackgroundSource]
+    let isEditorActive: Bool
+}
+
+private struct CanvasWallpaperTaskID: Equatable {
+    let source: BackgroundSource
+    let isEditorActive: Bool
+}
+
+private struct CanvasStickerImagesTaskID: Equatable {
+    let paths: [String]
+    let isEditorActive: Bool
+}
+
+/// Owns the per-canvas runtime caches behind a single `@StateObject` so parent
+/// `EditorView.body` redraws never allocate and discard 5 heavy cache/track
+/// objects inside `CanvasPreview.init`.
+@MainActor
+final class CanvasPreviewRuntimeCaches: ObservableObject {
+    let playbackTrackCache: EditorCanvasPlaybackTrackCache
+    let playbackPlanCache = EditorCanvasPlaybackPlanCache()
+    let effectPrewarmPlanCache = EditorCanvasEffectPrewarmPlanCache()
+    let cropSourceFrameCache = EditorCanvasCropSourceFrameCache()
+    /// Reuses one Core Image context for all direct-manipulation snapshots in
+    /// this editor session. The renderer is released with the canvas instead
+    /// of leaving a process-wide GPU cache behind after the project closes.
+    let dragPreviewRenderer = EditorCanvasDragPreviewRenderer()
+
+    init(project: RecorderProject) {
+        self.playbackTrackCache = EditorCanvasPlaybackTrackCache(project: project)
+    }
+}
+
 struct CanvasPreview: View {
     @Environment(\.displayScale) var displayScale
     @Environment(\.editorIsActive) var isEditorActive
@@ -88,14 +122,12 @@ struct CanvasPreview: View {
     @State var resolvedWallpaperVideoURL: URL?
     @State var resolvedStickerImages: [String: NSImage] = [:]
     @State var quickEditorMeasuredWidths: [String: CGFloat] = [:]
-    @State var playbackTrackCache: EditorCanvasPlaybackTrackCache
-    @State var playbackPlanCache: EditorCanvasPlaybackPlanCache
-    @State var effectPrewarmPlanCache: EditorCanvasEffectPrewarmPlanCache
-    @State var cropSourceFrameCache: EditorCanvasCropSourceFrameCache
-    /// Reuses one Core Image context for all direct-manipulation snapshots in
-    /// this editor session. The renderer is released with the canvas instead
-    /// of leaving a process-wide GPU cache behind after the project closes.
-    @State var dragPreviewRenderer = EditorCanvasDragPreviewRenderer()
+    @StateObject private var runtimeCaches: CanvasPreviewRuntimeCaches
+    var playbackTrackCache: EditorCanvasPlaybackTrackCache { runtimeCaches.playbackTrackCache }
+    var playbackPlanCache: EditorCanvasPlaybackPlanCache { runtimeCaches.playbackPlanCache }
+    var effectPrewarmPlanCache: EditorCanvasEffectPrewarmPlanCache { runtimeCaches.effectPrewarmPlanCache }
+    var cropSourceFrameCache: EditorCanvasCropSourceFrameCache { runtimeCaches.cropSourceFrameCache }
+    var dragPreviewRenderer: EditorCanvasDragPreviewRenderer { runtimeCaches.dragPreviewRenderer }
     @State var screenDragOrigin: NormalizedPoint?
     @State var screenDragScope: EditorCanvasEditScope?
     @State var screenScaleOrigin: Double?
@@ -173,19 +205,8 @@ struct CanvasPreview: View {
         self.assetRootURL = assetRootURL
         self.onCanvasFocused = onCanvasFocused
         self.onError = onError
-        _playbackTrackCache = State(
-            initialValue: EditorCanvasPlaybackTrackCache(
-                project: editorStore.previewProject
-            )
-        )
-        _playbackPlanCache = State(
-            initialValue: EditorCanvasPlaybackPlanCache()
-        )
-        _effectPrewarmPlanCache = State(
-            initialValue: EditorCanvasEffectPrewarmPlanCache()
-        )
-        _cropSourceFrameCache = State(
-            initialValue: EditorCanvasCropSourceFrameCache()
+        _runtimeCaches = StateObject(
+            wrappedValue: CanvasPreviewRuntimeCaches(project: editorStore.previewProject)
         )
     }
 
@@ -337,10 +358,10 @@ struct CanvasPreview: View {
                     splitterResizeFrozenCanvasSize = resizing ? restCanvasSize : nil
                 }
         }
-        .task(id: "\(project.sceneBackgroundSources):\(isEditorActive)") {
+        .task(id: CanvasSceneWallpaperTaskID(sources: project.sceneBackgroundSources, isEditorActive: isEditorActive)) {
             if isEditorActive { await loadSceneWallpapers() }
         }
-        .task(id: "\(project.canvas.backgroundSource):\(isEditorActive)") {
+        .task(id: CanvasWallpaperTaskID(source: project.canvas.backgroundSource, isEditorActive: isEditorActive)) {
             let source = project.canvas.backgroundSource
             guard isEditorActive, loadedWallpaperSource != source else { return }
             guard let url = wallpaperURLResolver(source) else {
@@ -390,7 +411,7 @@ struct CanvasPreview: View {
             resolvedWallpaperImage = image
             loadedWallpaperSource = source
         }
-        .task(id: "\(project.timeline.stickerClips.map(\.relativePath).sorted()):\(isEditorActive)") {
+        .task(id: CanvasStickerImagesTaskID(paths: project.timeline.stickerClips.map(\.relativePath).sorted(), isEditorActive: isEditorActive)) {
             guard isEditorActive else { return }
             let relativePaths = Set(project.timeline.stickerClips.map(\.relativePath))
             var images: [String: NSImage] = [:]

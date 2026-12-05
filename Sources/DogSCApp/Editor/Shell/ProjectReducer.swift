@@ -9,7 +9,6 @@ enum ProjectCommand: Equatable, Sendable {
     case replaceAudio(before: AudioStyle, after: AudioStyle)
     case replaceCursor(before: CursorStyle, after: CursorStyle)
     case replaceMotion(before: MotionStyle, after: MotionStyle)
-    case replaceOpening(before: OpeningSequence, after: OpeningSequence)
     case replaceExportSettings(before: ExportSettings, after: ExportSettings)
     case replaceTimeline(before: ProjectTimeline, after: ProjectTimeline)
     case replaceProject(before: RecorderProject, after: RecorderProject)
@@ -30,8 +29,6 @@ enum ProjectCommand: Equatable, Sendable {
             return .replaceCursor(before: after, after: before)
         case let .replaceMotion(before, after):
             return .replaceMotion(before: after, after: before)
-        case let .replaceOpening(before, after):
-            return .replaceOpening(before: after, after: before)
         case let .replaceExportSettings(before, after):
             return .replaceExportSettings(before: after, after: before)
         case let .replaceTimeline(before, after):
@@ -61,8 +58,6 @@ enum ProjectCommand: Equatable, Sendable {
             return "调整光标"
         case .replaceMotion:
             return "调整动画手感"
-        case .replaceOpening:
-            return "调整开场"
         case .replaceExportSettings:
             return "调整导出设置"
         case .replaceTimeline:
@@ -341,15 +336,6 @@ enum ProjectReducer {
             }
             try validateDomain { try ProjectValidator.validate(after) }
             project.motion = after
-
-        case let .replaceOpening(before, after):
-            guard project.openingSequence == before else {
-                throw ProjectCommandError.staleState(domain: "开场")
-            }
-            var candidate = project
-            candidate.openingSequence = after
-            try validateDomain { try ProjectValidator.validate(candidate) }
-            project.openingSequence = after
 
         case let .replaceExportSettings(before, after):
             guard project.exportSettings == before else {

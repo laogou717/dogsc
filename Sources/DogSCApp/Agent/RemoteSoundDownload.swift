@@ -27,35 +27,18 @@ struct RemoteSoundDownloader: Sendable {
             config.timeoutIntervalForResource = 90
             let session = URLSession(configuration: config, delegate: HTTPSRedirects(), delegateQueue: nil)
             defer { session.invalidateAndCancel() }
-            let (stream, response) = try await session.bytes(for: request)
+            let (downloaded, response) = try await session.download(for: request)
+            defer { try? FileManager.default.removeItem(at: downloaded) }
             if response.expectedContentLength > Int64(Self.maxBytes) {
                 throw Failure(message: "Choose a sound file smaller than 64 MB.")
             }
+            let size = (try? downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard size <= Self.maxBytes else {
+                throw Failure(message: "Choose a sound file smaller than 64 MB.")
+            }
+            try Task.checkCancellation()
             let temp = FileManager.default.temporaryDirectory.appendingPathComponent("dogsc-dl-\(UUID().uuidString)")
-            var keep = false
-            defer { if !keep { try? FileManager.default.removeItem(at: temp) } }
-            FileManager.default.createFile(atPath: temp.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: temp)
-            defer { try? handle.close() }
-            var total = 0
-            var buffer = Data()
-            buffer.reserveCapacity(65_536)
-            for try await byte in stream {
-                buffer.append(byte)
-                if buffer.count >= 65_536 {
-                    total += buffer.count
-                    guard total <= Self.maxBytes else { throw Failure(message: "Choose a sound file smaller than 64 MB.") }
-                    try handle.write(contentsOf: buffer)
-                    buffer.removeAll(keepingCapacity: true)
-                    try Task.checkCancellation()
-                }
-            }
-            if !buffer.isEmpty {
-                total += buffer.count
-                guard total <= Self.maxBytes else { throw Failure(message: "Choose a sound file smaller than 64 MB.") }
-                try handle.write(contentsOf: buffer)
-            }
-            keep = true
+            try FileManager.default.moveItem(at: downloaded, to: temp)
             return (temp, response)
         }
     }

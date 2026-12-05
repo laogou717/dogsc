@@ -77,10 +77,15 @@ final class AssetLibrary: ObservableObject {
     }
 
     @Published private(set) var entries: [Entry] = [] {
-        didSet { favoriteKeys = nil; favoriteQueries.removeAll(keepingCapacity: true) }
+        didSet {
+            favoriteKeys = nil
+            favoriteQueries.removeAll(keepingCapacity: true)
+            entryIndexByFileKey = nil
+        }
     }
     private var favoriteKeys: Set<String>?
     private var favoriteQueries: [String: Bool] = [:]
+    private var entryIndexByFileKey: [String: Int]?
     @Published private(set) var lastRemoval: Removal?
 
     private let folderOverride: URL?
@@ -253,8 +258,30 @@ final class AssetLibrary: ObservableObject {
         return copy
     }
 
+    private func entryIndex(referencing path: String) -> Int? {
+        if entryIndexByFileKey == nil {
+            var map: [String: Int] = [:]
+            map.reserveCapacity(entries.count * 2)
+            for (index, entry) in entries.enumerated() {
+                let mainKey = Self.fileKey(entry.path)
+                if map[mainKey] == nil { map[mainKey] = index }
+                if let revisions = entry.revisionPaths {
+                    for revision in revisions {
+                        let key = Self.fileKey(revision)
+                        if map[key] == nil { map[key] = index }
+                    }
+                }
+            }
+            entryIndexByFileKey = map
+        }
+        return entryIndexByFileKey?[Self.fileKey(path)]
+    }
+
     func motionEntry(for path: String) -> Entry? {
-        entries.first { $0.kind == .animation && $0.references(path) }
+        guard let index = entryIndex(referencing: path),
+              entries.indices.contains(index),
+              entries[index].kind == .animation else { return nil }
+        return entries[index]
     }
 
     /// Publish metadata only after its file is ready, without dangling entries

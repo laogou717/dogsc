@@ -28,28 +28,17 @@ enum RemoteImageDownload {
         config.timeoutIntervalForResource = 45
         let session = URLSession(configuration: config, delegate: HTTPSRedirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (stream, response) = try await session.bytes(from: url)
+        let (downloaded, response) = try await session.download(from: url)
+        defer { try? FileManager.default.removeItem(at: downloaded) }
         let limit = 12 * 1024 * 1024
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw RemoteSoundDownloader.Failure(message: "Image request failed. Use a direct HTTPS image URL.")
         }
         guard response.expectedContentLength <= Int64(limit) else { throw CocoaError(.fileReadTooLarge) }
-        var data = Data()
-        var chunk = [UInt8]()
-        chunk.reserveCapacity(65_536)
-        for try await byte in stream {
-            chunk.append(byte)
-            if chunk.count >= 65_536 {
-                guard data.count + chunk.count <= limit else { throw CocoaError(.fileReadTooLarge) }
-                data.append(contentsOf: chunk)
-                chunk.removeAll(keepingCapacity: true)
-                try Task.checkCancellation()
-            }
-        }
-        if !chunk.isEmpty {
-            guard data.count + chunk.count <= limit else { throw CocoaError(.fileReadTooLarge) }
-            data.append(contentsOf: chunk)
-        }
+        let fileSize = (try? downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard fileSize <= limit else { throw CocoaError(.fileReadTooLarge) }
+        let data = try Data(contentsOf: downloaded)
+        guard data.count <= limit else { throw CocoaError(.fileReadTooLarge) }
         try Task.checkCancellation()
         return try await decodeAsync(data)
     }

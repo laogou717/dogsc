@@ -228,33 +228,38 @@ enum MediaAnalyzer {
             timeRange: timeRange,
             sampleCount: count
         )
-        while reader.status == .reading, let sampleBuffer = output.copyNextSampleBuffer() {
-            if cancellation.isRequested { throw CancellationError() }
-            let presentationTime = sampleBuffer.presentationTimeStamp.seconds
-            guard presentationTime.isFinite else { continue }
-            guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
-            var lengthAtOffset = 0
-            var totalLength = 0
-            var pointer: UnsafeMutablePointer<Int8>?
-            let status = CMBlockBufferGetDataPointer(
-                blockBuffer,
-                atOffset: 0,
-                lengthAtOffsetOut: &lengthAtOffset,
-                totalLengthOut: &totalLength,
-                dataPointerOut: &pointer
-            )
-            guard status == kCMBlockBufferNoErr, let pointer, totalLength >= MemoryLayout<Int16>.size else {
-                continue
-            }
+        while reader.status == .reading {
+            let keepGoing = try autoreleasepool { () -> Bool in
+                guard let sampleBuffer = output.copyNextSampleBuffer() else { return false }
+                if cancellation.isRequested { throw CancellationError() }
+                let presentationTime = sampleBuffer.presentationTimeStamp.seconds
+                guard presentationTime.isFinite else { return true }
+                guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return true }
+                var lengthAtOffset = 0
+                var totalLength = 0
+                var pointer: UnsafeMutablePointer<Int8>?
+                let status = CMBlockBufferGetDataPointer(
+                    blockBuffer,
+                    atOffset: 0,
+                    lengthAtOffsetOut: &lengthAtOffset,
+                    totalLengthOut: &totalLength,
+                    dataPointerOut: &pointer
+                )
+                guard status == kCMBlockBufferNoErr, let pointer, totalLength >= MemoryLayout<Int16>.size else {
+                    return true
+                }
 
-            let rawBuffer = UnsafeRawBufferPointer(start: pointer, count: totalLength)
-            let pcm = rawBuffer.bindMemory(to: Int16.self)
-            try accumulator.record(
-                interleavedPCM: pcm,
-                channels: channels,
-                sampleRate: sampleRate,
-                startingAt: presentationTime
-            )
+                let rawBuffer = UnsafeRawBufferPointer(start: pointer, count: totalLength)
+                let pcm = rawBuffer.bindMemory(to: Int16.self)
+                try accumulator.record(
+                    interleavedPCM: pcm,
+                    channels: channels,
+                    sampleRate: sampleRate,
+                    startingAt: presentationTime
+                )
+                return true
+            }
+            if !keepGoing { break }
         }
 
         if reader.status == .failed {

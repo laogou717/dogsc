@@ -117,32 +117,44 @@ final class AgentIntegrations: ObservableObject {
 
     /// Call once at launch: refresh the launcher (only when this bundle ships
     /// `dogsc-mcp`), refresh the stable skill folder, and update every already-
-    /// installed external CLI skill folder.
+    /// installed external CLI skill folder. All filesystem and config I/O runs
+    /// off the main actor so cold launch never stalls waiting on disk/TOML/JSON.
     func refreshStableFiles() {
-        let fm = FileManager.default
-        if fm.isExecutableFile(atPath: Self.bundledMCP) {
-            let launcher = Self.mcpLauncher
-            try? fm.createDirectory(at: launcher.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let quoted = Self.bundledMCP.replacingOccurrences(of: "'", with: "'\\''")
-            let script = "#!/bin/sh\n# Written by DogSC at launch; runs the DogSC opened most recently.\nexec '\(quoted)' \"$@\"\n"
-            if (try? String(contentsOf: launcher, encoding: .utf8)) != script {
-                try? script.write(to: launcher, atomically: true, encoding: .utf8)
-            }
-            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
-        }
-
+        let bundledMCP = Self.bundledMCP
         let files = Self.bundledSkillFiles
-        if !files.isEmpty {
-            Self.syncSkillFiles(files, to: Self.stableSkillFolder)
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            if fm.isExecutableFile(atPath: bundledMCP) {
+                let launcher = Self.mcpLauncher
+                try? fm.createDirectory(at: launcher.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let quoted = bundledMCP.replacingOccurrences(of: "'", with: "'\\''")
+                let script = "#!/bin/sh\n# Written by DogSC at launch; runs the DogSC opened most recently.\nexec '\(quoted)' \"$@\"\n"
+                if (try? String(contentsOf: launcher, encoding: .utf8)) != script {
+                    try? script.write(to: launcher, atomically: true, encoding: .utf8)
+                }
+                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
+            }
+
+            if !files.isEmpty {
+                Self.syncSkillFiles(files, to: Self.stableSkillFolder)
+                for target in Target.allCases {
+                    guard let folder = target.skillFolder else { continue }
+                    let mainFile = folder.appendingPathComponent("SKILL.md")
+                    if fm.fileExists(atPath: mainFile.path) {
+                        Self.syncSkillFiles(files, to: folder)
+                    }
+                }
+            }
+            var snapshot: [Target: State] = [:]
             for target in Target.allCases {
-                guard let folder = target.skillFolder else { continue }
-                let mainFile = folder.appendingPathComponent("SKILL.md")
-                if fm.fileExists(atPath: mainFile.path) {
-                    Self.syncSkillFiles(files, to: folder)
+                snapshot[target] = Self.evaluateState(target)
+            }
+            await MainActor.run {
+                for (target, state) in snapshot where self.states[target] != .working {
+                    self.states[target] = state
                 }
             }
         }
-        refresh()
     }
 
     nonisolated private static func syncSkillFiles(_ files: [(source: URL, destinationName: String)], to folder: URL) {
@@ -161,19 +173,19 @@ final class AgentIntegrations: ObservableObject {
 
     func refresh() {
         for target in Target.allCases where states[target] != .working {
-            states[target] = currentState(target)
+            states[target] = Self.evaluateState(target)
         }
     }
 
-    func state(_ target: Target) -> State { states[target] ?? currentState(target) }
+    func state(_ target: Target) -> State { states[target] ?? Self.evaluateState(target) }
 
-    private func currentState(_ target: Target) -> State {
+    nonisolated private static func evaluateState(_ target: Target) -> State {
         guard target.isInstalled else { return .notInstalled }
         guard let command = registeredCommand(target) else { return .disconnected }
         let skillOK = target.skillFolder.map {
             FileManager.default.fileExists(atPath: $0.appendingPathComponent("SKILL.md").path)
         } ?? true
-        return command == Self.mcpLauncher.path && skillOK ? .connected : .outdated
+        return command == mcpLauncher.path && skillOK ? .connected : .outdated
     }
 
     nonisolated private static func jsonConfigLocation(for target: Target) -> (path: String, rootKey: String)? {
@@ -186,7 +198,7 @@ final class AgentIntegrations: ObservableObject {
     }
 
     /// The command the tool will start for "dogsc", read from its config.
-    private func registeredCommand(_ target: Target) -> String? {
+    nonisolated private static func registeredCommand(_ target: Target) -> String? {
         let home = FileManager.default.homeDirectoryForCurrentUser
         if let loc = Self.jsonConfigLocation(for: target) {
             let root = (try? Data(contentsOf: home.appendingPathComponent(loc.path)))
@@ -220,8 +232,9 @@ final class AgentIntegrations: ObservableObject {
         Task.detached(priority: .userInitiated) {
             let error = Self.register(target, command: launcher)
             if error == nil { Self.installSkill(target) }
+            let nextState = error.map { State.failed($0) } ?? Self.evaluateState(target)
             await MainActor.run {
-                self.states[target] = error.map { .failed($0) } ?? self.currentState(target)
+                self.states[target] = nextState
             }
         }
     }
@@ -232,7 +245,8 @@ final class AgentIntegrations: ObservableObject {
         Task.detached(priority: .userInitiated) {
             Self.unregister(target)
             if let folder = target.skillFolder { try? FileManager.default.removeItem(at: folder) }
-            await MainActor.run { self.states[target] = self.currentState(target) }
+            let nextState = Self.evaluateState(target)
+            await MainActor.run { self.states[target] = nextState }
         }
     }
 

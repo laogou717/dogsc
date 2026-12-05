@@ -247,6 +247,7 @@ final class CaptureSetupController: ObservableObject {
         isDesignReview: Bool = CommandLine.arguments.contains("--design-review")
     ) {
         let presenter = presenter ?? CaptureSetupSelectorPresenter()
+        let usesCustomProviders = providers != nil
         let providers = providers ?? .live
         let productConfiguration = Self.currentProductConfiguration(configuration)
         self.configuration = productConfiguration
@@ -255,7 +256,11 @@ final class CaptureSetupController: ObservableObject {
         self.windowGeometryRuntime = windowGeometryRuntime ?? CaptureWindowGeometryRuntime()
         self.isDesignReview = isDesignReview
         availableDisplays = providers.displays()
-        availableScreenDevices = providers.screenDevices()
+        // Live CMIO/AVCapture screen-device discovery is slow; defer it to the
+        // existing background catalog refresh at cold launch (and refresh on
+        // demand when the user opens the device picker). Injected test
+        // providers still populate synchronously.
+        availableScreenDevices = usesCustomProviders ? providers.screenDevices() : []
         readiness = providers.readiness(
             productConfiguration.captureFrameRate,
             productConfiguration.captureCodec,

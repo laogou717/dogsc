@@ -63,51 +63,9 @@ enum EditorTimelineClipEmphasis: Equatable {
 }
 
 extension EditorConsolePalette {
-    /// Effect clips (`缩放`, `屏幕 3D`, `摄像运动`, `叠加`) wear their track's
-    /// colour: the track icon, every clip in that row, its outline, handles
-    /// and label share one hue, so a row reads as one track at a glance.
-    func timelineSurface(_ emphasis: EditorTimelineClipEmphasis) -> Color {
-        adaptiveWash(
-            lightAlpha: emphasis.trackLightFillOpacity,
-            darkAlpha: emphasis.trackDarkFillOpacity
-        )
-    }
-
     /// The primary recording card (`屏幕录制`) is neutral: the filmstrip and
     /// waveform are the content, and black is the editor's primary colour.
     func primaryTimelineSurface(_ emphasis: EditorTimelineClipEmphasis) -> Color {
         EditorTheme.chrome(emphasis.primaryNeutralFillOpacity)
-    }
-}
-
-extension View {
-    /// `tint` is the track colour: a soft same-hue outline at rest and a
-    /// solid 1.5pt ring when selected. Without a tint (the neutral recording
-    /// clip) the rest outline is a graphite hairline and `selectionRing`
-    /// colours only the selected ring. No glow or drawing outside the clip.
-    func editorTimelineClipChrome(
-        cornerRadius: CGFloat,
-        emphasis: EditorTimelineClipEmphasis,
-        tint: Color? = nil,
-        selectionRing: Color? = nil
-    ) -> some View {
-        let ring = tint ?? selectionRing ?? EditorTheme.selectionTint
-        let active = emphasis == .selected || emphasis == .editing
-        let restOpacity = tint == nil
-            ? (emphasis == .hovered ? 0.2 : 0.1)
-            : (emphasis == .hovered ? 0.35 : 0)
-        return overlay {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(
-                    active ? ring : (tint ?? EditorTheme.chrome()),
-                    lineWidth: active ? 2 : 1
-                )
-                // Only the ink fades; geometry and media stay at their exact
-                // edit positions, including selection changes during a cut.
-                .animation(.easeOut(duration: 0.14)) { border in
-                    border.opacity(active ? 1 : restOpacity)
-                }
-                .allowsHitTesting(false)
-        }
     }
 }

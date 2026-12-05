@@ -715,7 +715,7 @@ public struct CursorStyle: Codable, Equatable, Sendable {
 /// A normalized crop rectangle whose origin is measured from the source's
 /// top-left corner. Keeping the crop independent from output resolution makes
 /// it stable when the user changes the canvas size or export resolution.
-public struct NormalizedCrop: Codable, Equatable, Sendable {
+public struct NormalizedCrop: Codable, Equatable, Hashable, Sendable {
     public var x: Double
     public var y: Double
     public var width: Double

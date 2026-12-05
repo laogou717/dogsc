@@ -27,7 +27,12 @@ final class CameraRecorder: NSObject,
     private var sessionEventMonitor: CameraCaptureSessionEventMonitor?
 
     // sessionQueue-confined state
-    private var activity: CaptureActivity = .idle
+    private var activity: CaptureActivity = .idle {
+        didSet {
+            let owns = activity.ownsRecordingOutput
+            fastStateLock.withLock { $0.ownsRecordingOutput = owns }
+        }
+    }
     private var startContinuation: (UUID, CheckedContinuation<Void, any Error>)?
     private var stopContinuations: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var recordingStartedAtStorage: Date?
@@ -44,6 +49,10 @@ final class CameraRecorder: NSObject,
         var previewSampleHandler: (@Sendable (CMSampleBuffer) -> Void)?
         var recordingStartedAt: Date?
         var firstFrameHostTime: TimeInterval?
+        var ownsRecordingOutput = false
+        var accumulatedPause: TimeInterval = 0
+        var pauseStartedAt: TimeInterval?
+        var resumeUsesSharedClock = false
     }
     private var sampleWriter: AVAssetWriter?
     private var sampleWriterInput: AVAssetWriterInput?
@@ -118,18 +127,29 @@ final class CameraRecorder: NSObject,
     /// Returns file time on the host clock, anchored to the first video sample
     /// and excluding completed pauses for camera and wired-device capture.
     func recordedSourceTime(atHostTime targetHostTime: TimeInterval) -> TimeInterval? {
-        syncOnSessionQueue {
-            guard activity.ownsRecordingOutput else { return nil }
-            if let firstHostTime = sampleWriterFirstHostTime {
-                var paused = sampleWriterAccumulatedPause
-                if !sampleWriterResumeUsesSharedClock,
-                   let pauseStart = sampleWriterPauseStartedAt,
-                   targetHostTime > pauseStart {
-                    paused += targetHostTime - pauseStart
-                }
-                return max(targetHostTime - firstHostTime - paused, 0)
+        fastStateLock.withLock { state in
+            guard state.ownsRecordingOutput,
+                  let firstHostTime = state.firstFrameHostTime else { return nil }
+            var paused = state.accumulatedPause
+            if !state.resumeUsesSharedClock,
+               let pauseStart = state.pauseStartedAt,
+               targetHostTime > pauseStart {
+                paused += targetHostTime - pauseStart
             }
-            return nil
+            return max(targetHostTime - firstHostTime - paused, 0)
+        }
+    }
+
+    private func syncTimingFastStateLocked() {
+        let first = sampleWriterFirstHostTime
+        let accumulated = sampleWriterAccumulatedPause
+        let pauseStart = sampleWriterPauseStartedAt
+        let sharedClock = sampleWriterResumeUsesSharedClock
+        fastStateLock.withLock {
+            $0.firstFrameHostTime = first
+            $0.accumulatedPause = accumulated
+            $0.pauseStartedAt = pauseStart
+            $0.resumeUsesSharedClock = sharedClock
         }
     }
 
@@ -351,6 +371,7 @@ final class CameraRecorder: NSObject,
             sampleWriterIsPaused = true
             sampleWriterResumeUsesSharedClock = false
             sampleWriterPauseStartedAt = sampleWriterLastRawHostTime
+            syncTimingFastStateLocked()
         }
     }
 
@@ -361,6 +382,7 @@ final class CameraRecorder: NSObject,
                 sampleWriterAccumulatedPause = timing.accumulatedPauseDuration
                 sampleWriterPauseStartedAt = timing.hostTime
                 sampleWriterResumeUsesSharedClock = true
+                syncTimingFastStateLocked()
             }
             sampleWriterIsPaused = false
         }
@@ -460,6 +482,7 @@ final class CameraRecorder: NSObject,
         if sampleWriterIsPaused {
             if sampleWriterPauseStartedAt == nil {
                 sampleWriterPauseStartedAt = rawTime
+                syncTimingFastStateLocked()
             }
             sampleWriterLastRawHostTime = rawTime
             return
@@ -472,6 +495,7 @@ final class CameraRecorder: NSObject,
                 sampleWriterAccumulatedPause += max(rawTime - pauseStart, 0)
             }
             sampleWriterPauseStartedAt = nil
+            syncTimingFastStateLocked()
             cameraDiagnostics.beginNewIntervalRun()
         }
         cameraDiagnostics.recordReceived(hostTime: rawTime, layout: layout)
@@ -1062,13 +1086,13 @@ final class CameraRecorder: NSObject,
         sampleWriterFrameNormalizer.reset()
         sampleWriterOutputURL = nil
         sampleWriterFirstHostTime = nil
-        fastStateLock.withLock { $0.firstFrameHostTime = nil }
         sampleWriterLastRawHostTime = nil
         sampleWriterLastOutputTime = nil
         sampleWriterFrameDuration = 1.0 / 30.0
         sampleWriterAccumulatedPause = 0
         sampleWriterResumeUsesSharedClock = false
         sampleWriterPauseStartedAt = nil
+        syncTimingFastStateLocked()
         sampleWriterIsPaused = false
         sampleWriterIsFinishing = false
         reportedCaptureSessionFailure = false

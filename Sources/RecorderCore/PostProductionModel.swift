@@ -571,19 +571,29 @@ public enum SubtitleText {
         format(censoredSpeechTokens([text])[0], removesFillers: false)
     }
 
+    private static let commaRule = try? NSRegularExpression(pattern: "(?<![0-9])[，,]|[，,](?![0-9])")
+    private static let trailingPunctuationRule = try? NSRegularExpression(pattern: "[。！？!?；;：:…\\.]+(?=\\s*$)")
+    private static let innerFillerRule = try? NSRegularExpression(pattern: "(^|\\s)(\(fillers))+(?=\\s|$)")
+    private static let leadingFillerRule = try? NSRegularExpression(pattern: "^(\(fillers))+")
+    private static let trailingFillerRule = try? NSRegularExpression(pattern: "(\(fillers))+$")
+    private static let whitespaceRule = try? NSRegularExpression(pattern: "\\s+")
+    private static let numericNotationRule = try? NSRegularExpression(pattern: #"(?<![0-9])[0-9]+(?:\.[0-9]+)+(?![0-9])"#)
+
+    private static func replacing(_ regex: NSRegularExpression?, in text: String, with template: String) -> String {
+        guard let regex else { return text }
+        let range = NSRange(location: 0, length: text.utf16.count)
+        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
+    }
+
     private static func format(_ text: String, removesFillers: Bool) -> String {
-        var result = text
-        var rules: [(String, String)] = [
-            ("(?<![0-9])[，,]|[，,](?![0-9])", " "),
-            ("[。！？!?；;：:…\\.]+(?=\\s*$)", " "),
-        ]
+        var result = replacing(commaRule, in: text, with: " ")
+        result = replacing(trailingPunctuationRule, in: result, with: " ")
         if removesFillers {
-            rules += [("(^|\\s)(\(fillers))+(?=\\s|$)", "$1"), ("^(\(fillers))+", ""), ("(\(fillers))+$", "")]
+            result = replacing(innerFillerRule, in: result, with: "$1")
+            result = replacing(leadingFillerRule, in: result, with: "")
+            result = replacing(trailingFillerRule, in: result, with: "")
         }
-        rules.append(("\\s+", " "))
-        for (pattern, template) in rules {
-            result = result.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
-        }
+        result = replacing(whitespaceRule, in: result, with: " ")
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -642,7 +652,7 @@ public enum SubtitleText {
     /// Retain notation present in the recognized audio text when generating
     /// corrected/translated display text. Timing never depends on this text.
     public static func preservingNumericNotation(_ text: String, from reference: String) -> String {
-        guard let numbers = try? NSRegularExpression(pattern: #"(?<![0-9])[0-9]+(?:\.[0-9]+)+(?![0-9])"#) else { return text }
+        guard let numbers = numericNotationRule else { return text }
         let ns = reference as NSString
         var result = text
         for match in numbers.matches(in: reference, range: NSRange(location: 0, length: ns.length)) {
@@ -669,25 +679,49 @@ public enum SubtitleText {
 
 public enum SubtitleSRT {
     public static func encode(_ cues: [SubtitleCue], secondary: Bool = false) -> String {
-        cues.sorted { $0.timing.startTime < $1.timing.startTime }.enumerated().compactMap { index, cue in
+        var sequenceNumber = 0
+        return cues.sorted { $0.timing.startTime < $1.timing.startTime }.compactMap { cue in
             let text = secondary ? (cue.secondaryText ?? "") : cue.text
             guard !text.isEmpty else { return nil }
-            return "\(index + 1)\n\(stamp(cue.timing.startTime)) --> \(stamp(cue.timing.endTime))\n\(text)\n"
+            sequenceNumber += 1
+            return "\(sequenceNumber)\n\(stamp(cue.timing.startTime)) --> \(stamp(cue.timing.endTime))\n\(text)\n"
         }.joined(separator: "\n")
     }
 
     public static func decode(_ srt: String) -> [SubtitleCue] {
-        srt.replacingOccurrences(of: "\r\n", with: "\n")
-            .components(separatedBy: "\n\n")
-            .compactMap { block in
-                let lines = block.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-                guard let arrow = lines.firstIndex(where: { $0.contains("-->") }) else { return nil }
-                let parts = lines[arrow].components(separatedBy: "-->")
-                guard parts.count == 2, let start = seconds(parts[0]), let end = seconds(parts[1]), end > start else { return nil }
-                let text = lines[(arrow + 1)...].joined(separator: "\n")
-                guard !text.isEmpty else { return nil }
-                return SubtitleCue(timing: OverlayTiming(startTime: start, duration: end - start), text: text)
+        var normalized = srt
+        if normalized.hasPrefix("\u{FEFF}") {
+            normalized.removeFirst()
+        }
+        normalized = normalized
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+
+        var cues: [SubtitleCue] = []
+        var blockLines: [String] = []
+        func flushBlock() {
+            defer { blockLines.removeAll(keepingCapacity: true) }
+            guard let arrow = blockLines.firstIndex(where: { $0.contains("-->") }) else { return }
+            let parts = blockLines[arrow].components(separatedBy: "-->")
+            guard parts.count == 2,
+                  let start = seconds(parts[0]),
+                  let end = seconds(parts[1]),
+                  end > start else { return }
+            let text = blockLines[(arrow + 1)...].joined(separator: "\n")
+            guard !text.isEmpty else { return }
+            cues.append(SubtitleCue(timing: OverlayTiming(startTime: start, duration: end - start), text: text))
+        }
+
+        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                if !blockLines.isEmpty { flushBlock() }
+            } else {
+                blockLines.append(line)
             }
+        }
+        if !blockLines.isEmpty { flushBlock() }
+        return cues
     }
 
     static func stamp(_ t: TimeInterval) -> String {

@@ -638,7 +638,7 @@ public enum ProjectTimelineEditing {
         guard previous.sourceID == next.sourceID else {
             throw ProjectTimelineEditingError.cannotMergeDifferentSources(previous: previousSegmentID, next: nextSegmentID)
         }
-        guard previous.media?.path == next.media?.path,
+        guard previous.media == next.media,
               abs(next.sourceStart - previous.sourceEnd) <= epsilon else {
             throw ProjectTimelineEditingError.cannotMergeDeletedGap(
                 previous: previousSegmentID,
@@ -651,7 +651,8 @@ public enum ProjectTimelineEditing {
                 next: nextSegmentID
             )
         }
-        guard previous.sceneStyle == next.sceneStyle else {
+        guard previous.sceneStyle == next.sceneStyle,
+              previous.crop == next.crop else {
             throw ProjectTimelineEditingError.cannotMergeDifferentSceneStyles
         }
         guard primarySegmentAudioOverrides(

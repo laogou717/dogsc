@@ -17,7 +17,9 @@ final class CameraBeautyPreviewProcessor: @unchecked Sendable {
     private lazy var context = profile?.makeContext(cacheIntermediates: false)
     private var pool: CVPixelBufferPool?
     private var poolSize = CGSize.zero
-    private let beautyTracker = CameraBeautyTracker()
+    private var poolFormat: CMVideoFormatDescription?
+    private let poolAuxAttributes = [kCVPixelBufferPoolAllocationThresholdKey as String: 4] as CFDictionary
+    private let beautyTracker = CameraBeautyTracker(runsDetectionAsynchronously: true)
     private var beautyRevision: UInt64?
 
     init(sinks: [ImmediateCameraPreviewFrameSink], settings: CameraBeautySettings) {
@@ -44,15 +46,18 @@ final class CameraBeautyPreviewProcessor: @unchecked Sendable {
         revision &+= 1
         pending = nil
         lock.unlock()
-        queue.async { [weak self] in self?.pool = nil }
+        queue.async { [weak self] in
+            self?.pool = nil
+            self?.poolFormat = nil
+        }
     }
 
     func enqueue(_ sample: CMSampleBuffer) {
         guard sinks.contains(where: \.isAttached) else { return }
         lock.lock()
         if !settings.isEnabled {
-            sinks.forEach { $0.enqueue(sample) }
             lock.unlock()
+            sinks.forEach { $0.enqueue(sample) }
             return
         }
         pending = sample
@@ -80,8 +85,9 @@ final class CameraBeautyPreviewProcessor: @unchecked Sendable {
                 }
                 guard let rendered = render(sample, settings: settings) else { return }
                 lock.lock()
-                if self.revision == revision { sinks.forEach { $0.enqueue(rendered) } }
+                let isCurrent = self.revision == revision
                 lock.unlock()
+                if isCurrent { sinks.forEach { $0.enqueue(rendered) } }
             }
         }
     }
@@ -98,6 +104,7 @@ final class CameraBeautyPreviewProcessor: @unchecked Sendable {
         let size = CGSize(width: targetWidth, height: targetHeight)
         if pool == nil || poolSize != size {
             pool = nil
+            poolFormat = nil
             poolSize = size
             let attributes: [String: Any] = [
                 kCVPixelBufferWidthKey as String: targetWidth,
@@ -110,17 +117,23 @@ final class CameraBeautyPreviewProcessor: @unchecked Sendable {
         }
         guard let pool else { return nil }
         var buffer: CVPixelBuffer?
-        let limit = [kCVPixelBufferPoolAllocationThresholdKey as String: 4] as CFDictionary
-        guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, limit, &buffer) == kCVReturnSuccess,
+        guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, poolAuxAttributes, &buffer) == kCVReturnSuccess,
               let buffer else { return nil }
         // Preserve pixel aspect ratio; only forward clean aperture at 1:1 scale
         // so downscaled preview buffers never inherit unscaled source crop bounds.
-        if downscale >= 0.999,
-           let cleanAperture = CVBufferCopyAttachment(source, kCVImageBufferCleanApertureKey, nil) {
+        let cleanAperture = downscale >= 0.999
+            ? CVBufferCopyAttachment(source, kCVImageBufferCleanApertureKey, nil)
+            : nil
+        if let cleanAperture {
             CVBufferSetAttachment(buffer, kCVImageBufferCleanApertureKey, cleanAperture, .shouldPropagate)
+        } else {
+            CVBufferRemoveAttachment(buffer, kCVImageBufferCleanApertureKey)
         }
-        if let pixelAspect = CVBufferCopyAttachment(source, kCVImageBufferPixelAspectRatioKey, nil) {
+        let pixelAspect = CVBufferCopyAttachment(source, kCVImageBufferPixelAspectRatioKey, nil)
+        if let pixelAspect {
             CVBufferSetAttachment(buffer, kCVImageBufferPixelAspectRatioKey, pixelAspect, .shouldPropagate)
+        } else {
+            CVBufferRemoveAttachment(buffer, kCVImageBufferPixelAspectRatioKey)
         }
         profile.applyAttachments(to: buffer)
         var inputImage = CIImage(cvPixelBuffer: source)
@@ -132,9 +145,18 @@ final class CameraBeautyPreviewProcessor: @unchecked Sendable {
         let image = CameraBeautyRenderer.apply(to: inputImage, settings: settings,
             tracking: CameraBeautyFrame(tracker: beautyTracker, time: CMSampleBufferGetPresentationTimeStamp(sample).seconds))
         context.render(image, to: buffer, bounds: CGRect(origin: .zero, size: size), colorSpace: profile.outputColorSpace)
-        var format: CMVideoFormatDescription?
-        guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: buffer,
-            formatDescriptionOut: &format) == noErr, let format else { return nil }
+        let format: CMVideoFormatDescription
+        if cleanAperture == nil, pixelAspect == nil, let cached = poolFormat {
+            format = cached
+        } else {
+            var created: CMVideoFormatDescription?
+            guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: buffer,
+                formatDescriptionOut: &created) == noErr, let created else { return nil }
+            if cleanAperture == nil, pixelAspect == nil {
+                poolFormat = created
+            }
+            format = created
+        }
         var timing = CMSampleTimingInfo()
         guard CMSampleBufferGetSampleTimingInfo(sample, at: 0, timingInfoOut: &timing) == noErr else { return nil }
         var output: CMSampleBuffer?

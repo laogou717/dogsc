@@ -10,21 +10,23 @@ struct PointerRecordingStart: Equatable, Sendable {
 
 @MainActor
 struct PointerCaptureFrameSource {
+    let tracksDynamicFrame: Bool
     private let resolve: @MainActor () -> CGRect?
 
-    private init(resolve: @escaping @MainActor () -> CGRect?) {
+    private init(tracksDynamicFrame: Bool, resolve: @escaping @MainActor () -> CGRect?) {
+        self.tracksDynamicFrame = tracksDynamicFrame
         self.resolve = resolve
     }
 
     static func fixed(_ frame: CGRect) -> PointerCaptureFrameSource {
-        PointerCaptureFrameSource { frame }
+        PointerCaptureFrameSource(tracksDynamicFrame: false) { frame }
     }
 
     static func trackedWindow(
         windowID: UInt32,
         frameProvider: @escaping @MainActor (UInt32) -> CGRect?
     ) -> PointerCaptureFrameSource {
-        PointerCaptureFrameSource {
+        PointerCaptureFrameSource(tracksDynamicFrame: true) {
             frameProvider(windowID)
         }
     }
@@ -512,7 +514,9 @@ final class PointerEventRecorder {
         )
         previousMouseCoalescingEnabled = NSEvent.isMouseCoalescingEnabled
         NSEvent.isMouseCoalescingEnabled = false
-        installFrameRefreshTimer()
+        if frameSource.tracksDynamicFrame {
+            installFrameRefreshTimer()
+        }
         installCursorShapeTimer()
         if !(await installEventTap()) { installMonitorFallback() }
         guard !Task.isCancelled else {

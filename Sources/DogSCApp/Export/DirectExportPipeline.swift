@@ -140,9 +140,17 @@ final class DirectExportPipeline: @unchecked Sendable {
         let pixelBuffer: CVPixelBuffer
     }
     private var lastReusableFrame: ReusableRenderedFrame?
-    private var cachedStaticBackgroundKey: ExportStaticBackgroundKey?
-    private var cachedStaticBackgroundBuffer: CVPixelBuffer?
-    private var cachedStaticBackgroundImage: CIImage?
+    private struct CachedStaticBackground {
+        let key: ExportStaticBackgroundKey
+        let buffer: CVPixelBuffer
+        let image: CIImage
+    }
+    private var staticBackgroundLRU: [CachedStaticBackground] = []
+    private let maxStaticBackgroundEntries = 4
+    private var lastCameraImageBuffer: CVPixelBuffer?
+    private var lastCameraImageTransform: CGAffineTransform = .identity
+    private var lastCameraImageCrop: NormalizedCrop?
+    private var lastCameraImage: CIImage?
     private let group = DispatchGroup()
     private let videoQueue = DispatchQueue(
         label: "cn.laogou.dogsc.export.video",
@@ -547,6 +555,7 @@ final class DirectExportPipeline: @unchecked Sendable {
                     return
                 }
 
+                let cameraSlice = cameraPlan?.slice(atOutputTime: targetSeconds)
                 let sourcePixelBuffer: CVPixelBuffer
                 let cameraBuffer: CVPixelBuffer?
                 do {
@@ -556,11 +565,11 @@ final class DirectExportPipeline: @unchecked Sendable {
                     }
                     sourcePixelBuffer = frame
                     if let tracks = recordingSources[slice.sourceID], tracks.usesCameraAsPrimary,
-                       slice.sharesCameraFrame(with: cameraPlan?.slice(atOutputTime: targetSeconds),
+                       slice.sharesCameraFrame(with: cameraSlice,
                                                at: targetSeconds, sourceOffset: tracks.screen.timeRange.start.seconds) {
                         cameraBuffer = frame
                     } else {
-                        cameraBuffer = try cameraPixelBuffer(at: targetSeconds)
+                        cameraBuffer = try cameraPixelBuffer(at: targetSeconds, slice: cameraSlice)
                     }
                 } catch {
                     finishVideo(error: error)
@@ -572,24 +581,33 @@ final class DirectExportPipeline: @unchecked Sendable {
                     preferredTransform: slice.media.flatMap { insertedSources[$0.path]?.preferredTransform }
                         ?? recordingSources[slice.sourceID]?.screen.preferredTransform ?? .identity
                 )
-                let cameraImage = cameraBuffer.map { pixelBuffer in
+                let cameraImage: CIImage? = cameraBuffer.map { pixelBuffer in
+                    let preferredTransform = cameraSlice
+                        .flatMap { recordingSources[$0.sourceID]?.camera?.preferredTransform } ?? .identity
+                    let cameraContentCrop = cameraSlice
+                        .flatMap { recordingSources[$0.sourceID]?.cameraContentCrop }
+                    // Reuse the exact `CIImage` wrapper when the camera decoder
+                    // repeats the same CVPixelBuffer (e.g. 30fps camera in 60fps
+                    // export) so `CameraBeautyTracker` skips redundant Vision passes.
+                    if let cached = lastCameraImage,
+                       lastCameraImageBuffer === pixelBuffer,
+                       lastCameraImageTransform == preferredTransform,
+                       lastCameraImageCrop == cameraContentCrop {
+                        return cached
+                    }
                     let oriented = VideoExporter.orientVideoFrameForDisplay(
                         CIImage(cvPixelBuffer: pixelBuffer),
-                        preferredTransform: cameraPlan?.slice(atOutputTime: targetSeconds)
-                            .flatMap { recordingSources[$0.sourceID]?.camera?.preferredTransform } ?? .identity
+                        preferredTransform: preferredTransform
                     )
-                    guard let cameraSlice = cameraPlan?.slice(atOutputTime: targetSeconds),
-                          let cameraContentCrop = recordingSources[cameraSlice.sourceID]?.cameraContentCrop else { return oriented }
-                    // 与编辑预览一致：带黑边的摄像头素材按内容区裁剪，
-                    // 几何（extent）与画面同时收缩。
-                    return CameraLetterboxAnalysis.cropped(oriented, to: cameraContentCrop)
+                    let finalImage = cameraContentCrop.map {
+                        CameraLetterboxAnalysis.cropped(oriented, to: $0)
+                    } ?? oriented
+                    lastCameraImageBuffer = pixelBuffer
+                    lastCameraImageTransform = preferredTransform
+                    lastCameraImageCrop = cameraContentCrop
+                    lastCameraImage = finalImage
+                    return finalImage
                 }
-                let normalizedSource = sourceImage.transformed(
-                    by: CGAffineTransform(
-                        translationX: -sourceImage.extent.minX,
-                        y: -sourceImage.extent.minY
-                    )
-                )
                 let renderPlan = FrameSceneEvaluator.renderPlan(
                     project: project,
                     presentationTime: targetSeconds,
@@ -599,8 +617,8 @@ final class DirectExportPipeline: @unchecked Sendable {
                         width: canvasSize.width,
                         height: canvasSize.height
                     ),
-                    sourceAspectRatio: normalizedSource.extent.width
-                        / max(normalizedSource.extent.height, 1),
+                    sourceAspectRatio: sourceImage.extent.width
+                        / max(sourceImage.extent.height, 1),
                     cameraSourceSize: cameraImage.map {
                         CompositionSize(width: $0.extent.width, height: $0.extent.height)
                     },
@@ -672,12 +690,29 @@ final class DirectExportPipeline: @unchecked Sendable {
                     cursorSources[$0.assetID]
                 }
                 let wallpaperFrame: CIImage?
+                var wallpaperBuffer: CVPixelBuffer?
                 do {
                     if let key = renderPlan.scene.background.source.sceneResourceKey,
                        sceneWallpaperReaders[key] != nil || sceneWallpaperImages[key] != nil {
-                        wallpaperFrame = try sceneWallpaperReaders[key]?.frame(at: targetSeconds) ?? sceneWallpaperImages[key]
+                        if let sample = try sceneWallpaperReaders[key]?.frame(
+                            at: targetSeconds,
+                            cancellation: cancellation,
+                            onProgress: { self.watchdog?.recordProgress() }
+                        ) {
+                            wallpaperFrame = sample.image
+                            wallpaperBuffer = sample.buffer
+                        } else {
+                            wallpaperFrame = sceneWallpaperImages[key]
+                        }
+                    } else if let sample = try wallpaperVideoReader?.frame(
+                        at: targetSeconds,
+                        cancellation: cancellation,
+                        onProgress: { self.watchdog?.recordProgress() }
+                    ) {
+                        wallpaperFrame = sample.image
+                        wallpaperBuffer = sample.buffer
                     } else {
-                        wallpaperFrame = try wallpaperVideoReader?.frame(at: targetSeconds) ?? wallpaperImage
+                        wallpaperFrame = wallpaperImage
                     }
                 } catch {
                     finishVideo(error: error)
@@ -691,11 +726,10 @@ final class DirectExportPipeline: @unchecked Sendable {
                 var resources = SharedFrameRenderResources(
                     screen: sourceImage, camera: cameraImage, wallpaper: wallpaperFrame,
                     cursor: cursorSource?.image, stickers: stickerImages, animations: [:],
-                    preparedBackground: preparedBackground)
+                    preparedBackground: preparedBackground?.image)
                 do {
                     resources.animations = try animationImages(for: renderPlan.scene, at: targetSeconds)
                     resources.videos = try videoImages(for: renderPlan.scene, at: targetSeconds)
-                    let cameraSlice = cameraPlan?.slice(atOutputTime: targetSeconds)
                     resources.cameraBeauty = CameraBeautyFrame(tracker: cameraBeautyTracker,
                         time: cameraSlice?.sourceTime(atOutputTime: targetSeconds) ?? targetSeconds,
                         sourceID: cameraSlice?.sourceID)
@@ -737,7 +771,8 @@ final class DirectExportPipeline: @unchecked Sendable {
                     )
                     var retained: [AnyObject] = [sourcePixelBuffer]
                     if let cameraBuffer { retained.append(cameraBuffer) }
-                    if let bg = cachedStaticBackgroundBuffer { retained.append(bg) }
+                    if let wallpaperBuffer { retained.append(wallpaperBuffer) }
+                    if let bg = preparedBackground?.buffer { retained.append(bg) }
                     inFlightFrames.append(InFlightExportFrame(
                         task: renderTask,
                         pixelBuffer: destinationBuffer,
@@ -815,7 +850,10 @@ final class DirectExportPipeline: @unchecked Sendable {
         let task = Task { @MainActor [motionSession] in
             var images: [UUID: CIImage] = [:]
             for animation in scene.animations where HTMLMotion.isHTMLMotion(animation.sourcePath) {
-                if Task.isCancelled { break }
+                if Task.isCancelled {
+                    pending.complete(.failure(VideoExporterError.cancelled))
+                    return
+                }
                 let width = max(canvas.width * CGFloat(animation.width), 2)
                 let size = CGSize(width: width, height: max(width * canvas.height / max(canvas.width, 1), 2))
                 let time = (animation.localTime * fps + 1e-6).rounded(.down) / fps
@@ -860,11 +898,11 @@ final class DirectExportPipeline: @unchecked Sendable {
         .exportFailed(String(format: appLocalized("无法渲染动效：%@"), URL(fileURLWithPath: path).lastPathComponent))
     }
 
-    private func cameraPixelBuffer(at time: TimeInterval) throws -> CVPixelBuffer? {
+    private func cameraPixelBuffer(at time: TimeInterval, slice: TimelineMediaSlice?) throws -> CVPixelBuffer? {
         // A source whose camera is hidden across every one of its segments is
         // never loaded, yet the plan still carries that source's camera slices.
         // Read it as "no camera here" instead of failing the whole export.
-        guard let cameraReader, let slice = cameraPlan?.slice(atOutputTime: time),
+        guard let cameraReader, let slice,
               recordingSources[slice.sourceID]?.camera != nil else {
             self.cameraReader?.close()
             currentCameraPixelBuffer = nil
@@ -926,8 +964,13 @@ final class DirectExportPipeline: @unchecked Sendable {
         }
         inFlightFrames.removeAll(keepingCapacity: false)
         lastReusableFrame = nil
+        staticBackgroundLRU.removeAll(keepingCapacity: false)
+        lastCameraImageBuffer = nil
+        lastCameraImage = nil
         videoReader.close()
         cameraReader?.close()
+        wallpaperVideoReader?.close()
+        for reader in sceneWallpaperReaders.values { reader.close() }
         videoInput.markAsFinished()
         if shouldLeave { group.leave() }
     }
@@ -1011,7 +1054,7 @@ final class DirectExportPipeline: @unchecked Sendable {
         scene: FrameBackgroundScene,
         canvasSize: CompositionSize,
         wallpaperFrame: CIImage?
-    ) -> CIImage? {
+    ) -> (image: CIImage, buffer: CVPixelBuffer)? {
         if case .dynamicFlow = scene.source {
             return nil
         }
@@ -1023,8 +1066,10 @@ final class DirectExportPipeline: @unchecked Sendable {
             canvasSize: canvasSize,
             wallpaperID: wallpaperFrame.map(ObjectIdentifier.init)
         )
-        if cachedStaticBackgroundKey == key, let cached = cachedStaticBackgroundImage {
-            return cached
+        if let idx = staticBackgroundLRU.firstIndex(where: { $0.key == key }) {
+            let entry = staticBackgroundLRU.remove(at: idx)
+            staticBackgroundLRU.append(entry)
+            return (entry.image, entry.buffer)
         }
         let width = max(Int(canvasSize.width.rounded()), 2)
         let height = max(Int(canvasSize.height.rounded()), 2)
@@ -1060,10 +1105,11 @@ final class DirectExportPipeline: @unchecked Sendable {
             colorSpace: colorProfile.outputColorSpace
         )
         let image = CIImage(cvPixelBuffer: pixelBuffer)
-        cachedStaticBackgroundKey = key
-        cachedStaticBackgroundBuffer = pixelBuffer
-        cachedStaticBackgroundImage = image
-        return image
+        if staticBackgroundLRU.count >= maxStaticBackgroundEntries {
+            staticBackgroundLRU.removeFirst()
+        }
+        staticBackgroundLRU.append(CachedStaticBackground(key: key, buffer: pixelBuffer, image: image))
+        return (image, pixelBuffer)
     }
 
     private func setError(_ error: any Error) {

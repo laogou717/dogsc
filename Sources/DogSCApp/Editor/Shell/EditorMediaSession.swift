@@ -256,8 +256,10 @@ struct EditorMediaRequest: Equatable, Sendable {
     let microphone: EditorMediaInput?
     let sourceSequence: SourceSequence
     var mediaManifest: ProjectMediaManifest?
-    /// Keeping every record is intentional. Count/first/last fingerprints miss
-    /// edits to an event in the middle and can leave pointer timing stale.
+    /// Optional immutable identity stamp when sourced from `EditorSessionMediaInputs`,
+    /// enabling O(1) equality checks during SwiftUI body passes instead of scanning
+    /// 100k+ pointer records element-by-element.
+    let pointerEventsID: UUID?
     let pointerEvents: [PointerEventRecord]
     /// EDT-054: music/effects are part of the prepared composition.
     var audioClips: [AudioClip] = []
@@ -274,7 +276,8 @@ struct EditorMediaRequest: Equatable, Sendable {
         microphone: EditorMediaInput?,
         sourceSequence: SourceSequence,
         mediaManifest: ProjectMediaManifest?,
-        pointerEvents: [PointerEventRecord]
+        pointerEvents: [PointerEventRecord],
+        pointerEventsID: UUID? = nil
     ) {
         self.editorSessionID = editorSessionID
         self.source = source
@@ -282,6 +285,7 @@ struct EditorMediaRequest: Equatable, Sendable {
         self.microphone = microphone
         self.sourceSequence = sourceSequence
         self.mediaManifest = mediaManifest
+        self.pointerEventsID = pointerEventsID
         self.pointerEvents = pointerEvents
     }
 
@@ -290,13 +294,18 @@ struct EditorMediaRequest: Equatable, Sendable {
     /// waveform or audio mix; treating every 40 ms nudge as a new request used
     /// to reopen all three long assets and rebuild every AVComposition.
     static func == (lhs: EditorMediaRequest, rhs: EditorMediaRequest) -> Bool {
-        lhs.editorSessionID == rhs.editorSessionID
+        let pointersMatch: Bool = if let lhsID = lhs.pointerEventsID, let rhsID = rhs.pointerEventsID {
+            lhsID == rhsID
+        } else {
+            lhs.pointerEvents == rhs.pointerEvents
+        }
+        return lhs.editorSessionID == rhs.editorSessionID
             && lhs.source == rhs.source
             && lhs.camera == rhs.camera
             && lhs.microphone == rhs.microphone
-            && lhs.sourceSequence.withoutSceneStyles == rhs.sourceSequence.withoutSceneStyles
+            && lhs.sourceSequence.matchesStructure(of: rhs.sourceSequence)
             && mediaManifestMatchesForPreparation(lhs.mediaManifest, rhs.mediaManifest)
-            && lhs.pointerEvents == rhs.pointerEvents
+            && pointersMatch
             && lhs.audioClips.count == rhs.audioClips.count
             && zip(lhs.audioClips, rhs.audioClips).allSatisfy { $0.matchesCompositionStructure(of: $1) }
             && lhs.additionalSources == rhs.additionalSources
@@ -340,22 +349,6 @@ struct EditorMediaRequest: Equatable, Sendable {
                 // must still invalidate reuse before another timeline edit.
                 $0.version == EditorMediaFileVersion(url: $0.url)
             }
-    }
-
-    func updatingMediaManifest(_ manifest: ProjectMediaManifest?) -> EditorMediaRequest {
-        var request = EditorMediaRequest(
-            editorSessionID: editorSessionID,
-            source: source,
-            camera: camera,
-            microphone: microphone,
-            sourceSequence: sourceSequence,
-            mediaManifest: manifest,
-            pointerEvents: pointerEvents
-        )
-        request.audioClips = audioClips
-        request.speech = speech
-        request.additionalSources = additionalSources
-        return request
     }
 
     static func mediaManifestMatchesForPreparation(
@@ -662,12 +655,25 @@ final class EditorMediaSession {
 
         do {
             let payload: EditorPreparedMediaPayload
-            if let previous = lastReadyMedia,
-               request.canReuseSourceTracks(from: previous.request),
-               let rebuilt = try TimelinePreviewCompositionLoader.rebuild(
-                   request: request, reusing: previous.payload
-               ) {
-                payload = rebuilt
+            if let previous = lastReadyMedia {
+                struct SendablePayloadBox: @unchecked Sendable {
+                    let payload: EditorPreparedMediaPayload
+                }
+                let previousRequest = previous.request
+                let previousBox = SendablePayloadBox(payload: previous.payload)
+                if let rebuiltBox = try await Task.detached(priority: .userInitiated, operation: { () -> SendablePayloadBox? in
+                    try Task.checkCancellation()
+                    guard request.canReuseSourceTracks(from: previousRequest) else { return nil }
+                    try Task.checkCancellation()
+                    guard let rebuilt = try TimelinePreviewCompositionLoader.rebuild(
+                        request: request, reusing: previousBox.payload
+                    ) else { return nil }
+                    return SendablePayloadBox(payload: rebuilt)
+                }).value {
+                    payload = rebuiltBox.payload
+                } else {
+                    payload = try await preparation(request)
+                }
             } else {
                 payload = try await preparation(request)
             }

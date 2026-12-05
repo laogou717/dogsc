@@ -19,18 +19,29 @@ final class MicrophoneRecorder: NSObject,
     private let sessionQueueKey = DispatchSpecificKey<UInt8>()
 
     // sessionQueue-confined state
-    private var activity: CaptureActivity = .idle
+    private var activity: CaptureActivity = .idle {
+        didSet {
+            let owns = activity.ownsRecordingOutput
+            fastStateLock.withLock { $0.ownsRecordingOutput = owns }
+        }
+    }
     private var speechTap: (id: UUID, sink: AsyncStream<MicrophoneSpeechSample>.Continuation)?
     private var startContinuation: (UUID, CheckedContinuation<Void, any Error>)?
     private var stopContinuations: [UUID: CheckedContinuation<Void, any Error>] = [:]
-    private var recordingStartedAtStorage: Date?
     private var configuredDeviceUniqueID: String?
-    /// Meter reads originate on the main actor while audio capture and AAC
-    /// appends run on `sessionQueue`. Do not make the UI synchronously wait for
-    /// that whole queue just to copy one scalar; a writer append or device
-    /// transition could otherwise stall the complete recorder toolbar.
+    /// Meter & timing reads originate on the main actor while audio capture and
+    /// AAC appends run on `sessionQueue`. Keep lock-free/unfair-lock mirrors so
+    /// the UI and sync probes never block behind `sessionQueue`.
     private let normalizedInputLevelState = OSAllocatedUnfairLock(initialState: 0.0)
-    private var unexpectedStopHandler: (@MainActor (any Error) -> Void)?
+    private struct FastState {
+        var unexpectedStopHandler: (@MainActor (any Error) -> Void)?
+        var recordingStartedAt: Date?
+        var ownsRecordingOutput = false
+        var firstRecordedSampleSeconds: TimeInterval?
+        var recordedPauseStartedAt: TimeInterval?
+        var recordedAccumulatedPause: TimeInterval = 0
+    }
+    private let fastStateLock = OSAllocatedUnfairLock(initialState: FastState())
     private var recordingOutputURL: URL?
     private var writer: AVAssetWriter?
     private var writerInput: AVAssetWriterInput?
@@ -86,12 +97,12 @@ final class MicrophoneRecorder: NSObject,
     /// track without any explicit stop. Surface it so the app can warn the
     /// user instead of silently shipping a recording without microphone audio.
     var onUnexpectedStop: (@MainActor (any Error) -> Void)? {
-        get { syncOnSessionQueue { unexpectedStopHandler } }
-        set { syncOnSessionQueue { unexpectedStopHandler = newValue } }
+        get { fastStateLock.withLock { $0.unexpectedStopHandler } }
+        set { fastStateLock.withLock { $0.unexpectedStopHandler = newValue } }
     }
 
     var recordingStartedAt: Date? {
-        syncOnSessionQueue { recordingStartedAtStorage }
+        fastStateLock.withLock { $0.recordingStartedAt }
     }
 
     func captureDiagnosticsSnapshot() async -> AudioCaptureDiagnostics? {
@@ -108,22 +119,34 @@ final class MicrophoneRecorder: NSObject,
     }
 
     func recordedSourceTime(atHostTime targetHostTime: TimeInterval) -> TimeInterval? {
-        syncOnSessionQueue {
-            guard activity.ownsRecordingOutput,
-                  let firstRecordedSampleTime,
-                  firstRecordedSampleTime.isNumeric,
-                  firstRecordedSampleTime.seconds.isFinite else { return nil }
-            var paused = recordedAccumulatedPause
-            if let recordedPauseStartedAt,
-               targetHostTime > recordedPauseStartedAt {
-                paused += targetHostTime - recordedPauseStartedAt
+        fastStateLock.withLock { state in
+            guard state.ownsRecordingOutput,
+                  let firstSeconds = state.firstRecordedSampleSeconds,
+                  firstSeconds.isFinite else { return nil }
+            var paused = state.recordedAccumulatedPause
+            if let pauseStart = state.recordedPauseStartedAt,
+               targetHostTime > pauseStart {
+                paused += targetHostTime - pauseStart
             }
             // PRE-SYNC-004: map the microphone from its actual first sample on
             // the same host clock used by camera and ScreenCaptureKit. The old
             // `recordedDuration - callback wall time` estimate included file
             // output buffering latency and produced a different permanent trim
             // for camera and microphone.
-            return max(targetHostTime - firstRecordedSampleTime.seconds - paused, 0)
+            return max(targetHostTime - firstSeconds - paused, 0)
+        }
+    }
+
+    private func syncTimingFastStateLocked() {
+        let firstSeconds = firstRecordedSampleTime.flatMap {
+            $0.isNumeric && $0.seconds.isFinite ? $0.seconds : nil
+        }
+        let pauseStart = recordedPauseStartedAt
+        let accumulated = recordedAccumulatedPause
+        fastStateLock.withLock {
+            $0.firstRecordedSampleSeconds = firstSeconds
+            $0.recordedPauseStartedAt = pauseStart
+            $0.recordedAccumulatedPause = accumulated
         }
     }
 
@@ -352,6 +375,7 @@ final class MicrophoneRecorder: NSObject,
                 expectedResumeRawTime = lastRawPresentationTime + lastRawDuration
             }
             recordedPauseStartedAt = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+            syncTimingFastStateLocked()
         }
     }
 
@@ -374,6 +398,7 @@ final class MicrophoneRecorder: NSObject,
                 recordedAccumulatedPause += max(resumedAt - recordedPauseStartedAt, 0)
                 self.recordedPauseStartedAt = nil
             }
+            syncTimingFastStateLocked()
             lastAppendUptime = ProcessInfo.processInfo.systemUptime
             recordingIsPaused = false
             isAwaitingResumeSample = expectedResumeRawTime != nil
@@ -643,7 +668,11 @@ final class MicrophoneRecorder: NSObject,
                 seconds: hostTime,
                 preferredTimescale: 1_000_000_000
             )
-            recordingStartedAtStorage = Date()
+            let startedAt = Date()
+            fastStateLock.withLock {
+                $0.recordingStartedAt = startedAt
+                $0.firstRecordedSampleSeconds = hostTime.isFinite ? hostTime : nil
+            }
             if let pending = startContinuation, pending.0 == requestID {
                 startContinuation = nil
                 activity = .recording(requestID)
@@ -791,7 +820,7 @@ final class MicrophoneRecorder: NSObject,
             startContinuation = nil
             pending.1.resume(throwing: error)
         }
-        if wasRecording, let handler = unexpectedStopHandler {
+        if wasRecording, let handler = fastStateLock.withLock({ $0.unexpectedStopHandler }) {
             Task { @MainActor in handler(error) }
         }
         // A disconnected input does not invalidate samples already accepted
@@ -844,7 +873,6 @@ final class MicrophoneRecorder: NSObject,
         sessionObservers.forEach(NotificationCenter.default.removeObserver)
         sessionObservers.removeAll()
         recordingOutputURL = nil
-        recordingStartedAtStorage = nil
         firstRecordedSampleTime = nil
         firstRawPresentationTime = nil
         lastRawPresentationTime = nil
@@ -871,6 +899,12 @@ final class MicrophoneRecorder: NSObject,
         recordingIsPaused = false
         recordedPauseStartedAt = nil
         recordedAccumulatedPause = 0
+        fastStateLock.withLock {
+            $0.recordingStartedAt = nil
+            $0.firstRecordedSampleSeconds = nil
+            $0.recordedPauseStartedAt = nil
+            $0.recordedAccumulatedPause = 0
+        }
     }
 
     private func resetNormalizedInputLevel() {

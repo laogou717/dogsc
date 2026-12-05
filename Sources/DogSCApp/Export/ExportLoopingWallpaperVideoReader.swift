@@ -25,22 +25,49 @@ final class ExportLoopingWallpaperVideoReader: @unchecked Sendable {
         }
     }
 
-    func frame(at outputTime: TimeInterval) throws -> CIImage? {
+    deinit {
+        close()
+    }
+
+    func close() {
+        reader?.cancelReading()
+        reader = nil
+        output = nil
+        nextSample = nil
+        currentBuffer = nil
+        currentLocalTime = -1
+        loopIndex = -1
+    }
+
+    func frame(
+        at outputTime: TimeInterval,
+        cancellation: ExportCancellationLatch? = nil,
+        onProgress: (() -> Void)? = nil
+    ) throws -> (image: CIImage, buffer: CVPixelBuffer)? {
         let safeOutputTime = max(outputTime.isFinite ? outputTime : 0, 0)
         let nextLoopIndex = Int(floor(safeOutputTime / duration))
         let targetLocal = safeOutputTime.truncatingRemainder(dividingBy: duration)
         if reader == nil || nextLoopIndex != loopIndex || targetLocal < currentLocalTime {
-            try resetReader()
+            try resetReader(startingAt: targetLocal)
             loopIndex = nextLoopIndex
         }
         currentLocalTime = targetLocal
 
-        while let sample = nextSample {
-            let localSampleTime = sample.presentationTimeStamp.seconds
-                - source.timeRange.start.seconds
-            guard localSampleTime <= targetLocal + 0.000_5 else { break }
-            currentBuffer = sample.imageBuffer
-            nextSample = output?.copyNextSampleBuffer()
+        while true {
+            if cancellation?.isRequested == true {
+                throw VideoExporterError.cancelled
+            }
+            let keepGoing = autoreleasepool { () -> Bool in
+                guard let sample = nextSample else { return false }
+                let localSampleTime = sample.presentationTimeStamp.seconds
+                    - source.timeRange.start.seconds
+                guard localSampleTime <= targetLocal + 0.000_5 else { return false }
+                currentBuffer = sample.imageBuffer
+                nextSample = output?.copyNextSampleBuffer()
+                onProgress?()
+                return true
+            }
+            if !keepGoing { break }
         }
         if currentBuffer == nil, let sample = nextSample {
             currentBuffer = sample.imageBuffer
@@ -53,15 +80,30 @@ final class ExportLoopingWallpaperVideoReader: @unchecked Sendable {
                 )
         }
         guard let currentBuffer else { return nil }
-        return VideoExporter.orientVideoFrameForDisplay(
+        let oriented = VideoExporter.orientVideoFrameForDisplay(
             CIImage(cvPixelBuffer: currentBuffer),
             preferredTransform: source.preferredTransform
         )
+        return (oriented, currentBuffer)
     }
 
-    private func resetReader() throws {
+    private func resetReader(startingAt localTime: TimeInterval) throws {
+        reader?.cancelReading()
+        reader = nil
+        output = nil
+        nextSample = nil
+        currentBuffer = nil
+
         let reader = try AVAssetReader(asset: source.asset)
-        reader.timeRange = source.timeRange
+        let preroll = max(localTime - 0.1, 0)
+        let clampedOffset = min(preroll, max(duration - 0.001, 0))
+        if clampedOffset > 0.05 {
+            let start = source.timeRange.start + CMTime(seconds: clampedOffset, preferredTimescale: 600)
+            let remaining = max(source.timeRange.end - start, CMTime(seconds: 0.001, preferredTimescale: 600))
+            reader.timeRange = CMTimeRange(start: start, duration: remaining)
+        } else {
+            reader.timeRange = source.timeRange
+        }
         let output = AVAssetReaderTrackOutput(
             track: source.track,
             outputSettings: [

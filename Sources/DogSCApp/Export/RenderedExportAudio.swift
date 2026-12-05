@@ -13,21 +13,47 @@ final class RenderedExportAudio: @unchecked Sendable {
         try await TimelinePreviewCompositionLoader.loadTrack(at: url, mediaType: .audio, role: "成片声音")
     }
 
+    private static let renderQueue = DispatchQueue(
+        label: "cn.laogou.dogsc.export-audio-render",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    private struct SendablePrepared: @unchecked Sendable {
+        let value: PreparedTimelineAudio
+    }
+
     static func prepare(media: TimelineCompositionBundle, project: RecorderProject,
                         outputRange: MediaTimeRange? = nil, normalizesLoudness: Bool = true,
                         includeExternalAudio: Bool = true, cache: AudioSourceCache = .shared,
                         isolation: isolated (any Actor)? = #isolation) async throws -> RenderedExportAudio? {
         let prepared = try await PreparedTimelineAudio.prepare(media, normalized: normalizesLoudness, cache: cache)
         guard !prepared.tracks(includeExternalAudio: includeExternalAudio).isEmpty else { return nil }
+        let preparedBox = SendablePrepared(value: prepared)
         let directory = AudioWorkspace.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("export.caf")
         let cancellation = ExportCancellationLatch()
+        let range = outputRange ?? MediaTimeRange(start: 0, duration: media.plan.outputDuration)!
         return try await withTaskCancellationHandler {
             do {
-                try renderMix(prepared: prepared, project: project, includeExternalAudio: includeExternalAudio,
-                    range: outputRange ?? MediaTimeRange(start: 0, duration: media.plan.outputDuration)!,
-                    to: url, cancellation: cancellation)
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                    renderQueue.async {
+                        do {
+                            try renderMix(
+                                prepared: preparedBox.value,
+                                project: project,
+                                includeExternalAudio: includeExternalAudio,
+                                range: range,
+                                to: url,
+                                cancellation: cancellation
+                            )
+                            continuation.resume()
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
                 try Task.checkCancellation()
                 return RenderedExportAudio(url: url, directory: directory)
             } catch {
@@ -77,29 +103,36 @@ final class RenderedExportAudio: @unchecked Sendable {
                 written += Int64(silence.frameLength)
             }
         }
-        while let sample = try samples.next(
-            cancellation: cancellation,
-            timeoutError: failure("成片混音读取超时，导出已停止。")
-        ) {
-            try Task.checkCancellation()
-            let timestamp = sample.presentationTimeStamp.seconds
-            guard timestamp.isFinite else { throw failure("成片声音时间戳无效") }
-            let start = Int64(((timestamp - range.start) * 48_000).rounded())
-            // Preserve leading/internal silence, selected-range offsets and
-            // partial first buffers instead of concatenating decoded packets.
-            try pad(to: min(max(start, 0), totalFrames))
-            let skip = max(written - start, 0)
-            let count = min(Int64(sample.numSamples) - skip, totalFrames - written)
-            guard count > 0 else { continue }
-            if buffer.frameCapacity < count {
-                buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count))!
+        while true {
+            let keepGoing = try autoreleasepool { () -> Bool in
+                guard let sample = try samples.next(
+                    cancellation: cancellation,
+                    timeoutError: failure("成片混音读取超时，导出已停止。")
+                ) else {
+                    return false
+                }
+                if cancellation.isRequested { throw VideoExporterError.cancelled }
+                let timestamp = sample.presentationTimeStamp.seconds
+                guard timestamp.isFinite else { throw failure("成片声音时间戳无效") }
+                let start = Int64(((timestamp - range.start) * 48_000).rounded())
+                // Preserve leading/internal silence, selected-range offsets and
+                // partial first buffers instead of concatenating decoded packets.
+                try pad(to: min(max(start, 0), totalFrames))
+                let skip = max(written - start, 0)
+                let count = min(Int64(sample.numSamples) - skip, totalFrames - written)
+                guard count > 0 else { return true }
+                if buffer.frameCapacity < count {
+                    buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count))!
+                }
+                buffer.frameLength = AVAudioFrameCount(count)
+                let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(sample,
+                    at: Int32(skip), frameCount: Int32(count), into: buffer.mutableAudioBufferList)
+                guard status == noErr else { throw failure("无法读取成片 PCM 声音：\(status)") }
+                try file.write(from: buffer)
+                written += count
+                return true
             }
-            buffer.frameLength = AVAudioFrameCount(count)
-            let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(sample,
-                at: Int32(skip), frameCount: Int32(count), into: buffer.mutableAudioBufferList)
-            guard status == noErr else { throw failure("无法读取成片 PCM 声音：\(status)") }
-            try file.write(from: buffer)
-            written += count
+            if !keepGoing { break }
         }
         if cancellation.isRequested { throw VideoExporterError.cancelled }
         guard samples.status == .completed else { throw samples.error ?? failure("成片混音读取未完成") }

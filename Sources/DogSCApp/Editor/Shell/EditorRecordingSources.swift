@@ -77,7 +77,7 @@ struct RecordingSourceLibraryCard: View {
         .accessibilityElement(children: .combine)
         .accessibilityAction(named: Text(appLocalized("插入到主轨")), insert)
         .task(id: url) {
-            guard let url else { return }
+            guard knownDuration == nil, let url else { return }
             if let track = try? await TimelinePreviewCompositionLoader.loadTrack(at: url, mediaType: .video, role: "录制") {
                 duration = track.timeRange.duration.seconds
             }
@@ -102,10 +102,6 @@ extension EditorStore {
             do { try replaceProject(with: updated, actionName: "重命名录制") }
             catch { reportError?(appErrorDescription(error)) }
         }
-    }
-
-    func removeRecordingSource(_ sourceID: UUID) {
-        removeProjectMedia(recordings: [sourceID])
     }
 
     /// One bin selection produces one confirmation and one undoable edit.

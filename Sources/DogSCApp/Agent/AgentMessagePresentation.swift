@@ -187,10 +187,6 @@ final class AgentMarkdownCache: @unchecked Sendable {
         return parsed
     }
 
-    func cachedBlocks(for source: String) -> [AgentMarkdownBlock]? {
-        cache.object(forKey: source as NSString)?.blocks
-    }
-
     func blocks(for source: String, store: Bool = true) -> [AgentMarkdownBlock] {
         if let hit = cache.object(forKey: source as NSString) { return hit.blocks }
         let parsed = AgentMarkdownParser.parse(source)

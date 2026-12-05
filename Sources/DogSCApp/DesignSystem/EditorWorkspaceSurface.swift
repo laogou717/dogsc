@@ -29,20 +29,6 @@ struct EditorIslandEdge<S: InsettableShape>: View {
     }
 }
 
-/// A capsule island for compact toolbars floating over the workspace.
-struct EditorCapsuleIsland: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .background(EditorTheme.panelSurface, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.group, style: .continuous))
-            .overlay { EditorIslandEdge(shape: RoundedRectangle(cornerRadius: EditorInterfaceRadius.group, style: .continuous)) }
-            .shadow(color: EditorTheme.softShadow.opacity(0.6), radius: 12, y: 4)
-    }
-}
-
-extension View {
-    func editorCapsuleIsland() -> some View { modifier(EditorCapsuleIsland()) }
-}
-
 // MARK: - Page handoff
 
 /// Timing shared by every content swap, including in-place mode changes

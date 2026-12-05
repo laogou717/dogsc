@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import RecorderCore
 
 struct RecoveryManifestInfo: Equatable, Sendable {
@@ -115,12 +116,16 @@ enum RecordingProjectNaming {
             .first { !$0.isEmpty }
     }
 
-    private static func timestamp(_ date: Date) -> String {
+    private static let timestampFormatterLock = OSAllocatedUnfairLock<DateFormatter>(initialState: {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
-        return formatter.string(from: date)
+        return formatter
+    }())
+
+    private static func timestamp(_ date: Date) -> String {
+        timestampFormatterLock.withLock { $0.string(from: date) }
     }
 }
 
@@ -319,31 +324,30 @@ extension ProjectStore {
     @MainActor
     @discardableResult
     static func synchronizeSystemRecentProjects(limit: Int = 20) -> Bool {
-        let validProjects = recentProjectURLs(limit: limit)
-        let controller = NSDocumentController.shared
-        // `NSDocumentController` may expose fewer Dock recent-document slots
-        // than DogSC keeps in its own project history (five on current macOS).
-        // Compare and publish only that visible prefix; otherwise the capped
-        // result is mistaken for a failed rebuild and the fallback republishes
-        // the list in the opposite order, leaving the oldest projects visible.
-        let publishedProjects = Array(validProjects.prefix(controller.maximumRecentDocumentCount))
         systemRecentProjectsSynchronizationToken &+= 1
         let requestedSynchronization = systemRecentProjectsSynchronizationToken
-
-        // `clearRecentDocuments` persists through LaunchServices rather than
-        // completing synchronously. Publishing the newest project in the same
-        // run-loop turn races that clear; field evidence showed exactly the
-        // first URL missing from the resulting sfl4 while the following four
-        // survived. Split clearing and publication into two phases. The token
-        // prevents an older delayed phase from overwriting a newer recency
-        // event.
-        controller.clearRecentDocuments(nil)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            guard systemRecentProjectsSynchronizationToken == requestedSynchronization else {
-                return
-            }
-            for projectURL in publishedProjects.reversed() {
-                controller.noteNewRecentDocumentURL(projectURL)
+        let maxCount = NSDocumentController.shared.maximumRecentDocumentCount
+        Task.detached(priority: .utility) {
+            let validProjects = recentProjectURLs(limit: limit)
+            let publishedProjects = Array(validProjects.prefix(maxCount))
+            await MainActor.run {
+                guard systemRecentProjectsSynchronizationToken == requestedSynchronization else {
+                    return
+                }
+                let controller = NSDocumentController.shared
+                // `clearRecentDocuments` persists through LaunchServices rather than
+                // completing synchronously. Publishing the newest project in the same
+                // run-loop turn races that clear; split clearing and publication into
+                // two phases guarded by the synchronization token.
+                controller.clearRecentDocuments(nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    guard systemRecentProjectsSynchronizationToken == requestedSynchronization else {
+                        return
+                    }
+                    for projectURL in publishedProjects.reversed() {
+                        controller.noteNewRecentDocumentURL(projectURL)
+                    }
+                }
             }
         }
         return true
@@ -379,12 +383,32 @@ extension ProjectStore {
             .map { $0 }
     }
 
+    private struct EmptySummaryClip: Decodable {}
+
+    private struct ProjectSummaryTimelineHeader: Decodable {
+        var sourceSequence: SourceSequence?
+        var zoomClips: [EmptySummaryClip]?
+        var screenMotionClips: [EmptySummaryClip]?
+        var cameraMotionClips: [EmptySummaryClip]?
+    }
+
+    private struct ProjectSummaryHeader: Decodable {
+        var version: Int?
+        var title: String?
+        var createdAt: Date?
+        var capture: CaptureConfiguration?
+        var timeline: ProjectSummaryTimelineHeader?
+    }
+
     static func projectSummary(at packageURL: URL) -> RecentProjectSummary {
         let projectURL = packageURL.appendingPathComponent("project.json")
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let data = try? Data(contentsOf: projectURL),
-              let project = try? decoder.decode(RecorderProject.self, from: data) else {
+              let header = try? decoder.decode(ProjectSummaryHeader.self, from: data),
+              let version = header.version,
+              (ProjectSchema.minimumSupportedVersion...ProjectSchema.currentVersion).contains(version),
+              let timeline = header.timeline else {
             let base = packageURL.deletingPathExtension().lastPathComponent
             return RecentProjectSummary(
                 url: packageURL,
@@ -393,11 +417,11 @@ extension ProjectStore {
                 isEdited: false
             )
         }
-        let rawTitle = project.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTitle = (header.title ?? "未命名录制").trimmingCharacters(in: .whitespacesAndNewlines)
         let hasAutomaticSourceTitle = RecordingProjectNaming.isAutomaticTitle(
             rawTitle,
-            configuration: project.capture,
-            createdAt: project.createdAt
+            configuration: header.capture ?? CaptureConfiguration(),
+            createdAt: header.createdAt ?? Date()
         )
         let hasAuthoredTitle = !rawTitle.isEmpty
             && rawTitle != "未命名录制"
@@ -405,10 +429,10 @@ extension ProjectStore {
             && !rawTitle.hasPrefix("录制-")
             && !hasAutomaticSourceTitle
         let isEdited = hasAuthoredTitle
-            || project.timeline.sourceSequence != .fullRecording
-            || !project.zoomAnimations.isEmpty
-            || !project.timeline.screenMotionClips.isEmpty
-            || !project.timeline.cameraMotionClips.isEmpty
+            || (timeline.sourceSequence ?? .fullRecording) != .fullRecording
+            || !(timeline.zoomClips ?? []).isEmpty
+            || !(timeline.screenMotionClips ?? []).isEmpty
+            || !(timeline.cameraMotionClips ?? []).isEmpty
         return RecentProjectSummary(
             url: packageURL,
             title: rawTitle.isEmpty ? packageURL.deletingPathExtension().lastPathComponent : rawTitle,
@@ -456,17 +480,6 @@ extension ProjectStore {
         paths.insert(newPath, at: 0)
         defaults.set(Array(paths.prefix(20)), forKey: recentProjectsDefaultsKey)
         scheduleSystemRecentProjectsSynchronization()
-    }
-
-    @MainActor
-    static func renamePackage(at currentURL: URL, toTitle newTitle: String) throws -> URL {
-        let destination = renamePackageDestination(at: currentURL, toTitle: newTitle)
-        guard destination.standardizedFileURL.path != currentURL.standardizedFileURL.path else {
-            return currentURL
-        }
-        try FileManager.default.moveItem(at: currentURL, to: destination)
-        recordMovedRecentProject(from: currentURL, to: destination)
-        return destination
     }
 
     static func sanitizedPackageBaseName(_ title: String?) -> String? {

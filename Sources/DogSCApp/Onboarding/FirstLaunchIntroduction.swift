@@ -464,12 +464,14 @@ final class FirstLaunchIntroduction {
         panel.animationBehavior = .none
     }
 
+    private static let blurContext = CIContext(options: [.cacheIntermediates: false])
+
     private static func defocused(_ image: CGImage) -> CGImage? {
         let source = CIImage(cgImage: image)
         let blurred = source.clampedToExtent()
             .applyingGaussianBlur(sigma: Double(image.width) * 0.05)
             .cropped(to: source.extent)
-        return CIContext(options: [.cacheIntermediates: false]).createCGImage(blurred, from: source.extent)
+        return blurContext.createCGImage(blurred, from: source.extent)
     }
 
     private static func font(size: CGFloat, weight: NSFont.Weight) -> NSFont {

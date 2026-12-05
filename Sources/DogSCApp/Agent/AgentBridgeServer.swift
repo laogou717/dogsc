@@ -4,6 +4,7 @@ import CoreImage
 import DogSCAgentProtocol
 import Foundation
 import Network
+import os
 import RecorderCore
 
 /// EDT-054: a local JSON command endpoint so AI tools (through the bundled
@@ -17,8 +18,27 @@ final class AgentBridgeServer {
 
     private(set) var port: UInt16?
     private(set) var token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    private let bridgeQueue = DispatchQueue(label: "cn.laogou.dogsc.agent-bridge", qos: .userInitiated)
+    private let bridgeState = OSAllocatedUnfairLock(initialState: BridgeTransportState())
     private var listener: NWListener?
-    private var activeConnections = 0
+    private static let previewContext = CIContext(options: [.cacheIntermediates: false])
+
+    private struct BridgeTransportState {
+        var token = ""
+        var activeConnections = 0
+    }
+
+    private struct SendableJSONBox: @unchecked Sendable {
+        let value: Any
+    }
+
+    private struct SendableParamsBox: @unchecked Sendable {
+        let value: [String: Any]
+    }
+
+    private struct SendableCIImageBox: @unchecked Sendable {
+        let value: CIImage
+    }
     private weak var store: EditorStore?
     private var playback: EditorPlaybackController?
     private var outputDuration: () -> TimeInterval = { 0 }
@@ -209,10 +229,11 @@ final class AgentBridgeServer {
     static func changes(from a: ProjectTimeline, to b: ProjectTimeline) -> [AgentChatModel.Change] {
         var out: [AgentChatModel.Change] = []
         func list<T: Identifiable & Equatable>(_ label: String, _ old: [T], _ new: [T], time: (T) -> (Double, Double)) {
-            let oldIDs = Set(old.map(\.id)), newIDs = Set(new.map(\.id))
-            let added = new.filter { !oldIDs.contains($0.id) }
+            let oldByID = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            let newIDs = Set(new.map(\.id))
+            let added = new.filter { oldByID[$0.id] == nil }
             let removed = old.filter { !newIDs.contains($0.id) }
-            let edited = new.filter { item in old.first { $0.id == item.id }.map { $0 != item } ?? false }
+            let edited = new.filter { item in oldByID[item.id].map { $0 != item } ?? false }
             var parts: [String] = []
             if added.count == 1, let one = added.first { parts.append(appLocalized("新增") + " " + span(time(one).0, time(one).1)) }
             else if added.count > 1 { parts.append(String(format: appLocalized("新增 %lld 段"), Int64(added.count))) }
@@ -317,12 +338,16 @@ final class AgentBridgeServer {
 
     private func start() {
         guard listener == nil else { return }
-        token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let nextToken = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        token = nextToken
+        bridgeState.withLock { $0.token = nextToken }
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
         guard let listener = try? NWListener(using: parameters) else { return }
+        let queue = bridgeQueue
+        let state = bridgeState
         listener.newConnectionHandler = { connection in
-            Task { @MainActor in AgentBridgeServer.shared.serve(connection) }
+            Self.serve(connection, on: queue, state: state)
         }
         listener.stateUpdateHandler = { [weak listener] state in
             Task { @MainActor in
@@ -339,7 +364,7 @@ final class AgentBridgeServer {
                 }
             }
         }
-        listener.start(queue: .main)
+        listener.start(queue: bridgeQueue)
         self.listener = listener
     }
 
@@ -361,86 +386,111 @@ final class AgentBridgeServer {
 
     // MARK: HTTP
 
-    private static let maxHTTPBodyBytes = 8 << 20
-    private static let maxConcurrentConnections = 16
+    nonisolated private static let maxHTTPBodyBytes = 8 << 20
+    nonisolated private static let maxConcurrentConnections = 16
 
-    private func serve(_ connection: NWConnection) {
-        guard activeConnections < Self.maxConcurrentConnections else {
+    private final class ConnectionLifecycle: @unchecked Sendable {
+        var cleanedUp = false
+        var activeRPC: Task<Void, Never>?
+        var readTimeout: DispatchWorkItem?
+    }
+
+    nonisolated private static func serve(
+        _ connection: NWConnection,
+        on queue: DispatchQueue,
+        state: OSAllocatedUnfairLock<BridgeTransportState>
+    ) {
+        let accepted = state.withLock { s -> Bool in
+            guard s.activeConnections < maxConcurrentConnections else { return false }
+            s.activeConnections += 1
+            return true
+        }
+        guard accepted else {
             connection.cancel()
             return
         }
-        activeConnections += 1
-        var cleanedUp = false
-        var activeRPC: Task<Void, Never>?
-        var readTimeout: Task<Void, Never>?
-        let cleanup: @MainActor () -> Void = { [weak self] in
-            guard !cleanedUp else { return }
-            cleanedUp = true
-            readTimeout?.cancel()
-            activeRPC?.cancel()
-            self?.activeConnections = max(0, (self?.activeConnections ?? 1) - 1)
+        let lifecycle = ConnectionLifecycle()
+        let cleanup: @Sendable () -> Void = {
+            dispatchPrecondition(condition: .onQueue(queue))
+            guard !lifecycle.cleanedUp else { return }
+            lifecycle.cleanedUp = true
+            lifecycle.readTimeout?.cancel()
+            lifecycle.readTimeout = nil
+            lifecycle.activeRPC?.cancel()
+            lifecycle.activeRPC = nil
+            state.withLock { $0.activeConnections = max(0, $0.activeConnections - 1) }
         }
-        connection.stateUpdateHandler = { state in
-            switch state {
+        connection.stateUpdateHandler = { connState in
+            switch connState {
             case .failed, .cancelled:
-                Task { @MainActor in cleanup() }
+                cleanup()
             default:
                 break
             }
         }
-        readTimeout = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(30))
-            guard !Task.isCancelled, activeRPC == nil else { return }
+        let timeout = DispatchWorkItem {
+            guard lifecycle.activeRPC == nil else { return }
             connection.cancel()
         }
-        connection.start(queue: .main)
-        receive(connection, buffer: Data(), onRequest: { [weak self] request in
-            readTimeout?.cancel()
-            activeRPC = Task { @MainActor [weak self] in
-                guard let self else { connection.cancel(); return }
-                let response = await self.handle(request)
-                guard !Task.isCancelled else { connection.cancel(); return }
-                connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+        lifecycle.readTimeout = timeout
+        queue.asyncAfter(deadline: .now() + 30, execute: timeout)
+        connection.start(queue: queue)
+        receive(connection, on: queue, buffer: Data(), onRequest: { request in
+            lifecycle.readTimeout?.cancel()
+            lifecycle.readTimeout = nil
+            let expectedToken = state.withLock { $0.token }
+            lifecycle.activeRPC = Task.detached(priority: .userInitiated) {
+                let response = await handleOnBackground(request, expectedToken: expectedToken)
+                guard !Task.isCancelled else {
+                    queue.async { connection.cancel() }
+                    return
+                }
+                queue.async {
+                    connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+                }
             }
         }, onBadRequest: { message in
-            readTimeout?.cancel()
-            let response = Self.http(400, ["error": message])
+            lifecycle.readTimeout?.cancel()
+            lifecycle.readTimeout = nil
+            let response = http(400, ["error": message])
             connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
         })
     }
 
-    private func receive(_ connection: NWConnection, buffer: Data,
-                         onRequest: @escaping @MainActor (Request) -> Void,
-                         onBadRequest: @escaping @MainActor (String) -> Void) {
+    nonisolated private static func receive(
+        _ connection: NWConnection,
+        on queue: DispatchQueue,
+        buffer: Data,
+        onRequest: @escaping @Sendable (Request) -> Void,
+        onBadRequest: @escaping @Sendable (String) -> Void
+    ) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, isComplete, error in
-            Task { @MainActor in
-                var buffer = buffer
-                if let data { buffer.append(data) }
-                switch Self.parse(buffer) {
-                case .complete(let request):
-                    onRequest(request)
-                case .invalid(let message):
-                    onBadRequest(message)
-                case .incomplete:
-                    if isComplete || error != nil || buffer.count > Self.maxHTTPBodyBytes + 65_536 {
-                        connection.cancel()
-                    } else {
-                        self.receive(connection, buffer: buffer, onRequest: onRequest, onBadRequest: onBadRequest)
-                    }
+            var buffer = buffer
+            if let data { buffer.append(data) }
+            switch parse(buffer) {
+            case .complete(let request):
+                onRequest(request)
+            case .invalid(let message):
+                onBadRequest(message)
+            case .incomplete:
+                if isComplete || error != nil || buffer.count > maxHTTPBodyBytes + 65_536 {
+                    connection.cancel()
+                } else {
+                    receive(connection, on: queue, buffer: buffer, onRequest: onRequest, onBadRequest: onBadRequest)
                 }
             }
         }
     }
 
-    struct Request: Equatable { let method: String; let path: String; let headers: [String: String]; let body: Data }
+    struct Request: Equatable, Sendable { let method: String; let path: String; let headers: [String: String]; let body: Data }
 
-    enum ParseResult: Equatable {
+    enum ParseResult: Equatable, Sendable {
         case incomplete
         case invalid(String)
         case complete(Request)
     }
 
-    static func parse(_ data: Data) -> ParseResult {
+    nonisolated static func parse(_ data: Data) -> ParseResult {
         guard let range = data.range(of: Data("\r\n\r\n".utf8)) else {
             return data.count > 65_536 ? .invalid("HTTP header too large.") : .incomplete
         }
@@ -472,24 +522,31 @@ final class AgentBridgeServer {
         return .complete(Request(method: String(parts[0]), path: String(parts[1]), headers: headers, body: Data(body.prefix(length))))
     }
 
-    private func handle(_ request: Request) async -> Data {
-        guard request.headers["authorization"] == "Bearer \(token)" else {
-            return Self.http(401, ["error": "unauthorized"])
+    nonisolated private static func handleOnBackground(_ request: Request, expectedToken: String) async -> Data {
+        guard request.headers["authorization"] == "Bearer \(expectedToken)" else {
+            return http(401, ["error": "unauthorized"])
         }
         guard request.method == "POST", request.path == "/rpc",
               let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
               let method = json["method"] as? String else {
-            return Self.http(400, ["error": "POST /rpc with {\"method\":…, \"params\":{…}}"])
+            return http(400, ["error": "POST /rpc with {\"method\":…, \"params\":{…}}"])
         }
-        let params = json["params"] as? [String: Any] ?? [:]
+        let paramsBox = SendableParamsBox(value: json["params"] as? [String: Any] ?? [:])
         do {
-            return Self.http(200, ["result": try await call(method, params)])
+            let result = try await invokeOnMainActor(method: method, params: paramsBox)
+            return http(200, ["result": result.value])
         } catch {
-            return Self.http(200, ["error": error.localizedDescription])
+            return http(200, ["error": error.localizedDescription])
         }
     }
 
-    private static func http(_ status: Int, _ object: Any) -> Data {
+    @MainActor
+    private static func invokeOnMainActor(method: String, params: SendableParamsBox) async throws -> SendableJSONBox {
+        let value = try await shared.call(method, params.value)
+        return SendableJSONBox(value: value)
+    }
+
+    nonisolated private static func http(_ status: Int, _ object: Any) -> Data {
         let finalStatus: Int
         let body: Data
         if JSONSerialization.isValidJSONObject(object),
@@ -1115,11 +1172,27 @@ final class AgentBridgeServer {
 
     private static let settingKeys = ["canvas", "camera", "audio", "motion", "cursorStyle", "exportSettings"]
 
+    private struct SettingsPayload: Encodable {
+        let canvas: CanvasStyle
+        let camera: CameraStyle
+        let audio: AudioStyle
+        let motion: MotionStyle
+        let cursorStyle: CursorStyle
+        let exportSettings: ExportSettings
+    }
+
     private func settingsJSON() throws -> [String: Any] {
-        let store = try editingStore()
-        let data = try JSONEncoder().encode(store.project)
-        guard let all = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
-        return all.filter { Self.settingKeys.contains($0.key) }
+        let project = try editingStore().project
+        let payload = SettingsPayload(
+            canvas: project.canvas,
+            camera: project.camera,
+            audio: project.audio,
+            motion: project.motion,
+            cursorStyle: project.cursorStyle,
+            exportSettings: project.exportSettings
+        )
+        let data = try JSONEncoder().encode(payload)
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
     private func canvasSnapshot(_ params: [String: Any]) async throws -> [String: Any] {
@@ -1153,27 +1226,30 @@ final class AgentBridgeServer {
             guard let key = source.sceneResourceKey, let url = snapshotWallpaperURL(source) else { return nil }
             return (key, url)
         })
-        let cursors = Dictionary(uniqueKeysWithValues: CursorAssetLibrary.renderAssets.compactMap { asset in
-            asset.renderSource().map { (asset.id, $0) }
-        })
+        let cursors: [CursorAssetID: CursorRenderSource] = view == "source"
+            ? [:]
+            : CursorAssetLibrary.renderSourcesByAssetID
+        let name = "preview-\(view)-\(revision.prefix(12))-\(UUID().uuidString).png"
+        let path = workspace.appendingPathComponent(name)
         let renderer = AgentCanvasSnapshot(project: project, media: prepared.composition, canvas: canvas,
             backgrounds: backgrounds, cursors: cursors, package: package)
         let task = Task.detached(priority: .userInitiated) {
-            try await renderer.render(at: time, sourceOnly: view == "source", maxDimension: maxDimension)
+            let result = try await renderer.render(at: time, sourceOnly: view == "source", maxDimension: maxDimension)
+            try Task.checkCancellation()
+            guard let png = NSBitmapImageRep(cgImage: result.image).representation(using: .png, properties: [:]) else {
+                throw BridgeError(message: "Could not encode the snapshot.")
+            }
+            try png.write(to: path, options: .atomic)
+            return result
         }
         let snapshot = try await withTaskCancellationHandler { try await task.value } onCancel: {
             renderer.cancel(); task.cancel()
         }
         try Task.checkCancellation()
         guard self.store === store, projectPackageURL() == package else {
+            try? FileManager.default.removeItem(at: path)
             throw BridgeError(message: "The open project changed during the snapshot.")
         }
-        let name = "preview-\(view)-\(revision.prefix(12))-\(UUID().uuidString).png"
-        let path = workspace.appendingPathComponent(name)
-        guard let png = NSBitmapImageRep(cgImage: snapshot.image).representation(using: .png, properties: [:]) else {
-            throw BridgeError(message: "Could not encode the snapshot.")
-        }
-        try png.write(to: path, options: .atomic)
         let screen = snapshot.scene.screen
         func point(_ value: CompositionPoint) -> [String: Double] { ["x": value.x, "y": value.y] }
         func rect(_ value: CompositionRect) -> [String: Double] {
@@ -1848,22 +1924,29 @@ final class AgentBridgeServer {
             let resolved = ProjectFiles.resolve(path)
             let times = (p["times"] as? [NSNumber])?.map(\.doubleValue) ?? [0.3, 1, 2]
             var outputs: [String] = []
-            let context = CIContext()
+            let context = Self.previewContext
             var overrides: [String: AnimationPropertyValue] = [:]
             for (key, value) in p["params"] as? [String: Any] ?? [:] {
                 if let s = value as? String { overrides[key] = s.hasPrefix("#") ? HexColor(s).map { .color($0) } ?? .string(s) : .string(s) }
                 else if let n = value as? NSNumber { overrides[key] = .number(n.doubleValue) }
             }
+            let canvas = canvasSize() ?? CGSize(width: 1920, height: 1080)
+            let scale = min(1280 / max(canvas.width, 1), 1280 / max(canvas.height, 1), 1)
+            let size = CGSize(width: (canvas.width * scale).rounded(), height: (canvas.height * scale).rounded())
+            let baseName = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
             for time in times.prefix(8) {
-                let canvas = canvasSize() ?? CGSize(width: 1920, height: 1080)
-                let scale = min(1280 / max(canvas.width, 1), 1280 / max(canvas.height, 1), 1)
-                let size = CGSize(width: (canvas.width * scale).rounded(), height: (canvas.height * scale).rounded())
-                guard let image = await HTMLMotion.image(path: resolved, properties: overrides, time: time, pixelSize: size),
-                      let cg = context.createCGImage(image, from: CGRect(origin: .zero, size: size)) else { continue }
-                // Over a checkerboard-free dark grey so transparent areas read.
-                let out = workspace.appendingPathComponent("preview-\(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)-\(String(format: "%.2f", time)).png")
-                try NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?.write(to: out)
-                outputs.append(out.path)
+                guard let image = await HTMLMotion.image(path: resolved, properties: overrides, time: time, pixelSize: size) else { continue }
+                let imageBox = SendableCIImageBox(value: image)
+                let out = workspace.appendingPathComponent("preview-\(baseName)-\(String(format: "%.2f", time)).png")
+                let wrote = try await Task.detached(priority: .userInitiated) {
+                    guard let cg = context.createCGImage(imageBox.value, from: CGRect(origin: .zero, size: size)),
+                          let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else {
+                        return false
+                    }
+                    try png.write(to: out, options: .atomic)
+                    return true
+                }.value
+                if wrote { outputs.append(out.path) }
             }
             return outputs
         case "sound.create":

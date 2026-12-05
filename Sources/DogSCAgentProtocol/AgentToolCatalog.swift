@@ -92,17 +92,6 @@ public struct AgentToolSpec: Sendable {
             "inputSchema": inputSchemaDictionary(),
         ]
     }
-
-    public func openAIToolDictionary() -> [String: Any] {
-        [
-            "type": "function",
-            "function": [
-                "name": name,
-                "description": description,
-                "parameters": inputSchemaDictionary(),
-            ] as [String: Any],
-        ]
-    }
 }
 
 public enum AgentToolCatalog {
@@ -487,9 +476,5 @@ public enum AgentToolCatalog {
 
     public static func mcpToolDictionaries() -> [[String: Any]] {
         all.map { $0.mcpToolDictionary() }
-    }
-
-    public static func openAIToolDictionaries() -> [[String: Any]] {
-        all.map { $0.openAIToolDictionary() }
     }
 }

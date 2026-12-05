@@ -306,30 +306,74 @@ extension EditorTimelineView {
         let items = multiSelection
         let primary = selectedPrimarySegmentIDs
         editorStore.cancelInteraction()
-        editorStore.beginUndoBatch()
-        defer { editorStore.endUndoBatch(actionName: appLocalized("删除所选")) }
         do {
             var timeline = editorStore.project.timeline
+            let defaultReturn = editorStore.project.motion.defaultZoomTransitionDuration
+            var zoomIDs = Set<UUID>()
+            var screenMotionIDs = Set<UUID>()
+            var cameraMotionIDs = Set<UUID>()
+            var mosaicIDs = Set<UUID>()
+            var stickerIDs = Set<UUID>()
+            var animationIDs = Set<UUID>()
+            var audioIDs = Set<UUID>()
+            var subtitleIDs = Set<UUID>()
+            var videoIDs = Set<UUID>()
             for item in items {
                 switch item {
-                case let .zoom(id): timeline.zoomClips.removeAll { $0.id == id }
-                case let .screenMotion(id): timeline = try ProjectTimelineEditing.removingScreenMotion(id: id, from: timeline)
-                case let .cameraMotion(id): timeline = try ProjectTimelineEditing.removingCameraMotion(id: id, from: timeline)
-                case let .mosaic(id): timeline.mosaicClips.removeAll { $0.id == id }
-                case let .sticker(id): timeline.stickerClips.removeAll { $0.id == id }
-                case let .animation(id): timeline.animationClips.removeAll { $0.id == id }
-                case let .audioClip(id): timeline.audioClips.removeAll { $0.id == id }
-                case let .subtitle(id): timeline.subtitleCues.removeAll { $0.id == id }
-                case let .videoClip(id): timeline.videoClips.removeAll { $0.id == id }
+                case let .zoom(id): zoomIDs.insert(id)
+                case let .screenMotion(id): screenMotionIDs.insert(id)
+                case let .cameraMotion(id): cameraMotionIDs.insert(id)
+                case let .mosaic(id): mosaicIDs.insert(id)
+                case let .sticker(id): stickerIDs.insert(id)
+                case let .animation(id): animationIDs.insert(id)
+                case let .audioClip(id): audioIDs.insert(id)
+                case let .subtitle(id): subtitleIDs.insert(id)
+                case let .videoClip(id): videoIDs.insert(id)
                 default: break
                 }
             }
+            if !zoomIDs.isEmpty {
+                let ordered = timeline.zoomClips.sorted {
+                    $0.startTime == $1.startTime ? $0.id.uuidString < $1.id.uuidString : $0.startTime < $1.startTime
+                }
+                var predecessorIDs = Set<UUID>()
+                for (idx, clip) in ordered.enumerated() where zoomIDs.contains(clip.id) {
+                    if idx > 0 { predecessorIDs.insert(ordered[idx - 1].id) }
+                }
+                var remaining = ordered.filter { !zoomIDs.contains($0.id) }
+                for idx in remaining.indices where predecessorIDs.contains(remaining[idx].id) {
+                    if remaining[idx].exitDuration <= 0.000_1 {
+                        let nextStart = idx + 1 < remaining.count ? remaining[idx + 1].startTime : .infinity
+                        let gap = max(nextStart - remaining[idx].endTime, 0)
+                        if gap > ZoomInterpolator.adjacencyTolerance {
+                            remaining[idx].exitDuration = min(defaultReturn, gap)
+                        }
+                    }
+                }
+                timeline.zoomClips = remaining
+            }
+            for id in screenMotionIDs {
+                timeline = try ProjectTimelineEditing.removingScreenMotion(
+                    id: id, from: timeline, defaultReturn: defaultReturn
+                )
+            }
+            for id in cameraMotionIDs {
+                timeline = try ProjectTimelineEditing.removingCameraMotion(
+                    id: id, from: timeline, defaultReturn: defaultReturn
+                )
+            }
+            if !mosaicIDs.isEmpty { timeline.mosaicClips.removeAll { mosaicIDs.contains($0.id) } }
+            if !stickerIDs.isEmpty { timeline.stickerClips.removeAll { stickerIDs.contains($0.id) } }
+            if !animationIDs.isEmpty { timeline.animationClips.removeAll { animationIDs.contains($0.id) } }
+            if !audioIDs.isEmpty { timeline.audioClips.removeAll { audioIDs.contains($0.id) } }
+            if !subtitleIDs.isEmpty { timeline.subtitleCues.removeAll { subtitleIDs.contains($0.id) } }
+            if !videoIDs.isEmpty { timeline.videoClips.removeAll { videoIDs.contains($0.id) } }
             if let map = timelineMap {
                 let removable = map.segments.filter { primary.contains($0.id) }.map(\.id)
                 for id in removable.prefix(max(map.segments.count - 1, 0)) {
                     timeline = try ProjectTimelineEditing.removePrimarySegment(
                         from: timeline, segmentID: id, sourceDurations: sourceDurations,
-                        defaultTransitionDuration: editorStore.project.motion.defaultZoomTransitionDuration)
+                        defaultTransitionDuration: defaultReturn)
                 }
             }
             try editorStore.replaceTimeline(with: timeline, actionName: appLocalized("删除所选"))

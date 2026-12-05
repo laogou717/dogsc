@@ -187,13 +187,6 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
         }
     }
 
-    func zoomResizeHandle(edge: ZoomResizeEdge) -> some View {
-        Capsule()
-            .fill(EditorConsole.Track.zoom.stroke)
-            .frame(width: 3, height: 14)
-            .accessibilityLabel(appLocalized(edge == .leading ? "调整动画开始" : "调整动画结束"))
-    }
-
     func zoomTrackGesture(width: CGFloat, duration: TimeInterval) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in

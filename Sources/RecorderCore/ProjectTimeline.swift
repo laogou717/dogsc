@@ -395,8 +395,24 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
     public func presentsVideo(_ clip: VideoClip, at time: TimeInterval) -> Bool {
         clip.opacity > 0 && time >= videoPresentationStart(clip) && time < clip.timing.endTime
     }
-    public var subtitleCues: [SubtitleCue]
+    public var subtitleCues: [SubtitleCue] {
+        didSet { subtitleCuesAreSorted = Self.areSortedNonOverlapping(subtitleCues) }
+    }
+    public private(set) var subtitleCuesAreSorted: Bool
     public var subtitleStyle: SubtitleStyle
+
+    private static func areSortedNonOverlapping(_ cues: [SubtitleCue]) -> Bool {
+        guard cues.count > 1 else { return true }
+        var previousEnd = cues[0].timing.endTime
+        for index in 1..<cues.count {
+            let timing = cues[index].timing
+            if timing.startTime < previousEnd - 1e-6 || timing.startTime < cues[index - 1].timing.startTime {
+                return false
+            }
+            previousEnd = timing.endTime
+        }
+        return true
+    }
     /// Project media bin (EDT-054); files are referenced, not copied.
     public var mediaAssets: [MediaAsset]
 
@@ -427,6 +443,7 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
         self.videoClips = videoClips
         videoJoinStarts = Self.videoJoinStarts(for: videoClips)
         self.subtitleCues = subtitleCues
+        subtitleCuesAreSorted = Self.areSortedNonOverlapping(subtitleCues)
         self.subtitleStyle = subtitleStyle
         self.mediaAssets = mediaAssets
     }
@@ -485,17 +502,13 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
         videoClips = try container.decodeIfPresent([VideoClip].self, forKey: .videoClips) ?? []
         videoJoinStarts = Self.videoJoinStarts(for: videoClips)
         subtitleCues = try container.decodeIfPresent([SubtitleCue].self, forKey: .subtitleCues) ?? []
+        subtitleCuesAreSorted = Self.areSortedNonOverlapping(subtitleCues)
         subtitleStyle = try container.decodeIfPresent(SubtitleStyle.self, forKey: .subtitleStyle) ?? SubtitleStyle()
         mediaAssets = try container.decodeIfPresent([MediaAsset].self, forKey: .mediaAssets) ?? []
     }
 }
 
 public extension ProjectTimeline {
-    /// Whether an inserted video plays at this output time (EDT-054).
-    func containsInsertedMedia(atOutputTime time: TimeInterval) -> Bool {
-        insertedMedia(atOutputTime: time) != nil
-    }
-
     /// The inserted video playing at this output time, if any.
     func insertedMedia(atOutputTime time: TimeInterval) -> InsertedMedia? {
         insertedPlayback(atOutputTime: time)?.media

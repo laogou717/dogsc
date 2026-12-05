@@ -396,11 +396,15 @@ private final class RecordingImportFiles {
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         if clonefile(url.path, target.path, 0) != 0 { try FileManager.default.copyItem(at: url, to: target) }
     }
+    private static let htmlDependencyRegex = try? NSRegularExpression(
+        pattern: #"[\"']([^\"'\n]+)[\"']|url\(\s*([^\s\)]+)\s*\)"#
+    )
+
     private func copyHTMLDependencies(_ url: URL, visited: Set<String>) throws {
         guard !visited.contains(url.path), ["dmhtml", "html", "htm", "css", "js", "mjs"].contains(url.pathExtension.lowercased()),
+              let expression = Self.htmlDependencyRegex,
               let text = try? String(contentsOf: url, encoding: .utf8) else { return }
         var visited = visited; visited.insert(url.path)
-        let expression = try NSRegularExpression(pattern: #"[\"']([^\"'\n]+)[\"']|url\(\s*([^\s\)]+)\s*\)"#)
         var replacements: [(NSRange, String)] = []
         for match in expression.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             let range = match.range(at: match.range(at: 1).location == NSNotFound ? 2 : 1)

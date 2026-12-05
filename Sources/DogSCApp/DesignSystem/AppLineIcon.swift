@@ -77,10 +77,6 @@ struct AppLineIcon: View {
                 p.addRoundedRect(in: CGRect(x: x, y: y, width: w, height: h), cornerSize: CGSize(width: r, height: r))
             }
             func dot(_ x: CGFloat, _ y: CGFloat) { circle(x, y, 0.35) }
-            func roundTop(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat) {
-                p.addPath(Path(roundedRect: CGRect(x: x, y: y, width: w, height: h),
-                               cornerRadii: RectangleCornerRadii(topLeading: r, bottomLeading: 0, bottomTrailing: 0, topTrailing: r)))
-            }
 
             if layer == .face || layer == .accent {
                 Self.addDetail(kind: kind, layer: layer, to: &p)

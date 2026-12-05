@@ -5,7 +5,7 @@ import SwiftUI
 extension EditorView {
     var activeScenePreset: EditorStylePreset? {
         let selectedID = scenePresetCurrentSegment?.sceneStyle?.presetID
-        let id = selectedID ?? (editorStore.project.segmentSceneStyles.isEmpty ? activeStylePresetID : nil)
+        let id = selectedID ?? (!editorStore.project.hasSegmentSceneStyles ? activeStylePresetID : nil)
         return savedStylePresets.first { $0.id == id }
     }
 

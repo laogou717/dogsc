@@ -88,7 +88,6 @@ struct EditorSettingsOverviewRow: Identifiable {
 /// current value, so the state of the project reads at a glance. Click a row
 /// to open it.
 struct EditorSettingsOverview: View {
-    @ObservedObject var editorStore: EditorStore
     let rows: [EditorSettingsOverviewRow]
     let open: (EditorSettingsPage) -> Void
 

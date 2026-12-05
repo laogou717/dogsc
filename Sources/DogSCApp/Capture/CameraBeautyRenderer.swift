@@ -19,6 +19,45 @@ enum CameraBeautyRenderer {
         /// the forehead arch and neck bridge when the speaker tilts their head.
         var roll: Double = 0
         var opacity: Double = 1
+
+        /// Sub-pixel equivalence in the 320px mask raster space (~0.5 px) so
+        /// stabilized exponential tails reuse the cached face mask instead of
+        /// re-rasterizing CPU bitmaps every frame.
+        func isMaskEquivalent(to other: FaceRegion, tolerance: Double = 0.0015) -> Bool {
+            func close(_ a: Double, _ b: Double, _ tol: Double = tolerance) -> Bool {
+                abs(a - b) <= tol
+            }
+            func closeRect(_ a: CGRect, _ b: CGRect) -> Bool {
+                if a.isNull && b.isNull { return true }
+                if a.isNull != b.isNull { return false }
+                return close(a.origin.x, b.origin.x)
+                    && close(a.origin.y, b.origin.y)
+                    && close(a.size.width, b.size.width)
+                    && close(a.size.height, b.size.height)
+            }
+            func closePoints(_ a: [CGPoint], _ b: [CGPoint]) -> Bool {
+                guard a.count == b.count else { return false }
+                for idx in a.indices {
+                    if !close(a[idx].x, b[idx].x) || !close(a[idx].y, b[idx].y) { return false }
+                }
+                return true
+            }
+            guard closeRect(bounds, other.bounds),
+                  close(roll, other.roll, 0.01),
+                  close(opacity, other.opacity, 0.01),
+                  protectedRegions.count == other.protectedRegions.count,
+                  protectedPolygons.count == other.protectedPolygons.count,
+                  closePoints(contourPoints, other.contourPoints) else {
+                return false
+            }
+            for idx in protectedRegions.indices {
+                if !closeRect(protectedRegions[idx], other.protectedRegions[idx]) { return false }
+            }
+            for idx in protectedPolygons.indices {
+                if !closePoints(protectedPolygons[idx], other.protectedPolygons[idx]) { return false }
+            }
+            return true
+        }
     }
 
     private final class FaceMasks: @unchecked Sendable {

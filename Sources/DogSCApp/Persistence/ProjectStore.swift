@@ -263,7 +263,10 @@ enum ProjectStore {
         let stagedURL = session.packageURL.appendingPathComponent(
             ".project-save-\(UUID().uuidString).json.tmp"
         )
-        try data.write(to: stagedURL, options: .atomic)
+        // `stagedURL` is a private per-save temp file published atomically by
+        // `commitStagedProject` via `replaceItemAt`, so a second `.atomic` temp
+        // rename here is redundant I/O.
+        try data.write(to: stagedURL)
         return stagedURL
     }
 

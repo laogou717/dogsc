@@ -960,8 +960,7 @@ struct ExportSheet: View {
 
     private var preparedMixHasAudio: Bool {
         guard let composition = mediaSession.prepared?.composition else { return false }
-        return composition.systemAudioTrack != nil
-            || composition.microphoneAudioTrack != nil
+        return !composition.mixedAudioTracks.isEmpty
     }
 
     private var frameRateBinding: Binding<OutputFrameRate> {

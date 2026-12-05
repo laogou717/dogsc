@@ -655,7 +655,7 @@ extension ProjectTimelineEditing {
 
         var normalized: [ZoomAnimationClip] = []
         for clip in translated {
-            if var previous = normalized.popLast() {
+            while var previous = normalized.popLast() {
                 if previous.endTime > clip.startTime {
                     previous.endTime = max(clip.startTime, previous.startTime)
                     previous.enterDuration = min(previous.enterDuration, previous.duration)
@@ -666,6 +666,7 @@ extension ProjectTimelineEditing {
                         previous.exitDuration = min(previous.exitDuration, gap)
                     }
                     normalized.append(previous)
+                    break
                 }
             }
             normalized.append(clip)
@@ -679,31 +680,9 @@ extension ProjectTimelineEditing {
         newStarts: [UUID: TimeInterval],
         outputDuration: TimeInterval
     ) -> [ScreenMotionClip] {
-        var translated = clips.compactMap { clip -> ScreenMotionClip? in
-            let delta = reorderedOutputOffset(
-                at: clip.timing.startTime,
-                oldMap: oldMap,
-                newStarts: newStarts
-            )
-            var moved = clip
-            moved.timing.startTime = min(
-                max(clip.timing.startTime + delta, 0),
-                outputDuration
-            )
-            moved.timing.duration = min(
-                clip.timing.duration,
-                max(outputDuration - moved.timing.startTime, 0)
-            )
-            moved.timing.leadInDuration = min(
-                moved.timing.leadInDuration,
-                moved.timing.duration
-            )
-            moved.timing.returnDuration = min(
-                moved.timing.returnDuration,
-                max(outputDuration - moved.timing.endTime, 0)
-            )
-            return moved.timing.duration > epsilon ? moved : nil
-        }
+        var translated = remapTransitionClips(
+            clips, timing: \.timing, oldMap: oldMap, newStarts: newStarts, outputDuration: outputDuration
+        )
         sortScreenMotion(&translated)
         return normalizedScreenMotionSequence(translated)
     }
@@ -714,92 +693,70 @@ extension ProjectTimelineEditing {
         newStarts: [UUID: TimeInterval],
         outputDuration: TimeInterval
     ) -> [CameraMotionClip] {
-        var translated = clips.compactMap { clip -> CameraMotionClip? in
+        var translated = remapTransitionClips(
+            clips, timing: \.timing, oldMap: oldMap, newStarts: newStarts, outputDuration: outputDuration
+        )
+        sortCameraMotion(&translated)
+        return normalizedCameraMotionSequence(translated)
+    }
+
+    private static func remapTransitionClips<Clip>(
+        _ clips: [Clip],
+        timing: WritableKeyPath<Clip, TransitionTiming>,
+        oldMap: TimelineMap,
+        newStarts: [UUID: TimeInterval],
+        outputDuration: TimeInterval
+    ) -> [Clip] {
+        clips.compactMap { clip in
+            var moved = clip
+            var t = clip[keyPath: timing]
             let delta = reorderedOutputOffset(
-                at: clip.timing.startTime,
+                at: t.startTime,
                 oldMap: oldMap,
                 newStarts: newStarts
             )
-            var moved = clip
-            moved.timing.startTime = min(
-                max(clip.timing.startTime + delta, 0),
-                outputDuration
-            )
-            moved.timing.duration = min(
-                clip.timing.duration,
-                max(outputDuration - moved.timing.startTime, 0)
-            )
-            moved.timing.leadInDuration = min(
-                moved.timing.leadInDuration,
-                moved.timing.duration
-            )
-            moved.timing.returnDuration = min(
-                moved.timing.returnDuration,
-                max(outputDuration - moved.timing.endTime, 0)
-            )
-            return moved.timing.duration > epsilon ? moved : nil
+            t.startTime = min(max(t.startTime + delta, 0), outputDuration)
+            t.duration = min(t.duration, max(outputDuration - t.startTime, 0))
+            t.leadInDuration = min(t.leadInDuration, t.duration)
+            t.returnDuration = min(t.returnDuration, max(outputDuration - t.endTime, 0))
+            moved[keyPath: timing] = t
+            return t.duration > epsilon ? moved : nil
         }
-        sortCameraMotion(&translated)
-        return normalizedCameraMotionSequence(translated)
     }
 
     static func normalizedScreenMotionSequence(
         _ clips: [ScreenMotionClip]
     ) -> [ScreenMotionClip] {
-        var normalized: [ScreenMotionClip] = []
-        for clip in clips {
-            if var previous = normalized.popLast() {
-                if previous.timing.endTime > clip.timing.startTime {
-                    previous.timing.duration = max(
-                        clip.timing.startTime - previous.timing.startTime,
-                        0
-                    )
-                    previous.timing.leadInDuration = min(
-                        previous.timing.leadInDuration,
-                        previous.timing.duration
-                    )
-                }
-                if previous.timing.duration > epsilon {
-                    let gap = max(clip.timing.startTime - previous.timing.endTime, 0)
-                    if gap > ZoomInterpolator.adjacencyTolerance {
-                        previous.timing.returnDuration = min(
-                            previous.timing.returnDuration,
-                            gap
-                        )
-                    }
-                    normalized.append(previous)
-                }
-            }
-            normalized.append(clip)
-        }
-        return normalized
+        normalizedTransitionSequence(clips, timing: \.timing)
     }
 
     static func normalizedCameraMotionSequence(
         _ clips: [CameraMotionClip]
     ) -> [CameraMotionClip] {
-        var normalized: [CameraMotionClip] = []
+        normalizedTransitionSequence(clips, timing: \.timing)
+    }
+
+    private static func normalizedTransitionSequence<Clip>(
+        _ clips: [Clip],
+        timing: WritableKeyPath<Clip, TransitionTiming>
+    ) -> [Clip] {
+        var normalized: [Clip] = []
         for clip in clips {
-            if var previous = normalized.popLast() {
-                if previous.timing.endTime > clip.timing.startTime {
-                    previous.timing.duration = max(
-                        clip.timing.startTime - previous.timing.startTime,
-                        0
-                    )
-                    previous.timing.leadInDuration = min(
-                        previous.timing.leadInDuration,
-                        previous.timing.duration
-                    )
+            let clipStart = clip[keyPath: timing].startTime
+            while var previous = normalized.popLast() {
+                var prevTiming = previous[keyPath: timing]
+                if prevTiming.endTime > clipStart {
+                    prevTiming.duration = max(clipStart - prevTiming.startTime, 0)
+                    prevTiming.leadInDuration = min(prevTiming.leadInDuration, prevTiming.duration)
                 }
-                if previous.timing.duration > epsilon {
-                    let gap = max(clip.timing.startTime - previous.timing.endTime, 0)
+                if prevTiming.duration > epsilon {
+                    let gap = max(clipStart - prevTiming.endTime, 0)
                     if gap > ZoomInterpolator.adjacencyTolerance {
-                        previous.timing.returnDuration = min(
-                            previous.timing.returnDuration,
-                            gap
-                        )
+                        prevTiming.returnDuration = min(prevTiming.returnDuration, gap)
                     }
+                    previous[keyPath: timing] = prevTiming
                     normalized.append(previous)
+                    break
                 }
             }
             normalized.append(clip)

@@ -405,18 +405,6 @@ extension AppModel {
         return size.int64Value > 0
     }
 
-    func isUsableVideoFile(_ url: URL) async -> Bool {
-        guard isNonemptyFile(url) else { return false }
-        let asset = AVURLAsset(url: url)
-        do {
-            let tracks = try await asset.loadTracks(withMediaType: .video)
-            let duration = try await asset.load(.duration)
-            return !tracks.isEmpty && duration.isNumeric && duration.seconds > 0.01
-        } catch {
-            return false
-        }
-    }
-
     func chooseProjectSaveDestination() async -> URL? {
         guard let sessionURL = currentSession?.packageURL else { return nil }
         let name = sanitizedProjectFilename(project.title) + ".dogscproject"
@@ -892,17 +880,6 @@ extension AppModel {
         resetTransientRecordingState()
         refreshRecentProjects()
         return true
-    }
-
-    func zoomAnimationsClippedToRecording(
-        _ animations: [ZoomAnimationClip],
-        recordingURL: URL?
-    ) async -> [ZoomAnimationClip] {
-        guard let recordingURL,
-              let duration = try? await AVURLAsset(url: recordingURL).load(.duration).seconds,
-              duration.isFinite,
-              duration > 0 else { return animations }
-        return AutoZoomPlanner.clipped(animations, to: duration)
     }
 
     func handleUnexpectedCaptureStop(runID: RecordingRunID, error: any Error) {

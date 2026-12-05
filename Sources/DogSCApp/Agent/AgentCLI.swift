@@ -63,10 +63,6 @@ enum AgentCLI {
         cache.withLock { $0[name] }
     }
 
-    static func cachedVersion(for name: String) -> String? {
-        cachedInstallation(for: name)?.version
-    }
-
     static func invalidateCache(for name: String? = nil) {
         cache.withLock {
             if let name { $0[name] = nil }
@@ -287,108 +283,76 @@ enum AgentCLI {
     }
 
     /// Executes an install/update shell command directly in-app with no Terminal
-    /// window required, streaming cleaned single-line progress updates.
+    /// window required, streaming cleaned single-line progress updates through
+    /// `AgentCLICommand`'s race-free serial reader.
     static func runShellCommand(
         _ command: String,
         timeout: TimeInterval = 180,
         onLine: @escaping @Sendable (String) -> Void
     ) async -> (status: Int32, lastLine: String) {
         await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let task = Process()
-                task.executableURL = URL(fileURLWithPath: "/bin/zsh")
-                task.arguments = ["-lc", command]
-                var env = ProcessInfo.processInfo.environment
-                env["PATH"] = searchPath
-                env["TERM"] = "dumb"
-                env["NO_COLOR"] = "1"
-                task.environment = env
-                task.standardInput = FileHandle.nullDevice
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            task.arguments = ["-lc", command]
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = searchPath
+            env["TERM"] = "dumb"
+            env["NO_COLOR"] = "1"
+            task.environment = env
+            task.standardInput = FileHandle.nullDevice
 
-                let pipe = Pipe()
-                task.standardOutput = pipe
-                task.standardError = pipe
+            let state = OSAllocatedUnfairLock(initialState: (buffer: Data(), lastLine: "", finished: false))
+            let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+            timer.schedule(deadline: .now() + timeout)
+            timer.setEventHandler {
+                AgentProcessCancellation.request(task)
+            }
 
-                let state = OSAllocatedUnfairLock(initialState: (buffer: Data(), lastLine: "", finished: false))
-                let finishOnce: @Sendable (Int32) -> Void = { code in
-                    let result: (shouldResume: Bool, lastLine: String) = state.withLock { s in
-                        guard !s.finished else { return (false, s.lastLine) }
-                        s.finished = true
-                        if !s.buffer.isEmpty, let tail = String(data: s.buffer, encoding: .utf8) {
-                            let cleaned = stripANSI(tail).trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !cleaned.isEmpty { s.lastLine = cleaned }
-                            s.buffer.removeAll()
-                        }
-                        return (true, s.lastLine)
+            let finishOnce: @Sendable (Int32) -> Void = { code in
+                timer.cancel()
+                let result: (shouldResume: Bool, lastLine: String) = state.withLock { s in
+                    guard !s.finished else { return (false, s.lastLine) }
+                    s.finished = true
+                    if !s.buffer.isEmpty {
+                        let tail = String(decoding: s.buffer, as: UTF8.self)
+                        let cleaned = stripANSI(tail).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !cleaned.isEmpty { s.lastLine = cleaned }
+                        s.buffer.removeAll()
                     }
-                    pipe.fileHandleForReading.readabilityHandler = nil
-                    try? pipe.fileHandleForReading.close()
-                    if result.shouldResume {
-                        continuation.resume(returning: (code, result.lastLine))
-                    }
+                    return (true, s.lastLine)
                 }
+                if result.shouldResume {
+                    continuation.resume(returning: (code, result.lastLine))
+                }
+            }
 
-                pipe.fileHandleForReading.readabilityHandler = { handle in
-                    let chunk = handle.availableData
-                    guard !chunk.isEmpty else {
-                        handle.readabilityHandler = nil
-                        return
-                    }
-                    let lines: [String] = state.withLock { s in
+            do {
+                try AgentCLICommand.start(task, mergesStandardError: true, consume: { chunk in
+                    let latestLine: String? = state.withLock { s in
                         s.buffer.append(chunk)
-                        guard let raw = String(data: s.buffer, encoding: .utf8) else { return [] }
+                        guard let raw = String(data: s.buffer, encoding: .utf8) else { return nil }
                         let normalized = stripANSI(raw)
                         var parts = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
                         let remainder = parts.popLast() ?? ""
                         s.buffer = Data(remainder.utf8)
-                        var emitted: [String] = []
+                        var latest: String?
                         for part in parts {
                             let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
                             if !trimmed.isEmpty {
                                 s.lastLine = trimmed
-                                emitted.append(trimmed)
+                                latest = trimmed
                             }
                         }
-                        return emitted
+                        return latest
                     }
-                    if let latest = lines.last {
-                        onLine(latest)
-                    }
-                }
-
-                let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-                timer.schedule(deadline: .now() + timeout)
-                timer.setEventHandler {
-                    if task.isRunning { task.terminate() }
-                }
-
-                task.terminationHandler = { process in
-                    timer.cancel()
-                    // Drain any remaining bytes buffered in the pipe before finishing.
-                    let remaining = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
-                    if !remaining.isEmpty {
-                        state.withLock { s in
-                            s.buffer.append(remaining)
-                            if let raw = String(data: s.buffer, encoding: .utf8) {
-                                let lines = stripANSI(raw).split(separator: "\n").map {
-                                    $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                                }.filter { !$0.isEmpty }
-                                if let last = lines.last { s.lastLine = last }
-                            }
-                            s.buffer.removeAll()
-                        }
-                    }
+                    if let latestLine { onLine(latestLine) }
+                }, finished: { process in
                     finishOnce(process.terminationStatus)
-                }
-
-                do {
-                    try task.run()
-                    timer.resume()
-                } catch {
-                    timer.cancel()
-                    state.withLock { $0.lastLine = error.localizedDescription }
-                    finishOnce(-1)
-                }
+                })
+                timer.resume()
+            } catch {
+                state.withLock { $0.lastLine = error.localizedDescription }
+                finishOnce(-1)
             }
         }
     }
@@ -439,12 +403,6 @@ final class AgentCLIStatusStore: ObservableObject {
 
     func actionState(for executable: String) -> ActionState {
         actionStates[executable] ?? .idle
-    }
-
-    func clearFailure(for executable: String) {
-        if case .failed = actionStates[executable] {
-            actionStates[executable] = .idle
-        }
     }
 
     /// Refreshes local installations (and optionally queries remote registries

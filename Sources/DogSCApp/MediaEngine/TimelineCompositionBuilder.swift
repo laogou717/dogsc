@@ -319,16 +319,6 @@ enum TimelineCompositionBuilder {
         }
     }
 
-    /// Camera-only timing rebuild used by the interactive sync editor. It
-    /// reuses the already loaded source track and leaves the audio-bearing
-    /// primary composition untouched.
-    @available(*, deprecated, message: "Use buildCamera(plan:sources:) with source-scoped camera tracks.")
-    static func buildCamera(plan: TimelineMediaPlan?, source: EditorPreparedCameraSource?) throws -> TimelineCameraComposition? {
-        let sources = source.map { [RecordingSource.primaryID: LoadedTimelineTrack(asset: $0.asset,
-            track: $0.track, timeRange: $0.timeRange, preferredTransform: $0.preferredTransform, displaySize: nil)] } ?? [:]
-        return try buildCamera(plan: plan, sources: sources)
-    }
-
     static func buildCamera(plan: TimelineMediaPlan?, sources: [UUID: LoadedTimelineTrack]) throws -> TimelineCameraComposition? {
         guard let plan, !plan.slices.isEmpty, !sources.isEmpty else { return nil }
         let composition = AVMutableComposition()
@@ -659,7 +649,8 @@ enum TimelinePreviewCompositionLoader {
         guard let screenURL, FileManager.default.fileExists(atPath: screenURL.path) else {
             throw TimelinePreviewMediaError.missingPrimaryRecording
         }
-        let screen = try await loadTrack(at: screenURL, mediaType: .video, role: "主录屏")
+        let screenAsset = AVURLAsset(url: screenURL)
+        let screen = try await loadTrack(from: screenAsset, mediaType: .video, role: "主录屏")
         func declared(_ url: URL?, reference: ProjectMediaReference?, needed: Bool, role: String) throws -> URL? {
             guard needed, reference != nil else { return nil }
             guard let url, FileManager.default.fileExists(atPath: url.path) else { throw TimelinePreviewMediaError.missingDeclaredMedia(role) }
@@ -667,7 +658,7 @@ enum TimelinePreviewCompositionLoader {
         }
         let cameraURL = try declared(cameraURL, reference: manifest?.camera, needed: needsCamera, role: "摄像头")
         let microphoneURL = try declared(microphoneURL, reference: manifest?.microphone, needed: needsMicrophone, role: "麦克风")
-        async let systemAudioTask = needsSystemAudio ? loadOptionalTrack(at: screenURL, mediaType: .audio, role: "系统声音") : nil
+        async let systemAudioTask = needsSystemAudio ? loadOptionalTrack(from: screenAsset, mediaType: .audio, role: "系统声音") : nil
         let cameraIsPrimary = cameraURL?.standardizedFileURL == screenURL.standardizedFileURL
         async let cameraTask = loadTrackIfPresent(at: cameraIsPrimary ? nil : cameraURL, mediaType: .video, role: "摄像头")
         async let microphoneTask = loadTrackIfPresent(at: microphoneURL, mediaType: .audio, role: "麦克风")
@@ -685,29 +676,18 @@ enum TimelinePreviewCompositionLoader {
         mediaType: AVMediaType,
         role: String
     ) async throws -> LoadedTimelineTrack {
-        let asset = AVURLAsset(url: url)
-        guard let track = try await asset.loadTracks(withMediaType: mediaType).first else {
+        try await loadTrack(from: AVURLAsset(url: url), mediaType: mediaType, role: role)
+    }
+
+    private static func loadTrack(
+        from asset: AVURLAsset,
+        mediaType: AVMediaType,
+        role: String
+    ) async throws -> LoadedTimelineTrack {
+        guard let loaded = try await loadTrack(from: asset, mediaType: mediaType, role: role, required: true) else {
             throw TimelinePreviewMediaError.missingTrack(role)
         }
-        guard let timeRange = try? await track.load(.timeRange),
-              mediaRange(timeRange) != nil else {
-            throw TimelinePreviewMediaError.invalidTrackRange(role)
-        }
-        let preferredTransform = mediaType == .video
-            ? ((try? await track.load(.preferredTransform)) ?? .identity)
-            : .identity
-        let displaySize = await displayedSize(
-            for: track,
-            mediaType: mediaType,
-            preferredTransform: preferredTransform
-        )
-        return LoadedTimelineTrack(
-            asset: asset,
-            track: track,
-            timeRange: timeRange,
-            preferredTransform: preferredTransform,
-            displaySize: displaySize
-        )
+        return loaded
     }
 
     private static func loadTrackIfPresent(
@@ -729,26 +709,46 @@ enum TimelinePreviewCompositionLoader {
     }
 
     private static func loadOptionalTrack(
-        at url: URL,
+        from asset: AVURLAsset,
         mediaType: AVMediaType,
         role: String
     ) async throws -> LoadedTimelineTrack? {
-        let asset = AVURLAsset(url: url)
+        try await loadTrack(from: asset, mediaType: mediaType, role: role, required: false)
+    }
+
+    private static func loadTrack(
+        from asset: AVURLAsset,
+        mediaType: AVMediaType,
+        role: String,
+        required: Bool
+    ) async throws -> LoadedTimelineTrack? {
         guard let track = try await asset.loadTracks(withMediaType: mediaType).first else {
+            if required { throw TimelinePreviewMediaError.missingTrack(role) }
             return nil
         }
-        guard let timeRange = try? await track.load(.timeRange),
-              mediaRange(timeRange) != nil else {
-            throw TimelinePreviewMediaError.invalidTrackRange(role)
+        let timeRange: CMTimeRange
+        let preferredTransform: CGAffineTransform
+        let displaySize: CGSize?
+        if mediaType == .video {
+            guard let (loadedRange, loadedTransform, loadedNaturalSize) = try? await track.load(
+                .timeRange, .preferredTransform, .naturalSize
+            ), mediaRange(loadedRange) != nil else {
+                throw TimelinePreviewMediaError.invalidTrackRange(role)
+            }
+            timeRange = loadedRange
+            preferredTransform = loadedTransform
+            let transformed = CGRect(origin: .zero, size: loadedNaturalSize).applying(loadedTransform)
+            let w = abs(transformed.width), h = abs(transformed.height)
+            displaySize = (w.isFinite && h.isFinite && w > 0 && h > 0) ? CGSize(width: w, height: h) : nil
+        } else {
+            guard let loadedRange = try? await track.load(.timeRange),
+                  mediaRange(loadedRange) != nil else {
+                throw TimelinePreviewMediaError.invalidTrackRange(role)
+            }
+            timeRange = loadedRange
+            preferredTransform = .identity
+            displaySize = nil
         }
-        let preferredTransform = mediaType == .video
-            ? ((try? await track.load(.preferredTransform)) ?? .identity)
-            : .identity
-        let displaySize = await displayedSize(
-            for: track,
-            mediaType: mediaType,
-            preferredTransform: preferredTransform
-        )
         return LoadedTimelineTrack(
             asset: asset,
             track: track,

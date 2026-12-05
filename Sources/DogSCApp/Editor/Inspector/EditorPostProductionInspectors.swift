@@ -274,8 +274,7 @@ extension EditorStore {
         let fileDuration = try await OverlayVideoSource.end(of: asset.url)
         var aspect = 9.0 / 16.0
         if let track = try? await asset.loadTracks(withMediaType: .video).first,
-           let size = try? await track.load(.naturalSize),
-           let transform = try? await track.load(.preferredTransform) {
+           let (size, transform) = try? await track.load(.naturalSize, .preferredTransform) {
             let rect = CGRect(origin: .zero, size: size).applying(transform)
             if rect.width > 0 { aspect = abs(rect.height) / abs(rect.width) }
         }
@@ -465,9 +464,26 @@ extension EditorStore {
         AppFilePanel.open(configure: { panel in
             panel.allowedContentTypes = [UTType(filenameExtension: "srt") ?? .plainText]
         }) { urls in
-            guard let url = urls?.first,
-                  let text = try? String(contentsOf: url, encoding: .utf8) else { return }
-            try? self.replaceSubtitles(SubtitleSRT.decode(text), actionName: "导入字幕")
+            guard let url = urls?.first else { return }
+            Task { @MainActor in
+                do {
+                    let text = try await Task.detached(priority: .userInitiated) { () -> String in
+                        if let utf8 = try? String(contentsOf: url, encoding: .utf8) {
+                            return utf8
+                        }
+                        var usedEncoding: String.Encoding = .utf8
+                        return try String(contentsOf: url, usedEncoding: &usedEncoding)
+                    }.value
+                    let cues = SubtitleSRT.decode(text)
+                    guard !cues.isEmpty else {
+                        self.reportError?(appLocalized("未在 SRT 文件中解析出有效字幕。"))
+                        return
+                    }
+                    try self.replaceSubtitles(cues, actionName: "导入字幕")
+                } catch {
+                    self.reportError?(error.localizedDescription)
+                }
+            }
         }
     }
 
@@ -479,10 +495,20 @@ extension EditorStore {
                 panel.allowedContentTypes = [UTType(filenameExtension: "srt") ?? .plainText]
                 panel.nameFieldStringValue = "\(title).srt"
             }) else { return }
-            try? SubtitleSRT.encode(cues).write(to: url, atomically: true, encoding: .utf8)
-            if cues.contains(where: { $0.secondaryText?.isEmpty == false }) {
-                let second = url.deletingPathExtension().appendingPathExtension("secondary.srt")
-                try? SubtitleSRT.encode(cues, secondary: true).write(to: second, atomically: true, encoding: .utf8)
+            let primaryContent = SubtitleSRT.encode(cues)
+            let secondaryContent: String? = cues.contains(where: { $0.secondaryText?.isEmpty == false })
+                ? SubtitleSRT.encode(cues, secondary: true)
+                : nil
+            let secondaryURL = url.deletingPathExtension().appendingPathExtension("secondary.srt")
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try primaryContent.write(to: url, atomically: true, encoding: .utf8)
+                    if let secondaryContent {
+                        try secondaryContent.write(to: secondaryURL, atomically: true, encoding: .utf8)
+                    }
+                }.value
+            } catch {
+                self.reportError?(error.localizedDescription)
             }
         }
     }
@@ -1167,7 +1193,7 @@ enum StillVideoMaker {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let output = folder.appendingPathComponent("image-clock-" + UUID().uuidString.prefix(8) + ".mov")
         do {
-            try await write(to: output, width: 16, height: 16, fps: 1, duration: duration) { context, _ in
+            try await writeConstantFrame(to: output, width: 16, height: 16, fps: 1, duration: duration) { context in
                 context.setFillColor(CGColor(gray: 0, alpha: 1))
                 context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
             }
@@ -1183,9 +1209,9 @@ enum StillVideoMaker {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let output = folder.appendingPathComponent("black-" + UUID().uuidString.prefix(6) + ".mov")
         do {
-            try await write(to: output, width: 1920, height: 1080, fps: 5, duration: duration) { context, _ in
+            try await writeConstantFrame(to: output, width: 64, height: 64, fps: 1, duration: duration) { context in
                 context.setFillColor(color)
-                context.fill(CGRect(x: 0, y: 0, width: 1920, height: 1080))
+                context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
             }
             return output
         } catch {
@@ -1194,31 +1220,67 @@ enum StillVideoMaker {
         }
     }
 
-    /// Joins the rendered picture with its soundtrack into one file, so the
-    /// clip's sound moves, trims and deletes with it on the main track.
-    private static func mux(video: URL, audio: URL, duration: TimeInterval, to output: URL) async throws {
-        let composition = AVMutableComposition()
-        let range = CMTimeRange(start: .zero, duration: CMTime(seconds: duration, preferredTimescale: 600))
-        let videoAsset = AVURLAsset(url: video), audioAsset = AVURLAsset(url: audio)
-        if let track = try await videoAsset.loadTracks(withMediaType: .video).first,
-           let destination = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
-            try destination.insertTimeRange(range, of: track, at: .zero)
+    /// Writes a constant-frame H.264 file by rendering a single pooled pixel
+    /// buffer once and reusing it read-only for every timestamp.
+    private static func writeConstantFrame(
+        to output: URL,
+        width: Int,
+        height: Int,
+        fps: Int32,
+        duration: TimeInterval,
+        codec: AVVideoCodecType = .h264,
+        draw: (CGContext) -> Void
+    ) async throws {
+        let writer = try AVAssetWriter(outputURL: output, fileType: .mov)
+        defer { if writer.status == .writing { writer.cancelWriting() } }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height,
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+        ])
+        guard writer.canAdd(input) else { throw CocoaError(.fileWriteUnknown) }
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+        writer.startSession(atSourceTime: .zero)
+
+        var buffer: CVPixelBuffer?
+        if let pool = adaptor.pixelBufferPool {
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+        } else {
+            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
         }
-        if let track = try await audioAsset.loadTracks(withMediaType: .audio).first,
-           let destination = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-            let audioDuration = try await audioAsset.load(.duration)
-            try destination.insertTimeRange(CMTimeRange(start: .zero, duration: min(audioDuration, range.duration)), of: track, at: .zero)
+        guard let sharedBuffer = buffer else { throw CocoaError(.fileWriteUnknown) }
+        CVPixelBufferLockBaseAddress(sharedBuffer, [])
+        if let context = CGContext(data: CVPixelBufferGetBaseAddress(sharedBuffer), width: width, height: height,
+                                   bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(sharedBuffer),
+                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
+            draw(context)
         }
-        guard let export = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else {
-            throw CocoaError(.fileWriteUnknown)
+        CVPixelBufferUnlockBaseAddress(sharedBuffer, [])
+
+        let frames = max(Int((duration * Double(fps)).rounded(.up)), 1)
+        for frame in 0...frames {
+            try Task.checkCancellation()
+            while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            guard adaptor.append(sharedBuffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: fps)) else {
+                throw writer.error ?? CocoaError(.fileWriteUnknown)
+            }
         }
-        try? FileManager.default.removeItem(at: output)
-        try await export.export(to: output, as: .mov)
+        input.markAsFinished()
+        await writer.finishWriting()
+        try Task.checkCancellation()
+        guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
     }
 
     /// One H.264 file, drawing each frame with `draw` (time in seconds).
     static func write(to output: URL, width: Int, height: Int, fps: Int32, duration: TimeInterval,
-                              codec: AVVideoCodecType = .h264, draw: (CGContext, Double) -> Void) async throws {
+                      codec: AVVideoCodecType = .h264, draw: (CGContext, Double) -> Void) async throws {
         let writer = try AVAssetWriter(outputURL: output, fileType: .mov)
         defer { if writer.status == .writing { writer.cancelWriting() } }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -1233,25 +1295,32 @@ enum StillVideoMaker {
         guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
         writer.startSession(atSourceTime: .zero)
         let frames = max(Int((duration * Double(fps)).rounded(.up)), 1)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         for frame in 0...frames {
             try Task.checkCancellation()
-            var buffer: CVPixelBuffer?
-            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
-            guard let buffer else { throw CocoaError(.fileWriteUnknown) }
-            CVPixelBufferLockBaseAddress(buffer, [])
-            if let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height,
-                                       bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                       bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
-                draw(context, Double(frame) / Double(fps))
-            }
-            CVPixelBufferUnlockBaseAddress(buffer, [])
             while !input.isReadyForMoreMediaData {
                 guard writer.status == .writing else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
                 try await Task.sleep(for: .milliseconds(2))
             }
-            guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: fps)) else {
-                throw writer.error ?? CocoaError(.fileWriteUnknown)
+            try autoreleasepool {
+                var buffer: CVPixelBuffer?
+                if let pool = adaptor.pixelBufferPool {
+                    CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+                } else {
+                    CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
+                }
+                guard let buffer else { throw CocoaError(.fileWriteUnknown) }
+                CVPixelBufferLockBaseAddress(buffer, [])
+                if let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height,
+                                           bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                           space: colorSpace, bitmapInfo: bitmapInfo) {
+                    draw(context, Double(frame) / Double(fps))
+                }
+                CVPixelBufferUnlockBaseAddress(buffer, [])
+                guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: fps)) else {
+                    throw writer.error ?? CocoaError(.fileWriteUnknown)
+                }
             }
         }
         input.markAsFinished()

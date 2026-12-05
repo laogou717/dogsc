@@ -83,12 +83,6 @@ struct LoadedVideoAsset {
     let preferredTransform: CGAffineTransform
 }
 
-private struct LoadedAudioAsset {
-    let asset: AVURLAsset
-    let track: AVAssetTrack
-    let timeRange: CMTimeRange
-}
-
 @MainActor
 final class VideoExporter: ObservableObject {
     @Published private(set) var isExporting = false
@@ -307,21 +301,18 @@ final class VideoExporter: ObservableObject {
                 sceneWallpaperImages[key] = image
             }
         }
-        var stickerImages: [String: CIImage] = [:]
-        stickerImages.reserveCapacity(request.assets.stickers.count)
-        for (relativePath, asset) in request.assets.stickers
-            where request.outputKind == .video {
-            guard let image = CIImage(
-                contentsOf: asset.url,
-                options: [.applyOrientationProperty: true]
-            ) else {
+        // Validate every sticker and inserted image header upfront without
+        // pinning full-resolution decoded CIImages in RAM; frames are served on
+        // demand through the bounded `ImageMediaFrameCache`.
+        let stickerImages: [String: CIImage] = [:]
+        for (_, asset) in request.assets.stickers where request.outputKind == .video {
+            guard ImageMediaFrameCache.shared.information(at: asset.url) != nil else {
                 throw VideoExporterError.unreadableAsset(
                     role: .sticker,
                     path: asset.url.path,
                     reason: "文件不是可解码的图片。"
                 )
             }
-            stickerImages[relativePath] = image
         }
         let mediaPlan = request.mediaPlan
         if request.outputKind == .video,
@@ -470,39 +461,6 @@ final class VideoExporter: ObservableObject {
                 naturalSize: naturalSize,
                 preferredTransform: preferredTransform
             )
-        } catch let error as VideoExporterError {
-            throw error
-        } catch {
-            throw unreadableAssetError(role: role, url: url, error: error)
-        }
-    }
-
-    nonisolated private static func loadRequiredAudio(
-        at url: URL,
-        role: ExportAssetRole
-    ) async throws -> LoadedAudioAsset {
-        try validateRequiredFile(at: url, role: role)
-        let asset = AVURLAsset(url: url)
-        let tracks = try await loadTracks(
-            from: asset,
-            mediaType: .audio,
-            role: role,
-            url: url
-        )
-        guard let track = tracks.first else {
-            throw VideoExporterError.missingMediaTrack(role: role, media: .audio)
-        }
-
-        do {
-            let timeRange = try await track.load(.timeRange)
-            guard timeRange.start.isNumeric,
-                  timeRange.duration.isNumeric,
-                  timeRange.start.seconds.isFinite,
-                  timeRange.duration.seconds.isFinite,
-                  timeRange.duration.seconds > 0 else {
-                throw VideoExporterError.unusableMediaRange(role)
-            }
-            return LoadedAudioAsset(asset: asset, track: track, timeRange: timeRange)
         } catch let error as VideoExporterError {
             throw error
         } catch {

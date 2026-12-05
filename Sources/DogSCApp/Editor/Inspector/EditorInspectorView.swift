@@ -73,7 +73,6 @@ struct EditorInspectorView: View, Equatable {
     /// The page "forward" returns to after going back to 全片设置.
     @State private var forwardPage: EditorSettingsPage?
     @State private var swipeProgress: CGFloat?
-    @ObservedObject private var systemWallpaperCatalog = SystemWallpaperCatalog.shared
     /// Set only while a frame sub-page change is being presented.
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -134,8 +133,19 @@ struct EditorInspectorView: View, Equatable {
     var playbackTime: TimeInterval { restingClock.time }
 
     var playheadSourcePosition: RecordingSourcePosition? {
-        guard let map = try? TimelineMap(sourceSequence: editorStore.project.timeline.sourceSequence,
-            sourceDurations: mediaSession.sourceDurations) else { return nil }
+        let sequence = editorStore.project.timeline.sourceSequence
+        let map: TimelineMap
+        if let prepared = mediaSession.prepared,
+           prepared.request.sourceSequence.matchesStructure(of: sequence) {
+            map = prepared.plan.timelineMap
+        } else if let built = try? TimelineMap(
+            sourceSequence: sequence,
+            sourceDurations: mediaSession.sourceDurations
+        ) {
+            map = built
+        } else {
+            return nil
+        }
         return map.sourcePosition(atOutputTime: EditorPlaybackClockPolicy.frameLookupTime(playbackTime, duration: map.outputDuration))
     }
     var playheadSourceID: UUID? { playheadSourcePosition?.sourceID }
@@ -366,7 +376,6 @@ struct EditorInspectorView: View, Equatable {
                             else if let id = segmentCropScopeID { segmentCropScopeNote(id) }
                             if stackLevel == .overview {
                                 EditorSettingsOverview(
-                                    editorStore: editorStore,
                                     rows: overviewRows,
                                     open: openSettingsPage
                                 )
@@ -793,14 +802,14 @@ struct EditorInspectorView: View, Equatable {
         VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
             if !usesCompactBackgroundLayout {
                 let canvasSourceSize = mediaSession.canvasSourceSize(for: editorStore.previewProject)
-                EditorFramePreview(
+                EditorWallpaperAwareFramePreview(
                     canvas: screenAppearanceCanvas,
+                    wallpaperSource: editorStore.sceneEditingPreviewProject.canvas.backgroundSource,
                     screenImage: playbackController.pausedScreenImage,
                     usesFrameStyle: inspectorUsesFrameStyle,
                     isMainTrackImage: sceneEditingCandidateID.flatMap {
                         editorStore.previewProject.timeline.recordingSegment(id: $0)?.media?.imagePath
                     } != nil,
-                    wallpaper: currentWallpaperAsset,
                     sourceAspectRatio: Double(sourcePixelSize.width / max(sourcePixelSize.height, 1)),
                     canvasAspectRatio: screenAppearanceCanvas.resolvedFixedAspectRatio
                         ?? Double(canvasSourceSize.width / max(canvasSourceSize.height, 1))
@@ -811,7 +820,7 @@ struct EditorInspectorView: View, Equatable {
                 VStack(alignment: .leading, spacing: 14) {
                     EditorBackgroundInspector(
                         editorStore: editorStore,
-                        systemWallpaperCatalog: systemWallpaperCatalog,
+                        systemWallpaperCatalog: SystemWallpaperCatalog.shared,
                         onChooseWallpaper: onChooseWallpaper,
                         onError: onError,
                         usesCompactLayout: usesCompactBackgroundLayout
@@ -827,17 +836,6 @@ struct EditorInspectorView: View, Equatable {
                 screenMockupSection
             }
         }
-    }
-
-    /// The system wallpaper the canvas currently uses, so the preview above
-    /// the controls shows the same picture the frame is sitting on.
-    private var currentWallpaperAsset: SystemWallpaperAsset? {
-        let path: String
-        switch editorStore.sceneEditingPreviewProject.canvas.backgroundSource {
-        case let .systemImage(absolutePath), let .systemVideo(absolutePath): path = absolutePath
-        default: return nil
-        }
-        return systemWallpaperCatalog.asset(forPath: path)
     }
 
     /// Project-wide choreography is a distinct authoring task. Keeping it in
@@ -1359,7 +1357,6 @@ struct EditorInspectorView: View, Equatable {
                     // 只作用于这一段，作用范围由面板顶部的范围区块说明。
                     EditorInspectorSection("这一段的外观") {
                         EditorSettingsOverview(
-                            editorStore: editorStore,
                             rows: segmentOverviewRows(context.segment),
                             open: openSettingsPage
                         )
@@ -2219,5 +2216,39 @@ private struct SegmentActionRowStyle: ButtonStyle {
                 .onHover { hovered = $0 }
                 .animation(SpringMotion.hover, value: hovered)
         }
+    }
+}
+
+/// Scopes `SystemWallpaperCatalog` observation to the frame preview header so
+/// wallpaper catalog updates never re-evaluate the entire inspector panel.
+private struct EditorWallpaperAwareFramePreview: View {
+    let canvas: CanvasStyle
+    let wallpaperSource: BackgroundSource
+    let screenImage: NSImage?
+    let usesFrameStyle: Bool
+    let isMainTrackImage: Bool
+    let sourceAspectRatio: Double
+    let canvasAspectRatio: Double
+    @ObservedObject private var systemWallpaperCatalog = SystemWallpaperCatalog.shared
+
+    private var wallpaperAsset: SystemWallpaperAsset? {
+        switch wallpaperSource {
+        case let .systemImage(absolutePath), let .systemVideo(absolutePath):
+            return systemWallpaperCatalog.asset(forPath: absolutePath)
+        default:
+            return nil
+        }
+    }
+
+    var body: some View {
+        EditorFramePreview(
+            canvas: canvas,
+            screenImage: screenImage,
+            usesFrameStyle: usesFrameStyle,
+            isMainTrackImage: isMainTrackImage,
+            wallpaper: wallpaperAsset,
+            sourceAspectRatio: sourceAspectRatio,
+            canvasAspectRatio: canvasAspectRatio
+        )
     }
 }

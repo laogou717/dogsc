@@ -23,6 +23,15 @@ actor VideoOverlayDecoder {
             self.trackRange = trackRange
             self.transform = transform
         }
+
+        deinit {
+            reader.cancelReading()
+        }
+
+        func cancel() {
+            reader.cancelReading()
+            next = nil
+        }
     }
 
     private var readers: [UUID: Reader] = [:]
@@ -34,40 +43,49 @@ actor VideoOverlayDecoder {
            time >= current.time - 0.001, time - current.time < 1.5 {
             return advance(reader, to: time)
         }
+        readers[id]?.cancel()
         guard let reader = await makeReader(path: path, from: time) else { readers[id] = nil; return nil }
         readers[id] = reader
         return advance(reader, to: time)
     }
 
     func release(except ids: Set<UUID>) {
+        for (id, reader) in readers where !ids.contains(id) {
+            reader.cancel()
+        }
         readers = readers.filter { ids.contains($0.key) }
     }
 
     private func advance(_ reader: Reader, to time: Double) -> CIImage? {
         while true {
-            let sample = reader.next ?? reader.output.copyNextSampleBuffer()
-            reader.next = nil
-            guard let sample else {
-                return reader.reader.status == .completed ? reader.current?.image : nil
+            enum Step { case keepGoing, finished(CIImage?) }
+            let step = autoreleasepool { () -> Step in
+                let sample = reader.next ?? reader.output.copyNextSampleBuffer()
+                reader.next = nil
+                guard let sample else {
+                    return .finished(reader.reader.status == .completed ? reader.current?.image : nil)
+                }
+                let pts = (sample.presentationTimeStamp - reader.trackRange.start).seconds
+                if pts > time + 0.0005, reader.current != nil {
+                    reader.next = sample
+                    return .finished(reader.current?.image)
+                }
+                if let buffer = sample.imageBuffer {
+                    let image = CIImage(cvImageBuffer: buffer).oriented(forTransform: reader.transform)
+                    reader.current = (pts, image)
+                }
+                if pts >= time - 0.0005 { return .finished(reader.current?.image) }
+                return .keepGoing
             }
-            let pts = (sample.presentationTimeStamp - reader.trackRange.start).seconds
-            if pts > time + 0.0005, reader.current != nil {
-                reader.next = sample
-                return reader.current?.image
-            }
-            if let buffer = sample.imageBuffer {
-                let image = CIImage(cvImageBuffer: buffer).oriented(forTransform: reader.transform)
-                reader.current = (pts, image)
-            }
-            if pts >= time - 0.0005 { return reader.current?.image }
+            if case let .finished(image) = step { return image }
         }
     }
 
     private func makeReader(path: String, from time: Double) async -> Reader? {
         let asset = AVURLAsset(url: ProjectFiles.url(path))
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
-              let range = try? await track.load(.timeRange), time < range.duration.seconds,
-              let transform = try? await track.load(.preferredTransform),
+              let (range, transform) = try? await track.load(.timeRange, .preferredTransform),
+              time < range.duration.seconds,
               let reader = try? AVAssetReader(asset: asset) else { return nil }
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,

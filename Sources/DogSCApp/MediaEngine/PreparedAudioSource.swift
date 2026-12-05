@@ -143,29 +143,36 @@ final class PreparedAudioSource: @unchecked Sendable {
         let total = Int64((range.end.seconds * 48_000).rounded(.up))
         var cursor: Int64 = 0
         var buffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: 65_536)!
-        while let sample = try samples.next(
-            cancellation: cancellation,
-            timeoutError: VideoExporterError.exportFailed("声音读取超时")
-        ) {
-            try Task.checkCancellation()
-            let start = Int64((sample.presentationTimeStamp.seconds * 48_000).rounded())
-            if start > cursor { cursor = min(start, total) }
-            let skip = max(cursor - start, 0)
-            let count = min(Int64(sample.numSamples) - skip, total - cursor)
-            guard count > 0 else { continue }
-            if buffer.frameCapacity < count {
-                buffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: AVAudioFrameCount(count))!
+        while true {
+            let keepGoing = try autoreleasepool { () -> Bool in
+                guard let sample = try samples.next(
+                    cancellation: cancellation,
+                    timeoutError: VideoExporterError.exportFailed("声音读取超时")
+                ) else {
+                    return false
+                }
+                try Task.checkCancellation()
+                let start = Int64((sample.presentationTimeStamp.seconds * 48_000).rounded())
+                if start > cursor { cursor = min(start, total) }
+                let skip = max(cursor - start, 0)
+                let count = min(Int64(sample.numSamples) - skip, total - cursor)
+                guard count > 0 else { return true }
+                if buffer.frameCapacity < count {
+                    buffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: AVAudioFrameCount(count))!
+                }
+                buffer.frameLength = AVAudioFrameCount(count)
+                let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(
+                    sample,
+                    at: Int32(skip),
+                    frameCount: Int32(count),
+                    into: buffer.mutableAudioBufferList
+                )
+                guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+                meter.consume(buffer)
+                cursor += count
+                return true
             }
-            buffer.frameLength = AVAudioFrameCount(count)
-            let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(
-                sample,
-                at: Int32(skip),
-                frameCount: Int32(count),
-                into: buffer.mutableAudioBufferList
-            )
-            guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
-            meter.consume(buffer)
-            cursor += count
+            if !keepGoing { break }
         }
         if cancellation.isRequested { throw VideoExporterError.cancelled }
         guard samples.status == .completed else { throw samples.error ?? VideoExporterError.exportFailed("声音读取未完成") }
@@ -216,38 +223,45 @@ final class PreparedAudioSource: @unchecked Sendable {
                 written += chunk
             }
         }
-        while let sample = try samples.next(
-            cancellation: cancellation,
-            timeoutError: VideoExporterError.exportFailed("声音读取超时")
-        ) {
-            try Task.checkCancellation()
-            let start = Int64((sample.presentationTimeStamp.seconds * 48_000).rounded())
-            try pad(to: min(max(start, 0), total))
-            let skip = max(written - start, 0)
-            let count = min(Int64(sample.numSamples) - skip, total - written)
-            guard count > 0 else { continue }
-            if buffer.frameCapacity < count {
-                buffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: AVAudioFrameCount(count))!
+        while true {
+            let keepGoing = try autoreleasepool { () -> Bool in
+                guard let sample = try samples.next(
+                    cancellation: cancellation,
+                    timeoutError: VideoExporterError.exportFailed("声音读取超时")
+                ) else {
+                    return false
+                }
+                try Task.checkCancellation()
+                let start = Int64((sample.presentationTimeStamp.seconds * 48_000).rounded())
+                try pad(to: min(max(start, 0), total))
+                let skip = max(written - start, 0)
+                let count = min(Int64(sample.numSamples) - skip, total - written)
+                guard count > 0 else { return true }
+                if buffer.frameCapacity < count {
+                    buffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: AVAudioFrameCount(count))!
+                }
+                buffer.frameLength = AVAudioFrameCount(count)
+                let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(
+                    sample,
+                    at: Int32(skip),
+                    frameCount: Int32(count),
+                    into: buffer.mutableAudioBufferList
+                )
+                guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+                processor?.process(buffer)
+                var blockPeak: Float = 0
+                vDSP_maxmgv(
+                    buffer.mutableAudioBufferList.pointee.mBuffers.mData!.assumingMemoryBound(to: Float.self),
+                    1,
+                    &blockPeak,
+                    vDSP_Length(count * 2)
+                )
+                peak = max(peak, blockPeak)
+                try file.write(from: buffer)
+                written += count
+                return true
             }
-            buffer.frameLength = AVAudioFrameCount(count)
-            let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(
-                sample,
-                at: Int32(skip),
-                frameCount: Int32(count),
-                into: buffer.mutableAudioBufferList
-            )
-            guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
-            processor?.process(buffer)
-            var blockPeak: Float = 0
-            vDSP_maxmgv(
-                buffer.mutableAudioBufferList.pointee.mBuffers.mData!.assumingMemoryBound(to: Float.self),
-                1,
-                &blockPeak,
-                vDSP_Length(count * 2)
-            )
-            peak = max(peak, blockPeak)
-            try file.write(from: buffer)
-            written += count
+            if !keepGoing { break }
         }
         if cancellation.isRequested { throw VideoExporterError.cancelled }
         guard samples.status == .completed else { throw samples.error ?? VideoExporterError.exportFailed("声音读取未完成") }

@@ -80,15 +80,6 @@ extension EditorTimelineView {
             .frame(height: 32)
     }
 
-    /// Active timeline modes (snap, hover preview, restore cuts) share the
-    /// segmented thumb so an engaged mode reads as a raised key, not a tint.
-    /// EDT-079: an engaged toggle (snap, scrub, cut points) is told by its
-    /// accent ink alone; the button keeps the plain hover wash.
-    @ViewBuilder
-    private func timelineModeSurface(isOn: Bool) -> some View {
-        EmptyView()
-    }
-
     private func timelineToggleInk(_ isOn: Bool) -> Color {
         isOn ? EditorTheme.accent : EditorTheme.secondaryText
     }

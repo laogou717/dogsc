@@ -319,6 +319,8 @@ enum AppPreferences {
         "editor.timeline.visible-tracks"
     private static let editorTimelineTrackVisibilityStablePrefix =
         "editor.timeline.visible-tracks.v2"
+    private static let editorTimelineTrackVisibilityMigratedKey =
+        "editor.timeline.visible-tracks.legacy-migrated.v1"
     private static let editorTimelineZoomPrefix =
         "editor.timeline.zoom.v1"
     static let recordingCameraPreviewShapeKey =
@@ -437,15 +439,13 @@ enum AppPreferences {
 
         // The original key used in-memory millisecond precision, but
         // JSONEncoder's ISO-8601 project date is restored at whole-second
-        // precision. A project therefore received one key while recording and
-        // a different key after reopening. Migrate any matching legacy value
-        // once, then keep using the serialized-stable identity below.
-        if let legacyKey = legacyTimelineTrackVisibilityKey(for: project) {
-            let visibility = EditorTimelineTrackVisibility(
-                rawValue: defaults.integer(forKey: legacyKey)
+        // precision. Migrate all legacy keys in a single pass once so opening
+        // projects never copies the full UserDefaults dictionary again.
+        migrateLegacyTimelineTrackVisibilitiesIfNeeded(in: defaults)
+        if defaults.object(forKey: stableKey) != nil {
+            return EditorTimelineTrackVisibility(
+                rawValue: defaults.integer(forKey: stableKey)
             )
-            defaults.set(visibility.rawValue, forKey: stableKey)
-            return visibility
         }
         return .initial(for: project)
     }
@@ -521,19 +521,29 @@ enum AppPreferences {
         "\(editorTimelineTrackVisibilityStablePrefix).\(projectPresentationIdentity(for: project))"
     }
 
-    private static func legacyTimelineTrackVisibilityKey(
-        for project: RecorderProject
-    ) -> String? {
-        let defaults = UserDefaults.standard
-        let createdSecond = Int64(floor(project.createdAt.timeIntervalSinceReferenceDate))
-        let candidates = defaults.dictionaryRepresentation().keys.compactMap { key -> (String, Int64)? in
-            let prefix = editorTimelineTrackVisibilityPrefix + "."
+    private static func migrateLegacyTimelineTrackVisibilitiesIfNeeded(
+        in defaults: UserDefaults
+    ) {
+        guard !defaults.bool(forKey: editorTimelineTrackVisibilityMigratedKey) else { return }
+        let prefix = editorTimelineTrackVisibilityPrefix + "."
+        var latestBySecond: [Int64: (milliseconds: Int64, rawValue: Int)] = [:]
+        for (key, value) in defaults.dictionaryRepresentation() {
             guard key.hasPrefix(prefix),
-                  let milliseconds = Int64(key.dropFirst(prefix.count)),
-                  milliseconds / 1_000 == createdSecond else { return nil }
-            return (key, milliseconds)
+                  let milliseconds = Int64(key.dropFirst(prefix.count)) else { continue }
+            let rawValue = (value as? NSNumber)?.intValue ?? defaults.integer(forKey: key)
+            let second = milliseconds / 1_000
+            if let existing = latestBySecond[second], existing.milliseconds >= milliseconds {
+                continue
+            }
+            latestBySecond[second] = (milliseconds, rawValue)
         }
-        return candidates.max { lhs, rhs in lhs.1 < rhs.1 }?.0
+        for (second, entry) in latestBySecond {
+            let stableKey = "\(editorTimelineTrackVisibilityStablePrefix).\(second)"
+            if defaults.object(forKey: stableKey) == nil {
+                defaults.set(entry.rawValue, forKey: stableKey)
+            }
+        }
+        defaults.set(true, forKey: editorTimelineTrackVisibilityMigratedKey)
     }
 
 

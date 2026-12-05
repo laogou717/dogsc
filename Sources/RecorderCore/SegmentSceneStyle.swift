@@ -267,6 +267,11 @@ public extension RecorderProject {
     }
 
     /// All file-backed scene backgrounds, for loading and freezing export assets.
+    var hasSegmentSceneStyles: Bool {
+        guard case let .edited(segments) = timeline.sourceSequence else { return false }
+        return segments.contains { $0.sceneStyle != nil }
+    }
+
     var sceneBackgroundSources: [BackgroundSource] {
         var result = [canvas.backgroundSource]
         if case let .edited(segments) = timeline.sourceSequence {
@@ -284,5 +289,30 @@ public extension SourceSequence {
     var withoutSceneStyles: SourceSequence {
         guard case let .edited(segments) = self else { return self }
         return .edited(segments.map { var segment = $0; segment.sceneStyle = nil; return segment })
+    }
+
+    /// Allocation-free structural comparison ignoring per-segment `sceneStyle`.
+    func matchesStructure(of other: SourceSequence) -> Bool {
+        switch (self, other) {
+        case (.fullRecording, .fullRecording):
+            return true
+        case let (.edited(lhs), .edited(rhs)):
+            guard lhs.count == rhs.count else { return false }
+            for i in lhs.indices {
+                let a = lhs[i], b = rhs[i]
+                if a.id != b.id
+                    || a.sourceStart != b.sourceStart
+                    || a.sourceDuration != b.sourceDuration
+                    || a.playbackRate != b.playbackRate
+                    || a.media != b.media
+                    || a.sourceID != b.sourceID
+                    || a.crop != b.crop {
+                    return false
+                }
+            }
+            return true
+        default:
+            return false
+        }
     }
 }

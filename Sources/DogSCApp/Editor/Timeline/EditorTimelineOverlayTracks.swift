@@ -417,16 +417,6 @@ extension EditorTimelineView {
         return laneTop(lane) + clipRowInset + CGFloat(row) * (clipRowHeight + clipRowSpacing) + clipRowHeight / 2
     }
 
-    /// The lane a library item dropped on this lane should go to.
-    func dropLane(for lane: TimelineLane, assetID: UUID) -> EditorDropLane {
-        let kind = editorStore.project.timeline.mediaAssets.first { $0.id == assetID }?.kind
-        switch (lane, kind) {
-        case let (.layer(n), .video?), let (.layer(n), .image?), let (.layer(n), .animation?): return .layer(n)
-        case let (.audio(n), .audio?): return .audio(n)
-        default: return .newLayer
-        }
-    }
-
     /// Swaps a whole layer with the next one above (+1) or below (-1).
     func moveLayer(_ layer: Int, toward direction: Int) {
         let order = visualLayers.sorted()
@@ -588,10 +578,6 @@ extension EditorTimelineView {
         } catch {
             onError(error.localizedDescription)
         }
-    }
-
-    func combinedOverlayTimeline(width: CGFloat, duration: TimeInterval) -> some View {
-        postLaneTimeline(.effects, width: width, duration: duration)
     }
 
     func postLaneTimeline(_ lane: TimelineLane, width: CGFloat, duration: TimeInterval) -> some View {

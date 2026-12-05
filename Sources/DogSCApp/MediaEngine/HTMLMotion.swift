@@ -198,7 +198,7 @@ final class ExportHTMLMotionSession {
     func frame(path: String, properties: [String: AnimationPropertyValue], time: Double,
                pixelSize: CGSize, edits: [String: MotionElementEdit]) async -> CIImage? {
         guard !closed, !Task.isCancelled else { return nil }
-        let renderer = self.renderer ?? HTMLMotionRenderer()
+        let renderer = self.renderer ?? HTMLMotionRenderer(tracksFileModifications: false, maxCachedPages: 4)
         self.renderer = renderer
         return await renderer.frame(path: path, properties: properties, time: time, pixelSize: pixelSize, edits: edits)
     }
@@ -235,7 +235,16 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         }
     }
 
+    private let tracksFileModifications: Bool
+    private let maxCachedPages: Int?
     private var pages: [String: Page] = [:]
+    private var pageAccessOrder: [String] = []
+
+    init(tracksFileModifications: Bool = true, maxCachedPages: Int? = nil) {
+        self.tracksFileModifications = tracksFileModifications
+        self.maxCachedPages = maxCachedPages
+        super.init()
+    }
 
     private func acquire(_ page: Page) async {
         if page.busy {
@@ -280,6 +289,7 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     func close() {
         let retired = Array(pages.values)
         pages.removeAll()
+        pageAccessOrder.removeAll()
         retired.forEach(retire)
     }
 
@@ -634,14 +644,43 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         }).filter(e => e.w >= 1 && e.h >= 1 && (e.w > 2 || e.h > 2)));
         """
 
+    private func touchPage(_ path: String) {
+        pageAccessOrder.removeAll { $0 == path }
+        pageAccessOrder.append(path)
+    }
+
+    private func evictExcessPagesIfNeeded(preserving activePath: String) {
+        guard let limit = maxCachedPages else { return }
+        while pages.count > limit {
+            guard let candidate = pageAccessOrder.first(where: { $0 != activePath && pages[$0]?.busy == false }) else {
+                break
+            }
+            pageAccessOrder.removeAll { $0 == candidate }
+            if let removed = pages.removeValue(forKey: candidate) {
+                retire(removed)
+            }
+        }
+    }
+
     private func page(for path: String, viewport: CGSize) async -> Page? {
+        if !tracksFileModifications, let existing = pages[path] {
+            touchPage(path)
+            if !existing.loaded { await withCheckedContinuation { existing.waiters.append($0) } }
+            return existing
+        }
         let url = URL(fileURLWithPath: path)
-        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        let modified = tracksFileModifications
+            ? ((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
+            : .distantPast
         if let page = pages[path], page.modified == modified {
+            touchPage(path)
             if !page.loaded { await withCheckedContinuation { page.waiters.append($0) } }
             return page
         }
-        if let previous = pages.removeValue(forKey: path) { retire(previous) }
+        if let previous = pages.removeValue(forKey: path) {
+            pageAccessOrder.removeAll { $0 == path }
+            retire(previous)
+        }
         let config = WKWebViewConfiguration()
         config.userContentController.addUserScript(WKUserScript(source: "window.__dogscTimelineControlled = true;",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -661,6 +700,8 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         window.orderBack(nil)
         let page = Page(web: web, window: window, viewport: viewport, modified: modified)
         pages[path] = page
+        touchPage(path)
+        evictExcessPagesIfNeeded(preserving: path)
         // Loaded as an HTML string: WebKit decides the type of a file URL by
         // its extension and would not render `.dmhtml` as a page.
         guard let html = try? String(contentsOf: url, encoding: .utf8) else {

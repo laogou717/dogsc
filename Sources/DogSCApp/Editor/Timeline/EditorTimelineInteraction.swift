@@ -196,8 +196,10 @@ enum EditorPrimaryTimelinePresentation {
             // A seam beside an inserted video is a plain cut: nothing of the
             // recording can be restored or merged there.
             if previous.media != nil || next.media != nil {
-                // Only two pieces of the same inserted video can be rejoined.
-                guard previous.media?.path == next.media?.path,
+                // Only two pieces of the same inserted video with identical
+                // media settings and crop can be rejoined.
+                guard previous.media == next.media,
+                      previous.crop == next.crop,
                       abs(next.sourceStart - previous.sourceEnd) <= 1.0 / 120_000.0 else { return nil }
                 return EditorTimelineSegmentJunction(
                     previousSegmentID: previous.id,

@@ -224,6 +224,10 @@ enum CursorAssetLibrary {
         cachedAllAssets
     }
 
+    static var renderSourcesByAssetID: [CursorAssetID: CursorRenderSource] {
+        cachedRenderSourcesByAssetID
+    }
+
     static var metricsByAssetID: [CursorAssetID: CursorAssetMetrics] {
         cachedMetricsByAssetID
     }
@@ -236,17 +240,25 @@ enum CursorAssetLibrary {
         guard let cursor,
               cursor.image.size.width > 1,
               cursor.image.size.height > 1 else { return nil }
-        for candidate in systemCursorCandidates {
+        for candidate in cachedSystemCursorCandidates {
             if cursor === candidate.cursor || cursor == candidate.cursor {
                 return candidate.id
             }
         }
-        guard let cursorData = cursor.image.tiffRepresentation else { return nil }
-        return systemCursorCandidates.first { candidate in
-            candidate.cursor.hotSpot == cursor.hotSpot
-                && candidate.cursor.image.size == cursor.image.size
-                && candidate.cursor.image.tiffRepresentation == cursorData
-        }?.id
+        let hotSpot = cursor.hotSpot
+        let size = cursor.image.size
+        var cursorData: Data?
+        for candidate in cachedSystemCursorCandidates where candidate.hotSpot == hotSpot && candidate.size == size {
+            guard let candidateData = candidate.tiffData else { continue }
+            if cursorData == nil {
+                cursorData = cursor.image.tiffRepresentation
+                if cursorData == nil { return nil }
+            }
+            if candidateData == cursorData {
+                return candidate.id
+            }
+        }
+        return nil
     }
 
     static func resolvedAsset(for id: CursorAssetID) -> ResolvedCursorAsset? {
@@ -341,9 +353,22 @@ enum CursorAssetLibrary {
                 .map { ($0.id, $0.metrics) }
         )
 
+    private static let cachedRenderSourcesByAssetID: [CursorAssetID: CursorRenderSource] =
+        Dictionary(
+            uniqueKeysWithValues: cachedAllAssets.compactMap { asset in
+                asset.renderSource().map { (asset.id, $0) }
+            }
+        )
+
     @MainActor
-    private static var systemCursorCandidates: [(id: CursorAssetID, cursor: NSCursor)] {
-        [
+    private static let cachedSystemCursorCandidates: [(
+        id: CursorAssetID,
+        cursor: NSCursor,
+        hotSpot: NSPoint,
+        size: NSSize,
+        tiffData: Data?
+    )] = {
+        let pairs: [(CursorAssetID, NSCursor)] = [
             (.systemArrow, .arrow),
             (.systemPointingHand, .pointingHand),
             (.systemCrosshair, .crosshair),
@@ -352,7 +377,10 @@ enum CursorAssetLibrary {
             (.systemClosedHand, .closedHand),
             (.systemNotAllowed, .operationNotAllowed),
         ]
-    }
+        return pairs.map { id, cursor in
+            (id, cursor, cursor.hotSpot, cursor.image.size, cursor.image.tiffRepresentation)
+        }
+    }()
 
     private static func touchDotAsset() -> ResolvedCursorAsset {
         // Apple describes the default iPadOS pointer as a 19pt circle whose

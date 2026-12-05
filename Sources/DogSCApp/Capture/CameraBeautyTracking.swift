@@ -272,7 +272,10 @@ final class CameraBeautyTracker: @unchecked Sendable {
         let resolved = regions(for: source, frame: frame)
         guard !resolved.isEmpty else { return nil }
         lock.lock()
-        if cachedMaskExtent == source.extent, cachedMaskRegions == resolved, let cached = cachedMask {
+        if cachedMaskExtent == source.extent,
+           cachedMaskRegions.count == resolved.count,
+           zip(cachedMaskRegions, resolved).allSatisfy({ $0.isMaskEquivalent(to: $1) }),
+           let cached = cachedMask {
             lock.unlock()
             return cached
         }
@@ -311,16 +314,21 @@ final class CameraBeautyTracker: @unchecked Sendable {
         // During continuous live preview playback, keep renderQueue free of
         // 15-35ms Vision calls: interpolate smoothly on-frame while at most one
         // background analysis job updates landmarks/tracking asynchronously.
-        if runsDetectionAsynchronously, !isDiscontinuity, !lastRegions.isEmpty {
+        // When no face is currently visible, back off detection from 25 Hz to
+        // 4 Hz so an empty webcam view does not burn CPU/ANE continuously.
+        if runsDetectionAsynchronously, !isDiscontinuity {
             let faces = continuity.update(at: frame.time, detected: nil, tracked: [:])
             lastSource = source
             lastRegions = faces.map(\.region)
             let result = lastRegions
-            if !asyncAnalysisInFlight {
+            let detectionInterval: TimeInterval = lastRegions.isEmpty ? 0.25 : 0.04
+            let shouldDetect = frame.time - lastDetection >= detectionInterval
+            let needsWork = shouldDetect || !requests.isEmpty
+            if !asyncAnalysisInFlight, needsWork {
                 asyncAnalysisInFlight = true
                 let job = AsyncVisionJob(
                     epoch: epoch,
-                    shouldDetect: frame.time - lastDetection >= 0.04,
+                    shouldDetect: shouldDetect,
                     frameTime: frame.time,
                     image: CameraBeautyRenderer.analysisImage(source),
                     requests: requests,

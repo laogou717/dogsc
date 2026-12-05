@@ -118,15 +118,13 @@ final class EditorStore: ObservableObject {
 
     private(set) var revision: UInt64
     private weak var undoManager: UndoManager?
-    private let projectSink: ((RecorderProject) -> Void)?
     private var documentSubscriptions = Set<AnyCancellable>()
 
     init(
         sessionID: EditorSessionID = EditorSessionID(),
         document: ProjectDocument,
         selection: EditorSelection? = nil,
-        undoManager: UndoManager? = nil,
-        projectSink: ((RecorderProject) -> Void)? = nil
+        undoManager: UndoManager? = nil
     ) {
         self.sessionID = sessionID
         self.document = document
@@ -135,7 +133,9 @@ final class EditorStore: ObservableObject {
         self.interaction = nil
         self.revision = 0
         self.undoManager = undoManager
-        self.projectSink = projectSink
+        if let undoManager, undoManager.levelsOfUndo == 0 {
+            undoManager.levelsOfUndo = 80
+        }
 
         document.objectWillChange
             .sink { [weak self] in
@@ -172,6 +172,9 @@ final class EditorStore: ObservableObject {
     func attachUndoManager(_ manager: UndoManager?) {
         guard undoManager !== manager else { return }
         detachUndoManager()
+        if let manager, manager.levelsOfUndo == 0 {
+            manager.levelsOfUndo = 80
+        }
         undoManager = manager
     }
 
@@ -324,16 +327,21 @@ final class EditorStore: ObservableObject {
         } else {
             update(&next)
         }
+        let sequenceChanged = next.timeline.sourceSequence != before.timeline.sourceSequence
+        let sequenceStructureChanged = sequenceChanged
+            && !next.timeline.sourceSequence.matchesStructure(of: before.timeline.sourceSequence)
         let audioChanged = next.audio != before.audio
             || next.timeline.audioClips != before.timeline.audioClips
-            || next.timeline.sourceSequence != before.timeline.sourceSequence
+            || sequenceStructureChanged
         let subtitleStyleChanged = next.timeline.subtitleStyle != before.timeline.subtitleStyle
+        let sceneStyleChanged = sequenceChanged && !sequenceStructureChanged
         let timelineChanged: Bool = {
             if next.zoomAnimations != before.zoomAnimations { return true }
             if next.timeline == before.timeline { return false }
-            if subtitleStyleChanged {
+            if subtitleStyleChanged || sceneStyleChanged {
                 var normalized = next.timeline
-                normalized.subtitleStyle = before.timeline.subtitleStyle
+                if subtitleStyleChanged { normalized.subtitleStyle = before.timeline.subtitleStyle }
+                if sceneStyleChanged { normalized.sourceSequence = before.timeline.sourceSequence }
                 return normalized != before.timeline
             }
             return true
@@ -342,7 +350,7 @@ final class EditorStore: ObservableObject {
             || next.camera != before.camera
             || next.motion != before.motion
             || subtitleStyleChanged
-            || next.segmentSceneStyles != before.segmentSceneStyles
+            || sceneStyleChanged
             || next.openingSequence != before.openingSequence
             || timelineChanged
         var domains: EditorPreviewDomains = [.inspector]
@@ -578,7 +586,8 @@ final class EditorStore: ObservableObject {
         var nextProject = project
         try ProjectReducer.apply(command, to: &nextProject)
 
-        if case let .sticker(id) = selectionBeforeApply,
+        if !restoresSelection,
+           case let .sticker(id) = selectionBeforeApply,
            let previousSticker = project.timeline.stickerClips.first(
                where: { $0.id == id }
            ),
@@ -630,7 +639,6 @@ final class EditorStore: ObservableObject {
         // so observers can never render a new project through an old draft.
         endInteraction()
         document.replace(with: nextProject)
-        projectSink?(nextProject)
         if restoresSelection {
             selection = restoredSelection
         }

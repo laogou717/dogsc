@@ -38,10 +38,22 @@ struct SpeechSubtitleAlignment: Sendable {
                 $0 + max(0, min(end, $1.end) - max(start, $1.start))
             }
         }
+        let sortedRegions = regions.sorted { $0.start < $1.start }
+        var regionCursor = 0
         for (index, word) in transcript.words.enumerated() where SpeechEditAnalysis.isSpoken(word.text) {
             var start = word.start, end = word.end
             var basis: [String] = []
-            let pieces = regions.filter { $0.start < end && $0.end > start }
+            while regionCursor < sortedRegions.count, sortedRegions[regionCursor].end <= start {
+                regionCursor += 1
+            }
+            var pieces: [SpeechEditAnalysis.Region] = []
+            var scan = regionCursor
+            while scan < sortedRegions.count, sortedRegions[scan].start < end {
+                if sortedRegions[scan].end > start {
+                    pieces.append(sortedRegions[scan])
+                }
+                scan += 1
+            }
             if pieces.count > 1 {
                 let nonQuiet = pieces.filter { region in
                     let a = max(start, region.start), b = min(end, region.end)

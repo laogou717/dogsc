@@ -206,26 +206,11 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
         }
     }
 
-    func motionResizeHandle(leading: Bool, track: EditorMotionTimelineTrack) -> some View {
-        Capsule(style: .continuous)
-            .fill(motionTrackPalette(track).stroke)
-            .frame(width: 3, height: 14)
-            .accessibilityLabel(appLocalized(leading ? "调整动画开始" : "调整动画结束"))
-    }
-
     func motionTrackPalette(_ track: EditorMotionTimelineTrack) -> EditorConsolePalette {
         switch track {
         case .screen: EditorConsole.Track.screenMotion
         case .camera: EditorConsole.Track.cameraMotion
         }
-    }
-
-    func motionTrackColor(_ track: EditorMotionTimelineTrack) -> Color {
-        motionTrackPalette(track).fill
-    }
-
-    func motionTrackInk(_ track: EditorMotionTimelineTrack) -> Color {
-        motionTrackPalette(track).softInk
     }
 
     func isMotionClipSelected(_ clip: EditorMotionTimelineClip) -> Bool {

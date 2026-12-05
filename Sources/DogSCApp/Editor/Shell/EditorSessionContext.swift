@@ -10,6 +10,7 @@ struct EditorSessionMediaInputs: Equatable, Sendable {
     let source: EditorMediaInput?
     let camera: EditorMediaInput?
     let microphone: EditorMediaInput?
+    let pointerEventsID: UUID
     let pointerEvents: [PointerEventRecord]
 
     init(
@@ -21,7 +22,15 @@ struct EditorSessionMediaInputs: Equatable, Sendable {
         source = EditorMediaInput(sourceURL)
         camera = EditorMediaInput(cameraURL)
         microphone = EditorMediaInput(microphoneURL)
+        pointerEventsID = UUID()
         self.pointerEvents = pointerEvents
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.source == rhs.source
+            && lhs.camera == rhs.camera
+            && lhs.microphone == rhs.microphone
+            && lhs.pointerEventsID == rhs.pointerEventsID
     }
 }
 
@@ -197,10 +206,6 @@ final class EditorHostActions: ObservableObject {
         setErrorAction(nil)
     }
 
-    func saveProjectImmediately() {
-        saveProjectAction()
-    }
-
     func revealProjectInFinder() {
         revealProjectAction()
     }
@@ -263,6 +268,22 @@ struct EditorSessionContext {
         self.projectAssetURLResolver = projectAssetURLResolver
     }
 
+    private struct AdditionalSourceCacheKey: Hashable {
+        let id: UUID
+        let screenPath: String
+        let cameraPath: String?
+        let microphonePath: String?
+        let pointerPath: String?
+        let name: String
+        let cameraContentCrop: NormalizedCrop?
+    }
+
+    private final class AdditionalSourceInputCache {
+        var entries: [AdditionalSourceCacheKey: EditorRecordingSourceInput] = [:]
+    }
+
+    private let additionalSourceInputCache = AdditionalSourceInputCache()
+
     /// Dynamic timeline/media-manifest state comes from the shared document;
     /// file identities and pointer records remain pinned to this generation.
     func mediaRequest(for project: RecorderProject) -> EditorMediaRequest {
@@ -273,22 +294,40 @@ struct EditorSessionContext {
             microphone: media.microphone,
             sourceSequence: project.timeline.sourceSequence,
             mediaManifest: project.media,
-            pointerEvents: media.pointerEvents
+            pointerEvents: media.pointerEvents,
+            pointerEventsID: media.pointerEventsID
         )
         request.audioClips = project.timeline.programAudioClips(audio: project.audio)
         request.speech = project.timeline.audioClips.contains(where: \.ducksUnderSpeech)
             ? project.timeline.subtitleCues.map(\.timing) : []
         for source in project.additionalSources {
-            func input(_ reference: ProjectMediaReference?) -> EditorMediaInput? {
-                guard let path = reference?.relativePath else { return nil }
-                let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : projectAssetURLResolver(path)
-                return EditorMediaInput(url)
+            let cacheKey = AdditionalSourceCacheKey(
+                id: source.id,
+                screenPath: source.media.screen.relativePath,
+                cameraPath: source.media.camera?.relativePath,
+                microphonePath: source.media.microphone?.relativePath,
+                pointerPath: source.media.pointerEvents?.relativePath,
+                name: source.name,
+                cameraContentCrop: source.cameraContentCrop
+            )
+            if let cached = additionalSourceInputCache.entries[cacheKey] {
+                var resolved = cached
+                resolved.manifest = source.media
+                request.additionalSources[source.id] = resolved
+            } else {
+                func input(_ reference: ProjectMediaReference?) -> EditorMediaInput? {
+                    guard let path = reference?.relativePath else { return nil }
+                    let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : projectAssetURLResolver(path)
+                    return EditorMediaInput(url)
+                }
+                let resolved = EditorRecordingSourceInput(
+                    manifest: source.media, name: source.name,
+                    screen: input(source.media.screen), camera: input(source.media.camera),
+                    microphone: input(source.media.microphone), pointer: input(source.media.pointerEvents),
+                    cameraContentCrop: source.cameraContentCrop)
+                additionalSourceInputCache.entries[cacheKey] = resolved
+                request.additionalSources[source.id] = resolved
             }
-            request.additionalSources[source.id] = EditorRecordingSourceInput(
-                manifest: source.media, name: source.name,
-                screen: input(source.media.screen), camera: input(source.media.camera),
-                microphone: input(source.media.microphone), pointer: input(source.media.pointerEvents),
-                cameraContentCrop: source.cameraContentCrop)
         }
         return request
     }

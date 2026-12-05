@@ -110,13 +110,31 @@ extension EditorView {
         }
         playbackController.seek(to: insertionTime, pausing: true)
         let lane = placement.lane
+        if asset.kind == .video {
+            let path = asset.path, duration = mediaSession.outputDuration
+            timelineTrackVisibilityBinding.wrappedValue = timelineTrackVisibility.union(.overlays)
+            previewCanvasFocused = true
+            Task { @MainActor in
+                do {
+                    _ = try await editorStore.addVideoClip(
+                        sourcePath: path, at: insertionTime,
+                        outputDuration: duration, sourceRange: range
+                    ) { clip in
+                        if case let .layer(n) = lane { clip.layerIndex = n }
+                    }
+                } catch {
+                    hostActions.reportError(error.localizedDescription)
+                }
+            }
+            return
+        }
         // Placing and moving onto the dropped-on track is one undo step.
         func settle() {
             guard lane != .newLayer else { return }
             commitTimelineEdit(editorStore, action: "放置素材") { editorStore.assign(editorStore.selection, to: lane, in: &$0) }
         }
         editorStore.beginUndoBatch()
-        defer { if asset.kind != .video { settle(); editorStore.endUndoBatch(actionName: appLocalized("放置素材")) } }
+        defer { settle(); editorStore.endUndoBatch(actionName: appLocalized("放置素材")) }
         do {
             switch asset.kind {
             case .animation:
@@ -131,17 +149,7 @@ extension EditorView {
                 guard let relativePath = hostActions.importOverlayImage(from: ProjectFiles.url(asset.path)) else { return }
                 try commitSticker(relativePath: relativePath, insertionTime: insertionTime)
             case .video:
-                let path = asset.path, duration = mediaSession.outputDuration
-                Task { @MainActor in
-                    do {
-                        _ = try await editorStore.addVideoClip(sourcePath: path, at: insertionTime,
-                                                               outputDuration: duration, sourceRange: range)
-                        settle()
-                    } catch {
-                        hostActions.reportError(error.localizedDescription)
-                    }
-                    editorStore.endUndoBatch(actionName: appLocalized("放置素材"))
-                }
+                break
             }
             timelineTrackVisibilityBinding.wrappedValue = timelineTrackVisibility.union(.overlays)
             previewCanvasFocused = true
@@ -199,25 +207,34 @@ extension EditorView {
         )
     }
 
+    private static var cachedPasteImageState: (changeCount: Int, canPaste: Bool) = (-1, false)
+
     var canPasteOverlayImage: Bool {
         let pasteboard = NSPasteboard.general
+        let changeCount = pasteboard.changeCount
+        if Self.cachedPasteImageState.changeCount == changeCount {
+            return Self.cachedPasteImageState.canPaste
+        }
+        let result: Bool
         if pasteboard.canReadItem(
             withDataConformingToTypes: [UTType.image.identifier]
         ) {
-            return true
-        }
-        guard let urls = pasteboard.readObjects(
+            result = true
+        } else if let urls = pasteboard.readObjects(
             forClasses: [NSURL.self],
             options: nil
-        ) as? [URL] else {
-            return false
-        }
-        return urls.contains { url in
-            guard let type = UTType(filenameExtension: url.pathExtension) else {
-                return false
+        ) as? [URL] {
+            result = urls.contains { url in
+                guard let type = UTType(filenameExtension: url.pathExtension) else {
+                    return false
+                }
+                return type.conforms(to: .image)
             }
-            return type.conforms(to: .image)
+        } else {
+            result = false
         }
+        Self.cachedPasteImageState = (changeCount, result)
+        return result
     }
 
     func performWorkspaceReflow(_ changes: () -> Void) {

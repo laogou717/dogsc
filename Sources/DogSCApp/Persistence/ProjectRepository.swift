@@ -239,13 +239,17 @@ actor ProjectRepository {
     ) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             let gate = ProjectStageContinuationGate(continuation: continuation)
-            DispatchQueue.global(qos: .utility).async {
-                gate.resolve(Result {
-                    try ProjectStore.stageProject(project, session: session)
-                })
-            }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) {
+            let timeout = Task.detached(priority: .utility) {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled else { return }
                 gate.resolve(.failure(ProjectRepositoryError.projectWriteTimedOut))
+            }
+            DispatchQueue.global(qos: .utility).async {
+                let result = Result {
+                    try ProjectStore.stageProject(project, session: session)
+                }
+                timeout.cancel()
+                gate.resolve(result)
             }
         }
     }

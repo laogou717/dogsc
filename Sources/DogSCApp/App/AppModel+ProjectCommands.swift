@@ -674,18 +674,6 @@ extension AppModel {
         }
     }
 
-    func updateSessionPackageURL(to newURL: URL) {
-        let updatedSession = RecordingSession(packageURL: newURL)
-        workspace.activate(session: updatedSession, isSaved: workspace.isSaved)
-        // Moving the package invalidates every absolute media URL captured by
-        // the current editor generation. Resolve all project-owned tracks
-        // against the new package before publishing the replacement context.
-        // Otherwise a title edit rebuilds the preview with the old package
-        // path and reports a missing screen recording even though it moved.
-        relocateEditorMedia(for: project, to: updatedSession)
-        refreshRecentProjects()
-    }
-
     /// Rebinds immutable editor inputs after a project package move. Save As
     /// and in-place rename share this path so screen, camera, microphone and
     /// package-relative assets all switch generations together.

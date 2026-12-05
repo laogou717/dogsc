@@ -1216,22 +1216,25 @@ public enum FrameSceneEvaluator {
         let subtitle: FrameSubtitleScene? = {
             let cues = project.timeline.subtitleCues
             guard !cues.isEmpty else { return nil }
-            // Fast binary-search lookup for sorted non-overlapping cues (O(log N)),
-            // with linear fallback if an authoring pass left cues temporarily unsorted.
-            var lo = 0, hi = cues.count
-            while lo < hi {
-                let mid = (lo + hi) / 2
-                if cues[mid].timing.endTime <= sampleTime {
-                    lo = mid + 1
-                } else {
-                    hi = mid
-                }
-            }
             let matched: SubtitleCue?
-            if lo < cues.count, cues[lo].timing.contains(sampleTime), !cues[lo].text.isEmpty {
-                matched = cues[lo]
-            } else if lo > 0, cues[lo - 1].timing.contains(sampleTime), !cues[lo - 1].text.isEmpty {
-                matched = cues[lo - 1]
+            if project.timeline.subtitleCuesAreSorted {
+                // O(log N) binary search with zero linear fallback on silent gap frames.
+                var lo = 0, hi = cues.count
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    if cues[mid].timing.endTime <= sampleTime {
+                        lo = mid + 1
+                    } else {
+                        hi = mid
+                    }
+                }
+                if lo < cues.count, cues[lo].timing.contains(sampleTime), !cues[lo].text.isEmpty {
+                    matched = cues[lo]
+                } else if lo > 0, cues[lo - 1].timing.contains(sampleTime), !cues[lo - 1].text.isEmpty {
+                    matched = cues[lo - 1]
+                } else {
+                    matched = nil
+                }
             } else {
                 matched = cues.first { $0.timing.contains(sampleTime) && !$0.text.isEmpty }
             }

@@ -156,11 +156,6 @@ struct EditorLibraryPanel: View, Equatable {
         }
     }
 
-    private var selectedSubtitleID: UUID? {
-        if case let .subtitle(id) = editorStore.selection { return id }
-        return nil
-    }
-
     private var header: some View {
         HStack(spacing: 2) {
             ForEach(Page.allCases) { item in
@@ -1138,9 +1133,13 @@ private struct MediaPreview: View {
             var scene = scene0
             scene.localTime = time
             if let image = await AnimationFrames.image(
-                for: scene, frameRate: 30, pixelSize: CGSize(width: 320, height: 200), projectURL: nil),
-               let rendered = MediaThumbnailCache.nsImage(from: image) {
-                live = rendered
+                for: scene, frameRate: 30, pixelSize: CGSize(width: 320, height: 200), projectURL: nil) {
+                let rendered = await Task.detached(priority: .userInitiated) {
+                    MediaThumbnailCache.nsImage(from: image)
+                }.value
+                if !Task.isCancelled, let rendered {
+                    live = rendered
+                }
             }
             try? await Task.sleep(for: .milliseconds(33))
             time += 1.0 / 30
@@ -1364,20 +1363,6 @@ struct EditorMediaBottomBar: View {
             ))
             if response.actionID == "remove" { editorStore.removeAllMedia() }
         }
-    }
-
-    private func chip(_ raw: String, _ title: String) -> some View {
-        let selected = filterRaw == raw
-        return Button { filterRaw = raw } label: {
-            Text(appLocalized(title))
-                .font(.appUI(size: 12, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? EditorTheme.primaryText : EditorTheme.secondaryText)
-                .padding(.horizontal, 6)
-                .frame(height: 24)
-                .background(RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous).fill(selected ? EditorTheme.selectionWash : .clear))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control, showsHover: !selected))
     }
 
     private func toggle(_ icon: AppLineIcon.Kind, label: String, active: Bool, action: @escaping () -> Void) -> some View {

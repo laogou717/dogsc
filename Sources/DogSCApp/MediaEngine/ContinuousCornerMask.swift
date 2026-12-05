@@ -63,8 +63,6 @@ enum ContinuousCornerMask {
         return CIColorKernel(source: source)
     }()
 
-    nonisolated static func resetCache() {}
-
     nonisolated static func mask(
         rect: CGRect,
         radius: CGFloat

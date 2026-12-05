@@ -515,32 +515,6 @@ extension CanvasPreview {
         )
     }
 
-    func quickStickerBinding(
-        id: UUID,
-        keyPath: WritableKeyPath<StickerClip, Double>,
-        fallback: Double
-    ) -> Binding<Double> {
-        Binding(
-            get: {
-                editorStore.previewProject.timeline.stickerClips.first {
-                    $0.id == id
-                }?[keyPath: keyPath] ?? fallback
-            },
-            set: { value in
-                _ = editorStore.beginContinuousInteraction(
-                    commandScope: .selection,
-                    selection: .sticker(id)
-                )
-                editorStore.updateInteraction { project in
-                    guard let index = project.timeline.stickerClips.firstIndex(
-                        where: { $0.id == id }
-                    ) else { return }
-                    project.timeline.stickerClips[index][keyPath: keyPath] = value
-                }
-            }
-        )
-    }
-
     func finishQuickOverlayInteraction(editing: Bool, actionName: String) {
         guard !editing else { return }
         do {

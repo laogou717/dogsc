@@ -83,25 +83,23 @@ public extension ProjectTimelineEditing {
 
         var result = timeline
         result.sourceSequence = .edited(authored)
-        result.zoomClips = nonoverlappingZoomClips(
-            timeline.zoomClips.map(transform.map)
-        )
-        result.screenMotionClips = timeline.screenMotionClips.map { clip in
+        var mappedZoom = timeline.zoomClips.map(transform.map)
+        sortZoom(&mappedZoom)
+        result.zoomClips = nonoverlappingZoomClips(mappedZoom)
+        var mappedScreen = timeline.screenMotionClips.map { clip in
             var edited = clip
             edited.timing = transform.map(clip.timing)
             return edited
         }
-        result.screenMotionClips = nonoverlappingScreenMotionClips(
-            result.screenMotionClips
-        )
-        result.cameraMotionClips = timeline.cameraMotionClips.map { clip in
+        sortScreenMotion(&mappedScreen)
+        result.screenMotionClips = nonoverlappingScreenMotionClips(mappedScreen)
+        var mappedCamera = timeline.cameraMotionClips.map { clip in
             var edited = clip
             edited.timing = transform.map(clip.timing)
             return edited
         }
-        result.cameraMotionClips = nonoverlappingCameraMotionClips(
-            result.cameraMotionClips
-        )
+        sortCameraMotion(&mappedCamera)
+        result.cameraMotionClips = nonoverlappingCameraMotionClips(mappedCamera)
         result.mosaicClips = timeline.mosaicClips.map { clip in
             var edited = clip
             edited.timing = transform.map(clip.timing)
@@ -216,8 +214,8 @@ private extension ProjectTimelineEditing {
                 let gap = current.startTime - previous.endTime
                 let touches = gap <= ZoomInterpolator.adjacencyTolerance
                 let clearsReturn = current.startTime
-                    >= previous.effectEndTime - 0.000_1
-                if current.startTime < previous.endTime - 0.000_1
+                    >= previous.effectEndTime - Self.epsilon
+                if current.startTime < previous.endTime - Self.epsilon
                     || (!touches && !clearsReturn) {
                     current.startTime = current.startTime < previous.endTime
                         ? previous.endTime
