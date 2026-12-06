@@ -52,6 +52,31 @@ public enum VisualTrackTransferError: Error {
 }
 
 public enum VisualTrackTransfer {
+    /// Source metadata supplied by the app when lifting a recording segment
+    /// (primary or imported `RecordingSource`) from the main track up to an
+    /// overlay video layer.
+    public struct RecordingOverlayInfo: Equatable, Sendable {
+        public let sourceID: UUID
+        public let sourcePath: String
+        public let fileDuration: TimeInterval
+        public let aspect: Double
+        public let recordingAudio: VideoAudioAttachment?
+
+        public init(
+            sourceID: UUID,
+            sourcePath: String,
+            fileDuration: TimeInterval,
+            aspect: Double,
+            recordingAudio: VideoAudioAttachment? = nil
+        ) {
+            self.sourceID = sourceID
+            self.sourcePath = sourcePath
+            self.fileDuration = fileDuration
+            self.aspect = aspect
+            self.recordingAudio = recordingAudio
+        }
+    }
+
     /// A cross-track move ripples the other tracks. Keep the video's detached
     /// sounds out of that edit so their source ranges and reattachment IDs survive.
     private struct DetachedAudio {
@@ -109,9 +134,22 @@ public enum VisualTrackTransfer {
         timeline.videoClips.removeAll { $0.id == id }
         timeline.animationClips.removeAll { $0.id == id }
         timeline.stickerClips.removeAll { $0.id == id }
-        let segment = RecordingSegment(id: id, sourceStart: clip.sourceStart,
-            sourceDuration: clip.timing.duration * clip.playbackRate, playbackRate: clip.playbackRate,
-            media: media, sceneStyle: clip.mainTrackStyle?.sceneStyle)
+        let segment: RecordingSegment
+        if case let .video(c) = clip, let sourceID = c.recordingSourceID, sourceDurations[sourceID] != nil {
+            segment = RecordingSegment(
+                id: id,
+                sourceStart: c.sourceStart,
+                sourceDuration: c.timing.duration * c.playbackRate,
+                playbackRate: c.playbackRate,
+                media: nil,
+                sourceID: sourceID,
+                sceneStyle: c.mainTrackStyle?.sceneStyle
+            )
+        } else {
+            segment = RecordingSegment(id: id, sourceStart: clip.sourceStart,
+                sourceDuration: clip.timing.duration * clip.playbackRate, playbackRate: clip.playbackRate,
+                media: media, sceneStyle: clip.mainTrackStyle?.sceneStyle)
+        }
         var result = try ProjectTimelineEditing.insertPrimarySegments(in: timeline, segments: [segment],
             atOutputTime: time, sourceDurations: sourceDurations)
         if let detachedAudio {
@@ -137,9 +175,13 @@ public enum VisualTrackTransfer {
     public static func moveToOverlay(_ id: UUID, at requestedTime: TimeInterval, layer: Int?,
                                      in original: ProjectTimeline, sourceDurations: [UUID: TimeInterval],
                                      defaultTransition: TimeInterval, newVideoCameraMode: VideoCameraMode = .pictureInPicture,
-                                     videoSourceEnd: TimeInterval? = nil) throws -> ProjectTimeline {
+                                     videoSourceEnd: TimeInterval? = nil,
+                                     recording: RecordingOverlayInfo? = nil) throws -> ProjectTimeline {
         let map = try TimelineMap(sourceSequence: original.sourceSequence, sourceDurations: sourceDurations)
-        guard let segment = map.segments.first(where: { $0.id == id }), let media = segment.media else {
+        guard let segment = map.segments.first(where: { $0.id == id }) else {
+            throw VisualTrackTransferError.unsupportedClip
+        }
+        guard segment.media != nil || recording != nil else {
             throw VisualTrackTransferError.unsupportedClip
         }
         let overrides = original.primarySegmentAudioOverrides[id]
@@ -153,6 +195,31 @@ public enum VisualTrackTransfer {
                                    duration: segment.outputDuration)
         detachedAudio?.place(in: &timeline, movingBy: timing.startTime - segment.outputStart, outputDuration: remaining)
         let targetLayer = layer ?? timeline.visualLayer(for: timing)
+
+        guard let media = segment.media else {
+            let info = recording!
+            var volume = overrides?.systemVolume ?? 1
+            if overrides?.isSystemMuted == true { volume = 0 }
+            var clip = VideoClip(
+                id: id,
+                timing: timing,
+                sourcePath: info.sourcePath,
+                sourceStart: segment.sourceStart,
+                aspect: info.aspect,
+                layerIndex: targetLayer
+            )
+            clip.recordingSourceID = info.sourceID
+            clip.playbackRate = segment.playbackRate
+            clip.sourceFileEnd = info.fileDuration
+            clip.cameraMode = newVideoCameraMode
+            clip.videoAudio = overrides?.videoAudio ?? info.recordingAudio
+            clip.volume = volume
+            clip.mainTrackStyle = MainTrackVisualStyle(usesFrameStyle: false, screenAppearance: nil, sceneStyle: segment.sceneStyle)
+            timeline.videoClips.append(clip)
+            try ProjectTimelineEditing.validate(timeline, sourceDurations: sourceDurations)
+            return timeline
+        }
+
         let style = MainTrackVisualStyle(usesFrameStyle: media.usesFrameStyle,
             screenAppearance: media.screenAppearance, sceneStyle: segment.sceneStyle)
         var volume = overrides?.systemVolume ?? media.transferSound?.volume ?? 1

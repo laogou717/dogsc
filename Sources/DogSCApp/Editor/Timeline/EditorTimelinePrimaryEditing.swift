@@ -1057,7 +1057,12 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
     ) {
         if draggedPrimarySegmentID == nil {
             guard let map = timelineMap,
-                  let draft = PrimarySegmentReorderDraft(segmentID: segmentID, selectedIDs: selectedPrimarySegmentIDs, segments: map.segments)
+                  let draft = PrimarySegmentReorderDraft(
+                    segmentID: segmentID,
+                    selectedIDs: selectedPrimarySegmentIDs,
+                    segments: map.segments,
+                    overlayRanges: overlayTimelineClips.map { ($0.id, $0.timing.startTime, $0.timing.endTime) }
+                  )
             else { return }
             timelineSnap.reset()
             primaryReorderDraft = draft

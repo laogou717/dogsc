@@ -38,10 +38,19 @@ struct PrimarySegmentReorderDraft: Equatable {
     let segmentIDs: Set<UUID>
     let originalSegments: [ResolvedRecordingSegment]
     let originalIndex: Int
+    /// Overlay/subtitle clips whose pre-drag owning segment is in `segmentIDs`,
+    /// mapped to that owning segment's ID so they float 1:1 with the dragged
+    /// clip instead of teleporting ahead to the open destination slot.
+    let attachedOverlayOwners: [UUID: UUID]
     private(set) var destination: Int
     private(set) var segments: [ResolvedRecordingSegment]
 
-    init?(segmentID: UUID, selectedIDs: Set<UUID> = [], segments: [ResolvedRecordingSegment]) {
+    init?(
+        segmentID: UUID,
+        selectedIDs: Set<UUID> = [],
+        segments: [ResolvedRecordingSegment],
+        overlayRanges: [(id: UUID, start: TimeInterval, end: TimeInterval)] = []
+    ) {
         guard let index = segments.firstIndex(where: { $0.id == segmentID }) else { return nil }
         self.segmentID = segmentID
         let movingIDs: Set<UUID> = selectedIDs.contains(segmentID) ? selectedIDs.intersection(segments.map(\.id)) : [segmentID]
@@ -50,6 +59,27 @@ struct PrimarySegmentReorderDraft: Equatable {
         originalIndex = index
         destination = segments.prefix { !movingIDs.contains($0.id) }.count
         self.segments = segments
+        var owners: [UUID: UUID] = [:]
+        if !overlayRanges.isEmpty {
+            let eps: TimeInterval = 1e-6
+            for item in overlayRanges {
+                var bestSegmentID: UUID?
+                var bestOverlap: TimeInterval = 0
+                for seg in segments {
+                    if seg.outputStart >= item.end { break }
+                    if seg.outputEnd <= item.start { continue }
+                    let overlap = min(item.end, seg.outputEnd) - max(item.start, seg.outputStart)
+                    if overlap > bestOverlap + eps {
+                        bestOverlap = overlap
+                        bestSegmentID = seg.id
+                    }
+                }
+                if let bestSegmentID, movingIDs.contains(bestSegmentID) {
+                    owners[item.id] = bestSegmentID
+                }
+            }
+        }
+        attachedOverlayOwners = owners
     }
 
     var original: ResolvedRecordingSegment { originalSegments[originalIndex] }
@@ -99,6 +129,16 @@ struct PrimarySegmentReorderDraft: Equatable {
         guard segmentIDs.contains(id), let old = originalSegments.first(where: { $0.id == id }),
               let placed = segments.first(where: { $0.id == id }) else { return 0 }
         return translation + CGFloat((old.outputStart - placed.outputStart) / max(duration, 0.001)) * laneWidth
+    }
+
+    func attachedOverlayTranslation(
+        for clipID: UUID,
+        translation: CGFloat,
+        laneWidth: CGFloat,
+        duration: TimeInterval
+    ) -> CGFloat {
+        guard let ownerID = attachedOverlayOwners[clipID] else { return 0 }
+        return floatingTranslation(for: ownerID, translation: translation, laneWidth: laneWidth, duration: duration)
     }
 }
 
@@ -457,11 +497,13 @@ enum EditorPrimaryTimelinePresentation {
 /// first new width, so the semantic time under the pointer—not a stale pixel
 /// offset—must survive across the whole burst.
 enum EditorTimelineGeometry {
-    /// Open breathing room past the last clip so users can always drag media
-    /// directly onto the end of the timeline even at 1× Fit zoom.
-    static func trailingPadding(for viewportWidth: CGFloat) -> CGFloat {
-        guard viewportWidth > 260 else { return 0 }
-        return min(max(viewportWidth * 0.16, 120), 200)
+    /// Generous hit zone at the right edge of the timeline so dropping media
+    /// near the end always snaps cleanly to `duration` and triggers the
+    /// smooth auto-make-room ("往前让") append preview.
+    static let endAppendHitZoneWidth: CGFloat = 44
+
+    static func endAppendReserveWidth(for laneWidth: CGFloat) -> CGFloat {
+        min(max(laneWidth * 0.14, 104), 148)
     }
 }
 

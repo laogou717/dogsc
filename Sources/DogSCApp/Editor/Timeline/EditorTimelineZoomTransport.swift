@@ -1275,14 +1275,15 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
             return
         }
         let viewportWidth = max(scrollView.contentView.bounds.width, 1)
-        let trailingPadding = EditorTimelineGeometry.trailingPadding(for: viewportWidth)
-        let baseMediaWidth = max(viewportWidth - trailingPadding, 1)
         let currentWidth = max(
-            timelineContentWidth > 1 ? timelineContentWidth : baseMediaWidth,
-            baseMediaWidth
+            scrollView.documentView?.bounds.width ?? timelineContentWidth,
+            viewportWidth
         )
-        let targetContentWidth = baseMediaWidth * CGFloat(newZoom)
-        let targetDocumentWidth = targetContentWidth + trailingPadding
+        // GeometryReader defines the document as viewport × zoom. Deriving the
+        // target from the previous native width as well made a second owner:
+        // rounding/layout lag accumulated during a drag, then SwiftUI snapped
+        // the document back to its canonical width on a later pass.
+        let targetContentWidth = viewportWidth * CGFloat(newZoom)
         let currentOffset = scrollView.documentVisibleRect.origin.x
         let resolvedViewportX = pointerViewportX
             ?? fallbackTimelineZoomViewportX(
@@ -1296,10 +1297,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
             contentWidth: currentWidth,
             targetContentWidth: targetContentWidth
         )
-        let targetOffset = anchor.scrollOffset(
-            viewportWidth: viewportWidth,
-            trailingPadding: trailingPadding
-        )
+        let targetOffset = anchor.scrollOffset(viewportWidth: viewportWidth)
         let targetVisibleRange: ClosedRange<CGFloat> = targetOffset...min(
             targetOffset + viewportWidth,
             targetContentWidth
@@ -1324,7 +1322,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
             if let documentView = scrollView.documentView {
                 documentView.setFrameSize(
                     NSSize(
-                        width: targetDocumentWidth,
+                        width: targetContentWidth,
                         height: documentView.frame.height
                     )
                 )

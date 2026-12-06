@@ -14,7 +14,7 @@ extension EditorTimelineView {
     /// original trim/retime session, regardless of vertical pointer movement.
     func updatePrimaryVisualTransfer(_ press: PrimarySegmentPointerSession, location: CGPoint,
                                      translation: CGSize) -> Bool {
-        guard press.edge == nil, press.segment.media != nil,
+        guard press.edge == nil, primaryDisplaySegments.count > 1,
               !selectedPrimarySegmentIDs.contains(press.segment.id) || selectedPrimarySegmentIDs.count <= 1,
               translation.height < -8, location.y < primaryLaneTop else {
             if primaryVisualTransferTarget != nil { endPrimarySegmentDrag(); mediaDropLane = nil }
@@ -61,15 +61,35 @@ extension EditorTimelineView {
                     try await FreezeFrameMedia.prepareTail(in: package)
                 }
                 let videoEnd: Double?
-                if let media = segment?.media, media.imagePath == nil, media.motionPath == nil {
-                    videoEnd = try await OverlayVideoSource.end(of: ProjectFiles.url(media.path))
-                } else { videoEnd = nil }
+                let recordingInfo: VisualTrackTransfer.RecordingOverlayInfo?
+                if let media = segment?.media {
+                    recordingInfo = nil
+                    if media.imagePath == nil, media.motionPath == nil {
+                        videoEnd = try await OverlayVideoSource.end(of: ProjectFiles.url(media.path))
+                    } else { videoEnd = nil }
+                } else if let segment, let source = editorStore.project.source(segment.sourceID) {
+                    videoEnd = nil
+                    let (tracks, plan) = try await source.loadTracksAndPlan(includingCamera: false)
+                    let size = tracks.screen.displaySize ?? CGSize(width: 1920, height: 1080)
+                    let sound = VideoAudioAttachment.recordingAudio(plan: plan, audio: editorStore.project.audio)
+                    recordingInfo = VisualTrackTransfer.RecordingOverlayInfo(
+                        sourceID: segment.sourceID,
+                        sourcePath: source.media.screen.relativePath,
+                        fileDuration: plan.outputDuration,
+                        aspect: Double(size.height / max(size.width, 1)),
+                        recordingAudio: sound
+                    )
+                } else {
+                    videoEnd = nil
+                    recordingInfo = nil
+                }
                 try Task.checkCancellation()
                 guard editorStore.project.timeline == original, ProjectFiles.package == package else { throw RecordingImportError.changed }
                 let timeline = try VisualTrackTransfer.moveToOverlay(id, at: time, layer: layer,
                     in: original, sourceDurations: sourceDurations,
                     defaultTransition: editorStore.project.motion.defaultZoomTransitionDuration,
-                    newVideoCameraMode: AppPreferences.newVideoCameraMode(), videoSourceEnd: videoEnd)
+                    newVideoCameraMode: AppPreferences.newVideoCameraMode(), videoSourceEnd: videoEnd,
+                    recording: recordingInfo)
                 try editorStore.replaceTimeline(with: timeline, actionName: "移到画面叠加")
                 selectedPrimarySegmentIDs = []; multiSelection = []
                 if timeline.animationClips.contains(where: { $0.id == id }) { editorStore.selection = .animation(id) }

@@ -262,10 +262,11 @@ extension EditorTimelineView {
     var upperLanes: [TimelineLane] {
         var lanes: [TimelineLane] = []
         if !isPostLaneHidden(.subtitles) && postLaneClipCount(.subtitles) > 0 { lanes.append(.subtitles) }
-        let layers = visualLayers.isEmpty && timelineMediaDragActive ? [0] : visualLayers
-        if (!isPostLaneHidden(.layers) || timelineMediaDragActive), !layers.isEmpty {
+        let revealsDropLayer = timelineMediaDragActive || primaryVisualTransferTarget != nil
+        let layers = visualLayers.isEmpty && revealsDropLayer ? [0] : visualLayers
+        if (!isPostLaneHidden(.layers) || revealsDropLayer), !layers.isEmpty {
             lanes.append(.groupHeader(.layers))
-            if !isLaneGroupCollapsed(.layers) || timelineMediaDragActive {
+            if !isLaneGroupCollapsed(.layers) || revealsDropLayer {
                 let limit = Self.maximumVisibleOverlayLayers
                 if layers.count > limit, !showsAllOverlayLayers {
                     lanes += layers.prefix(limit).map(TimelineLane.layer)
@@ -843,8 +844,10 @@ extension EditorTimelineView {
                         + (timing.startTime - drag.original.startTime) * drag.playbackRate)
                 }
             }
+            let isFollowingPrimary = primaryVisualTransferTarget == nil
+                && primaryReorderDraft?.attachedOverlayOwners[clip.id] != nil
             guard (clip.timing.endTime >= range.lowerBound && clip.timing.startTime <= range.upperBound)
-                || clip.id == dragged || selection == selected else { return nil }
+                || clip.id == dragged || selection == selected || isFollowingPrimary else { return nil }
             return clip
         }
     }
@@ -882,6 +885,18 @@ extension EditorTimelineView {
                     isHovered: isHovered
                 )
                 let hue = EditorTimelineHue.forKind(clip.kind)
+                let isFollowingPrimary = primaryVisualTransferTarget == nil
+                    && primaryReorderDraft?.attachedOverlayOwners[clip.id] != nil
+                let primaryFollowOffsetX: CGFloat = isFollowingPrimary
+                    ? (primaryReorderDraft?.attachedOverlayTranslation(
+                        for: clip.id,
+                        translation: primarySegmentDragTranslation,
+                        laneWidth: width,
+                        duration: duration
+                    ) ?? 0)
+                    : 0
+                let isOverlayMoving = overlayTimelineDrag?.id == clip.id && overlayTimelineDrag?.kind == clip.kind
+                    && overlayTimelineDrag?.mode == .move
                 Color.clear
                     .overlay {
                         if clip.kind == .audio, let path = clip.sourcePath, clipWidth >= 24 {
@@ -913,12 +928,13 @@ extension EditorTimelineView {
                     .editorTimelineHueClip(hue, emphasis: emphasis, width: clipWidth)
                     .contentShape(Rectangle())
                 .frame(width: clipWidth, height: clipRowHeight)
-                .editorClipDragFeedback(overlayTimelineDrag?.id == clip.id && overlayTimelineDrag?.kind == clip.kind
-                    && overlayTimelineDrag?.mode == .move)
-                .offset(x: x, y: overlayTimelineDrag?.id == clip.id && overlayTimelineDrag?.mode == .move
-                    && clip.kind.changesLaneByDrag ? overlayDragOffsetY : 0)
+                .editorClipDragFeedback(isOverlayMoving || isFollowingPrimary)
+                .offset(
+                    x: x + primaryFollowOffsetX,
+                    y: isOverlayMoving && clip.kind.changesLaneByDrag ? overlayDragOffsetY : 0
+                )
                 .transition(.identity)
-                .zIndex(emphasis == .editing ? 4 : isSelected ? 3 : isHovered ? 1 : 0)
+                .zIndex(isFollowingPrimary ? 5 : emphasis == .editing ? 4 : isSelected ? 3 : isHovered ? 1 : 0)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(String(format: appLocalized("%@片段"), clip.title))
                 .accessibilityValue(

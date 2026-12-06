@@ -226,14 +226,24 @@ actor InsertedMediaFrameCache {
 }
 
 extension EditorTimelineView {
-    /// Drop time on the main track, snapped to clip edges and the playhead.
+    /// Drop time on the main track, snapped to clip edges, the playhead, or
+    /// the timeline's end append zone (`endAppendHitZoneWidth` from right edge).
     func mainTrackDropTime(atX x: CGFloat, width: CGFloat, duration: TimeInterval) -> TimeInterval {
+        if width > EditorTimelineGeometry.endAppendHitZoneWidth,
+           x >= width - EditorTimelineGeometry.endAppendHitZoneWidth {
+            return duration
+        }
         let raw = EditorTimelineMath.clampedTime(atX: Double(x), width: Double(width), duration: duration)
         return magneticTime(raw, width: width, duration: duration)
     }
 
     @ViewBuilder
-    func mainTrackDropMarker(width: CGFloat, trailingPadding: CGFloat = 0, duration: TimeInterval) -> some View {
+    func mainTrackDropMarker(
+        width: CGFloat,
+        isAppendingAtEnd: Bool = false,
+        endAppendReserve: CGFloat = 0,
+        duration: TimeInterval
+    ) -> some View {
         if let x = mainTrackDropX {
             let time = mainTrackDropTime(atX: x, width: width, duration: duration)
             let markerX = CGFloat(time / max(duration, 0.001)) * width
@@ -241,7 +251,8 @@ extension EditorTimelineView {
                 dropPreview: recordingDropPreview,
                 markerX: markerX,
                 width: width,
-                trailingPadding: trailingPadding,
+                isAppendingAtEnd: isAppendingAtEnd,
+                endAppendReserve: endAppendReserve,
                 duration: duration,
                 primaryTimelineHeight: primaryTimelineHeight
             )
@@ -277,17 +288,46 @@ private struct EditorMainTrackDropMarkerOverlay: View {
     let dropPreview: EditorRecordingDropPreview
     let markerX: CGFloat
     let width: CGFloat
-    let trailingPadding: CGFloat
+    let isAppendingAtEnd: Bool
+    let endAppendReserve: CGFloat
     let duration: TimeInterval
     let primaryTimelineHeight: CGFloat
 
     var body: some View {
-        let isAppendingAtEnd = markerX >= width - 1 && trailingPadding > 40
         ZStack(alignment: .topLeading) {
-            if let item = dropPreview.item {
-                let rawGhostWidth = min(max(CGFloat((item.duration ?? duration / 5) / max(duration, 0.001)) * width, 100), 300)
-                let ghostWidth = isAppendingAtEnd ? min(rawGhostWidth, max(trailingPadding - 14, 72)) : rawGhostWidth
-                let ghostX = isAppendingAtEnd ? width + 6 : min(markerX, max(width - ghostWidth, 0))
+            if isAppendingAtEnd, endAppendReserve > 24 {
+                let slotWidth = max(endAppendReserve - 10, 64)
+                let slotX = width - endAppendReserve + 6
+                let seamX = width - endAppendReserve
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(RecordingDesign.accentSoft)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(RecordingDesign.accent, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                    }
+                    .overlay {
+                        HStack(spacing: 4) {
+                            AppLineIcon(kind: .plus, size: 12)
+                            Text(dropPreview.item?.label ?? appLocalized("添加到末尾"))
+                                .font(.appUI(size: 11, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(RecordingDesign.accent)
+                        .padding(.horizontal, 8)
+                    }
+                    .frame(width: slotWidth, height: max(primaryTimelineHeight - 10, 24))
+                    .offset(x: slotX, y: 5)
+                Rectangle()
+                    .fill(RecordingDesign.accent)
+                    .frame(width: 2, height: max(primaryTimelineHeight - 4, 0))
+                    .offset(x: seamX - 1, y: 2)
+                Circle()
+                    .fill(RecordingDesign.accent)
+                    .frame(width: 8, height: 8)
+                    .offset(x: seamX - 4, y: -2)
+            } else if let item = dropPreview.item {
+                let ghostWidth = min(max(CGFloat((item.duration ?? duration / 5) / max(duration, 0.001)) * width, 100), 300)
+                let ghostX = min(markerX, max(width - ghostWidth, 0))
                 RoundedRectangle(cornerRadius: 8)
                     .fill(RecordingDesign.accentSoft)
                     .overlay {
@@ -308,15 +348,13 @@ private struct EditorMainTrackDropMarkerOverlay: View {
                     .fill(EditorTheme.accent)
                     .frame(width: 2, height: primaryTimelineHeight)
                     .offset(x: markerX - 1)
-                if !isAppendingAtEnd {
-                    Text(appLocalized("插入到这里"))
-                        .font(.appUI(size: 10, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .frame(height: 18)
-                        .background(Capsule().fill(EditorTheme.accent))
-                        .offset(x: min(markerX + 4, max(width - 74, 0)), y: 4)
-                }
+                Text(appLocalized("插入到这里"))
+                    .font(.appUI(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .frame(height: 18)
+                    .background(Capsule().fill(EditorTheme.accent))
+                    .offset(x: min(markerX + 4, max(width - 74, 0)), y: 4)
             }
         }
         .allowsHitTesting(false)
