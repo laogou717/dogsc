@@ -57,7 +57,7 @@ struct AppSettingsAIPage: View {
             }
             SettingsRow("版本更新", detail: cliStatus.statusNotice ?? "自动检测新版本，支持在应用内直接安装与更新", last: true) {
                 Button {
-                    cliStatus.refresh(forceLocal: true, checkRemote: true)
+                    cliStatus.refresh(forceLocal: true, checkRemote: true, userInitiated: true)
                     integrations.refresh()
                 } label: {
                     if cliStatus.isCheckingUpdates {
@@ -169,7 +169,7 @@ struct AppSettingsAIPage: View {
                 if let detail, !detail.isEmpty {
                     Text(detail)
                         .font(.appUI(size: 12.5))
-                        .foregroundStyle(actionStateFailed(actionState) ? EditorTheme.amberAccent : EditorTheme.tertiaryText)
+                        .foregroundStyle(detailColor(for: actionState))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -206,12 +206,12 @@ struct AppSettingsAIPage: View {
                             cliStatus.update(executable)
                         }
                         .buttonStyle(.appSheet)
-                    } else if executable == "agy" {
-                        Button(appLocalized("更新")) {
+                    } else if executable == "agy", !info.verifiedUpToDate {
+                        Button(appLocalized("检查更新")) {
                             cliStatus.update(executable)
                         }
                         .buttonStyle(.appSheetGhost)
-                        .help(appLocalized("在应用内直接运行 agy update 检查并更新"))
+                        .help(appLocalized("在应用内运行 agy update，有新版本时自动更新"))
                     }
                     switch account {
                     case .signedIn:
@@ -235,9 +235,12 @@ struct AppSettingsAIPage: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func actionStateFailed(_ state: AgentCLIStatusStore.ActionState) -> Bool {
-        if case .failed = state { return true }
-        return false
+    private func detailColor(for state: AgentCLIStatusStore.ActionState) -> Color {
+        switch state {
+        case .failed: return EditorTheme.amberAccent
+        case .completed: return EditorTheme.success
+        case .idle, .running: return EditorTheme.tertiaryText
+        }
     }
 
     private func connectionDetail(_ candidate: AgentChatModel.Provider, installed: Bool,
@@ -245,6 +248,9 @@ struct AppSettingsAIPage: View {
                                   actionState: AgentCLIStatusStore.ActionState) -> String? {
         if case .running(_, let progress) = actionState {
             return progress ?? appLocalized("正在应用内后台执行，完成后自动刷新版本号…")
+        }
+        if case .completed(let message) = actionState {
+            return message
         }
         if case .failed(let message, _) = actionState {
             return message
@@ -260,6 +266,8 @@ struct AppSettingsAIPage: View {
         if let v = info.installedVersion {
             if info.hasUpdate, let latest = info.latestVersion {
                 parts.append("v\(v) → v\(latest)")
+            } else if info.verifiedUpToDate {
+                parts.append(String(format: appLocalized("v%@ · 已是最新"), v))
             } else {
                 parts.append("v\(v)")
             }

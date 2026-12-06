@@ -367,6 +367,7 @@ final class AgentCLIStatusStore: ObservableObject {
     struct Info: Equatable {
         var installation: AgentCLI.Installation?
         var latestVersion: String?
+        var verifiedUpToDate = false
 
         var isInstalled: Bool { installation != nil }
         var installedVersion: String? { installation?.version }
@@ -379,6 +380,7 @@ final class AgentCLIStatusStore: ObservableObject {
     enum ActionState: Equatable {
         case idle
         case running(label: String, progress: String?)
+        case completed(message: String)
         case failed(message: String, command: String)
 
         var isRunning: Bool {
@@ -396,6 +398,7 @@ final class AgentCLIStatusStore: ObservableObject {
     private static let managedExecutables = ["codex", "claude", "agy"]
     private var refreshTask: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
+    private var completionTasks: [String: Task<Void, Never>] = [:]
 
     func info(for executable: String) -> Info {
         items[executable] ?? Info(installation: AgentCLI.cachedInstallation(for: executable), latestVersion: nil)
@@ -407,10 +410,15 @@ final class AgentCLIStatusStore: ObservableObject {
 
     /// Refreshes local installations (and optionally queries remote registries
     /// when `checkRemote` is true or the cache is older than 30 minutes).
-    func refresh(forceLocal: Bool = false, checkRemote: Bool = false) {
+    func refresh(forceLocal: Bool = false, checkRemote: Bool = false, userInitiated: Bool = false) {
         let shouldCheckRemote = checkRemote || lastCheckedAt == nil || Date().timeIntervalSince(lastCheckedAt ?? .distantPast) > 1800
         if forceLocal {
             for name in Self.managedExecutables { AgentCLI.invalidateCache(for: name) }
+        }
+        if userInitiated {
+            for name in Self.managedExecutables {
+                items[name]?.verifiedUpToDate = false
+            }
         }
         refreshTask?.cancel()
         if shouldCheckRemote { isCheckingUpdates = true }
@@ -446,14 +454,32 @@ final class AgentCLIStatusStore: ObservableObject {
                 return out
             }
             guard !Task.isCancelled else { return }
+            var receivedAnyRemote = false
             for (name, version) in remoteResults {
                 guard let version else { continue }
+                receivedAnyRemote = true
                 var current = self.items[name] ?? Info()
                 current.latestVersion = version
                 self.items[name] = current
             }
             self.lastCheckedAt = Date()
             self.isCheckingUpdates = false
+
+            if userInitiated {
+                let pendingUpdates: [String] = Self.managedExecutables.compactMap { name in
+                    let info = self.info(for: name)
+                    guard info.hasUpdate, let latest = info.latestVersion else { return nil }
+                    let displayName = AgentChatModel.Provider.allCases.first(where: { $0.executable == name })?.title ?? name
+                    return "\(displayName) v\(latest)"
+                }
+                if !pendingUpdates.isEmpty {
+                    self.showNotice(String(format: appLocalized("发现新版本：%@"), pendingUpdates.joined(separator: "、")))
+                } else if receivedAnyRemote {
+                    self.showNotice(appLocalized("已检查完成，当前可检测的 CLI 均为最新版本"))
+                } else {
+                    self.showNotice(appLocalized("版本检查失败，请检查网络连接后重试"))
+                }
+            }
         }
     }
 
@@ -472,13 +498,53 @@ final class AgentCLIStatusStore: ObservableObject {
         showNotice(appLocalized("已复制命令到剪贴板，可在终端粘贴运行。"))
     }
 
+    static func outcomeSummary(
+        isUpdate: Bool,
+        previousVersion: String?,
+        currentVersion: String?,
+        displayName: String
+    ) -> (rowDetail: String, notice: String) {
+        if isUpdate {
+            if let currentVersion, let previousVersion, !AgentCLI.compare(previousVersion, currentVersion) {
+                return (
+                    String(format: appLocalized("v%@ · 已是最新版本"), currentVersion),
+                    String(format: appLocalized("%@ 已是最新版本 v%@"), displayName, currentVersion)
+                )
+            }
+            if let currentVersion {
+                return (
+                    String(format: appLocalized("已更新至 v%@"), currentVersion),
+                    String(format: appLocalized("%@ 已更新至 v%@"), displayName, currentVersion)
+                )
+            }
+            return (
+                appLocalized("更新完成"),
+                String(format: appLocalized("%@ 更新完成"), displayName)
+            )
+        } else {
+            if let currentVersion {
+                return (
+                    String(format: appLocalized("已安装 v%@"), currentVersion),
+                    String(format: appLocalized("%@ 已安装 v%@"), displayName, currentVersion)
+                )
+            }
+            return (
+                appLocalized("安装完成"),
+                String(format: appLocalized("%@ 安装完成"), displayName)
+            )
+        }
+    }
+
     private func execute(_ plan: AgentCLI.ActionPlan, for executable: String, isUpdate: Bool) {
         guard !actionState(for: executable).isRunning else { return }
         switch plan {
         case .openURL(let url):
             NSWorkspace.shared.open(url)
-        case .shell(let command, let summary):
-            let label = appLocalized(isUpdate ? "更新中" : "安装中")
+        case .shell(let command, _):
+            let previousVersion = info(for: executable).installedVersion
+            let isBlindCheck = isUpdate && !info(for: executable).hasUpdate && AgentCLI.latestVersionEndpoint(for: executable) == nil
+            let label = appLocalized(isBlindCheck ? "检查中" : (isUpdate ? "更新中" : "安装中"))
+            completionTasks[executable]?.cancel()
             actionStates[executable] = .running(label: label, progress: nil)
             Task { @MainActor [weak self] in
                 guard let store = self else { return }
@@ -492,6 +558,9 @@ final class AgentCLIStatusStore: ObservableObject {
                 let refreshed = await AgentCLI.resolved(for: executable, forceRefresh: true)
                 var current = store.items[executable] ?? Info()
                 current.installation = refreshed
+                if result.status == 0, refreshed != nil {
+                    current.verifiedUpToDate = true
+                }
                 if let latest = current.latestVersion, let installed = refreshed?.version,
                    !AgentCLI.compare(installed, latest) {
                     current.latestVersion = installed
@@ -499,12 +568,17 @@ final class AgentCLIStatusStore: ObservableObject {
                 store.items[executable] = current
 
                 if result.status == 0 {
-                    store.actionStates[executable] = .idle
-                    if let version = refreshed?.version {
-                        store.showNotice(String(format: appLocalized("%@完成，当前 v%@"), appLocalized(summary), version))
-                    } else {
-                        store.showNotice(String(format: appLocalized("%@完成"), appLocalized(summary)))
-                    }
+                    let displayName = AgentChatModel.Provider.allCases
+                        .first(where: { $0.executable == executable })?.title ?? executable
+                    let outcome = Self.outcomeSummary(
+                        isUpdate: isUpdate,
+                        previousVersion: previousVersion,
+                        currentVersion: refreshed?.version,
+                        displayName: displayName
+                    )
+                    store.actionStates[executable] = .completed(message: outcome.rowDetail)
+                    store.showNotice(outcome.notice)
+                    store.scheduleCompletionReset(for: executable)
                     if let provider = AgentChatModel.Provider.allCases.first(where: { $0.executable == executable }) {
                         AgentChatModel.shared.refreshAccount(provider)
                     }
@@ -515,6 +589,17 @@ final class AgentCLIStatusStore: ObservableObject {
                         : result.lastLine
                     store.actionStates[executable] = .failed(message: detail, command: command)
                 }
+            }
+        }
+    }
+
+    private func scheduleCompletionReset(for executable: String) {
+        completionTasks[executable]?.cancel()
+        completionTasks[executable] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, let self else { return }
+            if case .completed = self.actionStates[executable] {
+                self.actionStates[executable] = .idle
             }
         }
     }

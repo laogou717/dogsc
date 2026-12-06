@@ -341,6 +341,9 @@ private struct AgentSetupView: View {
         if case .running(_, let progress) = actionState {
             return progress ?? appLocalized("正在后台执行，完成后自动刷新…")
         }
+        if case .completed(let message) = actionState {
+            return message
+        }
         if case .failed = actionState {
             return appLocalized("执行失败")
         }
