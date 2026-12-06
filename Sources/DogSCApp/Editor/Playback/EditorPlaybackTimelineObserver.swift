@@ -5,6 +5,7 @@ struct EditorPlaybackTimelineSnapshot: Equatable {
     let outputTime: TimeInterval
     let duration: TimeInterval
     let isPlaying: Bool
+    var isSeeking = false
     var allowsViewportReveal = true
 }
 

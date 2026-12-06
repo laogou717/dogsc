@@ -261,6 +261,10 @@ struct CanvasPreview: View {
     }
 
     var body: some View {
+        // Subscribe this view (and ONLY this view) to paused/hover/scrub/seek
+        // frame arrivals and live transport handoff via Swift `@Observable`.
+        let _ = frameClock.revision
+        let playbackSource = playbackController.previewPlaybackSource
         GeometryReader { geometry in
                 let liveCanvasSize = fittedCanvasSize(in: geometry.size)
                 // PRE-033: 分栏拖动期间，场景求值与 Metal 栅格冻结在拖动起始
@@ -303,7 +307,8 @@ struct CanvasPreview: View {
                     activeTick: activeTick,
                     renderedFrame: renderedFrame,
                     effectPrewarmPlans: effectPrewarmPlans,
-                    playbackPlanCacheHandle: playbackPlanCacheHandle
+                    playbackPlanCacheHandle: playbackPlanCacheHandle,
+                    playbackSource: playbackSource
                 )
                 .frame(width: liveCanvasSize.width, height: liveCanvasSize.height)
                 // A projected/zoomed object's transparent hit shape may extend
@@ -458,7 +463,8 @@ struct CanvasPreview: View {
         activeTick: EditorPlaybackRenderTick?,
         renderedFrame: CanvasRenderedFrame?,
         effectPrewarmPlans: [FrameRenderPlan],
-        playbackPlanCacheHandle: EditorCanvasPlaybackPlanCache.Handle?
+        playbackPlanCacheHandle: EditorCanvasPlaybackPlanCache.Handle?,
+        playbackSource: PreviewPlaybackSource?
     ) -> some View {
         ZStack {
             // This opaque, static plate survives Metal/decoder retirement.
@@ -469,7 +475,8 @@ struct CanvasPreview: View {
 
             monitorSurface(canvasSize: liveCanvasSize, activeTick: activeTick,
                 renderedFrame: renderedFrame, effectPrewarmPlans: effectPrewarmPlans,
-                playbackPlanCacheHandle: playbackPlanCacheHandle)
+                playbackPlanCacheHandle: playbackPlanCacheHandle,
+                playbackSource: playbackSource)
                 .allowsHitTesting(false)
 
             if showsEditingControls && isCropping {
@@ -490,7 +497,8 @@ struct CanvasPreview: View {
     @ViewBuilder
     private func monitorSurface(canvasSize: CGSize, activeTick: EditorPlaybackRenderTick?,
         renderedFrame: CanvasRenderedFrame?, effectPrewarmPlans: [FrameRenderPlan],
-        playbackPlanCacheHandle: EditorCanvasPlaybackPlanCache.Handle?) -> some View {
+        playbackPlanCacheHandle: EditorCanvasPlaybackPlanCache.Handle?,
+        playbackSource: PreviewPlaybackSource?) -> some View {
         let sourceSize = aspectFittedSize(aspectRatio: sourceAspectRatio,
             inside: CGSize(width: max(canvasSize.width - 36, 2), height: max(canvasSize.height - 36, 2)))
         let cropFrame: SharedPreviewPlaybackFrame? = isCropping ? cropSourceFrameCache.frame(
@@ -530,7 +538,9 @@ struct CanvasPreview: View {
                 stickerImages: isCropping ? [:] : resolvedStickerImages,
                 suppressCameraContent: isCropping || cameraCompositorSuppressed,
                 suppressScreenContent: !isCropping && screenCompositorSuppressed,
-                playbackController: playbackController, playbackFrameProvider: provider,
+                playbackController: playbackController,
+                playbackSource: playbackSource,
+                playbackFrameProvider: provider,
                 onCameraContentApplied: clearCameraDragPreviewIfIdle,
                 onScreenContentApplied: clearScreenDragPreviewIfIdle,
                 onSleepCoverChanged: { covered, completion in

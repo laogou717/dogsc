@@ -251,17 +251,18 @@ final class EditorPlaybackController {
     /// status overlays react without invalidating the whole window on every
     /// paused-frame replacement.
     private(set) var hasPausedScreenFrame = false
-    /// Paused screen/camera frames are consumed by the preview canvas (which
-    /// observes `frameClock`) and inspector resting previews, never needing to
-    /// broadcast on the root controller publisher for every seek/scrub/pause.
-    @ObservationIgnored var pausedScreenImage: NSImage? {
+    /// Paused screen/camera frames are consumed by the preview canvas and
+    /// inspector resting previews. Keep them observable (per-property tracking
+    /// in `@Observable` notifies only views that read them) and also bump
+    /// `frameClock.revision` for canvas frame-change consumers.
+    var pausedScreenImage: NSImage? {
         didSet {
             let hasFrame = pausedScreenImage != nil
             if hasPausedScreenFrame != hasFrame { hasPausedScreenFrame = hasFrame }
             if oldValue !== pausedScreenImage { frameClock.revision &+= 1 }
         }
     }
-    @ObservationIgnored var pausedCameraImage: NSImage? {
+    var pausedCameraImage: NSImage? {
         didSet {
             if oldValue !== pausedCameraImage { frameClock.revision &+= 1 }
         }
@@ -315,6 +316,7 @@ final class EditorPlaybackController {
             outputTime: latestOutputTime,
             duration: duration,
             isPlaying: isPlaying,
+            isSeeking: primarySeekIsPending,
             allowsViewportReveal: allowsTimelineViewportReveal
         )
     }
@@ -369,7 +371,16 @@ final class EditorPlaybackController {
     @ObservationIgnored var hoverSeekCoalescer = EditorScrubSeekCoalescer()
     @ObservationIgnored var hoverSeekGeneration: UInt64 = 0
     @ObservationIgnored var hoverSeekInFlightCount = 0
-    @ObservationIgnored var primarySeekIsPending = false // Transport and single-flight scrub lifecycle only.
+    /// Must remain observable (and bump `frameClock`): `previewPlaybackSource`
+    /// returns `nil` while a seek is pending, so clearing this flag after an
+    /// async seek-before-play is what hands the live `CMTimebase` to Metal.
+    var primarySeekIsPending = false {
+        didSet {
+            if oldValue != primarySeekIsPending {
+                frameClock.revision &+= 1
+            }
+        }
+    }
     /// Every AVAssetImageGenerator backing `pausedFrameTask`. A camera project
     /// owns both a screen and camera generator; cancelling only one leaves the
     /// other decoding a retired seek in the background.
@@ -935,6 +946,7 @@ final class EditorPlaybackController {
             isPlaying = true
             primaryPlayer.playTransport()
             synchronizeCamera(to: target)
+            notifyNativeTimelineObservers()
             return
         }
 
@@ -995,6 +1007,7 @@ final class EditorPlaybackController {
             self.latestOutputTime = target
             primaryPlayer.playTransport()
             self.synchronizeCamera(to: target)
+            self.notifyNativeTimelineObservers()
         }
     }
 
@@ -1122,6 +1135,9 @@ final class EditorPlaybackController {
                     // pulls that frame without launching another generator.
                     self.advanceDiscontinuity()
                 }
+            } else {
+                self.synchronizeCamera(to: target, force: true)
+                self.notifyNativeTimelineObservers()
             }
         }
     }

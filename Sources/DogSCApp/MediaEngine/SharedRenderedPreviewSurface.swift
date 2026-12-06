@@ -32,6 +32,7 @@ struct SharedRenderedPreviewView: NSViewRepresentable {
     let suppressCameraContent: Bool
     let suppressScreenContent: Bool
     var playbackController: EditorPlaybackController? = nil
+    var playbackSource: PreviewPlaybackSource? = nil
     var playbackFrameProvider: SharedPreviewPlaybackFrameProvider? = nil
     var onCameraContentApplied: (() -> Void)? = nil
     var onScreenContentApplied: (() -> Void)? = nil
@@ -74,6 +75,7 @@ struct SharedRenderedPreviewView: NSViewRepresentable {
             stickerImages: stickerImages,
             suppressCameraContent: suppressCameraContent,
             suppressScreenContent: suppressScreenContent,
+            playbackSource: playbackSource,
             assetRootURL: assetRootURL, motionStarts: motionStarts
         )
         view.onCameraContentApplied = onCameraContentApplied
@@ -195,14 +197,16 @@ final class SharedRenderedPreviewNSView: NSView {
                 renderPlan: FrameRenderPlan, semanticScene: FrameScene, effectPrewarmPlans: [FrameRenderPlan],
                 pausedScreenImage: NSImage?, pausedCameraImage: NSImage?, wallpaperImage: NSImage?,
                 wallpaperVideoURL: URL?, sceneWallpapers: [String: EditorSceneWallpaper], defaultWallpaperKey: String?,
-                stickerImages: [String: NSImage], suppressCameraContent: Bool, suppressScreenContent: Bool, assetRootURL: URL? = nil, motionStarts: [PreviewMotionStart] = []) {
+                stickerImages: [String: NSImage], suppressCameraContent: Bool, suppressScreenContent: Bool,
+                playbackSource: PreviewPlaybackSource? = nil,
+                assetRootURL: URL? = nil, motionStarts: [PreviewMotionStart] = []) {
         usedImages.removeAll(keepingCapacity: true)
         let pausedScreen = convert(pausedScreenImage), pausedCamera = convert(pausedCameraImage)
         let wallpaper = convert(wallpaperImage)
         let wallpapers = sceneWallpapers.mapValues { PreviewSceneWallpaper(image: convert($0.image), videoURL: $0.videoURL) }
         let stickers = stickerImages.compactMapValues { convert($0) }
         imageCache = imageCache.filter { usedImages.contains($0.key) }
-        let source = playbackController?.previewPlaybackSource
+        let source = playbackSource ?? playbackController?.previewPlaybackSource
         // Play intent arrives before the transport has finished seeking. Use
         // the paused pixels until there is a live source to replace them.
         let usesPausedFrame = source == nil && playbackController?.hoverPreviewTime == nil
@@ -237,7 +241,29 @@ final class SharedRenderedPreviewNSView: NSView {
 
 extension SharedRenderedPreviewNSView: EditorPlaybackTimelineObserver {
     func editorPlaybackTimelineDidUpdate(_ snapshot: EditorPlaybackTimelineSnapshot) {
-        if previousPlaying == true && !snapshot.isPlaying { engine.suspend() }
+        if previousPlaying == true && !snapshot.isPlaying {
+            engine.suspend()
+        } else if snapshot.isPlaying && !snapshot.isSeeking,
+                  var currentInput = input,
+                  let liveSource = playbackController?.previewPlaybackSource,
+                  currentInput.source == nil
+                      || currentInput.source?.discontinuityID != liveSource.discontinuityID
+                      || currentInput.source?.generation != liveSource.generation {
+            // Immediate handoff the instant an async seek-before-play (or live
+            // seek while playing) finishes and AVPlayer starts audio, without
+            // waiting for SwiftUI's next update pass to deliver CMTimebase.
+            currentInput.source = liveSource
+            currentInput.provider = playbackFrameProvider ?? currentInput.provider
+            currentInput.paused = false
+            currentInput.pausedScreen = nil
+            currentInput.pausedCamera = nil
+            currentInput.layer = layer as? CAMetalLayer
+            currentInput.bounds = bounds
+            currentInput.backingScale = window?.backingScaleFactor ?? 2
+            currentInput.suspended = presentationIsSuspended
+            input = currentInput
+            engine.configure(currentInput)
+        }
         previousPlaying = snapshot.isPlaying
     }
 }
