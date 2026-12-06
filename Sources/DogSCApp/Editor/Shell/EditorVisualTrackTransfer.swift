@@ -14,9 +14,20 @@ extension EditorTimelineView {
     /// original trim/retime session, regardless of vertical pointer movement.
     func updatePrimaryVisualTransfer(_ press: PrimarySegmentPointerSession, location: CGPoint,
                                      translation: CGSize) -> Bool {
+        let alreadyLifting = primaryVisualTransferTarget != nil && draggedPrimarySegmentID == press.segment.id
+        let wantsLift: Bool = if alreadyLifting {
+            location.y < primaryLaneTop
+        } else {
+            // Require a deliberate upward pull out of the primary lane so a
+            // fast horizontal reorder with a slight upward drift never hijacks
+            // into vertical layer transfer.
+            location.y < primaryLaneTop - 6
+                && (translation.height < -24
+                    || (translation.height < -14 && abs(translation.height) > abs(translation.width) * 0.75))
+        }
         guard press.edge == nil, primaryDisplaySegments.count > 1,
               !selectedPrimarySegmentIDs.contains(press.segment.id) || selectedPrimarySegmentIDs.count <= 1,
-              translation.height < -8, location.y < primaryLaneTop else {
+              wantsLift else {
             if primaryVisualTransferTarget != nil { endPrimarySegmentDrag(); mediaDropLane = nil }
             return false
         }
@@ -172,13 +183,27 @@ extension EditorTimelineView {
 
     @ViewBuilder func primaryVisualTransferHint() -> some View {
         if primaryVisualTransferTarget != nil {
-            Text(appLocalized("移到画面叠加"))
-                .font(.appUI(size: 11, weight: .medium)).foregroundStyle(.white)
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(EditorTheme.accent, in: RoundedRectangle(cornerRadius: 6))
-                .offset(x: CGFloat(primaryVisualTransferTime / max(timelineDuration, 0.001)) * timelineContentWidth,
-                        y: max(primaryLaneTop - 26, 2))
-                .allowsHitTesting(false)
+            let showFloatingZone = visualLayers.isEmpty || isPostLaneHidden(.layers) || isLaneGroupCollapsed(.layers)
+            ZStack(alignment: .topLeading) {
+                if showFloatingZone {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(EditorConsole.Track.video.fill.opacity(0.14))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(EditorConsole.Track.video.stroke.opacity(0.65),
+                                              style: StrokeStyle(lineWidth: 1.25, dash: [5, 4]))
+                        }
+                        .frame(width: timelineContentWidth, height: clipRowHeight)
+                        .offset(y: max(primaryLaneTop - clipRowHeight - 4, timelineRulerHeight + 2))
+                }
+                Text(appLocalized("移到画面叠加"))
+                    .font(.appUI(size: 11, weight: .medium)).foregroundStyle(.white)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(EditorTheme.accent, in: RoundedRectangle(cornerRadius: 6))
+                    .offset(x: CGFloat(primaryVisualTransferTime / max(timelineDuration, 0.001)) * timelineContentWidth,
+                            y: max(primaryLaneTop - 26, 2))
+            }
+            .allowsHitTesting(false)
         }
     }
 }

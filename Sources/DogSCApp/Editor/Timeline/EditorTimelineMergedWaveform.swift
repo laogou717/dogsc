@@ -69,8 +69,14 @@ private struct WaveformEnvelopeCanvas: View, @MainActor Animatable, @MainActor E
         // the primary hue, quiet enough not to outweigh the effect lanes.
         let ink = EditorConsole.waveformInk
         let prepared = envelope.displayed
-        Canvas(rendersAsynchronously: true) { context, size in
-            guard let prepared, prepared.request.channels == request.channels, request.duration > 0 else { return }
+        // Sampling already runs off-main inside WaveformEnvelopeWork, so the
+        // Canvas only fills one lightweight pre-computed path (< 0.2 ms).
+        // Rendering synchronously avoids the 1-frame async blank flash on
+        // click/selection/hover, and keeping `prepared` drawn across plan
+        // edits eliminates the blank-out flash while resampling completes.
+        Canvas(opaque: false, rendersAsynchronously: false) { context, size in
+            guard let prepared, !prepared.samples.isEmpty,
+                  prepared.request.duration > 0, request.duration > 0 else { return }
             let origin = (prepared.request.start - request.start) / request.duration
             let span = prepared.request.duration / request.duration
             let shape = WaveformEnvelopeShape(samples: prepared.samples, expansion: expansion)

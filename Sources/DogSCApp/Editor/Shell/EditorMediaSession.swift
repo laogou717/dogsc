@@ -618,7 +618,7 @@ final class EditorMediaSession {
             cache.frames[key] = image
             cache.order.removeAll { $0 == key }
             cache.order.append(key)
-            if cache.order.count > 160 { cache.frames.removeValue(forKey: cache.order.removeFirst()) }
+            if cache.order.count > 600 { cache.frames.removeValue(forKey: cache.order.removeFirst()) }
             return image
         } catch { return nil }
     }

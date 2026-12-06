@@ -2,8 +2,9 @@ import OSLog
 import RecorderCore
 import SwiftUI
 
-/// Height-sized source pictures, sampled only inside the buffered viewport.
-/// Clip duration changes the number of pictures, never their aspect ratio.
+/// Height-sized source pictures, sampled on a nested power-of-2 source-time LOD
+/// grid inside the buffered viewport. Reuses nearby cached frames immediately
+/// across zoom/scroll sweeps so cut-heavy timelines never flash or crawl.
 struct EditorTimelineFilmstrip: View {
     let mediaSession: EditorMediaSession
     let sourceID: UUID
@@ -13,23 +14,17 @@ struct EditorTimelineFilmstrip: View {
     let priorityRange: ClosedRange<CGFloat>
     let isEnabled: Bool
     @Environment(\.editorIsActive) private var isEditorActive
-    @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @State private var frameSource: SourceIdentity?
     @State private var frames: [Int64: CGImage] = [:]
-    @State private var frameReveals: [Int64: FrameReveal] = [:]
-    @State private var latestRevealDate: Date?
 
-    private static let revealDuration: TimeInterval = 0.18
     private static let logger = Logger(subsystem: "cn.laogou.dogsc", category: "timeline-filmstrip")
 
-    private struct FrameReveal {
-        let previous: CGImage
-        let startedAt: Date
-    }
-
-    private struct Sample: Equatable {
+    struct Sample: Equatable {
         let timeValue: Int64
         let toleranceValue: Int64
+        /// Any already-cached frame within `coverageTicks` of `timeValue`
+        /// satisfies this tile visually without launching a redundant decode.
+        let coverageTicks: Int64
     }
 
     private struct Tile {
@@ -67,53 +62,49 @@ struct EditorTimelineFilmstrip: View {
             let source = sourceIdentity
             let cached = availableFrames(for: source)
             let request = makeRequest(tiles: tiles, source: source)
-            // Loading belongs to this stable container. Its identity excludes
-            // pixel geometry and is independent of the reveal animation clock.
             ZStack(alignment: .topLeading) {
-                TimelineView(.animation(minimumInterval: 1.0 / 30,
-                    paused: frameReveals.isEmpty || !isEnabled || !isEditorActive)) { tick in
-                    Canvas { context, size in
-                        guard source != nil, source == sourceIdentity else { return }
-                        for tile in tiles {
-                            let time = tile.sample.timeValue
-                            guard let frame = nearestFrame(to: time, in: cached) else { continue }
-                            if cached[time] != nil, let reveal = frameReveals[time],
-                               tick.date.timeIntervalSince(reveal.startedAt) < Self.revealDuration {
-                                let progress = min(max(tick.date.timeIntervalSince(reveal.startedAt)
-                                    / Self.revealDuration, 0), 1)
-                                // Keep the old picture opaque until the new one
-                                // covers it; never expose an empty midpoint.
-                                draw(reveal.previous, tile: tile, origin: drawingOrigin,
-                                    height: size.height, context: context)
-                                draw(frame, tile: tile, origin: drawingOrigin,
-                                    height: size.height, context: context,
-                                    opacity: 1 - pow(1 - progress, 3))
-                            } else {
-                                draw(frame, tile: tile, origin: drawingOrigin,
-                                    height: size.height, context: context)
-                            }
-                        }
+                Canvas(opaque: false, rendersAsynchronously: false) { context, size in
+                    guard source != nil, source == sourceIdentity else { return }
+                    for tile in tiles {
+                        let time = tile.sample.timeValue
+                        guard let frame = nearestFrame(to: time, in: cached) else { continue }
+                        draw(frame, tile: tile, origin: drawingOrigin,
+                             height: size.height, context: context)
                     }
-                    // A zoomed hour-long clip must not allocate a document-wide bitmap.
-                    .frame(width: max(drawingEnd - drawingOrigin, 1), height: geometry.size.height)
-                    .offset(x: drawingOrigin)
                 }
+                // A zoomed hour-long clip must not allocate a document-wide bitmap.
+                .frame(width: max(drawingEnd - drawingOrigin, 1), height: geometry.size.height)
+                .offset(x: drawingOrigin)
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
             .task(id: request) { await load(request) }
-            .task(id: latestRevealDate) {
-                guard latestRevealDate != nil else { return }
-                do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
-                guard !Task.isCancelled else { return }
-                frameReveals = frameReveals.filter {
-                    Date().timeIntervalSince($0.value.startedAt) < Self.revealDuration
-                }
-            }
         }
         .background(EditorTheme.panelRaised)
         .clipped()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// Selects a nested power-of-2 grid step in 600-timescale ticks so zoomed-out
+    /// timestamps are a strict subset of zoomed-in timestamps (high cache reuse).
+    static func lodGridTicks(secondsPerTile: TimeInterval) -> Int64 {
+        let target = max(secondsPerTile * 0.75, 0.25)
+        let steps: [TimeInterval] = [32, 16, 8, 4, 2, 1, 0.5, 0.25]
+        for step in steps where step <= target {
+            return Int64((step * 600).rounded())
+        }
+        return 150 // 0.25 s
+    }
+
+    static func hasCoveringFrame(for sample: Sample, in decoded: [Int64: CGImage]) -> Bool {
+        if decoded[sample.timeValue] != nil { return true }
+        guard sample.coverageTicks > 0 else { return false }
+        for key in decoded.keys {
+            if abs(key - sample.timeValue) <= sample.coverageTicks {
+                return true
+            }
+        }
+        return false
     }
 
     private func visibleTiles(size: CGSize) -> [Tile] {
@@ -131,23 +122,24 @@ struct EditorTimelineFilmstrip: View {
         let first = max(Int(floor(max(visibleRange.lowerBound, 0) / tileWidth)), 0)
         let end = Int(ceil(min(visibleRange.upperBound, size.width) / tileWidth))
         guard end > first else { return [] }
+        let firstTimeValue = Int64(ceil(sourceStart * 600))
+        let lastTimeValue = max(firstTimeValue, Int64(floor((sourceStart + sourceDuration) * 600)) - 1)
+        let secondsPerTile = sourceDuration * Double(tileWidth / size.width)
+        let gridTicks = Self.lodGridTicks(secondsPerTile: secondsPerTile)
+        let coverageTicks = max(Int64((secondsPerTile * 0.45 * 600).rounded()), 120)
         return (first..<end).map { index in
             let origin = CGFloat(index) * tileWidth
             let width = min(tileWidth, size.width - origin)
             let rawTime = sourceStart + sourceDuration * Double((origin + width / 2) / size.width)
-            // A small, stable source-time grid improves reuse during zoom/trim.
-            // Bounds and tolerance keep a thumbnail inside its retained source clip.
-            let firstTimeValue = Int64(ceil(sourceStart * 600))
-            let lastTimeValue = max(firstTimeValue, Int64(floor((sourceStart + sourceDuration) * 600)) - 1)
-            let timeValue = min(max(Int64((rawTime * 15).rounded()) * 40, firstTimeValue), lastTimeValue)
+            let rawTicks = Int64((rawTime * 600).rounded())
+            let snappedTicks = Int64((Double(rawTicks) / Double(gridTicks)).rounded()) * gridTicks
+            let timeValue = min(max(snappedTicks, firstTimeValue), lastTimeValue)
             let time = Double(timeValue) / 600
-            let tolerance = max(min(0.12, sourceDuration * Double(width / size.width) / 4,
+            let tolerance = max(min(0.25, sourceDuration * Double(width / size.width) / 3,
                 time - sourceStart, sourceStart + sourceDuration - time), 0)
-            // Tolerance changes within a 20 ms bucket do not restart decoding
-            // for subpixel layout changes; always round down to stay in bounds.
             let toleranceValue = Int64(floor(tolerance * 50)) * 12
             return Tile(index: index, origin: origin, width: width,
-                sample: Sample(timeValue: timeValue, toleranceValue: toleranceValue))
+                sample: Sample(timeValue: timeValue, toleranceValue: toleranceValue, coverageTicks: coverageTicks))
         }
     }
 
@@ -171,29 +163,29 @@ struct EditorTimelineFilmstrip: View {
         guard request.isEnabled, request.isEditorActive,
               let source = request.source, requestIsCurrent(request),
               !request.samples.isEmpty else { return }
-        let requestedTimes = Set(request.samples.map(\.timeValue))
-        // A zoom changes sample times. Keep compatible old pictures visible
-        // until the replacement samples arrive instead of publishing emptiness.
         var decoded = availableFrames(for: source)
-        publish(decoded, source: source, request: request)
-        if requestedTimes.allSatisfy({ decoded[$0] != nil }) {
+        let missingInitial = request.samples.filter { !Self.hasCoveringFrame(for: $0, in: decoded) }
+        if missingInitial.isEmpty {
             return
         }
-        // Cancel fast sweeps, but reveal the first useful picture promptly.
-        // Buffered-only clips wait longer so they don't queue ahead of the
-        // pictures actually on screen when many short clips become visible.
+        // Debounce rapid zoom-out/zoom-in sweeps: clips that already display a
+        // cached picture wait longer before decoding refinements so fast zooms
+        // never choke AVAssetImageGenerator with throwaway intermediate frames.
+        let delayMS: Int = if !decoded.isEmpty {
+            request.priorityTimes.isEmpty ? 220 : 120
+        } else {
+            request.priorityTimes.isEmpty ? 160 : 35
+        }
         do {
-            try await Task.sleep(for: .milliseconds(request.priorityTimes.isEmpty ? 180 : 45))
+            try await Task.sleep(for: .milliseconds(delayMS))
         } catch { return }
-        // A failed decode must not finish the task and leave a cached fallback
-        // forever. Retry only missing samples, with bounded, cancellable backoff.
         for attempt in 0..<3 {
             guard requestIsCurrent(request) else { return }
             let shared = mediaSession.filmstripCachedFrames(sourceID: sourceID, sourceStart: sourceStart, sourceDuration: sourceDuration)
             decoded.merge(shared) { existing, _ in existing }
             var unpublishedCount = 0
             var hasPublishedNewFrame = false
-            for sample in request.samples where decoded[sample.timeValue] == nil {
+            for sample in request.samples where !Self.hasCoveringFrame(for: sample, in: decoded) {
                 guard requestIsCurrent(request) else { return }
                 if let frame = await mediaSession.filmstripThumbnail(sourceID: sourceID,
                     atSourceTime: Double(sample.timeValue) / 600,
@@ -202,8 +194,7 @@ struct EditorTimelineFilmstrip: View {
                     guard requestIsCurrent(request) else { return }
                     decoded[sample.timeValue] = frame
                     unpublishedCount += 1
-                    // The first frame is immediate, then publish small batches.
-                    if !hasPublishedNewFrame || unpublishedCount == 3 {
+                    if !hasPublishedNewFrame || unpublishedCount == 4 {
                         publish(decoded, source: source, request: request)
                         unpublishedCount = 0
                         hasPublishedNewFrame = true
@@ -212,15 +203,19 @@ struct EditorTimelineFilmstrip: View {
                 await Task.yield()
             }
             guard requestIsCurrent(request) else { return }
-            publish(decoded, source: source, request: request)
-            if requestedTimes.allSatisfy({ decoded[$0] != nil }) { return }
+            if unpublishedCount > 0 || !hasPublishedNewFrame {
+                publish(decoded, source: source, request: request)
+            }
+            if request.samples.allSatisfy({ Self.hasCoveringFrame(for: $0, in: decoded) }) { return }
             if attempt < 2 {
                 do { try await Task.sleep(for: .milliseconds(attempt == 0 ? 300 : 1_200)) }
                 catch { return }
             }
         }
-        let missing = requestedTimes.filter { decoded[$0] == nil }.count
-        Self.logger.warning("Filmstrip still missing \(missing) samples after three attempts")
+        let missing = request.samples.filter { !Self.hasCoveringFrame(for: $0, in: decoded) }.count
+        if missing > 0 {
+            Self.logger.warning("Filmstrip still missing \(missing) samples after three attempts")
+        }
     }
 
     private func requestIsCurrent(_ request: Request) -> Bool {
@@ -250,14 +245,13 @@ struct EditorTimelineFilmstrip: View {
     }
 
     private func draw(_ frame: CGImage, tile: Tile, origin: CGFloat,
-                      height: CGFloat, context: GraphicsContext, opacity: Double = 1) {
+                      height: CGFloat, context: GraphicsContext) {
         let scale = height / CGFloat(frame.height)
         let pictureSize = CGSize(width: CGFloat(frame.width) * scale, height: CGFloat(frame.height) * scale)
         let rect = CGRect(x: tile.origin - origin + (tile.width - pictureSize.width) / 2,
             y: (height - pictureSize.height) / 2, width: pictureSize.width, height: pictureSize.height)
         var layer = context
         layer.clip(to: Path(CGRect(x: tile.origin - origin, y: 0, width: tile.width, height: height)))
-        layer.opacity = opacity
         layer.draw(Image(decorative: frame, scale: 1), in: rect)
     }
 
@@ -265,8 +259,6 @@ struct EditorTimelineFilmstrip: View {
         let requested = Set(request.samples.map(\.timeValue))
         let center = request.samples.isEmpty ? 0 : request.samples.map { Double($0.timeValue) }.reduce(0, +)
             / Double(request.samples.count)
-        // Retain the current viewport and a small fallback reservoir, not every
-        // zoom level ever visited. Both local storage and active reveals are bounded.
         let limit = min(max(requested.count * 2, 32), 160)
         func rank(_ time: Int64) -> Int {
             request.priorityTimes.contains(time) ? 0 : (requested.contains(time) ? 1 : 2)
@@ -276,26 +268,12 @@ struct EditorTimelineFilmstrip: View {
             let left = abs(Double($0) - center), right = abs(Double($1) - center)
             return left == right ? $0 < $1 : left < right
         }.prefix(limit).compactMap { time in decoded[time].map { (time, $0) } })
-        if frameSource == source, frameReveals.isEmpty,
+        if frameSource == source,
            retained.count == frames.count,
            retained.allSatisfy({ frames[$0.key] === $0.value }) { return }
-        let previous = compatibleFrames(for: source)
-        let now = Date()
-        var reveals = frameSource == source ? frameReveals.filter {
-            retained[$0.key] != nil && now.timeIntervalSince($0.value.startedAt) < Self.revealDuration
-        } : [:]
-        if !reducesMotion {
-            for time in retained.keys where previous[time] == nil {
-                if let image = nearestFrame(to: time, in: previous) {
-                    reveals[time] = FrameReveal(previous: image, startedAt: now)
-                }
-            }
-        }
         withTransaction(Transaction(animation: nil)) {
             frames = retained
             frameSource = source
-            frameReveals = reveals
-            latestRevealDate = reveals.isEmpty ? nil : now
         }
     }
 }

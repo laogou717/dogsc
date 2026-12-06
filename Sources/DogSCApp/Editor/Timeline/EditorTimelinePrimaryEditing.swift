@@ -364,31 +364,42 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
             outputDuration: duration,
             visibleRange: clampedTimelineVisibleDocumentRange(width: width)
         )
+        let isLiftingPrimary = primaryVisualTransferTarget != nil && draggedPrimarySegmentID != nil
+        let floatingSegmentIDs: Set<UUID> = {
+            if let draft = primaryReorderDraft { return draft.segmentIDs }
+            if isLiftingPrimary, let id = draggedPrimarySegmentID { return [id] }
+            return []
+        }()
         return ZStack(alignment: .leading) {
-            if let draft = primaryReorderDraft {
-                clipWaveforms(
-                    width: visibleWindow.width,
-                    outputStart: visibleWindow.outputStart,
-                    outputDuration: visibleWindow.outputDuration
+            // Keep one structurally stable base waveform view across idle,
+            // reorder, and vertical-lift states so SwiftUI never tears down
+            // WaveformEnvelopeModel's cached envelope and flashes blank.
+            clipWaveforms(
+                width: visibleWindow.width,
+                outputStart: visibleWindow.outputStart,
+                outputDuration: visibleWindow.outputDuration
+            )
+            .mask {
+                clipWaveformMask(
+                    width: width,
+                    duration: duration,
+                    visibleWindow: visibleWindow,
+                    including: { !floatingSegmentIDs.contains($0.id) },
+                    excludingFloatingSegment: primaryReorderDraft != nil
                 )
-                .mask {
-                    clipWaveformMask(
-                        width: width,
-                        duration: duration,
-                        visibleWindow: visibleWindow,
-                        including: { !draft.segmentIDs.contains($0.id) },
-                        excludingFloatingSegment: true
-                    )
-                }
-                .offset(x: visibleWindow.documentOriginX)
+            }
+            .offset(x: visibleWindow.documentOriginX)
 
-                ForEach(primaryDisplaySegments.filter { draft.segmentIDs.contains($0.id) }, id: \.id) { floating in
+            if !floatingSegmentIDs.isEmpty {
+                ForEach(primaryDisplaySegments.filter { floatingSegmentIDs.contains($0.id) }, id: \.id) { floating in
                     let floatingWidth = max(CGFloat(floating.outputDuration / max(duration, 0.001)) * width, 1)
                     let floatingOrigin = CGFloat(floating.outputStart / max(duration, 0.001)) * width
                         + primaryFloatingTranslation(for: floating.id, width: width, duration: duration)
                     let drawStart = max(floatingOrigin, visibleWindow.documentOriginX)
                     let drawEnd = min(floatingOrigin + floatingWidth,
                         visibleWindow.documentOriginX + visibleWindow.width)
+                    let verticalOffset: CGFloat = (isLiftingPrimary && floating.id == draggedPrimarySegmentID)
+                        ? primaryVisualTransferOffsetY : 0
                     if drawEnd > drawStart {
                         let drawWidth = drawEnd - drawStart
                         let sourceFraction = Double((drawStart - floatingOrigin) / floatingWidth)
@@ -401,28 +412,12 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
                                     .padding(.trailing, drawEnd >= floatingOrigin + floatingWidth ? min(5, floatingWidth * 0.22) : 0)
                                     .padding(.top, 3).padding(.bottom, 2)
                             }
-                            .offset(x: drawStart)
+                            .offset(x: drawStart, y: verticalOffset)
                     }
                 }
-            } else {
-                clipWaveforms(
-                    width: visibleWindow.width,
-                    outputStart: visibleWindow.outputStart,
-                    outputDuration: visibleWindow.outputDuration
-                )
-                .mask {
-                    clipWaveformMask(
-                        width: width,
-                        duration: duration,
-                        visibleWindow: visibleWindow,
-                        including: { _ in true }
-                    )
-                }
-                .offset(x: visibleWindow.documentOriginX)
             }
         }
         .frame(width: width, height: waveformContentHeight, alignment: .leading)
-        .clipped()
         // The waveform is a non-interactive visual preview inside the primary
         // clips. Exposing its container and two canvases creates three dead
         // VoiceOver stops between the clip and its animation tracks.

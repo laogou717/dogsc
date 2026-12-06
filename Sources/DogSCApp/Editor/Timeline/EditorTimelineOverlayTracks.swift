@@ -262,11 +262,10 @@ extension EditorTimelineView {
     var upperLanes: [TimelineLane] {
         var lanes: [TimelineLane] = []
         if !isPostLaneHidden(.subtitles) && postLaneClipCount(.subtitles) > 0 { lanes.append(.subtitles) }
-        let revealsDropLayer = timelineMediaDragActive || primaryVisualTransferTarget != nil
-        let layers = visualLayers.isEmpty && revealsDropLayer ? [0] : visualLayers
-        if (!isPostLaneHidden(.layers) || revealsDropLayer), !layers.isEmpty {
+        let layers = visualLayers.isEmpty && timelineMediaDragActive ? [0] : visualLayers
+        if (!isPostLaneHidden(.layers) || timelineMediaDragActive), !layers.isEmpty {
             lanes.append(.groupHeader(.layers))
-            if !isLaneGroupCollapsed(.layers) || revealsDropLayer {
+            if !isLaneGroupCollapsed(.layers) || timelineMediaDragActive {
                 let limit = Self.maximumVisibleOverlayLayers
                 if layers.count > limit, !showsAllOverlayLayers {
                     lanes += layers.prefix(limit).map(TimelineLane.layer)
