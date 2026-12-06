@@ -205,14 +205,23 @@ extension ProjectTimelineEditing {
     }
 
     static func remappedTimed<C: TimedOverlayClip>(
-        _ clips: [C], oldMap: TimelineMap, newStarts: [UUID: TimeInterval], outputDuration: TimeInterval
+        _ clips: [C], oldMap: TimelineMap, newStarts: [UUID: TimeInterval], outputDuration: TimeInterval,
+        clampsBoundaryBleed: Bool = false
     ) -> [C] {
         clips.compactMap { clip in
-            let delta = reorderedOutputOffset(at: clip.timing.startTime, oldMap: oldMap, newStarts: newStarts)
+            let range = reorderedRange(
+                start: clip.timing.startTime,
+                end: clip.timing.endTime,
+                oldMap: oldMap,
+                newStarts: newStarts,
+                outputDuration: outputDuration,
+                clampsBoundaryBleed: clampsBoundaryBleed
+            )
+            guard range.end - range.start > epsilon else { return nil }
             var moved = clip
-            moved.timing.startTime = min(max(clip.timing.startTime + delta, 0), outputDuration)
-            moved.timing.duration = min(clip.timing.duration, max(outputDuration - moved.timing.startTime, 0))
-            return moved.timing.duration > epsilon ? moved : nil
+            moved.timing.startTime = range.start
+            moved.timing.duration = range.end - range.start
+            return moved
         }
     }
 
@@ -614,18 +623,102 @@ extension ProjectTimelineEditing {
         return result
     }
 
+    /// Selects the primary segment that owns an interval by maximum overlap,
+    /// falling back to the segment at `start` for degenerate zero-length ranges.
+    /// This prevents ASR subtitles or effects that begin a few milliseconds
+    /// before a cut boundary from sticking to the preceding segment on reorder.
+    static func reorderedOwnerIndex(
+        start: TimeInterval,
+        end: TimeInterval,
+        oldMap: TimelineMap
+    ) -> Int? {
+        guard !oldMap.segments.isEmpty else { return nil }
+        let clampedStart = min(max(start, 0), oldMap.outputDuration)
+        let clampedEnd = min(max(end, clampedStart), oldMap.outputDuration)
+        if clampedEnd - clampedStart > epsilon {
+            var bestIndex: Int?
+            var bestOverlap: TimeInterval = 0
+            for (index, segment) in oldMap.segments.enumerated() {
+                if segment.outputStart >= clampedEnd { break }
+                if segment.outputEnd <= clampedStart { continue }
+                let overlap = min(clampedEnd, segment.outputEnd) - max(clampedStart, segment.outputStart)
+                if overlap > bestOverlap + epsilon {
+                    bestOverlap = overlap
+                    bestIndex = index
+                }
+            }
+            if let bestIndex { return bestIndex }
+        }
+        let probe = min(max(start, 0), max(oldMap.outputDuration - epsilon, 0))
+        guard let owner = oldMap.segment(atOutputTime: probe) else { return nil }
+        return oldMap.segments.firstIndex { $0.id == owner.id }
+    }
+
     static func reorderedOutputOffset(
-        at oldOutputTime: TimeInterval,
+        start: TimeInterval,
+        end: TimeInterval,
         oldMap: TimelineMap,
         newStarts: [UUID: TimeInterval]
     ) -> TimeInterval {
-        let probe = min(
-            max(oldOutputTime, 0),
-            max(oldMap.outputDuration - epsilon, 0)
-        )
-        guard let owner = oldMap.segment(atOutputTime: probe),
-              let newStart = newStarts[owner.id] else { return 0 }
+        guard let index = reorderedOwnerIndex(start: start, end: end, oldMap: oldMap) else { return 0 }
+        let owner = oldMap.segments[index]
+        guard let newStart = newStarts[owner.id] else { return 0 }
         return newStart - owner.outputStart
+    }
+
+    /// Translates a timed interval with its owning segment. If a tiny boundary
+    /// bleed (<= 0.15 s, typical of ASR speech onset before a cut) spilled into
+    /// an adjacent segment that is no longer adjacent after the reorder, clamps
+    /// that bleed to the owning segment's new edge so it doesn't collide with
+    /// unrelated neighbors and force stacked subtitle lanes.
+    static func reorderedRange(
+        start: TimeInterval,
+        end: TimeInterval,
+        oldMap: TimelineMap,
+        newStarts: [UUID: TimeInterval],
+        outputDuration: TimeInterval,
+        clampsBoundaryBleed: Bool = false
+    ) -> (start: TimeInterval, end: TimeInterval) {
+        let boundaryBleedTolerance: TimeInterval = 0.15
+        guard let index = reorderedOwnerIndex(start: start, end: end, oldMap: oldMap) else {
+            let s = min(max(start, 0), outputDuration)
+            return (s, min(max(end, s), outputDuration))
+        }
+        let owner = oldMap.segments[index]
+        guard let newOwnerStart = newStarts[owner.id] else {
+            let s = min(max(start, 0), outputDuration)
+            return (s, min(max(end, s), outputDuration))
+        }
+        let delta = newOwnerStart - owner.outputStart
+        let newOwnerEnd = newOwnerStart + owner.outputDuration
+        var movedStart = min(max(start + delta, 0), outputDuration)
+        var movedEnd = min(max(end + delta, movedStart), outputDuration)
+
+        guard clampsBoundaryBleed else { return (movedStart, movedEnd) }
+
+        if start < owner.outputStart, owner.outputStart - start <= boundaryBleedTolerance {
+            let leftKeptAdjacent: Bool = {
+                guard index > 0 else { return false }
+                let left = oldMap.segments[index - 1]
+                guard let newLeftStart = newStarts[left.id] else { return false }
+                return abs((newLeftStart - left.outputStart) - delta) <= epsilon
+            }()
+            if !leftKeptAdjacent {
+                movedStart = min(max(newOwnerStart, movedStart), movedEnd)
+            }
+        }
+        if end > owner.outputEnd, end - owner.outputEnd <= boundaryBleedTolerance {
+            let rightKeptAdjacent: Bool = {
+                guard index + 1 < oldMap.segments.count else { return false }
+                let right = oldMap.segments[index + 1]
+                guard let newRightStart = newStarts[right.id] else { return false }
+                return abs((newRightStart - right.outputStart) - delta) <= epsilon
+            }()
+            if !rightKeptAdjacent {
+                movedEnd = max(min(newOwnerEnd, movedEnd), movedStart)
+            }
+        }
+        return (movedStart, movedEnd)
     }
 
     static func remappedZoomClips(
@@ -636,7 +729,8 @@ extension ProjectTimelineEditing {
     ) -> [ZoomAnimationClip] {
         var translated = clips.compactMap { clip -> ZoomAnimationClip? in
             let delta = reorderedOutputOffset(
-                at: clip.startTime,
+                start: clip.startTime,
+                end: clip.endTime,
                 oldMap: oldMap,
                 newStarts: newStarts
             )
@@ -711,7 +805,8 @@ extension ProjectTimelineEditing {
             var moved = clip
             var t = clip[keyPath: timing]
             let delta = reorderedOutputOffset(
-                at: t.startTime,
+                start: t.startTime,
+                end: t.endTime,
                 oldMap: oldMap,
                 newStarts: newStarts
             )

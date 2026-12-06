@@ -470,7 +470,18 @@ public enum ProjectTimelineEditing {
         }
         result.audioClips = remappedTimed(timeline.audioClips, oldMap: oldMap, newStarts: newStarts, outputDuration: newMap.outputDuration)
         result.videoClips = remappedTimed(timeline.videoClips, oldMap: oldMap, newStarts: newStarts, outputDuration: newMap.outputDuration)
-        result.subtitleCues = remappedTimed(timeline.subtitleCues, oldMap: oldMap, newStarts: newStarts, outputDuration: newMap.outputDuration)
+        result.subtitleCues = remappedTimed(
+            timeline.subtitleCues,
+            oldMap: oldMap,
+            newStarts: newStarts,
+            outputDuration: newMap.outputDuration,
+            clampsBoundaryBleed: true
+        )
+            .sorted {
+                if $0.timing.startTime != $1.timing.startTime { return $0.timing.startTime < $1.timing.startTime }
+                if $0.timing.endTime != $1.timing.endTime { return $0.timing.endTime < $1.timing.endTime }
+                return $0.id.uuidString < $1.id.uuidString
+            }
         try validate(result, sourceDurations: sourceDurations)
         return result
     }
@@ -726,12 +737,16 @@ public enum ProjectTimelineEditing {
         // The resolved insertion time is already snapped when the caller requests it.
         var insertIndex = segments.count
         var insertionTime = map.outputDuration
+        // Never split off a sub-frame micro-sliver (< 2 ms) at a cut point.
+        // Snapping within this tolerance keeps AVFoundation's 60_000-timescale
+        // composition ranges strictly positive when freezing/inserting on a cut.
+        let cutBoundaryTolerance: TimeInterval = 0.002
         if let resolved = map.segment(atOutputTime: min(max(requestedTime, 0), map.outputDuration)) {
             let index = segments.firstIndex { $0.id == resolved.id } ?? segments.count
-            if requestedTime <= resolved.outputStart {
+            if requestedTime <= resolved.outputStart + cutBoundaryTolerance {
                 insertIndex = index
                 insertionTime = resolved.outputStart
-            } else if requestedTime >= resolved.outputEnd {
+            } else if requestedTime >= resolved.outputEnd - cutBoundaryTolerance {
                 insertIndex = index + 1
                 insertionTime = resolved.outputEnd
             } else {

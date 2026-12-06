@@ -4,15 +4,41 @@ import RecorderCore
 import SwiftUI
 
 extension EditorTimelineView {
-    @ViewBuilder
-    func freezeFrameMenu(_ selection: EditorSelection, start: Double, end: Double) -> some View {
-        Button {
-            freezeFrame(selection)
-        } label: {
-            EditorSymbolLabel("在播放头定格", systemImage: "pause.rectangle")
+    var canFreezeAtPlayhead: Bool {
+        guard visualTransferTask == nil, ProjectFiles.package != nil,
+              let prepared = mediaSession.prepared,
+              prepared.request.sourceSequence.withoutSceneStyles == editorStore.project.timeline.sourceSequence.withoutSceneStyles else {
+            return false
         }
-        .disabled(visualTransferTask != nil || playbackController.latestOutputTime < start
-            || playbackController.latestOutputTime >= end)
+        return !prepared.plan.primary.slices.isEmpty
+    }
+
+    func freezeAtPlayhead() {
+        let time = playbackController.latestOutputTime
+        guard let target = resolveFreezeTarget(at: time, in: editorStore.project) else { return }
+        freezeFrame(target)
+    }
+
+    private func resolveFreezeTarget(at time: Double, in project: RecorderProject) -> EditorSelection? {
+        let tolerance: Double = 0.002
+        if case let .videoClip(id) = editorStore.selection,
+           let video = project.timeline.videoClips.first(where: { $0.id == id }),
+           time >= video.timing.startTime - tolerance,
+           time <= video.timing.endTime + tolerance {
+            return .videoClip(id)
+        }
+        guard let prepared = mediaSession.prepared,
+              prepared.request.sourceSequence.withoutSceneStyles == project.timeline.sourceSequence.withoutSceneStyles else {
+            return nil
+        }
+        if let slice = prepared.plan.primary.slice(atOutputTime: time) {
+            return .primarySegment(slice.segmentID)
+        }
+        if let last = prepared.plan.primary.slices.last,
+           abs(time - prepared.plan.primary.outputDuration) <= tolerance {
+            return .primarySegment(last.segmentID)
+        }
+        return nil
     }
 
     private func freezeFrame(_ selection: EditorSelection) {
@@ -31,14 +57,20 @@ extension EditorTimelineView {
                 switch selection {
                 case let .videoClip(id):
                     guard let video = original.timeline.videoClips.first(where: { $0.id == id }),
-                          video.timing.contains(time) else { throw ProjectTimelineEditingError.splitOutsideSegment }
-                    image = try await FreezeFrameMedia.overlayImage(video, at: time)
+                          time >= video.timing.startTime - 0.002,
+                          time <= video.timing.endTime + 0.002 else { throw ProjectTimelineEditingError.splitOutsideSegment }
+                    let sampleTime = min(max(time, video.timing.startTime), max(video.timing.endTime - 1.0 / 600.0, video.timing.startTime))
+                    image = try await FreezeFrameMedia.overlayImage(video, at: sampleTime)
                     try await FreezeFrameMedia.prepareTail(in: package)
                 case let .primarySegment(id):
                     guard let prepared = mediaSession.prepared,
-                          prepared.request.sourceSequence.withoutSceneStyles == original.timeline.sourceSequence.withoutSceneStyles,
-                          prepared.plan.primary.slice(atOutputTime: time)?.segmentID == id
+                          prepared.request.sourceSequence.withoutSceneStyles == original.timeline.sourceSequence.withoutSceneStyles
                     else { throw RecordingImportError.changed }
+                    let outputDuration = prepared.plan.primary.outputDuration
+                    let resolvedSliceID = prepared.plan.primary.slice(atOutputTime: time)?.segmentID
+                        ?? (abs(time - outputDuration) <= 0.002 ? prepared.plan.primary.slices.last?.segmentID : nil)
+                    guard resolvedSliceID == id else { throw RecordingImportError.changed }
+                    let renderTime = min(max(time, 0), max(outputDuration - 1.0 / 600.0, 0))
                     var primary = original
                     // Only the selected main picture belongs in this still. Independent
                     // titles, overlays and their sound keep their own timeline edits.
@@ -62,7 +94,7 @@ extension EditorTimelineView {
                     })
                     let renderer = AgentCanvasSnapshot(project: primary, media: prepared.composition, canvas: canvas,
                         backgrounds: backgrounds, cursors: cursors, package: package)
-                    image = try await renderer.render(at: time, sourceOnly: false,
+                    image = try await renderer.render(at: renderTime, sourceOnly: false,
                         maxDimension: max(canvas.width, canvas.height)).image
                 default: return
                 }

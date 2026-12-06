@@ -137,6 +137,20 @@ extension EditorTimelineView {
                     .accessibilityLabel(appLocalized(currentTimelineDeleteAccessibilityLabel))
                     .accessibilityIdentifier("editor.timeline.primary.delete")
 
+                    Button {
+                        freezeAtPlayhead()
+                    } label: {
+                        AppLineIcon(kind: .freezeFrame, size: 16)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(EditorTimelineControlButtonStyle())
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .disabled(!canFreezeAtPlayhead)
+                    .help(appLocalized("在播放头位置添加定格画面"))
+                    .accessibilityLabel(appLocalized("定格"))
+                    .accessibilityIdentifier("editor.timeline.freeze")
+
                     recordingMarkerMenu
                 }
 

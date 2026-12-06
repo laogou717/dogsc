@@ -774,7 +774,6 @@ extension EditorTimelineView {
             splitCurrentTimelineSelectionAtPlayhead()
         }
         if clip.kind == .video, let video = editorStore.project.timeline.videoClips.first(where: { $0.id == clip.id }) {
-            freezeFrameMenu(.videoClip(video.id), start: video.timing.startTime, end: video.timing.endTime)
             timelinePlaybackRateMenu(currentRate: video.playbackRate, isOverlay: true) { rate in
                 do {
                     try editorStore.setOverlayPlaybackRate(rate, id: video.id)

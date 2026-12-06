@@ -426,14 +426,21 @@ enum TimelineCompositionBuilder {
                   actualSourceEnd <= loaded.timeRange.end.seconds + epsilon else {
                 throw TimelineCompositionError.sliceOutsideSource(role: role, segmentID: slice.segmentID)
             }
-            let sourceRange = CMTimeRange(start: CMTime(seconds: actualSourceStart, preferredTimescale: 60_000),
-                                          duration: CMTime(seconds: sourceDuration, preferredTimescale: 60_000))
+            let rawSourceRange = CMTimeRange(start: CMTime(seconds: actualSourceStart, preferredTimescale: 60_000),
+                                             duration: CMTime(seconds: sourceDuration, preferredTimescale: 60_000))
+            let sourceRange = rawSourceRange.intersection(loaded.timeRange)
+            let targetDuration = CMTime(seconds: slice.duration, preferredTimescale: 60_000)
+            guard !sourceRange.isEmpty, sourceRange.duration.value > 0, targetDuration.value > 0 else {
+                // Degenerate sub-tick sliver (< 1/60_000 s) cannot be inserted
+                // into AVMutableComposition; skip rather than failing preview.
+                continue
+            }
             let outputStart = CMTime(seconds: slice.outputStart, preferredTimescale: 60_000)
             do {
                 try destination.insertTimeRange(sourceRange, of: loaded.track, at: outputStart)
-                if abs(sourceDuration - slice.duration) > 0.000_001 {
+                if abs(sourceRange.duration.seconds - slice.duration) > 0.000_001 {
                     destination.scaleTimeRange(CMTimeRange(start: outputStart, duration: sourceRange.duration),
-                        toDuration: CMTime(seconds: slice.duration, preferredTimescale: 60_000))
+                        toDuration: targetDuration)
                 }
             } catch {
                 throw TimelineCompositionError.insertionFailed(role: role, segmentID: slice.segmentID, reason: error.localizedDescription)

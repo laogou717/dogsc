@@ -135,7 +135,8 @@ public enum RecordingProjectImport {
                                         adjusting: (inout C, Double) -> Void = { _, _ in }) -> [C] {
         clips.flatMap { old -> [C] in
             let before = old[keyPath: timing]
-            guard before.startTime < time, before.endTime > time else { return [old] }
+            let cutTolerance: Double = 0.002
+            guard before.startTime + cutTolerance < time, before.endTime - cutTolerance > time else { return [old] }
             var left = old; left[keyPath: timing].duration = time - before.startTime; adjusting(&left, 0)
             var right = old; right[keyPath: id] = UUID()
             right[keyPath: timing] = OverlayTiming(startTime: time, duration: before.endTime - time)

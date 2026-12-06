@@ -115,7 +115,11 @@ struct InsertedMediaFilmstrip: View {
             .overlay(EditorConsole.Track.video.fill.opacity(0.18))
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 4) {
-                    EditorSymbol(media.motionPath == nil ? "film" : "sparkles", size: 9).font(.system(size: 9, weight: .semibold))
+                    if media.stillRole == .freeze {
+                        AppLineIcon(kind: .freezeFrame, size: 11)
+                    } else {
+                        EditorSymbol(media.motionPath == nil ? "film" : "sparkles", size: 9).font(.system(size: 9, weight: .semibold))
+                    }
                     Text(media.name).font(.appUI(size: 10, weight: .semibold)).lineLimit(1)
                 }
                 .foregroundStyle(.white)

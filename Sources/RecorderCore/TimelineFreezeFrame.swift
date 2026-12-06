@@ -6,30 +6,49 @@ public extension ProjectTimelineEditing {
                               still: InsertedMedia, duration: Double, id: UUID,
                               sourceDurations: [UUID: Double]) throws -> ProjectTimeline {
         let map = try TimelineMap(sourceSequence: timeline.sourceSequence, sourceDurations: sourceDurations)
-        guard time.isFinite, let source = map.segment(atOutputTime: time), source.id == segmentID,
-              time < source.outputEnd, still.stillRole == .freeze else {
+        let boundaryTolerance: TimeInterval = 0.002
+        guard time.isFinite, still.stillRole == .freeze else {
+            throw ProjectTimelineEditingError.splitOutsideSegment
+        }
+        let resolvedTime: TimeInterval
+        if let source = map.segment(atOutputTime: time), source.id == segmentID {
+            resolvedTime = time
+        } else if let last = map.segments.last, last.id == segmentID,
+                  abs(time - map.outputDuration) <= boundaryTolerance {
+            resolvedTime = map.outputDuration
+        } else {
             throw ProjectTimelineEditingError.splitOutsideSegment
         }
         return try insertPrimarySegments(in: timeline,
             segments: [RecordingSegment(id: id, sourceStart: 0, sourceDuration: duration, media: still)],
-            atOutputTime: time, sourceDurations: sourceDurations, snapsToBoundaries: false)
+            atOutputTime: resolvedTime, sourceDurations: sourceDurations, snapsToBoundaries: false)
     }
 
     static func freezeOverlay(in original: ProjectTimeline, clipID: UUID, at time: Double,
                               still: InsertedMedia, duration: Double, id: UUID,
                               tail: InsertedMedia, sourceDurations: [UUID: Double]) throws -> ProjectTimeline {
+        let boundaryTolerance: TimeInterval = 0.002
         guard let video = original.videoClips.first(where: { $0.id == clipID }),
-              time >= video.timing.startTime, time < video.timing.endTime,
+              time >= video.timing.startTime - boundaryTolerance,
+              time <= video.timing.endTime + boundaryTolerance,
               duration.isFinite, duration > 0, still.stillRole == .freeze else {
             throw ProjectTimelineEditingError.splitOutsideSegment
         }
+        let clampedTime: Double
+        if time <= video.timing.startTime + boundaryTolerance {
+            clampedTime = video.timing.startTime
+        } else if time >= video.timing.endTime - boundaryTolerance {
+            clampedTime = video.timing.endTime
+        } else {
+            clampedTime = time
+        }
         var timeline = original
         timeline.videoClips.removeAll { $0.id == clipID }
-        timeline.videoClips += RecordingProjectImport.splitVideos([video], at: time)
-        shiftVisualLane(in: &timeline, layer: video.layerIndex, from: time, by: duration)
+        timeline.videoClips += RecordingProjectImport.splitVideos([video], at: clampedTime)
+        shiftVisualLane(in: &timeline, layer: video.layerIndex, from: clampedTime, by: duration)
         var hold = video
         hold.id = id
-        hold.timing = OverlayTiming(startTime: time, duration: duration)
+        hold.timing = OverlayTiming(startTime: clampedTime, duration: duration)
         hold.isFreezeFrame = true
         hold.sourcePath = still.path
         hold.sourceFileEnd = still.fileDuration

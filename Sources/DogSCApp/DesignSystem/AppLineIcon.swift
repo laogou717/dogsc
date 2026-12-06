@@ -23,7 +23,7 @@ struct AppLineIcon: View {
         case arrowUpLeft, arrowDownRight, deleteLeft, deleteRight, list, presets
         // EDT-078 additions.
         case ellipsis, sidebar, star, starFilled, export, wand, clear, text, image
-        case shape, line, subtitle, select, spotlight, duplicate, radius, rotate, note, stack, eyedropper, keyboard, editorLayout, lens, overlayStack, regionBlur
+        case shape, line, subtitle, select, spotlight, duplicate, radius, rotate, note, stack, eyedropper, keyboard, editorLayout, lens, overlayStack, regionBlur, freezeFrame
     }
 
     let kind: Kind
@@ -385,6 +385,11 @@ struct AppLineIcon: View {
                 p.move(to: pt(2.5, 10)); p.addQuadCurve(to: pt(17.5, 10), control: pt(10, 2)); p.addQuadCurve(to: pt(2.5, 10), control: pt(10, 18)); line([(4, 16), (16, 4)])
             case .radius:
                 p.move(to: pt(4, 16)); p.addLine(to: pt(4, 9)); p.addArc(center: pt(9, 9), radius: 5, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false); p.addLine(to: pt(16, 4))
+            case .freezeFrame:
+                // Video frame pinned at the playhead with crisp hold bars.
+                box(3, 4.5, 14, 11, 2)
+                line([(10, 2.3), (10, 4.5)])
+                line([(10, 15.5), (10, 17.7)])
             }
             return p.applying(CGAffineTransform(scaleX: rect.width / 20, y: rect.height / 20)
                 .concatenating(CGAffineTransform(translationX: rect.minX, y: rect.minY)))
@@ -434,6 +439,13 @@ struct AppLineIcon: View {
                 if face { box(2.5, 5, 11, 10) }
             case .opening:
                 if face { box(3, 4, 14, 12) } else { poly([(8.5, 7.5), (12.5, 10), (8.5, 12.5)]) }
+            case .freezeFrame:
+                if face {
+                    box(3, 4.5, 14, 11, 2)
+                } else {
+                    box(7.3, 7.6, 1.7, 4.8, 0.75)
+                    box(11.0, 7.6, 1.7, 4.8, 0.75)
+                }
             case .microphone:
                 if face { box(7.5, 3, 5, 9, 2.5) }
             case .folder:
