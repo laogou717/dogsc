@@ -207,7 +207,7 @@ struct EditorPreviewQualityToggle: View {
             ForEach([EditorPreviewResolutionMode.low, .full]) { option in
                 let selected = mode == option
                 Button {
-                    withAnimation(SpringMotion.standard) { mode = option }
+                    withAnimation(SpringMotion.snappy) { mode = option }
                 } label: {
                     Text(option.label)
                         .font(.appUI(size: 13, weight: .medium))

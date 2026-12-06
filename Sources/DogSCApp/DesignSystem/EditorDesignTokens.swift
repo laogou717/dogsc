@@ -228,29 +228,33 @@ public enum SpringMotion {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
-    /// Hover and press colour: 0.12 s.
+    /// Hover and press colour: 0.08 s.
     public static var micro: Animation {
-        reducesMotion ? .linear(duration: 0.01) : .easeOut(duration: 0.12)
+        reducesMotion ? .linear(duration: 0.01) : .easeOut(duration: 0.08)
+    }
+    /// Immediate control transitions: segmented thumbs, toggles, chips, tabs.
+    public static var snappy: Animation? {
+        reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.10)
     }
     /// Selection thumbs, position and size changes, disclosure.
     public static var standard: Animation? {
-        reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.24)
+        reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.14)
     }
     /// Panels and popovers arriving.
     public static var emphasis: Animation? {
-        reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.28)
+        reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.16)
     }
-    /// A page pushed onto or popped from the inspector stack: 240 ms, one
+    /// A page pushed onto or popped from the inspector stack: crisp 120 ms
     /// decelerating curve, no spring.
     public static var panel: Animation? {
-        reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.24)
+        reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.12)
     }
     /// The canvas changing shape (ratio, orientation): one decelerating
-    /// 320 ms curve with no overshoot. The stage samples `canvasMorphCurve`
+    /// 220 ms curve with no overshoot. The stage samples `canvasMorphCurve`
     /// itself, frame by frame; SwiftUI chrome that moves with it (the
     /// orientation thumb, the preset list) uses `canvasMorph` so both land
     /// together.
-    static let canvasMorphDuration: TimeInterval = 0.32
+    static let canvasMorphDuration: TimeInterval = 0.22
     static let canvasMorphCurve = UnitCurve.bezier(
         startControlPoint: UnitPoint(x: 0.2, y: 0),
         endControlPoint: UnitPoint(x: 0, y: 1)
@@ -260,13 +264,12 @@ public enum SpringMotion {
     }
     /// Content and notices fading in.
     public static var fade: Animation? {
-        reducesMotion ? nil : .easeOut(duration: 0.16)
+        reducesMotion ? nil : .easeOut(duration: 0.10)
     }
 
-    public static var interactive: Animation? { standard }
+    public static var interactive: Animation? { snappy }
     public static var fluid: Animation? { standard }
     public static var crossfade: Animation? { fade }
-    public static var snappy: Animation? { standard }
     public static var gentle: Animation? { emphasis }
     public static var settle: Animation? { standard }
     public static var hover: Animation { micro }

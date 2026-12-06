@@ -198,7 +198,6 @@ struct EditorSoftRaisedButtonStyle: ButtonStyle {
                 .onHover { isHovered = $0 }
                 .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
                 .animation(SpringMotion.hover, value: isHovered)
-                .animation(SpringMotion.snappy, value: pressed)
         }
     }
 }

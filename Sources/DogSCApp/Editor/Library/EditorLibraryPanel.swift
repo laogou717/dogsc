@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import ImageIO
+import os
 import RecorderCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -141,17 +142,11 @@ struct EditorLibraryPanel: View, Equatable {
 
     @ViewBuilder
     private func pageLayer<Content: View>(_ item: Page, @ViewBuilder content: () -> Content) -> some View {
-        let current = Page.allCases.firstIndex(of: page) ?? 0
-        let mine = Page.allCases.firstIndex(of: item) ?? 0
         if visitedPages.contains(item) || item == page {
             content()
                 .opacity(item == page ? 1 : 0)
-                .offset(x: item == page ? 0 : (mine < current ? -4 : 4))
                 .allowsHitTesting(item == page)
                 .accessibilityHidden(item != page)
-                // EDT-062: no cross-fade — the page being left disappears at
-                // once (no animation); only the page being shown eases in.
-                .animation(item == page ? SpringMotion.fade : nil, value: pageRaw)
                 .onAppear { visitedPages.insert(item) }
         }
     }
@@ -192,7 +187,7 @@ struct EditorLibraryPanel: View, Equatable {
         .padding(.trailing, 6)
         .frame(height: 40)
         // Only the underline glides; page content switches instantly.
-        .animation(SpringMotion.standard, value: pageRaw)
+        .animation(SpringMotion.snappy, value: pageRaw)
     }
 
     private func importIntoBin(_ urls: [URL]) {
@@ -298,6 +293,7 @@ struct EditorMediaLibrary: View, Equatable {
     /// entire library view hierarchy on every scroll frame.
     @State private var geometryBox = EditorMediaGeometryBox()
     @State private var marquee = EditorMediaMarquee()
+    @State private var tapTracker = EditorMediaTapTracker()
     @FocusState private var focused: Bool
     @ObservedObject private var audition = MediaAudition.shared
     @ObservedObject private var library = AssetLibrary.shared
@@ -361,7 +357,6 @@ struct EditorMediaLibrary: View, Equatable {
     private var content: some View {
         VStack(alignment: .leading, spacing: 10) {
             scopeBar
-            Group {
             mediaTypeFilters
             if scope == .project, allAssets.isEmpty && recordingSources.isEmpty {
                 emptyImport
@@ -373,11 +368,6 @@ struct EditorMediaLibrary: View, Equatable {
                             value: geometry.frame(in: .named(selectionSpace)).minY)
                     })
             }
-            }
-            // EDT-062: switching scope replaces the content at once and lets
-            // only the new content ease in — never two lists overlapping.
-            .id(scopeRaw)
-            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 4)), removal: .identity))
         }
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .topLeading)
         .background {
@@ -576,7 +566,7 @@ struct EditorMediaLibrary: View, Equatable {
     }
     private func mediaTypeChip(_ raw: String, _ title: String) -> some View {
         LibraryFilterChip(title: appLocalized(title), selected: filterRaw == raw) {
-            withAnimation(SpringMotion.standard) { filterRaw = raw }
+            filterRaw = raw
         }
     }
 
@@ -599,7 +589,7 @@ struct EditorMediaLibrary: View, Equatable {
             selected: scope == value,
             namespace: scopeIndicator
         ) {
-            withAnimation(SpringMotion.standard) { scopeRaw = value.rawValue }
+            withAnimation(SpringMotion.snappy) { scopeRaw = value.rawValue }
         }
     }
 
@@ -731,8 +721,16 @@ struct EditorMediaLibrary: View, Equatable {
         EditorMediaDrag.provider(for: scope == .library ? .library(asset.path) : .asset(asset.id))
     }
 
-    /// A single click selects and shows the file in the monitor; placing it
-    /// stays on the double click and on the card's own plus.
+    /// Single click selects and previews immediately (zero double-click timeout
+    /// delay); a rapid second click on the same tile places it.
+    private func handleMediaTap(_ asset: MediaAsset, missing: Bool) {
+        if tapTracker.registerTap(id: asset.id) {
+            if !missing { place(asset) }
+        } else {
+            tap(asset)
+        }
+    }
+
     private func tap(_ asset: MediaAsset) {
         selectMedia(asset.id)
         if !isMissing(asset) { monitor.preview(asset, at: absolutePath(asset)) }
@@ -814,11 +812,9 @@ struct EditorMediaLibrary: View, Equatable {
             }
             .contentShape(Rectangle())
         }
-        // Not simultaneous: a click on the star or the plus is a click on
-        // that button, and must not also select the tile and take over the
-        // monitor. A button inside the card wins over the card's own tap.
-        .onTapGesture(count: 2) { if !missing { place(asset) } }
-        .onTapGesture { tap(asset) }
+        // Single tap fires immediately (no double-click timeout wait) while
+        // still letting inner card buttons (+, ★) win over the card tap.
+        .onTapGesture { handleMediaTap(asset, missing: missing) }
         .onDrag { dragPayload(asset) }
         .contextMenu { EditorDeferredMenuContent { menu(asset, missing: missing) } }
     }
@@ -865,8 +861,7 @@ struct EditorMediaLibrary: View, Equatable {
                 .fill(selected ? EditorTheme.selectionWash : hovered ? EditorTheme.chrome(0.04) : .clear))
             .contentShape(Rectangle())
         }
-        .onTapGesture(count: 2) { if !missing { place(asset) } }
-        .onTapGesture { tap(asset) }
+        .onTapGesture { handleMediaTap(asset, missing: missing) }
         .onDrag { dragPayload(asset) }
         .contextMenu { EditorDeferredMenuContent { menu(asset, missing: missing) } }
     }
@@ -1014,9 +1009,10 @@ private struct MediaDurationBadge: View {
     @State private var seconds: Double?
 
     var body: some View {
+        let resolved = seconds ?? MediaThumbnailCache.shared.cachedDuration(for: path)
         Group {
-            if let seconds {
-                let text = Self.format(seconds)
+            if let resolved {
+                let text = Self.format(resolved)
                 if plain {
                     Text(text).monospacedDigit()
                 } else {
@@ -1024,7 +1020,13 @@ private struct MediaDurationBadge: View {
                 }
             }
         }
-        .task(id: path) { seconds = await MediaThumbnailCache.shared.duration(for: path) }
+        .task(id: path) {
+            if let cached = MediaThumbnailCache.shared.cachedDuration(for: path) {
+                if seconds != cached { seconds = cached }
+                return
+            }
+            seconds = await MediaThumbnailCache.shared.duration(for: path)
+        }
     }
 
     static func format(_ seconds: Double) -> String {
@@ -1075,15 +1077,17 @@ private struct MediaPreview: View {
     @State private var skim: Double?
 
     var body: some View {
+        let resolvedStill = still ?? MediaThumbnailCache.shared.cachedThumbnail(for: asset)
+        let resolvedWaveform = waveform.isEmpty ? (MediaThumbnailCache.shared.cachedWaveform(for: asset) ?? []) : waveform
         GeometryReader { proxy in
             ZStack {
                 background
-                if let image = live ?? still {
+                if let image = live ?? resolvedStill {
                     Image(nsImage: image).resizable().aspectRatio(contentMode: asset.kind == .animation ? .fit : .fill)
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .clipped()
                 } else if asset.kind == .audio {
-                    WaveformBars(samples: waveform).padding(.horizontal, 8).padding(.vertical, 10)
+                    WaveformBars(samples: resolvedWaveform).padding(.horizontal, 8).padding(.vertical, 10)
                 }
                 if asset.kind == .video, let skim, isHovered {
                     Rectangle().fill(.white).frame(width: 1.5)
@@ -1102,8 +1106,18 @@ private struct MediaPreview: View {
         }
         .task(id: asset.path) {
             switch asset.kind {
-            case .audio: waveform = await MediaThumbnailCache.shared.waveform(for: asset)
-            default: still = await MediaThumbnailCache.shared.thumbnail(for: asset)
+            case .audio:
+                if let cached = MediaThumbnailCache.shared.cachedWaveform(for: asset) {
+                    if waveform != cached { waveform = cached }
+                    return
+                }
+                waveform = await MediaThumbnailCache.shared.waveform(for: asset)
+            default:
+                if let cached = MediaThumbnailCache.shared.cachedThumbnail(for: asset) {
+                    if still !== cached { still = cached }
+                    return
+                }
+                still = await MediaThumbnailCache.shared.thumbnail(for: asset)
             }
         }
         .task(id: skim.map { Int($0 * 40) }) {
@@ -1192,15 +1206,61 @@ private actor MediaThumbnailDecodeGate {
 
 actor MediaThumbnailCache {
     static let shared = MediaThumbnailCache()
-    private let images: NSCache<NSString, NSImage> = {
+    private nonisolated(unsafe) let images: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 180
         cache.totalCostLimit = 96 * 1_024 * 1_024
         return cache
     }()
-    private var waveforms: [String: [Double]] = [:]
+    private nonisolated(unsafe) let recordingImages: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 64
+        cache.totalCostLimit = 32 * 1_024 * 1_024
+        return cache
+    }()
+    private let metadataLock = OSAllocatedUnfairLock(initialState: MetadataCache())
+    private struct MetadataCache: Sendable {
+        var waveforms: [String: [Double]] = [:]
+        var durations: [String: Double] = [:]
+    }
     private static let context = CIContext(options: [.cacheIntermediates: false])
     private static let videoDecodeGate = MediaThumbnailDecodeGate(limit: 3)
+
+    nonisolated func cachedThumbnail(for asset: MediaAsset) -> NSImage? {
+        images.object(forKey: asset.path as NSString)
+    }
+
+    nonisolated func cachedRecordingThumbnail(for url: URL) -> NSImage? {
+        recordingImages.object(forKey: url.path as NSString)
+    }
+
+    nonisolated func cachedDuration(for path: String) -> Double? {
+        metadataLock.withLock { $0.durations[path] }
+    }
+
+    nonisolated func cachedWaveform(for asset: MediaAsset) -> [Double]? {
+        metadataLock.withLock { $0.waveforms[asset.path] }
+    }
+
+    func recordingThumbnail(for url: URL) async -> NSImage? {
+        let key = url.path as NSString
+        if let cached = recordingImages.object(forKey: key) { return cached }
+        await Self.videoDecodeGate.acquire()
+        if Task.isCancelled {
+            await Self.videoDecodeGate.release()
+            return nil
+        }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 320, height: 200)
+        let cg = try? await generator.image(at: .zero).image
+        await Self.videoDecodeGate.release()
+        guard let cg, !Task.isCancelled else { return nil }
+        let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        let cost = max(cg.width * cg.height * 4, 1)
+        recordingImages.setObject(image, forKey: key, cost: cost)
+        return image
+    }
 
     /// A preview-only scene with its own renderer instance id per file.
     nonisolated static func motionScene(for asset: MediaAsset, at time: Double) -> FrameAnimationScene {
@@ -1275,20 +1335,18 @@ actor MediaThumbnailCache {
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 
-    private var durations: [String: Double] = [:]
-
     func duration(for path: String) async -> Double? {
-        if let cached = durations[path] { return cached }
+        if let cached = cachedDuration(for: path) { return cached }
         guard let seconds = try? await AVURLAsset(url: URL(fileURLWithPath: path)).load(.duration).seconds,
               seconds.isFinite, seconds > 0 else { return nil }
-        durations[path] = seconds
+        metadataLock.withLock { $0.durations[path] = seconds }
         return seconds
     }
 
     func waveform(for asset: MediaAsset) async -> [Double] {
-        if let cached = waveforms[asset.path] { return cached }
+        if let cached = cachedWaveform(for: asset) { return cached }
         let samples = (try? await MediaAnalyzer.waveform(ProjectFiles.url(asset.path), sampleCount: 48)) ?? []
-        waveforms[asset.path] = samples
+        metadataLock.withLock { $0.waveforms[asset.path] = samples }
         return samples
     }
 }
@@ -1310,7 +1368,7 @@ extension EditorStore {
 
 /// Filter, tile size and view mode, pinned to the bottom of the media page.
 struct EditorMediaBottomBar: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @AppStorage("editor.mediaLibrary.filter") private var filterRaw = ""
     @AppStorage("editor.mediaLibrary.list") private var showsList = false
     @AppStorage("editor.mediaLibrary.tileWidth") private var tileWidth = 120.0
@@ -1546,6 +1604,27 @@ final class EditorMediaPresence {
 private final class EditorMediaGeometryBox {
     var itemFrames: [UUID: CGRect] = [:]
     var contentTop: CGFloat = .infinity
+}
+
+/// Detects rapid double-clicks on a media card without adding SwiftUI's
+/// 300-500 ms double-tap disambiguation delay to single clicks.
+@MainActor
+private final class EditorMediaTapTracker {
+    private var lastID: UUID?
+    private var lastTime: TimeInterval = 0
+
+    func registerTap(id: UUID) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        let isDouble = lastID == id && (now - lastTime) <= NSEvent.doubleClickInterval
+        if isDouble {
+            lastID = nil
+            lastTime = 0
+        } else {
+            lastID = id
+            lastTime = now
+        }
+        return isDouble
+    }
 }
 
 /// Isolates hover state to an individual media tile or row so pointer motion

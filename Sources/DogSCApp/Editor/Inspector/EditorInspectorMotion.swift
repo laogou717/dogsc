@@ -18,7 +18,7 @@ extension EnvironmentValues {
 }
 
 extension Animation {
-    static var consoleReveal: Animation { .easeOut(duration: 0.16) }
+    static var consoleReveal: Animation { .easeOut(duration: 0.10) }
 }
 
 private struct EditorSubpagePhase: ViewModifier {
@@ -40,7 +40,7 @@ extension AnyTransition {
                 active: EditorSubpagePhase(offset: CGSize(width: 0, height: 4), opacity: 0),
                 identity: EditorSubpagePhase(offset: .zero, opacity: 1)
             )
-            .animation(.easeOut(duration: 0.16)),
+            .animation(.easeOut(duration: 0.10)),
             // An identity removal still keeps the old page on screen until
             // the whole animation ends (the overlap); a zero-length removal
             // animation takes it out in the same frame.
@@ -48,17 +48,16 @@ extension AnyTransition {
         )
     }
 
-    /// Every page swap in the editor — the inspector stack, sub-tabs such as
-    /// 壁纸/网格 — is one gesture: the old page is gone at once, the new one
-    /// slides 12 pt in from the side it came from on the 240 ms panel curve.
-    /// Two pages are never visible together.
+    /// Every page swap in the editor is one gesture: the old page is gone at
+    /// once, the new one slides 6 pt in from the side it came from on the
+    /// crisp 120 ms panel curve. Two pages are never visible together.
     static func editorSubpage(edge: Edge) -> AnyTransition {
         guard !RecorderMotion.reduces else { return .opacity }
         let drift: CGSize = switch edge {
-        case .leading: CGSize(width: -12, height: 0)
-        case .trailing: CGSize(width: 12, height: 0)
-        case .top: CGSize(width: 0, height: -12)
-        case .bottom: CGSize(width: 0, height: 12)
+        case .leading: CGSize(width: -6, height: 0)
+        case .trailing: CGSize(width: 6, height: 0)
+        case .top: CGSize(width: 0, height: -6)
+        case .bottom: CGSize(width: 0, height: 6)
         }
         return .asymmetric(
             insertion: .modifier(

@@ -527,7 +527,7 @@ struct EditorToggle: View {
     var body: some View {
         if let title {
             Button {
-                withAnimation(SpringMotion.standard) {
+                withAnimation(SpringMotion.snappy) {
                     isOn.toggle()
                 }
             } label: {
@@ -544,7 +544,7 @@ struct EditorToggle: View {
             .accessibilityAddTraits(.isToggle)
         } else {
             Button {
-                withAnimation(SpringMotion.standard) {
+                withAnimation(SpringMotion.snappy) {
                     isOn.toggle()
                 }
             } label: {
@@ -618,9 +618,8 @@ private struct EditorToggleButtonStyle: ButtonStyle {
             }
             .frame(width: 30, height: 18)
             .appKeyboardFocus(in: Capsule(), color: EditorTheme.chrome(0.40), isFocused: isFocused)
-            .animation(SpringMotion.standard, value: isOn)
+            .animation(SpringMotion.snappy, value: isOn)
             .animation(SpringMotion.hover, value: showsHover)
-            .animation(SpringMotion.snappy, value: isPressed)
         }
     }
 }
@@ -729,7 +728,7 @@ struct EditorNumericStepControl: View {
         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .opacity(isEnabled ? 1 : 0.55)
         .onHover { hovering in
-            withAnimation(SpringMotion.snappy) {
+            withAnimation(SpringMotion.hover) {
                 isHovered = hovering
             }
         }
@@ -846,7 +845,6 @@ private struct EditorStepButtonStyle: ButtonStyle {
                         isHovered = hovering
                     }
                 }
-                .animation(SpringMotion.snappy, value: configuration.isPressed)
         }
     }
 }
@@ -1057,7 +1055,6 @@ struct EditorDismissIconButtonStyle: ButtonStyle {
                         isHovered = hovering
                     }
                 }
-                .animation(SpringMotion.snappy, value: configuration.isPressed)
         }
     }
 }
@@ -1082,7 +1079,6 @@ struct EditorInlineActionButtonStyle: ButtonStyle {
                         isHovered = hovering
                     }
                 }
-                .animation(SpringMotion.snappy, value: configuration.isPressed)
         }
     }
 }
@@ -1174,7 +1170,6 @@ struct EditorDestructiveIconButtonStyle: ButtonStyle {
                         isHovered = hovering
                     }
                 }
-                .animation(SpringMotion.snappy, value: configuration.isPressed)
         }
     }
 }
@@ -1201,7 +1196,6 @@ struct EditorThumbnailButtonStyle: ButtonStyle {
                         isHovered = hovering
                     }
                 }
-                .animation(SpringMotion.snappy, value: configuration.isPressed)
         }
     }
 }
@@ -1227,7 +1221,6 @@ struct EditorSwatchButtonStyle: ButtonStyle {
                         isHovered = hovering
                     }
                 }
-                .animation(SpringMotion.snappy, value: configuration.isPressed)
         }
     }
 }

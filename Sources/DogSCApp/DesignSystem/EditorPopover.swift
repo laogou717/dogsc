@@ -8,9 +8,9 @@ extension View {
         modifier(EditorPopoverKeyboardEntry(action: action))
     }
 
-    /// Keep native placement, material and dismissal. Content roots leave the
-    /// background to the popover so its body and arrow form one surface.
-    /// Give even menus made entirely of scroll rows their own focus entry.
+    /// Keep native placement and dismissal without AppKit's ~200 ms popover
+    /// pop-in/out animation lag. Content roots leave the background to the
+    /// popover so its body and arrow form one surface.
     func editorPopover<Content: View>(
         isPresented: Binding<Bool>,
         arrowEdge: Edge = .top,
@@ -18,12 +18,15 @@ extension View {
         background: Color = EditorTheme.panelSurface,
         @ViewBuilder content: @escaping () -> Content
     ) -> some View {
-        popover(isPresented: isPresented, arrowEdge: arrowEdge) {
-            EditorPopoverFocusScope(isPresented: isPresented,
-                establishesKeyboardEntry: establishesKeyboardEntry, content: content())
-                // The editor's own panel tone instead of the system's grey
-                // material, so a popover reads as a piece of the editor.
-                .presentationBackground(background)
+        self.background {
+            EditorFastPopoverAnchor(
+                isPresented: isPresented,
+                arrowEdge: arrowEdge,
+                establishesKeyboardEntry: establishesKeyboardEntry,
+                background: background,
+                content: content
+            )
+            .allowsHitTesting(false)
         }
     }
 
@@ -87,6 +90,161 @@ private struct EditorPopoverFocusScope<Content: View>: View {
             }
             .focusSection()
             .onExitCommand { isPresented = false }
+    }
+}
+
+/// Instant AppKit `NSPopover` presenter with `animates = false`, eliminating
+/// SwiftUI's ~200 ms popover presentation/dismissal animation lag while keeping
+/// native positioning, edge flipping, transient dismissal and keyboard focus.
+private struct EditorFastPopoverAnchor<Content: View>: NSViewRepresentable {
+    @Binding var isPresented: Bool
+    let arrowEdge: Edge
+    let establishesKeyboardEntry: Bool
+    let background: Color
+    let content: () -> Content
+    @Environment(\.self) private var environment
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> EditorPopoverAnchorView {
+        let view = EditorPopoverAnchorView()
+        view.onWindowChange = { [weak coordinator = context.coordinator] in
+            coordinator?.presentPendingIfNeeded()
+        }
+        return view
+    }
+
+    func updateNSView(_ view: EditorPopoverAnchorView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.anchor = view
+        coordinator.configuration = self
+        if isPresented {
+            coordinator.presentOrUpdate()
+        } else {
+            coordinator.dismiss(notify: false)
+        }
+    }
+
+    static func dismantleNSView(_ view: EditorPopoverAnchorView, coordinator: Coordinator) {
+        view.onWindowChange = nil
+        coordinator.configuration = nil
+        coordinator.dismiss(notify: false)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSPopoverDelegate {
+        weak var anchor: NSView?
+        var configuration: EditorFastPopoverAnchor?
+        private var popover: NSPopover?
+        private var hostingController: NSHostingController<AnyView>?
+        private var pendingPresent = false
+        private var lastAnchorDismissTime: TimeInterval = 0
+
+        func presentPendingIfNeeded() {
+            guard pendingPresent, configuration?.isPresented == true else { return }
+            presentOrUpdate()
+        }
+
+        func presentOrUpdate() {
+            guard let configuration, configuration.isPresented else { return }
+            if let popover, popover.isShown, let host = hostingController {
+                popover.appearance = appearance(for: configuration.environment)
+                host.rootView = makeRootView(configuration)
+                return
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - lastAnchorDismissTime < 0.25 {
+                lastAnchorDismissTime = 0
+                DispatchQueue.main.async { [weak self] in
+                    self?.configuration?.isPresented = false
+                }
+                return
+            }
+            guard let anchor, anchor.window != nil else {
+                pendingPresent = true
+                return
+            }
+            pendingPresent = false
+            let popover = NSPopover()
+            popover.animates = false
+            popover.behavior = .transient
+            popover.delegate = self
+            popover.appearance = appearance(for: configuration.environment)
+            let host = NSHostingController(rootView: makeRootView(configuration))
+            host.sizingOptions = [.preferredContentSize]
+            popover.contentViewController = host
+            self.popover = popover
+            self.hostingController = host
+            popover.show(
+                relativeTo: anchor.bounds,
+                of: anchor,
+                preferredEdge: preferredEdge(for: configuration.arrowEdge)
+            )
+        }
+
+        func dismiss(notify: Bool) {
+            pendingPresent = false
+            guard let popover else { return }
+            self.popover = nil
+            self.hostingController = nil
+            popover.delegate = nil
+            popover.animates = false
+            if popover.isShown {
+                popover.close()
+            }
+            if notify, configuration?.isPresented == true {
+                DispatchQueue.main.async { [weak self] in
+                    self?.configuration?.isPresented = false
+                }
+            }
+        }
+
+        func popoverWillClose(_ notification: Notification) {
+            guard let anchor,
+                  let event = NSApp.currentEvent,
+                  event.type == .leftMouseDown,
+                  event.window === anchor.window else { return }
+            let local = anchor.convert(event.locationInWindow, from: nil)
+            if anchor.bounds.contains(local) {
+                lastAnchorDismissTime = ProcessInfo.processInfo.systemUptime
+            }
+        }
+
+        func popoverDidClose(_ notification: Notification) {
+            guard let closed = notification.object as? NSPopover, closed === popover else { return }
+            popover = nil
+            hostingController = nil
+            if configuration?.isPresented == true {
+                DispatchQueue.main.async { [weak self] in
+                    self?.configuration?.isPresented = false
+                }
+            }
+        }
+
+        private func makeRootView(_ configuration: EditorFastPopoverAnchor) -> AnyView {
+            AnyView(
+                EditorPopoverFocusScope(
+                    isPresented: configuration.$isPresented,
+                    establishesKeyboardEntry: configuration.establishesKeyboardEntry,
+                    content: configuration.content()
+                )
+                .background(configuration.background.ignoresSafeArea())
+                .environment(\.self, configuration.environment)
+            )
+        }
+
+        private func appearance(for environment: EnvironmentValues) -> NSAppearance? {
+            NSAppearance(named: environment.colorScheme == .dark ? .darkAqua : .aqua)
+        }
+
+        private func preferredEdge(for edge: Edge) -> NSRectEdge {
+            switch edge {
+            case .top: .minY
+            case .bottom: .maxY
+            case .leading: .maxX
+            case .trailing: .minX
+            }
+        }
     }
 }
 

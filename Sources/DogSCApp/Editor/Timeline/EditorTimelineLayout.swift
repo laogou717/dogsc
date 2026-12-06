@@ -340,7 +340,7 @@ extension EditorTimelineView {
             if gestureOwnership.activeIntent != nil || editorStore.interaction != nil {
                 cancelActiveTimelineGesture()
             }
-            withAnimation(SpringMotion.standard) { usesWaveformClips = waveform }
+            withAnimation(SpringMotion.snappy) { usesWaveformClips = waveform }
         }
         .accessibilityLabel("片段显示方式")
     }

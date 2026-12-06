@@ -91,7 +91,6 @@ struct EditorContentSizedPopoverAnchor<Content: View>: NSViewRepresentable {
                 host.view.layoutSubtreeIfNeeded()
                 owner.addChildWindow(panel, ordered: .above)
                 panel.makeKeyAndOrderFront(nil)
-                animateRecorderOverlayIn(panel)
                 installDismissal(owner: owner, panel: panel)
             } else if let panel, let host {
                 setContent(configuration, panel: panel, host: host)

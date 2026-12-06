@@ -27,11 +27,6 @@ struct EditorBackgroundInspector: View {
                 // 页签切换只浏览候选；真正选择资源或调整颜色时才写入项目。
                 backgroundSourceNavigation
 
-                // Layered, not stacked: the outgoing grid fades under the
-                // incoming one instead of pushing the column taller.
-                ZStack(alignment: .topLeading) {
-                // One VStack per page: the wallpaper page is several sibling
-                // views and must never be layered on top of each other.
                 VStack(alignment: .leading, spacing: EditorInterfaceSpacing.controlGap) {
                 switch selectedBackgroundTab {
                 case .wallpaper:
@@ -50,10 +45,7 @@ struct EditorBackgroundInspector: View {
                     }
                 }
                 }
-                .id(selectedBackgroundTab)
-                .transition(.editorSubpage(edge: backgroundSwapEdge))
                 .frame(maxWidth: .infinity, alignment: .topLeading)
-                }
             }
             .onAppear {
                 synchronizeBackgroundNavigation(
@@ -133,7 +125,7 @@ struct EditorBackgroundInspector: View {
                 ProgressView().controlSize(.mini)
             }
             Button(showsFullWallpaperGrid ? "收起" : "全部") {
-                withAnimation(SpringMotion.standard) { showsFullWallpaperGrid.toggle() }
+                withAnimation(SpringMotion.snappy) { showsFullWallpaperGrid.toggle() }
             }
             .buttonStyle(.editorGhost)
             .help(appLocalized(showsFullWallpaperGrid ? "收起全部壁纸" : "查看全部壁纸"))

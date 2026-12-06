@@ -118,7 +118,6 @@ struct EditorSettingsOverview: View {
 private struct EditorSettingsOverviewRowView: View {
     let row: EditorSettingsOverviewRow
     let action: () -> Void
-    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
@@ -139,16 +138,10 @@ private struct EditorSettingsOverviewRowView: View {
             }
             .padding(.horizontal, 8)
             .frame(minHeight: 34)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(EditorTheme.chrome(hovered ? EditorStateWash.hover * 0.7 : 0))
-            )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8))
         .padding(.horizontal, -8)
-        .onHover { hovered = $0 }
-        .animation(SpringMotion.micro, value: hovered)
         .disabled(!row.isAvailable)
         .accessibilityLabel(appLocalized(row.page.title))
         .accessibilityValue(row.value)

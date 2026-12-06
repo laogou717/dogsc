@@ -189,7 +189,7 @@ struct EditorSegmentedControl<Option: Hashable>: View {
                 let isSelected = selection == option
                 let localizedTitle = appLocalized(title(option))
                 AppChoiceButton(isSelected: isSelected) {
-                    withAnimation(SpringMotion.panel) {
+                    withAnimation(SpringMotion.snappy) {
                         selection = option
                     }
                 } label: {
@@ -298,7 +298,7 @@ struct EditorTileSelector<Option: Hashable>: View {
                     isSelected: selection == option,
                     namespace: tileNamespace
                 ) {
-                    withAnimation(SpringMotion.standard) {
+                    withAnimation(SpringMotion.snappy) {
                         selection = option
                     }
                 }

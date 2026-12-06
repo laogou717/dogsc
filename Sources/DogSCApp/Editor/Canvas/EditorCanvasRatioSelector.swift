@@ -125,15 +125,9 @@ struct EditorCanvasRatioSelector: View {
                 updated.aspectRatio = .adaptive
                 canvas = updated
             }
-            // The two lists cross-fade and slide toward the chosen side.
             VStack(spacing: 0) {
                 ForEach(presets) { preset in presetRow(preset) }
             }
-            .id(showsPortrait)
-            .transition(.asymmetric(
-                insertion: .opacity.combined(with: .offset(x: showsPortrait ? 14 : -14)),
-                removal: .opacity.combined(with: .offset(x: showsPortrait ? -14 : 14))
-            ))
             simpleRow(title: "自定义", kind: .pencil, selected: customIsSelected) {
                 widthText = number(canvas.customAspectRatio.width)
                 heightText = number(canvas.customAspectRatio.height)
@@ -156,7 +150,7 @@ struct EditorCanvasRatioSelector: View {
         }
         .padding(4)
         .frame(width: 260)
-        .animation(SpringMotion.canvasMorph, value: showsPortrait)
+        .animation(SpringMotion.snappy, value: showsPortrait)
     }
 
     private func applyCustom() {
@@ -251,7 +245,7 @@ struct EditorCanvasRatioSelector: View {
         let on = showsPortrait == isPortrait
         return Button {
             guard !on else { return }
-            withAnimation(SpringMotion.canvasMorph) { showsPortrait = isPortrait }
+            withAnimation(SpringMotion.snappy) { showsPortrait = isPortrait }
             let flipped: CanvasAspectRatio? = switch canvas.aspectRatio {
             case .landscape where isPortrait: .portrait
             case .portrait where !isPortrait: .landscape

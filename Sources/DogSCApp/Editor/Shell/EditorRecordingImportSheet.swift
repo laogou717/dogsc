@@ -125,21 +125,25 @@ struct EditorRecordingImportSheet: View {
 
 struct RecordingSourceThumbnail: View {
     let url: URL?
-    @State private var image: CGImage?
+    @State private var image: NSImage?
     var body: some View {
+        let resolved = image ?? url.flatMap { MediaThumbnailCache.shared.cachedRecordingThumbnail(for: $0) }
         GeometryReader { geometry in
             ZStack {
                 RecordingDesign.fill
-                if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() }
+                if let resolved { Image(nsImage: resolved).resizable().scaledToFill() }
             }.frame(width: geometry.size.width, height: geometry.size.height).clipped()
         }
         .task(id: url) {
+            guard let url else { image = nil; return }
+            if let cached = MediaThumbnailCache.shared.cachedRecordingThumbnail(for: url) {
+                if image !== cached { image = cached }
+                return
+            }
             image = nil
-            guard let url else { return }
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 320, height: 200)
-            if let frame = try? await generator.image(at: .zero), !Task.isCancelled { image = frame.image }
+            if let loaded = await MediaThumbnailCache.shared.recordingThumbnail(for: url), !Task.isCancelled {
+                image = loaded
+            }
         }
     }
 }

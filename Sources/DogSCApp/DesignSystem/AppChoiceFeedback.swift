@@ -59,71 +59,24 @@ struct AppChoiceButton<Label: View>: View {
 private final class AppChoiceFeedback: ObservableObject {
     @Published private(set) var press = AppChoicePress()
     private var nativeIsPressed = false
-    private var nativeReleaseTime: TimeInterval?
-    private var nativeActivationHandled = false
-    private var feedbackStartedAt: TimeInterval = 0
-    private var releaseTask: Task<Void, Never>?
-    private let minimumPressDuration: TimeInterval = 0.10
 
     func trackPress(_ pressed: Bool, wasSelected: Bool) {
         guard pressed != nativeIsPressed else { return }
         nativeIsPressed = pressed
-        if pressed {
-            nativeReleaseTime = nil
-            nativeActivationHandled = false
-            begin(wasSelected: wasSelected)
-        } else {
-            nativeReleaseTime = ProcessInfo.processInfo.systemUptime
-            release()
-        }
+        press = AppChoicePress(pressed: pressed, wasSelected: wasSelected)
     }
 
     func activate(wasSelected: Bool) {
-        let now = ProcessInfo.processInfo.systemUptime
-        // Button action and its isPressed=false observation can arrive in
-        // either order. Consume the existing native press once in both cases.
-        let justReleased = nativeReleaseTime.map { now - $0 < 0.05 } ?? false
-        if !nativeActivationHandled && (nativeIsPressed || justReleased) {
-            nativeActivationHandled = true
-            return
+        // Release any active press tint immediately when the choice commits so
+        // fast clicks never stick in a dimmed state after mouse-up.
+        if press.pressed {
+            press = AppChoicePress(pressed: false, wasSelected: wasSelected)
         }
-        nativeActivationHandled = true
-        begin(wasSelected: wasSelected)
-        release()
     }
 
     func reset() {
-        releaseTask?.cancel()
-        releaseTask = nil
         nativeIsPressed = false
-        nativeReleaseTime = nil
-        nativeActivationHandled = false
         press = AppChoicePress()
-    }
-
-    private func begin(wasSelected: Bool) {
-        releaseTask?.cancel()
-        releaseTask = nil
-        feedbackStartedAt = ProcessInfo.processInfo.systemUptime
-        press = AppChoicePress(pressed: true, wasSelected: wasSelected)
-    }
-
-    private func release() {
-        releaseTask?.cancel()
-        let remaining = minimumPressDuration - (ProcessInfo.processInfo.systemUptime - feedbackStartedAt)
-        guard remaining > 0 else {
-            press.pressed = false
-            releaseTask = nil
-            return
-        }
-        // Only the visual release waits. Long holds release immediately;
-        // short presses get enough visible time to reach the same light dip.
-        releaseTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(remaining))
-            guard !Task.isCancelled, let self else { return }
-            self.press.pressed = false
-            self.releaseTask = nil
-        }
     }
 }
 

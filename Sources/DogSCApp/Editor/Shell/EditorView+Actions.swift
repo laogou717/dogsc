@@ -242,7 +242,7 @@ extension EditorView {
         isWorkspaceReflowing = true
         withAnimation(SpringMotion.standard, changes)
         workspaceReflowTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(320))
+            try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled else { return }
             isWorkspaceReflowing = false
         }

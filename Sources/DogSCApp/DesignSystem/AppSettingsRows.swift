@@ -176,7 +176,7 @@ struct AppSegmentedChoice<Option: Hashable>: View {
             ForEach(options, id: \.self) { option in
                 let selected = selection == option
                 Button {
-                    withAnimation(SpringMotion.standard) { selection = option }
+                    withAnimation(SpringMotion.snappy) { selection = option }
                 } label: {
                     HStack(spacing: 6) {
                         Text(appLocalized(label(option)))
