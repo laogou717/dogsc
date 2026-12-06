@@ -57,10 +57,30 @@ struct PrimarySegmentReorderDraft: Equatable {
     var insertionTime: TimeInterval { segments[destination].outputStart }
 
     mutating func update(translation: TimeInterval) {
-        guard translation.isFinite, let leading = movingSegments.first else { return }
-        let center = leading.outputStart + leading.outputDuration / 2 + translation
+        guard translation.isFinite,
+              let leading = movingSegments.first,
+              let trailing = movingSegments.last else { return }
+        let originalSlot = originalSegments.prefix { !segmentIDs.contains($0.id) }.count
         var order = originalSegments.filter { !segmentIDs.contains($0.id) }
-        let next = order.filter { $0.outputStart + $0.outputDuration / 2 < center }.count
+        // Use the moving block's leading edge when dragging left and trailing
+        // edge when dragging right against fixed pre-drag midpoints. A long
+        // clip crossing a short clip swaps as soon as its leading edge passes
+        // halfway through the short clip, with zero oscillation.
+        let next: Int
+        if translation < 0 {
+            let leadingEdge = leading.outputStart + translation
+            next = order.prefix(originalSlot).filter {
+                $0.outputStart + $0.outputDuration / 2 < leadingEdge
+            }.count
+        } else if translation > 0 {
+            let trailingEdge = trailing.outputEnd + translation
+            let passedRight = order.dropFirst(originalSlot).filter {
+                $0.outputStart + $0.outputDuration / 2 < trailingEdge
+            }.count
+            next = originalSlot + passedRight
+        } else {
+            next = originalSlot
+        }
         destination = next
         order.insert(contentsOf: movingSegments, at: next)
         var start: TimeInterval = 0
@@ -436,6 +456,15 @@ enum EditorPrimaryTimelinePresentation {
 /// burst of wheel events may arrive before NSScrollView has laid out even the
 /// first new width, so the semantic time under the pointer—not a stale pixel
 /// offset—must survive across the whole burst.
+enum EditorTimelineGeometry {
+    /// Open breathing room past the last clip so users can always drag media
+    /// directly onto the end of the timeline even at 1× Fit zoom.
+    static func trailingPadding(for viewportWidth: CGFloat) -> CGFloat {
+        guard viewportWidth > 260 else { return 0 }
+        return min(max(viewportWidth * 0.16, 120), 200)
+    }
+}
+
 struct EditorTimelineZoomAnchor: Equatable {
     let contentFraction: CGFloat
     let viewportX: CGFloat
@@ -456,8 +485,8 @@ struct EditorTimelineZoomAnchor: Equatable {
         self.targetContentWidth = max(targetContentWidth, 1)
     }
 
-    func scrollOffset(viewportWidth: CGFloat) -> CGFloat {
-        let maximumOffset = max(targetContentWidth - max(viewportWidth, 0), 0)
+    func scrollOffset(viewportWidth: CGFloat, trailingPadding: CGFloat = 0) -> CGFloat {
+        let maximumOffset = max(targetContentWidth + max(trailingPadding, 0) - max(viewportWidth, 0), 0)
         return min(
             max(contentFraction * targetContentWidth - viewportX, 0),
             maximumOffset

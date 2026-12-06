@@ -6,6 +6,7 @@ import SwiftUI
 struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     let playbackController: EditorPlaybackController
     let documentWidth: CGFloat
+    let mediaContentWidth: CGFloat
     let documentHeight: CGFloat
     let onResolve: (NSScrollView?) -> Void
     private let contentBuilder: () -> Content
@@ -13,12 +14,14 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     init(
         playbackController: EditorPlaybackController,
         documentWidth: CGFloat,
+        mediaContentWidth: CGFloat? = nil,
         documentHeight: CGFloat,
         onResolve: @escaping (NSScrollView?) -> Void,
         content: @autoclosure @escaping () -> Content
     ) {
         self.playbackController = playbackController
         self.documentWidth = documentWidth
+        self.mediaContentWidth = mediaContentWidth ?? documentWidth
         self.documentHeight = documentHeight
         self.onResolve = onResolve
         self.contentBuilder = content
@@ -28,6 +31,7 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     final class Coordinator: NSObject, EditorPlaybackTimelineObserver {
         weak var resolvedScrollView: NSScrollView?
         weak var playbackController: EditorPlaybackController?
+        var mediaContentWidth: CGFloat = 1
         private var previousIsPlaying: Bool?
 
         func configure(playbackController: EditorPlaybackController) {
@@ -86,8 +90,9 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
                 scrollView.documentView?.bounds.width ?? viewportWidth,
                 viewportWidth
             )
+            let mediaWidth = max(mediaContentWidth, 1)
             let progress = min(max(outputTime / duration, 0), 1)
-            let playheadX = documentWidth * CGFloat(progress)
+            let playheadX = mediaWidth * CGFloat(progress)
             guard playheadX < clipView.bounds.minX ||
                   playheadX > clipView.bounds.maxX else { return }
             let maximumOffset = max(documentWidth - viewportWidth, 0)
@@ -119,6 +124,7 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
         document.sizingOptions = []
         document.frame = CGRect(x: 0, y: 0, width: max(documentWidth, 1), height: max(documentHeight, 1))
         scroll.documentView = document
+        context.coordinator.mediaContentWidth = mediaContentWidth
         context.coordinator.configure(playbackController: playbackController)
         context.coordinator.resolve(scroll)
         DispatchQueue.main.async { [weak scroll] in onResolve(scroll) }
@@ -126,6 +132,7 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.mediaContentWidth = mediaContentWidth
         context.coordinator.configure(playbackController: playbackController)
         if let window = scroll.window,
            window.inLiveResize || EditorWindowZoomState.isAnimating(window) {

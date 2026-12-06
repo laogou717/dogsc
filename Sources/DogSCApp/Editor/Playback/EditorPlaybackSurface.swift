@@ -342,7 +342,7 @@ final class NativeTimelinePlayheadNSView: NSView {
             lineLayer.frame = CGRect(x: lineX - 0.75, y: 0, width: 1.5, height: bounds.height)
             lineRimLayer.frame = CGRect(x: lineX - 1.75, y: 0, width: 3.5, height: bounds.height)
         case .knob:
-            let contentWidth = max(trackedScrollView?.documentView?.bounds.width ?? documentWidth ?? 0, 0)
+            let contentWidth = max(documentWidth ?? trackedScrollView?.documentView?.bounds.width ?? 0, 0)
             let lineX = contentWidth * CGFloat(fraction)
             let visible = trackedScrollView?.documentVisibleRect
             let knobX = leadingInset + lineX - (visible?.minX ?? 0)
@@ -374,17 +374,19 @@ struct NativeTimelineOverviewView: NSViewRepresentable {
     let scrollView: NSScrollView?
     let playbackController: EditorPlaybackController
     let duration: TimeInterval
+    /// Width of the media axis (`[0, duration]`), excluding trailing drop padding.
+    var contentWidth: CGFloat? = nil
     /// Where the effects are across the whole recording, in their lane colours.
     var markers: [EditorOverviewMarker] = []
 
     func makeNSView(context: Context) -> NativeTimelineOverviewNSView {
         let view = NativeTimelineOverviewNSView()
-        view.configure(scrollView: scrollView, playbackController: playbackController, duration: duration, markers: markers)
+        view.configure(scrollView: scrollView, playbackController: playbackController, duration: duration, contentWidth: contentWidth, markers: markers)
         return view
     }
 
     func updateNSView(_ view: NativeTimelineOverviewNSView, context: Context) {
-        view.configure(scrollView: scrollView, playbackController: playbackController, duration: duration, markers: markers)
+        view.configure(scrollView: scrollView, playbackController: playbackController, duration: duration, contentWidth: contentWidth, markers: markers)
     }
 
     static func dismantleNSView(_ view: NativeTimelineOverviewNSView, coordinator: Void) {
@@ -397,6 +399,7 @@ final class NativeTimelineOverviewNSView: NSView {
     private weak var trackedScrollView: NSScrollView?
     private weak var playbackController: EditorPlaybackController?
     private var duration: TimeInterval = 0
+    private var contentWidth: CGFloat?
     private var lastDisplayedOutputTime: TimeInterval?
     private var observationTokens: [NSObjectProtocol] = []
     private let trackLayer = CALayer()
@@ -459,14 +462,17 @@ final class NativeTimelineOverviewNSView: NSView {
         scrollView: NSScrollView?,
         playbackController: EditorPlaybackController,
         duration: TimeInterval,
+        contentWidth: CGFloat? = nil,
         markers: [EditorOverviewMarker] = []
     ) {
         let clampedDuration = max(duration, 0)
         let unchanged = trackedScrollView === scrollView
             && self.playbackController === playbackController
             && self.duration == clampedDuration
+            && self.contentWidth == contentWidth
             && self.markers == markers
         guard !unchanged else { return }
+        self.contentWidth = contentWidth
         if markers != self.markers {
             self.markers = markers
             markerLayers.forEach { $0.removeFromSuperlayer() }
@@ -548,9 +554,10 @@ final class NativeTimelineOverviewNSView: NSView {
             return
         }
         let documentWidth = max(scrollView.documentView?.bounds.width ?? 1, 1)
+        let mediaWidth = max(contentWidth ?? documentWidth, 1)
         let visible = scrollView.documentVisibleRect
-        let startFraction = min(max(visible.minX / documentWidth, 0), 1)
-        let widthFraction = min(max(visible.width / documentWidth, 0), 1)
+        let startFraction = min(max(visible.minX / mediaWidth, 0), 1)
+        let widthFraction = min(max(visible.width / mediaWidth, 0), 1)
         let viewportWidth = max(track.width * widthFraction, 8)
         let viewportX = min(track.minX + track.width * startFraction, track.maxX - viewportWidth)
         viewportLayer.frame = CGRect(
@@ -640,10 +647,11 @@ final class NativeTimelineOverviewNSView: NSView {
 
         guard let scrollView = trackedScrollView else { return }
         let documentWidth = max(scrollView.documentView?.bounds.width ?? 1, 1)
+        let mediaWidth = max(contentWidth ?? documentWidth, 1)
         let viewportWidth = max(scrollView.contentView.bounds.width, 1)
         let maximumOffset = max(documentWidth - viewportWidth, 0)
         let targetOffset = min(
-            max(documentWidth * fraction - viewportWidth / 2, 0),
+            max(mediaWidth * fraction - viewportWidth / 2, 0),
             maximumOffset
         )
         scrollView.contentView.scroll(

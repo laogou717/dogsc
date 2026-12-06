@@ -233,7 +233,7 @@ extension EditorTimelineView {
     }
 
     @ViewBuilder
-    func mainTrackDropMarker(width: CGFloat, duration: TimeInterval) -> some View {
+    func mainTrackDropMarker(width: CGFloat, trailingPadding: CGFloat = 0, duration: TimeInterval) -> some View {
         if let x = mainTrackDropX {
             let time = mainTrackDropTime(atX: x, width: width, duration: duration)
             let markerX = CGFloat(time / max(duration, 0.001)) * width
@@ -241,6 +241,7 @@ extension EditorTimelineView {
                 dropPreview: recordingDropPreview,
                 markerX: markerX,
                 width: width,
+                trailingPadding: trailingPadding,
                 duration: duration,
                 primaryTimelineHeight: primaryTimelineHeight
             )
@@ -276,14 +277,17 @@ private struct EditorMainTrackDropMarkerOverlay: View {
     let dropPreview: EditorRecordingDropPreview
     let markerX: CGFloat
     let width: CGFloat
+    let trailingPadding: CGFloat
     let duration: TimeInterval
     let primaryTimelineHeight: CGFloat
 
     var body: some View {
+        let isAppendingAtEnd = markerX >= width - 1 && trailingPadding > 40
         ZStack(alignment: .topLeading) {
             if let item = dropPreview.item {
-                let ghostWidth = min(max(CGFloat((item.duration ?? duration / 5) / max(duration, 0.001)) * width, 100), 300)
-                let ghostX = min(markerX, max(width - ghostWidth, 0))
+                let rawGhostWidth = min(max(CGFloat((item.duration ?? duration / 5) / max(duration, 0.001)) * width, 100), 300)
+                let ghostWidth = isAppendingAtEnd ? min(rawGhostWidth, max(trailingPadding - 14, 72)) : rawGhostWidth
+                let ghostX = isAppendingAtEnd ? width + 6 : min(markerX, max(width - ghostWidth, 0))
                 RoundedRectangle(cornerRadius: 8)
                     .fill(RecordingDesign.accentSoft)
                     .overlay {
@@ -304,13 +308,15 @@ private struct EditorMainTrackDropMarkerOverlay: View {
                     .fill(EditorTheme.accent)
                     .frame(width: 2, height: primaryTimelineHeight)
                     .offset(x: markerX - 1)
-                Text(appLocalized("插入到这里"))
-                    .font(.appUI(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
-                    .frame(height: 18)
-                    .background(Capsule().fill(EditorTheme.accent))
-                    .offset(x: markerX + 4, y: 4)
+                if !isAppendingAtEnd {
+                    Text(appLocalized("插入到这里"))
+                        .font(.appUI(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .frame(height: 18)
+                        .background(Capsule().fill(EditorTheme.accent))
+                        .offset(x: min(markerX + 4, max(width - 74, 0)), y: 4)
+                }
             }
         }
         .allowsHitTesting(false)

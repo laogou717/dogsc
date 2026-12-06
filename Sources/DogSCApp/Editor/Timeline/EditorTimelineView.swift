@@ -1024,12 +1024,15 @@ struct EditorTimelineView: View {
                 .frame(height: timelineDividerHeight, alignment: .center)
             GeometryReader { geometry in
                 let viewportWidth = max(geometry.size.width - presentedLabelWidth, 1)
-                let contentWidth = viewportWidth * CGFloat(timelineZoom)
+                let trailingPadding = EditorTimelineGeometry.trailingPadding(for: viewportWidth)
+                let baseContentWidth = max(viewportWidth - trailingPadding, 1)
+                let contentWidth = baseContentWidth * CGFloat(timelineZoom)
                 // Freeze timeline canvas width during animated window zoom /
                 // workspace reflow so 50+ subtitles and clips don't re-layout
                 // on every intermediate animation tick.
                 let renderedContentWidth = (isLayoutTransitioning && timelineContentWidth > 1)
                     ? timelineContentWidth : contentWidth
+                let renderedDocumentWidth = renderedContentWidth + trailingPadding
 
                 ScrollView(.vertical, showsIndicators: true) {
                 HStack(alignment: .top, spacing: 0) {
@@ -1038,15 +1041,20 @@ struct EditorTimelineView: View {
 
                     NativeEditorTimelineScrollView(
                         playbackController: playbackController,
-                        documentWidth: renderedContentWidth,
+                        documentWidth: renderedDocumentWidth,
+                        mediaContentWidth: renderedContentWidth,
                         documentHeight: timelineDocumentHeight,
                         onResolve: { resolved in
                             guard timelineScrollView !== resolved else { return }
                             timelineScrollView = resolved
                             installTimelineBoundsObservation(on: resolved)
                         },
-                        content: timelineCanvas(width: renderedContentWidth, duration: duration)
-                            .allowsHitTesting(!isLayoutTransitioning)
+                        content: timelineCanvas(
+                            width: renderedContentWidth,
+                            trailingPadding: trailingPadding,
+                            duration: duration
+                        )
+                        .allowsHitTesting(!isLayoutTransitioning)
                     )
                     .onContinuousHover(coordinateSpace: .local) { phase in
                         if case .ended = phase {
@@ -1091,7 +1099,8 @@ struct EditorTimelineView: View {
                 NativeTimelineOverviewView(
                     scrollView: timelineScrollView,
                     playbackController: playbackController,
-                    duration: duration
+                    duration: duration,
+                    contentWidth: timelineContentWidth > 1 ? timelineContentWidth : nil
                 )
                 .opacity(timelineZoom > 1.01 ? 1 : 0)
                 .allowsHitTesting(timelineZoom > 1.01)

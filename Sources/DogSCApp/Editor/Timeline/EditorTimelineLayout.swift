@@ -411,7 +411,7 @@ extension EditorTimelineView {
             .accessibilityAddTraits(.isHeader)
     }
 
-    func timelineCanvas(width: CGFloat, duration: TimeInterval) -> some View {
+    func timelineCanvas(width: CGFloat, trailingPadding: CGFloat = 0, duration: TimeInterval) -> some View {
         let cutX = snappedCutX(width: width, duration: duration)
         return ZStack(alignment: .topLeading) {
             Color.clear
@@ -428,7 +428,9 @@ extension EditorTimelineView {
                 .transaction { $0.animation = nil }
                 mainClipTimeline(width: width, duration: duration)
                     .editorTimelineEdits()
-                    .overlay(alignment: .topLeading) { mainTrackDropMarker(width: width, duration: duration) }
+                    .overlay(alignment: .topLeading) {
+                        mainTrackDropMarker(width: width, trailingPadding: trailingPadding, duration: duration)
+                    }
                     .mainTrackHairlines()
                     .zIndex(primaryVisualTransferTarget == nil ? 0 : 10)
                 if showsCameraSyncTimeline {
@@ -514,10 +516,45 @@ extension EditorTimelineView {
             primarySeamMergeTip(width: width, duration: duration)
                 .zIndex(32)
 
+            if trailingPadding > 1 {
+                Rectangle()
+                    .fill(EditorTheme.chrome(0.08))
+                    .frame(width: 1, height: timelineCanvasHeight)
+                    .offset(x: width)
+                    .allowsHitTesting(false)
+
+                if timelineMediaDragActive {
+                    let isHoveringEnd = (mainTrackDropX ?? -1) >= width - 12
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isHoveringEnd ? EditorTheme.accent.opacity(0.12) : EditorTheme.chrome(0.035))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(
+                                    isHoveringEnd ? EditorTheme.accent : EditorTheme.chrome(0.18),
+                                    style: StrokeStyle(lineWidth: isHoveringEnd ? 1.5 : 1, dash: [5, 4])
+                                )
+                        }
+                        .overlay {
+                            HStack(spacing: 4) {
+                                AppLineIcon(kind: .plus, size: 12)
+                                Text(appLocalized("添加到末尾"))
+                                    .font(.appUI(size: 11, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(isHoveringEnd ? EditorTheme.accent : EditorTheme.secondaryText)
+                            .padding(.horizontal, 8)
+                        }
+                        .frame(width: max(trailingPadding - 14, 60), height: max(primaryTimelineHeight - 10, 24))
+                        .offset(x: width + 6, y: primaryLaneTop + 5)
+                        .allowsHitTesting(false)
+                        .zIndex(15)
+                }
+            }
+
             timelineCutToolOverlay(width: width, duration: duration)
 
         }
-        .frame(width: width, height: timelineDocumentHeight, alignment: .topLeading)
+        .frame(width: width + trailingPadding, height: timelineDocumentHeight, alignment: .topLeading)
         .coordinateSpace(name: editorTimelineDocumentCoordinateSpace)
         .onDrop(of: EditorMediaDrag.types, delegate: TimelineMediaDropDelegate(
             inspect: { item in recordingDropPreview.begin(item: item,
