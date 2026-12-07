@@ -18,7 +18,6 @@ extension EditorView {
         recordingImportTask?.cancel()
         editorStore.recordingImportGeneration &+= 1
         editorStore.requestRecordingImports = { _, _ in }
-        EditorMenuBridge.shared.currentRecordingSourceID = { nil }
         editorStore.recordingDurations = { [:] }
         editorStore.insertRecordingSourceHook = { _, _, _ in }
         editorStore.cropRecording = { _ in }

@@ -326,11 +326,9 @@ extension EditorView {
         EditorActionMenu(title: "项目", items: [
             .action("打开项目…") { hostActions.openProject() },
             .action("在 Finder 中显示项目包") { hostActions.revealProjectInFinder() },
+            .action("打开导出文件夹") { AppPreferences.openFolderInFinder(AppPreferences.exportDirectoryURL) },
             .separator,
             .action("导出项目源文件…", isEnabled: context.media.source != nil) { hostActions.exportProjectSourceMedia() },
-            .action("替换这份录制的摄像头…", isEnabled: mediaSession.sourceID(at: playbackController.outputTime).flatMap { editorStore.project.source($0)?.media.camera } != nil) {
-                if let sourceID = mediaSession.sourceID(at: playbackController.outputTime) { hostActions.importCameraReplacement(sourceID: sourceID) }
-            },
             .separator,
             .action("键盘快捷键") { showsShortcutCheatsheet = true }
         ]) {

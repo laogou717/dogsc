@@ -89,6 +89,9 @@
 "导出状态" = "Export Status";
 "导出进度" = "Export Progress";
 "导出项目源文件…" = "Export Project Source Files…";
+"打开项目文件夹" = "Open Projects Folder";
+"打开导出文件夹" = "Open Exports Folder";
+"在访达中打开" = "Open in Finder";
 "将当前缩放级别应用到全部缩放动画，保留每段的时间和焦点" = "Apply this zoom level to every zoom animation while preserving timing and focus.";
 "居中" = "Center";
 "居中缩放焦点" = "Center Zoom Focus";
@@ -1371,8 +1374,6 @@
 "选择贴图" = "Choose a Sticker";
 "选择源文件导出文件夹" = "Choose Source Export Folder";
 "导出到这里" = "Export Here";
-"选择替换用摄像头文件" = "Choose Replacement Camera File";
-"替换摄像头" = "Replace Camera";
 "选择项目保存位置" = "Choose Project Folder";
 "后续录制的项目会自动保存到所选文件夹。" = "Recorded projects will be saved automatically to the selected folder.";
 "打开 %@ 项目" = "Open %@ Project";
@@ -1398,7 +1399,6 @@
 "请先选择一个或多个主片段，再按 ⌥X 导出选区。" = "Select one or more video clips, then press ⌥X to export the selection.";
 "保存项目失败：%@" = "Could not save the project: %@";
 "导出源文件失败：%@" = "Could not export source files: %@";
-"替换摄像头文件失败：%@" = "Could not replace the camera file: %@";
 "无法设置项目保存位置：%@" = "Could not change the project folder: %@";
 "打开新项目前无法安全保存当前项目：%@" = "Could not save the current project before opening another: %@";
 "自动保存失败：%@" = "Autosave failed: %@";
@@ -3036,7 +3036,6 @@
 
 "只归零这份录制的偏移，保留它的分段同步点" = "Reset only this recording’s offset, keeping its sync points.";
 
-"替换这份录制的摄像头…" = "Replace This Recording’s Camera…";
 
 "重命名录制…" = "Rename Recording…";
 

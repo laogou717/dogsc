@@ -598,6 +598,12 @@ enum AppPreferences {
         )
     }
 
+    @MainActor
+    static func openFolderInFinder(_ url: URL) {
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(url)
+    }
+
     static func applyRememberedStickerCreationDefaults(to sticker: inout StickerClip) {
         var defaults = rememberedStickerCreationDefaults
         defaults.normalize()

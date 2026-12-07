@@ -120,7 +120,6 @@ final class EditorHostActions: ObservableObject {
     private let saveProjectAction: () -> Void
     private let revealProjectAction: () -> Void
     private let exportSourceMediaAction: () -> Void
-    private let importCameraAction: (UUID) -> Void
     private let renameProjectAction: (String) -> URL?
     private var subscriptions = Set<AnyCancellable>()
 
@@ -138,7 +137,6 @@ final class EditorHostActions: ObservableObject {
         saveProject: @escaping () -> Void = {},
         revealProject: @escaping () -> Void = {},
         exportSourceMedia: @escaping () -> Void = {},
-        importCamera: @escaping (UUID) -> Void = { _ in },
         renameProject: @escaping (String) -> URL? = { _ in nil }
     ) {
         self.persistenceStatus = persistenceStatus
@@ -152,7 +150,6 @@ final class EditorHostActions: ObservableObject {
         saveProjectAction = saveProject
         revealProjectAction = revealProject
         exportSourceMediaAction = exportSourceMedia
-        importCameraAction = importCamera
         renameProjectAction = renameProject
 
         persistenceStatusUpdates
@@ -213,11 +210,6 @@ final class EditorHostActions: ObservableObject {
     func exportProjectSourceMedia() {
         exportSourceMediaAction()
     }
-
-    func importCameraReplacement(sourceID: UUID) {
-        importCameraAction(sourceID)
-    }
-
 
     func renameProject(to title: String) -> URL? {
         renameProjectAction(title)
@@ -434,10 +426,6 @@ extension EditorSessionContext {
             exportSourceMedia: { [weak model] in
                 guard model?.editorSessionID == id.rawValue else { return }
                 model?.exportCurrentProjectSourceMedia()
-            },
-            importCamera: { [weak model] sourceID in
-                guard model?.editorSessionID == id.rawValue else { return }
-                model?.importCameraReplacement(sourceID: sourceID)
             },
             renameProject: { [weak model] newTitle in
                 guard model?.editorSessionID == id.rawValue else { return nil }

@@ -274,8 +274,19 @@ struct SettingsPathControl: View {
             .foregroundStyle(EditorTheme.secondaryText)
             .lineLimit(1)
             .truncationMode(.middle)
-            .frame(maxWidth: 220, alignment: .trailing)
+            .frame(maxWidth: 200, alignment: .trailing)
             .help(url.path)
+        Button {
+            AppPreferences.openFolderInFinder(url)
+        } label: {
+            AppLineIcon(kind: .folder, size: 13)
+                .foregroundStyle(EditorTheme.secondaryText)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
+        .help(appLocalized("在访达中打开"))
+        .accessibilityLabel(appLocalized("在访达中打开"))
         Button(appLocalized("更改"), action: action)
             .buttonStyle(.appSheet)
     }

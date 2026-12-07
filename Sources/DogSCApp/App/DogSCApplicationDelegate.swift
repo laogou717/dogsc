@@ -48,9 +48,6 @@ final class DogSCApplicationDelegate: NSObject,
     private let exportProjectMediaItemIdentifier = NSUserInterfaceItemIdentifier(
         "cn.laogou.dogsc.file-menu.export-project-media"
     )
-    private let replaceCameraMediaItemIdentifier = NSUserInterfaceItemIdentifier(
-        "cn.laogou.dogsc.file-menu.replace-camera-media"
-    )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppFilePanel.monitorDevelopmentBuild()
@@ -352,6 +349,22 @@ final class DogSCApplicationDelegate: NSObject,
         recentRoot.submenu = recentMenu
         menu.addItem(recentRoot)
         populateRecentProjectsSubmenu(in: menu)
+
+        let openProjectsFolder = NSMenuItem(
+            title: appLocalized("打开项目文件夹"),
+            action: #selector(openProjectsFolderFromStatusItem(_:)),
+            keyEquivalent: ""
+        )
+        openProjectsFolder.target = self
+        menu.addItem(openProjectsFolder)
+
+        let openExportsFolder = NSMenuItem(
+            title: appLocalized("打开导出文件夹"),
+            action: #selector(openExportsFolderFromStatusItem(_:)),
+            keyEquivalent: ""
+        )
+        openExportsFolder.target = self
+        menu.addItem(openExportsFolder)
         menu.addItem(.separator())
 
         let sound = NSMenuItem(
@@ -581,12 +594,8 @@ final class DogSCApplicationDelegate: NSObject,
         fileMenu.items.first(where: {
             $0.action == #selector(exportProjectSourceMedia(_:))
         })?.title = appLocalized("导出项目源文件…")
-        fileMenu.items.first(where: {
-            $0.action == #selector(importCameraReplacement(_:))
-        })?.title = appLocalized("替换这份录制的摄像头…")
         guard !fileMenu.items.contains(where: {
             $0.action == #selector(exportProjectSourceMedia(_:))
-                || $0.action == #selector(importCameraReplacement(_:))
         }) else { return }
 
         if !fileMenu.items.isEmpty {
@@ -603,24 +612,18 @@ final class DogSCApplicationDelegate: NSObject,
         exportSources.target = self
         exportSources.identifier = exportProjectMediaItemIdentifier
         fileMenu.addItem(exportSources)
-
-        let importAligned = NSMenuItem(
-            title: appLocalized("替换这份录制的摄像头…"),
-            action: #selector(importCameraReplacement(_:)),
-            keyEquivalent: ""
-        )
-        importAligned.target = self
-        importAligned.identifier = replaceCameraMediaItemIdentifier
-        fileMenu.addItem(importAligned)
     }
 
     @objc private func exportProjectSourceMedia(_ sender: NSMenuItem) {
         WindowCoordinator.activeEditorModel?.exportCurrentProjectSourceMedia()
     }
 
-    @objc private func importCameraReplacement(_ sender: NSMenuItem) {
-        guard let sourceID = EditorMenuBridge.shared.currentRecordingSourceID() else { return }
-        WindowCoordinator.activeEditorModel?.importCameraReplacement(sourceID: sourceID)
+    @objc private func openProjectsFolderFromStatusItem(_ sender: NSMenuItem) {
+        AppPreferences.openFolderInFinder(ProjectStore.savedProjectsFolder)
+    }
+
+    @objc private func openExportsFolderFromStatusItem(_ sender: NSMenuItem) {
+        AppPreferences.openFolderInFinder(AppPreferences.exportDirectoryURL)
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -628,14 +631,9 @@ final class DogSCApplicationDelegate: NSObject,
             return FirstLaunchGuideAccess.shared.isAvailable
         }
         guard menuItem.action == #selector(exportProjectSourceMedia(_:))
-                || menuItem.action == #selector(importCameraReplacement(_:))
         else { return true }
         guard let model = WindowCoordinator.activeEditorModel,
               !model.isMediaExchangeRunning else { return false }
-        if menuItem.action == #selector(importCameraReplacement(_:)) {
-            return EditorMenuBridge.shared.currentRecordingSourceID().flatMap { model.project.source($0)?.media.camera } != nil
-                && !model.exporter.isExporting
-        }
         return model.recordingURL != nil
     }
 }

@@ -669,29 +669,45 @@ struct ExportSheet: View {
 
     private var placeRow: some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        return Button { chooseOutputLocation() } label: {
-            HStack(spacing: 8) {
-                AppLineIcon(kind: .folder, size: 13)
-                Text(selectedOutputFolderName ?? appLocalized("选择保存位置"))
-                    .font(.appUI(size: 13))
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 4)
-                Text(appLocalized("更改"))
-                    .font(.appUI(size: 12))
-                    .foregroundStyle(EditorTheme.tertiaryText)
+        let currentFolder = selectedOutputURL?.deletingLastPathComponent() ?? AppPreferences.exportDirectoryURL
+        return HStack(spacing: 6) {
+            Button { chooseOutputLocation() } label: {
+                HStack(spacing: 8) {
+                    AppLineIcon(kind: .folder, size: 13)
+                    Text(selectedOutputFolderName ?? appLocalized("选择保存位置"))
+                        .font(.appUI(size: 13))
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Text(appLocalized("更改"))
+                        .font(.appUI(size: 12))
+                        .foregroundStyle(EditorTheme.tertiaryText)
+                }
+                .foregroundStyle(EditorTheme.secondaryText)
+                .padding(.leading, 10).padding(.trailing, 8)
+                .frame(height: 32)
+                .overlay(shape.strokeBorder(EditorTheme.chrome(0.075), lineWidth: 1))
+                .contentShape(shape)
             }
-            .foregroundStyle(EditorTheme.secondaryText)
-            .padding(.leading, 10).padding(.trailing, 6)
-            .frame(height: 32)
-            .overlay(shape.strokeBorder(EditorTheme.chrome(0.075), lineWidth: 1))
-            .contentShape(shape)
+            .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8))
+            .disabled(exporter.isExporting)
+            .help(selectedOutputDirectory ?? appLocalized("选择导出文件夹"))
+            .accessibilityLabel(appLocalized("保存位置"))
+            .accessibilityValue(selectedOutputDirectory ?? appLocalized("尚未选择"))
+
+            Button {
+                AppPreferences.openFolderInFinder(currentFolder)
+            } label: {
+                AppLineIcon(kind: .external, size: 13)
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .frame(width: 32, height: 32)
+                    .overlay(shape.strokeBorder(EditorTheme.chrome(0.075), lineWidth: 1))
+                    .contentShape(shape)
+            }
+            .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8))
+            .help(appLocalized("在访达中打开"))
+            .accessibilityLabel(appLocalized("打开导出文件夹"))
         }
-        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8))
         .padding(.top, outputNameError == nil ? 0 : 14)
-        .disabled(exporter.isExporting)
-        .help(selectedOutputDirectory ?? appLocalized("选择导出文件夹"))
-        .accessibilityLabel(appLocalized("保存位置"))
-        .accessibilityValue(selectedOutputDirectory ?? appLocalized("尚未选择"))
     }
 
     private var selectedOutputFolderName: String? {

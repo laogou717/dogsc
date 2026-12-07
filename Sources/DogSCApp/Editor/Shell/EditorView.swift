@@ -415,9 +415,6 @@ struct EditorView: View {
             if let message { hostActions.reportError(message) }
         }
         .onAppear {
-            EditorMenuBridge.shared.currentRecordingSourceID = { [mediaSession, playbackController] in
-                mediaSession.sourceID(at: playbackController.latestOutputTime)
-            }
             editorStore.recordingDurations = { [mediaSession] in mediaSession.sourceDurations }
             editorStore.insertRecordingSourceHook = { id, time, range in
                 insertRecordingSource(id, at: time, sourceRange: range)

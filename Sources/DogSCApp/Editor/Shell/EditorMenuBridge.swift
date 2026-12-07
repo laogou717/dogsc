@@ -18,14 +18,20 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
     private let editMenuIdentifier = NSUserInterfaceItemIdentifier(
         "cn.laogou.dogsc.edit-menu"
     )
+    private let foldersSeparatorIdentifier = NSUserInterfaceItemIdentifier(
+        "cn.laogou.dogsc.file-menu.folders-separator"
+    )
+    private let openProjectsFolderItemIdentifier = NSUserInterfaceItemIdentifier(
+        "cn.laogou.dogsc.file-menu.open-projects-folder"
+    )
+    private let openExportsFolderItemIdentifier = NSUserInterfaceItemIdentifier(
+        "cn.laogou.dogsc.file-menu.open-exports-folder"
+    )
     private let projectMediaSeparatorIdentifier = NSUserInterfaceItemIdentifier(
         "cn.laogou.dogsc.file-menu.project-media-separator"
     )
     private let exportProjectMediaItemIdentifier = NSUserInterfaceItemIdentifier(
         "cn.laogou.dogsc.file-menu.export-project-media"
-    )
-    private let replaceCameraMediaItemIdentifier = NSUserInterfaceItemIdentifier(
-        "cn.laogou.dogsc.file-menu.replace-camera-media"
     )
 
     /// The current editor generation's undo manager, attached by EditorView
@@ -36,7 +42,6 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
 
     /// EditorView subscribes and presents its export sheet; the menu must not
     /// reach into SwiftUI state directly.
-    var currentRecordingSourceID: () -> UUID? = { nil }
     let importRecordingRequest = PassthroughSubject<Void, Never>()
     let exportRequest = PassthroughSubject<Void, Never>()
     /// The project toolbar only contains project-scoped actions. The system
@@ -107,10 +112,51 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
                 item.keyEquivalentModifierMask = [.command, .option]
                 fileMenu.insertItem(item, at: min(1, fileMenu.items.count))
             }
+            installFolderShortcuts(in: fileMenu)
         }
         installEditItems(in: mainMenu)
         localizeStandardMenuItems(in: mainMenu)
         removeUnavailableHelpMenu(from: mainMenu)
+    }
+
+    private func installFolderShortcuts(in fileMenu: NSMenu) {
+        if let existingProjects = fileMenu.items.first(where: { $0.identifier == openProjectsFolderItemIdentifier }) {
+            existingProjects.title = appLocalized("打开项目文件夹")
+        }
+        if let existingExports = fileMenu.items.first(where: { $0.identifier == openExportsFolderItemIdentifier }) {
+            existingExports.title = appLocalized("打开导出文件夹")
+        }
+        guard !fileMenu.items.contains(where: { $0.identifier == openProjectsFolderItemIdentifier }) else {
+            return
+        }
+        let insertionIndex = fileMenu.items.firstIndex(where: {
+            $0.identifier == projectMediaSeparatorIdentifier
+        }) ?? fileMenu.items.count
+        let separator = NSMenuItem.separator()
+        separator.identifier = foldersSeparatorIdentifier
+        let projectsItem = makeItem(
+            title: "打开项目文件夹",
+            action: #selector(openProjectsFolderFromMenu(_:)),
+            keyEquivalent: ""
+        )
+        projectsItem.identifier = openProjectsFolderItemIdentifier
+        let exportsItem = makeItem(
+            title: "打开导出文件夹",
+            action: #selector(openExportsFolderFromMenu(_:)),
+            keyEquivalent: ""
+        )
+        exportsItem.identifier = openExportsFolderItemIdentifier
+        fileMenu.insertItem(separator, at: insertionIndex)
+        fileMenu.insertItem(projectsItem, at: insertionIndex + 1)
+        fileMenu.insertItem(exportsItem, at: insertionIndex + 2)
+    }
+
+    @objc private func openProjectsFolderFromMenu(_ sender: Any?) {
+        AppPreferences.openFolderInFinder(ProjectStore.savedProjectsFolder)
+    }
+
+    @objc private func openExportsFolderFromMenu(_ sender: Any?) {
+        AppPreferences.openFolderInFinder(AppPreferences.exportDirectoryURL)
     }
 
     /// The floating recorder has no editable text, resizable document window,
@@ -137,7 +183,6 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
             for identifier in [
                 projectMediaSeparatorIdentifier,
                 exportProjectMediaItemIdentifier,
-                replaceCameraMediaItemIdentifier,
             ] {
                 fileMenu.items.first(where: {
                     $0.identifier == identifier
