@@ -19,43 +19,45 @@ struct EditorFocusEffectInspector: View {
         }
     }
 
-    private var isLinear: Bool {
+    private var isScreenMotion: Bool {
         if case .screenMotion = selection { return true }
-        return effect?.shape == .linear
+        return false
     }
 
     var body: some View {
-        EditorInspectorSection(isLinear ? "线性虚化" : "聚焦") {
-            HStack {
-                Text("启用")
-                    .font(.appUI(size: 11))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
-                EditorToggle(isOn: Binding(get: { effect != nil }, set: {
-                    update($0 ? FocusEffect(linear: isLinear) : nil)
-                    commit()
-                }))
-                .accessibilityLabel(appLocalized(isLinear ? "启用线性虚化" : "启用聚焦"))
-            }
+        EditorInspectorSection("景深模糊") {
+            EditorToggle(isOn: Binding(get: { effect != nil }, set: {
+                update($0 ? FocusEffect(linear: isScreenMotion) : nil)
+                commit()
+            }), title: "启用")
+            .accessibilityLabel(appLocalized("启用景深模糊"))
+
             if let effect {
-                if isLinear {
-                    MotionValueSlider(title: "方向", value: effect.angleDegrees ?? 0, range: 0...360,
-                        valueText: EditorSliderValueFormat.degrees.text(for: effect.angleDegrees ?? 0),
-                        formatValue: { EditorSliderValueFormat.degrees.text(for: $0) }, inputFormat: .degrees,
-                        onChanged: { value in
-                            var updated = effect
-                            updated.angleDegrees = value
-                            update(updated)
-                        }, onEditingEnded: commit, onEditingCancelled: { editorStore.cancelInteraction() },
-                        onTextPreviewValidityChanged: updateTextDraftValidity)
-                } else {
+                let shape = effect.resolvedShape
+                EditorSegmentedControl(
+                    options: [FocusEffectShape.linear, .radial],
+                    title: { $0 == .linear ? "景深带" : "圆形焦点" },
+                    selection: Binding(get: { shape }, set: { next in
+                        var updated = effect
+                        updated.shape = next
+                        if next == .linear {
+                            updated.dimming = 0
+                            if isScreenMotion && updated.autoAlignTilt == nil {
+                                updated.autoAlignTilt = true
+                            }
+                        }
+                        update(updated)
+                        commit()
+                    })
+                )
+
                 EditorSegmentedControl(
                     options: FocusEffectTarget.allCases,
                     title: { target in
                         switch target {
                         case .animation: return "随运镜"
                         case .pointer: return "随鼠标"
-                        case .fixed: return "固定"
+                        case .fixed: return "自定义"
                         }
                     },
                     selection: Binding(get: { effect.target }, set: { target in
@@ -65,8 +67,33 @@ struct EditorFocusEffectInspector: View {
                         commit()
                     })
                 )
+
+                if shape == .linear {
+                    if isScreenMotion {
+                        EditorToggle(isOn: Binding(get: { effect.alignsWithScreenTilt }, set: { aligned in
+                            var updated = effect
+                            updated.autoAlignTilt = aligned
+                            update(updated)
+                            commit()
+                        }), title: "随 3D 倾斜自动对齐")
+                        .help(appLocalized("根据当前 3D 倾斜方向自动计算景深焦平面角度"))
+                    }
+                    if !isScreenMotion || !effect.alignsWithScreenTilt {
+                        MotionValueSlider(title: "方向", value: effect.angleDegrees ?? 0, range: 0...360,
+                            valueText: EditorSliderValueFormat.degrees.text(for: effect.angleDegrees ?? 0),
+                            formatValue: { EditorSliderValueFormat.degrees.text(for: $0) }, inputFormat: .degrees,
+                            onChanged: { value in
+                                var updated = effect
+                                updated.autoAlignTilt = false
+                                updated.angleDegrees = value
+                                update(updated)
+                            }, onEditingEnded: commit, onEditingCancelled: { editorStore.cancelInteraction() },
+                            onTextPreviewValidityChanged: updateTextDraftValidity)
+                    }
+                }
+
                 if effect.target == .fixed {
-                    EditorPositionPad(title: "聚焦位置", point: effect.center,
+                    EditorPositionPad(title: "对焦位置", point: effect.center,
                         onChanged: { point in
                             var updated = effect
                             updated.center = point
@@ -74,11 +101,13 @@ struct EditorFocusEffectInspector: View {
                         }, onEnded: commit, onCancelled: { editorStore.cancelInteraction() },
                         onTextPreviewValidityChanged: updateTextDraftValidity)
                 }
-                }
+
                 parameter("清晰范围", keyPath: \.size, range: 0.1...1, effect: effect)
                 parameter("模糊程度", keyPath: \.blur, range: 0...1, effect: effect)
-                parameter("羽化范围", keyPath: \.softness, range: 0...1, effect: effect)
-                if !isLinear { parameter("暗角", keyPath: \.dimming, range: 0...1, effect: effect) }
+                parameter("过渡柔和", keyPath: \.softness, range: 0...1, effect: effect)
+                if shape == .radial {
+                    parameter("暗角", keyPath: \.dimming, range: 0...1, effect: effect)
+                }
             }
         }
     }
@@ -97,22 +126,16 @@ struct EditorFocusEffectInspector: View {
     }
 
     private func update(_ proposed: FocusEffect?) {
-        var effect = proposed
-        if isLinear {
-            effect?.shape = .linear
-            effect?.target = .fixed
-            effect?.dimming = 0
-        }
         guard editorStore.selection == selection else { return }
         _ = editorStore.beginContinuousInteraction(commandScope: .selection)
         editorStore.updateInteraction { project in
             switch selection {
             case let .zoom(id):
                 guard let index = project.zoomAnimations.firstIndex(where: { $0.id == id }) else { return }
-                project.zoomAnimations[index].focusEffect = effect
+                project.zoomAnimations[index].focusEffect = proposed
             case let .screenMotion(id):
                 guard let index = project.timeline.screenMotionClips.firstIndex(where: { $0.id == id }) else { return }
-                project.timeline.screenMotionClips[index].focusEffect = effect
+                project.timeline.screenMotionClips[index].focusEffect = proposed
             default: break
             }
         }
@@ -123,12 +146,12 @@ struct EditorFocusEffectInspector: View {
         updateEditorTextPreviewValidity(
             store: editorStore, isValid: isValid,
             commandScope: .selection, selection: selection,
-            actionName: "调整聚焦"
+            actionName: "调整景深模糊"
         )
     }
 
     private func commit() {
         updateEditorContinuousInteraction(store: editorStore, isEditing: false,
-            commandScope: .selection, actionName: "调整聚焦", onError: onError)
+            commandScope: .selection, actionName: "调整景深模糊", onError: onError)
     }
 }

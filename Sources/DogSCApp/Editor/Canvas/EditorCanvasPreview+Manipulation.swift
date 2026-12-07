@@ -30,7 +30,7 @@ extension CanvasPreview {
         } else {
             nil
         }
-        let tiltsBodyOnDrag = motionClip != nil && motionClip?.focusEffect == nil
+        let tiltsBodyOnDrag = motionClip != nil
 
         return ZStack(alignment: .topLeading) {
             if let screenDragPreviewImage {
@@ -257,8 +257,7 @@ extension CanvasPreview {
                 )
                 .accessibilityHidden(true)
 
-            // Linear-focus clips keep their own centre handle instead.
-            if let clip = motionClip, clip.focusEffect == nil {
+            if let clip = motionClip {
                 screenAnchorGizmo(clip: clip, scene: scene, canvasSize: canvasSize, scope: scope)
             }
         }
@@ -642,5 +641,229 @@ extension CanvasPreview {
         .opacity(isAvailable ? evaluation.opacity : 0)
         // 摄像头不可用/隐藏的时间段：透明 overlay 不得继续拦截画布拖拽与点选。
         .allowsHitTesting(isAvailable)
+    }
+
+    func handleCanvasPinch(_ event: EditorCanvasPinchEvent) -> Bool {
+        guard showsEditingControls, !isCropping else { return false }
+        switch event {
+        case let .began(totalMagnification), let .changed(totalMagnification):
+            return beginOrUpdateCanvasPinch(totalMagnification: totalMagnification)
+        case .ended:
+            EditorDragFrameCoalescer.shared.flush()
+            guard let active = canvasPinchSelection else { return false }
+            let actionName: String = switch active {
+            case .screenMotion: "调整屏幕 3D 大小"
+            case .zoom: "调整缩放比例"
+            default: "缩放屏幕素材"
+            }
+            commitCanvasInteraction(actionName: actionName)
+            canvasPinchSelection = nil
+            canvasPinchOriginScale = nil
+            return true
+        case .cancelled:
+            EditorDragFrameCoalescer.shared.flush()
+            guard canvasPinchSelection != nil else { return false }
+            editorStore.cancelInteraction()
+            canvasPinchSelection = nil
+            canvasPinchOriginScale = nil
+            return true
+        }
+    }
+
+    private func beginOrUpdateCanvasPinch(totalMagnification: Double) -> Bool {
+        let target: EditorSelection
+        let originScale: Double
+        if let active = canvasPinchSelection, let savedOrigin = canvasPinchOriginScale {
+            target = active
+            originScale = savedOrigin
+        } else {
+            switch editorStore.selection {
+            case let .screenMotion(id):
+                guard let clip = project.timeline.screenMotionClips.first(where: { $0.id == id }) else {
+                    return false
+                }
+                target = .screenMotion(id)
+                originScale = clip.target.scale
+            case let .zoom(id):
+                guard let clip = project.zoomAnimations.first(where: { $0.id == id }) else {
+                    return false
+                }
+                target = .zoom(id)
+                originScale = clip.scale
+            case .screen, .canvas, nil:
+                target = .screen
+                originScale = editorStore.sceneEditingPreviewProject.canvas.contentScale
+            default:
+                return false
+            }
+            editorStore.cancelInteraction()
+            switch target {
+            case let .screenMotion(id):
+                editorStore.beginInteraction(tool: .editScreenMotion, selection: .screenMotion(id))
+            case let .zoom(id):
+                editorStore.beginInteraction(tool: .editZoom, selection: .zoom(id))
+            default:
+                guard beginSceneCanvasInteraction(scope: .screen(.base), operation: .resize) else {
+                    return false
+                }
+            }
+            canvasPinchSelection = target
+            canvasPinchOriginScale = originScale
+        }
+
+        let factor = exp(totalMagnification)
+        guard factor.isFinite, factor > 0 else { return true }
+        let insertedMedia = project.timeline.insertedMedia(atOutputTime: playbackController.latestOutputTime) != nil
+
+        EditorDragFrameCoalescer.shared.submit {
+            switch target {
+            case let .screenMotion(id):
+                editorStore.updateInteraction { project in
+                    guard let index = project.timeline.screenMotionClips.firstIndex(where: { $0.id == id }) else { return }
+                    project.timeline.screenMotionClips[index].target.scale = min(max(originScale * factor, 0.25), 4)
+                }
+            case let .zoom(id):
+                editorStore.updateInteraction { project in
+                    guard let index = project.zoomAnimations.firstIndex(where: { $0.id == id }) else { return }
+                    project.zoomAnimations[index].scale = min(max(originScale * factor, 1), 6)
+                }
+            default:
+                let limits: ClosedRange<Double> = insertedMedia ? 0.25...4 : 0.7...2.2
+                editorStore.updateCanvasScale(
+                    min(max(originScale * factor, limits.lowerBound), limits.upperBound),
+                    scope: .screen(.base)
+                )
+            }
+        }
+        return true
+    }
+}
+
+enum EditorCanvasPinchEvent {
+    case began(Double)
+    case changed(Double)
+    case ended
+    case cancelled
+}
+
+/// Passive AppKit monitor that delivers trackpad two-finger pinch (`NSEvent.magnify`)
+/// gestures strictly when the pointer is over the monitor canvas, leaving timeline
+/// pinch-to-zoom completely unaffected.
+struct EditorCanvasPinchBridge: NSViewRepresentable {
+    let isEnabled: Bool
+    let onMagnify: (EditorCanvasPinchEvent) -> Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> PinchAnchorNSView {
+        let view = PinchAnchorNSView()
+        context.coordinator.anchor = view
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.onMagnify = onMagnify
+        context.coordinator.installIfNeeded()
+        return view
+    }
+
+    func updateNSView(_ view: PinchAnchorNSView, context: Context) {
+        context.coordinator.anchor = view
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.onMagnify = onMagnify
+        context.coordinator.installIfNeeded()
+    }
+
+    static func dismantleNSView(_ view: PinchAnchorNSView, coordinator: Coordinator) {
+        coordinator.removeMonitor()
+    }
+
+    final class PinchAnchorNSView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    @MainActor
+    final class Coordinator {
+        weak var anchor: NSView?
+        var isEnabled = false
+        var onMagnify: ((EditorCanvasPinchEvent) -> Bool)?
+        private var monitor: Any?
+        private var isTrackingGesture = false
+        private var accumulatedMagnification: Double = 0
+
+        func installIfNeeded() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.magnify]) { [weak self] event in
+                guard let self else { return event }
+                return self.handle(event) ? nil : event
+            }
+        }
+
+        func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+            if isTrackingGesture {
+                isTrackingGesture = false
+                accumulatedMagnification = 0
+                _ = onMagnify?(.cancelled)
+            }
+        }
+
+        private func handle(_ event: NSEvent) -> Bool {
+            guard isEnabled,
+                  NSApp.modalWindow == nil,
+                  let anchor,
+                  let window = anchor.window,
+                  event.window === window else {
+                if isTrackingGesture {
+                    isTrackingGesture = false
+                    accumulatedMagnification = 0
+                    _ = onMagnify?(.cancelled)
+                }
+                return false
+            }
+            let local = anchor.convert(event.locationInWindow, from: nil)
+            let inside = anchor.bounds.contains(local)
+            guard inside || isTrackingGesture else { return false }
+
+            switch event.phase {
+            case .began:
+                accumulatedMagnification = event.magnification
+                let handled = onMagnify?(.began(accumulatedMagnification)) ?? false
+                isTrackingGesture = handled
+                if !handled { accumulatedMagnification = 0 }
+                return handled
+            case .changed:
+                accumulatedMagnification += event.magnification
+                let handled = onMagnify?(.changed(accumulatedMagnification)) ?? false
+                if handled {
+                    isTrackingGesture = true
+                } else {
+                    accumulatedMagnification = 0
+                }
+                return handled
+            case .ended:
+                guard isTrackingGesture else { return false }
+                isTrackingGesture = false
+                accumulatedMagnification = 0
+                return onMagnify?(.ended) ?? false
+            case .cancelled:
+                guard isTrackingGesture else { return false }
+                isTrackingGesture = false
+                accumulatedMagnification = 0
+                return onMagnify?(.cancelled) ?? false
+            default:
+                if abs(event.magnification) > 0.000_1 {
+                    accumulatedMagnification += event.magnification
+                    let handled = onMagnify?(.changed(accumulatedMagnification)) ?? false
+                    if handled {
+                        isTrackingGesture = true
+                    } else {
+                        accumulatedMagnification = 0
+                    }
+                    return handled
+                }
+                return false
+            }
+        }
     }
 }

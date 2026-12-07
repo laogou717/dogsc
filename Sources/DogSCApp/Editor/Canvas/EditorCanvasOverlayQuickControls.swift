@@ -228,8 +228,7 @@ extension CanvasPreview {
                 estimatedWidth: element.text == nil ? 110 : 170
             )
         case let .screenMotion(id):
-            guard let clip = editorStore.previewProject.timeline.screenMotionClips.first(where: { $0.id == id }),
-                  clip.focusEffect == nil else { return nil }
+            guard let clip = editorStore.previewProject.timeline.screenMotionClips.first(where: { $0.id == id }) else { return nil }
             let quad = scene.screen.projectedQuad.bounds
             return FloatBarTarget(
                 key: "screenMotion", kind: .screenMotion(clip),

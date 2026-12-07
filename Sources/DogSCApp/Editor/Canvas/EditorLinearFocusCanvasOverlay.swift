@@ -1,12 +1,14 @@
 import RecorderCore
 import SwiftUI
 
-/// Four source-plane boundaries: solid = clear region, dashed = feather end.
-/// The clear band moves as one region; boundary strokes and rotation stay on top.
+/// Minimalist depth-of-field focal-band guides projected onto the 3D screen.
+/// Shows only the two crisp focus-zone boundary lines so the picture stays
+/// clean and body tilt drags pass right through unless editing custom position.
 struct EditorLinearFocusCanvasOverlay: View {
     @ObservedObject var editorStore: EditorStore
     let clipID: UUID
     let effect: FocusEffect
+    let resolvedFocus: FrameFocusScene?
     let screen: FrameScreenScene
     let sourceAspect: CGFloat
     let canvasSize: CGSize
@@ -14,7 +16,7 @@ struct EditorLinearFocusCanvasOverlay: View {
     @State private var origin: FocusEffect?
     @State private var interactionID: UUID?
     @State private var hoveredHandle: Handle?
-    private enum Handle: Equatable { case position, direction, region(Int), feather(Int) }
+    private enum Handle: Equatable { case position, direction, region(Int) }
 
     private var crop: NormalizedCrop { screen.sourceCrop.clamped() }
     private var plane: CGRect {
@@ -28,16 +30,27 @@ struct EditorLinearFocusCanvasOverlay: View {
     }
     private var shortEdge: CGFloat { min(plane.width, plane.height) }
     private var mapper: ProjectedScreenPointMapper? { screen.projectedQuad.projector(from: screen.projectionRect) }
-    private func center(_ effect: FocusEffect) -> CGPoint {
-        CGPoint(x: plane.minX + (effect.center.x - crop.x) / crop.width * plane.width,
-                y: plane.minY + (effect.center.y - crop.y) / crop.height * plane.height)
+
+    private var activeCenterNormalized: NormalizedPoint {
+        resolvedFocus?.center ?? effect.center
+    }
+
+    private var activeAngleDegrees: Double {
+        resolvedFocus?.resolvedAngleDegrees ?? effect.angleDegrees ?? 0
+    }
+
+    private func centerPoint(for normalized: NormalizedPoint) -> CGPoint {
+        let clampedX = min(max(normalized.x, crop.x), crop.x + crop.width)
+        let clampedY = min(max(normalized.y, crop.y), crop.y + crop.height)
+        return CGPoint(x: plane.minX + (clampedX - crop.x) / crop.width * plane.width,
+                       y: plane.minY + (clampedY - crop.y) / crop.height * plane.height)
     }
     private func projected(_ point: CGPoint) -> CGPoint {
         let result = mapper?.project(CompositionPoint(x: point.x, y: point.y))
         return CGPoint(x: result?.x ?? point.x, y: result?.y ?? point.y)
     }
-    private func tangent(_ effect: FocusEffect) -> CGPoint {
-        let angle = (effect.angleDegrees ?? 0) * .pi / 180
+    private func tangent(degrees: Double) -> CGPoint {
+        let angle = degrees * .pi / 180
         return CGPoint(x: cos(angle), y: sin(angle))
     }
     private func offset(_ point: CGPoint, along direction: CGPoint, by distance: CGFloat) -> CGPoint {
@@ -49,29 +62,33 @@ struct EditorLinearFocusCanvasOverlay: View {
     }
 
     var body: some View {
-        let c = center(effect), t = tangent(effect)
+        let c = centerPoint(for: activeCenterNormalized)
+        let t = tangent(degrees: activeAngleDegrees)
         let n = CGPoint(x: -t.y, y: t.x)
         let radius = effect.clearHalfWidth(shortEdge: shortEdge)
-        let feather = effect.featherWidth(shortEdge: shortEdge)
+        let allowsCustomPositionDrag = effect.target == .fixed
+        let showsRotationHandle = !effect.alignsWithScreenTilt
+
         ZStack(alignment: .topLeading) {
-            let band = clearBandPath(center: c, normal: n, radius: radius)
-            band.fill(.clear)
-                .contentShape(band)
-                .gesture(drag(.position))
-                .onHover { hoveredHandle = $0 ? .position : nil }
-                .help(appLocalized("拖动清晰区域移动位置"))
-                .accessibilityHidden(true)
+            if allowsCustomPositionDrag {
+                let band = clearBandPath(center: c, normal: n, radius: radius)
+                band.fill(.clear)
+                    .contentShape(band)
+                    .gesture(drag(.position))
+                    .onHover { hoveredHandle = $0 ? .position : nil }
+                    .help(appLocalized("拖动清晰带移动对焦位置"))
+                    .accessibilityHidden(true)
+            }
+
             ForEach([-1, 1], id: \.self) { side in
                 let inner = offset(c, along: n, by: radius * CGFloat(side))
-                let outer = offset(c, along: n, by: (radius + feather) * CGFloat(side))
-                guide(at: inner, tangent: t, dashed: false, role: .region(side))
-                guide(at: outer, tangent: t, dashed: true, role: .feather(side))
+                guide(at: inner, tangent: t, role: .region(side))
             }
-            handle("plus", at: c,
-                   rotation: projectedAngle(at: c, along: t), role: .position, title: "移动清晰带")
-            let rotationPoint = offset(c, along: t, by: shortEdge * 0.36)
-            handle("arrow.triangle.2.circlepath", at: rotationPoint,
-                   rotation: projectedAngle(at: rotationPoint, along: t), role: .direction, title: "旋转清晰带")
+
+            if showsRotationHandle {
+                let rotationPoint = offset(c, along: t, by: shortEdge * 0.34)
+                rotationHandle(at: rotationPoint, rotation: projectedAngle(at: rotationPoint, along: t))
+            }
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
         .coordinateSpace(name: "mainLinearFocus")
@@ -83,8 +100,6 @@ struct EditorLinearFocusCanvasOverlay: View {
         }
     }
 
-    /// Clip the clear strip to the source image before projection. A rotated
-    /// band must not become a rectangular hit target over the rest of the UI.
     private func clearBandPath(center: CGPoint, normal: CGPoint, radius: CGFloat) -> Path {
         guard mapper != nil, plane.width > 0, plane.height > 0 else { return Path() }
         var vertices = [
@@ -119,19 +134,18 @@ struct EditorLinearFocusCanvasOverlay: View {
         }
     }
 
-    private func guide(at point: CGPoint, tangent: CGPoint, dashed: Bool, role: Handle) -> some View {
+    private func guide(at point: CGPoint, tangent: CGPoint, role: Handle) -> some View {
         let path = linePath(at: point, tangent: tangent)
-        let stroke = StrokeStyle(lineWidth: hoveredHandle == role ? 1.5 : 1, dash: dashed ? [4, 6] : [])
-        return path.stroke(.black.opacity(0.38), style: StrokeStyle(lineWidth: stroke.lineWidth + 1, dash: stroke.dash))
-            .overlay(path.stroke(.white.opacity(hoveredHandle == role ? 1 : 0.8), style: stroke))
+        let emphasized = hoveredHandle == role || origin != nil
+        let stroke = StrokeStyle(lineWidth: emphasized ? 1.5 : 0.9)
+        return path.stroke(.black.opacity(emphasized ? 0.42 : 0.2), style: StrokeStyle(lineWidth: stroke.lineWidth + 1))
+            .overlay(path.stroke(.white.opacity(emphasized ? 0.95 : 0.38), style: stroke))
             .contentShape(path.strokedPath(StrokeStyle(lineWidth: 10)))
-            .gesture(drag(role))
+            .highPriorityGesture(drag(role))
             .onHover { hoveredHandle = $0 ? role : nil }
-            .help(appLocalized(dashed ? "拖动虚线调整羽化范围" : "拖动实线调整清晰区域"))
+            .help(appLocalized("拖动边界线调整清晰范围"))
     }
 
-    /// Intersect in source space before projecting, so the invisible hit area
-    /// cannot extend past the displayed image and cover nearby UI.
     private func linePath(at point: CGPoint, tangent: CGPoint) -> Path {
         var lower = -CGFloat.greatestFiniteMagnitude, upper = CGFloat.greatestFiniteMagnitude
         for (position, direction, minimum, maximum) in [
@@ -157,31 +171,34 @@ struct EditorLinearFocusCanvasOverlay: View {
         return CGPoint(x: min(max(p.x, 18), max(canvasSize.width - 18, 18)),
                        y: min(max(p.y, 18), max(canvasSize.height - 18, 18)))
     }
-    private func handle(_ symbol: String, at point: CGPoint, rotation: Double,
-                        role: Handle, title: String) -> some View {
-        Group {
-            if role == .direction {
-                EditorLinearFocusRotationHandle(rotation: rotation,
-                    isActive: hoveredHandle == role || origin != nil)
-            } else {
-                EditorSymbol(symbol, size: 15.5).font(.system(size: 12, weight: .medium))
-                    .rotationEffect(.degrees(rotation))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.8), radius: 1)
-                    .opacity(hoveredHandle == role || origin != nil ? 1 : 0.65)
-            }
-        }
-            .frame(width: 28, height: 28).contentShape(Circle())
-            .position(handlePoint(point)).gesture(drag(role))
-            .onHover { hoveredHandle = $0 ? role : nil }
-            .help(appLocalized(title)).accessibilityLabel(appLocalized(title))
+
+    private func rotationHandle(at point: CGPoint, rotation: Double) -> some View {
+        // Attach hover & gesture BEFORE `.position(...)` so hit-testing stays
+        // strictly inside the 28×28 circle and never steals canvas body drags.
+        EditorLinearFocusRotationHandle(
+            rotation: rotation,
+            isActive: hoveredHandle == .direction || origin != nil
+        )
+        .frame(width: 28, height: 28)
+        .contentShape(Circle())
+        .onHover { hoveredHandle = $0 ? .direction : nil }
+        .highPriorityGesture(drag(.direction))
+        .help(appLocalized("旋转清晰带方向"))
+        .accessibilityLabel(appLocalized("旋转清晰带方向"))
+        .position(handlePoint(point))
     }
+
     private func drag(_ role: Handle) -> some Gesture {
         DragGesture(minimumDistance: 2, coordinateSpace: .named("mainLinearFocus"))
             .onChanged { value in
                 guard editorStore.selection == .screenMotion(clipID) else { return }
                 if origin == nil {
-                    origin = effect
+                    var startEffect = effect
+                    startEffect.angleDegrees = activeAngleDegrees
+                    if role == .position {
+                        startEffect.center = activeCenterNormalized
+                    }
+                    origin = startEffect
                     _ = editorStore.beginContinuousInteraction(commandScope: .selection,
                         selection: .screenMotion(clipID))
                     interactionID = editorStore.interaction?.id
@@ -189,24 +206,25 @@ struct EditorLinearFocusCanvasOverlay: View {
                 guard var updated = origin, editorStore.interaction?.id == interactionID,
                       let start = mapper?.unproject(CompositionPoint(x: value.startLocation.x, y: value.startLocation.y)),
                       let current = mapper?.unproject(CompositionPoint(x: value.location.x, y: value.location.y)) else { return }
-                let c = center(updated), t = tangent(updated)
+                let c = centerPoint(for: role == .position ? updated.center : activeCenterNormalized)
+                let t = tangent(degrees: updated.angleDegrees ?? activeAngleDegrees)
                 let dx = current.x - start.x, dy = current.y - start.y
                 let normalDelta = dx * -t.y + dy * t.x
-                updated.shape = .linear; updated.target = .fixed; updated.dimming = 0
+                updated.shape = .linear
                 switch role {
                 case .position:
+                    updated.target = .fixed
                     updated.center = NormalizedPoint(
                         x: min(max(updated.center.x + dx / max(plane.width, 1) * crop.width, crop.x), crop.x + crop.width),
                         y: min(max(updated.center.y + dy / max(plane.height, 1) * crop.height, crop.y), crop.y + crop.height))
                 case .direction:
+                    updated.autoAlignTilt = false
                     let initial = atan2(start.y - c.y, start.x - c.x)
                     let currentAngle = atan2(current.y - c.y, current.x - c.x)
                     let delta = atan2(sin(currentAngle - initial), cos(currentAngle - initial))
                     updated.angleDegrees = FocusEffect.normalizedAngle((updated.angleDegrees ?? 0) + delta * 180 / .pi)
                 case let .region(side):
                     updated.size = min(max(updated.size + normalDelta * Double(side) * 2 / max(shortEdge, 1), 0.1), 1)
-                case let .feather(side):
-                    updated.softness = min(max(updated.softness + normalDelta * Double(side) / max(shortEdge * 0.4, 1), 0), 1)
                 }
                 let nextEffect = updated
                 EditorDragFrameCoalescer.shared.submit {
@@ -224,7 +242,7 @@ struct EditorLinearFocusCanvasOverlay: View {
     private func finish() {
         defer { origin = nil; interactionID = nil }
         guard let owned = interactionID, editorStore.interaction?.id == owned else { return }
-        do { _ = try editorStore.commitInteraction(actionName: "调整线性虚化") }
+        do { _ = try editorStore.commitInteraction(actionName: "调整景深模糊") }
         catch { editorStore.cancelInteraction(); onError(error.localizedDescription) }
     }
 }

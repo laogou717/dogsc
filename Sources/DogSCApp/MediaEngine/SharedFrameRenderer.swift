@@ -329,9 +329,16 @@ enum SharedFrameRenderer {
         let finalRect = coreImageRect(from: screen.finalRect, canvasHeight: canvasRect.height)
         let baseRect = coreImageRect(from: screen.baseRect, canvasHeight: canvasRect.height)
         guard crop.width > 1, crop.height > 1, baseRect.width > 0 else { return base }
-        let sourcePoint = CGPoint(x: focus.center.x * sourceExtent.width,
-                                  y: (1 - focus.center.y) * sourceExtent.height)
-        guard crop.contains(sourcePoint) else { return base }
+        // Clamp focus into the active crop so pointer/focus motion near a
+        // cropped border smoothly rests at the edge instead of blinking off.
+        let rawSourcePoint = CGPoint(
+            x: focus.center.x * sourceExtent.width,
+            y: (1 - focus.center.y) * sourceExtent.height
+        )
+        let sourcePoint = CGPoint(
+            x: min(max(rawSourcePoint.x, crop.minX), crop.maxX),
+            y: min(max(rawSourcePoint.y, crop.minY), crop.maxY)
+        )
         let scale = min(baseRect.width / crop.width, baseRect.height / crop.height)
             * finalRect.width / baseRect.width
         let placed = CGRect(x: finalRect.midX - crop.width * scale / 2,
@@ -339,74 +346,92 @@ enum SharedFrameRenderer {
                             width: crop.width * scale, height: crop.height * scale)
         let point = CGPoint(x: placed.minX + (sourcePoint.x - crop.minX) * scale,
                             y: placed.minY + (sourcePoint.y - crop.minY) * scale)
-        let radius = focus.effect.clearHalfWidth(shortEdge: min(placed.width, placed.height))
+        let shortEdge = min(placed.width, placed.height)
+        let radius = focus.effect.clearHalfWidth(shortEdge: shortEdge)
         let projectionRect = coreImageRect(from: screen.projectionRect, canvasHeight: canvasRect.height)
-        let sourceMask: CIImage?
-        if focus.effect.shape == .linear {
-            let angle = (focus.effect.angleDegrees ?? 0) * .pi / 180
+
+        // Build continuous optical depth map: 0.0 (black) = razor-sharp focal
+        // plane, smoothly ramping to 1.0 (white) = full out-of-focus bokeh.
+        let depthMaskInSource: CIImage?
+        if focus.effect.resolvedShape == .linear {
+            let angle = focus.resolvedAngleDegrees * .pi / 180
             // Angle follows the source image's top-left coordinates.
             let normal = CGPoint(x: -sin(angle), y: -cos(angle))
-            let feather = focus.effect.featherWidth(shortEdge: min(placed.width, placed.height))
+            let feather = focus.effect.featherWidth(shortEdge: shortEdge)
             func halfPlane(_ sign: CGFloat) -> CIImage? {
-                CIFilter(name: "CILinearGradient", parameters: [
+                let filterName = CIFilter(name: "CISmoothLinearGradient") != nil
+                    ? "CISmoothLinearGradient" : "CILinearGradient"
+                return CIFilter(name: filterName, parameters: [
                     "inputPoint0": CIVector(x: point.x + normal.x * radius * sign,
                                             y: point.y + normal.y * radius * sign),
                     "inputPoint1": CIVector(x: point.x + normal.x * (radius + feather) * sign,
                                             y: point.y + normal.y * (radius + feather) * sign),
-                    "inputColor0": CIColor.white, "inputColor1": CIColor.black,
+                    "inputColor0": CIColor.black, "inputColor1": CIColor.white,
                 ])?.outputImage
             }
             if let positive = halfPlane(1), let negative = halfPlane(-1) {
-                sourceMask = positive.applyingFilter("CIMinimumCompositing",
+                depthMaskInSource = positive.applyingFilter("CIMaximumCompositing",
                     parameters: [kCIInputBackgroundImageKey: negative])
-            } else { sourceMask = nil }
+            } else { depthMaskInSource = nil }
         } else {
-            sourceMask = CIFilter(name: "CIRadialGradient", parameters: [
+            let feather = max(radius * focus.effect.softness * 1.6, 1)
+            depthMaskInSource = CIFilter(name: "CIRadialGradient", parameters: [
                 "inputCenter": CIVector(cgPoint: point),
                 "inputRadius0": radius,
-                "inputRadius1": radius + max(radius * focus.effect.softness * 1.5, 0.5),
-                "inputColor0": CIColor.white, "inputColor1": CIColor.black,
+                "inputRadius1": radius + feather,
+                "inputColor0": CIColor.black, "inputColor1": CIColor.white,
             ])?.outputImage
         }
-        guard let sourceMask else { return base }
-        let mask: CIImage
+        guard let depthMaskInSource else { return base }
+        let blurMask: CIImage
         if isIdentityProjection(screen) {
-            mask = sourceMask.cropped(to: canvasRect)
+            blurMask = depthMaskInSource.cropped(to: canvasRect)
         } else {
             let mapping = projectionMapping(projectedQuad: screen.projectedQuad,
                                             canvasHeight: canvasRect.height)
             guard let projected = perspectiveTransform(
-                sourceMask.cropped(to: projectionRect), sourceRect: projectionRect,
+                depthMaskInSource.cropped(to: projectionRect), sourceRect: projectionRect,
                 contentExtent: projectionRect, mapping: mapping
             ) else { return base }
-            mask = projected.composited(over: CIImage(color: .black).cropped(to: canvasRect))
+            blurMask = projected.composited(over: CIImage(color: .white).cropped(to: canvasRect))
         }
+
         let amount = focus.progress
-        let blurRadius = focus.effect.blur * 28 * min(canvasRect.width, canvasRect.height) / 1080
-        var outside = base
-        if blurRadius > 0.01 {
-            // Only the intentionally defocused branch uses a bounded working
-            // raster. The clear region still samples the original full image.
-            let blurScale = min(1, 1600 / max(canvasRect.width, canvasRect.height))
-            let working = base.transformed(by: CGAffineTransform(scaleX: blurScale, y: blurScale))
-            // Feather is coverage: original pixels inside the solid lines,
-            // one linear transition to the fixed defocused image at the dashed
-            // lines. Applying the same ramp to both radius and coverage made
-            // the former effect quadratic and disconnected from its guides.
-            outside = working.clampedToExtent().applyingFilter("CIGaussianBlur",
-                parameters: [kCIInputRadiusKey: blurRadius * blurScale])
-            outside = outside.transformed(by: CGAffineTransform(scaleX: 1 / blurScale, y: 1 / blurScale))
-                .cropped(to: canvasRect)
+        let maxBlurRadius = focus.effect.blur * 32 * min(canvasRect.width, canvasRect.height) / 1080 * amount
+        var result = base
+        if maxBlurRadius > 0.05 {
+            // True continuous variable-radius optical depth of field: focal
+            // plane pixels sample at 0 px (native sharpness) and defocus grows
+            // progressively with distance — eliminating double-image ghosting.
+            if let variableBlur = CIFilter(name: "CIMaskedVariableBlur", parameters: [
+                kCIInputImageKey: base.clampedToExtent(),
+                "inputMask": blurMask,
+                kCIInputRadiusKey: maxBlurRadius,
+            ])?.outputImage {
+                result = variableBlur.cropped(to: canvasRect)
+            } else {
+                let blurScale = min(1, 1600 / max(canvasRect.width, canvasRect.height))
+                let working = base.transformed(by: CGAffineTransform(scaleX: blurScale, y: blurScale))
+                let outside = working.clampedToExtent().applyingFilter("CIGaussianBlur",
+                    parameters: [kCIInputRadiusKey: maxBlurRadius * blurScale])
+                    .transformed(by: CGAffineTransform(scaleX: 1 / blurScale, y: 1 / blurScale))
+                    .cropped(to: canvasRect)
+                result = outside.applyingFilter("CIBlendWithMask", parameters: [
+                    kCIInputBackgroundImageKey: base,
+                    kCIInputMaskImageKey: blurMask,
+                ]).cropped(to: canvasRect)
+            }
         }
         if focus.effect.dimming > 0 {
-            outside = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: focus.effect.dimming))
-                .cropped(to: canvasRect).composited(over: outside)
+            let dimAlpha = min(max(focus.effect.dimming * amount, 0), 1)
+            let darkened = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: dimAlpha))
+                .cropped(to: canvasRect).composited(over: result)
+            result = darkened.applyingFilter("CIBlendWithMask", parameters: [
+                kCIInputBackgroundImageKey: result,
+                kCIInputMaskImageKey: blurMask,
+            ]).cropped(to: canvasRect)
         }
-        let focused = base.applyingFilter("CIBlendWithMask", parameters: [
-            kCIInputBackgroundImageKey: outside,
-            kCIInputMaskImageKey: mask,
-        ]).cropped(to: canvasRect)
-        return applyingOpacity(focused, amount).composited(over: base).cropped(to: canvasRect)
+        return result.cropped(to: canvasRect)
     }
 
     private nonisolated static func applyingSpotlights(

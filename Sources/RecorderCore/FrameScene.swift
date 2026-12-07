@@ -1007,9 +1007,23 @@ public enum FrameSceneEvaluator {
             decoration: decoration,
             mosaics: activeMosaics,
             focusEffect: FocusEffectEvaluator.scene(
-                zoom: activeZoomClip, screen: resolvedScreenTrack.activeClip(at: sampleTime),
+                zoom: activeZoomClip, screen: activeScreenMotionClip,
                 zoomFocus: geometry.screen.zoom.focus, crop: project.canvas.crop,
-                pointer: pointer.position, time: sampleTime, motion: project.motion
+                pointer: pointer.position, time: sampleTime, motion: project.motion,
+                screenAnchor: screenGeometry.projectionAnchor,
+                screenRotationX: screenGeometry.rotationX,
+                screenRotationY: screenGeometry.rotationY,
+                pointerFocus: {
+                    if let activeScreenMotionClip,
+                       activeScreenMotionClip.focusEffect?.target == .pointer {
+                        return pointerTrack?.automaticCameraFocus(
+                            at: sampleTime,
+                            clip: activeScreenMotionClip.automaticFocusProxyClip(),
+                            motion: project.motion
+                        ) ?? pointer.position
+                    }
+                    return pointer.position
+                }()
             ),
             opacity: screenOpening.opacity
         )

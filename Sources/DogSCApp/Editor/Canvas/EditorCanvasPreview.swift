@@ -132,6 +132,9 @@ struct CanvasPreview: View {
     @State var screenDragScope: EditorCanvasEditScope?
     @State var screenScaleOrigin: Double?
     @State var screenScaleScope: EditorCanvasEditScope?
+    /// Active selection and starting scale being pinched via trackpad on the monitor.
+    @State var canvasPinchSelection: EditorSelection?
+    @State var canvasPinchOriginScale: Double?
     /// The 3D gizmo's drag: the screen-motion clip and its pose at press.
     @State var screenTiltOrigin: (id: UUID, x: Double, y: Double)?
     @State var isScreenTiltGizmoHovered = false
@@ -311,6 +314,15 @@ struct CanvasPreview: View {
                     playbackSource: playbackSource
                 )
                 .frame(width: liveCanvasSize.width, height: liveCanvasSize.height)
+                .background {
+                    if showsEditingControls, !isCropping {
+                        EditorCanvasPinchBridge(
+                            isEnabled: !isCropping && showsEditingControls,
+                            onMagnify: handleCanvasPinch
+                        )
+                        .allowsHitTesting(false)
+                    }
+                }
                 // A projected/zoomed object's transparent hit shape may extend
                 // beyond the monitor even when its pixels are clipped below.
                 .contentShape(Rectangle())
@@ -639,9 +651,11 @@ struct CanvasPreview: View {
         if showsEditingOverlays,
            case let .screenMotion(id) = editorStore.selection,
            let clip = project.timeline.screenMotionClips.first(where: { $0.id == id }),
-           let effect = clip.focusEffect {
+           let effect = clip.focusEffect,
+           effect.resolvedShape == .linear {
             EditorLinearFocusCanvasOverlay(editorStore: editorStore, clipID: id,
-                effect: effect, screen: layout.frameScene.screen,
+                effect: effect, resolvedFocus: layout.frameScene.screen.focusEffect,
+                screen: layout.frameScene.screen,
                 sourceAspect: sourceAspectRatio, canvasSize: canvasSize,
                 onError: onError)
                 .id(id).zIndex(250)

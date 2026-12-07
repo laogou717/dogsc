@@ -11,6 +11,7 @@ struct CanvasManipulationReadout {
 
 extension CanvasPreview {
     var directCanvasManipulationSelection: EditorSelection? {
+        if let canvasPinchSelection { return canvasPinchSelection }
         if let screenTiltOrigin { return .screenMotion(screenTiltOrigin.id) }
         if screenScaleOrigin != nil { return screenScaleScope?.selection }
         if screenDragOrigin != nil { return screenDragScope?.selection }
@@ -107,7 +108,7 @@ extension CanvasPreview {
                     objectY: position.y
                 )
             }
-            if screenScaleOrigin != nil {
+            if screenScaleOrigin != nil || canvasPinchSelection == selection {
                 return CanvasManipulationReadout(
                     systemImage: "arrow.up.left.and.arrow.down.right",
                     title: "屏幕大小",
@@ -119,6 +120,16 @@ extension CanvasPreview {
                 systemImage: "rectangle.on.rectangle",
                 title: selection == .screen ? "屏幕位置" : "缩放锚点",
                 position: position
+            )
+
+        case let .zoom(id):
+            guard canvasPinchSelection == selection,
+                  let clip = preview.zoomAnimations.first(where: { $0.id == id }) else { return nil }
+            return CanvasManipulationReadout(
+                systemImage: "scope",
+                title: "放大比例",
+                value: EditorSliderValueFormat.compact(clip.scale, unit: "×"),
+                objectY: clip.focus.y
             )
 
         case .camera, .cameraMotion:
@@ -234,6 +245,8 @@ extension CanvasPreview {
         screenDragScope = nil
         screenScaleOrigin = nil
         screenScaleScope = nil
+        canvasPinchSelection = nil
+        canvasPinchOriginScale = nil
         screenTiltOrigin = nil
         cameraDragOrigin = nil
         cameraDragScope = nil
