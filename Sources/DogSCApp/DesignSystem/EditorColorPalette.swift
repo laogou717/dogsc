@@ -9,6 +9,7 @@ struct EditorColorPalette: View {
     let value: HexColor
     let onPreview: (HexColor) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.editorPopoverDismiss) private var popoverDismiss
     @State private var hue: Double
     @State private var saturation: Double
     @State private var brightness: Double
@@ -53,7 +54,7 @@ struct EditorColorPalette: View {
                             rebase(color)
                             onPreview(color)
                         }
-                        .onSubmit { hexText = lastPreview.hexString; dismiss() }
+                        .onSubmit { hexText = lastPreview.hexString; closePalette() }
                 }
                 .padding(.horizontal, 8)
                 .frame(height: 30)
@@ -91,7 +92,15 @@ struct EditorColorPalette: View {
                 EditorColorHistory.remember(lastPreview)
             }
         }
-        .onExitCommand { dismiss() }
+        .onExitCommand { closePalette() }
+    }
+
+    private func closePalette() {
+        if let popoverDismiss {
+            popoverDismiss()
+        } else {
+            dismiss()
+        }
     }
 
     private static let common: [HexColor] = [
