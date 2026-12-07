@@ -4,7 +4,6 @@ import Foundation
 /// identity and linked-camera groups.
 public struct ScreenMotionCreationStyle: Codable, Equatable, Sendable {
     public var target: ScreenMotionState
-    public var focusEffect: FocusEffect?
     public var easing: ZoomEasingPreset
     public var customCurve: ZoomBezierCurve
     public var leadInDuration: TimeInterval
@@ -12,7 +11,6 @@ public struct ScreenMotionCreationStyle: Codable, Equatable, Sendable {
 
     public init(clip: ScreenMotionClip) {
         target = clip.target
-        focusEffect = clip.focusEffect
         easing = clip.timing.easing
         customCurve = clip.timing.customCurve
         leadInDuration = clip.timing.requestedLeadInDuration
@@ -27,7 +25,7 @@ public struct ScreenMotionCreationStyle: Codable, Equatable, Sendable {
         return values.allSatisfy(\.isFinite) && (0...1).contains(target.position.x)
             && (0...1).contains(target.position.y) && target.scale > 0
             && target.perspective >= 0 && (0...5).contains(leadInDuration)
-            && (0...5).contains(returnDuration) && (focusEffect?.isValid ?? true)
+            && (0...5).contains(returnDuration)
     }
 
     public func clip(timing: TransitionTiming) -> ScreenMotionClip {
@@ -40,6 +38,6 @@ public struct ScreenMotionCreationStyle: Codable, Equatable, Sendable {
         timing.returnDuration = min(returnDuration, timing.returnDuration)
         timing.leadInProgressOffset = 0
         timing.returnProgressOffset = 0
-        return ScreenMotionClip(timing: timing, target: target, focusEffect: focusEffect)
+        return ScreenMotionClip(timing: timing, target: target)
     }
 }

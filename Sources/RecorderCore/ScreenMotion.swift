@@ -33,7 +33,6 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
     public var target: ScreenMotionState
     /// 组合布局预设插入的跨轨道配对 ID；拖动/缩放一侧时另一侧跟随。
     public var groupID: UUID?
-    public var focusEffect: FocusEffect?
     /// `.automatic` tracks the recorded pointer (matching Zoom's auto-follow);
     /// `.manual` keeps the authored `target.position` anchor.
     public var origin: ZoomKeyframeOrigin
@@ -45,7 +44,6 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
         timing: TransitionTiming,
         target: ScreenMotionState,
         groupID: UUID? = nil,
-        focusEffect: FocusEffect? = nil,
         origin: ZoomKeyframeOrigin = .manual,
         dynamicTilt: Bool = false
     ) {
@@ -53,13 +51,12 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
         self.timing = timing
         self.target = target
         self.groupID = groupID
-        self.focusEffect = focusEffect
         self.origin = origin
         self.dynamicTilt = dynamicTilt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, timing, target, groupID, focusEffect, origin, dynamicTilt
+        case id, timing, target, groupID, origin, dynamicTilt
     }
 
     public init(from decoder: Decoder) throws {
@@ -68,7 +65,6 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
         timing = try container.decode(TransitionTiming.self, forKey: .timing)
         target = try container.decode(ScreenMotionState.self, forKey: .target)
         groupID = try container.decodeIfPresent(UUID.self, forKey: .groupID)
-        focusEffect = try container.decodeIfPresent(FocusEffect.self, forKey: .focusEffect)
         origin = try container.decodeIfPresent(ZoomKeyframeOrigin.self, forKey: .origin) ?? .manual
         dynamicTilt = try container.decodeIfPresent(Bool.self, forKey: .dynamicTilt) ?? false
     }

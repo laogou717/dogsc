@@ -23,7 +23,6 @@ struct PreviewEffectPrewarmSignature: Hashable {
             scene.screen.cornerRadius > 0, scene.screen.borderWidth > 0,
             (scene.screen.shadow?.opacity ?? 0) > 0,
             scene.screen.opacity > 0 && scene.screen.opacity < 1,
-            scene.screen.focusEffect != nil,
             scene.cursor != nil && resources.cursor != nil,
             (scene.camera?.opacity ?? 0) > 0 && resources.camera != nil,
             (scene.camera?.borderWidth ?? 0) > 0,

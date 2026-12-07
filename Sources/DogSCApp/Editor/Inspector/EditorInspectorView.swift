@@ -2105,11 +2105,6 @@ struct EditorInspectorView: View, Equatable {
                     }
                 }
 
-                if animation.target == .recording {
-                    EditorFocusEffectInspector(editorStore: editorStore,
-                        selection: .zoom(animation.id), onError: onError)
-                }
-
                 Button("删除片段", role: .destructive) {
                     if let selectedZoomID {
                         do {

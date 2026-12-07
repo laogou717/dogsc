@@ -138,6 +138,9 @@ struct CanvasPreview: View {
     /// The 3D gizmo's drag: the screen-motion clip and its pose at press.
     @State var screenTiltOrigin: (id: UUID, x: Double, y: Double)?
     @State var isScreenTiltGizmoHovered = false
+    /// On-canvas zoom focus puck drag state.
+    @State var zoomFocusDragOrigin: (id: UUID, focus: NormalizedPoint)?
+    @State var isZoomFocusGizmoHovered = false
     @State var cameraDragOrigin: NormalizedPoint?
     @State var cameraDragScope: EditorCanvasEditScope?
     @State var cameraSizeOrigin: Double?
@@ -649,15 +652,11 @@ struct CanvasPreview: View {
         }
 
         if showsEditingOverlays,
-           case let .screenMotion(id) = editorStore.selection,
-           let clip = project.timeline.screenMotionClips.first(where: { $0.id == id }),
-           let effect = clip.focusEffect,
-           effect.resolvedShape == .linear {
-            EditorLinearFocusCanvasOverlay(editorStore: editorStore, clipID: id,
-                effect: effect, resolvedFocus: layout.frameScene.screen.focusEffect,
-                screen: layout.frameScene.screen,
-                sourceAspect: sourceAspectRatio, canvasSize: canvasSize,
-                onError: onError)
+           layers.contains(.screen),
+           case let .zoom(id) = editorStore.selection,
+           let clip = project.zoomAnimations.first(where: { $0.id == id }),
+           clip.target == .recording {
+            zoomFocusGizmo(clip: clip, scene: layout.frameScene.screen, canvasSize: canvasSize)
                 .id(id).zIndex(250)
         }
     }

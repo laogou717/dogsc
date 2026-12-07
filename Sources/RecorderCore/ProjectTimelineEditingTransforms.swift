@@ -938,8 +938,7 @@ extension ProjectTimelineEditing {
                   clip.preferredExitDuration.map({ $0.isFinite && (0...5).contains($0) }) ?? true,
                   (0...1).contains(clip.enterProgressOffset),
                   (0...1).contains(clip.exitProgressOffset),
-                  valid(clip.customCurve),
-                  clip.focusEffect?.isValid ?? true else {
+                  valid(clip.customCurve) else {
                 throw ProjectTimelineEditingError.invalidClip(track: .zoom, id: clip.id)
             }
             if let previous, !EditorTimelineMath.zoomSequenceIsValid(
@@ -972,8 +971,7 @@ extension ProjectTimelineEditing {
                   target.rotationY.isFinite,
                   target.rotationZ.isFinite,
                   target.perspective.isFinite,
-                  target.perspective >= 0,
-                  clip.focusEffect?.isValid ?? true else {
+                  target.perspective >= 0 else {
                 throw ProjectTimelineEditingError.invalidClip(track: .screenMotion, id: clip.id)
             }
             if let previous {

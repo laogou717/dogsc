@@ -193,7 +193,6 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
     /// Ripple-cut continuation phase. Zero is an ordinary authored clip.
     public var enterProgressOffset: Double
     public var exitProgressOffset: Double
-    public var focusEffect: FocusEffect?
     /// User intent survives ripple edits and temporary neighbour constraints.
     /// The ordinary durations remain the resolved windows for existing callers.
     public var preferredEnterDuration: TimeInterval?
@@ -214,7 +213,6 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
         exitDuration: TimeInterval = 0.7,
         enterProgressOffset: Double = 0,
         exitProgressOffset: Double = 0,
-        focusEffect: FocusEffect? = nil,
         preferredEnterDuration: TimeInterval? = nil,
         preferredExitDuration: TimeInterval? = nil,
         transitionIntentVersion: Int = 1,
@@ -232,7 +230,6 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
         self.exitDuration = min(max(exitDuration, 0), 5)
         self.enterProgressOffset = min(max(enterProgressOffset, 0), 1)
         self.exitProgressOffset = min(max(exitProgressOffset, 0), 1)
-        self.focusEffect = focusEffect
         self.preferredEnterDuration = preferredEnterDuration
         self.preferredExitDuration = preferredExitDuration
         self.transitionIntentVersion = transitionIntentVersion
@@ -251,7 +248,6 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
         case id, startTime, endTime, scale, focus, origin, easing
         case customCurve, enterDuration, exitDuration
         case enterProgressOffset, exitProgressOffset
-        case focusEffect
         case preferredEnterDuration, preferredExitDuration
         case transitionIntentVersion, target
     }
@@ -272,7 +268,6 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
             exitDuration: try container.decodeIfPresent(TimeInterval.self, forKey: .exitDuration) ?? 0.55,
             enterProgressOffset: try container.decodeIfPresent(Double.self, forKey: .enterProgressOffset) ?? 0,
             exitProgressOffset: try container.decodeIfPresent(Double.self, forKey: .exitProgressOffset) ?? 0,
-            focusEffect: try container.decodeIfPresent(FocusEffect.self, forKey: .focusEffect),
             preferredEnterDuration: try container.decodeIfPresent(TimeInterval.self, forKey: .preferredEnterDuration),
             preferredExitDuration: try container.decodeIfPresent(TimeInterval.self, forKey: .preferredExitDuration),
             transitionIntentVersion: try container.decodeIfPresent(Int.self, forKey: .transitionIntentVersion) ?? 0,

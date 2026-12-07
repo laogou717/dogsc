@@ -211,11 +211,12 @@ public struct FrameScreenScene: Equatable, Sendable {
     public var shadow: FrameShadow?
     public var decoration: FrameScreenDecoration
     public var mosaics: [FrameMosaicScene]
-    public var focusEffect: FrameFocusScene?
     public var opacity: Double
     /// Normalized pivot point in `finalRect` used for 3D perspective rotation
     /// and on-canvas anchor editing.
     public var projectionAnchor: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.5)
+    /// Live resolved source-space zoom focus point for on-canvas zoom puck editing.
+    public var zoomFocus: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.5)
     /// EDT-054: an inserted video fills the screen frame (cover), since its
     /// aspect differs from the recording the frame is shaped for.
     public var fillsFrame = false
@@ -247,7 +248,6 @@ public struct FrameScreenScene: Equatable, Sendable {
         shadow: FrameShadow?,
         decoration: FrameScreenDecoration = .none,
         mosaics: [FrameMosaicScene] = [],
-        focusEffect: FrameFocusScene? = nil,
         opacity: Double = 1
     ) {
         self.sourceCrop = sourceCrop.clamped()
@@ -261,7 +261,6 @@ public struct FrameScreenScene: Equatable, Sendable {
         self.shadow = shadow
         self.decoration = decoration
         self.mosaics = mosaics
-        self.focusEffect = focusEffect
         self.opacity = min(max(opacity, 0), 1)
     }
 }
@@ -1006,28 +1005,10 @@ public enum FrameSceneEvaluator {
             shadow: screenShadow,
             decoration: decoration,
             mosaics: activeMosaics,
-            focusEffect: FocusEffectEvaluator.scene(
-                zoom: activeZoomClip, screen: activeScreenMotionClip,
-                zoomFocus: geometry.screen.zoom.focus, crop: project.canvas.crop,
-                pointer: pointer.position, time: sampleTime, motion: project.motion,
-                screenAnchor: screenGeometry.projectionAnchor,
-                screenRotationX: screenGeometry.rotationX,
-                screenRotationY: screenGeometry.rotationY,
-                pointerFocus: {
-                    if let activeScreenMotionClip,
-                       activeScreenMotionClip.focusEffect?.target == .pointer {
-                        return pointerTrack?.automaticCameraFocus(
-                            at: sampleTime,
-                            clip: activeScreenMotionClip.automaticFocusProxyClip(),
-                            motion: project.motion
-                        ) ?? pointer.position
-                    }
-                    return pointer.position
-                }()
-            ),
             opacity: screenOpening.opacity
         )
         screen.projectionAnchor = screenGeometry.projectionAnchor
+        screen.zoomFocus = geometry.screen.zoom.focus
         if let geometrySourceAspectRatio, abs(geometrySourceAspectRatio - sourceAspectRatio) > 0.000_001 {
             let crop = project.canvas.crop.clamped()
             screen.contentAspectRatio = sourceAspectRatio * crop.width / crop.height
@@ -1240,7 +1221,7 @@ public enum FrameSceneEvaluator {
         if cursor != nil { order.append(.cursor) }
         // Spotlight is one dimming effect above the complete base picture,
         // not separate treatments for the wallpaper and screen texture.
-        if screen.focusEffect != nil || activeMosaics.contains(where: { $0.style == .spotlight }) {
+        if activeMosaics.contains(where: { $0.style == .spotlight }) {
             order.append(.spotlight)
         }
         var videos = activeVideos.map { FrameVideoScene(clip: $0, at: videoTime($0)) }
@@ -1300,7 +1281,6 @@ public enum FrameSceneEvaluator {
         if let inserted {
             presentedScreen.sourceCrop = sourceProject.resolvedCrop(for: boundary.segment)
             presentedScreen.mosaics = []
-            presentedScreen.focusEffect = nil
             presentedScreen.fillsFrame = inserted.imagePath == nil
             // EDT-067: by default a main-track insert (title card, black)
             // covers the whole canvas with no frame styling.

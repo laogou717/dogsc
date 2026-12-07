@@ -252,9 +252,6 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
                     }
                 }
 
-                EditorFocusEffectInspector(editorStore: editorStore,
-                    selection: .screenMotion(clipID), onError: onError)
-
                 EditorInspectorSection("动画时间") {
                     MotionTimingControls(
                         timing: clip.timing,
