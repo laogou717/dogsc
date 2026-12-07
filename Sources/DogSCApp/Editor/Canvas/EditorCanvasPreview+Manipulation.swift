@@ -320,9 +320,11 @@ extension CanvasPreview {
             .contentShape(Circle())
             .scaleEffect(isDraggingAnchor ? 1.12 : active ? 1.05 : 1)
             .animation(SpringMotion.micro, value: active)
-            .position(anchorPoint)
             .onHover { isScreenTiltGizmoHovered = $0 }
             .editorCursor(isDraggingAnchor ? .closedHand : .pointingHand)
+            // Keep the drag & tap gestures strictly on the 38×38 circle BEFORE
+            // `.position(...)`: `.position` expands its frame to the entire
+            // canvas, so attaching a gesture after it would hijack body drags.
             .highPriorityGesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
@@ -386,6 +388,7 @@ extension CanvasPreview {
             .help(appLocalized(isAutomatic ? "自动跟随锚点 · 拖动切换手动定位，双击居中" : "拖动调整 3D 缩放锚点，双击居中"))
             .accessibilityLabel(appLocalized("3D 缩放锚点"))
             .accessibilityHint(appLocalized("拖动调整 3D 缩放锚点"))
+            .position(anchorPoint)
         }
     }
 

@@ -761,28 +761,62 @@ struct CanvasPreview: View {
         return CanvasRenderedFrame(playbackTime: playbackTime, layout: layout)
     }
 
+    /// Returns an override preview time only when the current playhead has not
+    /// reached the clip's settled hold window. Keeping the exact playhead time
+    /// while settled avoids jumping across a later segment cut (e.g. changing
+    /// another segment's camera shape) when dragging sliders or handles.
+    nonisolated static func settledInteractionPreviewTime(
+        playhead: TimeInterval,
+        startTime: TimeInterval,
+        settledStart: TimeInterval,
+        endTime: TimeInterval
+    ) -> TimeInterval? {
+        let safeEnd = max(startTime, endTime.nextDown)
+        let clampedSettledStart = min(max(settledStart, startTime), safeEnd)
+        if playhead >= clampedSettledStart && playhead < endTime {
+            return nil
+        }
+        return clampedSettledStart
+    }
+
     private func interactionPreviewTime() -> TimeInterval? {
         guard !playbackController.scrubIsActive, playbackController.hoverPreviewTime == nil,
               let selection = editorStore.interaction?.selection else { return nil }
+        let current = playbackController.outputTime
         switch selection {
         case let .zoom(id):
             guard showsEditingControls, !playbackController.isPlaying,
                   let clip = project.timeline.zoomClips.first(where: { $0.id == id }),
                   clip.origin == .manual, clip.target == .recording else { return nil }
-            // Inspect the fully entered composition without seeking the media
-            // or changing the authored animation. Stay strictly inside this
-            // clip: its exact end can already select an adjacent next zoom.
-            return clip.endTime.nextDown
+            let enter = min(max(clip.enterDuration, 0), clip.duration)
+            return Self.settledInteractionPreviewTime(
+                playhead: current,
+                startTime: clip.startTime,
+                settledStart: clip.startTime + enter,
+                endTime: clip.endTime
+            )
         case let .cameraMotion(id):
             guard let clip = project.timeline.cameraMotionClips.first(where: { $0.id == id }) else {
                 return nil
             }
-            return clip.timing.endTime - 0.001
+            let leadIn = min(max(clip.timing.leadInDuration, 0), clip.timing.duration)
+            return Self.settledInteractionPreviewTime(
+                playhead: current,
+                startTime: clip.timing.startTime,
+                settledStart: clip.timing.startTime + leadIn,
+                endTime: clip.timing.endTime
+            )
         case let .screenMotion(id):
             guard let clip = project.timeline.screenMotionClips.first(where: { $0.id == id }) else {
                 return nil
             }
-            return clip.timing.endTime - 0.001
+            let leadIn = min(max(clip.timing.leadInDuration, 0), clip.timing.duration)
+            return Self.settledInteractionPreviewTime(
+                playhead: current,
+                startTime: clip.timing.startTime,
+                settledStart: clip.timing.startTime + leadIn,
+                endTime: clip.timing.endTime
+            )
         // Overlays are manipulated on the frame the user is already viewing.
         case .mosaic, .sticker:
             return nil
