@@ -34,19 +34,93 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
     /// 组合布局预设插入的跨轨道配对 ID；拖动/缩放一侧时另一侧跟随。
     public var groupID: UUID?
     public var focusEffect: FocusEffect?
+    /// `.automatic` tracks the recorded pointer (matching Zoom's auto-follow);
+    /// `.manual` keeps the authored `target.position` anchor.
+    public var origin: ZoomKeyframeOrigin
+    /// Optional subtle 3D parallax tilt driven by the live auto-followed focus.
+    public var dynamicTilt: Bool
 
     public init(
         id: UUID = UUID(),
         timing: TransitionTiming,
         target: ScreenMotionState,
         groupID: UUID? = nil,
-        focusEffect: FocusEffect? = nil
+        focusEffect: FocusEffect? = nil,
+        origin: ZoomKeyframeOrigin = .manual,
+        dynamicTilt: Bool = false
     ) {
         self.id = id
         self.timing = timing
         self.target = target
         self.groupID = groupID
         self.focusEffect = focusEffect
+        self.origin = origin
+        self.dynamicTilt = dynamicTilt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, timing, target, groupID, focusEffect, origin, dynamicTilt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        timing = try container.decode(TransitionTiming.self, forKey: .timing)
+        target = try container.decode(ScreenMotionState.self, forKey: .target)
+        groupID = try container.decodeIfPresent(UUID.self, forKey: .groupID)
+        focusEffect = try container.decodeIfPresent(FocusEffect.self, forKey: .focusEffect)
+        origin = try container.decodeIfPresent(ZoomKeyframeOrigin.self, forKey: .origin) ?? .manual
+        dynamicTilt = try container.decodeIfPresent(Bool.self, forKey: .dynamicTilt) ?? false
+    }
+
+    /// Proxy zoom clip over this 3D clip's time range so `ProjectPointerTrack`
+    /// can drive smooth, dead-zone-stabilized pointer following identically to
+    /// automatic zoom clips across both preview and export.
+    public func automaticFocusProxyClip() -> ZoomAnimationClip {
+        ZoomAnimationClip(
+            id: id,
+            startTime: timing.startTime,
+            endTime: timing.startTime + max(timing.duration, 0.01),
+            scale: max(target.scale, 1.35),
+            focus: target.position,
+            origin: .automatic,
+            easing: timing.easing,
+            customCurve: timing.customCurve,
+            enterDuration: timing.leadInDuration,
+            exitDuration: timing.returnDuration,
+            enterProgressOffset: timing.leadInProgressOffset,
+            exitProgressOffset: timing.returnProgressOffset
+        )
+    }
+
+    /// Subtle parallax tilt offset around the authored base posture when
+    /// `origin == .automatic && dynamicTilt`. Kept intentionally restrained
+    /// (`±6°` pitch, `±8°` yaw) so screen text stays crisp and comfortable.
+    public static func dynamicTiltDelta(
+        for focus: NormalizedPoint
+    ) -> (rotationX: Double, rotationY: Double) {
+        let clampedX = min(max(focus.x.isFinite ? focus.x : 0.5, 0), 1)
+        let clampedY = min(max(focus.y.isFinite ? focus.y : 0.5, 0), 1)
+        let dx = clampedX - 0.5
+        let dy = clampedY - 0.5
+        return (rotationX: dy * 12, rotationY: -dx * 16)
+    }
+
+    public func resolvedTarget(automaticFocus: NormalizedPoint?) -> ScreenMotionState {
+        guard origin == .automatic else { return target }
+        let focus = automaticFocus ?? target.position
+        let clampedFocus = NormalizedPoint(
+            x: min(max(focus.x.isFinite ? focus.x : 0.5, 0), 1),
+            y: min(max(focus.y.isFinite ? focus.y : 0.5, 0), 1)
+        )
+        var state = target
+        state.position = clampedFocus
+        if dynamicTilt {
+            let delta = Self.dynamicTiltDelta(for: clampedFocus)
+            state.rotationX = min(max(state.rotationX + delta.rotationX, -35), 35)
+            state.rotationY = min(max(state.rotationY + delta.rotationY, -45), 45)
+        }
+        return state
     }
 }
 
@@ -165,17 +239,30 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         return clip.timing.returnDuration > 0 && time >= clip.timing.effectEndTime ? nil : clip
     }
 
+    public func adjacentPreviousClip(to clip: ScreenMotionClip) -> ScreenMotionClip? {
+        guard let index = clips.firstIndex(where: { $0.id == clip.id }),
+              index > clips.startIndex else { return nil }
+        let previous = clips[index - 1]
+        return abs(previous.timing.endTime - clip.timing.startTime) <= ZoomInterpolator.adjacencyTolerance
+            ? previous
+            : nil
+    }
+
     public func sample(
         at time: TimeInterval,
         base: ScreenMotionState,
         motion: MotionStyle = MotionStyle(),
-        anchorViewport: ScreenAnchorViewport? = nil
+        anchorViewport: ScreenAnchorViewport? = nil,
+        automaticFocus: NormalizedPoint? = nil,
+        inheritedAutomaticFocus: NormalizedPoint? = nil
     ) -> ScreenMotionState {
         sampleLayout(
             at: time,
             base: base,
             motion: motion,
-            anchorViewport: anchorViewport
+            anchorViewport: anchorViewport,
+            automaticFocus: automaticFocus,
+            inheritedAutomaticFocus: inheritedAutomaticFocus
         ).state
     }
 
@@ -187,14 +274,18 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         at time: TimeInterval,
         base: ScreenMotionState,
         motion: MotionStyle = MotionStyle(),
-        anchorViewport: ScreenAnchorViewport? = nil
+        anchorViewport: ScreenAnchorViewport? = nil,
+        automaticFocus: NormalizedPoint? = nil,
+        inheritedAutomaticFocus: NormalizedPoint? = nil
     ) -> ScreenMotionSample {
         guard usesIndexedEvaluation, time.isFinite else {
             return sampleLayoutByScanning(
                 at: time,
                 base: base,
                 motion: motion,
-                anchorViewport: anchorViewport
+                anchorViewport: anchorViewport,
+                automaticFocus: automaticFocus,
+                inheritedAutomaticFocus: inheritedAutomaticFocus
             )
         }
         guard let index = lastStartedClipIndex(at: time) else {
@@ -205,6 +296,7 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             )
         }
         let clip = clips[index]
+        let clipTarget = clip.resolvedTarget(automaticFocus: automaticFocus)
         if time < clip.timing.endTime {
             let inherited: ScreenMotionState
             let inheritedFraming: ScreenMotionFraming
@@ -216,7 +308,9 @@ public struct ScreenMotionTrack: Equatable, Sendable {
                     inherited = base
                     inheritedFraming = .placement
                 } else {
-                    inherited = previous.target
+                    inherited = previous.resolvedTarget(
+                        automaticFocus: touches ? inheritedAutomaticFocus : nil
+                    )
                     inheritedFraming = .focus
                 }
             } else {
@@ -226,7 +320,7 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             let leadIn = min(clip.timing.leadInDuration, clip.timing.duration)
             guard leadIn > 0.000_1 else {
                 return Self.layoutSample(
-                    for: clip.target,
+                    for: clipTarget,
                     viewport: anchorViewport,
                     framing: .focus
                 )
@@ -242,13 +336,13 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             )
             return Self.interpolateLayout(
                 from: inherited,
-                to: clip.target,
+                to: clipTarget,
                 progress: progress,
                 anchorViewport: anchorViewport,
                 fromFraming: inheritedFraming,
                 toFraming: .focus,
                 inheritedProjectionAnchor: inheritedFraming == .focus ? inherited.position : nil,
-                projectionAnchor: clip.target.position
+                projectionAnchor: clipTarget.position
             )
         }
         // A subframe gap still counts as a joined keyframe. Hold the outgoing
@@ -256,7 +350,7 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         // one frame of the untransformed base between the two targets.
         if touchesNextClip(after: index) {
             return Self.layoutSample(
-                for: clip.target,
+                for: clipTarget,
                 viewport: anchorViewport,
                 framing: .focus
             )
@@ -266,7 +360,8 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             base: base,
             time: time,
             motion: motion,
-            anchorViewport: anchorViewport
+            anchorViewport: anchorViewport,
+            automaticFocus: automaticFocus
         ) {
             return falling
         }
@@ -277,7 +372,7 @@ public struct ScreenMotionTrack: Equatable, Sendable {
                 framing: .placement
             )
             : Self.layoutSample(
-                for: clip.target,
+                for: clipTarget,
                 viewport: anchorViewport,
                 framing: .focus
             )
@@ -289,7 +384,9 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         at time: TimeInterval,
         base: ScreenMotionState,
         motion: MotionStyle,
-        anchorViewport: ScreenAnchorViewport?
+        anchorViewport: ScreenAnchorViewport?,
+        automaticFocus: NormalizedPoint? = nil,
+        inheritedAutomaticFocus: NormalizedPoint? = nil
     ) -> ScreenMotionSample {
         var inherited = base
         var inheritedFraming = ScreenMotionFraming.placement
@@ -305,7 +402,8 @@ public struct ScreenMotionTrack: Equatable, Sendable {
                        base: base,
                        time: time,
                        motion: motion,
-                       anchorViewport: anchorViewport
+                       anchorViewport: anchorViewport,
+                       automaticFocus: automaticFocus
                    ) {
                     return falling
                 }
@@ -315,12 +413,13 @@ public struct ScreenMotionTrack: Equatable, Sendable {
                     framing: inheritedFraming
                 )
             }
+            let clipTarget = clip.resolvedTarget(automaticFocus: automaticFocus)
             if time < clip.timing.endTime {
                 // 进入过渡按 leadInDuration 插值，之后到 endTime 保持目标
                 let leadIn = min(clip.timing.leadInDuration, clip.timing.duration)
                 guard leadIn > 0.000_1 else {
                     return Self.layoutSample(
-                        for: clip.target,
+                        for: clipTarget,
                         viewport: anchorViewport,
                         framing: .focus
                     )
@@ -336,13 +435,13 @@ public struct ScreenMotionTrack: Equatable, Sendable {
                 )
                 return Self.interpolateLayout(
                     from: inherited,
-                    to: clip.target,
+                    to: clipTarget,
                     progress: progress,
                     anchorViewport: anchorViewport,
                     fromFraming: inheritedFraming,
                     toFraming: .focus,
                     inheritedProjectionAnchor: inheritedFraming == .focus ? inherited.position : nil,
-                    projectionAnchor: clip.target.position
+                    projectionAnchor: clipTarget.position
                 )
             }
             let touchesNext = touchesNextClip(after: index)
@@ -350,7 +449,9 @@ public struct ScreenMotionTrack: Equatable, Sendable {
                 inherited = base
                 inheritedFraming = .placement
             } else {
-                inherited = clip.target
+                inherited = clip.resolvedTarget(
+                    automaticFocus: touchesNext ? inheritedAutomaticFocus : automaticFocus
+                )
                 inheritedFraming = .focus
             }
             previousIndex = index
@@ -361,7 +462,8 @@ public struct ScreenMotionTrack: Equatable, Sendable {
                base: base,
                time: time,
                motion: motion,
-               anchorViewport: anchorViewport
+               anchorViewport: anchorViewport,
+               automaticFocus: automaticFocus
            ) {
             return falling
         }
@@ -412,7 +514,8 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         base: ScreenMotionState,
         time: TimeInterval,
         motion: MotionStyle,
-        anchorViewport: ScreenAnchorViewport? = nil
+        anchorViewport: ScreenAnchorViewport? = nil,
+        automaticFocus: NormalizedPoint? = nil
     ) -> ScreenMotionSample? {
         let clip = clips[index]
         guard clip.timing.returnDuration > 0.000_1 else { return nil }
@@ -429,14 +532,15 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             customCurve: clip.timing.customCurve,
             motion: motion
         )
+        let resolvedFrom = clip.resolvedTarget(automaticFocus: automaticFocus)
         return Self.interpolateLayout(
-            from: clip.target,
+            from: resolvedFrom,
             to: base,
             progress: progress,
             anchorViewport: anchorViewport,
             fromFraming: .focus,
             toFraming: .placement,
-            projectionAnchor: clip.target.position
+            projectionAnchor: resolvedFrom.position
         )
     }
 

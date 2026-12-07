@@ -154,6 +154,8 @@ public enum CompositionSceneEvaluator {
         automaticZoomFocus: NormalizedPoint? = nil,
         inheritedAutomaticZoomFocus: NormalizedPoint? = nil,
         reanchorAutomaticEntry: Bool = false,
+        automaticScreenMotionFocus: NormalizedPoint? = nil,
+        inheritedAutomaticScreenMotionFocus: NormalizedPoint? = nil,
         zoomTrack: ZoomAnimationTrack? = nil,
         screenMotionTrack: ScreenMotionTrack? = nil,
         cameraMotionTrack: CameraMotionTrack? = nil,
@@ -215,7 +217,9 @@ public enum CompositionSceneEvaluator {
                 decorationRightAtScaleOne: decorationInsetsAtScaleOne.right,
                 decorationBottomAtScaleOne: decorationInsetsAtScaleOne.bottom,
                 decorationLeftAtScaleOne: decorationInsetsAtScaleOne.left
-            )
+            ),
+            automaticFocus: automaticScreenMotionFocus,
+            inheritedAutomaticFocus: inheritedAutomaticScreenMotionFocus
         )
         let screenMotion = screenMotionSample.state
         let manualScale = min(max(screenMotion.scale, 0.2), 4)

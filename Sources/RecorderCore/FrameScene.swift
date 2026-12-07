@@ -213,6 +213,9 @@ public struct FrameScreenScene: Equatable, Sendable {
     public var mosaics: [FrameMosaicScene]
     public var focusEffect: FrameFocusScene?
     public var opacity: Double
+    /// Normalized pivot point in `finalRect` used for 3D perspective rotation
+    /// and on-canvas anchor editing.
+    public var projectionAnchor: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.5)
     /// EDT-054: an inserted video fills the screen frame (cover), since its
     /// aspect differs from the recording the frame is shaped for.
     public var fillsFrame = false
@@ -853,6 +856,25 @@ public enum FrameSceneEvaluator {
                     motion: project.motion
                 ) ?? previous.focus
             }
+        let activeScreenMotionClip = resolvedScreenTrack.activeClip(at: sampleTime)
+        let automaticScreenMotionFocus: NormalizedPoint? = activeScreenMotionClip.flatMap { clip in
+            guard clip.origin == .automatic else { return nil }
+            return pointerTrack?.automaticCameraFocus(
+                at: sampleTime,
+                clip: clip.automaticFocusProxyClip(),
+                motion: project.motion
+            ) ?? clip.target.position
+        }
+        let inheritedAutomaticScreenMotionFocus: NormalizedPoint? = activeScreenMotionClip
+            .flatMap { resolvedScreenTrack.adjacentPreviousClip(to: $0) }
+            .flatMap { previous in
+                guard previous.origin == .automatic else { return nil }
+                return pointerTrack?.automaticCameraFocus(
+                    at: max(previous.timing.startTime, previous.timing.endTime.nextDown),
+                    clip: previous.automaticFocusProxyClip(),
+                    motion: project.motion
+                ) ?? previous.target.position
+            }
         let styleScale = CompositionSceneEvaluator.canonicalStyleScale(
             canvasWidth: width,
             canvasHeight: height
@@ -869,6 +891,8 @@ public enum FrameSceneEvaluator {
             automaticZoomFocus: automaticCameraPosition,
             inheritedAutomaticZoomFocus: inheritedAutomaticCameraPosition,
             reanchorAutomaticEntry: reanchorsAtCut,
+            automaticScreenMotionFocus: automaticScreenMotionFocus,
+            inheritedAutomaticScreenMotionFocus: inheritedAutomaticScreenMotionFocus,
             zoomTrack: resolvedZoomTrack,
             screenMotionTrack: resolvedScreenTrack,
             cameraMotionTrack: cameraMotionTrack,
@@ -989,6 +1013,7 @@ public enum FrameSceneEvaluator {
             ),
             opacity: screenOpening.opacity
         )
+        screen.projectionAnchor = screenGeometry.projectionAnchor
         if let geometrySourceAspectRatio, abs(geometrySourceAspectRatio - sourceAspectRatio) > 0.000_001 {
             let crop = project.canvas.crop.clamped()
             screen.contentAspectRatio = sourceAspectRatio * crop.width / crop.height

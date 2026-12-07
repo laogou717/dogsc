@@ -337,6 +337,30 @@ extension EditorInspectorView {
         )
     }
 
+    func screenMotionOriginBinding(_ id: UUID) -> Binding<ZoomKeyframeOrigin> {
+        Binding<ZoomKeyframeOrigin>(
+            get: {
+                editorStore.previewProject.timeline.screenMotionClips
+                    .first(where: { $0.id == id })?.origin ?? .manual
+            },
+            set: { value in
+                guard let index = editorStore.project.timeline.screenMotionClips.firstIndex(where: { $0.id == id }),
+                      editorStore.project.timeline.screenMotionClips[index].origin != value
+                else { return }
+                var updated = editorStore.project
+                updated.timeline.screenMotionClips[index].origin = value
+                do {
+                    try editorStore.replaceProject(
+                        with: updated,
+                        actionName: value == .automatic ? "切换屏幕 3D 为自动跟随" : "切换屏幕 3D 为手动定位"
+                    )
+                } catch {
+                    onError(error.localizedDescription)
+                }
+            }
+        )
+    }
+
     func zoomAnimationTransitionDurationBinding(_ index: Int, entering: Bool) -> Binding<Double> {
         let id = editorStore.previewProject.zoomAnimations.indices.contains(index)
             ? editorStore.previewProject.zoomAnimations[index].id

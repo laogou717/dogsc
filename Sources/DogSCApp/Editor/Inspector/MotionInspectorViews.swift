@@ -59,39 +59,131 @@ struct MotionInspectorScopeHeader: View {
 
 // MARK: - Screen motion
 
-struct ScreenMotionTargetInspector: View {
+struct ScreenMotionTargetInspector<ModeSelector: View>: View {
     @ObservedObject var editorStore: EditorStore
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
+    let mediaSession: EditorMediaSession
+    let playbackController: EditorPlaybackController
+    let sourcePixelSize: CGSize
+    let hasPointerEvents: Bool
     let clipID: UUID
     let onError: (String) -> Void
+    @ViewBuilder let motionTypeSelector: () -> ModeSelector
 
-    init(editorStore: EditorStore, clipID: UUID, onError: @escaping (String) -> Void) {
+    init(
+        editorStore: EditorStore,
+        mediaSession: EditorMediaSession,
+        playbackController: EditorPlaybackController,
+        sourcePixelSize: CGSize,
+        hasPointerEvents: Bool,
+        clipID: UUID,
+        onError: @escaping (String) -> Void,
+        @ViewBuilder motionTypeSelector: @escaping () -> ModeSelector
+    ) {
         _editorStore = ObservedObject(wrappedValue: editorStore)
         _timelinePreview = ObservedObject(wrappedValue: editorStore.timelinePreview)
+        self.mediaSession = mediaSession
+        self.playbackController = playbackController
+        self.sourcePixelSize = sourcePixelSize
+        self.hasPointerEvents = hasPointerEvents
         self.clipID = clipID
         self.onError = onError
+        self.motionTypeSelector = motionTypeSelector
     }
 
     private var clip: ScreenMotionClip? {
         editorStore.previewProject.timeline.screenMotionClips.first { $0.id == clipID }
     }
 
+    private func focusSampleTime(for clip: ScreenMotionClip) -> TimeInterval {
+        let time = playbackController.outputTime
+        if time >= clip.timing.startTime && time < clip.timing.effectEndTime {
+            return time
+        }
+        return clip.timing.startTime
+    }
+
+    private func displayedFocusBinding(for clip: ScreenMotionClip) -> Binding<NormalizedPoint> {
+        Binding(
+            get: {
+                guard let current = self.clip else { return clip.target.position }
+                if current.origin == .automatic,
+                   let pointer = mediaSession.mediaPlan?.pointer {
+                    let sampleTime = focusSampleTime(for: current)
+                    return pointer.automaticCameraFocus(
+                        at: sampleTime,
+                        clip: current.automaticFocusProxyClip(),
+                        motion: editorStore.sceneEditingPreviewProject.motion
+                    )
+                }
+                return current.target.position
+            },
+            set: { point in
+                updateDraft {
+                    $0.origin = .manual
+                    $0.target.position = point
+                }
+            }
+        )
+    }
+
+    private var dynamicTiltBinding: Binding<Bool> {
+        Binding(
+            get: { clip?.dynamicTilt ?? false },
+            set: { enabled in
+                guard let index = editorStore.project.timeline.screenMotionClips.firstIndex(where: { $0.id == clipID }),
+                      editorStore.project.timeline.screenMotionClips[index].dynamicTilt != enabled
+                else { return }
+                var updated = editorStore.project
+                updated.timeline.screenMotionClips[index].dynamicTilt = enabled
+                do {
+                    try editorStore.replaceProject(with: updated, actionName: "切换屏幕 3D 随动倾斜")
+                } catch {
+                    onError(error.localizedDescription)
+                }
+            }
+        )
+    }
+
     var body: some View {
         if let clip {
-            VStack(alignment: .leading, spacing: 13) {
-                EditorInspectorSection("构图") {
-                    EditorPositionPad(
-                        title: "缩放锚点",
-                        detail: "放大时画面向锚点的反方向展开；缩小时会向锚点收拢，因此 1× 两侧的移动方向会自然相反。",
-                        point: clip.target.position,
-                        onChanged: { point in
-                            updateDraft { $0.target.position = point }
-                        },
-                        onEnded: { commitDraft(actionName: "调整屏幕 3D 位置") },
-                        onCancelled: { editorStore.cancelInteraction() },
-                        onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 位置") }
+            VStack(alignment: .leading, spacing: 14) {
+                ZoomFocusMap(
+                    mediaSession: mediaSession,
+                    outputTime: focusSampleTime(for: clip),
+                    sourcePixelSize: sourcePixelSize,
+                    focus: displayedFocusBinding(for: clip),
+                    refreshesDuringPlayback: clip.origin == .automatic,
+                    isPlaying: playbackController.isPlaying,
+                    onEditingChanged: { editing in
+                        if !editing {
+                            commitDraft(actionName: "调整屏幕 3D 锚点")
+                        }
+                    },
+                    onEditingCancelled: { editorStore.cancelInteraction() },
+                    onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 锚点") }
+                )
+
+                if clip.origin == .automatic {
+                    EditorInfoNote(
+                        systemImage: "cursorarrow.motionlines",
+                        lines: [
+                            appLocalized(
+                                hasPointerEvents
+                                    ? "录制鼠标位置 · 拖动焦点切换为手动定位"
+                                    : "当前录制没有鼠标轨迹 · 保持固定锚点"
+                            )
+                        ]
                     )
 
+                    EditorToggle(isOn: dynamicTiltBinding, title: "姿态随焦点微倾")
+                        .disabled(!hasPointerEvents)
+                        .help(appLocalized("开启后，3D 倾斜角度会随鼠标焦点轻微摆动"))
+                }
+
+                motionTypeSelector()
+
+                EditorInspectorSection("构图") {
                     MotionValueSlider(
                         title: "目标大小",
                         value: clip.target.scale,

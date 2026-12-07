@@ -1892,6 +1892,14 @@ struct EditorInspectorView: View, Equatable {
                         selection: zoomAnimationOriginBinding(index)
                     )
                 }
+            } else if motionInspectorMode == .screen3D,
+                      case let .screenMotion(id) = editorStore.selection,
+                      editorStore.previewProject.timeline.screenMotionClips.contains(where: { $0.id == id }) {
+                EditorSegmentedControl(
+                    options: [ZoomKeyframeOrigin.automatic, .manual],
+                    title: { $0 == .automatic ? "自动跟随" : "手动定位" },
+                    selection: screenMotionOriginBinding(id)
+                )
             } else {
                 motionTypeSelector
             }
@@ -1901,8 +1909,13 @@ struct EditorInspectorView: View, Equatable {
             } else if case let .screenMotion(id) = editorStore.selection {
                 ScreenMotionTargetInspector(
                     editorStore: editorStore,
+                    mediaSession: mediaSession,
+                    playbackController: playbackController,
+                    sourcePixelSize: sourcePixelSize,
+                    hasPointerEvents: projectHasPointerEvents,
                     clipID: id,
-                    onError: onError
+                    onError: onError,
+                    motionTypeSelector: { motionTypeSelector }
                 )
             } else {
                 EditorScreenMotionStage(

@@ -25,6 +25,12 @@ extension CanvasPreview {
         let selection = scope.selection ?? .screen
         let chrome = canvasObjectChrome(for: selection, isSelected: true)
         let isResizing = screenScaleOrigin != nil
+        let motionClip: ScreenMotionClip? = if case let .screen(.motion(id)) = scope {
+            project.timeline.screenMotionClips.first(where: { $0.id == id })
+        } else {
+            nil
+        }
+        let tiltsBodyOnDrag = motionClip != nil && motionClip?.focusEffect == nil
 
         return ZStack(alignment: .topLeading) {
             if let screenDragPreviewImage {
@@ -49,75 +55,108 @@ extension CanvasPreview {
                 }
                 .shadow(color: chrome.glowColor, radius: chrome.glowRadius)
                 .animation(.easeOut(duration: 0.18), value: chrome.phase)
+                .editorCursor(tiltsBodyOnDrag ? (screenTiltOrigin == nil ? .openHand : .closedHand) : .arrow)
                 .gesture(
                     DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
-                EditorDragFrameCoalescer.shared.submit {
-                            if screenDragOrigin == nil {
-                                guard beginSceneCanvasInteraction(
-                                    scope: scope,
-                                    operation: .move
-                                ) else { return }
-                                screenDragOrigin = contentPosition
-                                screenDragScope = scope
-                                screenDragPreviewImage = pausedScreenDragImage(
-                                    scope: scope,
-                                    scene: scene,
-                                    canvasSize: canvasSize
-                                )
-                                screenCompositorSuppressed = screenDragPreviewImage != nil
-                                // 摄像头也改由覆盖层绘制（位于屏幕预览之上），
-                                // 否则屏幕预览会盖住合成帧里的摄像头，层级错乱。
-                                if screenCompositorSuppressed {
-                                    cameraDragPreviewImage = pausedCameraDragImage(
+                            EditorDragFrameCoalescer.shared.submit {
+                                if tiltsBodyOnDrag, let clip = motionClip {
+                                    if screenTiltOrigin == nil {
+                                        editorStore.cancelInteraction()
+                                        editorStore.beginInteraction(
+                                            tool: .editScreenMotion,
+                                            selection: .screenMotion(clip.id)
+                                        )
+                                        screenTiltOrigin = (clip.id, clip.target.rotationX, clip.target.rotationY)
+                                    }
+                                    guard let origin = screenTiltOrigin else { return }
+                                    let x = min(
+                                        max(origin.x - Double(value.translation.height) * EditorTiltPad.dragGain,
+                                            -EditorTiltPad.maximumX),
+                                        EditorTiltPad.maximumX
+                                    )
+                                    let y = min(
+                                        max(origin.y + Double(value.translation.width) * EditorTiltPad.dragGain,
+                                            -EditorTiltPad.maximumY),
+                                        EditorTiltPad.maximumY
+                                    )
+                                    editorStore.updateInteraction { project in
+                                        guard let index = project.timeline.screenMotionClips.firstIndex(where: { $0.id == origin.id }) else { return }
+                                        project.timeline.screenMotionClips[index].target.rotationX = x
+                                        project.timeline.screenMotionClips[index].target.rotationY = y
+                                    }
+                                    return
+                                }
+                                if screenDragOrigin == nil {
+                                    guard beginSceneCanvasInteraction(
+                                        scope: scope,
+                                        operation: .move
+                                    ) else { return }
+                                    screenDragOrigin = contentPosition
+                                    screenDragScope = scope
+                                    screenDragPreviewImage = pausedScreenDragImage(
+                                        scope: scope,
+                                        scene: scene,
                                         canvasSize: canvasSize
                                     )
-                                    cameraCompositorSuppressed = cameraDragPreviewImage != nil
+                                    screenCompositorSuppressed = screenDragPreviewImage != nil
+                                    // 摄像头也改由覆盖层绘制（位于屏幕预览之上），
+                                    // 否则屏幕预览会盖住合成帧里的摄像头，层级错乱。
+                                    if screenCompositorSuppressed {
+                                        cameraDragPreviewImage = pausedCameraDragImage(
+                                            canvasSize: canvasSize
+                                        )
+                                        cameraCompositorSuppressed = cameraDragPreviewImage != nil
+                                    }
                                 }
-                            }
-                            guard let origin = screenDragOrigin,
-                                  let interactionScope = screenDragScope else { return }
-                            // 与 CompositionScene 统一语义（内容的几分之几对齐画布
-                            // 的几分之几）配套：像素位移按 offset 对 pos 的导数
-                            // （画布尺寸 − 内容尺寸）换算；放大时为负值——抓取内容
-                            // 右拖等于可见区域左移，始终跟手。
-                            let xTravel = abs(canvasSize.width - CGFloat(scene.baseRect.width)) < 1
-                                ? 1
-                                : canvasSize.width - CGFloat(scene.baseRect.width)
-                            let yTravel = abs(canvasSize.height - CGFloat(scene.baseRect.height)) < 1
-                                ? 1
-                                : canvasSize.height - CGFloat(scene.baseRect.height)
-                            let proposed = NormalizedPoint(
-                                x: min(max(origin.x + Double(value.translation.width / xTravel), 0), 1),
-                                y: min(max(origin.y + Double(value.translation.height / yTravel), 0), 1)
-                            )
-                            // 屏幕素材吸附画布中心
-                            let snapped = CanvasSnapMath.snapped(
-                                proposed,
-                                anchorsX: [0.5],
-                                anchorsY: [0.5],
-                                thresholdX: CanvasSnapMath.normalizedThreshold(
-                                    along: xTravel
-                                ),
-                                thresholdY: CanvasSnapMath.normalizedThreshold(
-                                    along: yTravel
+                                guard let origin = screenDragOrigin,
+                                      let interactionScope = screenDragScope else { return }
+                                // 与 CompositionScene 统一语义（内容的几分之几对齐画布
+                                // 的几分之几）配套：像素位移按 offset 对 pos 的导数
+                                // （画布尺寸 − 内容尺寸）换算；放大时为负值——抓取内容
+                                // 右拖等于可见区域左移，始终跟手。
+                                let xTravel = abs(canvasSize.width - CGFloat(scene.baseRect.width)) < 1
+                                    ? 1
+                                    : canvasSize.width - CGFloat(scene.baseRect.width)
+                                let yTravel = abs(canvasSize.height - CGFloat(scene.baseRect.height)) < 1
+                                    ? 1
+                                    : canvasSize.height - CGFloat(scene.baseRect.height)
+                                let proposed = NormalizedPoint(
+                                    x: min(max(origin.x + Double(value.translation.width / xTravel), 0), 1),
+                                    y: min(max(origin.y + Double(value.translation.height / yTravel), 0), 1)
                                 )
-                            )
-                            canvasSnapGuideX = snapped.guideX
-                            canvasSnapGuideY = snapped.guideY
-                            editorStore.updateCanvasPosition(
-                                snapped.point,
-                                scope: interactionScope
-                            )
+                                // 屏幕素材吸附画布中心
+                                let snapped = CanvasSnapMath.snapped(
+                                    proposed,
+                                    anchorsX: [0.5],
+                                    anchorsY: [0.5],
+                                    thresholdX: CanvasSnapMath.normalizedThreshold(
+                                        along: xTravel
+                                    ),
+                                    thresholdY: CanvasSnapMath.normalizedThreshold(
+                                        along: yTravel
+                                    )
+                                )
+                                canvasSnapGuideX = snapped.guideX
+                                canvasSnapGuideY = snapped.guideY
+                                editorStore.updateCanvasPosition(
+                                    snapped.point,
+                                    scope: interactionScope
+                                )
+                            }
                         }
-}
                         .onEnded { _ in
-                EditorDragFrameCoalescer.shared.flush()
+                            EditorDragFrameCoalescer.shared.flush()
+                            if screenTiltOrigin != nil {
+                                commitCanvasInteraction(actionName: "调整屏幕 3D 倾斜")
+                                screenTiltOrigin = nil
+                                return
+                            }
                             if screenDragOrigin != nil {
                                 commitCanvasInteraction(
                                     actionName: scope == .screen(.base)
                                         ? "移动屏幕素材"
-                                        : "调整屏幕 3D 位置"
+                                        : "调整屏幕 3D 锚点"
                                 )
                             }
                             screenDragOrigin = nil
@@ -134,7 +173,7 @@ extension CanvasPreview {
                     updateCanvasHover(selection, hovering: $0)
                 }
                 .accessibilityLabel("屏幕素材")
-                .accessibilityHint("拖动以移动素材")
+                .accessibilityHint(tiltsBodyOnDrag ? "拖动以调整 3D 倾斜" : "拖动以移动素材")
                 .accessibilityValue(
                     String(
                         format: appLocalized("水平 %ld%%，垂直 %ld%%"),
@@ -219,76 +258,135 @@ extension CanvasPreview {
                 .accessibilityHidden(true)
 
             // Linear-focus clips keep their own centre handle instead.
-            if case let .screen(.motion(id)) = scope,
-               project.timeline.screenMotionClips.first(where: { $0.id == id })?.focusEffect == nil {
-                screenTiltGizmo(clipID: id, quad: quad)
+            if let clip = motionClip, clip.focusEffect == nil {
+                screenAnchorGizmo(clip: clip, scene: scene, canvasSize: canvasSize, scope: scope)
             }
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
     }
 
-    /// 屏幕 3D · 选中后: a round handle in the middle of the projected screen.
-    /// Drag it to tilt (up/down = X, left/right = Y); the frame follows in
-    /// perspective. The float bar above offers the four presets.
-    func screenTiltGizmo(clipID: UUID, quad: ProjectedScreenQuad) -> some View {
-        let center = CGPoint(
-            x: CGFloat(quad.corners.map(\.x).reduce(0, +) / 4),
-            y: CGFloat(quad.corners.map(\.y).reduce(0, +) / 4)
+    /// Projected 3D anchor puck right on the screen surface. Dragging the puck
+    /// moves the 3D focus/anchor 1:1 under the pointer (auto-switching from
+    /// `.automatic` to `.manual`), while dragging anywhere else on the screen
+    /// tilts the 3D posture without competing handles.
+    func screenAnchorGizmo(
+        clip: ScreenMotionClip,
+        scene: FrameScreenScene,
+        canvasSize: CGSize,
+        scope: EditorCanvasEditScope
+    ) -> some View {
+        let rawX = scene.finalRect.x + scene.finalRect.width * scene.projectionAnchor.x
+        let rawY = scene.finalRect.y + scene.finalRect.height * scene.projectionAnchor.y
+        let anchorPoint = CGPoint(
+            x: min(max(CGFloat(rawX), 14), max(canvasSize.width - 14, 14)),
+            y: min(max(CGFloat(rawY), 14), max(canvasSize.height - 14, 14))
         )
-        let active = screenTiltOrigin != nil || isScreenTiltGizmoHovered
+        let isDraggingAnchor = screenDragOrigin != nil && screenDragScope == scope
+        let active = isDraggingAnchor || isScreenTiltGizmoHovered
+        let isAutomatic = clip.origin == .automatic && !isDraggingAnchor
+
         return ZStack {
-            Circle()
-                .fill(Color.black.opacity(active ? 0.08 : 0.001))
-            Circle()
-                .strokeBorder(EditorTheme.accent.opacity(0.85),
-                              style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                .shadow(color: .black.opacity(0.25), radius: 1)
-            Circle()
-                .fill(EditorTheme.accent)
-                .frame(width: 10, height: 10)
-                .overlay(Circle().strokeBorder(Color.white, lineWidth: 2).padding(-2))
-                .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
+            if isDraggingAnchor {
+                Path { path in
+                    path.move(to: CGPoint(x: anchorPoint.x, y: 0))
+                    path.addLine(to: CGPoint(x: anchorPoint.x, y: canvasSize.height))
+                    path.move(to: CGPoint(x: 0, y: anchorPoint.y))
+                    path.addLine(to: CGPoint(x: canvasSize.width, y: anchorPoint.y))
+                }
+                .stroke(
+                    EditorTheme.accent.opacity(0.45),
+                    style: StrokeStyle(lineWidth: 0.75, dash: [3, 3])
+                )
+                .allowsHitTesting(false)
+            }
+
+            ZStack {
+                Circle()
+                    .fill(.white)
+                    .overlay {
+                        Circle().strokeBorder(
+                            active || isAutomatic ? EditorTheme.accent.opacity(0.85) : Color.black.opacity(0.14),
+                            lineWidth: active ? 1.5 : 0.75
+                        )
+                    }
+                    .shadow(color: .black.opacity(0.22), radius: 1, y: 0.5)
+                    .shadow(color: .black.opacity(0.24), radius: 5, y: 2)
+                    .frame(width: 24, height: 24)
+                Circle()
+                    .fill(active || isAutomatic ? EditorTheme.accent : Color(white: 0.14))
+                    .frame(width: 8, height: 8)
+            }
+            .frame(width: 38, height: 38)
+            .contentShape(Circle())
+            .scaleEffect(isDraggingAnchor ? 1.12 : active ? 1.05 : 1)
+            .animation(SpringMotion.micro, value: active)
+            .position(anchorPoint)
+            .onHover { isScreenTiltGizmoHovered = $0 }
+            .editorCursor(isDraggingAnchor ? .closedHand : .pointingHand)
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        EditorDragFrameCoalescer.shared.submit {
+                            if screenDragOrigin == nil {
+                                editorStore.cancelInteraction()
+                                editorStore.beginInteraction(
+                                    tool: .editScreenMotion,
+                                    selection: .screenMotion(clip.id)
+                                )
+                                screenDragOrigin = scene.projectionAnchor
+                                screenDragScope = scope
+                            }
+                            guard let origin = screenDragOrigin else { return }
+                            let currentClip = project.timeline.screenMotionClips.first(where: { $0.id == clip.id }) ?? clip
+                            let recenter = min(max((currentClip.target.scale - 1) / 2, 0), 1) * 0.62
+                            let travelX = max((1 - recenter) * Double(canvasSize.width), 40)
+                            let travelY = max((1 - recenter) * Double(canvasSize.height), 40)
+                            let proposed = NormalizedPoint(
+                                x: min(max(origin.x + Double(value.translation.width) / travelX, 0), 1),
+                                y: min(max(origin.y + Double(value.translation.height) / travelY, 0), 1)
+                            )
+                            let snapped = CanvasSnapMath.snapped(
+                                proposed,
+                                anchorsX: [0.5],
+                                anchorsY: [0.5],
+                                thresholdX: CanvasSnapMath.normalizedThreshold(along: CGFloat(travelX)),
+                                thresholdY: CanvasSnapMath.normalizedThreshold(along: CGFloat(travelY))
+                            )
+                            canvasSnapGuideX = snapped.guideX
+                            canvasSnapGuideY = snapped.guideY
+                            editorStore.updateInteraction { project in
+                                guard let index = project.timeline.screenMotionClips.firstIndex(where: { $0.id == clip.id }) else { return }
+                                project.timeline.screenMotionClips[index].origin = .manual
+                                project.timeline.screenMotionClips[index].target.position = snapped.point
+                            }
+                        }
+                    }
+                    .onEnded { _ in
+                        EditorDragFrameCoalescer.shared.flush()
+                        if screenDragOrigin != nil {
+                            commitCanvasInteraction(actionName: "调整屏幕 3D 锚点")
+                        }
+                        screenDragOrigin = nil
+                        screenDragScope = nil
+                        canvasSnapGuideX = nil
+                        canvasSnapGuideY = nil
+                    }
+            )
+            .onTapGesture(count: 2) {
+                var updated = editorStore.project
+                guard let index = updated.timeline.screenMotionClips.firstIndex(where: { $0.id == clip.id }) else { return }
+                updated.timeline.screenMotionClips[index].origin = .manual
+                updated.timeline.screenMotionClips[index].target.position = NormalizedPoint(x: 0.5, y: 0.5)
+                do {
+                    try editorStore.replaceProject(with: updated, actionName: "居中屏幕 3D 锚点")
+                } catch {
+                    onError(error.localizedDescription)
+                }
+            }
+            .help(appLocalized(isAutomatic ? "自动跟随锚点 · 拖动切换手动定位，双击居中" : "拖动调整 3D 缩放锚点，双击居中"))
+            .accessibilityLabel(appLocalized("3D 缩放锚点"))
+            .accessibilityHint(appLocalized("拖动调整 3D 缩放锚点"))
         }
-        .frame(width: 44, height: 44)
-        .contentShape(Circle())
-        .scaleEffect(screenTiltOrigin != nil ? 1.06 : 1)
-        .animation(SpringMotion.micro, value: active)
-        .position(center)
-        .onHover { isScreenTiltGizmoHovered = $0 }
-        .editorCursor(screenTiltOrigin == nil ? .openHand : .closedHand)
-        .highPriorityGesture(
-            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { value in
-                    EditorDragFrameCoalescer.shared.submit {
-                        if screenTiltOrigin == nil {
-                            guard let clip = project.timeline.screenMotionClips.first(where: { $0.id == clipID }) else { return }
-                            editorStore.cancelInteraction()
-                            editorStore.beginInteraction(tool: .editScreenMotion, selection: .screenMotion(clipID))
-                            screenTiltOrigin = (clipID, clip.target.rotationX, clip.target.rotationY)
-                        }
-                        guard let origin = screenTiltOrigin else { return }
-                        let x = min(max(origin.x - Double(value.translation.height) * EditorTiltPad.dragGain,
-                                        -EditorTiltPad.maximumX), EditorTiltPad.maximumX)
-                        let y = min(max(origin.y + Double(value.translation.width) * EditorTiltPad.dragGain,
-                                        -EditorTiltPad.maximumY), EditorTiltPad.maximumY)
-                        editorStore.updateInteraction { project in
-                            guard let index = project.timeline.screenMotionClips.firstIndex(where: { $0.id == origin.id }) else { return }
-                            project.timeline.screenMotionClips[index].target.rotationX = x
-                            project.timeline.screenMotionClips[index].target.rotationY = y
-                        }
-                    }
-                }
-                .onEnded { _ in
-                    EditorDragFrameCoalescer.shared.flush()
-                    if screenTiltOrigin != nil {
-                        commitCanvasInteraction(actionName: "调整屏幕 3D 倾斜")
-                    }
-                    screenTiltOrigin = nil
-                }
-        )
-        .help(appLocalized("拖动倾斜"))
-        .accessibilityLabel(appLocalized("3D 姿态"))
-        .accessibilityHint(appLocalized("拖动倾斜"))
     }
 
     @ViewBuilder

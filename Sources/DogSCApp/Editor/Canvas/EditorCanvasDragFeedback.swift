@@ -94,6 +94,19 @@ extension CanvasPreview {
             let scope = EditorCanvasEditScope(selection: selection)
             guard let position = scope.position(in: preview),
                   let scale = scope.scale(in: preview) else { return nil }
+            if let screenTiltOrigin,
+               let clip = preview.timeline.screenMotionClips.first(where: { $0.id == screenTiltOrigin.id }) {
+                return CanvasManipulationReadout(
+                    systemImage: "move.3d",
+                    title: "3D 倾斜",
+                    value: String(
+                        format: "X %@ · Y %@",
+                        EditorSliderValueFormat.compact(clip.target.rotationX, unit: "°", digits: 1),
+                        EditorSliderValueFormat.compact(clip.target.rotationY, unit: "°", digits: 1)
+                    ),
+                    objectY: position.y
+                )
+            }
             if screenScaleOrigin != nil {
                 return CanvasManipulationReadout(
                     systemImage: "arrow.up.left.and.arrow.down.right",
@@ -104,7 +117,7 @@ extension CanvasPreview {
             }
             return normalizedPositionReadout(
                 systemImage: "rectangle.on.rectangle",
-                title: "屏幕位置",
+                title: selection == .screen ? "屏幕位置" : "缩放锚点",
                 position: position
             )
 
