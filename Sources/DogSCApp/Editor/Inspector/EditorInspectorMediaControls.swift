@@ -366,16 +366,55 @@ extension EditorInspectorView {
                     "蒙版内取景",
                     detail: "\(EditorSliderValueFormat.multiplier.text(for: editorStore.sceneEditingPreviewProject.camera.contentScale)) · \(Int((editorStore.sceneEditingPreviewProject.camera.contentPosition.x * 100).rounded())), \(Int((editorStore.sceneEditingPreviewProject.camera.contentPosition.y * 100).rounded()))"
                 ) {
+                    let previewCamera = editorStore.sceneEditingPreviewProject.camera
+                    let currentSourceID = mediaSession.sourceID(at: playbackTime)
+                    let cameraSourceSize = currentSourceID
+                        .flatMap { mediaSession.prepared?.recordingGeometry[$0] }
+                        .flatMap { $0.cameraSize ?? (editorStore.previewProject.source(currentSourceID ?? RecordingSource.primaryID)?.capture.source == .cameraOnly ? $0.screenSize : nil) }
+                    let sourceAspect = cameraSourceSize.map { Double($0.width / max($0.height, 1)) } ?? (16.0 / 9.0)
+                    let isCameraOnly = currentSourceID.flatMap { editorStore.previewProject.source($0)?.capture.source == .cameraOnly } ?? false
+                    let framingImage = playbackController.pausedCameraImage ?? (isCameraOnly ? playbackController.pausedScreenImage : nil)
+                    let maskAspect: Double = switch previewCamera.shape {
+                    case .square, .circle: 1.0
+                    case .horizontal: 1.5
+                    case .vertical: 0.72
+                    case .original: sourceAspect
+                    }
+                    let maskCornerFraction: Double = switch previewCamera.shape {
+                    case .circle: 0.5
+                    default: 0.5 * previewCamera.roundness
+                    }
                     VStack(alignment: .leading, spacing: 10) {
-                        EditorTransactionalPositionPad(
+                        EditorMaskFramingPad(
                             editorStore: editorStore,
-                            title: "取景位置",
-                            point: cameraBinding(
+                            previewImage: framingImage,
+                            sourceAspectRatio: sourceAspect,
+                            maskAspectRatio: maskAspect,
+                            maskCornerFraction: maskCornerFraction,
+                            isMirrored: previewCamera.isMirrored,
+                            position: cameraBinding(
                                 \.contentPosition,
                                 actionName: "调整蒙版内取景"
                             ),
+                            scale: cameraBinding(
+                                \.contentScale,
+                                actionName: "调整蒙版内素材缩放"
+                            ),
+                            scaleRange: 1...3,
                             commandScope: .camera,
-                            actionName: "调整蒙版内取景",
+                            positionActionName: "调整蒙版内取景",
+                            scaleActionName: "调整蒙版内素材缩放",
+                            onReset: {
+                                var camera = editorStore.sceneEditingProject.camera
+                                camera.contentPosition = NormalizedPoint(x: 0.5, y: 0.5)
+                                camera.contentScale = 1
+                                performEditorCommand {
+                                    try editorStore.replaceCamera(
+                                        with: camera,
+                                        actionName: "重置蒙版内取景"
+                                    )
+                                }
+                            },
                             onError: onError
                         )
                         sliderRow(
@@ -387,22 +426,6 @@ extension EditorInspectorView {
                             range: 1...3,
                             format: .multiplier
                         )
-                        HStack {
-                            Spacer()
-                            Button("重置取景") {
-                                var camera = editorStore.sceneEditingProject.camera
-                                camera.contentPosition = NormalizedPoint(x: 0.5, y: 0.5)
-                                camera.contentScale = 1
-                                performEditorCommand {
-                                    try editorStore.replaceCamera(
-                                        with: camera,
-                                        actionName: "重置蒙版内取景"
-                                    )
-                                }
-                            }
-                            .buttonStyle(.editorGhost)
-                            .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.compact, style: .continuous))
-                        }
                     }
                 }
 

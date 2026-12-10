@@ -145,6 +145,24 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
         )
     }
 
+    private var paceModeBinding: Binding<MotionPaceMode> {
+        Binding(
+            get: { clip?.paceMode ?? .hold },
+            set: { mode in
+                guard let index = editorStore.project.timeline.screenMotionClips.firstIndex(where: { $0.id == clipID }),
+                      editorStore.project.timeline.screenMotionClips[index].paceMode != mode
+                else { return }
+                var updated = editorStore.project
+                updated.timeline.screenMotionClips[index].paceMode = mode
+                do {
+                    try editorStore.replaceProject(with: updated, actionName: "切换屏幕 3D 推进方式")
+                } catch {
+                    onError(error.localizedDescription)
+                }
+            }
+        )
+    }
+
     var body: some View {
         if let clip {
             VStack(alignment: .leading, spacing: 14) {
@@ -253,10 +271,16 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
                 }
 
                 EditorInspectorSection("动画时间") {
+                    EditorSegmentedControl(
+                        options: MotionPaceMode.allCases,
+                        title: { appLocalized($0.rawValue) },
+                        selection: paceModeBinding
+                    )
                     MotionTimingControls(
                         timing: clip.timing,
                         maximumDuration: maximumDuration,
                         showsHeader: false,
+                        paceMode: clip.paceMode,
                         onDurationChanged: { value in updateDraft { $0.timing.duration = value } },
                         onDurationEnded: { commitDraft(actionName: "调整屏幕 3D 时长") },
                         onDurationCancelled: { editorStore.cancelInteraction() },
@@ -267,8 +291,16 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
                     } },
                         onLeadInEnded: { commitDraft(actionName: "调整屏幕 3D 过渡") },
                         onLeadInCancelled: { editorStore.cancelInteraction() },
+                        onReturnChanged: { value in updateDraft {
+                            $0.timing.returnDuration = value
+                            $0.timing.preferredReturnDuration = value
+                            $0.timing.returnProgressOffset = 0
+                        } },
+                        onReturnEnded: { commitDraft(actionName: "调整屏幕 3D 退场") },
+                        onReturnCancelled: { editorStore.cancelInteraction() },
                         onDurationTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 时长") },
-                        onLeadInTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 过渡") }
+                        onLeadInTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 过渡") },
+                        onReturnTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 退场") }
                     )
                 }
 
@@ -694,14 +726,19 @@ struct MotionTimingControls: View {
     let timing: TransitionTiming
     let maximumDuration: Double
     var showsHeader = true
+    var paceMode: MotionPaceMode = .hold
     let onDurationChanged: @MainActor @Sendable (Double) -> Void
     let onDurationEnded: @MainActor @Sendable () -> Void
     let onDurationCancelled: @MainActor @Sendable () -> Void
     let onLeadInChanged: @MainActor @Sendable (Double) -> Void
     let onLeadInEnded: @MainActor @Sendable () -> Void
     let onLeadInCancelled: @MainActor @Sendable () -> Void
+    var onReturnChanged: (@MainActor @Sendable (Double) -> Void)? = nil
+    var onReturnEnded: (@MainActor @Sendable () -> Void)? = nil
+    var onReturnCancelled: (@MainActor @Sendable () -> Void)? = nil
     var onDurationTextPreviewValidityChanged: @MainActor @Sendable (Bool) -> Void = { _ in }
     var onLeadInTextPreviewValidityChanged: @MainActor @Sendable (Bool) -> Void = { _ in }
+    var onReturnTextPreviewValidityChanged: @MainActor @Sendable (Bool) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -722,18 +759,20 @@ struct MotionTimingControls: View {
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
-            MotionValueSlider(
-                title: "过渡时长",
-                value: min(timing.leadInDuration, timing.duration),
-                range: 0...max(timing.duration, 0),
-                valueText: EditorSliderValueFormat.compact(min(timing.leadInDuration, timing.duration), unit: "s"),
-                formatValue: { EditorSliderValueFormat.compact($0, unit: "s") },
-                inputFormat: .seconds,
-                onChanged: { value in onLeadInChanged(value) },
-                onEditingEnded: { onLeadInEnded() },
-                onEditingCancelled: { onLeadInCancelled() },
-                onTextPreviewValidityChanged: onLeadInTextPreviewValidityChanged
-            )
+            if paceMode == .hold {
+                MotionValueSlider(
+                    title: "过渡时长",
+                    value: min(timing.leadInDuration, timing.duration),
+                    range: 0...max(timing.duration, 0),
+                    valueText: EditorSliderValueFormat.compact(min(timing.leadInDuration, timing.duration), unit: "s"),
+                    formatValue: { EditorSliderValueFormat.compact($0, unit: "s") },
+                    inputFormat: .seconds,
+                    onChanged: { value in onLeadInChanged(value) },
+                    onEditingEnded: { onLeadInEnded() },
+                    onEditingCancelled: { onLeadInCancelled() },
+                    onTextPreviewValidityChanged: onLeadInTextPreviewValidityChanged
+                )
+            }
             MotionValueSlider(
                 title: "时长",
                 value: timing.duration,
@@ -746,7 +785,26 @@ struct MotionTimingControls: View {
                 onEditingCancelled: { onDurationCancelled() },
                 onTextPreviewValidityChanged: onDurationTextPreviewValidityChanged
             )
-            if timing.duration - timing.leadInDuration > 0.01 {
+            if let onReturnChanged, let onReturnEnded, let onReturnCancelled {
+                MotionValueSlider(
+                    title: "退场时长",
+                    value: min(max(timing.returnDuration, 0), 3),
+                    range: 0...3,
+                    valueText: EditorSliderValueFormat.compact(min(max(timing.returnDuration, 0), 3), unit: "s"),
+                    formatValue: { EditorSliderValueFormat.compact($0, unit: "s") },
+                    inputFormat: .seconds,
+                    onChanged: { value in onReturnChanged(value) },
+                    onEditingEnded: { onReturnEnded() },
+                    onEditingCancelled: { onReturnCancelled() },
+                    onTextPreviewValidityChanged: onReturnTextPreviewValidityChanged
+                )
+            }
+            if paceMode == .slowPush {
+                Text(appLocalized("开头自动衔接前段或原始画面，整段缓缓推进至终点（退场设 0s 可保持到结尾）"))
+                    .font(.appUI(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if timing.duration - timing.leadInDuration > 0.01 {
                 Text("过渡完成后保持 \(EditorSliderValueFormat.compact(timing.duration - min(timing.leadInDuration, timing.duration)))s")
                     .font(.appUI(size: 10))
                     .foregroundStyle(.secondary)

@@ -40,13 +40,19 @@ struct EditorZoomEnvelope: View {
 
     private var curveDuration: Double { animation.duration + animation.exitDuration }
     private var effectiveEnter: Double {
+        if animation.paceMode == .slowPush {
+            return animation.duration
+        }
         if animation.enterDuration <= 0.001, track.adjacentPreviousClip(to: animation) != nil {
             return min(editorStore.previewProject.motion.defaultZoomTransitionDuration, animation.duration)
         }
         return animation.enterDuration
     }
     private var visibleNodes: [Node] {
-        animation.exitDuration > 0.001 ? Node.allCases : [.enterEnd, .holdEnd]
+        if animation.paceMode == .slowPush {
+            return animation.exitDuration > 0.001 ? [.holdEnd, .exitEnd] : [.holdEnd]
+        }
+        return animation.exitDuration > 0.001 ? Node.allCases : [.enterEnd, .holdEnd]
     }
 
     var body: some View {
@@ -240,11 +246,16 @@ struct EditorZoomEnvelope: View {
     }
 
     private func axisLabels(plot: CGRect) -> some View {
-        let spans: [(String, CGFloat, CGFloat)] = [
-            ("进入", x(0, plot: plot), x(effectiveEnter, plot: plot)),
-            ("保持", x(effectiveEnter, plot: plot), x(animation.duration, plot: plot)),
-            ("退出", x(animation.duration, plot: plot), x(animation.duration + animation.exitDuration, plot: plot))
-        ]
+        let spans: [(String, CGFloat, CGFloat)] = animation.paceMode == .slowPush
+            ? [
+                ("缓缓推进", x(0, plot: plot), x(animation.duration, plot: plot)),
+                ("退出", x(animation.duration, plot: plot), x(animation.duration + animation.exitDuration, plot: plot)),
+            ]
+            : [
+                ("进入", x(0, plot: plot), x(effectiveEnter, plot: plot)),
+                ("保持", x(effectiveEnter, plot: plot), x(animation.duration, plot: plot)),
+                ("退出", x(animation.duration, plot: plot), x(animation.duration + animation.exitDuration, plot: plot)),
+            ]
         return ZStack(alignment: .topLeading) {
             ForEach([1, 2, 3, 4, 6], id: \.self) { level in
                 Text("\(level)×")

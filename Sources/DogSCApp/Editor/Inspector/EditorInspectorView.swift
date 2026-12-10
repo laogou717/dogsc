@@ -2038,6 +2038,19 @@ struct EditorInspectorView: View, Equatable {
                 motionTypeSelector
 
                 EditorInspectorSection("缩放曲线") {
+                    EditorSegmentedControl(
+                        options: MotionPaceMode.allCases,
+                        title: { appLocalized($0.rawValue) },
+                        selection: Binding(
+                            get: { animation.paceMode },
+                            set: { mode in
+                                guard mode != animation.paceMode else { return }
+                                var changed = animation
+                                changed.paceMode = mode
+                                updateZoomAnimation(changed)
+                            }
+                        )
+                    )
                     EditorZoomEnvelope(
                         editorStore: editorStore,
                         animation: zoomTrack.animations.first(where: { $0.id == animation.id }) ?? animation,
@@ -2050,15 +2063,18 @@ struct EditorInspectorView: View, Equatable {
                     )
                     EditorKnobRow {
                         knob(
-                            "放大比例", label: "放大",
+                            animation.paceMode == .slowPush ? "终点比例" : "放大比例",
+                            label: animation.paceMode == .slowPush ? "终点" : "放大",
                             value: zoomAnimationDoubleBinding(index, keyPath: \.scale),
                             range: 1...6, format: .multiplier
                         )
-                        knob(
-                            "进入时长", label: "进入",
-                            value: zoomAnimationTransitionDurationBinding(index, entering: true),
-                            range: 0...3, format: .seconds
-                        )
+                        if animation.paceMode == .hold {
+                            knob(
+                                "进入时长", label: "进入",
+                                value: zoomAnimationTransitionDurationBinding(index, entering: true),
+                                range: 0...3, format: .seconds
+                            )
+                        }
                         knob(
                             "退出时长", label: "退出",
                             value: zoomAnimationTransitionDurationBinding(index, entering: false),
@@ -2066,6 +2082,17 @@ struct EditorInspectorView: View, Equatable {
                         )
                     }
                     .padding(.top, 4)
+                    if animation.paceMode == .slowPush {
+                        let startScale = zoomTrack.adjacentPreviousClip(to: animation)?.scale ?? 1
+                        Text(String(
+                            format: appLocalized("整段从 %@ 缓缓推进至 %@（退出设 0s 可保持到结尾）"),
+                            EditorSliderValueFormat.multiplier.text(for: startScale),
+                            EditorSliderValueFormat.multiplier.text(for: animation.scale)
+                        ))
+                        .font(.appUI(size: 11))
+                        .foregroundStyle(EditorTheme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
                     zoomTransitionAvailability(animation)
                     Button {
                         applySelectedZoomScaleToAll(animation.scale)

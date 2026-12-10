@@ -545,6 +545,7 @@ extension CanvasPreview {
         let effectivePosition = scope.position(in: interactionSceneProject) ?? interactionSceneProject.camera.position
         let selection = scope.selection ?? .camera
         let isSelected = editorStore.selection == selection
+        let isMaskFraming = isCameraMaskFramingActive && isSelected
         let chrome = canvasObjectChrome(for: selection, isSelected: isSelected)
         let isResizing = cameraSizeOrigin != nil
         let base = min(size.width, size.height)
@@ -562,7 +563,7 @@ extension CanvasPreview {
                 .fill(chrome.fillColor)
             .frame(width: cameraOuterSize.width, height: cameraOuterSize.height)
             .overlay {
-                if let dragPreviewImage {
+                if let dragPreviewImage, !isMaskFraming {
                     // 拖动期间由覆盖层直接绘制摄像头内容：与选择框同一坐标系，
                     // 零滞后；合成帧此时不含摄像头层（suppressCameraContent）。
                     Image(nsImage: dragPreviewImage)
@@ -587,13 +588,30 @@ extension CanvasPreview {
                         .frame(width: cameraOuterSize.width, height: cameraOuterSize.height)
                         .allowsHitTesting(false)
                 }
-                if chrome.showsOutline {
+                if isMaskFraming {
+                    // Direct mask-framing border + rule-of-thirds overlay.
+                    RoundedRectangle(cornerRadius: cameraOuterRadius, style: .continuous)
+                        .stroke(EditorTheme.accent, style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                        .allowsHitTesting(false)
+                    if cameraFramingDragOrigin != nil {
+                        Path { path in
+                            path.move(to: CGPoint(x: cameraOuterSize.width / 2, y: 0))
+                            path.addLine(to: CGPoint(x: cameraOuterSize.width / 2, y: cameraOuterSize.height))
+                            path.move(to: CGPoint(x: 0, y: cameraOuterSize.height / 2))
+                            path.addLine(to: CGPoint(x: cameraOuterSize.width, y: cameraOuterSize.height / 2))
+                        }
+                        .stroke(Color.white.opacity(0.45), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                        .clipShape(RoundedRectangle(cornerRadius: cameraOuterRadius, style: .continuous))
+                        .allowsHitTesting(false)
+                    }
+                } else if chrome.showsOutline {
                     RoundedRectangle(cornerRadius: cameraOuterRadius, style: .continuous)
                         .stroke(chrome.strokeColor, lineWidth: chrome.lineWidth)
                 }
             }
             .shadow(color: chrome.glowColor, radius: chrome.glowRadius)
             .contentShape(RoundedRectangle(cornerRadius: cameraOuterRadius, style: .continuous))
+            .editorCursor(isMaskFraming ? (cameraFramingDragOrigin != nil ? .closedHand : .openHand) : .pointingHand)
             .gesture(
                 // 必须用全局坐标系：覆盖层本身会跟随拖动移动，局部坐标系会随视图
                 // 一起动，translation 被自身移动污染形成正反馈振荡（拖得越远越抖）。
@@ -601,6 +619,14 @@ extension CanvasPreview {
                     .onChanged { value in
                 EditorDragFrameCoalescer.shared.submit {
                         guard cameraSizeOrigin == nil else { return }
+                        if isMaskFraming {
+                            updateCameraMaskFramingDrag(
+                                translation: value.translation,
+                                width: width,
+                                height: height
+                            )
+                            return
+                        }
                         if cameraDragOrigin == nil {
                             guard beginSceneCanvasInteraction(
                                 scope: scope,
@@ -664,6 +690,17 @@ extension CanvasPreview {
 }
                     .onEnded { _ in
                 EditorDragFrameCoalescer.shared.flush()
+                        if cameraFramingDragOrigin != nil {
+                            cameraFramingDragOrigin = nil
+                            updateEditorContinuousInteraction(
+                                store: editorStore,
+                                isEditing: false,
+                                commandScope: .camera,
+                                actionName: "调整蒙版内取景",
+                                onError: onError
+                            )
+                            return
+                        }
                         if cameraDragOrigin != nil {
                             commitCanvasInteraction(
                                 actionName: scope.isCameraMotion ? "调整摄像运动位置" : "移动摄像头"
@@ -678,8 +715,25 @@ extension CanvasPreview {
                         canvasSnapGuideY = nil
                     }
             )
+            .onTapGesture(count: 2) {
+                editorStore.selection = selection
+                editorStore.sceneEditingSegmentID = project.timeline.recordingSegment(atOutputTime: playbackController.latestOutputTime)?.id
+                isCameraMaskFramingActive.toggle()
+                cameraFramingDragOrigin = nil
+            }
             .onHover { updateCanvasHover(selection, hovering: $0) }
             .contextMenu {
+                Button {
+                    editorStore.selection = selection
+                    editorStore.sceneEditingSegmentID = project.timeline.recordingSegment(atOutputTime: playbackController.latestOutputTime)?.id
+                    isCameraMaskFramingActive.toggle()
+                    cameraFramingDragOrigin = nil
+                } label: {
+                    Label(
+                        appLocalized(isMaskFraming ? "完成蒙版取景" : "调整蒙版内取景"),
+                        systemImage: isMaskFraming ? "checkmark.circle" : "crop"
+                    )
+                }
                 Button {
                     editorStore.selection = .camera
                     editorStore.sceneEditingSegmentID = project.timeline.recordingSegment(atOutputTime: playbackController.latestOutputTime)?.id
@@ -690,8 +744,13 @@ extension CanvasPreview {
                     Label(appLocalized("镜像摄像头"), systemImage: interactionSceneProject.camera.isMirrored ? "checkmark" : "flip.horizontal")
                 }
             }
+            .overlay(alignment: evaluation.rect.y > 44 ? .top : .bottom) {
+                if isMaskFraming {
+                    cameraMaskFramingBadge(placesAbove: evaluation.rect.y > 44)
+                }
+            }
             .accessibilityLabel("摄像头画面")
-            .accessibilityHint("拖动以移动，拖右下角圆点调整大小")
+            .accessibilityHint("拖动以移动，双击进入蒙版内取景，拖右下角圆点调整大小")
             .accessibilityValue(
                 String(
                     format: appLocalized("水平 %ld%%，垂直 %ld%%，大小 %ld%%"),
@@ -779,12 +838,22 @@ extension CanvasPreview {
         case .ended:
             EditorDragFrameCoalescer.shared.flush()
             guard let active = canvasPinchSelection else { return false }
-            let actionName: String = switch active {
-            case .screenMotion: "调整屏幕 3D 大小"
-            case .zoom: "调整缩放比例"
-            default: "缩放屏幕素材"
+            if active == .camera {
+                updateEditorContinuousInteraction(
+                    store: editorStore,
+                    isEditing: false,
+                    commandScope: .camera,
+                    actionName: "调整蒙版内素材缩放",
+                    onError: onError
+                )
+            } else {
+                let actionName: String = switch active {
+                case .screenMotion: "调整屏幕 3D 大小"
+                case .zoom: "调整缩放比例"
+                default: "缩放屏幕素材"
+                }
+                commitCanvasInteraction(actionName: actionName)
             }
-            commitCanvasInteraction(actionName: actionName)
             canvasPinchSelection = nil
             canvasPinchOriginScale = nil
             return true
@@ -805,27 +874,41 @@ extension CanvasPreview {
             target = active
             originScale = savedOrigin
         } else {
-            switch editorStore.selection {
-            case let .screenMotion(id):
-                guard let clip = project.timeline.screenMotionClips.first(where: { $0.id == id }) else {
+            if isCameraMaskFramingActive {
+                target = .camera
+                editorStore.sceneEditingSegmentID = project.timeline.recordingSegment(atOutputTime: playbackController.latestOutputTime)?.id
+                originScale = editorStore.sceneEditingPreviewProject.camera.contentScale
+            } else {
+                switch editorStore.selection {
+                case let .screenMotion(id):
+                    guard let clip = project.timeline.screenMotionClips.first(where: { $0.id == id }) else {
+                        return false
+                    }
+                    target = .screenMotion(id)
+                    originScale = clip.target.scale
+                case let .zoom(id):
+                    guard let clip = project.zoomAnimations.first(where: { $0.id == id }) else {
+                        return false
+                    }
+                    target = .zoom(id)
+                    originScale = clip.scale
+                case .screen, .canvas, nil:
+                    target = .screen
+                    originScale = editorStore.sceneEditingPreviewProject.canvas.contentScale
+                default:
                     return false
                 }
-                target = .screenMotion(id)
-                originScale = clip.target.scale
-            case let .zoom(id):
-                guard let clip = project.zoomAnimations.first(where: { $0.id == id }) else {
-                    return false
-                }
-                target = .zoom(id)
-                originScale = clip.scale
-            case .screen, .canvas, nil:
-                target = .screen
-                originScale = editorStore.sceneEditingPreviewProject.canvas.contentScale
-            default:
-                return false
             }
             editorStore.cancelInteraction()
             switch target {
+            case .camera:
+                updateEditorContinuousInteraction(
+                    store: editorStore,
+                    isEditing: true,
+                    commandScope: .camera,
+                    actionName: "调整蒙版内素材缩放",
+                    onError: onError
+                )
             case let .screenMotion(id):
                 editorStore.beginInteraction(tool: .editScreenMotion, selection: .screenMotion(id))
             case let .zoom(id):
@@ -845,6 +928,10 @@ extension CanvasPreview {
 
         EditorDragFrameCoalescer.shared.submit {
             switch target {
+            case .camera:
+                editorStore.updateInteraction { proj in
+                    proj.camera.contentScale = min(max(originScale * factor, 1), 3)
+                }
             case let .screenMotion(id):
                 editorStore.updateInteraction { project in
                     guard let index = project.timeline.screenMotionClips.firstIndex(where: { $0.id == id }) else { return }
@@ -864,6 +951,91 @@ extension CanvasPreview {
             }
         }
         return true
+    }
+
+    private func updateCameraMaskFramingDrag(
+        translation: CGSize,
+        width: CGFloat,
+        height: CGFloat
+    ) {
+        guard hypot(translation.width, translation.height) >= 1 else { return }
+        if cameraFramingDragOrigin == nil {
+            editorStore.sceneEditingSegmentID = project.timeline.recordingSegment(atOutputTime: playbackController.latestOutputTime)?.id
+            updateEditorContinuousInteraction(
+                store: editorStore,
+                isEditing: true,
+                commandScope: .camera,
+                actionName: "调整蒙版内取景",
+                onError: onError
+            )
+            cameraFramingDragOrigin = interactionSceneProject.camera.contentPosition
+        }
+        guard let origin = cameraFramingDragOrigin else { return }
+        let camera = interactionSceneProject.camera
+        let currentSourceID = mediaSession.sourceID(at: playbackController.latestOutputTime)
+        let camSize = currentSourceID
+            .flatMap { mediaSession.prepared?.recordingGeometry[$0]?.cameraSize }
+        let sourceAspect = camSize.map { Double($0.width / max($0.height, 1)) } ?? (16.0 / 9.0)
+        let cover = max(Double(width) / sourceAspect, Double(height))
+            * CameraContentFill.edgeOverscanScale
+            * min(max(camera.contentScale, 1), 3)
+        let excessW = max(sourceAspect * cover - Double(width), 0)
+        let excessH = max(cover - Double(height), 0)
+        let signX: Double = camera.isMirrored ? 1 : -1
+        let travelX = max(excessW, Double(width) * 0.35)
+        let travelY = max(excessH, Double(height) * 0.35)
+        let rawX = min(max(origin.x + signX * Double(translation.width) / travelX, 0), 1)
+        let rawY = min(max(origin.y - Double(translation.height) / travelY, 0), 1)
+        let thresholdX = min(max(6.0 / travelX, 0.015), 0.05)
+        let thresholdY = min(max(6.0 / travelY, 0.015), 0.05)
+        let nextPosition = NormalizedPoint(
+            x: abs(rawX - 0.5) <= thresholdX ? 0.5 : rawX,
+            y: abs(rawY - 0.5) <= thresholdY ? 0.5 : rawY
+        )
+        editorStore.updateInteraction { proj in
+            proj.camera.contentPosition = nextPosition
+        }
+    }
+
+    private func cameraMaskFramingBadge(placesAbove: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(appLocalized("蒙版取景 · 拖动平移 / 双指缩放"))
+                .font(.appUI(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(1)
+            Button(appLocalized("重置")) {
+                editorStore.sceneEditingSegmentID = project.timeline.recordingSegment(atOutputTime: playbackController.latestOutputTime)?.id
+                var camera = editorStore.sceneEditingProject.camera
+                camera.contentPosition = NormalizedPoint(x: 0.5, y: 0.5)
+                camera.contentScale = 1
+                do {
+                    try editorStore.replaceCamera(with: camera, actionName: "重置蒙版内取景")
+                } catch {
+                    onError(error.localizedDescription)
+                }
+            }
+            .buttonStyle(.plain)
+            .font(.appUI(size: 11, weight: .medium))
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(.white.opacity(0.16), in: Capsule())
+            Button(appLocalized("完成")) {
+                isCameraMaskFramingActive = false
+                cameraFramingDragOrigin = nil
+            }
+            .buttonStyle(.plain)
+            .font(.appUI(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(EditorTheme.accent, in: Capsule())
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(.black.opacity(0.76), in: Capsule())
+        .fixedSize()
+        .offset(y: placesAbove ? -34 : 34)
     }
 }
 

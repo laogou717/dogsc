@@ -1118,10 +1118,41 @@ struct EditorVideoClipInspector: View {
                     slider("取景缩放", \.contentScale, 1...4, .multiplier)
                     switch clip.framingAxes {
                     case (true, true):
-                        EditorTransactionalPositionPad(editorStore: editorStore, title: "框内位置",
-                            point: pointBinding(\.contentPosition), commandScope: .selection,
-                            selection: .videoClip(clipID), actionName: "调整蒙版内取景",
-                            onError: { editorStore.reportError?($0) })
+                        let maskCornerFraction: Double = switch clip.maskShape {
+                        case .rectangle: 0
+                        case .rounded: clip.maskCornerRadius
+                        case .circle: 0.5
+                        }
+                        EditorMaskFramingPad(
+                            editorStore: editorStore,
+                            previewImage: nil,
+                            sourceAspectRatio: 1.0 / max(clip.aspect, 0.01),
+                            maskAspectRatio: 1.0 / max(clip.aspect, 0.01),
+                            maskCornerFraction: maskCornerFraction,
+                            isMirrored: false,
+                            position: pointBinding(\.contentPosition),
+                            scale: Binding(
+                                get: { self.clip?.contentScale ?? clip.contentScale },
+                                set: { value in
+                                    editorStore.updateInteraction { project in
+                                        guard let i = project.timeline.videoClips.firstIndex(where: { $0.id == clipID }) else { return }
+                                        project.timeline.videoClips[i].contentScale = min(max(value, 1), 4)
+                                    }
+                                }
+                            ),
+                            scaleRange: 1...4,
+                            commandScope: .selection,
+                            selection: .videoClip(clipID),
+                            positionActionName: "调整蒙版内取景",
+                            scaleActionName: "调整蒙版内缩放",
+                            onReset: {
+                                changeClip("重置蒙版内取景") {
+                                    $0.contentPosition = NormalizedPoint(x: 0.5, y: 0.5)
+                                    $0.contentScale = 1
+                                }
+                            },
+                            onError: { editorStore.reportError?($0) }
+                        )
                     case (true, false): slider("水平取景", \.contentPosition.x, 0...1)
                     case (false, true): slider("垂直取景", \.contentPosition.y, 0...1)
                     case (false, false): EmptyView()

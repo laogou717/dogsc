@@ -145,6 +145,10 @@ struct CanvasPreview: View {
     @State var cameraDragScope: EditorCanvasEditScope?
     @State var cameraSizeOrigin: Double?
     @State var cameraSizeScope: EditorCanvasEditScope?
+    /// Double-clicking the camera on the monitor enters direct mask-framing
+    /// mode (drag pans `contentPosition`, pinch zooms `contentScale`).
+    @State var isCameraMaskFramingActive = false
+    @State var cameraFramingDragOrigin: NormalizedPoint?
     /// 拖动摄像头期间：暂停帧摄像头图（已按黑边检测裁剪+镜像），由覆盖层即时绘制，
     /// 合成帧暂时不含摄像头层，消除滞后残影。
     @State var cameraDragPreviewImage: NSImage?
@@ -324,6 +328,27 @@ struct CanvasPreview: View {
                             onMagnify: handleCanvasPinch
                         )
                         .allowsHitTesting(false)
+                    }
+                }
+                .onChange(of: editorStore.selection) { _, selection in
+                    switch selection {
+                    case .camera, .cameraMotion:
+                        break
+                    default:
+                        isCameraMaskFramingActive = false
+                        cameraFramingDragOrigin = nil
+                    }
+                }
+                .onChange(of: playbackController.isPlaying) { _, playing in
+                    if playing {
+                        isCameraMaskFramingActive = false
+                        cameraFramingDragOrigin = nil
+                    }
+                }
+                .onExitCommand {
+                    if isCameraMaskFramingActive {
+                        isCameraMaskFramingActive = false
+                        cameraFramingDragOrigin = nil
                     }
                 }
                 // A projected/zoomed object's transparent hit shape may extend
@@ -801,11 +826,14 @@ struct CanvasPreview: View {
             guard showsEditingControls, !playbackController.isPlaying,
                   let clip = project.timeline.zoomClips.first(where: { $0.id == id }),
                   clip.origin == .manual, clip.target == .recording else { return nil }
-            let enter = min(max(clip.enterDuration, 0), clip.duration)
+            let settledStart: TimeInterval = clip.paceMode == .slowPush
+                ? (current >= clip.startTime + clip.duration * 0.2 && current < clip.endTime
+                    ? current : clip.endTime)
+                : clip.startTime + min(max(clip.enterDuration, 0), clip.duration)
             return Self.settledInteractionPreviewTime(
                 playhead: current,
                 startTime: clip.startTime,
-                settledStart: clip.startTime + enter,
+                settledStart: settledStart,
                 endTime: clip.endTime
             )
         case let .cameraMotion(id):
@@ -823,11 +851,14 @@ struct CanvasPreview: View {
             guard let clip = project.timeline.screenMotionClips.first(where: { $0.id == id }) else {
                 return nil
             }
-            let leadIn = min(max(clip.timing.leadInDuration, 0), clip.timing.duration)
+            let settledStart: TimeInterval = clip.paceMode == .slowPush
+                ? (current >= clip.timing.startTime + clip.timing.duration * 0.2 && current < clip.timing.endTime
+                    ? current : clip.timing.endTime)
+                : clip.timing.startTime + min(max(clip.timing.leadInDuration, 0), clip.timing.duration)
             return Self.settledInteractionPreviewTime(
                 playhead: current,
                 startTime: clip.timing.startTime,
-                settledStart: clip.timing.startTime + leadIn,
+                settledStart: settledStart,
                 endTime: clip.timing.endTime
             )
         // Overlays are manipulated on the frame the user is already viewing.

@@ -117,6 +117,9 @@ public struct ZoomBezierCurve: Codable, Equatable, Sendable {
     public static let quadratic = ZoomBezierCurve(x1: 0.45, y1: 0, x2: 0.55, y2: 1)
     public static let cubic = ZoomBezierCurve(x1: 0.65, y1: 0, x2: 0.35, y2: 1)
     public static let quintic = ZoomBezierCurve(x1: 0.82, y1: 0, x2: 0.18, y2: 1)
+    /// Gentle ease-in-out for continuous slow push-in: mostly steady dolly-like
+    /// motion across the middle with soft roll-in and roll-out at both ends.
+    public static let slowPush = ZoomBezierCurve(x1: 0.28, y1: 0.08, x2: 0.72, y2: 0.92)
 
     public func point(at parameter: Double) -> NormalizedPoint {
         let t = min(max(parameter, 0), 1)
@@ -178,6 +181,16 @@ public enum ZoomTarget: String, Codable, CaseIterable, Sendable {
     case recording, overlayVideo
 }
 
+/// Controls how a zoom or screen 3D clip progresses across its authored span:
+/// - `.hold`: enter over `enterDuration`/`leadInDuration`, hold at target until `endTime`, then optionally exit.
+/// - `.slowPush`: smoothly drift from the inherited start (or 1×/flat base) toward the target across the entire clip duration (`startTime...endTime`) with gentle ease-in-out, then optionally exit or hand off seamlessly to an adjacent next clip.
+public enum MotionPaceMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case hold = "定格聚焦"
+    case slowPush = "缓缓推进"
+
+    public var id: String { rawValue }
+}
+
 public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var startTime: TimeInterval
@@ -186,6 +199,7 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
     public var focus: NormalizedPoint
     public var target: ZoomTarget
     public var origin: ZoomKeyframeOrigin
+    public var paceMode: MotionPaceMode
     public var easing: ZoomEasingPreset
     public var customCurve: ZoomBezierCurve
     public var enterDuration: TimeInterval
@@ -207,6 +221,7 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
         scale: Double = 1.6,
         focus: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.5),
         origin: ZoomKeyframeOrigin = .manual,
+        paceMode: MotionPaceMode = .hold,
         easing: ZoomEasingPreset = .cubic,
         customCurve: ZoomBezierCurve = .cubic,
         enterDuration: TimeInterval = 0.7,
@@ -224,6 +239,7 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
         self.scale = max(scale, 1)
         self.focus = focus.constrained(to: ZoomViewportTransform.focusEdgeInset)
         self.origin = target == .overlayVideo ? .manual : origin
+        self.paceMode = paceMode
         self.easing = easing
         self.customCurve = customCurve
         self.enterDuration = min(max(enterDuration, 0), 5)
@@ -245,7 +261,7 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, startTime, endTime, scale, focus, origin, easing
+        case id, startTime, endTime, scale, focus, origin, paceMode, easing
         case customCurve, enterDuration, exitDuration
         case enterProgressOffset, exitProgressOffset
         case preferredEnterDuration, preferredExitDuration
@@ -262,6 +278,7 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
             focus: try container.decodeIfPresent(NormalizedPoint.self, forKey: .focus)
                 ?? NormalizedPoint(x: 0.5, y: 0.5),
             origin: try container.decodeIfPresent(ZoomKeyframeOrigin.self, forKey: .origin) ?? .manual,
+            paceMode: try container.decodeIfPresent(MotionPaceMode.self, forKey: .paceMode) ?? .hold,
             easing: try container.decodeIfPresent(ZoomEasingPreset.self, forKey: .easing) ?? .cubic,
             customCurve: try container.decodeIfPresent(ZoomBezierCurve.self, forKey: .customCurve) ?? .cubic,
             enterDuration: try container.decodeIfPresent(TimeInterval.self, forKey: .enterDuration) ?? 0.55,
@@ -605,42 +622,49 @@ public enum ZoomInterpolator {
         }
 
         let zoomProgress: Double
-        let requestedEnterDuration: TimeInterval
-        if inheritedStart != nil, clip.enterDuration <= 0.001 {
-            // Older split clips were persisted with a zero enter duration.
-            // Preserve those projects but render the hand-off with the current
-            // project default instead of producing a one-frame jump.
-            requestedEnterDuration = motion.defaultZoomTransitionDuration
-        } else {
-            requestedEnterDuration = clip.enterDuration
-        }
-        let effectiveEnterDuration = min(requestedEnterDuration, clip.duration)
-        if effectiveEnterDuration > 0.001, time < clip.startTime + effectiveEnterDuration {
-            let local = (time - clip.startTime) / effectiveEnterDuration
+        if clip.paceMode == .slowPush, clip.duration > 0.001, time < clip.endTime {
+            let local = min(max((time - clip.startTime) / clip.duration, 0), 1)
             let offset = reanchorAutomaticEntry ? 0 : clip.enterProgressOffset
             let linear = offset + (1 - offset) * local
-            zoomProgress = easedProgress(
-                linear,
-                preset: clip.easing,
-                customCurve: clip.customCurve,
-                motion: motion
-            )
-        } else if time <= clip.endTime {
-            // The purple timeline clip represents the focus/hold interval.
-            // Returning begins only after its trailing edge.
-            zoomProgress = 1
-        } else if clip.exitDuration > 0.001 {
-            let local = (time - clip.endTime) / clip.exitDuration
-            let linear = clip.exitProgressOffset
-                + (1 - clip.exitProgressOffset) * local
-            zoomProgress = 1 - easedProgress(
-                linear,
-                preset: clip.easing,
-                customCurve: clip.customCurve,
-                motion: motion
-            )
+            zoomProgress = ZoomBezierCurve.slowPush.value(at: linear)
         } else {
-            zoomProgress = 0
+            let requestedEnterDuration: TimeInterval
+            if inheritedStart != nil, clip.enterDuration <= 0.001 {
+                // Older split clips were persisted with a zero enter duration.
+                // Preserve those projects but render the hand-off with the current
+                // project default instead of producing a one-frame jump.
+                requestedEnterDuration = motion.defaultZoomTransitionDuration
+            } else {
+                requestedEnterDuration = clip.enterDuration
+            }
+            let effectiveEnterDuration = min(requestedEnterDuration, clip.duration)
+            if effectiveEnterDuration > 0.001, time < clip.startTime + effectiveEnterDuration {
+                let local = (time - clip.startTime) / effectiveEnterDuration
+                let offset = reanchorAutomaticEntry ? 0 : clip.enterProgressOffset
+                let linear = offset + (1 - offset) * local
+                zoomProgress = easedProgress(
+                    linear,
+                    preset: clip.easing,
+                    customCurve: clip.customCurve,
+                    motion: motion
+                )
+            } else if time <= clip.endTime {
+                // The purple timeline clip represents the focus/hold interval.
+                // Returning begins only after its trailing edge.
+                zoomProgress = 1
+            } else if clip.exitDuration > 0.001 {
+                let local = (time - clip.endTime) / clip.exitDuration
+                let linear = clip.exitProgressOffset
+                    + (1 - clip.exitProgressOffset) * local
+                zoomProgress = 1 - easedProgress(
+                    linear,
+                    preset: clip.easing,
+                    customCurve: clip.customCurve,
+                    motion: motion
+                )
+            } else {
+                zoomProgress = 0
+            }
         }
         if let inheritedStart, time <= clip.endTime {
             // An incoming manual move starts at the preceding rendered

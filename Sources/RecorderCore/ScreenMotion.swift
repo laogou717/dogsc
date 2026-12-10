@@ -38,6 +38,10 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
     public var origin: ZoomKeyframeOrigin
     /// Optional subtle 3D parallax tilt driven by the live auto-followed focus.
     public var dynamicTilt: Bool
+    /// `.hold` transitions over `leadInDuration` then holds; `.slowPush` glides
+    /// continuously from the inherited start toward `target` across the entire
+    /// clip duration with gentle ease-in-out.
+    public var paceMode: MotionPaceMode
 
     public init(
         id: UUID = UUID(),
@@ -45,7 +49,8 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
         target: ScreenMotionState,
         groupID: UUID? = nil,
         origin: ZoomKeyframeOrigin = .manual,
-        dynamicTilt: Bool = false
+        dynamicTilt: Bool = false,
+        paceMode: MotionPaceMode = .hold
     ) {
         self.id = id
         self.timing = timing
@@ -53,10 +58,11 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
         self.groupID = groupID
         self.origin = origin
         self.dynamicTilt = dynamicTilt
+        self.paceMode = paceMode
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, timing, target, groupID, origin, dynamicTilt
+        case id, timing, target, groupID, origin, dynamicTilt, paceMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -67,6 +73,7 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
         groupID = try container.decodeIfPresent(UUID.self, forKey: .groupID)
         origin = try container.decodeIfPresent(ZoomKeyframeOrigin.self, forKey: .origin) ?? .manual
         dynamicTilt = try container.decodeIfPresent(Bool.self, forKey: .dynamicTilt) ?? false
+        paceMode = try container.decodeIfPresent(MotionPaceMode.self, forKey: .paceMode) ?? .hold
     }
 
     /// Proxy zoom clip over this 3D clip's time range so `ProjectPointerTrack`
@@ -80,9 +87,10 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
             scale: max(target.scale, 1.35),
             focus: target.position,
             origin: .automatic,
+            paceMode: paceMode,
             easing: timing.easing,
             customCurve: timing.customCurve,
-            enterDuration: timing.leadInDuration,
+            enterDuration: paceMode == .slowPush ? timing.duration : timing.leadInDuration,
             exitDuration: timing.returnDuration,
             enterProgressOffset: timing.leadInProgressOffset,
             exitProgressOffset: timing.returnProgressOffset
@@ -313,7 +321,9 @@ public struct ScreenMotionTrack: Equatable, Sendable {
                 inherited = base
                 inheritedFraming = .placement
             }
-            let leadIn = min(clip.timing.leadInDuration, clip.timing.duration)
+            let leadIn = clip.paceMode == .slowPush
+                ? clip.timing.duration
+                : min(clip.timing.leadInDuration, clip.timing.duration)
             guard leadIn > 0.000_1 else {
                 return Self.layoutSample(
                     for: clipTarget,
@@ -324,12 +334,14 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             let local = min((time - clip.timing.startTime) / leadIn, 1)
             let linear = clip.timing.leadInProgressOffset
                 + (1 - clip.timing.leadInProgressOffset) * local
-            let progress = ZoomInterpolator.easedProgress(
-                linear,
-                preset: clip.timing.easing,
-                customCurve: clip.timing.customCurve,
-                motion: motion
-            )
+            let progress = clip.paceMode == .slowPush
+                ? ZoomBezierCurve.slowPush.value(at: linear)
+                : ZoomInterpolator.easedProgress(
+                    linear,
+                    preset: clip.timing.easing,
+                    customCurve: clip.timing.customCurve,
+                    motion: motion
+                )
             return Self.interpolateLayout(
                 from: inherited,
                 to: clipTarget,
@@ -411,8 +423,11 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             }
             let clipTarget = clip.resolvedTarget(automaticFocus: automaticFocus)
             if time < clip.timing.endTime {
-                // 进入过渡按 leadInDuration 插值，之后到 endTime 保持目标
-                let leadIn = min(clip.timing.leadInDuration, clip.timing.duration)
+                // 进入过渡按 leadInDuration 插值，之后到 endTime 保持目标；
+                // 缓缓推进模式按整段 duration 持续过渡到 endTime。
+                let leadIn = clip.paceMode == .slowPush
+                    ? clip.timing.duration
+                    : min(clip.timing.leadInDuration, clip.timing.duration)
                 guard leadIn > 0.000_1 else {
                     return Self.layoutSample(
                         for: clipTarget,
@@ -423,12 +438,14 @@ public struct ScreenMotionTrack: Equatable, Sendable {
                 let local = min((time - clip.timing.startTime) / leadIn, 1)
                 let linear = clip.timing.leadInProgressOffset
                     + (1 - clip.timing.leadInProgressOffset) * local
-                let progress = ZoomInterpolator.easedProgress(
-                    linear,
-                    preset: clip.timing.easing,
-                    customCurve: clip.timing.customCurve,
-                    motion: motion
-                )
+                let progress = clip.paceMode == .slowPush
+                    ? ZoomBezierCurve.slowPush.value(at: linear)
+                    : ZoomInterpolator.easedProgress(
+                        linear,
+                        preset: clip.timing.easing,
+                        customCurve: clip.timing.customCurve,
+                        motion: motion
+                    )
                 return Self.interpolateLayout(
                     from: inherited,
                     to: clipTarget,
