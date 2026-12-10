@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -87,10 +87,18 @@ jobs:
 
       - name: Build app
         env:
-          DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
           SIGNING_IDENTITY: ${{ secrets.DOGSC_SIGNING_IDENTITY_SHA1 }}
         run: |
           set -euo pipefail
+          if [[ -d /Applications/Xcode_27.2.app/Contents/Developer ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+          else
+            latest_xcode27="$(ls -d /Applications/Xcode_27*.app/Contents/Developer 2>/dev/null | sort -V | tail -n 1 || true)"
+            export DEVELOPER_DIR="${latest_xcode27:-/Applications/Xcode.app/Contents/Developer}"
+          fi
+          echo "Using DEVELOPER_DIR=$DEVELOPER_DIR"
+          xcodebuild -version
+          swift --version
           swift build -c release --product DogSC
           swift build -c release --product dogsc-mcp
           binary_dir="$(swift build -c release --show-bin-path)"
