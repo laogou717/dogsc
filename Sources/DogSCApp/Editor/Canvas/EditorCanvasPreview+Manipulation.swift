@@ -688,8 +688,34 @@ extension CanvasPreview {
                         )
                     }
 }
-                    .onEnded { _ in
+                    .onEnded { value in
                 EditorDragFrameCoalescer.shared.flush()
+                        let isClick = hypot(value.translation.width, value.translation.height) < 3
+                        if isClick {
+                            let now = ProcessInfo.processInfo.systemUptime
+                            let clickCount = NSApp.currentEvent?.clickCount ?? 1
+                            let isDoubleClick = clickCount >= 2 || (now - lastCameraTapTime <= NSEvent.doubleClickInterval)
+                            if isDoubleClick {
+                                lastCameraTapTime = 0
+                                if cameraFramingDragOrigin != nil || cameraDragOrigin != nil {
+                                    editorStore.cancelInteraction()
+                                }
+                                cameraFramingDragOrigin = nil
+                                cameraDragOrigin = nil
+                                cameraDragScope = nil
+                                cameraCompositorSuppressed = false
+                                scheduleCameraDragPreviewClear()
+                                canvasSnapGuideX = nil
+                                canvasSnapGuideY = nil
+                                editorStore.selection = selection
+                                editorStore.sceneEditingSegmentID = project.timeline.recordingSegment(atOutputTime: playbackController.latestOutputTime)?.id
+                                isCameraMaskFramingActive.toggle()
+                                return
+                            }
+                            lastCameraTapTime = now
+                        } else {
+                            lastCameraTapTime = 0
+                        }
                         if cameraFramingDragOrigin != nil {
                             cameraFramingDragOrigin = nil
                             updateEditorContinuousInteraction(
@@ -715,12 +741,6 @@ extension CanvasPreview {
                         canvasSnapGuideY = nil
                     }
             )
-            .onTapGesture(count: 2) {
-                editorStore.selection = selection
-                editorStore.sceneEditingSegmentID = project.timeline.recordingSegment(atOutputTime: playbackController.latestOutputTime)?.id
-                isCameraMaskFramingActive.toggle()
-                cameraFramingDragOrigin = nil
-            }
             .onHover { updateCanvasHover(selection, hovering: $0) }
             .contextMenu {
                 Button {

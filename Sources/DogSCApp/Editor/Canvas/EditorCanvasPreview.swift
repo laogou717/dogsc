@@ -147,8 +147,13 @@ struct CanvasPreview: View {
     @State var cameraSizeScope: EditorCanvasEditScope?
     /// Double-clicking the camera on the monitor enters direct mask-framing
     /// mode (drag pans `contentPosition`, pinch zooms `contentScale`).
-    @State var isCameraMaskFramingActive = false
     @State var cameraFramingDragOrigin: NormalizedPoint?
+    @State var lastCameraTapTime: TimeInterval = 0
+
+    var isCameraMaskFramingActive: Bool {
+        get { editorStore.isCameraMaskFramingActive }
+        nonmutating set { editorStore.isCameraMaskFramingActive = newValue }
+    }
     /// 拖动摄像头期间：暂停帧摄像头图（已按黑边检测裁剪+镜像），由覆盖层即时绘制，
     /// 合成帧暂时不含摄像头层，消除滞后残影。
     @State var cameraDragPreviewImage: NSImage?

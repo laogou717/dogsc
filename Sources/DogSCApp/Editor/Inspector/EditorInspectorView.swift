@@ -65,6 +65,7 @@ struct EditorInspectorView: View, Equatable {
     @State var savedLayoutPresets: [SavedLayoutPreset] = []
     @State var isNamingLayoutPreset = false
     @State var layoutPresetName = ""
+    @State var isCameraMaskFramingExpanded = false
     @State var motionInspectorMode = EditorMotionInspectorMode.zoom
     @State var selectedFrameInspectorTab = FrameInspectorTab.background
     /// The settings page pushed from 全片设置; nil shows the overview.

@@ -11,6 +11,9 @@ final class EditorStore: ObservableObject {
     /// EDT-054: places a bin asset at the playhead; installed by EditorView,
     /// which owns playback time, media duration and project file import.
     @Published var mediaRevealID: UUID?
+    /// Active direct mask-framing mode on the monitor camera bubble; mirrored
+    /// by the right inspector to auto-expand the "蒙版内取景" disclosure.
+    @Published var isCameraMaskFramingActive = false
     /// Library keyboard commands must not delete/copy the last timeline selection.
     var mediaLibraryHasKeyboardFocus = false
     var isRemovingProjectMedia = false

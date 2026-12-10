@@ -364,7 +364,8 @@ extension EditorInspectorView {
 
                 EditorDisclosure(
                     "蒙版内取景",
-                    detail: "\(EditorSliderValueFormat.multiplier.text(for: editorStore.sceneEditingPreviewProject.camera.contentScale)) · \(Int((editorStore.sceneEditingPreviewProject.camera.contentPosition.x * 100).rounded())), \(Int((editorStore.sceneEditingPreviewProject.camera.contentPosition.y * 100).rounded()))"
+                    detail: "\(EditorSliderValueFormat.multiplier.text(for: editorStore.sceneEditingPreviewProject.camera.contentScale)) · \(Int((editorStore.sceneEditingPreviewProject.camera.contentPosition.x * 100).rounded())), \(Int((editorStore.sceneEditingPreviewProject.camera.contentPosition.y * 100).rounded()))",
+                    expanded: $isCameraMaskFramingExpanded
                 ) {
                     let previewCamera = editorStore.sceneEditingPreviewProject.camera
                     let currentSourceID = mediaSession.sourceID(at: playbackTime)
@@ -443,6 +444,16 @@ extension EditorInspectorView {
             ) {
                 cameraSyncCorrectionControls
                     .padding(.top, 6)
+            }
+        }
+        .onAppear {
+            if editorStore.isCameraMaskFramingActive {
+                isCameraMaskFramingExpanded = true
+            }
+        }
+        .onChange(of: editorStore.isCameraMaskFramingActive) { _, active in
+            if active {
+                isCameraMaskFramingExpanded = true
             }
         }
     }
