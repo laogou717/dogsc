@@ -602,10 +602,10 @@ public enum SubtitleText {
         options: .caseInsensitive
     )
 
-    // Keep lexical expressions and quoted sounds intact even when the
-    // recognizer gives one character per token (e.g. 哇 + 哦).
+    // Keep lexical expressions, quoted sounds, and explicit exclamations
+    // (e.g. 啊！, 哇 + 哦) intact even when the recognizer gives one char/token.
     private static let speechFillers = try? NSRegularExpression(
-        pattern: #"([“‘「『"']\s*(?:\#(fillers))+\s*[”’」』"']|哇哦|吟哦|哦姆|哦豁|嗯哼|呃逆|啊[哈呀哟唷Qq]|天[啊呐]|唉声叹气|欸乃)|(?:\#(fillers))"#)
+        pattern: #"([“‘「『"']\s*(?:\#(fillers))+\s*[”’」』"']|(?:\#(fillers))+\s*[!！]+|哇哦|吟哦|哦姆|哦豁|嗯哼|呃逆|啊[哈呀哟唷Qq这]|天[啊呐]|唉声叹气|欸乃)|(?:\#(fillers))"#)
 
     public static func removingSpeechFillers(_ tokens: [String]) -> [String] {
         replacingSpeechMatches(in: tokens, using: speechFillers) { match in

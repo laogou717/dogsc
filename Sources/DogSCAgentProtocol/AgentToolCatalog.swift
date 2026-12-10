@@ -167,7 +167,7 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "subtitles_update_text",
             method: "subtitles.updateText",
-            description: "Correct text/translation on specific subtitle IDs. Preserves every cue's start, end and order. Use for local corrections; a space does not create a second timed cue. Review segmentationReview in the result. Read subtitles_get for IDs.",
+            description: "Fix ASR errors (homophones, proper nouns, English casing, numbers), resolve genuine ambiguity, or update translations on specific subtitle IDs. Preserve colloquial phrasing and word order unless the user explicitly asks to polish. Preserves every cue's start, end and order; a space does not create a second timed cue. Review segmentationReview in the result. Read subtitles_get for IDs.",
             properties: [
                 "cues": .array(.object(
                     properties: ["id": .string, "text": .string, "secondary": .string],
@@ -435,14 +435,14 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "subtitles_set_from_words",
             method: "subtitles.fromWords",
-            description: "Generate captions from inclusive from/to word IDs. Omit text to filter filler sounds and profanity. Translate the cleaned words (captionText when present, otherwise t) into secondary. Supply text for an intentional wording override. Start a new cue at each subtitleAlignment.breakBeforeWords ID. Translate each range separately. holdToNext extends only the previous cue's end to the next spoken onset, across any gap. An optional start can delay the cue; explicit end takes priority. Returns cue IDs, times and gaps.",
+            description: "Generate captions from inclusive from/to word IDs. Omit text whenever ASR wording is accurate so filler sounds and profanity are filtered automatically while preserving natural colloquial speech and word order. Do NOT polish, paraphrase, or formalize spoken wording unless the user explicitly asks. Supply text only for minimal ASR error fixes (homophones, proper nouns, English casing, numbers), restoring meaningful exclamations dropped by the filter, or resolving genuine ambiguity—changing only the affected characters. Translate the resulting caption wording (captionText when present, otherwise t) into secondary. Start a new cue at each subtitleAlignment.breakBeforeWords ID. Translate each range separately. holdToNext extends only the previous cue's end to the next spoken onset, across any gap. An optional start can delay the cue; explicit end takes priority. Returns cue IDs, times and gaps.",
             properties: [
                 "analysisId": .string,
                 "cues": .array(.object(
                     properties: [
                         "from": .integer,
                         "to": .integer,
-                        "text": .describedString("Omit for automatic cleanup. Use to retain meaningful wording omitted by the filter, or for a requested rewrite."),
+                        "text": .describedString("Omit by default to keep exact spoken wording (with meaningless fillers filtered). Pass only for minimal ASR fixes (homophones, proper nouns, casing, numbers), retaining a meaningful exclamation, or fixing genuine ambiguity—never to polish colloquial phrasing into written prose."),
                         "secondary": .string,
                         "start": .number,
                         "end": .number,

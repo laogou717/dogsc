@@ -1422,7 +1422,7 @@ final class AgentBridgeServer {
             }
         }
         guard needsText.isEmpty else {
-            throw BridgeError(message: "Split these inclusive word ranges at the measured pauses and supply each range's own translation or rewrite: "
+            throw BridgeError(message: "Split these inclusive word ranges at the measured pauses and supply each range's own translation or text override: "
                 + needsText.joined(separator: "; ") + ". Resubmit the complete cue list. Nothing was written.")
         }
         return result
@@ -2157,7 +2157,7 @@ final class AgentBridgeServer {
                     }
                     return row
                 },
-                "next": "For captions, use subtitles_set_from_words with from/to. Start a new cue at every subtitleAlignment.breakBeforeWords ID and translate each range separately. Omit text for cleaned wording. Translate captionText when present instead of the raw token t; skip filler-only cues. For speech editing use audio_analyze_edits for waveform evidence and cut candidates.",
+                "next": "For captions, use subtitles_set_from_words with from/to. Start a new cue at every subtitleAlignment.breakBeforeWords ID and translate each range separately. Omit text by default to keep spoken colloquial wording and word order; only pass text for minimal ASR fixes (homophones, proper nouns, English casing, numbers), restoring meaningful exclamations, or fixing genuine ambiguity—do NOT polish into written prose. Translate captionText when present instead of raw t; skip meaningless filler-only cues. For speech editing use audio_analyze_edits for waveform evidence and cut candidates.",
             ] as [String: Any]
         case "audio.analyzeEdits":
             let analysis = try await analyzeSpeech(language: p["language"] as? String, refresh: p["refresh"] as? Bool ?? false)
