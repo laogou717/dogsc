@@ -10,8 +10,9 @@ public struct ProjectPointerTrackSegment: Equatable, Identifiable, Sendable {
     public let track: PointerTrack
     /// Cached once when the retained segment is built. Cut-bridge evaluation
     /// runs for every preview/export frame and must not rescan a long event
-    /// array merely to discover when the first click occurs.
+    /// array merely to discover click boundaries.
     public let firstClickTime: TimeInterval?
+    public let lastClickTime: TimeInterval?
     public let startsAfterSourceDiscontinuity: Bool
 
     public init(
@@ -28,6 +29,10 @@ public struct ProjectPointerTrackSegment: Equatable, Identifiable, Sendable {
         self.startsAfterSourceDiscontinuity = startsAfterSourceDiscontinuity
         firstClickTime = track.events.first {
             $0.time >= outputRange.start
+                && ($0.kind == .leftClick || $0.kind == .rightClick)
+        }?.time
+        lastClickTime = track.events.last {
+            $0.time < outputRange.end
                 && ($0.kind == .leftClick || $0.kind == .rightClick)
         }?.time
     }
@@ -61,9 +66,13 @@ private struct AutomaticCameraFocusSample: Sendable {
 /// at an edit so the synthetic cursor does not teleport between retained clips.
 public struct ProjectPointerTrack: Equatable, Sendable {
     /// CUR-005: long enough to read as a deliberate move, short enough not to
-    /// hide the first action in the retained clip. A click inside this window
-    /// shortens the bridge so its recorded position remains exact.
-    private static let cutBridgeDuration: TimeInterval = 0.28
+    /// hide the first action in the retained clip. Scales smoothly from short
+    /// hops (0.24 s) to cross-screen jumps (0.40 s). When a click lands right
+    /// after the cut, the remaining bridge duration borrows from the tail of
+    /// the preceding segment without disturbing its own clicks.
+    private static let minCutBridgeDuration: TimeInterval = 0.24
+    private static let maxCutBridgeDuration: TimeInterval = 0.40
+    private static let preCutClickClearance: TimeInterval = 0.04
     private static let endpointEpsilon: TimeInterval = 1.0 / 10_000.0
 
     public let segments: [ProjectPointerTrackSegment]
@@ -182,20 +191,37 @@ public struct ProjectPointerTrack: Equatable, Sendable {
                 current.cursor = nil
             }
         }
-        // A fresh automatic scene already targets the retained pointer. Using
-        // the preceding scene's cursor bridge at that same instant would put
-        // the cursor outside the newly zoomed viewport.
-        if let automaticEntry, automaticEntryStartsAfterCut(automaticEntry),
+        // Only skip the cut bridge when a standalone automatic zoom hard-cuts
+        // its viewport instantaneously (enterDuration <= 0.001). Smooth zoom
+        // entrances and adjacent zoom hand-offs pan across the cut, so the
+        // cursor must bridge smoothly alongside the viewport.
+        if let automaticEntry,
+           automaticEntry.enterDuration <= 0.001,
+           automaticEntryStartsAfterCut(automaticEntry),
            abs(automaticEntry.startTime - segment.outputRange.start) <= Self.endpointEpsilon {
             return current
         }
-        guard segmentIndex > segments.startIndex,
-              let bridgedPosition = cutBridgePosition(
-                  at: outputTime,
-                  segmentIndex: segmentIndex,
-                  motion: motion,
-                  style: style
-              ) else {
+        let bridgedPosition: NormalizedPoint?
+        if segmentIndex > segments.startIndex,
+           let incoming = cutBridgePosition(
+               at: outputTime,
+               seamIndex: segmentIndex,
+               motion: motion,
+               style: segmentStyle
+           ) {
+            bridgedPosition = incoming
+        } else if segmentIndex + 1 < segments.endIndex,
+                  let outgoing = cutBridgePosition(
+                      at: outputTime,
+                      seamIndex: segmentIndex + 1,
+                      motion: motion,
+                      style: segmentStyle
+                  ) {
+            bridgedPosition = outgoing
+        } else {
+            bridgedPosition = nil
+        }
+        guard let bridgedPosition else {
             return current
         }
         var bridgedCursor = current.cursor
@@ -435,50 +461,109 @@ public struct ProjectPointerTrack: Equatable, Sendable {
         )
     }
 
-    /// CUR-005: connect only the retained endpoints. The deleted source path
-    /// remains absent, unlike a naive interpolation on the original source
-    /// clock. Quintic smootherstep gives zero velocity and acceleration at
-    /// both ends, avoiding the conspicuous constant-speed cut transition.
+    /// CUR-005: connect only the retained endpoints across a same-source cut.
+    /// The deleted source path remains absent, unlike naive interpolation on
+    /// the original source clock. Quintic smootherstep gives zero velocity and
+    /// acceleration at both ends, avoiding a harsh constant-speed cut jump.
+    ///
+    /// Seam `k` (between `segments[k - 1]` and `segments[k]`) uses at most the
+    /// first 55% of `segments[k]` (100% if last) and borrows at most the last
+    /// 45% of `segments[k - 1]` when a click or short clip limits post-cut
+    /// room, guaranteeing adjacent seams can never overlap.
     private func cutBridgePosition(
         at time: TimeInterval,
-        segmentIndex: Int,
+        seamIndex: Int,
         motion: MotionStyle,
         style: CursorStyle
     ) -> NormalizedPoint? {
-        let segment = segments[segmentIndex]
-        let start = segment.outputRange.start
-        guard time >= start else { return nil }
+        guard seamIndex > segments.startIndex, seamIndex < segments.endIndex else { return nil }
+        let previous = segments[seamIndex - 1]
+        let next = segments[seamIndex]
+        let cutTime = next.outputRange.start
+        guard previous.sourceID == next.sourceID,
+              abs(previous.outputRange.end - cutTime) <= Self.endpointEpsilon else { return nil }
 
-        let availableUntilClick = segment.firstClickTime.map { max($0 - start, 0) }
-        let duration = min(
-            min(
-                Self.cutBridgeDuration,
-                availableUntilClick ?? Self.cutBridgeDuration
-            ),
-            segment.outputRange.duration
-        )
-        guard duration > Self.endpointEpsilon,
-              time < start + duration else { return nil }
+        // Fast O(1) distance-from-seam rejection for the ~95% of frames away
+        // from cut boundaries.
+        if time >= cutTime {
+            guard time - cutTime < Self.maxCutBridgeDuration else { return nil }
+        } else {
+            guard cutTime - time < Self.maxCutBridgeDuration else { return nil }
+            let postCap = seamIndex + 1 < segments.endIndex
+                ? next.outputRange.duration * 0.55
+                : next.outputRange.duration
+            let availableAfterCut = min(
+                next.firstClickTime.map { max($0 - cutTime, 0) } ?? postCap,
+                postCap
+            )
+            // Only borrow from the preceding segment's tail when post-cut room
+            // cannot hold a full bridge.
+            guard availableAfterCut < Self.maxCutBridgeDuration else { return nil }
+        }
 
-        let previous = segments[segmentIndex - 1]
-        guard previous.sourceID == segment.sourceID,
-              abs(previous.outputRange.end - start) <= Self.endpointEpsilon else { return nil }
-        let previousTime = max(
-            previous.outputRange.start,
-            previous.outputRange.end - Self.endpointEpsilon
-        )
-        guard let from = previous.track.evaluation(
-            at: previousTime,
+        let previousEndTime = max(previous.outputRange.start, cutTime - Self.endpointEpsilon)
+        guard let rawFrom = previous.track.evaluation(
+            at: previousEndTime,
             motion: motion,
             style: style
         ).position,
-        let to = segment.track.evaluation(
-            at: start + duration,
+        let rawNextStart = next.track.evaluation(
+            at: cutTime,
             motion: motion,
             style: style
         ).position else { return nil }
 
-        let linear = min(max((time - start) / duration, 0), 1)
+        let jumpDistance = hypot(rawNextStart.x - rawFrom.x, rawNextStart.y - rawFrom.y)
+        let distanceFactor = min(max((jumpDistance - 0.10) / 0.45, 0), 1)
+        let targetDuration = Self.minCutBridgeDuration
+            + (Self.maxCutBridgeDuration - Self.minCutBridgeDuration) * distanceFactor
+
+        let postCap = seamIndex + 1 < segments.endIndex
+            ? next.outputRange.duration * 0.55
+            : next.outputRange.duration
+        let availableUntilClick = next.firstClickTime.map { max($0 - cutTime, 0) }
+        let postDuration = min(
+            targetDuration,
+            min(availableUntilClick ?? postCap, postCap)
+        )
+
+        let shortfall = max(targetDuration - postDuration, 0)
+        let preDuration: TimeInterval
+        if shortfall > Self.endpointEpsilon {
+            let preCap = previous.outputRange.duration * 0.45
+            let availableAfterLastClick = previous.lastClickTime.map {
+                max(cutTime - ($0 + Self.preCutClickClearance), 0)
+            } ?? preCap
+            preDuration = min(shortfall, min(availableAfterLastClick, preCap))
+        } else {
+            preDuration = 0
+        }
+
+        let bridgeStart = cutTime - preDuration
+        let bridgeEnd = cutTime + postDuration
+        let totalDuration = bridgeEnd - bridgeStart
+        guard totalDuration > Self.endpointEpsilon,
+              time >= bridgeStart,
+              time < bridgeEnd else { return nil }
+
+        let from: NormalizedPoint
+        if preDuration > Self.endpointEpsilon {
+            guard let prePosition = previous.track.evaluation(
+                at: max(previous.outputRange.start, bridgeStart - Self.endpointEpsilon),
+                motion: motion,
+                style: style
+            ).position else { return nil }
+            from = prePosition
+        } else {
+            from = rawFrom
+        }
+        guard let to = next.track.evaluation(
+            at: min(next.outputRange.end - Self.endpointEpsilon, bridgeEnd),
+            motion: motion,
+            style: style
+        ).position else { return nil }
+
+        let linear = min(max((time - bridgeStart) / totalDuration, 0), 1)
         let eased = linear * linear * linear
             * (linear * (linear * 6 - 15) + 10)
         return NormalizedPoint(

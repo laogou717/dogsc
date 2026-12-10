@@ -666,14 +666,16 @@ public enum FrameSceneEvaluator {
         let project = project.sceneProject(atOutputTime: presentationTime)
         let time = presentationTime.isFinite
             ? min(max(presentationTime, 0), plan.outputDuration) : 0
-        let activeAutomaticClip = zoomTrack.forTarget(.recording).activeClip(at: time).flatMap {
-            $0.origin == .automatic ? $0 : nil
-        }
+        let recordingZooms = zoomTrack.forTarget(.recording)
+        let hardCutAutomaticClip = hardCutAutomaticEntry(
+            activeClip: recordingZooms.activeClip(at: time),
+            zoomTrack: recordingZooms
+        )
         let pointer = pointerTrack?.evaluation(
             at: time,
             motion: project.motion,
             style: project.cursorStyle,
-            automaticEntry: activeAutomaticClip
+            automaticEntry: hardCutAutomaticClip
         )
         var result = plan
         if result.scene.insertedImage != nil,
@@ -698,6 +700,19 @@ public enum FrameSceneEvaluator {
             result.scene.layerOrder.insert(.cursor, at: screenIndex + 1)
         }
         return result
+    }
+
+    private static func hardCutAutomaticEntry(
+        activeClip: ZoomAnimationClip?,
+        zoomTrack: ZoomAnimationTrack
+    ) -> ZoomAnimationClip? {
+        guard let clip = activeClip,
+              clip.origin == .automatic,
+              clip.enterDuration <= 0.001,
+              zoomTrack.adjacentPreviousClip(to: clip) == nil else {
+            return nil
+        }
+        return clip
     }
 
     public static func renderPlan(
@@ -829,11 +844,18 @@ public enum FrameSceneEvaluator {
         let reanchorsAtCut = activeAutomaticClip.map {
             pointerTrack?.automaticEntryStartsAfterCut($0) ?? false
         } ?? false
-        let pointer = (reanchorsAtCut ? nil : pointerEvaluation) ?? pointerTrack?.evaluation(
+        let hardCutAutomaticClip = hardCutAutomaticEntry(
+            activeClip: activeAutomaticClip,
+            zoomTrack: resolvedZoomTrack
+        )
+        let suppressesBridgeForHardCut = hardCutAutomaticClip.map {
+            pointerTrack?.automaticEntryStartsAfterCut($0) ?? false
+        } ?? false
+        let pointer = (suppressesBridgeForHardCut ? nil : pointerEvaluation) ?? pointerTrack?.evaluation(
             at: sampleTime,
             motion: project.motion,
             style: project.cursorStyle,
-            automaticEntry: activeAutomaticClip
+            automaticEntry: hardCutAutomaticClip
         ) ?? PointerTrackEvaluation(position: nil, cursor: nil)
         // CAM-001...CAM-004: the click group supplies stable initial framing.
         // Pointer activity can move that framing only after its recent range
