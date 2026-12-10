@@ -239,8 +239,14 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private var suppressScreenContent = false
     private var screenFrame: CIImage?
     private var screenFrameSegmentID: UUID?
+    private var screenFrameSourceID: UUID?
+    private var screenFrameIsInserted = false
+    private var screenFrameCrop: NormalizedCrop?
     private var screenFrameGeneration: UInt64?
     private var pausedScreenFrameSegmentID: UUID?
+    private var pausedScreenFrameSourceID: UUID?
+    private var pausedScreenFrameIsInserted = false
+    private var pausedScreenFrameCrop: NormalizedCrop?
     private var cameraFrameSourceID: UUID?
     private var pausedCameraFrameSourceID: UUID?
     private var cameraFrame: CIImage?
@@ -382,7 +388,11 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         if self.pausedScreenImage !== pausedScreenImage {
             self.pausedScreenImage = pausedScreenImage
             pausedScreenFrame = pausedScreenImage
-            pausedScreenFrameSegmentID = renderTick?.sourceFrame?.screenSlice?.segmentID
+            let pausedSlice = renderTick?.sourceFrame?.screenSlice
+            pausedScreenFrameSegmentID = pausedSlice?.segmentID
+            pausedScreenFrameSourceID = pausedSlice?.sourceID
+            pausedScreenFrameIsInserted = pausedSlice?.media != nil
+            pausedScreenFrameCrop = renderPlan.scene.screen.sourceCrop
             contentRevision &+= 1
         }
         if self.pausedCameraImage !== pausedCameraImage {
@@ -491,16 +501,20 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             contentRevision &+= 1
         }
 
+        let currentScreenSlice = renderTick?.sourceFrame?.screenSlice
         if let renderTick, let screenOutput,
            let decoded = decodedFrame(
                output: screenOutput,
                itemTime: renderTick.itemTime,
                preferredTransform: renderTick.sourceFrame?.screenTransform ?? .identity,
-               allowCachedFrame: screenFrame != nil && screenFrameSegmentID == renderTick.sourceFrame?.screenSlice?.segmentID,
-               validSlice: renderTick.sourceFrame?.screenSlice
+               allowCachedFrame: screenFrame != nil && screenFrameSegmentID == currentScreenSlice?.segmentID,
+               validSlice: currentScreenSlice
            ) {
             screenFrame = decoded
-            screenFrameSegmentID = renderTick.sourceFrame?.screenSlice?.segmentID
+            screenFrameSegmentID = currentScreenSlice?.segmentID
+            screenFrameSourceID = currentScreenSlice?.sourceID
+            screenFrameIsInserted = currentScreenSlice?.media != nil
+            screenFrameCrop = renderPlan.scene.screen.sourceCrop
             screenFrameGeneration = renderTick.mediaGeneration
             contentRevision &+= 1
         }
@@ -535,16 +549,31 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         // retaining the CIImage here bridges that release to the decoder's
         // first resumed pixel without presenting an empty drawable.
         if usesPausedFrame, let pausedScreenFrame,
-           pausedScreenFrameSegmentID == renderTick?.sourceFrame?.screenSlice?.segmentID {
+           pausedScreenFrameSegmentID == currentScreenSlice?.segmentID {
             screenFrame = pausedScreenFrame
             screenFrameSegmentID = pausedScreenFrameSegmentID
+            screenFrameSourceID = pausedScreenFrameSourceID
+            screenFrameIsInserted = pausedScreenFrameIsInserted
+            screenFrameCrop = pausedScreenFrameCrop
             screenFrameGeneration = renderTick?.mediaGeneration
         }
-        // Keep the last presented drawable until this slice owns a frame.
-        // Reusing its pixels with the next source's crop/geometry causes a
-        // one-frame flash of the wrong recording at a source boundary.
+        // Keep the last presented drawable across source/crop/media-generation
+        // boundaries until the new slice owns a frame so we never flash a wrong
+        // recording or crop. Across same-source cuts during live playback, keep
+        // rendering at 60 Hz with the last decoded frame of that same recording
+        // while AVFoundation decodes the new GOP keyframe, so cursor bridges,
+        // zoom, 3D motion and subtitles never freeze at cut seams.
+        let canHoldSameSourceFrameDuringPlayback = playbackSource != nil
+            && screenFrame != nil
+            && screenFrameGeneration == renderTick?.mediaGeneration
+            && !screenFrameIsInserted
+            && currentScreenSlice != nil
+            && currentScreenSlice?.media == nil
+            && screenFrameSourceID == currentScreenSlice?.sourceID
+            && (screenFrameCrop == nil || screenFrameCrop == renderPlan.scene.screen.sourceCrop)
         if let renderTick,
-           screenFrameSegmentID != renderTick.sourceFrame?.screenSlice?.segmentID
+           !canHoldSameSourceFrameDuringPlayback,
+           screenFrameSegmentID != currentScreenSlice?.segmentID
             || screenFrameGeneration != renderTick.mediaGeneration {
             if playbackSource == nil { retryStationaryFrame(revision: activeRevision, epoch: activeEpoch) }
             return

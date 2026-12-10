@@ -67,11 +67,12 @@ private struct AutomaticCameraFocusSample: Sendable {
 public struct ProjectPointerTrack: Equatable, Sendable {
     /// CUR-005: long enough to read as a deliberate move, short enough not to
     /// hide the first action in the retained clip. Scales smoothly from short
-    /// hops (0.24 s) to cross-screen jumps (0.40 s). When a click lands right
+    /// hops (0.28 s) to cross-screen jumps (0.44 s). When a click lands right
     /// after the cut, the remaining bridge duration borrows from the tail of
     /// the preceding segment without disturbing its own clicks.
-    private static let minCutBridgeDuration: TimeInterval = 0.24
-    private static let maxCutBridgeDuration: TimeInterval = 0.40
+    private static let minCutBridgeDuration: TimeInterval = 0.28
+    private static let maxCutBridgeDuration: TimeInterval = 0.44
+    private static let bridgeVelocityStep: TimeInterval = 1.0 / 60.0
     private static let preCutClickClearance: TimeInterval = 0.04
     private static let endpointEpsilon: TimeInterval = 1.0 / 10_000.0
 
@@ -546,10 +547,11 @@ public struct ProjectPointerTrack: Equatable, Sendable {
               time >= bridgeStart,
               time < bridgeEnd else { return nil }
 
+        let fromTime = max(previous.outputRange.start, bridgeStart - Self.endpointEpsilon)
         let from: NormalizedPoint
         if preDuration > Self.endpointEpsilon {
             guard let prePosition = previous.track.evaluation(
-                at: max(previous.outputRange.start, bridgeStart - Self.endpointEpsilon),
+                at: fromTime,
                 motion: motion,
                 style: style
             ).position else { return nil }
@@ -557,19 +559,111 @@ public struct ProjectPointerTrack: Equatable, Sendable {
         } else {
             from = rawFrom
         }
+        let toTime = min(next.outputRange.end - Self.endpointEpsilon, bridgeEnd)
         guard let to = next.track.evaluation(
-            at: min(next.outputRange.end - Self.endpointEpsilon, bridgeEnd),
+            at: toTime,
             motion: motion,
             style: style
         ).position else { return nil }
 
-        let linear = min(max((time - bridgeStart) / totalDuration, 0), 1)
-        let eased = linear * linear * linear
-            * (linear * (linear * 6 - 15) + 10)
-        return NormalizedPoint(
-            x: from.x + (to.x - from.x) * eased,
-            y: from.y + (to.y - from.y) * eased
+        // Velocity-continuous cubic Hermite spline across [bridgeStart, bridgeEnd]
+        // so a cursor already in motion into the cut glides seamlessly into the
+        // target without slamming to zero velocity and surging again.
+        let chordX = to.x - from.x
+        let chordY = to.y - from.y
+        let chordLength = hypot(chordX, chordY)
+
+        let incomingTangent = Self.clampedHermiteTangent(
+            from: from,
+            at: fromTime,
+            referenceTime: max(previous.outputRange.start, fromTime - Self.bridgeVelocityStep),
+            isIncoming: true,
+            track: previous.track,
+            motion: motion,
+            style: style,
+            bridgeDuration: totalDuration,
+            chordX: chordX,
+            chordY: chordY,
+            chordLength: chordLength
         )
+
+        let landsOnClick = availableUntilClick.map { postDuration >= $0 - Self.endpointEpsilon } ?? false
+        let outgoingTangent: (x: Double, y: Double)
+        if landsOnClick {
+            outgoingTangent = (0, 0)
+        } else {
+            outgoingTangent = Self.clampedHermiteTangent(
+                from: to,
+                at: toTime,
+                referenceTime: min(next.outputRange.end - Self.endpointEpsilon, toTime + Self.bridgeVelocityStep),
+                isIncoming: false,
+                track: next.track,
+                motion: motion,
+                style: style,
+                bridgeDuration: totalDuration,
+                chordX: chordX,
+                chordY: chordY,
+                chordLength: chordLength
+            )
+        }
+
+        let u = min(max((time - bridgeStart) / totalDuration, 0), 1)
+        let u2 = u * u
+        let u3 = u2 * u
+        let h00 = 2 * u3 - 3 * u2 + 1
+        let h10 = u3 - 2 * u2 + u
+        let h01 = -2 * u3 + 3 * u2
+        let h11 = u3 - u2
+
+        let x = min(max(h00 * from.x + h10 * incomingTangent.x + h01 * to.x + h11 * outgoingTangent.x, 0), 1)
+        let y = min(max(h00 * from.y + h10 * incomingTangent.y + h01 * to.y + h11 * outgoingTangent.y, 0), 1)
+        return NormalizedPoint(x: x, y: y)
+    }
+
+    private static func clampedHermiteTangent(
+        from endpoint: NormalizedPoint,
+        at endpointTime: TimeInterval,
+        referenceTime: TimeInterval,
+        isIncoming: Bool,
+        track: PointerTrack,
+        motion: MotionStyle,
+        style: CursorStyle,
+        bridgeDuration: TimeInterval,
+        chordX: Double,
+        chordY: Double,
+        chordLength: Double
+    ) -> (x: Double, y: Double) {
+        let dt = abs(endpointTime - referenceTime)
+        guard dt > endpointEpsilon,
+              let reference = track.evaluation(
+                  at: referenceTime,
+                  motion: motion,
+                  style: style
+              ).position else {
+            return (0, 0)
+        }
+        let vx = isIncoming ? (endpoint.x - reference.x) / dt : (reference.x - endpoint.x) / dt
+        let vy = isIncoming ? (endpoint.y - reference.y) / dt : (reference.y - endpoint.y) / dt
+        var tx = vx * bridgeDuration
+        var ty = vy * bridgeDuration
+        let length = hypot(tx, ty)
+        guard length > 0.000_001 else { return (0, 0) }
+
+        // Allow stronger tangent carry when velocity is aligned with the bridge
+        // chord (stays strictly monotonic below 3 * chordLength), and tighter
+        // clamping when opposing or perpendicular to prevent overshoot arcs.
+        let alignment = chordLength > 0.000_1
+            ? (tx * chordX + ty * chordY) / (length * chordLength)
+            : 0
+        let alignRatio = min(max((alignment + 1) * 0.5, 0), 1)
+        let maxScale = 1.2 + 1.2 * alignRatio // 1.2x opposing -> 2.4x aligned
+        let maxTangent = min(max(chordLength * maxScale, 0.04), 0.72)
+        if length > maxTangent {
+            let factor = maxTangent / length
+            tx *= factor
+            ty *= factor
+        }
+        return (tx, ty)
     }
 
     private func segmentIndex(at time: TimeInterval) -> Int? {
