@@ -24,7 +24,7 @@ struct SpeechAcousticEvidence: Sendable {
 
     init(activity: SpeechActivity, regions: [SpeechEditAnalysis.Region]) throws {
         let ranges = regions.enumerated().compactMap { index, region in
-            region.audible ? (index, region.start, region.end) : nil
+            region.audible ? (index, region.sourceID, region.start, region.end) : nil
         }
         try self.init(activity: activity, ranges: ranges, forSubtitles: false)
     }
@@ -32,22 +32,76 @@ struct SpeechAcousticEvidence: Sendable {
     /// Captions follow the rendered voice mix across edit points. A quiet clip
     /// can contain only room tone, so its own peak is a poor reference for speech.
     init(subtitleActivity activity: SpeechActivity) throws {
-        try self.init(activity: activity, ranges: [(0, 0, activity.duration)], forSubtitles: true)
+        try self.init(activity: activity, ranges: [(0, UUID(), 0, activity.duration)], forSubtitles: true)
     }
 
-    private init(activity: SpeechActivity, ranges: [(Int, Double, Double)], forSubtitles: Bool) throws {
+    private init(activity: SpeechActivity, ranges: [(Int, UUID, Double, Double)], forSubtitles: Bool) throws {
         self.activity = activity
         var result: [Quiet] = []
         let step = activity.frameDuration
-        for (regionID, start, end) in ranges {
+        let minContrast: Float = forSubtitles ? 12 : 10
+
+        // Per-source speech/floor reference keeps multi-second pauses (>6 s)
+        // from dropping to -65 dB when a local 6 s window contains only room
+        // tone, while still keeping each imported recording's mic gain isolated
+        // and refusing to mark room tone as silence in speech-free recordings.
+        var rangesBySource: [UUID: [(Int, Int)]] = [:]
+        for (_, sourceID, start, end) in ranges {
+            let lo = max(0, min(activity.levels.count, Int(ceil(start / step))))
+            let hi = max(lo, min(activity.levels.count, Int(floor(end / step))))
+            guard hi > lo else { continue }
+            rangesBySource[sourceID, default: []].append((lo, hi))
+        }
+        var sourceReference: [UUID: (floor: Float, peak: Float)] = [:]
+        let minVoicedFrames = max(Int(ceil(1.0 / step)), 1)
+        for (sourceID, spans) in rangesBySource {
+            let totalFrames = spans.reduce(0) { $0 + ($1.1 - $1.0) }
+            guard totalFrames > 0 else { continue }
+            let strideStep = max(1, totalFrames / 6000)
+            var samples: [Float] = []
+            samples.reserveCapacity(min(totalFrames, 6500))
+            for (lo, hi) in spans {
+                var idx = lo
+                while idx < hi {
+                    samples.append(activity.levels[idx])
+                    idx += strideStep
+                }
+            }
+            guard !samples.isEmpty else { continue }
+            let sorted = samples.sorted()
+            let floor = sorted[Int(Double(sorted.count - 1) * 0.15)]
+            let p90 = sorted[Int(Double(sorted.count - 1) * 0.9)]
+            if p90 - floor >= minContrast {
+                sourceReference[sourceID] = (floor, p90)
+            } else if totalFrames >= minVoicedFrames {
+                // Sparse speech in a recording dominated by >90% silent waiting:
+                // require at least ~1 s of sustained above-floor activity so
+                // isolated mouse clicks in a speech-free clip never fake speech.
+                var active: [Float] = []
+                for (lo, hi) in spans {
+                    for idx in lo..<hi where activity.levels[idx] >= floor + minContrast {
+                        active.append(activity.levels[idx])
+                    }
+                }
+                if active.count >= minVoicedFrames {
+                    active.sort()
+                    let activePeak = active[Int(Double(active.count - 1) * 0.75)]
+                    sourceReference[sourceID] = (floor, activePeak)
+                }
+            }
+        }
+
+        for (regionID, sourceID, start, end) in ranges {
             try Task.checkCancellation()
             let lo = max(0, min(activity.levels.count, Int(ceil(start / step))))
             let hi = max(lo, min(activity.levels.count, Int(floor(end / step))))
+            guard hi > lo else { continue }
             var first: Int?
             var quietThreshold: Float = -65
             var threshold: Float = -65
             let block = max(Int((forSubtitles ? 1 : 2) / step), 1)
             let context = forSubtitles ? Int(2.5 / step) : block
+            let ref = sourceReference[sourceID]
             for i in lo..<hi {
                 if (i - lo).isMultiple(of: block) {
                     try Task.checkCancellation()
@@ -55,11 +109,24 @@ struct SpeechAcousticEvidence: Sendable {
                     let floor = window[Int(Double(window.count - 1) * 0.15)]
                     let peak = window[Int(Double(window.count - 1) * 0.9)]
                     // Without local contrast, energy alone cannot identify
-                    // room tone as silence. Digital silence is still visible.
-                    if forSubtitles {
-                        threshold = peak - floor >= 12 ? max(-65, min(-38, floor + 10, peak - 10)) : -65
+                    // room tone as silence unless this source has clear speech
+                    // elsewhere and the entire local window sits down at room tone.
+                    if peak - floor >= minContrast {
+                        if forSubtitles {
+                            threshold = max(-65, min(-38, floor + 10, peak - 10))
+                        } else {
+                            threshold = max(-65, min(floor + 6, peak - 14))
+                        }
+                    } else if let ref {
+                        if forSubtitles, peak <= min(ref.floor + 10, ref.peak - 12) {
+                            threshold = max(-65, min(-38, max(floor, ref.floor) + 10, ref.peak - 10))
+                        } else if !forSubtitles, peak <= min(ref.floor + 8, ref.peak - 14) {
+                            threshold = max(-65, min(max(floor, ref.floor) + 6, ref.peak - 14))
+                        } else {
+                            threshold = -65
+                        }
                     } else {
-                        threshold = peak - floor >= 10 ? max(-65, min(floor + 6, peak - 14)) : -65
+                        threshold = -65
                     }
                 }
                 if activity.levels[i] <= threshold {
@@ -161,16 +228,24 @@ struct SpeechAcousticEvidence: Sendable {
         return result
     }
 
-    func description(from: Double, to: Double, includeWaveform: Bool) -> [String: Any] {
+    func description(from: Double, to: Double, includeWaveform: Bool, includeIntervals: Bool = true) -> [String: Any] {
         func rounded(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }
+        let matched = intervals(from: from, to: to)
         var result: [String: Any] = [
             "measurementStep": activity.frameDuration,
-            "lowEnergy": intervals(from: from, to: to).map {
-                ["start": rounded($0.start), "end": rounded($0.end), "recording": $0.region,
-                 "thresholdDB": $0.thresholdDB] as [String: Any]
-            },
+            "lowEnergyCount": matched.count,
             "meaning": "Low energy is measured independently of ASR words; it can include breaths or weak speech. Absence of a quiet span does not prove continuous speech.",
         ]
+        if !matched.isEmpty {
+            let sortedThresholds = matched.map(\.thresholdDB).sorted()
+            result["medianThresholdDB"] = Double((sortedThresholds[sortedThresholds.count / 2] * 10).rounded() / 10)
+        }
+        if includeIntervals {
+            result["lowEnergy"] = matched.map {
+                ["start": rounded($0.start), "end": rounded($0.end), "recording": $0.region,
+                 "thresholdDB": Double(($0.thresholdDB * 10).rounded() / 10)] as [String: Any]
+            }
+        }
         if includeWaveform {
             let step = activity.frameDuration
             let lo = max(0, min(activity.levels.count, Int(floor(from / step))))

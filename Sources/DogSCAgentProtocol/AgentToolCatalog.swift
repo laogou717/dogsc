@@ -306,13 +306,17 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "timeline_cut",
             method: "timeline.cut",
-            description: "Cut output-time ranges in one undoable edit; dependent tracks follow. Use ranges [{start,end}], or analysisId with wordRanges [{from,to,start?,end?}] and pauses [{id,keep}]. Word IDs are inclusive; defaults are recognizer endpoints, optional start/end are exact overrides. keep is remaining pause seconds (default 0.25, minimum 0). Acoustic evidence is advisory, not permission. analysisId checks the audio snapshot; explicit ranges may be included with it. Optional revision from timeline_get binds any cut to that project state. Returns appliedRanges and, when matching speech analysis is cached, cutReview for every new join: fine edge waveform, retained quiet, utterance context and current segment IDs/source bounds for further timeline_update edits. remainingPauses lists all retained pause candidates, including those within kept sentences, in the new output clock.",
+            description: "Cut output-time ranges in one undoable edit; dependent tracks follow. Use ranges [{start,end}], or analysisId with wordRanges [{from,to,start?,end?}], pauseGroups [{id,keep}], and pauses [{id,keep}]. Word IDs are inclusive; defaults are recognizer endpoints, optional start/end are exact overrides. keep is total remaining pause seconds across both sides (default ~3 frames ≈ 0.06–0.10 s, minimum 0). Prefer pauseGroups over raw pauses so brief <=20 ms mouth/mouse clicks inside a silence are removed cleanly in one cut. Acoustic evidence is advisory, not permission. analysisId checks the audio snapshot; explicit ranges may be included with it. Optional revision from timeline_get binds any cut to that project state. Returns appliedRanges and, when matching speech analysis is cached, cutReview for every new join plus remainingPauses (>=0.25 s) in the new output clock.",
             properties: [
                 "revision": .string,
                 "analysisId": .string,
                 "wordRanges": .array(.object(
                     properties: ["from": .integer, "to": .integer, "start": .number, "end": .number],
                     required: ["from", "to"]
+                )),
+                "pauseGroups": .array(.object(
+                    properties: ["id": .integer, "keep": .number],
+                    required: ["id"]
                 )),
                 "pauses": .array(.object(
                     properties: ["id": .integer, "keep": .number],
@@ -422,7 +426,7 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "audio_analyze_edits",
             method: "audio.analyzeEdits",
-            description: "Raw speech, independent local waveform evidence, suggested cut times, pause IDs, utterance context spanning pauses, nearby repeated phrases with surrounding takes, and existing edit joins in output seconds. Suggestions can fall inside recognizer ranges; none is an automatic deletion or sentence verdict. from/to select a window (default 180 s, pages up to 300 s). includeWords adds token boundaries; includeWaveform adds broad peak dBFS bins. Joins always include fine local waveform; utterance context is not split by silence. pauseGroups combines brief-noise-separated pauses with text context and optional acousticInterior cut ranges. Cached with audio_transcribe; refresh reanalyses. analysisId ties word IDs and pauses to this audio snapshot. Frame counts use the current export videoFrameRate, independently of the audio measurementStep. Existing joins expose leftQuietFrames/rightQuietFrames; cutReview exposes left/right quietFrames and total retainedQuietFrames. Short includeWaveform windows give finer local detail.",
+            description: "Raw speech, independent local waveform evidence, suggested cut times, pauseGroups/pauses IDs, per-source programPauseSummary, utterance context spanning pauses, nearby repeated phrases with surrounding takes, and existing edit joins in output seconds. Suggestions can fall inside recognizer ranges; none is an automatic deletion or sentence verdict. from/to select a window (default 180 s, pages up to 300 s; windows <=30 s expose sub-180 ms micro-intervals). includeWords adds token timings and boundary cut candidates; includeWaveform adds broad peak dBFS bins. Joins always include fine local waveform. pauseGroups combines brief-noise-separated pauses with an addressable id (for timeline_cut pauseGroups [{id,keep}]), text context (excluding ASR punctuation/silent edge-bleed), and acousticInterior cut ranges. programPauseSummary.bySource reports remaining >=0.35 s / >=0.5 s / >=1 s pause counts per recording source across the whole timeline. Cached with audio_transcribe; refresh reanalyses.",
             properties: [
                 "language": .string,
                 "from": .number,

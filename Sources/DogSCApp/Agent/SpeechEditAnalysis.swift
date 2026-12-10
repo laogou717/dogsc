@@ -182,24 +182,35 @@ struct SpeechEditAnalysis: Sendable {
     func description(from: Double, to: Double, includeWords: Bool, includeWaveform: Bool = false,
                      frameRate: Int) -> [String: Any] {
         let words = transcript.words
+        let fineWindow = (to - from) <= 30.000_01
+        let minPauseSpan = fineWindow ? 0.04 : 0.18
+        let minGroupSpan = fineWindow ? 0.08 : 0.18
         let matching = units.indices.filter { words[units[$0].to].end > from && words[units[$0].from].start < to }
         let visible: ArraySlice<Unit>
         if let first = matching.first, let last = matching.last {
             visible = units[max(first - 1, 0)...min(last + 1, units.count - 1)]
         } else { visible = [] }
-        func edge(_ boundary: Boundary) -> [String: Any] {
+        func edge(_ boundary: Boundary, includeIndex: Bool = true) -> [String: Any] {
             var result: [String: Any] = ["evidence": boundary.evidence, "gap": Self.round(max(0, boundary.end - boundary.start))]
-            result["beforeWord"] = boundary.beforeWord
-            result["recognizerGap"] = [Self.round(boundary.start), Self.round(boundary.end)]
+            if includeIndex { result["beforeWord"] = boundary.beforeWord }
+            if boundary.end != boundary.start || boundary.evidence != "no_quiet_detected" {
+                result["recognizerGap"] = [Self.round(boundary.start), Self.round(boundary.end)]
+            }
             if let quiet = boundary.quiet { result["quiet"] = [Self.round(quiet.start), Self.round(quiet.end)] }
             if let cut = boundary.cutAfterLeft { result["suggestedAfterLeft"] = Self.round(cut) }
             if let cut = boundary.cutBeforeRight { result["suggestedBeforeRight"] = Self.round(cut) }
             if let cut = boundary.tokenCut { result["energyMinimum"] = Self.round(cut) }
             return result
         }
+        func hasNotableBoundary(_ boundary: Boundary) -> Bool {
+            boundary.quiet != nil || boundary.evidence == "existing_edit" || (boundary.end - boundary.start) >= 0.04
+        }
+        let defaultKeep = Self.round(Self.defaultPauseKeep(frameRate: frameRate))
         var result: [String: Any] = [
-            "analysisId": id, "outputDuration": duration, "window": ["start": from, "end": to],
-            "videoFrameRate": frameRate, "videoFrameDuration": 1 / Double(frameRate),
+            "analysisId": id, "outputDuration": Self.round(duration),
+            "window": ["start": Self.round(from), "end": Self.round(to)],
+            "videoFrameRate": frameRate, "videoFrameDuration": Self.round(1 / Double(max(frameRate, 1))),
+            "programPauseSummary": programPauseSummary(),
             "frameBasis": "Frame counts use the current export frame rate; waveform measurementStep is an independent audio sampling interval. Frame counts may be fractional and do not snap requested cut times.",
             "units": visible.map { unit -> [String: Any] in
                 var row: [String: Any] = ["from": unit.from, "to": unit.to,
@@ -212,15 +223,17 @@ struct SpeechEditAnalysis: Sendable {
                 return row
             },
             "pauses": acoustics.quiet.enumerated().compactMap { i, quiet -> [String: Any]? in
-                guard quiet.end > from, quiet.start < to else { return nil }
+                let span = quiet.end - quiet.start
+                guard quiet.end > from, quiet.start < to, span >= minPauseSpan else { return nil }
                 return ["id": i, "start": Self.round(quiet.start), "end": Self.round(quiet.end),
-                        "quiet": [Self.round(quiet.start), Self.round(quiet.end)],
-                        "maxRemoval": Self.round(quiet.end - quiet.start),
-                        "durationFrames": (quiet.end - quiet.start) * Double(frameRate), "recording": quiet.region]
+                        "maxRemoval": Self.round(span),
+                        "durationFrames": ((span * Double(frameRate)) * 10).rounded() / 10,
+                        "recording": quiet.region]
             },
-            "acoustic": acoustics.description(from: from, to: to, includeWaveform: includeWaveform),
+            "acoustic": acoustics.description(from: from, to: to, includeWaveform: includeWaveform,
+                                              includeIntervals: fineWindow),
             "basis": "Raw recognizer text and independent local 10 ms energy. Low energy can include weak speech; a unit, punctuation, or existing edit does not prove sentence completeness. Timing suggestions are optional, not applied automatically.",
-            "next": "includeWords returns detailed boundaries. timeline_cut accepts wordRanges [{from,to,start?,end?}], pauses [{id,keep}], and exact ranges [{start,end}]. Word defaults use recognizer endpoints; explicit times take priority. keep is remaining gap seconds (default 0.25)."
+            "next": "timeline_cut accepts wordRanges [{from,to,start?,end?}], pauseGroups [{id,keep}], pauses [{id,keep}], and exact ranges [{start,end}]. keep is total retained gap seconds across both sides (default \(defaultKeep) s ≈ 2–4 frames; 0 removes the whole interval). Query <=30 s windows for sub-180 ms micro-intervals."
         ]
         let contextRegions = Set(visible.compactMap { unit in
             regions.firstIndex { words[unit.from].start >= $0.start && words[unit.from].start < $0.end }
@@ -230,12 +243,12 @@ struct SpeechEditAnalysis: Sendable {
         }.map { i -> [String: Any] in
             let region = regions[i]
             return ["i": i, "sourceId": region.sourceID.uuidString, "segmentId": region.segmentID.uuidString,
-                    "start": region.start, "end": region.end, "analysed": region.audible]
+                    "start": Self.round(region.start), "end": Self.round(region.end), "analysed": region.audible]
         }
-        if to < duration { result["nextStart"] = to }
+        if to < duration { result["nextStart"] = Self.round(to) }
         result["utterances"] = utterances.description(words: words, from: from, to: to)
-        result["pauseGroups"] = pauseGroupDescription(from: from, to: to, frameRate: frameRate)
-        result["pauseGroupBasis"] = "Nearby low-energy intervals grouped across at most 20 ms of brief activity. acousticInterior is an optional exact removal range with 20 ms edge margins; context and overlap with ASR words remain visible. Existing pauses IDs still address individual measured intervals."
+        result["pauseGroups"] = pauseGroupDescription(from: from, to: to, frameRate: frameRate, minDuration: minGroupSpan)
+        result["pauseGroupBasis"] = "Nearby low-energy intervals grouped across at most 20 ms of brief activity. Pass pauseGroups [{id,keep}] to timeline_cut to trim a grouped pause while preserving keep/2 on each side, or use acousticInterior for exact ranges. ASR punctuation and silent edge-bleed are excluded from context.overlappingWords."
         result["repeatedPhrases"] = repetitions.description(words: words, units: utterances.contexts.map(\.words), from: from, to: to).map { pair in
             var pair = pair
             if let occurrences = pair["occurrences"] as? [[String: Any]] {
@@ -252,11 +265,21 @@ struct SpeechEditAnalysis: Sendable {
         result["repeatEvidence"] = ["nearbyWindowSeconds": SpeechRepeatEvidence.searchWindow,
             "meaning": "Matching wording with context, not a deletion decision. Partial repetitions, intentional emphasis, and recognition errors can all appear here."]
         result["joins"] = joinDescription(from: from, to: to, frameRate: frameRate)
-        result["subtitleAlignment"] = subtitleAlignment.description(raw: words)
+        let visibleWordRange = visible.first.flatMap { first in visible.last.map { first.from...$0.to } }
+        result["subtitleAlignment"] = subtitleAlignment.windowedSummary(in: visibleWordRange)
         if includeWords, let first = visible.first, let last = visible.last {
             result["words"] = (first.from...last.to).map { i -> [String: Any] in
-                ["i": i, "s": Self.round(words[i].start), "e": Self.round(words[i].end), "t": words[i].text,
-                 "before": edge(boundaries[i]), "after": edge(boundaries[i + 1])]
+                var row: [String: Any] = ["i": i, "s": Self.round(words[i].start), "e": Self.round(words[i].end), "t": words[i].text]
+                let left = boundaries[i], right = boundaries[i + 1]
+                if hasNotableBoundary(left) {
+                    row["before"] = edge(left, includeIndex: false)
+                } else if let cut = left.tokenCut {
+                    row["cutBefore"] = Self.round(cut)
+                }
+                if hasNotableBoundary(right) {
+                    row["after"] = edge(right, includeIndex: false)
+                }
+                return row
             }
         }
         return result
@@ -276,20 +299,20 @@ struct SpeechEditAnalysis: Sendable {
             let rightQuiet = acoustics.intervals(from: time, to: min(region.end, time + 1))
                 .first { $0.region == index && $0.end > time && abs($0.start - time) <= acoustics.activity.frameDuration * 1.1 }
             let near = words.indices.filter { words[$0].end > time - 1 && words[$0].start < time + 1 }
-            var row: [String: Any] = ["time": time, "rightSegmentId": region.segmentID.uuidString,
+            var row: [String: Any] = ["time": Self.round(time), "rightSegmentId": region.segmentID.uuidString,
                 "leftSegmentId": previous.segmentID.uuidString, "rightSourceId": region.sourceID.uuidString]
             let leftSeconds = leftQuiet.map { time - max($0.start, previous.start) } ?? 0
             let rightSeconds = rightQuiet.map { min($0.end, region.end) - time } ?? 0
-            row["leftQuietTail"] = leftSeconds
-            row["rightQuietLead"] = rightSeconds
-            row["leftQuietFrames"] = leftSeconds * Double(frameRate)
-            row["rightQuietFrames"] = rightSeconds * Double(frameRate)
+            row["leftQuietTail"] = Self.round(leftSeconds)
+            row["rightQuietLead"] = Self.round(rightSeconds)
+            row["leftQuietFrames"] = ((leftSeconds * Double(frameRate)) * 10).rounded() / 10
+            row["rightQuietFrames"] = ((rightSeconds * Double(frameRate)) * 10).rounded() / 10
             // The separate edge intervals can miss a longer pause interrupted
             // by a transient. Report the measured group on the edited audio.
             if let group = acoustics.groups(from: time, to: time).first {
-                row["pauseGroupAtJoin"] = ["start": group.start, "end": group.end,
-                    "quietFrames": group.quietSeconds * Double(frameRate),
-                    "briefActivitySeconds": group.briefActivitySeconds]
+                row["pauseGroupAtJoin"] = ["start": Self.round(group.start), "end": Self.round(group.end),
+                    "quietFrames": ((group.quietSeconds * Double(frameRate)) * 10).rounded() / 10,
+                    "briefActivitySeconds": Self.round(group.briefActivitySeconds)]
             }
             row["leftAcoustic"] = previous.audible
                 ? acoustics.edgeEvidence(at: time, from: previous.start, to: previous.end) : ["measured": false]
@@ -298,16 +321,21 @@ struct SpeechEditAnalysis: Sendable {
             let context = utterances.description(words: words, from: max(0, time - 0.25), to: min(duration, time + 0.25))
             row["contextIds"] = context.compactMap { $0["id"] as? Int }
             row["crossingWords"] = near.filter { words[$0].start < time && words[$0].end > time }
-            row["words"] = near.map { ["i": $0, "s": words[$0].start, "e": words[$0].end, "t": words[$0].text] as [String: Any] }
+            row["words"] = near.map { ["i": $0, "s": Self.round(words[$0].start), "e": Self.round(words[$0].end), "t": words[$0].text] as [String: Any] }
             result.append(row)
         }
         return result
     }
 
+    static func defaultPauseKeep(frameRate: Int) -> Double {
+        min(0.10, max(0.06, 3.0 / Double(max(frameRate, 1))))
+    }
+
     /// Resolve the agent's decision without imposing an acoustic veto. Word
     /// ranges use recognizer times unless the caller supplies precise start/end
     /// overrides. Evidence never silently expands a requested deletion.
-    func resolve(wordRanges rawWords: [[String: Any]], pauses rawPauses: [[String: Any]]) throws -> Resolution {
+    func resolve(wordRanges rawWords: [[String: Any]], pauses rawPauses: [[String: Any]],
+                 pauseGroups rawPauseGroups: [[String: Any]] = [], frameRate: Int = 60) throws -> Resolution {
         let words = transcript.words
         var cuts: [Span] = []
         var evidence: [[String: Any]] = []
@@ -332,6 +360,7 @@ struct SpeechEditAnalysis: Sendable {
             // compatibility but grants no extra permission and changes no time.
             cuts.append(Span(start: start, end: end))
         }
+        let defaultKeep = Self.defaultPauseKeep(frameRate: frameRate)
         var seenPauses = Set<Int>()
         for raw in rawPauses {
             guard let index = Self.index(raw["id"], count: acoustics.quiet.count), seenPauses.insert(index).inserted else {
@@ -341,7 +370,7 @@ struct SpeechEditAnalysis: Sendable {
             if let value = raw["keep"], !(value is NSNumber) {
                 throw AnalysisError(message: "Pause keep must be a number of seconds; nothing was changed.")
             }
-            let keep = (raw["keep"] as? NSNumber)?.doubleValue ?? 0.25
+            let keep = (raw["keep"] as? NSNumber)?.doubleValue ?? defaultKeep
             guard keep.isFinite, keep >= 0 else {
                 throw AnalysisError(message: "Pause keep must be a finite nonnegative number of seconds; nothing was changed.")
             }
@@ -351,6 +380,26 @@ struct SpeechEditAnalysis: Sendable {
             cuts.append(Span(start: middle - removal / 2, end: middle + removal / 2))
             evidence.append(["pause": index, "keep": keep, "start": middle - removal / 2,
                              "end": middle + removal / 2, "evidence": "low_energy"])
+        }
+        var seenGroups = Set<Int>()
+        for raw in rawPauseGroups {
+            guard let index = Self.index(raw["id"], count: acoustics.pauseGroups.count), seenGroups.insert(index).inserted else {
+                throw AnalysisError(message: "Unknown or duplicate pauseGroup ID; use pauseGroups from the same analysis. Nothing was changed.")
+            }
+            let group = acoustics.pauseGroups[index]
+            if let value = raw["keep"], !(value is NSNumber) {
+                throw AnalysisError(message: "pauseGroup keep must be a number of seconds; nothing was changed.")
+            }
+            let keep = (raw["keep"] as? NSNumber)?.doubleValue ?? defaultKeep
+            guard keep.isFinite, keep >= 0 else {
+                throw AnalysisError(message: "pauseGroup keep must be a finite nonnegative number of seconds; nothing was changed.")
+            }
+            let removal = max(0, group.end - group.start - keep)
+            guard removal > 1.0 / 120_000 else { continue }
+            let middle = (group.start + group.end) / 2
+            cuts.append(Span(start: middle - removal / 2, end: middle + removal / 2))
+            evidence.append(["pauseGroup": index, "keep": keep, "start": middle - removal / 2,
+                             "end": middle + removal / 2, "evidence": "pause_group"])
         }
         return Resolution(ranges: cuts, evidence: evidence)
     }

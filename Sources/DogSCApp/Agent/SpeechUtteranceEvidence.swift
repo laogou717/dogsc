@@ -47,8 +47,9 @@ struct SpeechUtteranceEvidence: Sendable {
         guard let first = matching.first, let last = matching.last else { return [] }
         return (max(first - 1, 0)...min(last + 1, contexts.count - 1)).map { i in
             let context = contexts[i], unit = context.words
+            func r(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }
             return ["id": i, "from": unit.from, "to": unit.to, "text": unit.text,
-                "start": words[unit.from].start, "end": words[unit.to].end,
+                "start": r(words[unit.from].start), "end": r(words[unit.to].end),
                 "ending": context.ending, "continuesBefore": context.continuesBefore,
                 "continuesAfter": context.ending == "context_window"]
         }

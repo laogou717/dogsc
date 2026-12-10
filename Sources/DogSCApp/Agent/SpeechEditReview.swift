@@ -15,6 +15,8 @@ extension SpeechEditAnalysis {
                 return id
             }
         }
+        func r3(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }
+        func r1(_ value: Double) -> Double { (value * 10).rounded() / 10 }
         func side(segment: ResolvedRecordingSegment, oldTime: Double, lower: Double, upper: Double,
                   isLeft: Bool) -> [String: Any] {
             let regionIndex = regions.firstIndex { isLeft ? (oldTime > $0.start && oldTime <= $0.end + 0.000_01) :
@@ -31,10 +33,10 @@ extension SpeechEditAnalysis {
                     max(0, min(b, $0.end) - max(oldTime, $0.start))
             } ?? 0
             var row: [String: Any] = ["segmentId": segment.id.uuidString,
-                "source": ["start": segment.sourceStart, "end": segment.sourceEnd, "speed": segment.playbackRate],
-                "output": ["start": segment.outputStart, "end": segment.outputEnd],
-                "originalEdge": oldTime, "quietSeconds": retainedQuiet,
-                "quietFrames": retainedQuiet * Double(frameRate),
+                "source": ["start": r3(segment.sourceStart), "end": r3(segment.sourceEnd), "speed": r3(segment.playbackRate)],
+                "output": ["start": r3(segment.outputStart), "end": r3(segment.outputEnd)],
+                "originalEdge": r3(oldTime), "quietSeconds": r3(retainedQuiet),
+                "quietFrames": r1(retainedQuiet * Double(frameRate)),
                 "contextIds": contextIDs(at: oldTime),
                 "words": wordsNear(oldTime)]
             if let media = segment.media { row["mediaPath"] = media.path }
@@ -52,8 +54,8 @@ extension SpeechEditAnalysis {
                     let end = min(candidate.end, old.outputEnd, oldTime + 0.3)
                     if end > start {
                         row["nearbyQuietSourceRange"] = [
-                            "start": old.sourceStart + (start - old.outputStart) * old.playbackRate,
-                            "end": old.sourceStart + (end - old.outputStart) * old.playbackRate]
+                            "start": r3(old.sourceStart + (start - old.outputStart) * old.playbackRate),
+                            "end": r3(old.sourceStart + (end - old.outputStart) * old.playbackRate)]
                     }
                 }
             } else { row["acoustic"] = ["measured": false] }
@@ -64,7 +66,7 @@ extension SpeechEditAnalysis {
             removed += cut.duration
             let left = after.segments.last { abs($0.outputEnd - seam) <= 1.0 / 60_000 }
             let right = after.segments.first { abs($0.outputStart - seam) <= 1.0 / 60_000 }
-            var row: [String: Any] = ["outputTime": seam, "removed": ["start": cut.start, "end": cut.end]]
+            var row: [String: Any] = ["outputTime": r3(seam), "removed": ["start": r3(cut.start), "end": r3(cut.end)]]
             if let left {
                 row["left"] = side(segment: left, oldTime: cut.start,
                     lower: index > 0 ? cuts[index - 1].end : 0, upper: cut.start, isLeft: true)
@@ -75,12 +77,12 @@ extension SpeechEditAnalysis {
             }
             let leftQuiet = (row["left"] as? [String: Any])?["quietSeconds"] as? Double ?? 0
             let rightQuiet = (row["right"] as? [String: Any])?["quietSeconds"] as? Double ?? 0
-            row["retainedQuietSeconds"] = leftQuiet + rightQuiet
-            row["retainedQuietFrames"] = (leftQuiet + rightQuiet) * Double(frameRate)
+            row["retainedQuietSeconds"] = r3(leftQuiet + rightQuiet)
+            row["retainedQuietFrames"] = r1((leftQuiet + rightQuiet) * Double(frameRate))
             return row
         }
         return ["available": true, "originalAnalysisId": id, "joins": joins,
-            "videoFrameRate": frameRate, "videoFrameDuration": 1 / Double(frameRate),
+            "videoFrameRate": frameRate, "videoFrameDuration": r3(1 / Double(max(frameRate, 1))),
             "remainingPauses": remainingPauseReview(after: cuts, frameRate: frameRate),
             "contexts": contextRows.keys.sorted().compactMap { contextRows[$0] },
             "timeBasis": "outputTime/output use the edited timeline. removed/originalEdge/words/contexts/acoustic use the pre-cut analysis clock. source and nearbyQuietSourceRange use media source seconds.",
@@ -91,7 +93,8 @@ extension SpeechEditAnalysis {
     func wordsNear(_ time: Double) -> [[String: Any]] {
         let words = transcript.words
         return words.indices.filter { words[$0].end > time - 0.5 && words[$0].start < time + 0.5 }.map {
-            ["i": $0, "s": words[$0].start, "e": words[$0].end, "t": words[$0].text,
+            ["i": $0, "s": (words[$0].start * 1000).rounded() / 1000,
+             "e": (words[$0].end * 1000).rounded() / 1000, "t": words[$0].text,
              "crossesEdge": words[$0].start < time && words[$0].end > time]
         }
     }

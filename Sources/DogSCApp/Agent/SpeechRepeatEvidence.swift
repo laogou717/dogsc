@@ -54,12 +54,13 @@ struct SpeechRepeatEvidence: Sendable {
 
     func description(words: [SystemTranscriber.Word], units: [SpeechEditAnalysis.Unit],
                      from: Double, to: Double) -> [[String: Any]] {
+        func r(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }
         func occurrence(_ a: Int, _ b: Int) -> [String: Any] {
             let first = units.firstIndex { $0.from <= a && $0.to >= a }
             let last = units.firstIndex { $0.from <= b && $0.to >= b }
             let contextStart = first.map { units[max(0, $0 - 1)].from } ?? a
             let contextEnd = last.map { units[min(units.count - 1, $0 + 1)].to } ?? b
-            return ["from": a, "to": b, "start": words[a].start, "end": words[b].end,
+            return ["from": a, "to": b, "start": r(words[a].start), "end": r(words[b].end),
                     "contextFrom": contextStart, "contextTo": contextEnd,
                     "context": SpeechEditAnalysis.text(words[contextStart...contextEnd])]
         }

@@ -155,4 +155,17 @@ struct SpeechSubtitleAlignment: Sendable {
         }, "breakBeforeWords": breakBeforeWords.sorted(),
          "unresolvedCrossingWords": unresolvedWords, "mostlyLowEnergyWords": lowEnergyWords]
     }
+
+    func windowedSummary(in wordRange: ClosedRange<Int>?) -> [String: Any] {
+        guard let wordRange else {
+            return ["breakBeforeWords": [] as [Int],
+                    "unresolvedCrossingWords": [] as [Int],
+                    "mostlyLowEnergyWords": [] as [Int]]
+        }
+        return [
+            "breakBeforeWords": breakBeforeWords.filter(wordRange.contains).sorted(),
+            "unresolvedCrossingWords": unresolvedWords.filter(wordRange.contains),
+            "mostlyLowEnergyWords": lowEnergyWords.filter(wordRange.contains),
+        ]
+    }
 }

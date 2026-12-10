@@ -894,18 +894,21 @@ final class AgentBridgeServer {
               try speechContext(store: store, language: cached.context.language) == cached.context else {
             throw BridgeError(message: "Speech analysis is missing or stale. Call audio_analyze_edits for the current timeline and use its analysisId; nothing was changed.")
         }
-        for key in ["wordRanges", "pauses", "ranges"] where params[key] != nil {
+        for key in ["wordRanges", "pauses", "pauseGroups", "ranges"] where params[key] != nil {
             guard params[key] is [[String: Any]] else {
                 throw BridgeError(message: "\(key) must be an array of edit objects; nothing was changed.")
             }
         }
         let words = params["wordRanges"] as? [[String: Any]] ?? []
         let pauses = params["pauses"] as? [[String: Any]] ?? []
+        let pauseGroups = params["pauseGroups"] as? [[String: Any]] ?? []
         let explicit = params["ranges"] as? [[String: Any]] ?? []
-        guard !words.isEmpty || !pauses.isEmpty || !explicit.isEmpty else {
-            throw BridgeError(message: "Supply wordRanges [{from,to}] and/or pauses [{id,keep}]; nothing was changed.")
+        guard !words.isEmpty || !pauses.isEmpty || !pauseGroups.isEmpty || !explicit.isEmpty else {
+            throw BridgeError(message: "Supply wordRanges [{from,to}], pauseGroups [{id,keep}], pauses [{id,keep}], and/or ranges [{start,end}]; nothing was changed.")
         }
-        let resolution = try cached.analysis.resolve(wordRanges: words, pauses: pauses)
+        let frameRate = store.project.exportSettings.frameRate.rawValue
+        let resolution = try cached.analysis.resolve(wordRanges: words, pauses: pauses,
+                                                     pauseGroups: pauseGroups, frameRate: frameRate)
         let ranges = resolution.ranges.map { ["start": $0.start, "end": $0.end] } + explicit
         if ranges.isEmpty { return ["removed": 0, "removedSeconds": 0, "outputDuration": outputDuration()] }
         recordDiagnostics("timeline.cut.evidence", turn: currentTurn, fields: [
