@@ -3357,3 +3357,7 @@
 "画面 · %@" = "Picture · %@";
 "录制模式" = "Capture Mode";
 "点击或滚动切换录制模式" = "Click or scroll to change capture mode";
+"准备录制" = "Get Ready";
+"开录前倒计时 3 秒" = "3-Second Countdown";
+"取消倒计时" = "Cancel Countdown";
+"%lld 秒后开始录制" = "Recording starts in %lld seconds";

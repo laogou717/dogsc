@@ -147,10 +147,29 @@ struct RecorderMainWindowRoot: View {
                     island { SetupView(model: model) }
                 case .preparing:
                     island {
-                        RecorderPhaseProgressView(
-                            title: model.recorderTransitionStage.title,
-                            accessibilityIdentifier: RecorderAccessibilityID.phasePreparing, preparesTake: true
-                        )
+                        if case let .countdown(seconds) = model.recorderTransitionStage {
+                            HStack(spacing: 10) {
+                                RecorderCountdownDial(seconds: seconds)
+                                Text(model.recorderTransitionStage.title).font(.appUI(size: 13, weight: .medium))
+                                Button(action: model.cancelRecordingCountdown) {
+                                    Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
+                                        .frame(width: 30, height: 30)
+                                        .background(RecorderStyle.well, in: Circle())
+                                }
+                                .buttonStyle(RecorderPlainPressButtonStyle())
+                                .keyboardShortcut(.cancelAction)
+                                .accessibilityLabel(appLocalized("取消倒计时"))
+                                .help(appLocalized("取消倒计时"))
+                            }
+                            .foregroundStyle(RecorderStyle.ink)
+                            .padding(.horizontal, 10).frame(height: 48)
+                            .accessibilityIdentifier(RecorderAccessibilityID.phasePreparing)
+                        } else {
+                            RecorderPhaseProgressView(
+                                title: model.recorderTransitionStage.title,
+                                accessibilityIdentifier: RecorderAccessibilityID.phasePreparing
+                            )
+                        }
                     }
                 case .recording:
                     island { RecordingBar(model: model) }
@@ -158,7 +177,7 @@ struct RecorderMainWindowRoot: View {
                     island {
                         RecorderPhaseProgressView(
                             title: model.recorderTransitionStage.title,
-                            accessibilityIdentifier: RecorderAccessibilityID.phaseFinishing
+                            accessibilityIdentifier: RecorderAccessibilityID.phaseFinishing, finishing: true
                         )
                     }
                 case .editor, .recordingComplete:
@@ -285,19 +304,14 @@ private struct RecorderSystemWindowDragModifier: ViewModifier {
 struct RecorderPhaseProgressView: View {
     let title: String
     let accessibilityIdentifier: String
-    var preparesTake = false
+    var finishing = false
 
     var body: some View {
         HStack(spacing: 10) {
-            if preparesTake {
-                RecorderTakeIndicator(state: .preparing)
-            } else {
-                ProgressView().controlSize(.small)
-            }
+            RecorderTakeIndicator(state: finishing ? .finishing : .preparing)
             Text(title).font(.appUI(size: 13, weight: .medium))
                 .fixedSize(horizontal: true, vertical: false)
-                .contentTransition(.identity)
-                .transaction { $0.animation = nil }
+                .contentTransition(.opacity)
         }
         .foregroundStyle(RecorderStyle.ink)
         .padding(.horizontal, 20)
@@ -423,7 +437,7 @@ enum WindowCoordinator {
             recorderPanelController.setCaptureSelectionActive(false, restoringSetup: false)
         }
         if phase != .recordingComplete {
-            completionWindowController.close()
+            completionWindowController.close(openingEditor: phase == .editor && model.recorderTransitionStage == .openingEditor)
         }
         if model.cameraStudioIsPresented, phase == .recordingComplete || phase == .editor {
             model.leaveCameraStudio()

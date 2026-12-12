@@ -12,6 +12,10 @@ final class CaptureAreaSelectionMotion: NSObject {
 
     func start(in window: NSWindow, update: @escaping (CGFloat) -> Void) {
         stop()
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            update(1)
+            return
+        }
         self.update = update
         startedAt = CACurrentMediaTime()
         let link = window.displayLink(target: self, selector: #selector(tick(_:)))

@@ -191,6 +191,7 @@ struct RecorderSavePopover: View {
     @ObservedObject var model: AppModel
     let mode: RecorderSourceMode
     @ObservedObject private var memo = RecorderMemoController.shared
+    @AppStorage(RecorderCountdown.preference) private var countdown = false
     @State private var expandedQuality = false
     @Namespace private var codecSelection
     var body: some View {
@@ -266,6 +267,7 @@ struct RecorderSavePopover: View {
                             insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.08)),
                             removal: .opacity.animation(.easeOut(duration: 0.08))))
                     }
+                    RecorderSaveToggleRow(title: "开录前倒计时 3 秒", symbol: "timer", isOn: $countdown)
                     RecorderSaveToggleRow(title: "隐藏桌面文件", symbol: "menubar.dock.rectangle", isOn: Binding(get: { model.configuration.hidesDesktopFiles }, set: { model.setHidesDesktopFiles($0) }))
                     RecorderSaveToggleRow(title: "隐藏 Dock", symbol: "dock.rectangle", isOn: Binding(get: { model.configuration.hidesDock }, set: { model.setHidesDock($0) }))
                 }

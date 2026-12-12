@@ -35,6 +35,7 @@ enum AppModelPurpose {
 enum RecorderTransitionStage: Equatable, Sendable {
     case idle
     case checkingPermissions
+    case countdown(Int)
     case creatingProject
     case startingCamera
     case startingMicrophone
@@ -49,6 +50,7 @@ enum RecorderTransitionStage: Equatable, Sendable {
     var title: String {
         switch self {
         case .idle: appLocalized("正在处理…")
+        case .countdown: appLocalized("准备录制")
         case .checkingPermissions: appLocalized("正在检查设备与权限…")
         case .creatingProject: appLocalized("正在创建录制项目…")
         case .startingCamera: appLocalized("正在启动摄像头…")
@@ -384,6 +386,11 @@ final class AppModel: ObservableObject {
         )
     }
 
+    func cancelRecordingCountdown() {
+        guard phase == .preparing, case .countdown = recorderTransitionStage else { return }
+        preparationTask?.cancel()
+    }
+
     func startRecording() {
         guard purpose == .recording, phase == .setup else { return }
         cancelPendingRecordingRestart()
@@ -507,6 +514,17 @@ final class AppModel: ObservableObject {
                     guard recordingRuns.isCurrent(run.id) else { return }
                     guard permitted else { throw MicrophoneRecorderError.permissionDenied }
                     preparationLogger.notice("prepare: microphone permission ok")
+                }
+                // Optional lead-in belongs before the package and every writer.
+                // Cancellation cannot leave a partial take or advance its clock.
+                if plan.configuration.source.capturesDesktop,
+                   UserDefaults.standard.bool(forKey: RecorderCountdown.preference) {
+                    try await RecorderCountdown.run { [weak self] seconds in
+                        guard let self, self.recordingRuns.isCurrent(run.id) else { throw CancellationError() }
+                        self.recorderTransitionStage = .countdown(seconds)
+                    }
+                    guard recordingRuns.isCurrent(run.id) else { return }
+                    try Task.checkCancellation()
                 }
                 // REC-001 / REC-004: 正常录制不能先暗中启动一条完整的三秒
                 // SCK + VideoToolbox 试录。那会连续创建两套高负载采集链路，
@@ -727,14 +745,21 @@ final class AppModel: ObservableObject {
                 startRecoveryHeartbeat(session: session, runID: run.id, plan: plan)
             } catch {
                 guard recordingRuns.isCurrent(run.id) else { return }
-                let message = appErrorDescription(error)
+                let cancelledLeadIn: Bool
+                if case .countdown = recorderTransitionStage, error is CancellationError {
+                    cancelledLeadIn = true
+                } else { cancelledLeadIn = false }
+                let message = cancelledLeadIn ? nil : appErrorDescription(error)
                 captureSetup.stopPresentation()
                 recoveryHeartbeatTask?.cancel()
                 recoveryHeartbeatTask = nil
-                guard await discardFailedPreparationSessionIfNeeded(
-                    runID: run.id,
-                    plan: plan
-                ) else { return }
+                if cancelledLeadIn {
+                    guard recordingRuns.end(run.id) != nil else { return }
+                } else {
+                    guard await discardFailedPreparationSessionIfNeeded(
+                        runID: run.id, plan: plan
+                    ) else { return }
+                }
                 microphoneInterruptionNotice.dismiss()
                 preparationTask = nil
                 errorMessage = message

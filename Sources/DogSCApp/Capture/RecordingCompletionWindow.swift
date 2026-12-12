@@ -96,7 +96,17 @@ final class RecordingCompletionWindowController {
 
     /// The app leaves the completion phase (saved, opened, deleted). A saved
     /// or deleted take keeps its strip up briefly; anything else closes now.
-    func close() {
+    func close(openingEditor: Bool = false) {
+        // Hand the take to the editor without delaying construction of its
+        // playback graph. A second readiness notification must not restart it.
+        if openingEditor, card.state == .take, let panel {
+            guard !panel.ignoresMouseEvents else { return }
+            panel.ignoresMouseEvents = true
+            panel.onReturn = nil
+            panel.onEscape = nil
+            dismissAnimated(openingEditor: true)
+            return
+        }
         switch card.state {
         case .saved, .trashed: return
         case .take: dismissNow()
@@ -224,7 +234,7 @@ final class RecordingCompletionWindowController {
         }
     }
 
-    private func dismissAnimated() {
+    private func dismissAnimated(openingEditor: Bool = false) {
         guard let panel else { return }
         undoTask?.cancel()
         lingerTask?.cancel()
@@ -232,7 +242,10 @@ final class RecordingCompletionWindowController {
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = reduces ? 0.12 : 0.2
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            if !reduces { panel.animator().setFrame(panel.frame.offsetBy(dx: 24, dy: 0), display: true) }
+            if !reduces {
+                let target = openingEditor ? panel.frame.offsetBy(dx: -12, dy: 10) : panel.frame.offsetBy(dx: 24, dy: 0)
+                panel.animator().setFrame(target, display: true)
+            }
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self, weak panel] in
             MainActor.assumeIsolated {
@@ -346,8 +359,8 @@ private struct RecordingCompletionCard: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous).fill(EditorTheme.controlWell)
                 if let image = card.thumbnail {
-                    Image(decorative: image, scale: 1).resizable().scaledToFill()
-                        .transition(.opacity)
+                    Image(decorative: image, scale: 1).resizable().scaledToFit()
+                        .transition(RecorderMotion.reduces ? .opacity : .opacity.combined(with: .scale(scale: 0.975)))
                 } else if loadingPreview {
                     ProgressView().controlSize(.small)
                 } else {

@@ -279,6 +279,7 @@ struct RecordingBar: View {
                             .font(.system(size: 9, weight: .bold, design: .rounded)).monospacedDigit()
                             .foregroundStyle(RecorderStyle.ink)
                             .contentTransition(.numericText())
+                            .animation(RecorderMotion.settle, value: model.project.recordingMarkers.count)
                             .offset(x: -3, y: 7)
                             .allowsHitTesting(false)
                     }
@@ -442,7 +443,7 @@ struct RecorderTakeKey: View {
 }
 
 struct RecorderTakeIndicator: View {
-    enum Phase { case preparing, live, paused }
+    enum Phase { case preparing, live, paused, finishing }
     let state: Phase
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var turning = false
@@ -451,7 +452,10 @@ struct RecorderTakeIndicator: View {
         let tint = state == .paused ? RecorderStyle.amberInk : RecorderStyle.recording
         ZStack {
             Circle().fill(tint.opacity(0.13))
-            if state == .preparing {
+            if state == .live && !reduced {
+                RecorderStartPulse(tint: tint)
+            }
+            if state == .preparing || state == .finishing {
                 Circle().trim(from: 0, to: 0.68)
                     .stroke(tint, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
                     .rotationEffect(.degrees(turning && !reduced ? 360 : 0))
@@ -467,12 +471,27 @@ struct RecorderTakeIndicator: View {
                 }
                 .transition(.opacity)
             } else {
-                Circle().fill(tint).frame(width: 8, height: 8)
+                RoundedRectangle(cornerRadius: state == .finishing ? 1.5 : 4, style: .continuous)
+                    .fill(tint).frame(width: 8, height: 8)
                     .modifier(TakeIndicatorMotion())
             }
         }
         .frame(width: 18, height: 18)
+        .animation(reduced ? nil : RecorderMotion.settle, value: state)
         .accessibilityHidden(true)
+    }
+}
+
+/// One beat on start and resume. Once landed there is no live animation
+/// competing with the recorder or the input meter.
+private struct RecorderStartPulse: View {
+    let tint: Color
+    @State private var landed = false
+    var body: some View {
+        Circle().stroke(tint.opacity(landed ? 0 : 0.65), lineWidth: 1.5)
+            .scaleEffect(landed ? 1.32 : 0.5)
+            .onAppear { withAnimation(.easeOut(duration: 0.42)) { landed = true } }
+            .allowsHitTesting(false)
     }
 }
 
