@@ -69,8 +69,22 @@ actor VideoOverlayDecoder {
         guard time.isFinite, time >= 0 else { return nil }
         if let reader = readers[id], reader.path == path, time >= reader.trackRange.duration.seconds { return nil }
         if let reader = readers[id], reader.path == path, let current = reader.current,
-           time >= current.time - 0.001, time - current.time < 0.5 {
-            return advance(reader, to: time)
+           time >= current.time - 0.0005 {
+            // Decoded VFR samples often have no duration. The next timestamp
+            // bounds the current frame, even across a multi-second still.
+            // Only fetch a lookahead here if we'd otherwise reopen the file.
+            if reader.next == nil, time - current.time >= 0.5, reader.reader.status == .reading {
+                reader.next = reader.output.copyNextSampleBuffer()
+            }
+            if let next = reader.next {
+                let nextTime = (next.presentationTimeStamp - reader.trackRange.start).seconds
+                if nextTime > time + 0.0005 { return current.image }
+                if time - nextTime < 0.5 { return advance(reader, to: time) }
+            } else if reader.reader.status == .completed {
+                return current.image
+            } else if time - current.time < 0.5 {
+                return advance(reader, to: time)
+            }
         }
         readers.removeValue(forKey: id)?.cancel()
         let token = UUID()
