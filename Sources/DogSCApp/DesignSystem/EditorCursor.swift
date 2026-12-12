@@ -36,8 +36,7 @@ extension View {
 }
 
 /// The one handle every canvas object uses: a white square with the
-/// selection accent as its rim. Its size never changes, so the point being
-/// dragged stays exactly under the pointer; hover and drag fill it.
+/// selection accent as its rim. The hit area and centre never move.
 struct EditorCanvasHandle: View {
     private let color = EditorTheme.selectionTint
     var active = false
@@ -50,7 +49,9 @@ struct EditorCanvasHandle: View {
             .overlay(RoundedRectangle(cornerRadius: 2, style: .continuous).strokeBorder(active || hovered ? .white : color, lineWidth: 1.5))
             .frame(width: size, height: size)
             .shadow(color: .black.opacity(0.3), radius: 1.5, y: 0.5)
-            .animation(SpringMotion.micro, value: hovered)
+            .scaleEffect(SpringMotion.reducesMotion ? 1 : active ? 1.18 : hovered ? 1.1 : 1)
+            .animation(SpringMotion.standard, value: active)
+            .animation(SpringMotion.snappy, value: hovered)
             .frame(width: 26, height: 26)
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
@@ -61,11 +62,28 @@ struct EditorCanvasHandle: View {
 // MARK: - Clip motion on the timeline
 
 extension View {
-    /// Visual edges must remain at the authored times during move/snap/trim.
-    /// Fade only the ink: a centre-anchored scale moves both endpoints away
-    /// from the snapping guide and a drag shadow spills into the next lane.
-    func editorClipDragFeedback(_ dragged: Bool) -> some View {
-        opacity(dragged ? 0.9 : 1)
+    /// Draw depth on a separate shape. Filtering a filmstrip or waveform
+    /// would allocate an offscreen surface as wide as the zoomed clip.
+    func editorClipDragFeedback(_ dragged: Bool, radius: CGFloat = 6) -> some View {
+        background {
+            if dragged {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(EditorTheme.panelRaised)
+                    .background {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(.black.opacity(0.16))
+                            .offset(y: 2)
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(.white.opacity(dragged ? 0.32 : 0), lineWidth: 0.75)
+                .animation(SpringMotion.snappy, value: dragged)
+                .allowsHitTesting(false)
+        }
     }
 
     /// Add, split, delete and undo update at the authored positions. Do not

@@ -1018,13 +1018,13 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
                     deltaY: delta
                 ) == .zoom else { return event }
                 setTimelineHoverLocation(CGPoint(x: viewportX, y: hoveredTimelineViewportY ?? 0))
-                enqueueTimelineZoomWithWheel(deltaY: delta)
+                enqueueTimelineZoomWithWheel(deltaY: delta, at: viewportX)
                 return nil
             case .magnify:
                 let delta = event.magnification
                 guard delta.isFinite, abs(delta) > 0.001 else { return event }
                 setTimelineHoverLocation(CGPoint(x: viewportX, y: hoveredTimelineViewportY ?? 0))
-                enqueueTimelineZoomWithWheel(deltaY: delta * 5)
+                enqueueTimelineZoomWithWheel(deltaY: delta * 5, at: viewportX)
                 return nil
             default:
                 return event
@@ -1243,12 +1243,12 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
         cancelActiveTimelineGesture()
     }
 
-    func enqueueTimelineZoomWithWheel(deltaY: CGFloat) {
+    func enqueueTimelineZoomWithWheel(deltaY: CGFloat, at pointer: CGFloat) {
         guard timelineDuration > 0 else { return }
         timelineZoomInputCoalescer.enqueue(
             currentZoom: timelineZoom,
             deltaY: deltaY,
-            pointerViewportX: hoveredTimelineViewportX
+            pointerViewportX: pointer
         ) { targetZoom, pointerViewportX in
             zoomTimeline(to: targetZoom, pointerViewportX: pointerViewportX)
         }

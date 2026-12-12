@@ -161,7 +161,7 @@ struct EditorTimelineClipSelectionChrome: View {
         let active = emphasis == .selected || emphasis == .editing
         ZStack {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(tint, lineWidth: 1.5)
+                .strokeBorder(tint, lineWidth: emphasis == .editing ? 2 : 1.5)
             if width >= 18 {
                 HStack(spacing: 0) {
                     handle
@@ -170,10 +170,12 @@ struct EditorTimelineClipSelectionChrome: View {
                 }
                 .padding(.horizontal, 3)
                 .padding(.vertical, 6)
+                .scaleEffect(y: active ? 1 : 0.6)
             }
         }
         .opacity(active ? 1 : 0)
-        .animation(.easeOut(duration: 0.12), value: active)
+        .animation(SpringMotion.standard, value: emphasis)
+        .accessibilityHidden(true)
         .allowsHitTesting(false)
     }
 

@@ -27,6 +27,7 @@ struct EditorTransactionalKnob: View {
             format: format,
             accessibilityTitle: accessibilityTitle ?? title,
             style: .slim,
+            showsCanvasValue: true,
             onError: onError
         )
     }

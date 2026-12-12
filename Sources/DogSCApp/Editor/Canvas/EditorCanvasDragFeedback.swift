@@ -2,6 +2,39 @@ import Foundation
 import RecorderCore
 import SwiftUI
 
+/// Observed only by the floating readout. Changing the inspector value
+/// should not publish an extra project or timeline update on every drag.
+@MainActor @Observable
+final class CanvasParameterFeedback {
+    struct Value: Equatable {
+        let owner: UUID
+        let title: String
+        let text: String
+    }
+    private(set) var value: Value?
+    func display(owner: UUID, title: String, text: String?) {
+        if let text { value = Value(owner: owner, title: title, text: text) }
+        else if value?.owner == owner { value = nil }
+    }
+}
+
+private struct CanvasParameterPill: View {
+    let feedback: CanvasParameterFeedback
+    var body: some View {
+        ZStack {
+            if let value = feedback.value {
+                EditorCanvasPill {
+                    Text(appLocalized(value.title)).foregroundStyle(.white.opacity(0.7))
+                    Text(value.text)
+                        .font(.appUI(size: 12, weight: .semibold).monospacedDigit())
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(SpringMotion.snappy, value: feedback.value?.owner)
+    }
+}
+
 struct CanvasManipulationReadout {
     let systemImage: String
     let title: String
@@ -34,6 +67,9 @@ extension CanvasPreview {
     @ViewBuilder
     func canvasManipulationFeedback(canvasSize: CGSize) -> some View {
         ZStack {
+            if let (x, y) = gapGuides {
+                CanvasGapMarks(x: x, y: y)
+            }
             if let canvasSnapGuideX {
                 canvasSnapGuide(
                     from: CGPoint(x: canvasSnapGuideX * canvasSize.width, y: 0),
@@ -81,6 +117,9 @@ extension CanvasPreview {
                         : 26
                 )
                 .transaction { $0.animation = nil }
+            } else if !isDirectCanvasManipulation {
+                CanvasParameterPill(feedback: editorStore.canvasParameter)
+                    .position(x: canvasSize.width / 2, y: 26)
             }
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
@@ -261,6 +300,8 @@ extension CanvasPreview {
         cameraDragScope = nil
         cameraSizeOrigin = nil
         cameraSizeScope = nil
+        gapGuides = nil
+        overlayAlignment = CanvasOverlayAlignment()
         overlayDragOrigin = nil
         overlayDragSelection = nil
         mosaicDragOrigin = nil

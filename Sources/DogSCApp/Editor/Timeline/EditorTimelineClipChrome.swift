@@ -19,8 +19,6 @@ enum EditorTimelineClipEmphasis: Equatable {
         return .idle
     }
 
-
-
     var handleOpacity: Double {
         switch self {
         case .idle: 0
@@ -67,5 +65,40 @@ extension EditorConsolePalette {
     /// waveform are the content, and black is the editor's primary colour.
     func primaryTimelineSurface(_ emphasis: EditorTimelineClipEmphasis) -> Color {
         EditorTheme.chrome(emphasis.primaryNeutralFillOpacity)
+    }
+}
+
+/// A momentary seam marks the committed edit, independently of the hit
+/// targets. Reducing motion keeps the seam still for the same short beat.
+struct TimelineSeamCue: Identifiable {
+    enum Kind { case split, ripple }
+    let id = UUID()
+    let time: TimeInterval
+    let kind: Kind
+}
+
+struct TimelineSeamFlash: View {
+    let kind: TimelineSeamCue.Kind
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var ended = false
+
+    var body: some View {
+        ZStack {
+            Capsule().fill(EditorTheme.accent)
+                .frame(width: 2)
+            ForEach([-1, 1], id: \.self) { side in
+                Capsule().fill(EditorTheme.accent.opacity(0.65))
+                    .frame(width: 1.5)
+                    .padding(.vertical, 5)
+                    .offset(x: CGFloat(side) * ((kind == .split) == ended ? 9 : 2))
+            }
+        }
+        .opacity(ended ? 0 : 1)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeOut(duration: 0.24)) { ended = true }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

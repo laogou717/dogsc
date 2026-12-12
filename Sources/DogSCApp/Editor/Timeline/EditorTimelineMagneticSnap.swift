@@ -203,14 +203,14 @@ private struct EditorSnapPulse: View {
     var body: some View {
         ZStack {
             Circle().stroke(color.opacity(landed ? 0 : 0.6), lineWidth: 1.5)
-                .frame(width: landed ? 18 : 5, height: landed ? 18 : 5)
+                .frame(width: landed ? 14 : 5, height: landed ? 14 : 5)
             Circle().fill(color).frame(width: 6, height: 6)
         }
         .frame(width: 18, height: 18)
         .offset(y: -6)
         .onAppear {
             guard !RecorderMotion.reduces else { landed = true; return }
-            withAnimation(.easeOut(duration: 0.45)) { landed = true }
+            withAnimation(.easeOut(duration: 0.23)) { landed = true }
         }
     }
 }

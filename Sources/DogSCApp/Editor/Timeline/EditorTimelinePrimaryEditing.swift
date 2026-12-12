@@ -969,6 +969,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
                 selectPrimarySegment(rightID)
                 seekTimeline(to: min(splitTime, timelineDuration))
             }
+            primarySeamCue = TimelineSeamCue(time: splitTime, kind: .split)
         } catch {
             onError(error.localizedDescription)
         }
@@ -1145,6 +1146,10 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
                 sourceDurations: sourceDurations,
                 project: editorStore.project
             )
+            if let segments = updatedMap?.segments, segments.indices.contains(nextIndex) {
+                let seam = removedIndex < segments.count ? segments[nextIndex].outputStart : segments[nextIndex].outputEnd
+                primarySeamCue = TimelineSeamCue(time: seam, kind: .ripple)
+            }
             seekTimeline(to: min(playbackTime, updatedMap?.outputDuration ?? playbackTime))
         } else {
             editorStore.selection = .screen

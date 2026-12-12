@@ -138,7 +138,7 @@ extension CanvasPreview {
         for selection: EditorSelection,
         isSelected: Bool? = nil
     ) -> CanvasObjectInteractionChrome {
-        let selected = isSelected ?? (editorStore.selection == selection)
+        let selected = isSelected ?? (editorStore.selection == selection || editorStore.groupSelection.contains(selection))
         let phase: CanvasObjectInteractionPhase
         if editorStore.interaction?.selection == selection {
             phase = .editing

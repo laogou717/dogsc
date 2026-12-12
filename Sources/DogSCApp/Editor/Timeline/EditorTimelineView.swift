@@ -796,6 +796,7 @@ struct EditorTimelineView: View {
     @AppStorage("editor.timeline.hiddenPostLanes") var hiddenPostLanesRaw = ""
     @State var timelineInteractionID: UUID?
     @State var emptyClickClearsSelection = false
+    @State var primarySeamCue: TimelineSeamCue?
     @State var timelineSnap = EditorTimelineMagneticSnap()
     @State var gestureOwnership = EditorTimelineGestureOwnership()
     @State var deleteKeyMonitor: Any?

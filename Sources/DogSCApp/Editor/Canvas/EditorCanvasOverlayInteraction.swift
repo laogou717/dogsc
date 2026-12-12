@@ -146,12 +146,13 @@ extension CanvasPreview {
                         }
                     }
                     .shadow(color: chrome.glowColor, radius: chrome.glowRadius)
+                    .animation(SpringMotion.standard, value: chrome.phase)
                     .frame(width: width, height: height)
                     .rotationEffect(.radians(sticker.rotationRadians))
                     .gesture(overlayMoveGesture(
                         selection: selection,
                         canvasSize: canvasSize,
-                        elementSize: CGSize(width: width, height: height),
+                        scene: scene,
                         onClick: { point in
                             selectSticker(at: point, scene: scene, canvasSize: canvasSize)
                         }
@@ -240,11 +241,12 @@ extension CanvasPreview {
                         mask.stroke(chrome.strokeColor, lineWidth: chrome.lineWidth)
                     }
                 }
+                .animation(SpringMotion.standard, value: chrome.phase)
                 .frame(width: width, height: height)
                 .gesture(overlayMoveGesture(
                     selection: selection,
                     canvasSize: canvasSize,
-                    elementSize: CGSize(width: width, height: height),
+                    scene: scene,
                     onClick: { _ in editorStore.selection = selection }
                 ))
                 .onHover { updateCanvasHover(selection, hovering: $0) }
@@ -365,11 +367,12 @@ extension CanvasPreview {
                             .stroke(chrome.strokeColor, lineWidth: chrome.lineWidth)
                     }
                 }
+                .animation(SpringMotion.standard, value: chrome.phase)
                 .frame(width: width, height: height)
                 .gesture(overlayMoveGesture(
                     selection: selection,
                     canvasSize: canvasSize,
-                    elementSize: CGSize(width: width, height: height),
+                    scene: scene,
                     onClick: { _ in editorStore.selection = selection }
                 ))
                 .onHover { updateCanvasHover(selection, hovering: $0) }
@@ -506,7 +509,7 @@ extension CanvasPreview {
     func overlayMoveGesture(
         selection: EditorSelection,
         canvasSize: CGSize,
-        elementSize: CGSize? = nil,
+        scene: FrameScene,
         onClick: ((CGPoint) -> Void)? = nil
     ) -> some Gesture {
         DragGesture(
@@ -515,80 +518,52 @@ extension CanvasPreview {
         )
             .onChanged { value in
                 EditorDragFrameCoalescer.shared.submit {
-                if overlayDragSelection != selection {
-                    onCanvasFocused()
-                    overlayPressPreviousSelection = editorStore.selection
-                    overlayDragSelection = selection
-                    overlayDragOrigin = overlayPosition(
-                        for: selection,
-                        in: editorStore.project
+                    if overlayDragSelection != selection {
+                        onCanvasFocused()
+                        overlayPressPreviousSelection = editorStore.selection
+                        overlayDragSelection = selection
+                        overlayAlignment = alignment(for: selection, scene: scene, canvas: canvasSize)
+                        overlayDragOrigin = overlayPosition(
+                            for: selection,
+                            in: editorStore.project
+                        )
+                        editorStore.beginInteraction(
+                            tool: .select,
+                            selection: selection
+                        )
+                    }
+                    guard let origin = overlayDragOrigin else { return }
+                    let rawPosition = NormalizedPoint(
+                        x: origin.x + value.translation.width / max(canvasSize.width, 1),
+                        y: origin.y + value.translation.height / max(canvasSize.height, 1)
                     )
-                    editorStore.beginInteraction(
-                        tool: .select,
-                        selection: selection
-                    )
-                }
-                guard let origin = overlayDragOrigin else { return }
-                let rawPosition = NormalizedPoint(
-                    x: origin.x + value.translation.width / max(canvasSize.width, 1),
-                    y: origin.y + value.translation.height / max(canvasSize.height, 1)
-                )
-                editorStore.updateInteraction { project in
-                    switch selection {
-                    case let .sticker(id):
-                        guard let index = project.timeline.stickerClips.firstIndex(
-                            where: { $0.id == id }
-                        ) else { return }
-                        let size = elementSize ?? .zero
-                        let normalizedSize = CGSize(
-                            width: size.width / max(canvasSize.width, 1),
-                            height: size.height / max(canvasSize.height, 1)
-                        )
-                        let snapped = snappedOverlayCenter(
-                            rawPosition,
-                            normalizedSize: normalizedSize,
-                            canvasSize: canvasSize
-                        )
-                        canvasSnapGuideX = snapped.guideX
-                        canvasSnapGuideY = snapped.guideY
-                        project.timeline.stickerClips[index].position = snapped.point
-                    case let .videoClip(id):
-                        guard let index = project.timeline.videoClips.firstIndex(where: { $0.id == id }) else { return }
-                        let size = elementSize ?? .zero
-                        let snapped = snappedOverlayCenter(
-                            rawPosition,
-                            normalizedSize: CGSize(width: size.width / max(canvasSize.width, 1),
-                                                   height: size.height / max(canvasSize.height, 1)),
-                            canvasSize: canvasSize
-                        )
-                        canvasSnapGuideX = snapped.guideX
-                        canvasSnapGuideY = snapped.guideY
-                        project.timeline.videoClips[index].position = snapped.point
-                    case let .animation(id):
-                        guard let index = project.timeline.animationClips.firstIndex(
-                            where: { $0.id == id }
-                        ) else { return }
-                        let size = elementSize ?? .zero
-                        let snapped = snappedOverlayCenter(
-                            rawPosition,
-                            normalizedSize: CGSize(
-                                width: size.width / max(canvasSize.width, 1),
-                                height: size.height / max(canvasSize.height, 1)
-                            ),
-                            canvasSize: canvasSize
-                        )
-                        canvasSnapGuideX = snapped.guideX
-                        canvasSnapGuideY = snapped.guideY
-                        project.timeline.animationClips[index].position = snapped.point
-                    default:
-                        break
+                    guard hypot(value.translation.width, value.translation.height) >= 3 else { return }
+                    let (position, x, y) = overlayAlignment.resolve(rawPosition, canvas: canvasSize,
+                        enabled: !NSEvent.modifierFlags.contains(.option))
+                    canvasSnapGuideX = x.guide
+                    canvasSnapGuideY = y.guide
+                    gapGuides = x.gaps == nil && y.gaps == nil ? nil : (x, y)
+                    editorStore.updateInteraction { project in
+                        switch selection {
+                        case let .sticker(id):
+                            guard let index = project.timeline.stickerClips.firstIndex(where: { $0.id == id }) else { return }
+                            project.timeline.stickerClips[index].position = position
+                        case let .videoClip(id):
+                            guard let index = project.timeline.videoClips.firstIndex(where: { $0.id == id }) else { return }
+                            project.timeline.videoClips[index].position = position
+                        case let .animation(id):
+                            guard let index = project.timeline.animationClips.firstIndex(where: { $0.id == id }) else { return }
+                            project.timeline.animationClips[index].position = position
+                        default: break
+                        }
                     }
                 }
             }
-}
             .onEnded { value in
                 EditorDragFrameCoalescer.shared.flush()
                 defer {
+                    gapGuides = nil
+                    overlayAlignment = CanvasOverlayAlignment()
                     overlayDragOrigin = nil
                     overlayDragSelection = nil
                     overlayPressPreviousSelection = nil
@@ -924,41 +899,6 @@ extension CanvasPreview {
             x: localX * crop.width,
             y: localY * crop.height
         )
-    }
-
-    func snappedOverlayCenter(
-        _ proposed: NormalizedPoint,
-        normalizedSize: CGSize,
-        canvasSize: CGSize
-    ) -> (point: NormalizedPoint, guideX: Double?, guideY: Double?) {
-        let halfWidth = Double(normalizedSize.width) / 2
-        let halfHeight = Double(normalizedSize.height) / 2
-        func snapAxis(
-            _ value: Double,
-            half: Double,
-            threshold: Double
-        ) -> (Double, Double?) {
-            let candidates = [
-                (0.5, 0.5),
-                (half, 0),
-                (1 - half, 1),
-            ]
-            for (target, guide) in candidates where abs(value - target) <= threshold {
-                return (target, guide)
-            }
-            return (min(max(value, half), 1 - half), nil)
-        }
-        let x = snapAxis(
-            proposed.x,
-            half: halfWidth,
-            threshold: CanvasSnapMath.normalizedThreshold(along: canvasSize.width)
-        )
-        let y = snapAxis(
-            proposed.y,
-            half: halfHeight,
-            threshold: CanvasSnapMath.normalizedThreshold(along: canvasSize.height)
-        )
-        return (NormalizedPoint(x: x.0, y: y.0), x.1, y.1)
     }
 
     func snappedMosaicRect(

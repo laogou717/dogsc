@@ -164,6 +164,8 @@ struct CanvasPreview: View {
     @State var screenDragPreviewImage: NSImage?
     @State var screenCompositorSuppressed = false
     /// 画布拖动吸附命中的参考线（归一化画布坐标），拖动结束时清空。
+    @State var overlayAlignment = CanvasOverlayAlignment()
+    @State var gapGuides: (CanvasOverlayAlignment.Axis, CanvasOverlayAlignment.Axis)?
     @State var canvasSnapGuideX: Double?
     @State var canvasSnapGuideY: Double?
     @State var cropDragOrigin: NormalizedCrop?

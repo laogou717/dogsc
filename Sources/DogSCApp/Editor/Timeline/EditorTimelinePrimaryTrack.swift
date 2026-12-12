@@ -6,6 +6,7 @@ extension EditorTimelineView {
     func primarySegmentLabel(
         segment: ResolvedRecordingSegment,
         height: CGFloat,
+        width: CGFloat,
         emphasis: EditorTimelineClipEmphasis,
         filmstripVisibleRange: ClosedRange<CGFloat>,
         filmstripPriorityRange: ClosedRange<CGFloat>
@@ -81,7 +82,7 @@ extension EditorTimelineView {
             // the accent frame and end handles, hover only brightens.
             .brightness(emphasis == .hovered ? 0.03 : 0)
             .overlay {
-                EditorTimelineClipSelectionChrome(cornerRadius: 8, emphasis: emphasis, width: 100)
+                EditorTimelineClipSelectionChrome(cornerRadius: 8, emphasis: emphasis, width: width)
             }
     }
 
@@ -165,6 +166,7 @@ extension EditorTimelineView {
             primarySegmentLabel(
                 segment: segment,
                 height: primaryVideoHeight,
+                width: segmentWidth,
                 emphasis: emphasis,
                 filmstripVisibleRange: filmstripVisibleRange,
                 filmstripPriorityRange: filmstripPriorityRange
@@ -211,8 +213,8 @@ extension EditorTimelineView {
             x: hitRange.lowerBound, y: 0,
             width: hitWidth, height: primaryVideoHeight
         )))
+        .editorClipDragFeedback(isMoving, radius: 8)
         .offset(x: startX + floatingOffset, y: draggedPrimarySegmentID == segment.id ? primaryVisualTransferOffsetY : 0)
-        .editorClipDragFeedback(isMoving)
         .transition(.identity)
         .zIndex(isMoving ? 10 : isSelected ? 3 : emphasis == .hovered ? 1 : 0)
         .help(segment.sourceID == RecordingSource.primaryID || segment.media != nil
@@ -281,6 +283,20 @@ extension EditorTimelineView {
             timelineLaneSurface(
                 isFocused: focusedTimelineLane == .primary
             )
+            if let draft = primaryReorderDraft, primaryVisualTransferTarget == nil {
+                let scale = width / max(duration, 0.001)
+                let slot = draft.movingSegments.reduce(0) { $0 + $1.outputDuration }
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(EditorTheme.accent.opacity(0.09))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(EditorTheme.accent.opacity(0.65), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    }
+                    .frame(width: max(1, slot * scale), height: primaryVideoHeight)
+                    .offset(x: draft.insertionTime * scale)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             ForEach(visibleSegments, id: \.clip.id) { item in
                 let index = item.index
                 let segment = item.clip
@@ -321,6 +337,17 @@ extension EditorTimelineView {
                     .zIndex(15)
             }
 
+            if let cue = primarySeamCue {
+                TimelineSeamFlash(kind: cue.kind)
+                    .frame(width: 2, height: primaryVideoHeight)
+                    .offset(x: cue.time / max(duration, 0.001) * width - 1)
+                    .id(cue.id)
+                    .zIndex(32)
+                    .task(id: cue.id) {
+                        try? await Task.sleep(for: .milliseconds(250))
+                        if !Task.isCancelled, primarySeamCue?.id == cue.id { primarySeamCue = nil }
+                    }
+            }
             primarySeams(width: width, duration: duration)
                 .allowsHitTesting(false)
 

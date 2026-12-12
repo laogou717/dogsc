@@ -266,6 +266,8 @@ struct EditorTransactionalSliderRow: View {
     var format: EditorSliderValueFormat = .decimal2
     var accessibilityTitle: String? = nil
     var style: EditorSliderRowStyle = .bar
+    var showsCanvasValue = false
+    @State private var readoutID = UUID()
     let onError: (String) -> Void
     @State private var isSliderEditing = false
     @State private var isTextEditing = false
@@ -276,6 +278,12 @@ struct EditorTransactionalSliderRow: View {
     var body: some View {
         // One parameter grammar everywhere: label, rail, editable value.
         slimBody
+            .onChange(of: showsCanvasValue && isSliderEditing ? format.text(for: value.wrappedValue) : nil) { _, text in
+                editorStore.canvasParameter.display(owner: readoutID, title: parameterTitle, text: text)
+            }
+            .onDisappear {
+                if showsCanvasValue { editorStore.canvasParameter.display(owner: readoutID, title: parameterTitle, text: nil) }
+            }
     }
 
     /// The quiet rail with the number at the right, for expert tuning rows.
