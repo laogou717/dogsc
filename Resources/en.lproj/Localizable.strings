@@ -756,7 +756,6 @@
 "正在合成与编码" = "Compositing and encoding";
 "正在完成文件" = "Finishing file";
 "正在取消导出" = "Cancelling export";
-"已用时 %@" = "Elapsed %@";
 "正在释放导出资源…" = "Releasing export resources…";
 "暂未收到新进度，可继续等待或取消后重试" = "No new progress yet. Keep waiting, or cancel and retry.";
 "正在写入最终文件…" = "Writing the final file…";
@@ -1468,7 +1467,6 @@
 "项目引用的麦克风素材不存在或路径无效。" = "The microphone recording referenced by this project is missing or has an invalid path.";
 "项目文件写入超时，已终止本次保存；素材文件不会受影响。" = "Writing the project file timed out and this save was stopped. Media files are unaffected.";
 "项目没有主录屏素材引用。" = "This project has no reference to a screen recording.";
-"项目没有可导出的%@源文件。" = "This project has no %@ source file to export.";
 "项目版本 %ld 来自更新的应用；当前应用只支持到版本 %ld，为避免损坏项目已停止打开。" = "Project version %ld was created by a newer app. This app supports versions up to %ld. Opening was stopped to protect the project.";
 "项目版本 %ld 过旧；当前应用最低支持版本 %ld。" = "Project version %ld is too old. This app supports version %ld and later.";
 "项目素材的回滚路径无效。" = "The rollback path for the project asset is invalid.";

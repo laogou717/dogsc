@@ -777,21 +777,6 @@ enum TimelinePreviewCompositionLoader {
         )
     }
 
-    private static func displayedSize(
-        for track: AVAssetTrack,
-        mediaType: AVMediaType,
-        preferredTransform: CGAffineTransform
-    ) async -> CGSize? {
-        guard mediaType == .video,
-              let naturalSize = try? await track.load(.naturalSize) else { return nil }
-        let displayed = CGRect(origin: .zero, size: naturalSize)
-            .applying(preferredTransform)
-            .standardized
-            .size
-        guard displayed.width > 0, displayed.height > 0 else { return nil }
-        return displayed
-    }
-
     private static func mediaRange(_ range: CMTimeRange) -> MediaTimeRange? {
         guard range.start.isNumeric,
               range.duration.isNumeric else { return nil }

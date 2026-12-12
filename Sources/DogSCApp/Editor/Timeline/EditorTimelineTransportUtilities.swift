@@ -55,9 +55,6 @@ extension EditorTimelineView {
     var motionTimelineHeight: CGFloat { baseMotionHeight * trackScale }
     var zoomTimelineHeight: CGFloat { baseMotionHeight * trackScale }
     var zoomBarHeight: CGFloat { layout.value(regular: 24, compact: 22) * trackScale }
-    var overlayTimelineHeight: CGFloat {
-        max(CGFloat(max(overlayTimelineRows.count, 1) * 34 + 16), motionTimelineHeight)
-    }
     var timelineRulerHeight: CGFloat { layout.value(regular: 28, compact: 26) }
     var timelineControlsHeight: CGFloat { layout.value(regular: 44, compact: 40) }
     var timelineOverviewHeight: CGFloat { layout.value(regular: 20, compact: 16) }

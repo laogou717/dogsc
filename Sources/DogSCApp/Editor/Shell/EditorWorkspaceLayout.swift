@@ -28,7 +28,6 @@ struct EditorWorkspaceLayout: Equatable {
         self.iconOnlyTimelineControls = compact && size.width < 1120
     }
 
-    var isCompact: Bool { compression > 0 }
     var outerInset: CGFloat { value(regular: 16, compact: 10) }
     var timelineGap: CGFloat { value(regular: 12, compact: 8) }
 

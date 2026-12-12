@@ -206,13 +206,6 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
         }
     }
 
-    func motionTrackPalette(_ track: EditorMotionTimelineTrack) -> EditorConsolePalette {
-        switch track {
-        case .screen: EditorConsole.Track.screenMotion
-        case .camera: EditorConsole.Track.cameraMotion
-        }
-    }
-
     func isMotionClipSelected(_ clip: EditorMotionTimelineClip) -> Bool {
         switch clip.track {
         case .screen: return selectedScreenMotionID == clip.id || multiSelection.contains(.screenMotion(clip.id))

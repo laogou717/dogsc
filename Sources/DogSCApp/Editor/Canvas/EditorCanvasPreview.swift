@@ -247,13 +247,6 @@ struct CanvasPreview: View {
 
     var hasCameraTrack: Bool { currentRecordingSourceID.map { mediaSession.inventories(for: $0).camera.hasVideo } ?? false }
 
-    var cameraSourceAspectRatio: CGFloat {
-        guard let id = currentRecordingSourceID, let size = mediaSession.cameraDisplaySize(for: id),
-              size.width > 0,
-              size.height > 0 else { return 4.0 / 3.0 }
-        return size.width / size.height
-    }
-
     var editScope: EditorCanvasEditScope {
         if case let .primarySegment(id) = editorStore.selection,
            id == insertedImageSegmentID {

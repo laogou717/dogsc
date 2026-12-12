@@ -23,9 +23,6 @@ struct ExportStatus: Equatable {
     var audioOnly = false
 
     var title: String { stage.title(audioOnly: audioOnly) }
-    var elapsedLabel: String {
-        String(format: appLocalized("已用时 %@"), Self.durationText(elapsed))
-    }
     var remainingLabel: String {
         if stage == .cancelling { return appLocalized("正在释放导出资源…") }
         if secondsWithoutProgress >= 20 {

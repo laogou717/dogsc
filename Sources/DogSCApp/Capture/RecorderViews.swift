@@ -7,7 +7,6 @@ let dividerColor = EditorTheme.hairline
 /// 中性控件的基础强调色；任务控件使用各自的 EditorConsole 调色板。
 let editorAccent = EditorTheme.platinumAccent
 let editorCameraSyncClip = EditorConsole.Track.cameraSync.fill
-let editorOverlayClip = EditorConsole.Track.overlay.fill
 
 func recordingWindowWidth() -> CGFloat {
     // Initial size only; the live bar reports its actual localized width.
@@ -563,9 +562,4 @@ enum CropHandle: CaseIterable {
     case bottom
     case bottomLeft
     case left
-}
-
-enum ZoomResizeEdge {
-    case leading
-    case trailing
 }

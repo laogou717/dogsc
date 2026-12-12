@@ -71,10 +71,6 @@ final class AgentIntegrations: ObservableObject {
         supportFolder.appendingPathComponent("skills/dogsc-editor", isDirectory: true)
     }
 
-    nonisolated static var stableSkillFile: URL {
-        stableSkillFolder.appendingPathComponent("SKILL.md")
-    }
-
     nonisolated static var mcpConfigJSON: String {
         let escaped = mcpLauncher.path
             .replacingOccurrences(of: "\\", with: "\\\\")
@@ -93,10 +89,6 @@ final class AgentIntegrations: ObservableObject {
 
     private static var bundledMCP: String {
         Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/dogsc-mcp").path
-    }
-
-    nonisolated static var bundledSkill: URL? {
-        Bundle.main.url(forResource: "DogSC-Skill", withExtension: "md", subdirectory: "Agent")
     }
 
     /// Bundled skill files mapped to their destination filename inside a skill folder.

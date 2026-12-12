@@ -10,13 +10,6 @@ enum ProjectPackageDisposal {
         }
     }
 
-    nonisolated static func removeIfPresent(_ url: URL) async {
-        try? await perform(priority: .utility) {
-            guard FileManager.default.fileExists(atPath: url.path) else { return }
-            try FileManager.default.removeItem(at: url)
-        }
-    }
-
     /// Runs file-system work outside MainActor and preserves cancellation.
     nonisolated static func perform(
         priority: TaskPriority,

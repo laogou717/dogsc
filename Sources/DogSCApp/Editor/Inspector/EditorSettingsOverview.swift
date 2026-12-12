@@ -41,8 +41,6 @@ enum EditorSettingsPage: String, CaseIterable, Identifiable {
         }
     }
 
-    var isFrame: Bool { frameTab != nil }
-
     var icon: AppLineIcon.Kind {
         switch self {
         case .background: .layers

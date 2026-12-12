@@ -600,12 +600,6 @@ extension EditorInspectorView {
         }
     }
 
-    var cropSizeText: String {
-        let crop = cropDraft.clamped()
-        return "\(max(Int((crop.width * sourcePixelSize.width).rounded()), 1)) × "
-            + "\(max(Int((crop.height * sourcePixelSize.height).rounded()), 1))"
-    }
-
     func updateZoomAnimation(_ animation: ZoomAnimationClip) {
         if editorStore.interaction?.commandScope == .selection,
            editorStore.interaction?.selection == .zoom(animation.id) {

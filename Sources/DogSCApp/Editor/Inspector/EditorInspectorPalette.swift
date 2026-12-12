@@ -158,15 +158,6 @@ enum EditorConsole {
     }
 }
 
-extension EditorConsolePalette {
-    func adaptiveWash(lightAlpha: CGFloat, darkAlpha: CGFloat) -> Color {
-        Color(nsColor: RecorderStyle.adaptive(
-            fillNSColor.withAlphaComponent(lightAlpha),
-            fillNSColor.withAlphaComponent(darkAlpha)
-        ))
-    }
-}
-
 private struct ConsolePaletteKey: EnvironmentKey {
     static let defaultValue: EditorConsolePalette? = nil
 }

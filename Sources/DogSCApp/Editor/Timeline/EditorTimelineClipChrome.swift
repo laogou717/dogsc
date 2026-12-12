@@ -19,26 +19,6 @@ enum EditorTimelineClipEmphasis: Equatable {
         return .idle
     }
 
-    /// Track-colour wash for effect clips (light appearance).
-    var trackLightFillOpacity: Double {
-        switch self {
-        case .idle: 0.22
-        case .hovered: 0.28
-        case .selected: 0.28
-        case .editing: 0.32
-        }
-    }
-
-    /// Track-colour wash for effect clips (dark appearance).
-    var trackDarkFillOpacity: Double {
-        switch self {
-        case .idle: 0.20
-        case .hovered: 0.26
-        case .selected: 0.26
-        case .editing: 0.30
-        }
-    }
-
     /// The primary recording card stays neutral graphite.
     var primaryNeutralFillOpacity: Double {
         switch self {

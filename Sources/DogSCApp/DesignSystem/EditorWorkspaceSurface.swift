@@ -78,7 +78,6 @@ extension AnyTransition {
 enum EditorChoiceStyle {
     static let track = EditorTheme.controlWell
     static let thumb = EditorTheme.segmentThumb
-    static let thumbShadow = Color.black.opacity(0.12)
     static let hover = RecorderStyle.chrome.opacity(EditorStateWash.hover)
 }
 

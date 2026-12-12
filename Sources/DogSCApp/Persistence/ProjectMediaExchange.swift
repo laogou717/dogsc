@@ -7,17 +7,6 @@ struct ProjectSourceMediaFiles: Sendable {
     var pointer: URL? = nil
 }
 
-enum ProjectMediaExchangeError: LocalizedError {
-    case missingProjectMedia(String)
-
-    var errorDescription: String? {
-        switch self {
-        case let .missingProjectMedia(name):
-            return String(format: appLocalized("项目没有可导出的%@源文件。"), appLocalized(name))
-        }
-    }
-}
-
 enum ProjectMediaExchange {
     static func exportSources(
         _ sources: ProjectSourceMediaFiles,

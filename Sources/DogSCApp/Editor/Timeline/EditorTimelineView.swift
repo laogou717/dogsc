@@ -780,7 +780,6 @@ struct EditorTimelineView: View {
     /// Track under a media item dragged in from the library.
     @State var mediaDropLane: TimelineLane?
     @State var timelineMediaDragActive = false
-    @State var isMediaDropOverCanvas = false
     /// Insertion point while a library item hovers over the main track.
     @State var mainTrackDropX: CGFloat?
     @State var recordingDropPreview = EditorRecordingDropPreview()
@@ -906,7 +905,6 @@ struct EditorTimelineView: View {
     /// Convert the stable viewport hover to document coordinates only when a
     /// timeline operation actually needs it. NSScrollView moves its cached
     /// document layers without publishing a SwiftUI state change per pixel.
-    var hoveredTimelineViewportX: CGFloat? { timelineHoverLocation.viewportPoint?.x }
     var hoveredTimelineViewportY: CGFloat? { timelineHoverLocation.viewportPoint?.y }
 
     var selectedZoomID: UUID? {

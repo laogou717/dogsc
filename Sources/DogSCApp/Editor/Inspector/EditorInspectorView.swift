@@ -166,7 +166,6 @@ struct EditorInspectorView: View, Equatable {
         inspectedRecordingSourceID.map { mediaSession.inventories(for: $0) } ?? .empty
     }
     var sourceInventory: MediaAssetInventory { inspectedInventories.source }
-    var cameraInventory: MediaAssetInventory { inspectedInventories.camera }
     var microphoneInventory: MediaAssetInventory { inspectedInventories.microphone }
     var sourcePixelSize: CGSize {
         if isCropping { return mediaSession.cropDisplaySize(sourceID: cropSourceID, segmentID: EditorCropScope.shared.segmentID) }
@@ -174,7 +173,6 @@ struct EditorInspectorView: View, Equatable {
     }
     var timelineDuration: TimeInterval { mediaSession.outputDuration }
     var sourceHasAudio: Bool { sourceInventory.hasAudio }
-    var cameraHasVideo: Bool { cameraInventory.hasVideo }
     var microphoneHasAudio: Bool { microphoneInventory.hasAudio }
     /// Whole-video pages describe the programme, not the clip under the
     /// playhead: an inserted clip has no recording source, but the project
@@ -343,10 +341,6 @@ struct EditorInspectorView: View, Equatable {
         guard selectedInspector == .audio, !isCropping, contentHeight < 340,
               case .primarySegment = editorStore.selection else { return false }
         return true
-    }
-
-    private var usesCompactInspectorChrome: Bool {
-        usesCompactBackgroundLayout || usesCompactSelectedAudioLayout
     }
 
     /// Which level of the stack is showing. Objects selected on the canvas or
@@ -735,13 +729,6 @@ struct EditorInspectorView: View, Equatable {
         case nil:
             return (selectedInspector.localizedLabel, nil)
         }
-    }
-
-    var inspectorTitle: String {
-        guard let scope = inspectorHeader.scope else {
-            return appLocalized(inspectorHeader.title)
-        }
-        return "\(appLocalized(inspectorHeader.title)) · \(appLocalized(scope))"
     }
 
     private var inspectorScrollContext: EditorInspectorScrollContext {

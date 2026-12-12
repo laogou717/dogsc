@@ -53,11 +53,6 @@ enum RecorderStyle {
         NSColor(calibratedRed: 0.55, green: 0.34, blue: 0.08, alpha: 1),
         NSColor(calibratedRed: 0.95, green: 0.68, blue: 0.28, alpha: 1)))
     static let base = Color(nsColor: baseNSColor)
-    // Small controls sit over arbitrary camera/recording pixels. Their own
-    // contrasting backdrop adapts; the media itself is never recoloured.
-    static let mediaOverlay = Color(nsColor: adaptive(NSColor(white: 0.99, alpha: 0.94), .black.withAlphaComponent(0.55)))
-    static let mediaInk = Color(nsColor: adaptive(NSColor(white: 0.1, alpha: 1), .white))
-    static let primaryFill = accent
     static let onPrimary = Color(nsColor: adaptive(.white, NSColor(calibratedRed: 0.106, green: 0.106, blue: 0.102, alpha: 1)))
     // One hairline all round, like every editor surface.
     static let edgeTop = Color(nsColor: adaptive(.black.withAlphaComponent(0.08), .white.withAlphaComponent(0.08)))

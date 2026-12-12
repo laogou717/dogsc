@@ -12,7 +12,6 @@ import SwiftUI
 /// A soft lit gradient with a fine dot grid matches the workspace stage.
 struct EditorInspectorStage<Content: View>: View {
     var height: CGFloat = 148
-    var showsMenuBar = true
     @ViewBuilder let content: () -> Content
 
     var body: some View {

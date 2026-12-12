@@ -173,8 +173,6 @@ extension EditorTimelineView {
         return rows
     }
 
-    var overlayTimelineRows: [[TimelineOverlayClip]] { laneRows(.effects) }
-
     /// Mockup rows: 24 pt clips 4 pt apart with 4 pt above and below, so a
     /// one-row lane is 32 pt. A group header is 26 pt, the "more" row 24 pt.
     /// All scale with the panel (`trackScale`).
