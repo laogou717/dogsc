@@ -304,7 +304,6 @@ final class VideoExporter: ObservableObject {
         // Validate every sticker and inserted image header upfront without
         // pinning full-resolution decoded CIImages in RAM; frames are served on
         // demand through the bounded `ImageMediaFrameCache`.
-        let stickerImages: [String: CIImage] = [:]
         for (_, asset) in request.assets.stickers where request.outputKind == .video {
             guard ImageMediaFrameCache.shared.information(at: asset.url) != nil else {
                 throw VideoExporterError.unreadableAsset(
@@ -356,7 +355,6 @@ final class VideoExporter: ObservableObject {
                 wallpaperVideo: wallpaperVideo,
                 sceneWallpaperImages: sceneWallpaperImages,
                 sceneWallpaperVideos: sceneWallpaperVideos,
-                stickerImages: stickerImages,
                 imageURLs: request.assets.stickers.mapValues(\.url),
                 outputURL: temporaryOutputURL,
                 canvasSize: canvasSize,

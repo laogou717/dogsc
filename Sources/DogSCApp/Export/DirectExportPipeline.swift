@@ -106,7 +106,6 @@ final class DirectExportPipeline: @unchecked Sendable {
     private let sceneWallpaperReaders: [String: ExportLoopingWallpaperVideoReader]
     private let wallpaperImage: CIImage?
     private let wallpaperVideoReader: ExportLoopingWallpaperVideoReader?
-    private let stickerImages: [String: CIImage]
     private let imageURLs: [String: URL]
     private let cursorSources: [CursorAssetID: CursorRenderSource]
     private let cursorMetricsByAssetID: [CursorAssetID: CursorAssetMetrics]
@@ -137,10 +136,43 @@ final class DirectExportPipeline: @unchecked Sendable {
     private struct ReusableRenderedFrame {
         let sourceBuffer: CVPixelBuffer
         let cameraBuffer: CVPixelBuffer?
+        let pictures: PictureInputs
         let normalizedScene: FrameScene
         let pixelBuffer: CVPixelBuffer
     }
     private var lastReusableFrame: ReusableRenderedFrame?
+
+    /// Retain the actual images, not just their addresses. Two times in a GIF
+    /// may name the same pixels, while a file replacement at the same path may
+    /// change them. A cache eviction can only cause a conservative re-render.
+    private struct PictureInputs {
+        var inserted: CIImage?
+        var stickers: [UUID: CIImage] = [:]
+
+        func matches(_ previous: Self) -> Bool {
+            inserted === previous.inserted && stickers.count == previous.stickers.count
+                && stickers.allSatisfy { previous.stickers[$0.key] === $0.value }
+        }
+    }
+
+    private func pictures(for scene: FrameScene) throws -> PictureInputs {
+        func frame(_ path: String, _ time: TimeInterval) throws -> CIImage {
+            guard let url = imageURLs[path],
+                  let image = ImageMediaFrameCache.shared.frame(at: url, time: time) else {
+                throw VideoExporterError.unreadableAsset(role: .sticker, path: path, reason: "文件不是可解码的图片。")
+            }
+            return image
+        }
+        var inputs = PictureInputs()
+        if let image = scene.insertedImage {
+            inputs.inserted = try frame(image.sourcePath, image.localTime)
+        }
+        for sticker in scene.stickers {
+            inputs.stickers[sticker.id] = try frame(sticker.relativePath, sticker.sourceTime)
+        }
+        return inputs
+    }
+
     private struct CachedStaticBackground {
         let key: ExportStaticBackgroundKey
         let buffer: CVPixelBuffer
@@ -187,7 +219,6 @@ final class DirectExportPipeline: @unchecked Sendable {
         wallpaperVideo: LoadedVideoAsset?,
         sceneWallpaperImages: [String: CIImage] = [:],
         sceneWallpaperVideos: [String: LoadedVideoAsset] = [:],
-        stickerImages: [String: CIImage] = [:],
         imageURLs: [String: URL] = [:],
         outputURL: URL,
         canvasSize: CGSize,
@@ -254,7 +285,6 @@ final class DirectExportPipeline: @unchecked Sendable {
         wallpaperVideoReader = try wallpaperVideo.map {
             try ExportLoopingWallpaperVideoReader(source: $0)
         }
-        self.stickerImages = stickerImages
         self.imageURLs = imageURLs
         self.cursorSources = cursorSources
         cursorMetricsByAssetID = cursorSources.mapValues(\.metrics)
@@ -637,6 +667,13 @@ final class DirectExportPipeline: @unchecked Sendable {
                     layoutAspectRatio: layoutAspectRatio
                 )
 
+                let pictures: PictureInputs
+                do {
+                    pictures = try self.pictures(for: renderPlan.scene)
+                } catch {
+                    finishVideo(error: error)
+                    return
+                }
                 // Bit-exact static-frame reuse: when the decoded screen & camera
                 // buffers and the time-normalized scene are identical to the
                 // previous frame (e.g. VFR pauses or 30fps footage in 60fps
@@ -646,13 +683,18 @@ final class DirectExportPipeline: @unchecked Sendable {
                 if Self.isStaticReusableScene(renderPlan.scene) {
                     var normalized = renderPlan.scene
                     normalized.time = 0
+                    // Local clocks have already resolved to images above.
+                    // Keep every evaluated pose, effect, opacity and subtitle.
+                    if normalized.insertedImage != nil { normalized.insertedImage?.localTime = 0 }
+                    for index in normalized.stickers.indices { normalized.stickers[index].sourceTime = 0 }
                     reusableCandidate = normalized
                 } else {
                     reusableCandidate = nil
                 }
                 if let normalizedScene = reusableCandidate,
                    let reusable = lastReusableFrame,
-                   sourcePixelBuffer === reusable.sourceBuffer,
+                   (pictures.inserted != nil || sourcePixelBuffer === reusable.sourceBuffer),
+                   pictures.matches(reusable.pictures),
                    cameraBuffer === reusable.cameraBuffer,
                    normalizedScene == reusable.normalizedScene {
                     inFlightFrames.append(InFlightExportFrame(
@@ -726,7 +768,7 @@ final class DirectExportPipeline: @unchecked Sendable {
                 )
                 var resources = SharedFrameRenderResources(
                     screen: sourceImage, camera: cameraImage, wallpaper: wallpaperFrame,
-                    cursor: cursorSource?.image, stickers: stickerImages, animations: [:],
+                    cursor: cursorSource?.image, stickers: [:], animations: [:],
                     preparedBackground: preparedBackground?.image)
                 do {
                     resources.animations = try animationImages(for: renderPlan.scene, at: targetSeconds)
@@ -734,19 +776,9 @@ final class DirectExportPipeline: @unchecked Sendable {
                     resources.cameraBeauty = CameraBeautyFrame(tracker: cameraBeautyTracker,
                         time: cameraSlice?.sourceTime(atOutputTime: targetSeconds) ?? targetSeconds,
                         sourceID: cameraSlice?.sourceID)
-                    for sticker in renderPlan.scene.stickers {
-                        if let url = imageURLs[sticker.relativePath] {
-                            resources.timedStickers[sticker.id] = ImageMediaFrameCache.shared.frame(at: url, time: sticker.sourceTime)
-                        }
-                    }
+                    resources.timedStickers = pictures.stickers
+                    resources.insertedImage = pictures.inserted
                     resources.insertedMotion = try insertedMotionImage(for: renderPlan.scene, at: targetSeconds)
-                    if let image = renderPlan.scene.insertedImage {
-                        guard let url = imageURLs[image.sourcePath],
-                              let frame = ImageMediaFrameCache.shared.frame(at: url, time: image.localTime) else {
-                            throw CocoaError(.fileReadCorruptFile)
-                        }
-                        resources.insertedImage = frame
-                    }
                 } catch {
                     finishVideo(error: error)
                     return
@@ -785,6 +817,7 @@ final class DirectExportPipeline: @unchecked Sendable {
                         lastReusableFrame = ReusableRenderedFrame(
                             sourceBuffer: sourcePixelBuffer,
                             cameraBuffer: cameraBuffer,
+                            pictures: pictures,
                             normalizedScene: normalizedScene,
                             pixelBuffer: destinationBuffer
                         )
@@ -1041,8 +1074,6 @@ final class DirectExportPipeline: @unchecked Sendable {
         return scene.animations.isEmpty
             && scene.videos.isEmpty
             && scene.insertedMotion == nil
-            && scene.insertedImage == nil
-            && scene.stickers.isEmpty
     }
 
     private struct ExportStaticBackgroundKey: Equatable {
