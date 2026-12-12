@@ -16,9 +16,6 @@ final class PreviewMotionFrames: @unchecked Sendable {
         let edits: [String: MotionElementEdit]
         let size: CGSize
         let budget: Int
-        static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.path == rhs.path && lhs.properties == rhs.properties && lhs.edits == rhs.edits && lhs.size == rhs.size
-        }
     }
     private struct State: Sendable {
         var content: Content?
@@ -29,6 +26,7 @@ final class PreviewMotionFrames: @unchecked Sendable {
         var firstPlaybackFrame = 0
         var failures = Set<Int>()
         var sourceIsMissing = false
+        var retryMissingAt: TimeInterval = 0
         var scheduled = false
         var lastProcessedContent: Content?
         var lastProcessedWanted: Int?
@@ -55,6 +53,7 @@ final class PreviewMotionFrames: @unchecked Sendable {
             if s.content != content {
                 if s.content?.path != path {
                     s.sourceIsMissing = !FileManager.default.fileExists(atPath: path)
+                    s.retryMissingAt = 0
                 }
                 let samePixels = s.content?.path == content.path && s.content?.properties == content.properties
                     && s.content?.edits == content.edits
@@ -84,13 +83,17 @@ final class PreviewMotionFrames: @unchecked Sendable {
                 frame.index >= floor && (playbackEpoch == nil || frame.index <= s.wanted + 1) ? frame.image : nil
             }
             let pixels = exact && !failed ? s.frames[s.wanted] : fallback
-            let needsMainWork = !failed && (
+            // A file can come back at the same path (e.g. an atomic save).
+            // Recheck on the next sampled frame, never poll an idle project.
+            let retry = s.sourceIsMissing && ProcessInfo.processInfo.systemUptime >= s.retryMissingAt
+            let needsMainWork = retry || !failed && (
                 s.lastProcessedContent != content
                 || s.lastProcessedWanted != s.wanted
                 || pixels == nil
             )
             let schedule = needsMainWork && !s.scheduled
             if schedule {
+                if retry { s.retryMissingAt = ProcessInfo.processInfo.systemUptime + 0.55 }
                 s.scheduled = true
                 s.lastProcessedContent = content
                 s.lastProcessedWanted = s.wanted
@@ -106,6 +109,7 @@ final class PreviewMotionFrames: @unchecked Sendable {
             guard s.content != nil || !s.frames.isEmpty else { return false }
             s.content = nil; s.frames.removeAll(); s.lastFrame = nil; s.failures.removeAll(); s.changed = nil
             s.lastProcessedContent = nil; s.lastProcessedWanted = nil
+            s.playbackEpoch = nil; s.firstPlaybackFrame = 0
             return true
         }
         guard reset else { return }

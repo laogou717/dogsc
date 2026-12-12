@@ -100,7 +100,8 @@ extension SharedPreviewEngine {
             return false
         }
         if let observer = onDrawablePresented {
-            drawable.addPresentedHandler { if $0.presentedTime > 0 { observer($0.presentedTime, job.plan.scene.time) } }
+            let time = job.plan.scene.time
+            drawable.addPresentedHandler { if $0.presentedTime > 0 { observer($0.presentedTime, time) } }
         }
         let drawableAcquired = timing == nil ? 0 : CACurrentMediaTime()
         let destination = CIRenderDestination(mtlTexture: drawable.texture, commandBuffer: nil)

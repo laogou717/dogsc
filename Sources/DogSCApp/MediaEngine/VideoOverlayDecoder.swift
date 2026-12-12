@@ -69,7 +69,7 @@ actor VideoOverlayDecoder {
         guard time.isFinite, time >= 0 else { return nil }
         if let reader = readers[id], reader.path == path, time >= reader.trackRange.duration.seconds { return nil }
         if let reader = readers[id], reader.path == path, let current = reader.current,
-           time >= current.time - 0.001, time - current.time < 1.5 {
+           time >= current.time - 0.001, time - current.time < 0.5 {
             return advance(reader, to: time)
         }
         readers.removeValue(forKey: id)?.cancel()
@@ -123,9 +123,11 @@ actor VideoOverlayDecoder {
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { return nil }
         reader.add(output)
-        let start = range.start + CMTime(seconds: max(time - 0.5, 0), preferredTimescale: 60_000)
+        // AVAssetReader handles GOP preroll internally. Leave just enough
+        // margin for advance() to resolve timestamps on a sample boundary.
+        let start = range.start + CMTime(seconds: max(time - 0.001, 0), preferredTimescale: 60_000)
         reader.timeRange = CMTimeRange(start: start, end: range.end)
-        guard reader.startReading() else { return nil }
+        guard !Task.isCancelled, reader.startReading() else { return nil }
         return Reader(path: path, reader: reader, output: output, transform: transform, trackRange: range)
     }
 }

@@ -31,6 +31,7 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
         var drawableWaitMS: Double?
         var encodeMS: Double?
         var presentedAt: CFTimeInterval?
+        var skipped = false
         var compileMS: Double?
         var executionMS: Double?
         var passes: Int?
@@ -107,8 +108,9 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
     func presented(_ frame: Frame, at time: CFTimeInterval) {
         // Zero means not shown/skipped. Command-buffer completion is expressly
         // not accepted as evidence that the window server displayed a frame.
-        guard time > 0 else { return }
-        update(frame) { $0.presentedAt = time }
+        update(frame) {
+            if time > 0 { $0.presentedAt = time } else { $0.skipped = true }
+        }
     }
 
     func collectRenderInfo(_ task: CIRenderTask, for frame: Frame) {
@@ -155,6 +157,8 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
             "capture": id, "epoch": capture.epoch, "previewBudgetFPS": PreviewAnimationCadence.framesPerSecond,
             "outputStart": samples.first?.outputTime ?? 0, "outputEnd": samples.last?.outputTime ?? 0,
             "ticks": samples.count, "submitted": samples.filter(\.submitted).count,
+            "skipped": samples.filter(\.skipped).count,
+            "unconfirmed": samples.filter { $0.submitted && !$0.skipped && $0.presentedAt == nil }.count,
             "actuallyPresented": shown.count, "failed": samples.filter(\.failed).count,
             "presentedFPS": span > 0 ? Double(max(shown.count - 1, 0)) / span : 0,
             "displayIntervalMS": stats(intervals),

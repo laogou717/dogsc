@@ -55,19 +55,16 @@ struct RecorderSetupSurface: View {
         .firstUseTour(.recorder, enabled: model.phase == .setup && !model.showsRequiredPermissionGate)
     }
 
-    /// Measure every localized name in one layout. Rolling the wheel never
-    /// moves the next click target, even when switching to a longer label.
+    /// Let the selected label size the island. Its parent springs between
+    /// measurements while this mask keeps the outgoing label inside the wheel.
     private var wheel: some View {
         HStack(spacing: 8) {
             ZStack(alignment: .leading) {
-                ForEach(RecorderSourceMode.allCases, id: \.self) { source in
-                    modeLabel(source).hidden().accessibilityHidden(true)
-                }
                 modeLabel(mode)
                     .id(mode)
                     .transition(reduceMotion ? .identity : .asymmetric(
-                        insertion: .offset(y: rollsForward ? 13 : -13).combined(with: .opacity),
-                        removal: .offset(y: rollsForward ? -13 : 13).combined(with: .opacity)))
+                        insertion: .move(edge: rollsForward ? .bottom : .top).combined(with: .opacity),
+                        removal: .move(edge: rollsForward ? .top : .bottom).combined(with: .opacity)))
             }
             .frame(height: 34)
             .clipped()
@@ -118,7 +115,7 @@ struct RecorderSetupSurface: View {
         rollsForward = step > 0
         RecorderPopoverPresenter.shared.dismiss()
         if model.captureSetup.selectedSource != nil { model.captureSetup.reset() }
-        withAnimation(reduceMotion ? nil : RecorderMotion.quick) { storedMode = next.captureSource.rawValue }
+        withAnimation(reduceMotion ? nil : RecorderMotion.settle) { storedMode = next.captureSource.rawValue }
     }
 
     private static func label(for mode: RecorderSourceMode) -> String {

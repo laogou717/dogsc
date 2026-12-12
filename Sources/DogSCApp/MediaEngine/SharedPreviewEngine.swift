@@ -158,14 +158,12 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             retryStationaryFrame(revision: activeRevision, epoch: activeEpoch)
         }
     }
-    private func didCompleteRender(job: PreviewRenderJob, presented: Bool) {
-        guard job.presentationEpochID == presentationEpochID else { return }
-        guard presented else {
-            renderQueue.async { [weak self] in self?.retryStationaryFrame(revision: job.generation, epoch: job.presentationEpochID) }
+    private func didCompleteRender(_ event: PreviewFrameReadiness, completed: Bool) {
+        guard event.epoch == presentationEpochID else { return }
+        guard completed else {
+            renderQueue.async { [weak self] in self?.retryStationaryFrame(revision: event.revision, epoch: event.epoch) }
             return
         }
-        let event = PreviewFrameReadiness(epoch: job.presentationEpochID, revision: job.generation,
-            includesCamera: job.includesCamera, includesScreen: job.includesScreen)
         if mailbox.claimReadiness(event) { onFrameReady?(event) }
     }
     private func retryStationaryFrame(revision: UInt64, epoch: UInt64) {
@@ -300,7 +298,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private let videoDecoder = VideoOverlayDecoder()
     private var videoScope = VideoOverlayDecoder.Scope()
     private var videoFrames: [UUID: (path: String, time: TimeInterval, image: CIImage?)] = [:]
-    private var videoRequests: [UUID: (path: String, token: UUID, task: Task<Void, Never>)] = [:]
+    private var videoRequests: [UUID: (path: String, time: TimeInterval, token: UUID, task: Task<Void, Never>)] = [:]
     private var wallpaperRevision: UInt64 = 0
     private var preparedBackgroundCache = PreviewPreparedBackgroundCache()
     private var cursorAssetID: CursorAssetID?
@@ -660,15 +658,17 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             previewLayer.colorspace = colorProfile.outputColorSpace
             CATransaction.commit()
         }
-        guard let drawable = currentDrawable else {
-            displayDriver.requestFrame()
-            return
-        }
+        // Start the asynchronous resources on the first seek update. A
+        // stationary drawable is only needed when they can actually render.
         let animations = animationResources(for: semanticScene)
         let insertedMotion = insertedMotionResource(for: semanticScene)
         let videos = videoResources(for: semanticScene)
         // Keep the last complete drawable while the incoming video's first frame decodes.
         guard !animations.pending, insertedMotion?.pending != true, !videos.pending else { return }
+        guard let drawable = currentDrawable else {
+            displayDriver.requestFrame()
+            return
+        }
         var resources = SharedFrameRenderResources(
             screen: screen,
             camera: cameraResource,
@@ -727,8 +727,12 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
                 && (semanticScene.insertedMotion == nil || resources.insertedMotion != nil)
                 && (semanticScene.insertedImage == nil || resources.insertedImage != nil)
         )
-        let submitted = renderDrawable(for: job, renderCompletion: { [weak self] presented in
-            self?.didCompleteRender(job: job, presented: presented)
+        // A completion needs only the readiness flags. Don't retain every
+        // source image, layer and drawable through the entire GPU queue.
+        let event = PreviewFrameReadiness(epoch: job.presentationEpochID, revision: job.generation,
+            includesCamera: job.includesCamera, includesScreen: job.includesScreen)
+        let submitted = renderDrawable(for: job, renderCompletion: { [weak self] completed in
+            self?.didCompleteRender(event, completed: completed)
         })
         if !submitted { retryStationaryFrame(revision: job.generation, epoch: job.presentationEpochID) }
     }
@@ -857,6 +861,13 @@ extension SharedPreviewEngine {
             let step = video.sourceTime
             let cached = videoFrames[id].flatMap { $0.path == path ? $0 : nil }
             images[id] = cached?.image
+            // Keep one job per clip. On a scrub, stop a stale seek before
+            // spinning up another reader. The completion below re-evaluates
+            // the latest scene, coalescing all intervening pointer events.
+            if let request = videoRequests[id], request.path == path,
+               usesPausedFrame, request.time != step {
+                request.task.cancel()
+            }
             guard cached?.time != step else { continue }
             pending = pending || cached == nil || usesPausedFrame
             guard videoRequests[id]?.path != path else { continue }
@@ -866,13 +877,17 @@ extension SharedPreviewEngine {
                 let image = await videoDecoder.frame(clip: id, path: path, at: step, scope: videoScope)
                 self?.renderQueue.async { [weak self] in
                     guard let self, self.videoRequests[id]?.token == token else { return }
-                    self.videoRequests.removeValue(forKey: id)
+                    let cancelled = self.videoRequests.removeValue(forKey: id)?.task.isCancelled == true
+                    if cancelled {
+                        self.renderCurrentFrame()
+                        return
+                    }
                     self.videoFrames[id] = (path, step, image ?? cached?.image)
                     self.contentRevision &+= 1
                     self.renderCurrentFrame()
                 }
             }
-            videoRequests[id] = (path, token, task)
+            videoRequests[id] = (path, step, token, task)
         }
         return (images, pending)
     }
