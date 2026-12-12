@@ -297,8 +297,10 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     var motionStarts: [PreviewMotionStart] = []
     var lastMotionWarmTime = -Double.infinity
     /// EDT-054: latest overlay-video frame per clip and the source time it shows.
+    private let videoDecoder = VideoOverlayDecoder()
+    private var videoScope = VideoOverlayDecoder.Scope()
     private var videoFrames: [UUID: (path: String, time: TimeInterval, image: CIImage?)] = [:]
-    private var videoRequests: [UUID: (path: String, token: UUID)] = [:]
+    private var videoRequests: [UUID: (path: String, token: UUID, task: Task<Void, Never>)] = [:]
     private var wallpaperRevision: UInt64 = 0
     private var preparedBackgroundCache = PreviewPreparedBackgroundCache()
     private var cursorAssetID: CursorAssetID?
@@ -344,7 +346,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         screenFrame = nil; cameraFrame = nil
         pausedScreenFrame = nil; pausedCameraFrame = nil
         wallpaperFrame = nil; stickerFrames.removeAll()
-        videoFrames.removeAll(); videoRequests.removeAll()
+        retainVideoResources([])
         preparedBackgroundCache.reset()
         queueContext?.clearCaches()
         queueContext = nil; queueCommandQueue = nil; queueColorContract = nil
@@ -835,12 +837,19 @@ extension SharedPreviewEngine {
         }
     }
 
+    private func retainVideoResources(_ live: Set<UUID>) {
+        guard videoScope.update(live) else { return }
+        videoFrames = videoFrames.filter { live.contains($0.key) }
+        for id in videoRequests.keys where !live.contains(id) {
+            videoRequests.removeValue(forKey: id)?.task.cancel()
+        }
+        Task { [videoDecoder, videoScope] in await videoDecoder.apply(videoScope) }
+    }
+
     /// Overlay video frames available now; stale ones are requested and the
     /// surface redraws when they land.
     func videoResources(for scene: FrameScene) -> (images: [UUID: CIImage], pending: Bool) {
-        let live = Set(scene.videos.map(\.id))
-        videoFrames = videoFrames.filter { live.contains($0.key) }
-        videoRequests = videoRequests.filter { live.contains($0.key) }
+        retainVideoResources(Set(scene.videos.map(\.id)))
         var images: [UUID: CIImage] = [:]
         var pending = false
         for video in scene.videos {
@@ -852,9 +861,9 @@ extension SharedPreviewEngine {
             pending = pending || cached == nil || usesPausedFrame
             guard videoRequests[id]?.path != path else { continue }
             let token = UUID()
-            videoRequests[id] = (path, token)
-            Task.detached { [weak self] in
-                let image = await VideoOverlayDecoder.shared.frame(clip: id, path: path, at: step)
+            videoRequests[id]?.task.cancel()
+            let task = Task.detached { [weak self, videoDecoder, videoScope] in
+                let image = await videoDecoder.frame(clip: id, path: path, at: step, scope: videoScope)
                 self?.renderQueue.async { [weak self] in
                     guard let self, self.videoRequests[id]?.token == token else { return }
                     self.videoRequests.removeValue(forKey: id)
@@ -863,6 +872,7 @@ extension SharedPreviewEngine {
                     self.renderCurrentFrame()
                 }
             }
+            videoRequests[id] = (path, token, task)
         }
         return (images, pending)
     }

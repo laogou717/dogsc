@@ -213,7 +213,7 @@ final class ExportHTMLMotionSession {
 /// One off-screen web view per file (kept warm), driven by explicit seeks.
 @MainActor
 final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
-    static let shared = HTMLMotionRenderer()
+    static let shared = HTMLMotionRenderer(maxCachedPages: 8)
 
     private final class Page {
         let web: WKWebView
@@ -226,6 +226,9 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         var appliedEditsValue: [String: MotionElementEdit]?
         var viewport: CGSize
         var modified: Date
+        // Reservations cover both navigation and the handoff to acquire().
+        // A loaded page may still have clients waiting to resume on MainActor.
+        var reservations = 0
         var busy = false
         var splitApplied = false
         var retired = false
@@ -236,17 +239,22 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     }
 
     private let tracksFileModifications: Bool
-    private let maxCachedPages: Int?
+    private let maxCachedPages: Int
+    private var waitingForSpace: [CheckedContinuation<Void, Never>] = []
+    private var generation: UInt64 = 0
+    var cachedPageCount: Int { pages.count }
     private var pages: [String: Page] = [:]
     private var pageAccessOrder: [String] = []
 
-    init(tracksFileModifications: Bool = true, maxCachedPages: Int? = nil) {
+    init(tracksFileModifications: Bool = true, maxCachedPages: Int = 1) {
         self.tracksFileModifications = tracksFileModifications
-        self.maxCachedPages = maxCachedPages
+        self.maxCachedPages = max(1, maxCachedPages)
         super.init()
     }
 
     private func acquire(_ page: Page) async {
+        page.reservations -= 1
+        guard !page.retired else { return }
         if page.busy {
             await withCheckedContinuation { page.queue.append($0) }
         } else {
@@ -257,6 +265,7 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     private func release(_ page: Page) {
         if page.queue.isEmpty {
             page.busy = false
+            if page.reservations == 0 { notifySpaceAvailable() }
         } else {
             // Transfer ownership directly. Clearing busy before the resumed
             // waiter runs lets a newcomer interleave seek and snapshot.
@@ -287,6 +296,10 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     }
 
     func close() {
+        generation &+= 1
+        let waiting = waitingForSpace
+        waitingForSpace.removeAll()
+        waiting.forEach { $0.resume() }
         let retired = Array(pages.values)
         pages.removeAll()
         pageAccessOrder.removeAll()
@@ -649,37 +662,48 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         pageAccessOrder.append(path)
     }
 
-    private func evictExcessPagesIfNeeded(preserving activePath: String) {
-        guard let limit = maxCachedPages else { return }
-        while pages.count > limit {
-            guard let candidate = pageAccessOrder.first(where: { $0 != activePath && pages[$0]?.busy == false }) else {
-                break
-            }
-            pageAccessOrder.removeAll { $0 == candidate }
-            if let removed = pages.removeValue(forKey: candidate) {
-                retire(removed)
-            }
-        }
+    private func notifySpaceAvailable() {
+        if !waitingForSpace.isEmpty { waitingForSpace.removeFirst().resume() }
     }
 
     private func page(for path: String, viewport: CGSize) async -> Page? {
-        if !tracksFileModifications, let existing = pages[path] {
-            touchPage(path)
-            if !existing.loaded { await withCheckedContinuation { existing.waiters.append($0) } }
-            return existing
-        }
+        let revision = generation
         let url = URL(fileURLWithPath: path)
         let modified = tracksFileModifications
             ? ((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
             : .distantPast
-        if let page = pages[path], page.modified == modified {
-            touchPage(path)
-            if !page.loaded { await withCheckedContinuation { page.waiters.append($0) } }
-            return page
+        while true {
+            guard generation == revision, !Task.isCancelled else {
+                notifySpaceAvailable()
+                return nil
+            }
+            if let page = pages[path] {
+                if !tracksFileModifications || page.modified == modified {
+                    page.reservations += 1
+                    touchPage(path)
+                    if !page.loaded { await withCheckedContinuation { page.waiters.append($0) } }
+                    return page
+                }
+                pages.removeValue(forKey: path)
+                pageAccessOrder.removeAll { $0 == path }
+                retire(page)
+            }
+            if pages.count < maxCachedPages { break }
+            if let candidate = pageAccessOrder.first(where: {
+                guard let page = pages[$0] else { return false }
+                return !page.busy && page.reservations == 0
+            }), let removed = pages.removeValue(forKey: candidate) {
+                pageAccessOrder.removeAll { $0 == candidate }
+                retire(removed)
+                break
+            }
+            // Many thumbnails can enter together. Bound *open windows*, not
+            // just the number left over after all the snapshots finish.
+            await withCheckedContinuation { waitingForSpace.append($0) }
         }
-        if let previous = pages.removeValue(forKey: path) {
-            pageAccessOrder.removeAll { $0 == path }
-            retire(previous)
+        guard let html = try? String(contentsOf: url, encoding: .utf8) else {
+            notifySpaceAvailable()
+            return nil
         }
         let config = WKWebViewConfiguration()
         config.userContentController.addUserScript(WKUserScript(source: "window.__dogscTimelineControlled = true;",
@@ -699,21 +723,14 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         window.contentView = web
         window.orderBack(nil)
         let page = Page(web: web, window: window, viewport: viewport, modified: modified)
+        page.reservations = 1
         pages[path] = page
         touchPage(path)
-        evictExcessPagesIfNeeded(preserving: path)
-        // Loaded as an HTML string: WebKit decides the type of a file URL by
-        // its extension and would not render `.dmhtml` as a page.
-        guard let html = try? String(contentsOf: url, encoding: .utf8) else {
-            pages[path] = nil
-            window.close()
-            return nil
-        }
         web.loadHTMLString(html, baseURL: url.deletingLastPathComponent())
         // Never wait forever: a page that fails or stalls renders nothing.
-        Task { @MainActor [weak self] in
+        Task { @MainActor [weak self, weak web] in
             try? await Task.sleep(for: .seconds(8))
-            self?.markLoaded(web)
+            if let web { self?.markLoaded(web) }
         }
         await withCheckedContinuation { page.waiters.append($0) }
         return page.loaded ? page : nil

@@ -89,6 +89,8 @@ struct EditorSettingsOverviewRow: Identifiable {
 /// to open it.
 struct EditorSettingsOverview: View {
     let rows: [EditorSettingsOverviewRow]
+    var separateGlobalSettings = false
+    var navigationTitles: Namespace.ID?
     let open: (EditorSettingsPage) -> Void
 
     private static let groups: [[EditorSettingsPage]] = [
@@ -97,16 +99,28 @@ struct EditorSettingsOverview: View {
         [.opening, .motion],
     ]
 
+    private var groups: [[EditorSettingsPage]] {
+        separateGlobalSettings
+            ? [[.background, .layout, .mockup], [.cursor, .camera, .motion], [.sound, .opening]]
+            : Self.groups
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(Self.groups.enumerated()), id: \.offset) { index, group in
+            ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
                 if index > 0 {
                     Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.vertical, 6)
+                }
+                if separateGlobalSettings && index == groups.count - 1 {
+                    Text(appLocalized("全片"))
+                        .font(.appUI(size: 12, weight: .semibold))
+                        .foregroundStyle(EditorTheme.secondaryText)
+                        .accessibilityAddTraits(.isHeader)
                 }
                 VStack(spacing: 1) {
                     ForEach(group, id: \.self) { page in
                         if let row = rows.first(where: { $0.page == page }) {
-                            EditorSettingsOverviewRowView(row: row) { open(page) }
+                            EditorSettingsOverviewRowView(row: row, navigationTitles: navigationTitles) { open(page) }
                         }
                     }
                 }
@@ -115,8 +129,26 @@ struct EditorSettingsOverview: View {
     }
 }
 
+/// Only the title travels to its destination. Its button, value, chevron
+/// and hit target remain in the scroll view.
+struct SettingsTitleMotion: ViewModifier {
+    let page: EditorSettingsPage
+    let namespace: Namespace.ID?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        if let namespace, !reduceMotion {
+            content.matchedGeometryEffect(id: page, in: namespace, properties: .position, anchor: .leading)
+        } else {
+            content
+        }
+    }
+}
+
 private struct EditorSettingsOverviewRowView: View {
     let row: EditorSettingsOverviewRow
+    let navigationTitles: Namespace.ID?
+    @State private var hovered = false
     let action: () -> Void
 
     var body: some View {
@@ -125,16 +157,19 @@ private struct EditorSettingsOverviewRowView: View {
                 AppLineIcon(kind: row.page.icon, size: 16)
                     .foregroundStyle(EditorTheme.secondaryText)
                 Text(appLocalized(row.page.title))
+                    .modifier(SettingsTitleMotion(page: row.page, namespace: navigationTitles))
                     .font(.appUI(size: 13.5))
                     .foregroundStyle(row.isAvailable ? EditorTheme.primaryText : EditorTheme.tertiaryText)
                 Spacer(minLength: 8)
                 Text(row.value)
                     .font(.appUI(size: 12.5))
-                    .foregroundStyle(EditorTheme.tertiaryText)
+                    .foregroundStyle(row.isAvailable ? EditorTheme.secondaryText : EditorTheme.tertiaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 AppLineIcon(kind: .chevron, size: 12)
-                    .foregroundStyle(EditorTheme.tertiaryText)
+                    .foregroundStyle(hovered ? EditorTheme.accent : EditorTheme.tertiaryText)
+                    .offset(x: hovered && !SpringMotion.reducesMotion ? 2 : 0)
+                    .animation(SpringMotion.snappy, value: hovered)
             }
             .padding(.horizontal, 8)
             .frame(minHeight: 34)
@@ -142,6 +177,7 @@ private struct EditorSettingsOverviewRowView: View {
         }
         .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8))
         .padding(.horizontal, -8)
+        .onHover { hovered = $0 && row.isAvailable }
         .disabled(!row.isAvailable)
         .accessibilityLabel(appLocalized(row.page.title))
         .accessibilityValue(row.value)

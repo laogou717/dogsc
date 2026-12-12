@@ -6,7 +6,6 @@ import Foundation
 /// clip reads forward sequentially (cheap during playback and export) and is
 /// recreated at the requested time after a backwards or long jump.
 actor VideoOverlayDecoder {
-    static let shared = VideoOverlayDecoder()
 
     private final class Reader {
         let path: String
@@ -34,30 +33,58 @@ actor VideoOverlayDecoder {
         }
     }
 
-    private var readers: [UUID: Reader] = [:]
+    // A scope is issued on the surface's serial render queue. Delivery to
+    // this actor can be reordered, including across asynchronous track loads.
+    struct Scope: Sendable {
+        private(set) var revision: UInt64 = 0
+        private(set) var ids = Set<UUID>()
 
-    func frame(clip id: UUID, path: String, at time: Double) async -> CIImage? {
+        mutating func update(_ live: Set<UUID>) -> Bool {
+            guard ids != live else { return false }
+            ids = live
+            revision &+= 1
+            return true
+        }
+    }
+    private var scope = Scope()
+    private var readers: [UUID: Reader] = [:]
+    private var opening: [UUID: UUID] = [:]
+    var retainedClipIDs: Set<UUID> { Set(readers.keys) }
+
+    func apply(_ requested: Scope) {
+        guard requested.revision > scope.revision else { return }
+        scope = requested
+        opening = opening.filter { requested.ids.contains($0.key) }
+        for id in readers.keys where !requested.ids.contains(id) {
+            readers.removeValue(forKey: id)?.cancel()
+        }
+    }
+
+    func frame(clip id: UUID, path: String, at time: Double, scope request: Scope? = nil) async -> CIImage? {
+        if let request {
+            apply(request)
+            guard scope.ids.contains(id) else { return nil }
+        }
+        guard !Task.isCancelled else { return nil }
         guard time.isFinite, time >= 0 else { return nil }
         if let reader = readers[id], reader.path == path, time >= reader.trackRange.duration.seconds { return nil }
         if let reader = readers[id], reader.path == path, let current = reader.current,
            time >= current.time - 0.001, time - current.time < 1.5 {
             return advance(reader, to: time)
         }
-        readers[id]?.cancel()
-        guard let reader = await makeReader(path: path, from: time) else { readers[id] = nil; return nil }
+        readers.removeValue(forKey: id)?.cancel()
+        let token = UUID()
+        opening[id] = token
+        let result = await makeReader(path: path, from: time)
+        guard opening[id] == token else { return nil }
+        opening.removeValue(forKey: id)
+        guard !Task.isCancelled, let reader = result else { return nil }
         readers[id] = reader
         return advance(reader, to: time)
     }
 
-    func release(except ids: Set<UUID>) {
-        for (id, reader) in readers where !ids.contains(id) {
-            reader.cancel()
-        }
-        readers = readers.filter { ids.contains($0.key) }
-    }
-
     private func advance(_ reader: Reader, to time: Double) -> CIImage? {
-        while true {
+        while !Task.isCancelled {
             enum Step { case keepGoing, finished(CIImage?) }
             let step = autoreleasepool { () -> Step in
                 let sample = reader.next ?? reader.output.copyNextSampleBuffer()
@@ -79,6 +106,7 @@ actor VideoOverlayDecoder {
             }
             if case let .finished(image) = step { return image }
         }
+        return nil
     }
 
     private func makeReader(path: String, from time: Double) async -> Reader? {

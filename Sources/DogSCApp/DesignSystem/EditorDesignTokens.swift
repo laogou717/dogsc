@@ -244,10 +244,9 @@ public enum SpringMotion {
     public static var emphasis: Animation? {
         reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.16)
     }
-    /// A page pushed onto or popped from the inspector stack: crisp 120 ms
-    /// decelerating curve, no spring.
+    /// Inspector navigation. Keep geometry monotonic during quick reversals.
     public static var panel: Animation? {
-        reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.12)
+        reducesMotion ? nil : .timingCurve(0.22, 0.72, 0.12, 1, duration: 0.175)
     }
     /// The canvas changing shape (ratio, orientation): one decelerating
     /// 220 ms curve with no overshoot. The stage samples `canvasMorphCurve`

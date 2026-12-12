@@ -128,6 +128,7 @@ struct RecorderMainWindowRoot: View {
     let presentationRevision: UInt64
     var onWindowLayoutChange: (RecorderIslandLayout) -> Void = { _ in }
     var acceptsMeasurement: () -> Bool = { true }
+    @Namespace private var takeIndicator
     @State private var islandSize = CGSize.zero
     @State private var windowLayout = RecorderIslandLayout.compact(.zero)
     @State private var sizeAnimationRevision: UInt64 = 0
@@ -148,7 +149,7 @@ struct RecorderMainWindowRoot: View {
                     island {
                         RecorderPhaseProgressView(
                             title: model.recorderTransitionStage.title,
-                            accessibilityIdentifier: RecorderAccessibilityID.phasePreparing
+                            accessibilityIdentifier: RecorderAccessibilityID.phasePreparing, preparesTake: true
                         )
                     }
                 case .recording:
@@ -180,6 +181,7 @@ struct RecorderMainWindowRoot: View {
                 .allowsHitTesting(false)
         }
         .contentShape(RoundedRectangle(cornerRadius: RecorderStyle.islandRadius, style: .continuous))
+        .environment(\.takeIndicatorNamespace, takeIndicator)
         .modifier(RecorderSystemWindowDragModifier())
         .animation(RecorderMotion.morph, value: islandSize)
         .animation(RecorderMotion.morph, value: phase)
@@ -254,26 +256,15 @@ struct RecorderMainWindowRoot: View {
     }
 }
 
-/// Content leaves quickly and soft, and arrives a beat after the surface has
-/// started to move, pulling into focus as it settles.
-private struct RecorderContentPhase: ViewModifier {
-    let hidden: Bool
-    func body(content: Content) -> some View {
-        content
-            .opacity(hidden ? 0 : 1)
-            .scaleEffect(hidden ? 0.94 : 1)
-            .blur(radius: hidden ? 6 : 0)
-    }
-}
-
 extension AnyTransition {
+    /// Start both phases together. A blurred, delayed whole-bar transition
+    /// used to hide the controls for the first part of a short take.
     static var recorderContent: AnyTransition {
-        guard !RecorderMotion.reduces else { return .opacity }
+        guard !RecorderMotion.reduces else { return .identity }
         return .asymmetric(
-            insertion: .modifier(active: RecorderContentPhase(hidden: true), identity: RecorderContentPhase(hidden: false))
-                .animation(.easeOut(duration: 0.3).delay(0.14)),
-            removal: .modifier(active: RecorderContentPhase(hidden: true), identity: RecorderContentPhase(hidden: false))
-                .animation(.easeIn(duration: 0.12))
+            insertion: .opacity.combined(with: .scale(scale: 0.985))
+                .animation(.timingCurve(0.22, 0.72, 0.12, 1, duration: 0.21)),
+            removal: .opacity.animation(.easeOut(duration: 0.085))
         )
     }
 }
@@ -294,10 +285,15 @@ private struct RecorderSystemWindowDragModifier: ViewModifier {
 struct RecorderPhaseProgressView: View {
     let title: String
     let accessibilityIdentifier: String
+    var preparesTake = false
 
     var body: some View {
         HStack(spacing: 10) {
-            ProgressView().controlSize(.small)
+            if preparesTake {
+                RecorderTakeIndicator(state: .preparing)
+            } else {
+                ProgressView().controlSize(.small)
+            }
             Text(title).font(.appUI(size: 13, weight: .medium))
                 .fixedSize(horizontal: true, vertical: false)
                 .contentTransition(.identity)

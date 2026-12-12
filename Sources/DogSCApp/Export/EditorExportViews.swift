@@ -235,22 +235,6 @@ struct ExportSheet: View {
             case .options:
                 if let range = exportScope.outputRange {
                     rangeTag(range)
-                } else if let outputEstimate {
-                    HStack(spacing: 8) {
-                        (Text(String(format: appLocalized("约 %@"),
-                                 ByteCountFormatter.string(fromByteCount: outputEstimate.byteCount, countStyle: .file)))
-                        .foregroundColor(EditorTheme.secondaryText).fontWeight(.medium))
-                        .font(.appUI(size: 12.5))
-                        .monospacedDigit()
-                        if let percent = estimatedCodecSavingPercentage {
-                            Text(String(format: appLocalized("预计省约 %d%%"), percent))
-                                .font(.appUI(size: 11, weight: .medium))
-                                .foregroundStyle(EditorTheme.accent)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(EditorTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
-                        }
-                    }
-                    .help(appLocalized("按当前画质、分辨率、编码和帧率估算，实际大小随内容变化"))
                 }
                 Spacer(minLength: 10)
                 Button { dismiss() } label: { Text("取消") }
@@ -530,7 +514,7 @@ struct ExportSheet: View {
                     }
                 }
                 .transition(.opacity)
-                option("画质") {
+                option("画质", showsEstimate: true) {
                     AppSegmentedChoice(
                         options: ExportQuality.allCases,
                         selection: qualityBinding,
@@ -539,12 +523,12 @@ struct ExportSheet: View {
                     )
                     Text(appLocalized(selectedQuality.detail))
                         .font(.appUI(size: 11.5))
-                        .foregroundStyle(EditorTheme.tertiaryText)
+                        .foregroundStyle(EditorTheme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .transition(.opacity)
             }
-            option("文件") {
+            option("文件", showsEstimate: selectedOutputKind == .audio) {
                 VStack(alignment: .leading, spacing: 6) {
                     fileNameField
                     placeRow
@@ -566,19 +550,49 @@ struct ExportSheet: View {
                 Spacer(minLength: 0)
                 Text(appLocalized(note)).font(.appUI(size: 11.5))
             }
-            .foregroundStyle(EditorTheme.tertiaryText)
+            .foregroundStyle(EditorTheme.secondaryText)
             content()
         }
     }
 
-    private func option<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    private func option<Content: View>(_ title: String, showsEstimate: Bool = false,
+                                       @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(appLocalized(title))
-                .font(.appUI(size: 12.5, weight: .medium))
-                .foregroundStyle(EditorTheme.tertiaryText)
-                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(appLocalized(title))
+                    .font(.appUI(size: 12.5, weight: .medium))
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .accessibilityAddTraits(.isHeader)
+                if showsEstimate, let estimate = outputEstimate {
+                    Spacer(minLength: 0)
+                    exportEstimate(estimate)
+                }
+            }
             content()
         }
+    }
+
+    private func exportEstimate(_ estimate: EditorExportEstimate) -> some View {
+        let size = ByteCountFormatter.string(fromByteCount: estimate.byteCount, countStyle: .file)
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let percent = estimatedCodecSavingPercentage(for: estimate) {
+                Text(String(format: appLocalized("预计省约 %d%%"), percent))
+                    .font(.appUI(size: 11.5, weight: .medium))
+                    .foregroundStyle(EditorTheme.secondaryText)
+            }
+            Text(String(format: appLocalized("约 %@"), size))
+                .font(.appUI(size: 12.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(EditorTheme.primaryText)
+                .contentTransition(.numericText(value: Double(estimate.byteCount)))
+                .animation(SpringMotion.standard, value: estimate.byteCount)
+                .accessibilityLabel(String(format: appLocalized("预计大小 · 约 %@"), size))
+                .layoutPriority(1)
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("editor.export.estimate")
+        .help(appLocalized("按当前画质、分辨率、编码和帧率估算，实际大小随内容变化"))
     }
 
     private func outputKindCard(_ kind: ExportOutputKind, title: String, detail: String, icon: AppLineIcon.Kind) -> some View {
@@ -960,11 +974,11 @@ struct ExportSheet: View {
         }
     }
 
-    private var estimatedCodecSavingPercentage: Int? {
+    private func estimatedCodecSavingPercentage(for estimate: EditorExportEstimate) -> Int? {
         guard selectedOutputKind == .video, selectedVideoCodec == .hevc,
               let requested = requestedExportDimensions,
               ExportSettings(videoCodec: .h264).outputDimensions(for: requested) == exportDimensions,
-              let prepared = mediaSession.prepared, let estimate = outputEstimate,
+              let prepared = mediaSession.prepared,
               let reference = EditorExportEstimate.make(
                 mediaPlan: prepared.plan,
                 sourceDisplaySize: mediaSession.canvasSourceSize(for: editorStore.project),

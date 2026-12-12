@@ -91,33 +91,17 @@ extension View {
 final class EditorDragFrameCoalescer: NSObject {
     static let shared = EditorDragFrameCoalescer()
 
-    /// One pending update per call site: two gestures that are active at the
-    /// same time (a drag and a simultaneous gesture) never overwrite each other.
-    private var pending: [String: () -> Void] = [:]
-    private var order: [String] = []
+    private let updates = EditorDragFrameQueue()
     private var link: CADisplayLink?
     private weak var linkedScreen: NSScreen?
-    private var lastFlushTime: CFTimeInterval = 0
 
     func submit(file: String = #fileID, line: Int = #line, _ work: @escaping () -> Void) {
         guard let screen = NSApp?.keyWindow?.screen ?? NSScreen.main else {
             work()
             return
         }
-        let now = CACurrentMediaTime()
         let rate = max(Double(screen.maximumFramesPerSecond), 60)
-        // Execute immediately when we haven't flushed yet for the current
-        // display frame (including the very first drag event and regular
-        // 60/120 Hz trackpad/mouse updates), eliminating the 1–2 frame
-        // deferral lag that previously made dragging feel half a beat behind.
-        let minInterval = (1.0 / rate) * 0.80
-        if pending.isEmpty && (now - lastFlushTime >= minInterval) {
-            lastFlushTime = now
-            work()
-            return
-        }
-        let key = "\(file):\(line)"
-        if pending.updateValue(work, forKey: key) == nil { order.append(key) }
+        guard updates.enqueue(file: file, line: line, now: CACurrentMediaTime(), rate: rate, work) else { return }
         if let link, linkedScreen === screen { link.isPaused = false; return }
         link?.invalidate()
         let link = screen.displayLink(target: self, selector: #selector(displayLinkDidFire(_:)))
@@ -134,8 +118,37 @@ final class EditorDragFrameCoalescer: NSObject {
 
     func flush() {
         link?.isPaused = true
+        updates.flush(at: CACurrentMediaTime())
+    }
+}
+
+/// Keep timing independent of display discovery. A mouse burst has one
+/// pending value per gesture, in the order the gestures became active.
+@MainActor
+final class EditorDragFrameQueue {
+    private struct Site: Hashable {
+        let file: String
+        let line: Int
+    }
+    private var pending: [Site: () -> Void] = [:]
+    private var order: [Site] = []
+    private var lastFlushTime: CFTimeInterval = -.infinity
+
+    /// Returns true if a display callback is required.
+    func enqueue(file: String, line: Int, now: CFTimeInterval, rate: Double, _ work: @escaping () -> Void) -> Bool {
+        if pending.isEmpty && now - lastFlushTime >= 0.80 / rate {
+            lastFlushTime = now
+            work()
+            return false
+        }
+        let key = Site(file: file, line: line)
+        if pending.updateValue(work, forKey: key) == nil { order.append(key) }
+        return true
+    }
+
+    func flush(at now: CFTimeInterval) {
         guard !pending.isEmpty else { return }
-        lastFlushTime = CACurrentMediaTime()
+        lastFlushTime = now
         let keys = order
         let works = pending
         order.removeAll(keepingCapacity: true)

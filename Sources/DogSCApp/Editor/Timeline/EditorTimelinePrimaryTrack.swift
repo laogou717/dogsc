@@ -26,7 +26,7 @@ extension EditorTimelineView {
                                                sourceDuration: segment.sourceDuration,
                                                visibleRange: filmstripVisibleRange,
                                                priorityRange: filmstripPriorityRange,
-                                               isEnabled: !playbackController.isPlaying
+                                               isEnabled: !usesWaveformClips && !playbackController.isPlaying
                                                    && editorStore.interaction == nil
                                                    && gestureOwnership.activeIntent == nil)
                     } else {

@@ -67,14 +67,19 @@ struct EditorInspectorView: View, Equatable {
     @State var layoutPresetName = ""
     @State var isCameraMaskFramingExpanded = false
     @State var motionInspectorMode = EditorMotionInspectorMode.zoom
-    @State var selectedFrameInspectorTab = FrameInspectorTab.background
+    /// Restoring a settings page and opening it interactively must resolve
+    /// the same controls, including on a fresh inspector instance.
+    var selectedFrameInspectorTab: FrameInspectorTab {
+        settingsPage?.frameTab ?? (editorStore.selection == .screen ? .layout : .background)
+    }
     /// The settings page pushed from 全片设置; nil shows the overview.
     @Binding var settingsPage: EditorSettingsPage?
     @State private var scrollPositions = AppScrollPositionMemory<EditorInspectorScrollContext>()
     /// The page "forward" returns to after going back to 全片设置.
     @State private var forwardPage: EditorSettingsPage?
     @State private var swipeProgress: CGFloat?
-    /// Set only while a frame sub-page change is being presented.
+    @Environment(\.accessibilityReduceMotion) private var reducePanelMotion
+    @Namespace private var navigationTitles
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         MainActor.assumeIsolated {
@@ -133,20 +138,16 @@ struct EditorInspectorView: View, Equatable {
 
     var playbackTime: TimeInterval { restingClock.time }
 
-    var playheadSourcePosition: RecordingSourcePosition? {
+    private var inspectorTimelineMap: TimelineMap? {
         let sequence = editorStore.project.timeline.sourceSequence
-        let map: TimelineMap
-        if let prepared = mediaSession.prepared,
-           prepared.request.sourceSequence.matchesStructure(of: sequence) {
-            map = prepared.plan.timelineMap
-        } else if let built = try? TimelineMap(
-            sourceSequence: sequence,
-            sourceDurations: mediaSession.sourceDurations
-        ) {
-            map = built
-        } else {
-            return nil
+        if let prepared = mediaSession.prepared, prepared.request.sourceSequence.matchesStructure(of: sequence) {
+            return prepared.plan.timelineMap
         }
+        return try? TimelineMap(sourceSequence: sequence, sourceDurations: mediaSession.sourceDurations)
+    }
+
+    var playheadSourcePosition: RecordingSourcePosition? {
+        guard let map = inspectorTimelineMap else { return nil }
         return map.sourcePosition(atOutputTime: EditorPlaybackClockPolicy.frameLookupTime(playbackTime, duration: map.outputDuration))
     }
     var playheadSourceID: UUID? { playheadSourcePosition?.sourceID }
@@ -212,8 +213,12 @@ struct EditorInspectorView: View, Equatable {
     /// Appearance edits land on one occurrence. The header must say so
     /// instead of claiming the whole programme.
     var sceneScopeLabel: String? {
-        guard let id = sceneEditingCandidateID, let context = primarySegmentContext(id: id) else { return nil }
-        return String(format: appLocalized("第 %lld 段"), Int64(context.index + 1))
+        guard let id = sceneEditingCandidateID else { return nil }
+        if case let .edited(segments) = editorStore.previewProject.timeline.sourceSequence,
+           let index = segments.firstIndex(where: { $0.id == id }) {
+            return String(format: appLocalized("第 %lld 段"), Int64(index + 1))
+        }
+        return nil
     }
 
     /// The clip whose framing no longer follows its recording, for the pages
@@ -302,8 +307,6 @@ struct EditorInspectorView: View, Equatable {
                 if case .primarySegment = previous {} else { closeSettingsPage() }
             }
             switch selection {
-            case .screen:
-                selectedFrameInspectorTab = .layout
             case .screenMotionTrack, .screenMotion:
                 motionInspectorMode = .screen3D
             case .zoom, .zoomTrack:
@@ -365,36 +368,36 @@ struct EditorInspectorView: View, Equatable {
 
     var inspector: some View {
         VStack(spacing: 0) {
-            // Header and page travel together as one page.
+            inspectorStackHeader
             ZStack(alignment: .top) {
-                VStack(spacing: 0) {
-                    inspectorStackHeader
-                    AppKeyboardFocusScrollView(
-                        savedPosition: scrollPositions.position(for: inspectorScrollContext)
-                    ) {
-                        VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
-                            if let id = sceneScopeContextSegmentID { sceneScopeContext(id) }
-                            else if let id = segmentCropScopeID { segmentCropScopeNote(id) }
-                            if stackLevel == .overview {
-                                EditorSettingsOverview(
-                                    rows: overviewRows,
-                                    open: openSettingsPage
-                                )
-                            } else if isGroupSelection {
-                                EditorGroupInspector(editorStore: editorStore, items: editorStore.groupSelection)
-                            } else {
-                                inspectorContent
-                            }
+                AppKeyboardFocusScrollView(
+                    savedPosition: scrollPositions.position(for: inspectorScrollContext)
+                ) {
+                    VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
+                        if let id = sceneScopeContextSegmentID { sceneScopeContext(id) }
+                        else if let id = segmentCropScopeID { segmentCropScopeNote(id) }
+                        if stackLevel == .overview {
+                            EditorSettingsOverview(
+                                rows: overviewRows,
+                                separateGlobalSettings: sceneScopeContextSegmentID != nil,
+                                navigationTitles: navigationTitles,
+                                open: openSettingsPage
+                            )
+                        } else if isGroupSelection {
+                            EditorGroupInspector(editorStore: editorStore, items: editorStore.groupSelection)
+                        } else {
+                            inspectorContent
                         }
-                        .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
-                        .padding(.top, 4)
-                        .padding(.bottom, 24)
-                        .coordinateSpace(name: EditorConsole.scrollSpace)
                     }
-                    .scrollIndicators(.hidden)
+                    .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
+                    .padding(.top, 4)
+                    .padding(.bottom, 24)
+                    .coordinateSpace(name: EditorConsole.scrollSpace)
                 }
+                .scrollIndicators(.hidden)
                 .id(stackPageID)
-                .transition(.editorSubpage(edge: stackLevel == .overview ? .leading : .trailing))
+                .transition(.editorSubpage(returning: stackLevel == .overview || returnsToSegment,
+                                            reduceMotion: reducePanelMotion))
             }
             .clipped()
             if showsBackgroundFooter {
@@ -424,40 +427,90 @@ struct EditorInspectorView: View, Equatable {
         "\(stackLevel)|\(settingsPage?.rawValue ?? "")|\(inspectorScrollContext)|\(isGroupSelection)"
     }
 
-    /// EDT-079: a breadcrumb (全片设置 › 片段 › 元素, each level clickable),
-    /// the name, and one line of context — time span or scope.
+    private var returnsToSegment: Bool {
+        if case .primarySegment = editorStore.selection { return settingsPage == nil }
+        return false
+    }
+
+    /// The same scope stays on the same baseline while opening a setting.
+    /// Sound on a selected clip has its own routing, separate from appearance.
+    private var headerScope: String? {
+        if sceneScopeContextSegmentID != nil {
+            return String(format: appLocalized("画面 · %@"), sceneScopeLabel ?? appLocalized("当前片段"))
+        }
+        if stackLevel == .settings, settingsPage == .sound,
+           case .primarySegment = editorStore.selection { return sceneScopeLabel ?? appLocalized("当前片段") }
+        return stackLevel == .overview || stackLevel == .settings ? appLocalized("全片") : nil
+    }
+
     private var inspectorStackHeader: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if stackLevel != .overview, !isCropping {
-                HStack(spacing: 2) {
-                    ForEach(Array(breadcrumbCrumbs.enumerated()), id: \.offset) { index, crumb in
-                        if index > 0 {
-                            AppLineIcon(kind: .chevron, size: 10).foregroundStyle(EditorTheme.tertiaryText)
+        VStack(alignment: .leading, spacing: 3) {
+            if stackLevel == .object, !isCropping {
+                let trail = breadcrumbCrumbs.filter { $0.action != nil || $0.title != stackTitle }
+                if !trail.isEmpty {
+                    HStack(spacing: 2) {
+                        ForEach(Array(trail.enumerated()), id: \.offset) { index, crumb in
+                            if index > 0 {
+                                AppLineIcon(kind: .chevron, size: 10).foregroundStyle(EditorTheme.tertiaryText)
+                            }
+                            crumbView(crumb)
                         }
-                        crumbView(crumb)
+                    }
+                    .frame(height: 20)
+                }
+            }
+            HStack(spacing: 8) {
+                if stackLevel == .settings, let back = breadcrumbCrumbs.first, let action = back.action {
+                    Button(action: action) {
+                        AppLineIcon(kind: .chevronLeft, size: 15)
+                            .frame(width: 26, height: 26).contentShape(Rectangle())
+                    }
+                    .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 7))
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .accessibilityIdentifier(back.identifier ?? "")
+                    .accessibilityLabel(appLocalized(back.help ?? back.title))
+                    .help(appLocalized(back.help ?? back.title))
+                    .padding(.leading, -6)
+                    .transition(.opacity)
+                }
+                Group {
+                    if stackLevel == .settings, let page = settingsPage {
+                        Text(appLocalized(page.title))
+                            .modifier(SettingsTitleMotion(page: page, namespace: navigationTitles))
+                    } else {
+                        Text(appLocalized(stackTitle))
                     }
                 }
-                .frame(height: 20)
-            }
-            Text(appLocalized(stackTitle))
-                .font(.appUI(size: 19, weight: .semibold))
+                .font(.appUI(size: 18, weight: .semibold))
                 .foregroundStyle(EditorTheme.primaryText)
                 .lineLimit(1)
-                .truncationMode(.tail)
+                .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if let scope = headerScope {
+                    Text(scope)
+                        .font(.appUI(size: 12, weight: .medium))
+                        .foregroundStyle(EditorTheme.primaryText)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(EditorTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        .layoutPriority(1)
+                        .accessibilityIdentifier("editor.settings.scope")
+                }
+            }
+            .frame(minHeight: 26)
             if let subtitle = stackSubtitle {
                 Text(appLocalized(subtitle))
                     .font(.appUI(size: 12.5))
-                    .foregroundStyle(EditorTheme.tertiaryText)
+                    .foregroundStyle(EditorTheme.secondaryText)
                     .lineLimit(1)
             }
         }
         .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
-        .padding(.top, 14)
-        .padding(.bottom, 12)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) { Rectangle().fill(EditorTheme.hairline).frame(height: 1) }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(inspectorTitle)
+        .accessibilityLabel(appLocalized(stackTitle))
     }
 
     /// One level of the breadcrumb. No action means it is the page you are on.
@@ -487,8 +540,8 @@ struct EditorInspectorView: View, Equatable {
                 InspectorCrumb(title: breadcrumbLeaf),
             ]
         }
-        var crumbs = [InspectorCrumb(title: "全片设置", action: { goToOverview() },
-                                     help: "返回全片设置（⌘[）", identifier: "editor.settings.back")]
+        var crumbs = [InspectorCrumb(title: "设置", action: { goToOverview() },
+                                     help: "返回设置（⌘[）", identifier: "editor.settings.back")]
         if let parent = breadcrumbParent {
             crumbs.append(InspectorCrumb(title: parent.title, action: parent.action))
         }
@@ -561,7 +614,7 @@ struct EditorInspectorView: View, Equatable {
             return EditorGroupInspector.title(for: editorStore.groupSelection, timeline: editorStore.previewProject.timeline)
         }
         switch stackLevel {
-        case .overview: return "全片设置"
+        case .overview: return "设置"
         case .settings: return settingsPage?.title ?? inspectorHeader.title
         case .object: return inspectorHeader.title
         }
@@ -569,21 +622,13 @@ struct EditorInspectorView: View, Equatable {
 
     private var stackSubtitle: String? {
         if isGroupSelection { return "值不同的显示 —" }
-        switch stackLevel {
-        case .overview:
-            guard let label = sceneScopeLabel else { return "作用于整段视频" }
-            return String(format: appLocalized("画面外观只作用于%@"), label)
-        case .settings:
-            guard sceneScopeContextSegmentID != nil, let label = sceneScopeLabel else { return nil }
-            return String(format: appLocalized("只作用于%@"), label)
-        case .object: return inspectorHeader.scope.flatMap { $0 == "全片" ? nil : $0 }
-        }
+        guard stackLevel == .object, sceneScopeContextSegmentID == nil else { return nil }
+        return inspectorHeader.scope.flatMap { $0 == "全片" ? nil : $0 }
     }
 
     func openSettingsPage(_ page: EditorSettingsPage) {
         withAnimation(SpringMotion.panel) {
             settingsPage = page
-            if let frame = page.frameTab { selectedFrameInspectorTab = frame }
             if page == .motion { motionInspectorMode = .zoom }
             selectedInspector = page.tab
         }
@@ -1325,6 +1370,12 @@ struct EditorInspectorView: View, Equatable {
         return segments.first { $0.id == id }?.media?.usesFrameStyle ?? false
     }
 
+    /// Scope text only needs an interval. Avoid computing every cut and gap
+    /// in the project just to label the two endpoints.
+    func sceneScopeSegment(_ id: UUID) -> ResolvedRecordingSegment? {
+        inspectorTimelineMap?.segments.first { $0.id == id }
+    }
+
     func primarySegmentContext(id: UUID) -> PrimarySegmentPanelContext? {
         guard let map = try? TimelineMap(sourceSequence: editorStore.project.timeline.sourceSequence,
             sourceDurations: mediaSession.sourceDurations),
@@ -1359,6 +1410,7 @@ struct EditorInspectorView: View, Equatable {
                     EditorInspectorSection("这一段的外观") {
                         EditorSettingsOverview(
                             rows: segmentOverviewRows(context.segment),
+                            navigationTitles: navigationTitles,
                             open: openSettingsPage
                         )
                     }

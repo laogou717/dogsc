@@ -159,19 +159,33 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
             "presentedFPS": span > 0 ? Double(max(shown.count - 1, 0)) / span : 0,
             "displayIntervalMS": stats(intervals),
             "deadlineDelayMS": stats(samples.compactMap { s in s.presentedAt.map { max($0 - s.target, 0) * 1_000 } }),
-            "sceneEvaluationMS": stats(samples.map(\.evaluationMS)),
+            "sceneEvaluationMS": stats(samples.map(\.evaluationMS))
+        ]
+        // Unified logging can truncate a single long JSON interpolation.
+        // Keep the display counts and their denominator in one short record.
+        let pipeline: [String: Any] = [
+            "capture": id, "epoch": capture.epoch,
             "renderQueueWaitMS": stats(samples.compactMap(\.queueMS)),
             "ciGraphCPU_MS": stats(samples.compactMap(\.graphMS)),
             "drawableWaitMS": stats(samples.compactMap(\.drawableWaitMS)),
             "ciEncodeCPU_MS": stats(samples.compactMap(\.encodeMS)),
+        ]
+        let kernels: [String: Any] = [
+            "capture": id, "epoch": capture.epoch,
             "ciKernelCompileMS": stats(samples.compactMap(\.compileMS)),
             "ciKernelExecutionMS": stats(samples.compactMap(\.executionMS)),
             "ciPasses": stats(samples.compactMap(\.passes).map(Double.init)),
             "ciPixelsProcessed": stats(samples.compactMap(\.pixels).map(Double.init)),
-            "note": "Presented FPS counts changed base drawables, not stationary holds or the separate cursor layer. CI timings are sampled; presentation-buffer time is not total GPU render time."
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]),
-              let text = String(data: data, encoding: .utf8) else { return }
-        Self.logger.notice("preview measurement: \(text, privacy: .public)")
+        // Render-task timings are sampled. Only positive presentation times
+        // count as visible base frames; the cursor is on a separate layer.
+        func log(_ name: String, _ payload: [String: Any]) {
+            guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+                  let text = String(data: data, encoding: .utf8) else { return }
+            Self.logger.notice("preview \(name, privacy: .public): \(text, privacy: .public)")
+        }
+        log("measurement", report)
+        log("pipeline", pipeline)
+        log("kernels", kernels)
     }
 }

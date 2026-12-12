@@ -9,6 +9,8 @@ struct RecorderSetupSurface: View {
     @ObservedObject var model: AppModel
     @AppStorage("recorder.capture-mode") private var storedMode = CaptureSource.display.rawValue
     @State private var rollsForward = true
+    @State private var wheelHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var mode: RecorderSourceMode {
         RecorderSourceMode.restored(from: storedMode)
@@ -53,28 +55,48 @@ struct RecorderSetupSurface: View {
         .firstUseTour(.recorder, enabled: model.phase == .setup && !model.showsRequiredPermissionGate)
     }
 
-    /// One mode at a time. Scrolling, the arrow keys or a click roll to the
-    /// next; the island stretches to whatever name is showing.
+    /// Measure every localized name in one layout. Rolling the wheel never
+    /// moves the next click target, even when switching to a longer label.
     private var wheel: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 8) {
-                RecorderModeGlyph(mode: mode)
-                Text(appLocalized(Self.label(for: mode))).font(.appUI(size: 13, weight: .semibold))
-                    .fixedSize()
+            ZStack(alignment: .leading) {
+                ForEach(RecorderSourceMode.allCases, id: \.self) { source in
+                    modeLabel(source).hidden().accessibilityHidden(true)
+                }
+                modeLabel(mode)
+                    .id(mode)
+                    .transition(reduceMotion ? .identity : .asymmetric(
+                        insertion: .offset(y: rollsForward ? 13 : -13).combined(with: .opacity),
+                        removal: .offset(y: rollsForward ? -13 : 13).combined(with: .opacity)))
             }
-            .id(mode)
-            .transition(.asymmetric(
-                insertion: .move(edge: rollsForward ? .bottom : .top).combined(with: .opacity),
-                removal: .move(edge: rollsForward ? .top : .bottom).combined(with: .opacity)))
+            .frame(height: 34)
+            .clipped()
+            VStack(spacing: 0) {
+                AppLineIcon(kind: .chevronUp, size: 10)
+                AppLineIcon(kind: .chevronDown, size: 10)
+            }
+            .foregroundStyle(wheelHovered ? RecorderStyle.ink : RecorderStyle.muted)
+            .scaleEffect(y: wheelHovered && !reduceMotion ? 1.12 : 1)
+            .accessibilityHidden(true)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .frame(height: 40)
-        .background(RecorderStyle.well, in: RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous))
+        .background(wheelHovered ? RecorderStyle.well : RecorderStyle.silver,
+                    in: RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous))
+        .animation(RecorderMotion.quick, value: wheelHovered)
         .overlay {
             RecorderModeWheelInput(label: appLocalized(Self.label(for: mode))) { step in roll(step) }
         }
-        .help(appLocalized(Self.label(for: mode)))
+        .onHover { wheelHovered = $0 }
+        .help(appLocalized("点击或滚动切换录制模式"))
+    }
+
+    private func modeLabel(_ source: RecorderSourceMode) -> some View {
+        HStack(spacing: 8) {
+            RecorderModeGlyph(mode: source)
+            Text(appLocalized(Self.label(for: source))).font(.appUI(size: 13, weight: .semibold))
+                .fixedSize()
+        }
     }
 
     private var recordButton: some View {
@@ -84,12 +106,8 @@ struct RecorderSetupSurface: View {
                 RecorderPopoverPresenter.shared.dismiss()
                 model.selectCaptureSource(mode)
             }) {
-            ZStack {
-                RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous)
-                    .fill(RecorderStyle.recording).frame(width: 38, height: 38)
-                Circle().fill(.white).frame(width: 12, height: 12)
-            }
-            .frame(width: 44, height: 44)
+            RecorderTakeKey(stopping: false)
+                .frame(width: 44, height: 44)
         }
     }
 
@@ -100,7 +118,7 @@ struct RecorderSetupSurface: View {
         rollsForward = step > 0
         RecorderPopoverPresenter.shared.dismiss()
         if model.captureSetup.selectedSource != nil { model.captureSetup.reset() }
-        withAnimation(RecorderMotion.settle) { storedMode = next.captureSource.rawValue }
+        withAnimation(reduceMotion ? nil : RecorderMotion.quick) { storedMode = next.captureSource.rawValue }
     }
 
     private static func label(for mode: RecorderSourceMode) -> String {
@@ -145,7 +163,8 @@ private struct RecorderModeWheelInput: NSViewRepresentable {
     func updateNSView(_ view: WheelView, context: Context) {
         _ = locale
         view.onStep = onStep
-        view.setAccessibilityLabel(appLocalized("开始录制"))
+        view.setAccessibilityLabel(appLocalized("录制模式"))
+        view.setAccessibilityHelp(appLocalized("点击或滚动切换录制模式"))
         view.setAccessibilityValue(label)
     }
 
@@ -217,7 +236,7 @@ struct RecorderMicrophoneGlyph: View {
             Circle()
                 .strokeBorder(RecorderStyle.mint, lineWidth: 1.5)
                 .frame(width: 30, height: 30)
-                .scaleEffect(0.78 + 0.34 * level)
+                .scaleEffect(RecorderMotion.reduces ? 1 : 0.78 + 0.34 * level)
                 .opacity(min(1, level * 4))
                 .animation(RecorderMotion.reduces ? nil : .spring(response: 0.2, dampingFraction: 0.62), value: level)
             RecorderInputGlyph(on: "mic.fill", off: "mic.slash.fill", enabled: enabled)

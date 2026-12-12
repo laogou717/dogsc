@@ -41,12 +41,10 @@ extension SharedRenderedPreviewNSView {
         // Core Image must be allowed to render into the texture.
         layer.framebufferOnly = false
         layer.maximumDrawableCount = 3
-        // Playback is already paced by the independent CAMetalDisplayLink. Enabling a
-        // second independent vblank gate inside CAMetalLayer holds all three
-        // drawables until presentation completion; on a 120 Hz desktop with a
-        // 60 Hz producer that measured only 43-46 completed frames/s. Let the
-        // display link own pacing and keep drawable acquisition non-blocking.
-        layer.displaySyncEnabled = false
+        // The display link schedules the work. Synchronize presentation as
+        // well: an unsynchronized drawable can complete on the GPU and be
+        // replaced before WindowServer shows it, especially on large layers.
+        layer.displaySyncEnabled = true
         layer.presentsWithTransaction = false
         layer.allowsNextDrawableTimeout = true
         layer.isOpaque = false

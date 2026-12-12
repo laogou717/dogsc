@@ -228,12 +228,14 @@ struct RecordingBar: View {
     /// The take itself: a breathing point, the running time, and the voice.
     private var recordingStatus: some View {
         HStack(spacing: 9) {
-            RecordingIndicator(isPaused: model.isRecordingPaused)
+            RecorderTakeIndicator(state: model.isRecordingPaused ? .paused : .live)
             TimelineView(.periodic(from: .now, by: 0.5)) { context in
-                Text(elapsedText(at: context.date))
+                let elapsed = elapsedText(at: context.date)
+                Text(elapsed)
                     .font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit()
                     .foregroundStyle(model.isRecordingPaused ? RecorderStyle.muted : RecorderStyle.ink)
-                    .contentTransition(.numericText())
+                    .contentTransition(.numericText(countsDown: false))
+                    .animation(SpringMotion.standard, value: elapsed)
                     .frame(minWidth: 46, alignment: .leading)
             }
             .accessibilityLabel(appLocalized(model.isRecordingPaused ? "已暂停" : "录制中"))
@@ -301,11 +303,8 @@ struct RecordingBar: View {
         RecorderNativeActionButton(accessibilityLabel: appLocalized("结束录制"),
             accessibilityIdentifier: RecorderAccessibilityID.recordingStop, isEnabled: true,
             width: 36, height: 36, cornerRadius: RecorderStyle.controlRadius, highlightOpacity: 0, action: model.stopRecording) {
-            ZStack {
-                RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous).fill(RecorderStyle.recording)
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous).fill(.white).frame(width: 11, height: 11)
-            }
-            .frame(width: 36, height: 36)
+            RecorderTakeKey(stopping: true)
+                .frame(width: 36, height: 36)
         }
     }
 
@@ -397,22 +396,83 @@ enum RecordingTakeAction {
 }
 
 /// A live take breathes; a paused one holds still in amber.
-private struct RecordingIndicator: View {
-    let isPaused: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dimmed = false
+/// Only the glyph travels between states. Native actions, VoiceOver focus
+/// and the hit rectangles remain attached to the actual controls.
+extension EnvironmentValues {
+    @Entry var takeIndicatorNamespace: Namespace.ID? = nil
+}
+
+private struct TakeIndicatorMotion: ViewModifier {
+    @Environment(\.takeIndicatorNamespace) private var namespace
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    func body(content: Content) -> some View {
+        if let namespace, !reduced {
+            content.matchedGeometryEffect(id: "take", in: namespace)
+        } else { content }
+    }
+}
+
+struct RecorderTakeKey: View {
+    let stopping: Bool
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    var body: some View {
+        let side: CGFloat = stopping ? 36 : 38
+        let plate = RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous)
+        ZStack {
+            plate.fill(RecorderStyle.recording)
+                .overlay(plate.strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
+                .frame(width: side, height: side)
+            if stopping {
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                    .fill(.white).frame(width: 12, height: 12)
+            } else {
+                Circle().strokeBorder(.white.opacity(hovered ? 0.95 : 0.58), lineWidth: 1.4)
+                    .frame(width: 22, height: 22)
+                    .scaleEffect(hovered && !reduced ? 1.1 : 1)
+                Circle().fill(.white).frame(width: 12, height: 12)
+                    .modifier(TakeIndicatorMotion())
+            }
+        }
+        .brightness(hovered ? 0.035 : 0)
+        .animation(RecorderMotion.quick, value: hovered)
+        .onHover { hovered = $0 }
+    }
+}
+
+struct RecorderTakeIndicator: View {
+    enum Phase { case preparing, live, paused }
+    let state: Phase
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var turning = false
 
     var body: some View {
-        let breathes = !isPaused && !reduceMotion
-        Circle()
-            .fill(isPaused ? Color(red: 0.95, green: 0.62, blue: 0.2) : RecorderStyle.recording)
-            .frame(width: 8, height: 8)
-            .opacity(breathes && dimmed ? 0.32 : 1)
-            .animation(breathes ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true) : .easeOut(duration: 0.15),
-                       value: dimmed)
-            .onAppear { dimmed = breathes }
-            .onChange(of: breathes) { _, value in dimmed = value }
-            .accessibilityHidden(true)
+        let tint = state == .paused ? RecorderStyle.amberInk : RecorderStyle.recording
+        ZStack {
+            Circle().fill(tint.opacity(0.13))
+            if state == .preparing {
+                Circle().trim(from: 0, to: 0.68)
+                    .stroke(tint, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                    .rotationEffect(.degrees(turning && !reduced ? 360 : 0))
+                    .animation(reduced ? nil : .linear(duration: 0.85).repeatForever(autoreverses: false),
+                               value: turning)
+                    .onAppear { turning = true }
+                    .onDisappear { turning = false }
+            }
+            if state == .paused {
+                HStack(spacing: 2) {
+                    Capsule().fill(tint).frame(width: 2.5, height: 9)
+                    Capsule().fill(tint).frame(width: 2.5, height: 9)
+                }
+                .transition(.opacity)
+            } else {
+                Circle().fill(tint).frame(width: 8, height: 8)
+                    .modifier(TakeIndicatorMotion())
+            }
+        }
+        .frame(width: 18, height: 18)
+        .accessibilityHidden(true)
     }
 }
 

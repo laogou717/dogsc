@@ -3352,3 +3352,8 @@
 "麦克风采集已停止" = "The microphone stopped delivering audio";
 "麦克风已连续两秒没有写入音频" = "No microphone audio was written for two seconds";
 "无法转换麦克风音频格式" = "Unable to convert the microphone audio format";
+"请选择相同类型的素材。" = "Choose a file of the same media type.";
+"返回设置（⌘[）" = "Back to Settings (⌘[)";
+"画面 · %@" = "Picture · %@";
+"录制模式" = "Capture Mode";
+"点击或滚动切换录制模式" = "Click or scroll to change capture mode";

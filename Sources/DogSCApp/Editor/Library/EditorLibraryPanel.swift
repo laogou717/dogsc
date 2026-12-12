@@ -962,40 +962,37 @@ struct EditorMediaLibrary: View, Equatable {
 
     /// Points the asset and every clip using its old path at the new file.
     private func relink(_ asset: MediaAsset) {
+        let package = ProjectFiles.package
         AppFilePanel.open(configure: { panel in
             panel.message = asset.name
         }) { urls in
-            guard let url = urls?.first else { return }
-            let old = asset.path, new = ProjectFiles.portable(url.path)
+            guard let url = urls?.first, ProjectFiles.package == package else { return }
+            guard MediaAssetKind.kind(forExtension: url.pathExtension) == asset.kind else {
+                editorStore.reportError?(appLocalized("请选择相同类型的素材。"))
+                return
+            }
             Task { @MainActor in
-                let package = ProjectFiles.package
-                let fileEnd: Double?
                 do {
-                    fileEnd = asset.kind == .video ? try await OverlayVideoSource.end(of: url) : nil
+                    let end = asset.kind == .video ? try await OverlayVideoSource.end(of: url) : nil
+                    var aspect: Double?
+                    if asset.kind == .video, let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first {
+                        let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
+                        let rect = CGRect(origin: .zero, size: size).applying(transform)
+                        if rect.height > 0, rect.width > 0 { aspect = rect.width / rect.height }
+                    } else if asset.kind == .image {
+                        aspect = await Task.detached { ImageMediaFrameCache.shared.information(at: url)?.aspectRatio }.value
+                        guard aspect != nil else { throw CocoaError(.fileReadCorruptFile) }
+                    }
+                    guard ProjectFiles.package == package else { return }
+                    let next = try editorStore.project.timeline.relinking(asset, to: ProjectFiles.portable(url.path),
+                                                                          fileEnd: end, aspect: aspect)
+                    EditorMediaPresence.shared.invalidate(absolutePath(asset))
+                    EditorMediaPresence.shared.invalidate(url.path)
+                    if next != editorStore.project.timeline {
+                        try editorStore.replaceTimeline(with: next, actionName: "重新关联素材")
+                    }
                 } catch {
-                    editorStore.reportError?(error.localizedDescription)
-                    return
-                }
-                guard ProjectFiles.package == package, editorStore.project.timeline.mediaAssets.contains(where: { $0.id == asset.id && $0.path == old }) else { return }
-                EditorMediaPresence.shared.invalidate(absolutePath(asset))
-                commitTimelineEdit(editorStore, action: "重新关联素材") { timeline in
-                    if let i = timeline.mediaAssets.firstIndex(where: { $0.id == asset.id }) { timeline.mediaAssets[i].path = new }
-                    for i in timeline.animationClips.indices where timeline.animationClips[i].sourcePath == old {
-                        timeline.animationClips[i].sourcePath = new
-                    }
-                    for i in timeline.audioClips.indices where timeline.audioClips[i].sourcePath == old {
-                        timeline.audioClips[i].sourcePath = new
-                    }
-                    for i in timeline.videoClips.indices {
-                        if timeline.videoClips[i].sourcePath == old {
-                            timeline.videoClips[i].sourcePath = new
-                            timeline.videoClips[i].sourceFileEnd = fileEnd
-                        }
-                        timeline.videoClips[i].videoAudio?.relinkSource(from: old, to: new)
-                    }
-                    for id in timeline.primarySegmentAudioOverrides.keys {
-                        timeline.primarySegmentAudioOverrides[id]?.videoAudio?.relinkSource(from: old, to: new)
-                    }
+                    editorStore.reportError?(appErrorDescription(error))
                 }
             }
         }
@@ -1021,11 +1018,9 @@ private struct MediaDurationBadge: View {
             }
         }
         .task(id: path) {
-            if let cached = MediaThumbnailCache.shared.cachedDuration(for: path) {
-                if seconds != cached { seconds = cached }
-                return
-            }
-            seconds = await MediaThumbnailCache.shared.duration(for: path)
+            seconds = MediaThumbnailCache.shared.cachedDuration(for: path)
+            let duration = await MediaThumbnailCache.shared.duration(for: path)
+            if !Task.isCancelled { seconds = duration }
         }
     }
 
@@ -1075,6 +1070,14 @@ private struct MediaPreview: View {
     @State private var live: NSImage?
     @State private var waveform: [Double] = []
     @State private var skim: Double?
+    @Environment(\.editorIsActive) private var editorIsActive
+
+    init(asset: MediaAsset, isHovered: Bool) {
+        var resolved = asset
+        resolved.path = ProjectFiles.resolve(asset.path)
+        self.asset = resolved
+        self.isHovered = isHovered
+    }
 
     var body: some View {
         let resolvedStill = still ?? MediaThumbnailCache.shared.cachedThumbnail(for: asset)
@@ -1105,27 +1108,23 @@ private struct MediaPreview: View {
             }
         }
         .task(id: asset.path) {
-            switch asset.kind {
-            case .audio:
-                if let cached = MediaThumbnailCache.shared.cachedWaveform(for: asset) {
-                    if waveform != cached { waveform = cached }
-                    return
-                }
-                waveform = await MediaThumbnailCache.shared.waveform(for: asset)
-            default:
-                if let cached = MediaThumbnailCache.shared.cachedThumbnail(for: asset) {
-                    if still !== cached { still = cached }
-                    return
-                }
-                still = await MediaThumbnailCache.shared.thumbnail(for: asset)
+            still = nil; live = nil; waveform = []
+            let cache = MediaThumbnailCache.shared
+            if asset.kind == .audio {
+                let values = await cache.waveform(for: asset)
+                if !Task.isCancelled { waveform = values }
+            } else {
+                let result = await cache.thumbnail(for: asset)
+                if !Task.isCancelled { still = result }
             }
         }
-        .task(id: skim.map { Int($0 * 40) }) {
-            guard asset.kind == .video, let skim else { return }
-            live = await MediaThumbnailCache.shared.videoFrame(for: asset, fraction: skim)
+        .task(id: skim.map { "\(asset.path)|\($0.isFinite ? Int($0 * 40) : 0)|\(editorIsActive)" }) {
+            guard editorIsActive, asset.kind == .video, let skim else { return }
+            let frame = await MediaThumbnailCache.shared.videoFrame(for: asset, fraction: skim)
+            if !Task.isCancelled { live = frame }
         }
-        .task(id: isHovered) {
-            guard asset.kind == .animation, isHovered else { live = nil; return }
+        .task(id: isHovered && editorIsActive ? asset.path : nil) {
+            guard asset.kind == .animation, isHovered, editorIsActive else { live = nil; return }
             await playMotion()
         }
     }
@@ -1142,10 +1141,12 @@ private struct MediaPreview: View {
     @MainActor
     private func playMotion() async {
         let scene0 = MediaThumbnailCache.motionScene(for: asset, at: 0)
-        var time = 0.0
+        let clock = ContinuousClock()
+        let start = clock.now
         while !Task.isCancelled {
+            let elapsed = start.duration(to: clock.now).components
             var scene = scene0
-            scene.localTime = time
+            scene.localTime = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
             if let image = await AnimationFrames.image(
                 for: scene, frameRate: 30, pixelSize: CGSize(width: 320, height: 200), projectURL: nil) {
                 let rendered = await Task.detached(priority: .userInitiated) {
@@ -1155,8 +1156,10 @@ private struct MediaPreview: View {
                     live = rendered
                 }
             }
-            try? await Task.sleep(for: .milliseconds(33))
-            time += 1.0 / 30
+            // Include WebKit snapshot time in the frame interval. A slow
+            // render skips past deadlines instead of slowing down playback.
+            let deadline = start.advanced(by: .seconds((floor(scene.localTime * 30) + 1) / 30))
+            try? await clock.sleep(until: deadline)
         }
     }
 }
@@ -1177,7 +1180,8 @@ struct WaveformBars: View {
     }
 }
 
-private actor MediaThumbnailDecodeGate {
+actor MediaThumbnailDecodeGate {
+    static let shared = MediaThumbnailDecodeGate(limit: 3)
     private var permits: Int
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
@@ -1206,45 +1210,52 @@ private actor MediaThumbnailDecodeGate {
 
 actor MediaThumbnailCache {
     static let shared = MediaThumbnailCache()
-    private nonisolated(unsafe) let images: NSCache<NSString, NSImage> = {
-        let cache = NSCache<NSString, NSImage>()
+    private final class Entry {
+        let version: String
+        let image: NSImage
+        init(_ version: String, _ image: NSImage) { self.version = version; self.image = image }
+    }
+    private nonisolated(unsafe) let images: NSCache<NSString, Entry> = {
+        let cache = NSCache<NSString, Entry>()
         cache.countLimit = 180
         cache.totalCostLimit = 96 * 1_024 * 1_024
         return cache
     }()
-    private nonisolated(unsafe) let recordingImages: NSCache<NSString, NSImage> = {
-        let cache = NSCache<NSString, NSImage>()
+    private nonisolated(unsafe) let recordingImages: NSCache<NSString, Entry> = {
+        let cache = NSCache<NSString, Entry>()
         cache.countLimit = 64
         cache.totalCostLimit = 32 * 1_024 * 1_024
         return cache
     }()
     private let metadataLock = OSAllocatedUnfairLock(initialState: MetadataCache())
     private struct MetadataCache: Sendable {
-        var waveforms: [String: [Double]] = [:]
-        var durations: [String: Double] = [:]
+        var waveforms: [String: (version: String, samples: [Double])] = [:]
+        var durations: [String: (version: String, seconds: Double)] = [:]
     }
     private static let context = CIContext(options: [.cacheIntermediates: false])
-    private static let videoDecodeGate = MediaThumbnailDecodeGate(limit: 3)
+    private static let videoDecodeGate = MediaThumbnailDecodeGate.shared
 
     nonisolated func cachedThumbnail(for asset: MediaAsset) -> NSImage? {
-        images.object(forKey: asset.path as NSString)
+        images.object(forKey: ProjectFiles.resolve(asset.path) as NSString)?.image
     }
 
     nonisolated func cachedRecordingThumbnail(for url: URL) -> NSImage? {
-        recordingImages.object(forKey: url.path as NSString)
+        recordingImages.object(forKey: url.path as NSString)?.image
     }
 
     nonisolated func cachedDuration(for path: String) -> Double? {
-        metadataLock.withLock { $0.durations[path] }
+        metadataLock.withLock { $0.durations[path]?.seconds }
     }
 
     nonisolated func cachedWaveform(for asset: MediaAsset) -> [Double]? {
-        metadataLock.withLock { $0.waveforms[asset.path] }
+        let path = ProjectFiles.resolve(asset.path)
+        return metadataLock.withLock { $0.waveforms[path]?.samples }
     }
 
     func recordingThumbnail(for url: URL) async -> NSImage? {
         let key = url.path as NSString
-        if let cached = recordingImages.object(forKey: key) { return cached }
+        let version = MediaFileRevision.key(url)
+        if let cached = recordingImages.object(forKey: key), cached.version == version { return cached.image }
         await Self.videoDecodeGate.acquire()
         if Task.isCancelled {
             await Self.videoDecodeGate.release()
@@ -1258,7 +1269,7 @@ actor MediaThumbnailCache {
         guard let cg, !Task.isCancelled else { return nil }
         let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         let cost = max(cg.width * cg.height * 4, 1)
-        recordingImages.setObject(image, forKey: key, cost: cost)
+        recordingImages.setObject(Entry(version, image), forKey: key, cost: cost)
         return image
     }
 
@@ -1275,9 +1286,12 @@ actor MediaThumbnailCache {
     }
 
     func thumbnail(for asset: MediaAsset) async -> NSImage? {
-        let cacheKey = asset.path as NSString
-        if let cached = images.object(forKey: cacheKey) { return cached }
         let url = ProjectFiles.url(asset.path)
+        let cacheKey = url.path as NSString
+        let version = MediaFileRevision.key(url)
+        if let cached = images.object(forKey: cacheKey), cached.version == version { return cached.image }
+        var asset = asset
+        asset.path = url.path
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         var result: NSImage?
         switch asset.kind {
@@ -1306,7 +1320,7 @@ actor MediaThumbnailCache {
         }
         if let result {
             let cost = max(Int(result.size.width * result.size.height * 4), 1)
-            images.setObject(result, forKey: cacheKey, cost: cost)
+            images.setObject(Entry(version, result), forKey: cacheKey, cost: cost)
         }
         return result
     }
@@ -1336,29 +1350,34 @@ actor MediaThumbnailCache {
     }
 
     func duration(for path: String) async -> Double? {
-        if let cached = cachedDuration(for: path) { return cached }
-        guard let seconds = try? await AVURLAsset(url: URL(fileURLWithPath: path)).load(.duration).seconds,
+        let url = URL(fileURLWithPath: path)
+        let version = MediaFileRevision.key(url)
+        if let cached = metadataLock.withLock({ $0.durations[path] }), cached.version == version { return cached.seconds }
+        guard let seconds = try? await AVURLAsset(url: url).load(.duration).seconds,
               seconds.isFinite, seconds > 0 else { return nil }
-        metadataLock.withLock { $0.durations[path] = seconds }
+        metadataLock.withLock { $0.durations[path] = (version, seconds) }
         return seconds
     }
 
     func waveform(for asset: MediaAsset) async -> [Double] {
-        if let cached = cachedWaveform(for: asset) { return cached }
-        let samples = (try? await MediaAnalyzer.waveform(ProjectFiles.url(asset.path), sampleCount: 48)) ?? []
-        metadataLock.withLock { $0.waveforms[asset.path] = samples }
+        let url = ProjectFiles.url(asset.path)
+        let version = MediaFileRevision.key(url)
+        if let cached = metadataLock.withLock({ $0.waveforms[url.path] }), cached.version == version {
+            return cached.samples
+        }
+        let samples = (try? await MediaAnalyzer.waveform(url, sampleCount: 48)) ?? []
+        if !Task.isCancelled { metadataLock.withLock { $0.waveforms[url.path] = (version, samples) } }
         return samples
     }
 }
 
 extension EditorStore {
-    /// Removes bin entries that nothing on the timeline uses (images are
-    /// copied into stickers on placement, so they never count as used).
     func removeUnusedMedia() {
-        let timeline = project.timeline
-        let used = Set(timeline.animationClips.map(\.sourcePath) + timeline.audioClips.map(\.sourcePath)
-            + timeline.videoClips.map(\.sourcePath))
-        commitTimelineEdit(self, action: "移除未使用的素材") { $0.mediaAssets.removeAll { !used.contains($0.path) } }
+        let used = project.timeline.usedMediaPaths
+        var timeline = project.timeline
+        timeline.mediaAssets.removeAll { !used.contains($0.path) }
+        do { try replaceTimeline(with: timeline, actionName: "移除未使用的素材") }
+        catch { reportError?(appErrorDescription(error)) }
     }
 
     func removeAllMedia() {

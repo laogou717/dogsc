@@ -58,9 +58,18 @@ extension AnyTransition {
     /// sources, film/waveform, disclosure groups) uses this, drifting in
     /// from the edge of the option that was chosen.
     static func editorSwap(edge: Edge) -> AnyTransition {
-        // Other in-place pages use the approved background-page handoff,
-        // rather than replacing it with an unrelated crossfade.
-        .editorSubpage(edge: edge)
+        guard !SpringMotion.reducesMotion else { return .identity }
+        let shift: CGSize = switch edge {
+        case .leading: CGSize(width: -6, height: 0)
+        case .trailing: CGSize(width: 6, height: 0)
+        case .top: CGSize(width: 0, height: -6)
+        case .bottom: CGSize(width: 0, height: 6)
+        }
+        return .asymmetric(
+            insertion: .offset(shift).combined(with: .opacity)
+                .animation(SpringMotion.standard ?? .linear(duration: 0)),
+            removal: .opacity.animation(.linear(duration: 0))
+        )
     }
 
 }

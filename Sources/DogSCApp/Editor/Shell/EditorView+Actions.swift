@@ -32,6 +32,7 @@ extension EditorView {
         resolveExternalAction(.windowClosing)
         playbackController.invalidate()
         mediaSession.invalidate()
+        HTMLMotionRenderer.shared.close()
         editorStore.detachUndoManager()
         removeSpaceKeyMonitor()
         removeTitleEditingMouseMonitor()

@@ -17,11 +17,9 @@ struct EditorZoomEnvelope: View {
     let onError: (String) -> Void
 
     @Environment(\.consolePalette) private var palette
-    @Environment(\.consoleReveal) private var reveals
     @State private var activeNode: Node?
     @State private var hoveredNode: Node?
     @State private var frozenTotal: Double?
-    @State private var wipe: CGFloat = 1
     @State private var curveCache = EnvelopeCurveCache()
 
     private enum Node: CaseIterable { case enterEnd, holdEnd, exitEnd }
@@ -65,9 +63,6 @@ struct EditorZoomEnvelope: View {
             EnvelopeCanvas(drawing: drawing(plot: plot))
                 .equatable()
                 .overlay(alignment: .topLeading) { axisLabels(plot: plot) }
-            .mask(alignment: .leading) {
-                Rectangle().scaleEffect(x: wipe, anchor: .leading)
-            }
             .contentShape(Rectangle())
             .onContinuousHover { phase in
                 switch phase {
@@ -108,9 +103,6 @@ struct EditorZoomEnvelope: View {
         }
         .frame(height: height)
         .animation(SpringMotion.hover, value: hoveredNode)
-        .onAppear {
-            wipe = 1
-        }
         .onDisappear {
             if activeNode != nil {
                 activeNode = nil

@@ -3,6 +3,16 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+/// One stat, including the inode for atomic replacements with identical size and date.
+/// A resolved absolute path also keeps different project packages independent.
+enum MediaFileRevision {
+    static func key(_ url: URL) -> String {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return "\(url.path)|missing" }
+        return "\(url.path)|\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec)"
+    }
+}
+
 /// Original image pixels shared by preview, snapshots and export. GIF timing
 /// follows the source frame delays and the segment's source clock, including
 /// trims and speed changes. Decoded frames have one bounded cache.
@@ -29,14 +39,8 @@ final class ImageMediaFrameCache: @unchecked Sendable {
         let ends: [TimeInterval]
         let orientation: Int32
 
-        static func fingerprint(for url: URL) -> String {
-            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-            let modified = values?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0
-            return "\(url.path)|\(modified)|\(values?.fileSize ?? 0)"
-        }
-
-        init?(url: URL) {
-            fingerprint = Self.fingerprint(for: url)
+        init?(url: URL, fingerprint: String) {
+            self.fingerprint = fingerprint
             guard let source = CGImageSourceCreateWithURL(url as CFURL,
                     [kCGImageSourceShouldCache: false] as CFDictionary),
                   let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -76,10 +80,25 @@ final class ImageMediaFrameCache: @unchecked Sendable {
         }
     }
 
-    private let lock = NSLock()
+    // Only the lookup/creation of a file slot is shared between URLs.
+    // ImageIO may do disk I/O even while reading metadata. Never perform
+    // that work or decode a GIF while holding the directory lock.
+    private final class Slot {
+        let lock = NSLock()
+        var sequence: Sequence?
+    }
+    private let directoryLock = NSLock()
+    private func slot(for url: URL) -> Slot {
+        directoryLock.withLock {
+            if let existing = sequences.object(forKey: url as NSURL) { return existing }
+            let slot = Slot()
+            sequences.setObject(slot, forKey: url as NSURL)
+            return slot
+        }
+    }
     private let context = CIContext(options: [.cacheIntermediates: false])
-    private let sequences: NSCache<NSURL, Sequence> = {
-        let cache = NSCache<NSURL, Sequence>()
+    private let sequences: NSCache<NSURL, Slot> = {
+        let cache = NSCache<NSURL, Slot>()
         cache.countLimit = 16
         return cache
     }()
@@ -89,40 +108,42 @@ final class ImageMediaFrameCache: @unchecked Sendable {
         return cache
     }()
 
-    private func sequence(for url: URL) -> Sequence? {
-        let now = CFAbsoluteTimeGetCurrent()
-        if let cached = sequences.object(forKey: url as NSURL) {
-            guard now - cached.checkedAt > 0.5 else { return cached }
-            if Sequence.fingerprint(for: url) == cached.fingerprint {
-                cached.checkedAt = now
-                return cached
-            }
-            sequences.removeObject(forKey: url as NSURL)
+    private func sequence(for url: URL, in slot: Slot, revision: String? = nil) -> Sequence? {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = slot.sequence, now - cached.checkedAt <= 0.5,
+           revision == nil || revision == cached.fingerprint { return cached }
+        // Check again under the file lock. Another request may have observed
+        // a newer replacement while the thumbnail request was waiting.
+        let fingerprint = MediaFileRevision.key(url)
+        if let cached = slot.sequence, fingerprint == cached.fingerprint {
+            cached.checkedAt = now
+            return cached
         }
-        guard let sequence = Sequence(url: url) else { return nil }
+        slot.sequence = nil
+        guard let sequence = Sequence(url: url, fingerprint: fingerprint) else { return nil }
         sequence.checkedAt = now
-        sequences.setObject(sequence, forKey: url as NSURL)
+        slot.sequence = sequence
         return sequence
     }
 
     /// Drops what was decoded from this file, for a caller that has just
     /// rewritten it and cannot wait for the next staleness check.
     func invalidate(at url: URL) {
-        lock.lock()
-        defer { lock.unlock() }
-        sequences.removeObject(forKey: url as NSURL)
+        directoryLock.withLock { sequences.removeObject(forKey: url as NSURL) }
     }
 
     func information(at url: URL) -> Information? {
-        lock.lock()
-        defer { lock.unlock() }
-        return sequence(for: url)?.information
+        let slot = slot(for: url)
+        slot.lock.lock()
+        defer { slot.lock.unlock() }
+        return sequence(for: url, in: slot)?.information
     }
 
-    func frame(at url: URL, time: TimeInterval) -> CIImage? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let sequence = sequence(for: url) else { return nil }
+    func frame(at url: URL, time: TimeInterval, revision: String? = nil) -> CIImage? {
+        let slot = slot(for: url)
+        slot.lock.lock()
+        defer { slot.lock.unlock() }
+        guard let sequence = sequence(for: url, in: slot, revision: revision) else { return nil }
         let index = sequence.frameIndex(at: time)
         let key = "\(sequence.fingerprint):\(index)" as NSString
         if let image = frames.object(forKey: key) { return image }

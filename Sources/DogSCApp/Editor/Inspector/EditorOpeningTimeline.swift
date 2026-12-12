@@ -16,13 +16,11 @@ struct EditorOpeningTimeline: View {
 
     @Environment(\.consolePalette) private var palette
     @Environment(\.editorInsideTile) private var insideTile
-    @Environment(\.consoleReveal) private var reveals
     @Environment(\.isEnabled) private var isEnabled
     @State private var frozenDomain: Double?
     @State private var activeIndex: Int?
     @State private var hoveredIndex: Int?
     @State private var hoveredEdge = false
-    @State private var grown = true
     @State private var coordinateSpaceID = UUID()
     @State private var dragState: EditorOpeningTimingDrag?
     @State private var interactionID: UUID?
@@ -51,9 +49,6 @@ struct EditorOpeningTimeline: View {
         }
         .coordinateSpace(name: coordinateSpaceID)
         .frame(height: 20 + CGFloat(elements.count) * (rowHeight + 6))
-        .onAppear {
-            grown = true
-        }
         .onChange(of: editorStore.interaction?.id) { _, id in
             if activeIndex != nil, id != interactionID { reset() }
         }
@@ -131,7 +126,6 @@ struct EditorOpeningTimeline: View {
             }
         }
         .frame(width: width, height: rowHeight - 10)
-        .scaleEffect(x: grown ? 1 : 0.001, anchor: .leading)
         .contentShape(Rectangle())
         .editorCursor(index == 0 || (hovered && hoveredEdge) ? .resizeLeftRight : .openHand)
         .help(appLocalized(index == 0 ? "拖动调时长" : "拖动调间隔 · 右端调时长"))

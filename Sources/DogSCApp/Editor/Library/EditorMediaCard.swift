@@ -383,11 +383,16 @@ final class EditorAssetPreviewPlayback: ObservableObject {
     private func startClock() {
         clock?.cancel()
         clock = Task { @MainActor [weak self] in
+            let timer = ContinuousClock()
+            var previous = timer.now
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(33))
+                try? await timer.sleep(until: previous.advanced(by: .seconds(1.0 / 30)))
                 guard let self, !Task.isCancelled, isPlaying else { return }
                 let end = markedRange?.upperBound ?? duration
-                let next = time + 1.0 / 30
+                let now = timer.now
+                let delta = previous.duration(to: now).components
+                previous = now
+                let next = time + Double(delta.seconds) + Double(delta.attoseconds) / 1e18
                 guard next < end else {
                     time = end
                     renderMotion()
@@ -400,18 +405,24 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         }
     }
 
-    /// One render in flight at a time, so a slow frame cannot queue up behind
-    /// a drag along the progress line.
+    /// Keep a single in-flight snapshot. Cancelling at every tick can starve
+    /// the preview entirely when WebKit needs more than one frame interval.
     private func renderMotion() {
-        guard let scene0 = motionScene else { return }
-        var scene = scene0
-        scene.localTime = time
-        motionRender?.cancel()
+        guard var scene = motionScene, motionRender == nil else { return }
+        let requested = time
+        scene.localTime = requested
         motionRender = Task { @MainActor [weak self] in
             let frame = await AnimationFrames.image(
                 for: scene, frameRate: 30, pixelSize: CGSize(width: 960, height: 600), projectURL: nil)
-            guard !Task.isCancelled, let frame, let rendered = MediaThumbnailCache.nsImage(from: frame) else { return }
-            self?.motionFrame = rendered
+            guard !Task.isCancelled else { return }
+            let rendered = await Task.detached(priority: .userInitiated) {
+                frame.flatMap { MediaThumbnailCache.nsImage(from: $0) }
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            motionRender = nil
+            // Paused scrubbing should never flash an obsolete position.
+            if let rendered, isPlaying || requested == time { motionFrame = rendered }
+            if requested != time { renderMotion() }
         }
     }
 }

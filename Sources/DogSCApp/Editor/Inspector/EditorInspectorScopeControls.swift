@@ -93,30 +93,31 @@ extension EditorInspectorView {
     /// are editing and offer the way back, exactly as per-clip sound does.
     @ViewBuilder
     func sceneScopeContext(_ segmentID: UUID) -> some View {
-        if let context = primarySegmentContext(id: segmentID) {
+        if let resolved = sceneScopeSegment(segmentID) {
             let segment = editorStore.previewProject.timeline.recordingSegment(id: segmentID)
             let isInserted = segment?.media != nil
             let overridden = segment?.sceneStyle != nil
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(String(format: appLocalized("第 %lld 段"), Int64(context.index + 1)))
-                        .font(.appUI(size: 12, weight: .semibold))
-                    Spacer(minLength: 4)
-                    Text("\(segmentTimestamp(context.segment.outputStart)) – \(segmentTimestamp(context.segment.outputEnd))")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            let status = appLocalized(isInserted
+                ? (overridden ? "已自定义此素材的外观" : "使用插入素材的默认外观")
+                : (overridden ? "已覆盖此段的画面外观" : "继承全片画面外观"))
+            let span = "\(segmentTimestamp(resolved.outputStart)) – \(segmentTimestamp(resolved.outputEnd))"
+            VStack(alignment: .leading, spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text(status).fixedSize()
+                        Spacer(minLength: 0)
+                        Text(span).monospacedDigit().fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(status)
+                        Text(span).monospacedDigit()
+                    }
                 }
-                Text(appLocalized(isInserted
-                    ? (overridden ? "已自定义此素材的外观" : "使用插入素材的默认外观")
-                    : (overridden ? "已覆盖此段的画面外观" : "继承全片画面外观")))
-                    .font(.appUI(size: 11)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if editorStore.sceneEditingMarkerSegmentID == segmentID {
-                    // The clip is being edited through the playhead, not
-                    // picked: say so, and the timeline marks the same clip.
-                    Text("播放头停在这一段，调整只作用于它")
-                        .font(.appUI(size: 11)).foregroundStyle(EditorTheme.accent)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                .font(.appUI(size: 11.5))
+                .foregroundStyle(EditorTheme.secondaryText)
+                .accessibilityElement(children: .combine)
+                .help(editorStore.sceneEditingMarkerSegmentID == segmentID
+                      ? appLocalized("播放头停在这一段，调整只作用于它") : status)
                 if overridden {
                     Button(appLocalized(isInserted ? "恢复默认外观" : "恢复继承")) {
                         performEditorCommand {

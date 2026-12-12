@@ -87,6 +87,7 @@ final class DirectExportPipeline: @unchecked Sendable {
     private let cameraReader: ExportTimelineVideoReader?
     private let motionSession = ExportHTMLMotionSession()
     private let videoDecoder = VideoOverlayDecoder()
+    private var videoScope = VideoOverlayDecoder.Scope() // videoQueue only
     private let aspectTransitions: RecordingAspectTransitions
     private let primaryPlan: TimelineMediaPlan
     private let cameraPlan: TimelineMediaPlan?
@@ -816,16 +817,20 @@ final class DirectExportPipeline: @unchecked Sendable {
     }
 
     private func videoImages(for scene: FrameScene, at outputTime: Double) throws -> [UUID: CIImage] {
-        guard !scene.videos.isEmpty else { return [:] }
+        let changed = videoScope.update(Set(scene.videos.map(\.id)))
+        guard !scene.videos.isEmpty else {
+            if changed { Task { [videoDecoder, videoScope] in await videoDecoder.apply(videoScope) } }
+            return [:]
+        }
         let pending = ExportPendingResult<[UUID: CIImage]>()
-        let task = Task { [videoDecoder] in
+        let task = Task { [videoDecoder, videoScope] in
             var images: [UUID: CIImage] = [:]
             for video in scene.videos {
                 if Task.isCancelled {
                     pending.complete(.failure(VideoExporterError.cancelled))
                     return
                 }
-                guard let image = await videoDecoder.frame(clip: video.id, path: video.sourcePath, at: video.sourceTime) else {
+                guard let image = await videoDecoder.frame(clip: video.id, path: video.sourcePath, at: video.sourceTime, scope: videoScope) else {
                     let message = String(format: appLocalized("无法读取叠加视频「%@」的画面（成片 %.3f 秒）。"),
                         URL(fileURLWithPath: video.sourcePath).lastPathComponent, outputTime)
                     pending.complete(.failure(VideoExporterError.exportFailed(message)))

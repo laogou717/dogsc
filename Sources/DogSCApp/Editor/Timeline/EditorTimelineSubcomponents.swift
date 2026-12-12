@@ -69,6 +69,24 @@ struct EditorRulerTicks: View, Equatable {
     }
 }
 
+/// Index across the whole clip, allocate views only for the viewport.
+/// A fixed cap on the *total* tile count left the rest of a long clip blank.
+struct InsertedFilmstripLayout {
+    let tile: CGFloat
+    let count: Int
+    let visible: Range<Int>
+
+    init(size: CGSize, viewport: ClosedRange<CGFloat>) {
+        let ideal = max(size.height * 16 / 9, 24)
+        let width = max(0, size.width)
+        count = max(Int(ceil(width / ideal)), 1)
+        tile = max(width / CGFloat(count), 1)
+        let first = min(Int(floor(max(0, viewport.lowerBound) / tile)), count)
+        let last = min(Int(ceil(min(width, viewport.upperBound) / tile)), count)
+        visible = first..<max(first, last)
+    }
+}
+
 /// Frames of a main-track inserted video across the part it plays, with its
 /// name, in the video colour so it reads apart from the recording.
 struct InsertedMediaFilmstrip: View {
@@ -78,36 +96,27 @@ struct InsertedMediaFilmstrip: View {
     let visibleRange: ClosedRange<CGFloat>
     let priorityRange: ClosedRange<CGFloat>
     let isEnabled: Bool
+    @Environment(\.editorIsActive) private var editorIsActive
 
     var body: some View {
-        GeometryReader { proxy in
-            let tile = max(proxy.size.height * 16 / 9, 24)
-            let count = min(max(Int(ceil(proxy.size.width / tile)), 1), 48)
-            // Every HTML motion thumbnail is a WebKit snapshot taken on the
-            // main thread through one shared page, so they can only be made
-            // one at a time. Build the tiles on screen and leave the rest of
-            // the clip's width empty: a clip wider than the viewport used to
-            // queue up to 48 snapshots and freeze the window.
-            let first = max(Int(floor(max(visibleRange.lowerBound, 0) / tile)), 0)
-            let last = min(Int(ceil(min(visibleRange.upperBound, proxy.size.width) / tile)), count)
+        let path = ProjectFiles.resolve(media.motionPath ?? media.imagePath ?? media.path)
+        return GeometryReader { proxy in
+            let layout = InsertedFilmstripLayout(size: proxy.size, viewport: visibleRange)
+            let tile = layout.tile
             ZStack(alignment: .topLeading) {
                 EditorConsole.Track.video.soft
-                if last > first {
-                    ForEach(first..<last, id: \.self) { index in
-                        let origin = CGFloat(index) * tile
-                        InsertedMediaFrame(
-                            media: media,
-                            time: media.stillRole != nil ? 0 : sourceStart + sourceDuration * (Double(index) + 0.5) / Double(count),
-                            // Tiles under the playhead's neighbourhood render
-                            // first; the rest wait for the window to settle.
-                            isEnabled: isEnabled
-                                && (origin + tile > priorityRange.lowerBound && origin < priorityRange.upperBound
-                                    || visibleRange.contains(origin))
-                        )
-                        .frame(width: tile, height: proxy.size.height)
-                        .clipped()
-                        .offset(x: origin)
-                    }
+                ForEach(layout.visible, id: \.self) { index in
+                    let origin = CGFloat(index) * tile
+                    let fraction = (Double(index) + 0.5) / Double(layout.count)
+                    InsertedMediaFrame(
+                        media: media, path: path,
+                        time: media.stillRole != nil ? 0 : sourceStart + sourceDuration * fraction,
+                        isEnabled: isEnabled && editorIsActive,
+                        prioritized: origin + tile > priorityRange.lowerBound && origin < priorityRange.upperBound
+                    )
+                    .frame(width: tile, height: proxy.size.height)
+                    .clipped()
+                    .offset(x: origin)
                 }
             }
             .frame(width: proxy.size.width, alignment: .leading)
@@ -134,69 +143,88 @@ struct InsertedMediaFilmstrip: View {
 
 private struct InsertedMediaFrame: View {
     let media: InsertedMedia
+    let path: String
     let time: TimeInterval
-    /// False while playing, dragging or off screen. An already decoded picture
-    /// stays on screen; only new work is withheld.
     let isEnabled: Bool
+    let prioritized: Bool
     @State private var image: NSImage?
+    @State private var source: String?
 
-    private var key: String {
-        "\(media.motionPath ?? media.imagePath ?? media.path)|\(Int(time * 10))|" + String(describing: media.properties.sorted { $0.key < $1.key })
-            + String(describing: media.elementEdits.sorted { $0.key < $1.key })
+    private struct Request: Equatable {
+        let enabled: Bool
+        let path: String
+        let tick: Int
+        let properties: [String: AnimationPropertyValue]
+        let edits: [String: MotionElementEdit]
     }
 
     var body: some View {
-        ZStack {
+        let request = Request(enabled: isEnabled, path: path, tick: Int(time * 10),
+                              properties: media.properties, edits: media.elementEdits)
+        return ZStack {
             EditorConsole.Track.video.soft
-            if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fill) }
+            if source == path, let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fill) }
         }
-        .task(id: "\(isEnabled)|\(key)") {
+        .task(id: request) {
             guard isEnabled else { return }
-            if let motion = media.motionPath {
-                // EDT-071: a live HTML motion shows its own page, with its
-                // current fields, not the black stand-in.
-                image = await InsertedMediaFrameCache.shared.motionFrame(key: key, path: motion, properties: media.properties,
-                                                                         edits: media.elementEdits, time: time)
-            } else if let path = media.imagePath {
-                image = await InsertedMediaFrameCache.shared.imageFrame(path: path, time: time)
+            if !prioritized { try? await Task.sleep(for: .milliseconds(80)) }
+            guard !Task.isCancelled else { return }
+            let cache = InsertedMediaFrameCache.shared
+            let result: NSImage?
+            if media.motionPath != nil {
+                result = await cache.motionFrame(path: path, properties: media.properties, edits: media.elementEdits, time: time)
+            } else if media.imagePath != nil {
+                result = await cache.imageFrame(path: path, time: time)
             } else {
-                image = await InsertedMediaFrameCache.shared.frame(path: media.path, time: time)
+                result = await cache.frame(path: path, time: time)
             }
+            if !Task.isCancelled { source = path; image = result }
         }
     }
 }
 
 actor InsertedMediaFrameCache {
     static let shared = InsertedMediaFrameCache()
-    private var frames: [String: NSImage] = [:]
+    private let frames: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 64 * 1_024 * 1_024
+        cache.countLimit = 600
+        return cache
+    }()
     private let imageContext = CIContext(options: [.cacheIntermediates: false])
+    private func store(_ cg: CGImage, key: NSString) -> NSImage {
+        let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        frames.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)
+        return image
+    }
     /// One context for every motion thumbnail. Building a CIContext per frame
     /// stood up a whole GPU pipeline 48 times over for a single clip.
     @MainActor private static let motionContext = CIContext(options: [.cacheIntermediates: false])
 
     func imageFrame(path: String, time: TimeInterval) -> NSImage? {
-        let key = "image:\(path)|\(Int(time * 10))"
-        if let cached = frames[key] { return cached }
-        guard let frame = ImageMediaFrameCache.shared.frame(at: ProjectFiles.url(path), time: time) else { return nil }
+        let url = ProjectFiles.url(path)
+        let revision = MediaFileRevision.key(url)
+        let key = "image:\(revision)|\(Int(time * 10))" as NSString
+        if let cached = frames.object(forKey: key) { return cached }
+        guard let frame = ImageMediaFrameCache.shared.frame(at: url, time: time, revision: revision) else { return nil }
         let scale = min(240 / max(frame.extent.width, frame.extent.height), 1)
         let thumbnail = frame.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         guard let cg = imageContext.createCGImage(thumbnail, from: thumbnail.extent) else { return nil }
-        let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        if frames.count > 600 { frames.removeAll() }
-        frames[key] = image
-        return image
+        return store(cg, key: key)
     }
 
-    func motionFrame(key: String, path: String, properties: [String: AnimationPropertyValue],
+    func motionFrame(path: String, properties: [String: AnimationPropertyValue],
                      edits: [String: MotionElementEdit], time: TimeInterval) async -> NSImage? {
-        if let cached = frames[key] { return cached }
-        let resolved = ProjectFiles.resolve(path)
-        let rendered = await Self.renderMotion(path: resolved, properties: properties, edits: edits, time: time)
-        guard let rendered else { return nil }
-        let image = NSImage(cgImage: rendered, size: NSSize(width: rendered.width, height: rendered.height))
-        if frames.count > 600 { frames.removeAll() }
-        frames[key] = image
-        return image
+        let url = ProjectFiles.url(path)
+        // Build the string once per asynchronous request, off the UI thread.
+        let parameters = String(describing: properties.sorted { $0.key < $1.key })
+            + String(describing: edits.sorted { $0.key < $1.key })
+        let key = "motion:\(MediaFileRevision.key(url))|\(Int(time * 10))|\(parameters)" as NSString
+        if let cached = frames.object(forKey: key) { return cached }
+        guard !Task.isCancelled,
+              let rendered = await Self.renderMotion(path: url.path, properties: properties, edits: edits, time: time),
+              !Task.isCancelled else { return nil }
+        return store(rendered, key: key)
     }
 
     @MainActor
@@ -209,19 +237,25 @@ actor InsertedMediaFrameCache {
     }
 
     func frame(path: String, time: TimeInterval) async -> NSImage? {
-        let key = "\(path)|\(Int(time * 10))"
-        if let cached = frames[key] { return cached }
-        let asset = AVURLAsset(url: ProjectFiles.url(path))
-        let generator = AVAssetImageGenerator(asset: asset)
+        let url = ProjectFiles.url(path)
+        let key = "video:\(MediaFileRevision.key(url))|\(Int(time * 10))" as NSString
+        if let cached = frames.object(forKey: key) { return cached }
+        guard !Task.isCancelled else { return nil }
+        let gate = MediaThumbnailDecodeGate.shared
+        await gate.acquire()
+        if Task.isCancelled || frames.object(forKey: key) != nil {
+            await gate.release()
+            return frames.object(forKey: key)
+        }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 240, height: 240)
         generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
         generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
-        guard let cg = try? await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image else { return nil }
-        let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        if frames.count > 600 { frames.removeAll() }
-        frames[key] = image
-        return image
+        let cg = try? await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
+        await gate.release()
+        guard let cg, !Task.isCancelled else { return nil }
+        return store(cg, key: key)
     }
 }
 
