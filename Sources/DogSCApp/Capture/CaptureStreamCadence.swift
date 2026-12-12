@@ -2,21 +2,22 @@ import CoreMedia
 import Foundation
 import RecorderCore
 
-/// REC-001/REC-002/REC-004: product recording is authored for at most 60 FPS.
-/// Asking a 120 Hz compositor or independent window for unlimited updates adds
-/// frames the 60 FPS export cannot retain and divides the same real-time HEVC
-/// budget across up to twice as many screen images. Ask ScreenCaptureKit for at
-/// most 60 updates for every Mac screen source. This remains VFR: no frames are
-/// synthesized or callback-filtered, and every frame ScreenCaptureKit chooses
-/// to deliver keeps its original PTS.
+/// Choose the source cadence before building the stream. Never discard or
+/// synthesize callbacks: screen capture remains VFR with original timestamps.
 enum CaptureStreamTimingPolicy {
-    static func minimumFrameInterval(for source: CaptureSource) -> CMTime {
-        switch source {
-        case .display, .window, .area:
-            CMTime(value: 1, timescale: 60)
-        case .device, .cameraOnly:
-            .zero
-        }
+    static func target(_ rawValue: Int) -> OutputFrameRate {
+        rawValue == OutputFrameRate.fps30.rawValue ? .fps30 : .captureEncodingQualityTarget
+    }
+
+    // Only the independent window HEVC path owns the encoder settings.
+    // Leave native full-display/region recording on ScreenCaptureKit.
+    static func hevcQuality(source: CaptureSource, compactWindow: Bool) -> Float {
+        source == .window && compactWindow ? 0.76 : 0.90
+    }
+
+    static func minimumFrameInterval(for source: CaptureSource, targetFrameRate: OutputFrameRate) -> CMTime {
+        guard source.capturesDesktop else { return .zero }
+        return CMTime(value: 1, timescale: CMTimeScale(target(targetFrameRate.rawValue).rawValue))
     }
 }
 

@@ -254,6 +254,7 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         height: Int,
         frameRate: OutputFrameRate,
         codec: CaptureCodec,
+        hevcQuality: Float,
         recordsSystemAudio: Bool,
         onTerminalFailure: @escaping (CaptureOutputTerminalEvent) -> Void
     ) throws {
@@ -305,7 +306,7 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
                 AVVideoAverageBitRateKey: bitrate,
                 // REC-002: this configures encoder capacity only. Capture is
                 // still VFR: every complete SCK sample keeps its real PTS and
-                // no callback is filtered to this 60 fps quality target.
+                // no callback is filtered to the selected quality target.
                 AVVideoExpectedSourceFrameRateKey: frameRate.rawValue,
                 // 关键帧间隔 1 秒：关键帧密集便于编辑器任意位置精确寻帧
                 // （拖播放头/seek 时最多只需解码 1 秒前置帧）。
@@ -337,11 +338,11 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
                     // The project deliberately builds with the macOS 26 SDK for
                     // deployment compatibility, so use the public CFString value
                     // here; the symbol itself was added to the macOS 27 SDK.
-                    compression["ConstantQualityFactor"] = Float(0.90)
+                    compression["ConstantQualityFactor"] = hevcQuality
                 } else {
                     // Deployment fallback for systems before CQF. This remains
                     // a quality constraint, not a lower-resolution substitute.
-                    compression[kVTCompressionPropertyKey_Quality as String] = Float(0.90)
+                    compression[kVTCompressionPropertyKey_Quality as String] = hevcQuality
                 }
             }
             let encoderSpecification: [String: Any]

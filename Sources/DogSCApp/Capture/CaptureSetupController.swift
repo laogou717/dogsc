@@ -183,20 +183,14 @@ struct CaptureSetupProviders {
     var displays: () -> [CaptureDisplay]
     var windows: () async throws -> [CaptureWindowInfo]
     var screenDevices: () -> [CaptureDeviceInfo]
-    var readiness: (OutputFrameRate, CaptureCodec, UInt32?) -> CaptureReadiness
+    var readiness: (CaptureConfiguration, [CaptureDisplay]) -> CaptureReadiness
     var hasScreenRecordingPermission: () -> Bool
 
     static let live = CaptureSetupProviders(
         displays: { CaptureDisplay.available() },
         windows: { try await CaptureWindowInfo.available() },
         screenDevices: { CaptureDeviceCatalog.screenDevices() },
-        readiness: { frameRate, codec, displayID in
-            CaptureReadiness.current(
-                targetFrameRate: frameRate,
-                captureCodec: codec,
-                displayID: displayID
-            )
-        },
+        readiness: { CaptureReadiness.current(configuration: $0, displays: $1) },
         hasScreenRecordingPermission: { CGPreflightScreenCaptureAccess() }
     )
 }
@@ -255,17 +249,14 @@ final class CaptureSetupController: ObservableObject {
         self.providers = providers
         self.windowGeometryRuntime = windowGeometryRuntime ?? CaptureWindowGeometryRuntime()
         self.isDesignReview = isDesignReview
-        availableDisplays = providers.displays()
+        let displays = providers.displays()
+        availableDisplays = displays
         // Live CMIO/AVCapture screen-device discovery is slow; defer it to the
         // existing background catalog refresh at cold launch (and refresh on
         // demand when the user opens the device picker). Injected test
         // providers still populate synchronously.
         availableScreenDevices = usesCustomProviders ? providers.screenDevices() : []
-        readiness = providers.readiness(
-            productConfiguration.captureFrameRate,
-            productConfiguration.captureCodec,
-            productConfiguration.displayID
-        )
+        readiness = providers.readiness(productConfiguration, displays)
 
         selection.onStateChange = { [weak self] _ in
             self?.objectWillChange.send()
@@ -409,11 +400,9 @@ final class CaptureSetupController: ObservableObject {
 
     func refreshReadiness() {
         availableDisplays = providers.displays()
-        readiness = providers.readiness(
-            configuration.captureFrameRate,
-            configuration.captureCodec,
-            configuration.displayID
-        )
+        // Preferences may change in Settings while the recording island is hidden.
+        publishConfiguration(configuration)
+        readiness = providers.readiness(configuration, availableDisplays)
     }
 
     func refreshScreenDevices() {
@@ -725,7 +714,9 @@ final class CaptureSetupController: ObservableObject {
         _ configuration: CaptureConfiguration
     ) -> CaptureConfiguration {
         var normalized = configuration
-        normalized.captureFrameRate = OutputFrameRate.captureEncodingQualityTarget
+        let raw = UserDefaults.standard.integer(forKey: AppPreferences.recordingFrameRateKey)
+        normalized.captureFrameRate = configuration.source.capturesDesktop
+            ? CaptureStreamTimingPolicy.target(raw) : .captureEncodingQualityTarget
         return normalized
     }
 

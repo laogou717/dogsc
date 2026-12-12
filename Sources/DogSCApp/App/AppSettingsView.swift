@@ -323,7 +323,7 @@ struct AppSettingsView: View {
             }
         }
         SettingsGroup("画面") {
-            SettingsRow("录制帧率") {
+            SettingsRow("录制帧率", detail: "30 帧节省空间，60 帧适合快速运动") {
                 AppSegmentedChoice(options: [OutputFrameRate.fps30.rawValue, OutputFrameRate.fps60.rawValue],
                                    selection: $recordingFrameRate, label: { "\($0)" }, optionMinWidth: 64)
             }

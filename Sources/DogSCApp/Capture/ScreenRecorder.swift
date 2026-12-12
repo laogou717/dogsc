@@ -236,13 +236,8 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         if let sourceRect {
             streamConfiguration.sourceRect = sourceRect
         }
-        // REC-001/REC-002/REC-004: keep real VFR timestamps and write every
-        // complete monotonic SCK sample. Every Mac screen source requests at
-        // most 60 updates so 120 Hz display/window producers do not spend the
-        // recording's quality and encoding budget on frames a 60 FPS export
-        // cannot retain.
-        streamConfiguration.minimumFrameInterval =
-            CaptureStreamTimingPolicy.minimumFrameInterval(for: configuration.source)
+        streamConfiguration.minimumFrameInterval = CaptureStreamTimingPolicy.minimumFrameInterval(
+            for: configuration.source, targetFrameRate: configuration.captureFrameRate)
         // REC-001/REC-004: use SCK's bounded eight-surface pool so short
         // encoder ownership spikes do not immediately back-pressure
         // WindowServer and turn into missing desktop frames.
@@ -325,6 +320,8 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
                 height: encodedDimensions.height,
                 frameRate: configuration.captureFrameRate,
                 codec: configuration.captureCodec,
+                hevcQuality: CaptureStreamTimingPolicy.hevcQuality(source: configuration.source,
+                    compactWindow: UserDefaults.standard.bool(forKey: AppPreferences.compactWindowRecordingKey)),
                 recordsSystemAudio: needsScreenCaptureKitAudioFallback,
                 onTerminalFailure: { [weak self] event in
                     Task { @MainActor [weak self] in

@@ -3361,3 +3361,8 @@
 "开录前倒计时 3 秒" = "3-Second Countdown";
 "取消倒计时" = "Cancel Countdown";
 "%lld 秒后开始录制" = "Recording starts in %lld seconds";
+"按整屏约 %@/分钟" = "Full screen ≈ %@/min";
+"30 帧适合讲解，60 帧适合快速运动。空间按录屏主轨估算，实际大小随内容变化。" = "Use 30 fps for walkthroughs or 60 fps for fast motion. The estimate covers the screen track and varies with content.";
+"30 帧节省空间，60 帧适合快速运动" = "30 fps saves space. Use 60 fps for fast motion.";
+"窗口录制节省空间" = "Smaller Window Recordings";
+"仅用于 HEVC 单窗口录制。保持分辨率和帧率，压缩更强，细节可能略有损失。" = "For single-window HEVC recordings. Stronger compression keeps resolution and frame rate but may soften fine details.";

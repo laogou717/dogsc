@@ -77,13 +77,9 @@ struct CaptureReadiness: Equatable, Sendable {
     }
 
     @MainActor
-    static func current(
-        targetFrameRate: OutputFrameRate,
-        captureCodec: CaptureCodec,
-        displayID: UInt32? = nil
-    ) -> CaptureReadiness {
-        let display = CaptureDisplay.available().first {
-            displayID == nil || $0.id == displayID
+    static func current(configuration: CaptureConfiguration, displays: [CaptureDisplay]) -> CaptureReadiness {
+        let display = displays.first {
+            configuration.displayID == nil || $0.id == configuration.displayID
         } ?? CaptureDisplay(
             id: 0,
             name: appLocalized("未知显示器"),
@@ -91,21 +87,29 @@ struct CaptureReadiness: Equatable, Sendable {
             height: 1080,
             refreshRate: 60
         )
-        let captureDimensions = display.captureDimensions(for: captureCodec)
-        let estimatedBytes = estimatedRecordingBytes(
-            width: captureDimensions.width,
-            height: captureDimensions.height,
-            frameRate: targetFrameRate,
-            codec: captureCodec,
-            duration: 60
-        )
+        let estimatedBytes = estimatedMinute(configuration: configuration, display: display)
         return CaptureReadiness(
             hasScreenRecordingPermission: CGPreflightScreenCaptureAccess(),
             availableDiskBytes: availableDiskCapacity(),
             estimatedOneMinuteBytes: estimatedBytes,
             displayRefreshRate: display.refreshRate,
-            targetFrameRate: targetFrameRate
+            targetFrameRate: configuration.captureFrameRate
         )
+    }
+
+    /// The save popover has no selected window yet. Its full-display estimate
+    /// is conservative; once a region is confirmed use its actual fraction.
+    static func estimatedMinute(configuration: CaptureConfiguration, display: CaptureDisplay) -> Int64 {
+        var source = display
+        if configuration.source == .area, let area = configuration.area?.constrained(),
+           area.width > 0.01, area.height > 0.01 {
+            source = CaptureDisplay(id: display.id, name: display.name,
+                width: Int(ceil(Double(display.width) * area.width)),
+                height: Int(ceil(Double(display.height) * area.height)), refreshRate: display.refreshRate)
+        }
+        let size = configuration.captureResolutionLimit.applying(to: source.captureDimensions(for: configuration.captureCodec))
+        return estimatedRecordingBytes(width: size.width, height: size.height,
+            frameRate: configuration.captureFrameRate, codec: configuration.captureCodec, duration: 60)
     }
 
     private static func estimatedRecordingBytes(

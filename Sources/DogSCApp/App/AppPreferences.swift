@@ -355,12 +355,10 @@ enum AppPreferences {
         "editor.zoom.last-used-creation-scale.v1"
     /// Same key the timeline's magnet toggle stores (default off).
     static let editorTimelineSnappingEnabledKey = "editorTimelineSnappingEnabled"
-    /// Settings-only preferences. Their consumers are not wired yet: the
-    /// export sheet still follows each project's own resolution, capture is
-    /// normalized to 60 fps, the camera preview window always shows, and
-    /// DogSC does not hide desktop icons or the Dock while recording.
+    /// Defaults for newly created recordings. Existing media keeps its authored timing.
     static let exportDefaultResolutionKey = "export.defaultResolution"
     static let recordingFrameRateKey = "recording.frameRate"
+    static let compactWindowRecordingKey = "recording.compactHEVCWindow"
     static let recordingCameraPreviewVisibleKey = "recording.cameraPreviewVisible"
     static let recordingHidesDesktopIconsKey = "recording.hidesDesktopIcons"
     static let recordingHidesDockKey = "recording.hidesDock"

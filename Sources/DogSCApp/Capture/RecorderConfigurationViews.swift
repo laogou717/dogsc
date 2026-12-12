@@ -191,7 +191,9 @@ struct RecorderSavePopover: View {
     @ObservedObject var model: AppModel
     let mode: RecorderSourceMode
     @ObservedObject private var memo = RecorderMemoController.shared
+    @AppStorage(AppPreferences.compactWindowRecordingKey) private var compactHEVCWindow = false
     @AppStorage(RecorderCountdown.preference) private var countdown = false
+    @AppStorage(AppPreferences.recordingFrameRateKey) private var frameRate = OutputFrameRate.fps60.rawValue
     @State private var expandedQuality = false
     @Namespace private var codecSelection
     var body: some View {
@@ -267,9 +269,19 @@ struct RecorderSavePopover: View {
                             insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.08)),
                             removal: .opacity.animation(.easeOut(duration: 0.08))))
                     }
+                    RecorderCadenceRow(setup: model.captureSetup, frameRate: $frameRate)
                     RecorderSaveToggleRow(title: "开录前倒计时 3 秒", symbol: "timer", isOn: $countdown)
-                    RecorderSaveToggleRow(title: "隐藏桌面文件", symbol: "menubar.dock.rectangle", isOn: Binding(get: { model.configuration.hidesDesktopFiles }, set: { model.setHidesDesktopFiles($0) }))
-                    RecorderSaveToggleRow(title: "隐藏 Dock", symbol: "dock.rectangle", isOn: Binding(get: { model.configuration.hidesDock }, set: { model.setHidesDock($0) }))
+                    if mode == .window {
+                        if model.configuration.captureCodec == .hevc {
+                            RecorderSaveToggleRow(title: "窗口录制节省空间", symbol: "internaldrive", isOn: $compactHEVCWindow)
+                                .help(appLocalized("仅用于 HEVC 单窗口录制。保持分辨率和帧率，压缩更强，细节可能略有损失。"))
+                        }
+                    } else {
+                        RecorderSaveToggleRow(title: "隐藏桌面文件", symbol: "menubar.dock.rectangle",
+                            isOn: Binding(get: { model.configuration.hidesDesktopFiles }, set: { model.setHidesDesktopFiles($0) }))
+                        RecorderSaveToggleRow(title: "隐藏 Dock", symbol: "dock.rectangle",
+                            isOn: Binding(get: { model.configuration.hidesDock }, set: { model.setHidesDock($0) }))
+                    }
                 }
                 rule
                 RecorderSaveActionRow(title: "打开项目…", symbol: "tray.full", showsChevron: false) { [model] in
@@ -353,4 +365,39 @@ final class RecorderCameraPreviewView: NSView {
     }
 
     func releasePreview() { previewDisplay.observe(nil) }
+}
+
+private struct RecorderCadenceRow: View {
+    @ObservedObject var setup: CaptureSetupController
+    @Binding var frameRate: Int
+
+    private var estimate: Int64 {
+        var configuration = setup.configuration
+        configuration.source = .display
+        configuration.captureFrameRate = CaptureStreamTimingPolicy.target(frameRate)
+        let display = setup.availableDisplays.first(where: { $0.id == configuration.displayID }) ?? setup.availableDisplays.first
+        guard let display else { return setup.readiness.estimatedOneMinuteBytes }
+        return CaptureReadiness.estimatedMinute(configuration: configuration, display: display)
+    }
+
+    var body: some View {
+        HStack(spacing: EditorInterfaceSpacing.controlGap) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(appLocalized("录制帧率"))
+                    .font(.appUI(size: 13)).foregroundStyle(RecorderStyle.ink)
+                Text(String(format: appLocalized("按整屏约 %@/分钟"),
+                    ByteCountFormatter.string(fromByteCount: estimate, countStyle: .file)))
+                    .font(EditorTypography.helper.monospacedDigit())
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .lineLimit(1).minimumScaleFactor(0.84)
+            }
+            Spacer(minLength: 0)
+            AppSegmentedChoice(options: [30, 60], selection: $frameRate, label: { "\($0)" }, optionMinWidth: 42)
+                .accessibilityLabel(appLocalized("录制帧率"))
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .help(appLocalized("30 帧适合讲解，60 帧适合快速运动。空间按录屏主轨估算，实际大小随内容变化。"))
+        .onAppear { setup.refreshReadiness() }
+        .onChange(of: frameRate) { _, _ in setup.refreshReadiness() }
+    }
 }
