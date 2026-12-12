@@ -1115,9 +1115,12 @@ final class AgentBridgeServer {
             || t.videoClips.contains { wanted.contains($0.id) }
         let before = t.zoomClips.count + t.screenMotionClips.count + t.cameraMotionClips.count + t.mosaicClips.count + t.animationClips.count
             + t.stickerClips.count + t.videoClips.count + t.audioClips.count + t.subtitleCues.count
-        t.zoomClips.removeAll { wanted.contains($0.id) }
-        t.screenMotionClips.removeAll { wanted.contains($0.id) }
-        t.cameraMotionClips.removeAll { wanted.contains($0.id) }
+        try t.removeMotionClips(
+            zooms: Set(t.zoomClips.lazy.map(\.id).filter(wanted.contains)),
+            screens: Set(t.screenMotionClips.lazy.map(\.id).filter(wanted.contains)),
+            cameras: Set(t.cameraMotionClips.lazy.map(\.id).filter(wanted.contains)),
+            defaultReturn: store.project.motion.defaultZoomTransitionDuration
+        )
         t.mosaicClips.removeAll { wanted.contains($0.id) }
         t.animationClips.removeAll { wanted.contains($0.id) }
         t.stickerClips.removeAll { wanted.contains($0.id) }

@@ -245,8 +245,14 @@ extension EditorStore {
     }
 
     func removeSelectedOverlay(actionName: String = "删除叠加内容") throws {
+        guard let target = EditorTimelineDeleteTarget(selection: selection) else { return }
+        try removeOverlay(target, actionName: actionName)
+    }
+
+    /// A deferred keyboard command or context menu owns the ID it was invoked on.
+    func removeOverlay(_ target: EditorTimelineDeleteTarget, actionName: String = "删除叠加内容") throws {
         var timeline = project.timeline
-        switch selection {
+        switch target {
         case let .mosaic(id):
             timeline.mosaicClips.removeAll { $0.id == id }
         case let .sticker(id):
@@ -262,8 +268,9 @@ extension EditorStore {
         default:
             return
         }
+        guard timeline != project.timeline else { return }
         try replaceTimeline(with: timeline, actionName: actionName)
-        selection = .canvas
+        if EditorTimelineDeleteTarget(selection: selection) == target { selection = .canvas }
     }
 
     func trimPrimarySegment(

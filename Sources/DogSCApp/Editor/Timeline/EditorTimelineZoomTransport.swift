@@ -571,6 +571,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
     }
 
     var currentTimelineDeleteAccessibilityLabel: String {
+        if groupSelectionCount > 1 { return "删除所选" }
         if selectedCameraSyncAnchorID != nil { return "删除选中的摄像头同步点" }
         switch EditorTimelineDeleteTarget(selection: editorStore.selection) {
         case .primarySegment: return "删除选中的主片段"
@@ -590,7 +591,11 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
     @discardableResult
     func removeCurrentTimelineSelection() -> Bool {
         if groupSelectionCount > 1 {
-            Task { @MainActor in removeGroupSelection() }
+            let items = multiSelection, primary = selectedPrimarySegmentIDs
+            Task { @MainActor in
+                guard items == multiSelection, primary == selectedPrimarySegmentIDs else { return }
+                removeGroupSelection()
+            }
             return true
         }
         if let selectedCameraSyncAnchorID {
@@ -635,26 +640,24 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
             guard let clip = editorStore.project.timeline.mosaicClips.first(
                 where: { $0.id == id }
             ) else { return false }
-            return time > clip.timing.startTime + 0.01
-                && time < clip.timing.endTime - 0.01
+            return clip.timing.canSplitOverlay(at: time)
         case let .sticker(id):
             guard let clip = editorStore.project.timeline.stickerClips.first(
                 where: { $0.id == id }
             ) else { return false }
-            return time > clip.timing.startTime + 0.01
-                && time < clip.timing.endTime - 0.01
+            return clip.timing.canSplitOverlay(at: time)
         case let .animation(id):
             return editorStore.project.timeline.animationClips.first { $0.id == id }
-                .map { time > $0.timing.startTime + 0.01 && time < $0.timing.endTime - 0.01 } ?? false
+                .map { $0.timing.canSplitOverlay(at: time) } ?? false
         case let .audioClip(id):
             return editorStore.project.timeline.audioClips.first { $0.id == id }
-                .map { time > $0.timing.startTime + 0.01 && time < $0.timing.endTime - 0.01 } ?? false
+                .map { $0.timing.canSplitOverlay(at: time) } ?? false
         case let .subtitle(id):
             return editorStore.project.timeline.subtitleCues.first { $0.id == id }
-                .map { time > $0.timing.startTime + 0.01 && time < $0.timing.endTime - 0.01 } ?? false
+                .map { $0.timing.canSplitOverlay(at: time) } ?? false
         case let .videoClip(id):
             return editorStore.project.timeline.videoClips.first { $0.id == id }
-                .map { time > $0.timing.startTime + 0.01 && time < $0.timing.endTime - 0.01 } ?? false
+                .map { $0.timing.canSplitOverlay(at: time) } ?? false
         case nil:
             return primarySplitCandidate != nil
         }
@@ -730,7 +733,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
     /// right half of an audio clip keeps playing the same part of its file.
     func splitPostProductionClip(_ target: EditorTimelineSplitTarget, at time: TimeInterval) {
         func halves(_ timing: OverlayTiming) -> (OverlayTiming, OverlayTiming)? {
-            guard time > timing.startTime + 0.01, time < timing.endTime - 0.01 else { return nil }
+            guard timing.canSplitOverlay(at: time) else { return nil }
             return (OverlayTiming(startTime: timing.startTime, duration: time - timing.startTime),
                     OverlayTiming(startTime: time, duration: timing.endTime - time))
         }
@@ -790,7 +793,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
     /// (keepsEnd) or after the playhead. Audio keeps its place in the file.
     func trimPostProductionClip(_ target: EditorTimelineSplitTarget, keepsEnd: Bool, at time: TimeInterval) {
         func trimmed(_ timing: OverlayTiming) -> OverlayTiming? {
-            guard time > timing.startTime + 0.01, time < timing.endTime - 0.01 else { return nil }
+            guard timing.canSplitOverlay(at: time) else { return nil }
             return keepsEnd
                 ? OverlayTiming(startTime: time, duration: timing.endTime - time)
                 : OverlayTiming(startTime: timing.startTime, duration: time - timing.startTime)
@@ -973,7 +976,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
                 removeZoomAnimation(id: id)
             case .mosaic, .sticker, .animation, .audioClip, .subtitle, .videoClip:
                 do {
-                    try editorStore.removeSelectedOverlay()
+                    try editorStore.removeOverlay(target)
                 } catch {
                     onError(error.localizedDescription)
                 }

@@ -1018,3 +1018,9 @@ struct EditorTimelineGestureOwnership: Equatable {
         activeIntent = nil
     }
 }
+
+extension OverlayTiming {
+    func canSplitOverlay(at time: TimeInterval) -> Bool {
+        time > startTime + 0.01 && time < endTime - 0.01
+    }
+}

@@ -533,8 +533,7 @@ extension EditorTimelineView {
             return
         }
         let original = timeline.mosaicClips[index]
-        guard time > original.timing.startTime + 0.01,
-              time < original.timing.endTime - 0.01 else { return }
+        guard original.timing.canSplitOverlay(at: time) else { return }
         var left = original
         left.timing.duration = time - original.timing.startTime
         var right = original
@@ -558,8 +557,7 @@ extension EditorTimelineView {
             return
         }
         let original = timeline.stickerClips[index]
-        guard time > original.timing.startTime + 0.01,
-              time < original.timing.endTime - 0.01 else { return }
+        guard original.timing.canSplitOverlay(at: time) else { return }
         var left = original
         left.timing.duration = time - original.timing.startTime
         var right = original
@@ -743,6 +741,8 @@ extension EditorTimelineView {
             .disabled(!clipClipboard.hasClip)
         Button(appLocalized("在播放头分割")) { splitCurrentTimelineSelectionAtPlayhead() }
             .disabled(!canSplitCurrentTimelineSelectionAtPlayhead)
+            .help(appLocalized(currentTimelineSplitHelp))
+            .accessibilityLabel(appLocalized(currentTimelineSplitAccessibilityLabel))
         Divider()
         Button(appLocalized("在播放头添加字幕")) { editorStore.addSubtitleAtPlayhead() }
         Button(appLocalized("在播放头插入黑场")) { insertBlackAtPlayhead() }
@@ -758,6 +758,14 @@ extension EditorTimelineView {
         }
     }
 
+    /// A context command must neither extend a group nor move the playhead.
+    private func selectSingleContextClip(_ selection: EditorSelection) {
+        multiSelection = []
+        selectedPrimarySegmentIDs = []
+        selectedCameraSyncAnchorID = nil
+        editorStore.selection = selection
+    }
+
     /// Stacking and track moves for a clip, like an editor's arrange menu.
     @ViewBuilder
     func clipArrangeMenu(_ clip: TimelineOverlayClip) -> some View {
@@ -767,10 +775,13 @@ extension EditorTimelineView {
             }
             Divider()
         }
+        let target = clip.kind.selection(id: clip.id)
         Button(appLocalized("在播放头分割")) {
-            editorStore.selection = clip.kind.selection(id: clip.id)
+            guard clip.timing.canSplitOverlay(at: effectiveTimelineEditTime) else { return }
+            selectSingleContextClip(target)
             splitCurrentTimelineSelectionAtPlayhead()
         }
+        .disabled(!clip.timing.canSplitOverlay(at: effectiveTimelineEditTime))
         if clip.kind == .video, let video = editorStore.project.timeline.videoClips.first(where: { $0.id == clip.id }) {
             timelinePlaybackRateMenu(currentRate: video.playbackRate, isOverlay: true) { rate in
                 do {
@@ -782,8 +793,9 @@ extension EditorTimelineView {
             }
         }
         Button(appLocalized("删除"), role: .destructive) {
-            editorStore.selection = clip.kind.selection(id: clip.id)
-            removeCurrentTimelineSelection()
+            guard let item = EditorTimelineDeleteTarget(selection: target) else { return }
+            selectSingleContextClip(target)
+            removeTimelineTarget(item)
         }
         Divider()
         switch clip.kind {

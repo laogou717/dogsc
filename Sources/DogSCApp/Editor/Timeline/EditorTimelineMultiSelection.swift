@@ -332,36 +332,8 @@ extension EditorTimelineView {
                 default: break
                 }
             }
-            if !zoomIDs.isEmpty {
-                let ordered = timeline.zoomClips.sorted {
-                    $0.startTime == $1.startTime ? $0.id.uuidString < $1.id.uuidString : $0.startTime < $1.startTime
-                }
-                var predecessorIDs = Set<UUID>()
-                for (idx, clip) in ordered.enumerated() where zoomIDs.contains(clip.id) {
-                    if idx > 0 { predecessorIDs.insert(ordered[idx - 1].id) }
-                }
-                var remaining = ordered.filter { !zoomIDs.contains($0.id) }
-                for idx in remaining.indices where predecessorIDs.contains(remaining[idx].id) {
-                    if remaining[idx].exitDuration <= 0.000_1 {
-                        let nextStart = idx + 1 < remaining.count ? remaining[idx + 1].startTime : .infinity
-                        let gap = max(nextStart - remaining[idx].endTime, 0)
-                        if gap > ZoomInterpolator.adjacencyTolerance {
-                            remaining[idx].exitDuration = min(defaultReturn, gap)
-                        }
-                    }
-                }
-                timeline.zoomClips = remaining
-            }
-            for id in screenMotionIDs {
-                timeline = try ProjectTimelineEditing.removingScreenMotion(
-                    id: id, from: timeline, defaultReturn: defaultReturn
-                )
-            }
-            for id in cameraMotionIDs {
-                timeline = try ProjectTimelineEditing.removingCameraMotion(
-                    id: id, from: timeline, defaultReturn: defaultReturn
-                )
-            }
+            try timeline.removeMotionClips(zooms: zoomIDs, screens: screenMotionIDs, cameras: cameraMotionIDs,
+                                           defaultReturn: defaultReturn)
             if !mosaicIDs.isEmpty { timeline.mosaicClips.removeAll { mosaicIDs.contains($0.id) } }
             if !stickerIDs.isEmpty { timeline.stickerClips.removeAll { stickerIDs.contains($0.id) } }
             if !animationIDs.isEmpty { timeline.animationClips.removeAll { animationIDs.contains($0.id) } }

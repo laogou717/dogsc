@@ -153,35 +153,12 @@ enum ProjectCommand: Equatable, Sendable {
     }
 
     static func removingZoom(id: UUID, from project: RecorderProject) throws -> ProjectCommand {
-        let ordered = project.zoomAnimations.sorted {
-            $0.startTime == $1.startTime
-                ? $0.id.uuidString < $1.id.uuidString
-                : $0.startTime < $1.startTime
-        }
-        guard let removedIndex = ordered.firstIndex(where: { $0.id == id }) else {
+        guard let removed = project.zoomAnimations.first(where: { $0.id == id }) else {
             throw ProjectCommandError.missingZoom(id)
         }
-        let predecessorID = removedIndex > 0 ? ordered[removedIndex - 1].id : nil
         var timeline = project.timeline
-        timeline.zoomClips.removeAll { $0.id == id }
-        // 删除让前一段成为"结尾"：它没有显式退出时长时补上默认过渡（受剩余
-        // 间隙限制），保持结尾自动回落的平滑语义；仍与后一段相接的片段不动。
-        if let predecessorID,
-           let index = timeline.zoomClips.firstIndex(where: { $0.id == predecessorID }),
-           timeline.zoomClips[index].exitDuration <= 0.000_1 {
-            let available = timeline.zoomClips.indices.contains(index + 1)
-                ? timeline.zoomClips[index + 1].startTime - timeline.zoomClips[index].endTime
-                : project.motion.defaultZoomTransitionDuration
-            if available > ZoomInterpolator.adjacencyTolerance {
-                timeline.zoomClips[index].exitDuration = min(
-                    max(project.motion.defaultZoomTransitionDuration, 0),
-                    max(available, 0)
-                )
-            }
-        }
-        // 整条时间线作为一个命令提交，撤销才能精确还原删除与回落修复。
-        return replacingTimeline(in: project, with: timeline)
-            ?? .removeZoom(ordered[removedIndex])
+        timeline.removeZoomClips([id], defaultReturn: project.motion.defaultZoomTransitionDuration)
+        return replacingTimeline(in: project, with: timeline) ?? .removeZoom(removed)
     }
 
     static func replacingZoom(
@@ -453,3 +430,43 @@ enum ProjectReducer {
 
 }
 
+
+extension ProjectTimeline {
+    /// Repair the exit only on surviving predecessors of a removed run.
+    /// Use the authored duration, including an explicit zero, and fit the new gap.
+    mutating func removeZoomClips(_ ids: Set<UUID>, defaultReturn: TimeInterval) {
+        guard !ids.isEmpty else { return }
+        let ordered = zoomClips.sorted {
+            $0.startTime == $1.startTime ? $0.id.uuidString < $1.id.uuidString : $0.startTime < $1.startTime
+        }
+        var predecessors = Set<UUID>()
+        for (left, right) in zip(ordered, ordered.dropFirst()) where ids.contains(right.id) {
+            predecessors.insert(left.id)
+        }
+        var remaining = ordered.filter { !ids.contains($0.id) }
+        for index in remaining.indices where predecessors.contains(remaining[index].id) {
+            var clip = remaining[index]
+            let gap = index + 1 < remaining.count ? remaining[index + 1].startTime - clip.endTime : .infinity
+            guard gap > ZoomInterpolator.adjacencyTolerance else { continue }
+            let requested = clip.requestedExitDuration(defaultTransition: defaultReturn)
+            let fitted = min(requested, gap)
+            guard abs(fitted - clip.exitDuration) > 0.000_001 else { continue }
+            clip.preserveTransitionIntent(defaultTransition: defaultReturn)
+            if fitted > clip.exitDuration { clip.exitProgressOffset = 0 }
+            clip.exitDuration = fitted
+            remaining[index] = clip
+        }
+        zoomClips = remaining
+    }
+
+    mutating func removeMotionClips(zooms: Set<UUID>, screens: Set<UUID>, cameras: Set<UUID>,
+                                    defaultReturn: TimeInterval) throws {
+        removeZoomClips(zooms, defaultReturn: defaultReturn)
+        for id in screens {
+            self = try ProjectTimelineEditing.removingScreenMotion(id: id, from: self, defaultReturn: defaultReturn)
+        }
+        for id in cameras {
+            self = try ProjectTimelineEditing.removingCameraMotion(id: id, from: self, defaultReturn: defaultReturn)
+        }
+    }
+}
