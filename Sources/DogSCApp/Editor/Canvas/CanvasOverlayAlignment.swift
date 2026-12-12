@@ -133,6 +133,7 @@ struct CanvasGapMarks: View {
             }
             mark(x.gaps, vertical: false)
             mark(y.gaps, vertical: true)
+            context.stroke(path, with: .color(.black.opacity(0.48)), lineWidth: 3)
             context.stroke(path, with: .color(EditorTheme.mediaAccent), lineWidth: 1.5)
         }
         .allowsHitTesting(false)

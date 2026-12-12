@@ -185,7 +185,7 @@ struct EditorSoftRaisedButtonStyle: ButtonStyle {
                 .background {
                     if isPrimary {
                         Capsule()
-                            .fill(EditorTheme.platinumGradient)
+                            .fill(EditorTheme.platinumAccent)
                             .overlay {
                                 Capsule().inset(by: 0.5).strokeBorder(
                                     LinearGradient(colors: [EditorTheme.onAccent.opacity(0.28), .clear],
@@ -194,7 +194,6 @@ struct EditorSoftRaisedButtonStyle: ButtonStyle {
                                 )
                             }
                             .overlay { Capsule().fill(EditorTheme.onAccent.opacity(pressed ? 0.16 : hovered ? 0.06 : 0)) }
-                            .shadow(color: EditorTheme.accentGlow.opacity(hovered ? 1 : 0.55), radius: hovered ? 12 : 7, y: 3)
                     } else {
                         Capsule()
                             .fill(EditorTheme.chrome(pressed ? EditorStateWash.pressed + 0.05 : hovered ? EditorStateWash.hover + 0.05 : 0.05))

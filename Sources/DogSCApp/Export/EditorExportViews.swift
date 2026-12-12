@@ -597,7 +597,7 @@ struct ExportSheet: View {
 
     private func outputKindCard(_ kind: ExportOutputKind, title: String, detail: String, icon: AppLineIcon.Kind) -> some View {
         let selected = selectedOutputKind == kind
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: EditorInterfaceRadius.card, style: .continuous)
         return Button {
             selectedOutputKind = kind
         } label: {
@@ -609,21 +609,21 @@ struct ExportSheet: View {
                 .font(.appUI(size: 13.5, weight: .medium))
                 .foregroundStyle(EditorTheme.primaryText)
                 Text(appLocalized(detail))
-                    .font(.appUI(size: 12))
+                    .font(EditorTypography.controlLabel)
                     .foregroundStyle(EditorTheme.tertiaryText)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 12).padding(.vertical, 10)
+            .padding(.horizontal, EditorInterfaceSpacing.tileInset).padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(selected ? EditorTheme.accent.opacity(0.12) : .clear, in: shape)
-            .overlay(shape.strokeBorder(selected ? EditorTheme.accent : EditorTheme.chrome(0.075),
+            .overlay(shape.strokeBorder(selected ? EditorTheme.accent : EditorTheme.hairline,
                                         lineWidth: selected ? 1.5 : 1))
             .contentShape(shape)
         }
-        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 10))
+        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.card))
         .appButtonKeyboardFocus(in: shape)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .animation(SpringMotion.micro, value: selected)
+        .animation(SpringMotion.standard, value: selected)
     }
 
     private var fileNameField: some View {
@@ -751,11 +751,12 @@ struct ExportSheet: View {
                         .trim(from: 0, to: progress)
                         .stroke(EditorTheme.accent, style: StrokeStyle(lineWidth: 5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
-                        .animation(.linear(duration: 0.18), value: progress)
+                        .animation(SpringMotion.progress, value: progress)
                     Text("\(percent)%")
                         .font(.appUI(size: 17, weight: .semibold))
                         .monospacedDigit()
                         .contentTransition(.numericText())
+                        .animation(SpringMotion.snappy, value: percent)
                 }
                 .padding(2.5)
                 .frame(width: 76, height: 76)

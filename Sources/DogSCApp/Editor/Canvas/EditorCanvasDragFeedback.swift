@@ -280,10 +280,14 @@ extension CanvasPreview {
             path.move(to: start)
             path.addLine(to: end)
         }
-        .stroke(
-            EditorTheme.mediaAccent.opacity(0.88),
-            style: StrokeStyle(lineWidth: 1, dash: [3, 3])
-        )
+        .stroke(.black.opacity(0.46), style: StrokeStyle(lineWidth: 2.5, dash: [3, 3]))
+        .overlay {
+            Path { path in
+                path.move(to: start)
+                path.addLine(to: end)
+            }
+            .stroke(EditorTheme.mediaAccent, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        }
         .frame(width: canvasSize.width, height: canvasSize.height)
     }
 

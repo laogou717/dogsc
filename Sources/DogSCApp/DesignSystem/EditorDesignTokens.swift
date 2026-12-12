@@ -20,33 +20,10 @@ public enum EditorTheme {
         light: NSColor(calibratedRed: 1.000, green: 1.000, blue: 1.000, alpha: 1),
         dark: NSColor(calibratedRed: 0.176, green: 0.176, blue: 0.169, alpha: 1)
     )
-    public static let cardElevated = adaptive(
-        light: NSColor(calibratedRed: 1.000, green: 1.000, blue: 1.000, alpha: 1),
-        dark: NSColor(calibratedRed: 0.176, green: 0.176, blue: 0.169, alpha: 1)
-    )
-    static let cardTop = adaptive(
-        light: NSColor(calibratedRed: 0.980, green: 0.980, blue: 0.976, alpha: 1),
-        dark: NSColor(calibratedRed: 0.137, green: 0.137, blue: 0.133, alpha: 1)
-    )
-    static let cardBottom = adaptive(
-        light: NSColor(calibratedRed: 0.980, green: 0.980, blue: 0.976, alpha: 1),
-        dark: NSColor(calibratedRed: 0.137, green: 0.137, blue: 0.133, alpha: 1)
-    )
-    static let chromeBar = adaptive(
-        light: NSColor(calibratedRed: 0.980, green: 0.980, blue: 0.976, alpha: 1),
-        dark: NSColor(calibratedRed: 0.137, green: 0.137, blue: 0.133, alpha: 1)
-    )
-    /// The stage the canvas stands on.
-    static let stage = adaptive(
-        light: NSColor(calibratedRed: 0.949, green: 0.949, blue: 0.941, alpha: 1),
-        dark: NSColor(calibratedRed: 0.106, green: 0.106, blue: 0.102, alpha: 1)
-    )
-    static var cardGradient: LinearGradient {
-        LinearGradient(colors: [cardTop, cardBottom], startPoint: .top, endPoint: .bottom)
-    }
-    static let stageLight = Color.clear
-    static let stageVignette = Color.clear
-    static let accentGlow = Color.clear
+    public static let cardElevated = panelRaised
+    static let chromeBar = panelSurface
+    static let stage = backgroundDeep
+
     /// The one accent: export, the playhead, keyboard focus.
     public static let accent = adaptive(
         light: NSColor(calibratedRed: 0.769, green: 0.388, blue: 0.247, alpha: 1),
@@ -62,16 +39,9 @@ public enum EditorTheme {
         light: NSColor(calibratedRed: 0.110, green: 0.110, blue: 0.106, alpha: 1),
         dark: NSColor(calibratedRed: 0.925, green: 0.925, blue: 0.914, alpha: 1)
     )
-    static let platinumAccentDeep = platinumAccent
-    static var platinumGradient: LinearGradient {
-        LinearGradient(colors: [platinumAccent, platinumAccent], startPoint: .top, endPoint: .bottom)
-    }
     static let timelineZoomAccent = EditorConsole.Track.zoom.stroke
     public static let mediaAccent = Color(red: 0.945, green: 0.945, blue: 0.937)
-    public static let platinumMuted = adaptive(
-        light: NSColor(calibratedRed: 0.408, green: 0.404, blue: 0.392, alpha: 1),
-        dark: NSColor(calibratedRed: 0.639, green: 0.635, blue: 0.620, alpha: 1)
-    )
+    public static let platinumMuted = secondaryText
     /// Foreground on ink-filled controls.
     public static let onAccent = adaptive(
         light: NSColor(calibratedRed: 0.980, green: 0.980, blue: 0.976, alpha: 1),
@@ -104,7 +74,6 @@ public enum EditorTheme {
         light: NSColor(calibratedRed: 0.408, green: 0.404, blue: 0.392, alpha: 1),
         dark: NSColor(calibratedRed: 0.639, green: 0.635, blue: 0.620, alpha: 1)
     )
-    public static let topHighlight = Color.clear
     static let sliderRail = chrome(0.08)
     static let sliderInk = adaptive(
         light: NSColor(calibratedRed: 0.110, green: 0.110, blue: 0.106, alpha: 1),
@@ -130,17 +99,16 @@ public enum EditorTheme {
         light: NSColor(calibratedRed: 0.000, green: 0.000, blue: 0.000, alpha: 0.06),
         dark: NSColor(calibratedRed: 0.000, green: 0.000, blue: 0.000, alpha: 0.3)
     )
-    static let primaryText = adaptive(
-        light: NSColor(calibratedRed: 0.110, green: 0.110, blue: 0.106, alpha: 1),
-        dark: NSColor(calibratedRed: 0.925, green: 0.925, blue: 0.914, alpha: 1)
-    )
+    static let primaryText = platinumAccent
+    // Define the smaller type in sRGB so its contrast stays predictable
+    // across Aqua/Graphite and both panel elevations.
     static let secondaryText = adaptive(
-        light: NSColor(calibratedRed: 0.408, green: 0.404, blue: 0.392, alpha: 1),
-        dark: NSColor(calibratedRed: 0.639, green: 0.635, blue: 0.620, alpha: 1)
+        light: NSColor(srgbRed: 0.345, green: 0.341, blue: 0.332, alpha: 1),
+        dark: NSColor(srgbRed: 0.745, green: 0.741, blue: 0.725, alpha: 1)
     )
     static let tertiaryText = adaptive(
-        light: NSColor(calibratedRed: 0.600, green: 0.596, blue: 0.580, alpha: 1),
-        dark: NSColor(calibratedRed: 0.459, green: 0.455, blue: 0.443, alpha: 1)
+        light: NSColor(srgbRed: 0.435, green: 0.431, blue: 0.419, alpha: 1),
+        dark: NSColor(srgbRed: 0.651, green: 0.647, blue: 0.635, alpha: 1)
     )
     static let destructiveText = adaptive(
         light: NSColor(calibratedRed: 0.706, green: 0.251, blue: 0.173, alpha: 1),
@@ -149,10 +117,7 @@ public enum EditorTheme {
 
     /// Ink for chrome at an opacity: warm, never pure black or white.
     public static func chrome(_ opacity: Double = 1) -> Color {
-        adaptive(
-            light: NSColor(calibratedRed: 0.110, green: 0.110, blue: 0.106, alpha: 1),
-            dark: NSColor(calibratedRed: 0.925, green: 0.925, blue: 0.914, alpha: 1)
-        ).opacity(opacity)
+        primaryText.opacity(opacity)
     }
 
     private static func adaptive(light: NSColor, dark: NSColor) -> Color {
@@ -204,6 +169,7 @@ enum EditorInterfaceRadius {
     static let compact: CGFloat = 6
     static let control: CGFloat = 6
     static let group: CGFloat = 10
+    static let row: CGFloat = 8
     static let card: CGFloat = 10
     static let floating: CGFloat = 10
     /// Settings-style tiles holding a group of controls.
@@ -244,6 +210,8 @@ public enum SpringMotion {
     public static var emphasis: Animation? {
         reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.16)
     }
+    /// Continuous export progress is visual only and follows the latest sample.
+    static var progress: Animation? { reducesMotion ? nil : .linear(duration: 0.16) }
     /// Inspector navigation. Keep geometry monotonic during quick reversals.
     public static var panel: Animation? {
         reducesMotion ? nil : .timingCurve(0.22, 0.72, 0.12, 1, duration: 0.175)
@@ -284,7 +252,6 @@ struct EditorRaisedThumb<S: InsettableShape>: View {
     let shape: S
     var fill: Color = EditorTheme.segmentThumb
     var elevated = true
-    var usesAccent = true
 
     var body: some View {
         // One raised plate for every current choice: segmented thumbs, tile

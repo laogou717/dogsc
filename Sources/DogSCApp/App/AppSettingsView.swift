@@ -74,6 +74,8 @@ struct AppSettingsView: View {
     private var recordingFrameRate = OutputFrameRate.fps60.rawValue
     @AppStorage(AppPreferences.recordingHidesDesktopIconsKey)
     private var recordingHidesDesktopIcons = false
+    @Namespace private var sidebarSelection
+    @AppStorage(RecorderCountdown.preference) private var recordingCountdown = false
     @AppStorage(AppPreferences.recordingHidesDockKey)
     private var recordingHidesDock = false
     @AppStorage(AppPreferences.appearancePreferenceKey)
@@ -118,9 +120,10 @@ struct AppSettingsView: View {
                 .padding(.top, 28)
                 .padding(.bottom, 30)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .id(navigation.selectedSection)
-                .transition(.opacity)
             }
+            .id(navigation.selectedSection)
+            .transition(.opacity)
+            .animation(SpringMotion.fade, value: navigation.selectedSection)
             .scrollIndicators(.automatic)
             .background(EditorTheme.panelSurface)
         }
@@ -177,12 +180,14 @@ struct AppSettingsView: View {
         .frame(width: 200)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(EditorTheme.backgroundDeep)
+        .animation(SpringMotion.panel, value: navigation.selectedSection)
     }
 
     private func sidebarItem(_ section: AppSettingsSection) -> some View {
         SettingsSidebarRow(
             section: section,
             selected: navigation.selectedSection == section,
+            selection: sidebarSelection,
             showsAlertDot: section == .permissions && !requiredPermissionsReady
         ) {
             if navigation.selectedSection != section {
@@ -321,6 +326,10 @@ struct AppSettingsView: View {
             SettingsRow("录制帧率") {
                 AppSegmentedChoice(options: [OutputFrameRate.fps30.rawValue, OutputFrameRate.fps60.rawValue],
                                    selection: $recordingFrameRate, label: { "\($0)" }, optionMinWidth: 64)
+            }
+            SettingsRow("开录前倒计时 3 秒") {
+                EditorToggle(isOn: $recordingCountdown)
+                    .accessibilityLabel(appLocalized("开录前倒计时 3 秒"))
             }
             SettingsRow("隐藏桌面图标", detail: "录制时自动隐藏") {
                 EditorToggle(isOn: $recordingHidesDesktopIcons)
@@ -477,13 +486,14 @@ struct AppSettingsView: View {
 private struct SettingsSidebarRow: View {
     let section: AppSettingsSection
     let selected: Bool
+    let selection: Namespace.ID
     let showsAlertDot: Bool
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         let hovered = isHovered && !selected
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: EditorInterfaceRadius.row, style: .continuous)
         Button(action: action) {
             HStack(spacing: 9) {
                 Group {
@@ -505,13 +515,20 @@ private struct SettingsSidebarRow: View {
             .foregroundStyle(selected || hovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
             .padding(.horizontal, 9)
             .frame(height: 32)
-            .background(shape.fill(EditorTheme.chrome(selected ? 0.08 : hovered ? 0.045 : 0)))
+            .background {
+                if selected {
+                    EditorRaisedThumb(shape: shape)
+                        .matchedGeometryEffect(id: "settings-page", in: selection)
+                } else {
+                    shape.fill(EditorTheme.chrome(hovered ? EditorStateWash.hover : 0))
+                        .animation(SpringMotion.micro, value: hovered)
+                }
+            }
             .contentShape(shape)
         }
         .buttonStyle(.plain)
         .appButtonKeyboardFocus(in: shape)
         .onHover { isHovered = $0 }
-        .animation(SpringMotion.micro, value: hovered)
         .accessibilityLabel(section.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("settings.section.\(section.rawValue)")

@@ -104,7 +104,7 @@ struct EditorLibraryPanel: View, Equatable {
                         .transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: isDropTargeted)
+            .animation(SpringMotion.standard, value: isDropTargeted)
         }
         .background(EditorTheme.panelSurface)
         // One drop target for the whole panel: on the AI page files become
@@ -144,7 +144,7 @@ struct EditorLibraryPanel: View, Equatable {
     private func pageLayer<Content: View>(_ item: Page, @ViewBuilder content: () -> Content) -> some View {
         if visitedPages.contains(item) || item == page {
             content()
-                .opacity(item == page ? 1 : 0)
+                .animation(SpringMotion.fade) { content in content.opacity(item == page ? 1 : 0) }
                 .allowsHitTesting(item == page)
                 .accessibilityHidden(item != page)
                 .onAppear { visitedPages.insert(item) }
@@ -186,8 +186,7 @@ struct EditorLibraryPanel: View, Equatable {
         .padding(.leading, 6)
         .padding(.trailing, 6)
         .frame(height: 40)
-        // Only the underline glides; page content switches instantly.
-        .animation(SpringMotion.snappy, value: pageRaw)
+        .animation(SpringMotion.panel, value: pageRaw)
     }
 
     private func importIntoBin(_ urls: [URL]) {
@@ -1657,7 +1656,7 @@ private struct EditorHoverStateContainer<Content: View>: View {
         content(isHovered)
             .onHover { inside in
                 if animated {
-                    withAnimation(.easeOut(duration: 0.12)) { isHovered = inside }
+                    withAnimation(SpringMotion.micro) { isHovered = inside }
                 } else {
                     isHovered = inside
                 }
