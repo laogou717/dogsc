@@ -1338,30 +1338,35 @@ final class AgentBridgeServer {
         return try settingsJSON()
     }
 
+    static func specialistGuide(for topic: String) -> String? {
+        let lower = topic.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // A product question can name a specialist feature without asking for edits.
+        let help = ["使用说明", "怎么", "如何", "在哪", "哪里", "快捷键", "面板", "按钮", "菜单",
+                    "how ", "where ", "manual", "shortcut", "panel", "menu"]
+        if help.contains(where: lower.contains) { return nil }
+        if ["口播", "speech", "停顿", "去废话", "剪辑规范"].contains(where: lower.contains) {
+            return "Skill-SpeechCut"
+        }
+        if ["字幕", "subtitle", "caption"].contains(where: lower.contains) { return "Skill-Subtitles" }
+        if ["包装", "动效", "音效", "模板", "motion", "packaging", "sound"].contains(where: lower.contains) {
+            return "Skill-MotionPackaging"
+        }
+        return nil
+    }
+
     /// The app's own manual and on-demand specialist skill sub-guides.
     static func appHelp(topic: String?) -> [String: Any] {
         func readResource(_ name: String) -> String? {
             Bundle.main.url(forResource: name, withExtension: "md", subdirectory: "Agent")
                 .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
         }
-        let guide = readResource("DogSC-Guide") ?? ""
-        guard let rawTopic = topic?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTopic.isEmpty else {
-            return ["guide": guide, "specialistTopics": ["口播剪辑", "字幕", "动效包装"]]
-        }
-        let lower = rawTopic.lowercased()
-        let specialistResource: String?
-        if lower.contains("口播") || lower.contains("speech") || lower.contains("停顿") || lower.contains("去废话") || lower.contains("剪辑规范") {
-            specialistResource = "Skill-SpeechCut"
-        } else if lower.contains("字幕") || lower.contains("subtitle") || lower.contains("caption") {
-            specialistResource = "Skill-Subtitles"
-        } else if lower.contains("包装") || lower.contains("动效") || lower.contains("音效") || lower.contains("模板")
-                    || lower.contains("motion") || lower.contains("packaging") || lower.contains("sound") {
-            specialistResource = "Skill-MotionPackaging"
-        } else {
-            specialistResource = nil
-        }
-        if let name = specialistResource, let doc = readResource(name) {
+        let rawTopic = topic?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let name = specialistGuide(for: rawTopic), let doc = readResource(name) {
             return ["guide": doc, "source": "\(name).md"]
+        }
+        let guide = readResource("DogSC-Guide") ?? ""
+        guard !rawTopic.isEmpty else {
+            return ["guide": guide, "specialistTopics": ["口播剪辑", "字幕", "动效包装"]]
         }
         // Sections whose heading or text mention the topic, else the whole guide.
         let sections = guide.components(separatedBy: "\n## ").filter { $0.localizedCaseInsensitiveContains(rawTopic) }
@@ -1563,7 +1568,8 @@ final class AgentBridgeServer {
             let value = n.doubleValue
             return value.isFinite ? value : nil
         }
-        if method == "timeline.update" || method == "timeline.cut" || method == "timeline.remove" {
+        if ["timeline.update", "timeline.cut", "timeline.remove", "subtitles.updateText",
+            "subtitles.set", "subtitles.fromWords", "subtitles.alignToSpeech"].contains(method) {
             guard store.interaction == nil else {
                 throw BridgeError(message: "An edit is in progress. Wait for it to finish and read the timeline again.")
             }
@@ -2259,8 +2265,8 @@ final class AgentBridgeServer {
                   prepared.request.sourceSequence.withoutSceneStyles == store.project.timeline.sourceSequence.withoutSceneStyles else {
                 throw BridgeError(message: "Audio for the current cut is still preparing; try again once it is ready.")
             }
-            let sequence = store.project.timeline.sourceSequence
-            let originalCues = store.project.timeline.subtitleCues
+            let original = store.project
+            let originalCues = original.timeline.subtitleCues
             let speech: SpeechActivity
             if let cached = speechAnalysis,
                (try? speechContext(store: store, language: cached.context.language)) == cached.context {
@@ -2273,8 +2279,7 @@ final class AgentBridgeServer {
                                                   voiceOnly: true, progressHandler: nil).run()
                 speech = try await Task.detached(priority: .userInitiated) { try SpeechActivity.measure(url: url) }.value
             }
-            guard self.store === store, store.project.timeline.sourceSequence == sequence,
-                  store.project.timeline.subtitleCues == originalCues else {
+            guard self.store === store, store.interaction == nil, store.project == original else {
                 throw BridgeError(message: "The project or captions changed during speech analysis; nothing was written.")
             }
             let cues = Self.settled(originalCues, speech: speech)

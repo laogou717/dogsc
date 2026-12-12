@@ -1,5 +1,7 @@
 # DogSC 专项规范：字幕生成、断句与校对
 
+先读 `timeline_get` 和 `subtitles_get`，确认是新建、全量重做还是局部校对。工具支持时把读取时的 `revision` 一起提交。已有字幕只改字或译文时用 `subtitles_update_text`，无需重新转写。`subtitles_set_from_words` 和 `subtitles_set` 都会替换整条字幕轨，切勿只提交需要重分的几条。提交后核对 `uncoveredWords`、`gaps` 和相邻条目的时间，保留范围外的文案和译文。
+
 ## 一、生成新字幕
 
 1. **先识别后建轴**
