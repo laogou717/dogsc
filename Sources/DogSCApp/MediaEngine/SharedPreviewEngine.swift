@@ -502,21 +502,31 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         }
 
         let currentScreenSlice = renderTick?.sourceFrame?.screenSlice
-        if let renderTick, let screenOutput,
-           let decoded = decodedFrame(
-               output: screenOutput,
-               itemTime: renderTick.itemTime,
-               preferredTransform: renderTick.sourceFrame?.screenTransform ?? .identity,
-               allowCachedFrame: screenFrame != nil && screenFrameSegmentID == currentScreenSlice?.segmentID,
-               validSlice: currentScreenSlice
-           ) {
+        // An image's 1 fps movie is only a clock. Its first sample can arrive
+        // well after a fractional cut, so resolve the original before the
+        // slice ownership check, including on a paused seek.
+        let decoded: CIImage?
+        if let image = semanticScene.insertedImage {
+            decoded = ImageMediaFrameCache.shared.frame(at: assetURL(image.sourcePath), time: image.localTime)
+        } else if let renderTick, let screenOutput {
+            decoded = decodedFrame(
+                output: screenOutput,
+                itemTime: renderTick.itemTime,
+                preferredTransform: renderTick.sourceFrame?.screenTransform ?? .identity,
+                allowCachedFrame: screenFrame != nil && screenFrameSegmentID == currentScreenSlice?.segmentID,
+                validSlice: currentScreenSlice
+            )
+        } else {
+            decoded = nil
+        }
+        if let decoded {
+            if screenFrame !== decoded { contentRevision &+= 1 }
             screenFrame = decoded
             screenFrameSegmentID = currentScreenSlice?.segmentID
             screenFrameSourceID = currentScreenSlice?.sourceID
-            screenFrameIsInserted = currentScreenSlice?.media != nil
+            screenFrameIsInserted = semanticScene.insertedImage != nil || currentScreenSlice?.media != nil
             screenFrameCrop = renderPlan.scene.screen.sourceCrop
-            screenFrameGeneration = renderTick.mediaGeneration
-            contentRevision &+= 1
+            screenFrameGeneration = renderTick?.mediaGeneration
         }
         if renderTick?.cameraIsAvailable == true, renderTick?.sourceFrame?.usesPrimaryFrameForCamera != true,
            let renderTick,
@@ -548,7 +558,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         // controller intentionally releases its CIImage when playback starts;
         // retaining the CIImage here bridges that release to the decoder's
         // first resumed pixel without presenting an empty drawable.
-        if usesPausedFrame, let pausedScreenFrame,
+        if usesPausedFrame, semanticScene.insertedImage == nil || decoded == nil, let pausedScreenFrame,
            pausedScreenFrameSegmentID == currentScreenSlice?.segmentID {
             screenFrame = pausedScreenFrame
             screenFrameSegmentID = pausedScreenFrameSegmentID
@@ -681,9 +691,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
                 at: assetURL(sticker.relativePath), time: sticker.sourceTime)
         }
         resources.insertedMotion = insertedMotion?.image
-        resources.insertedImage = suppressScreenContent ? nil : semanticScene.insertedImage.flatMap {
-            ImageMediaFrameCache.shared.frame(at: assetURL($0.sourcePath), time: $0.localTime)
-        }
+        resources.insertedImage = semanticScene.insertedImage != nil && !suppressScreenContent ? screen : nil
         let signature = PreviewVisualSignature(
             plan: renderPlan,
             contentRevision: contentRevision,

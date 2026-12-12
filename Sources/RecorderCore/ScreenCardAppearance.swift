@@ -85,6 +85,20 @@ public enum ScreenAppearanceTarget: Hashable, Sendable {
     case segment(UUID)
 }
 
+private extension InsertedMedia {
+    // Imports, including those in saved projects, carry a factory card even
+    // when no one edited the clip. In framed mode that card must not replace
+    // the programme's stroke, corners, shadow or device frame. Authored
+    // segment styles take precedence separately, including a zero stroke.
+    static let defaultCard = ScreenCardAppearance()
+
+    var screenAppearanceOverride: ScreenCardAppearance? {
+        if usesFrameStyle, imagePath == nil, motionPath == nil, stillRole == nil,
+           screenAppearance == Self.defaultCard { return nil }
+        return screenAppearance
+    }
+}
+
 public extension RecorderProject {
     /// The single crop authority, shared by preview, export and the inspector.
     /// An occurrence that opted out of following its recording keeps its own
@@ -145,7 +159,7 @@ public extension RecorderProject {
             result.crop = .full
             if case let .edited(segments) = timeline.sourceSequence {
                 let media = segments.first { $0.id == id }?.media
-                media?.screenAppearance?.apply(to: &result)
+                media?.screenAppearanceOverride?.apply(to: &result)
                 if media?.imagePath != nil, media?.usesFrameStyle == false {
                     result.padding = 0
                 }
@@ -279,7 +293,7 @@ public extension RecorderProject {
         }
         var result = canvas
         if let inserted = segment?.media {
-            inserted.screenAppearance?.apply(to: &result)
+            inserted.screenAppearanceOverride?.apply(to: &result)
             result.crop = .full
             if !inserted.usesFrameStyle {
                 if inserted.imagePath != nil { result.padding = 0 }
