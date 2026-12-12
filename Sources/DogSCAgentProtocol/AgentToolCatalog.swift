@@ -331,8 +331,8 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "timeline_remove",
             method: "timeline.remove",
-            description: "Delete clips by id (zoom, 3D, highlight, overlay, audio, subtitle, video or main-track segment) in one undoable step. Ids come from timeline_get.",
-            properties: ["ids": .array(.string)],
+            description: "Delete clips by id (zoom, 3D, highlight, overlay, audio, subtitle, video or main-track segment) in one undoable step. Ids and optional revision come from timeline_get. A stale revision or missing id cancels the whole request.",
+            properties: ["ids": .array(.string), "revision": .string],
             required: ["ids"]
         ),
         AgentToolSpec(

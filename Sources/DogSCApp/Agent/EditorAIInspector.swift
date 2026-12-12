@@ -838,6 +838,7 @@ private struct MessageRow: View, @MainActor Equatable {
     let onDismiss: () -> Void
     let onAction: (AgentChatModel.Message.Action) -> Void
     @State private var showsDetail = false
+    @State private var showsRevertConflict = false
     @State private var stepsExpanded = false
     @State private var showAllStepGroups = false
     @State private var copied = false
@@ -1005,7 +1006,12 @@ private struct MessageRow: View, @MainActor Equatable {
                         .buttonStyle(AISmallButtonStyle(filled: true))
                     }
                     if canRevert {
-                        Button(appLocalized("撤销全部")) { chat.revert(message.id) }
+                        Button(appLocalized("撤销本轮")) { showsRevertConflict = !chat.revert(message.id) }
+                            .alert(appLocalized("未能撤销本轮修改"), isPresented: $showsRevertConflict) {
+                                Button(appLocalized("好"), role: .cancel) {}
+                            } message: {
+                                Text(appLocalized("当前编辑已保留。请结束正在进行的操作，或用 ⌘Z 按顺序撤销后续修改。"))
+                            }
                             .buttonStyle(AISmallButtonStyle(filled: false))
                             .disabled(isRunning)
                     }

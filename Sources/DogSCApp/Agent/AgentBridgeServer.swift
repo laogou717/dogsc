@@ -40,6 +40,11 @@ final class AgentBridgeServer {
         let value: CIImage
     }
     private weak var store: EditorStore?
+
+    init(store: EditorStore? = nil) {
+        self.store = store
+    }
+
     private var playback: EditorPlaybackController?
     private var outputDuration: () -> TimeInterval = { 0 }
     /// Length of the original recording, for main-track inserts.
@@ -56,9 +61,13 @@ final class AgentBridgeServer {
     var stepHandler: ((AgentChatModel.Step) -> Void)?
     /// Long work in progress: (title, 0…1, detail such as "63 / 241 帧").
     var progressHandler: ((String, Double, String?) -> Void)?
-    /// The full project before each AI turn (bounded LRU), so result cards can
-    /// undo timeline AND whole-project settings edits cleanly.
-    private var turnSnapshots: [UUID: RecorderProject] = [:]
+    // Compare the current project only when the user clicks Undo. Rendering the
+    // conversation should never hash or traverse an entire timeline per card.
+    private struct TurnSnapshot {
+        let before: RecorderProject
+        let after: RecorderProject
+    }
+    private var turnSnapshots: [UUID: TurnSnapshot] = [:]
     private var turnSnapshotOrder: [UUID] = []
     private static let maxTurnSnapshots = 20
     private var turnStart: RecorderProject?
@@ -142,30 +151,24 @@ final class AgentBridgeServer {
         }
         currentTurn = turn
         turnStart = store?.project
-        if let turn, let start = turnStart {
-            turnSnapshots[turn] = start
-            turnSnapshotOrder.removeAll { $0 == turn }
-            turnSnapshotOrder.append(turn)
-            while turnSnapshotOrder.count > Self.maxTurnSnapshots {
-                let oldest = turnSnapshotOrder.removeFirst()
-                turnSnapshots.removeValue(forKey: oldest)
-            }
-        }
         store?.beginAgentUndoBatch(actionName: appLocalized("AI 编辑"))
     }
 
     /// Ends the turn's undo group and describes what it changed.
     @discardableResult
     func endUndoBatch() -> [AgentChatModel.Change] {
+        let hasAgentEdit = store?.agentBatchHasEdits == true
+        let canRestore = store?.canRestoreAgentBatch == true
         store?.endAgentUndoBatch()
-        let finishedTurn = currentTurn
         defer { turnStart = nil; currentTurn = nil }
-        guard let before = turnStart, let after = store?.project, before != after else {
-            if let finishedTurn {
-                turnSnapshots[finishedTurn] = nil
-                turnSnapshotOrder.removeAll { $0 == finishedTurn }
+        guard hasAgentEdit, let before = turnStart, let after = store?.project, before != after else { return [] }
+        if canRestore, let turn = currentTurn {
+            turnSnapshots[turn] = TurnSnapshot(before: before, after: after)
+            turnSnapshotOrder.removeAll { $0 == turn }
+            turnSnapshotOrder.append(turn)
+            while turnSnapshotOrder.count > Self.maxTurnSnapshots {
+                turnSnapshots.removeValue(forKey: turnSnapshotOrder.removeFirst())
             }
-            return []
         }
         return Self.changes(from: before, to: after)
     }
@@ -174,11 +177,11 @@ final class AgentBridgeServer {
         store != nil && turnSnapshots[turn] != nil
     }
 
-    /// Restores the full project (timeline + settings) from before a turn.
     func revert(turn: UUID) -> Bool {
-        guard let store, let snapshot = turnSnapshots[turn] else { return false }
+        guard turnStart == nil, let store, store.interaction == nil,
+              let snapshot = turnSnapshots[turn], store.project == snapshot.after else { return false }
         do {
-            try store.replaceProject(with: snapshot, actionName: appLocalized("撤销 AI 修改"))
+            try store.replaceProject(with: snapshot.before, actionName: appLocalized("撤销 AI 修改"))
             turnSnapshots[turn] = nil
             turnSnapshotOrder.removeAll { $0 == turn }
             return true
@@ -1065,8 +1068,7 @@ final class AgentBridgeServer {
             try await worker.value
         } onCancel: { worker.cancel() }
         try Task.checkCancellation()
-        guard self.store === store, store.project.timeline == original.timeline, recordingDurations() == full,
-              store.project.motion.defaultZoomTransitionDuration == original.motion.defaultZoomTransitionDuration else {
+        guard self.store === store, store.interaction == nil, store.project == original, recordingDurations() == full else {
             throw BridgeError(message: "The project changed while preparing cuts; nothing was written. Read the current timeline again.")
         }
         if let context = analyzedContext, try speechContext(store: store, language: context.language) != context {
@@ -1133,7 +1135,9 @@ final class AgentBridgeServer {
                 removed += 1
             }
         }
-        guard removed > 0 else { throw BridgeError(message: "None of those ids are on the timeline (see timeline.get).") }
+        guard removed == wanted.count else {
+            throw BridgeError(message: "Some clips are missing or unavailable. Nothing was removed. Read timeline_get again.")
+        }
         if removedVisual { t.organizeVisualLayers() }
         try store.replaceTimeline(with: t, actionName: "AI 删除片段")
         return ["removed": removed]
@@ -1558,6 +1562,16 @@ final class AgentBridgeServer {
             guard let n = p[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
             let value = n.doubleValue
             return value.isFinite ? value : nil
+        }
+        if method == "timeline.update" || method == "timeline.cut" || method == "timeline.remove" {
+            guard store.interaction == nil else {
+                throw BridgeError(message: "An edit is in progress. Wait for it to finish and read the timeline again.")
+            }
+            if let value = p["revision"] {
+                guard let revision = value as? String, revision == (try AgentTimelineAccess.revision(store.project)) else {
+                    throw BridgeError(message: "Stale or invalid revision. Nothing changed. Read the timeline again before editing.")
+                }
+            }
         }
         switch method {
         case "methods":
@@ -2004,11 +2018,6 @@ final class AgentBridgeServer {
             }
             return try AgentTimelineAccess.inspect(project: store.project, durations: recordingDurations(), ids: ids)
         case "timeline.update":
-            if let value = p["revision"] {
-                guard let revision = value as? String, revision == (try AgentTimelineAccess.revision(store.project)) else {
-                    throw BridgeError(message: "The supplied project revision is invalid or stale; nothing was changed.")
-                }
-            }
             guard let changes = p["changes"] as? [[String: Any]] else { throw BridgeError(message: "changes [{id,patch}] is required.") }
             let original = store.project
             var videoEnds: [String: Double] = [:]
@@ -2021,7 +2030,7 @@ final class AgentBridgeServer {
                     if videoEnds[path] == nil { videoEnds[path] = try await OverlayVideoSource.end(of: ProjectFiles.url(path)) }
                 }
             }
-            guard store.project == original else { throw RecordingImportError.changed }
+            guard self.store === store, store.interaction == nil, store.project == original else { throw RecordingImportError.changed }
             let next = try AgentTimelineAccess.updated(project: original, changes: changes, durations: recordingDurations(), videoFileEnds: videoEnds)
             try store.replaceTimeline(with: next, actionName: appLocalized("AI 编辑"))
             let ids = Set(changes.compactMap { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) })
@@ -2044,12 +2053,7 @@ final class AgentBridgeServer {
             try store.replaceTimeline(with: t, actionName: appLocalized("添加贴图"))
             return ["id": clip.id.uuidString, "value": try AgentTimelineAccess.object(clip)] as [String: Any]
         case "timeline.cut":
-            if let value = p["revision"] {
-                guard let revision = value as? String, revision == (try AgentTimelineAccess.revision(store.project)) else {
-                    throw BridgeError(message: "The supplied project revision is invalid or stale; nothing was changed.")
-                }
-            }
-            if p["analysisId"] != nil || p["wordRanges"] != nil || p["pauses"] != nil { return try await cutAnalyzedSpeech(p) }
+            if p["analysisId"] != nil || p["wordRanges"] != nil || p["pauses"] != nil || p["pauseGroups"] != nil { return try await cutAnalyzedSpeech(p) }
             return try await cutRanges(p["ranges"] as? [[String: Any]] ?? [])
         case "timeline.remove":
             guard let rawIDs = p["ids"] as? [String], !rawIDs.isEmpty else {

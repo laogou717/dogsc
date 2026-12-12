@@ -2375,7 +2375,9 @@
 "继续处理…" = "Working…";
 "已撤销这些修改" = "These changes were undone";
 "预览" = "Preview";
-"撤销全部" = "Undo All";
+"撤销本轮" = "Undo This Turn";
+"未能撤销本轮修改" = "Couldn’t Undo This Turn";
+"当前编辑已保留。请结束正在进行的操作，或用 ⌘Z 按顺序撤销后续修改。" = "Your edits are preserved. Finish the current operation or use ⌘Z to undo later edits in order.";
 "没有完成这次请求" = "The request didn’t finish";
 "重新登录 Codex" = "Sign In to Codex Again";
 "定位" = "Show";

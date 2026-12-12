@@ -1300,11 +1300,12 @@ final class AgentChatModel: ObservableObject {
     }
 
     /// Puts the project back to how it was before the turn's edits.
-    func revert(_ messageID: UUID) {
+    func revert(_ messageID: UUID) -> Bool {
         guard let index = messages.firstIndex(where: { $0.id == messageID }),
               let turn = messages[index].turn,
-              AgentBridgeServer.shared.revert(turn: turn) else { return }
+              !isRunning, AgentBridgeServer.shared.revert(turn: turn) else { return false }
         messages[index].reverted = true
+        return true
     }
 
     func canRevert(_ message: Message) -> Bool {

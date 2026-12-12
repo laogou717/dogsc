@@ -445,6 +445,8 @@ final class EditorStore: ObservableObject {
     }
 
     private struct AgentUndoBatchState {
+        var hasAgentEdit = false
+        var hasOtherEdit = false
         var project: RecorderProject
         var selection: EditorSelection?
         let actionName: String
@@ -456,6 +458,12 @@ final class EditorStore: ObservableObject {
     /// (`Self.isAgentMutation == true`) into one undo step while keeping manual
     /// user edits and undo/redo independent.
     private var agentUndoBatch: AgentUndoBatchState?
+
+    /// A result card may restore a full snapshot only for an uninterrupted agent turn.
+    var agentBatchHasEdits: Bool { agentUndoBatch?.hasAgentEdit == true }
+    var canRestoreAgentBatch: Bool {
+        agentBatchHasEdits && agentUndoBatch?.hasOtherEdit == false && interaction == nil && undoBatchStart == nil
+    }
 
     var hasPendingAgentUndoChanges: Bool {
         guard let batch = agentUndoBatch else { return false }
@@ -642,6 +650,13 @@ final class EditorStore: ObservableObject {
         // End the preview transaction before publishing the persisted snapshot,
         // so observers can never render a new project through an old draft.
         endInteraction()
+        if agentUndoBatch != nil {
+            if Self.isAgentMutation && undoManager?.isUndoing != true && undoManager?.isRedoing != true {
+                agentUndoBatch?.hasAgentEdit = true
+            } else {
+                agentUndoBatch?.hasOtherEdit = true
+            }
+        }
         document.replace(with: nextProject)
         if restoresSelection {
             selection = restoredSelection
