@@ -1,40 +1,8 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Parameter row (formerly a knob)
-
-/// The former rotary control, now the inspector's one parameter row: label,
-/// rail and an editable value. The name and call sites stay so every page
-/// that used a knob picks up the same grammar.
-struct EditorTransactionalKnob: View {
-    @ObservedObject var editorStore: EditorStore
-    let title: String
-    var label: String? = nil
-    let value: Binding<Double>
-    let range: ClosedRange<Double>
-    let commandScope: EditorInteractionCommandScope
-    var format: EditorSliderValueFormat = .decimal2
-    var accessibilityTitle: String? = nil
-    let onError: (String) -> Void
-
-    var body: some View {
-        EditorTransactionalSliderRow(
-            editorStore: editorStore,
-            title: label ?? title,
-            value: value,
-            range: range,
-            commandScope: commandScope,
-            format: format,
-            accessibilityTitle: accessibilityTitle ?? title,
-            style: .slim,
-            showsCanvasValue: true,
-            onError: onError
-        )
-    }
-}
-
 /// Related parameters stacked as rows.
-struct EditorKnobRow<Content: View>: View {
+struct EditorParameterGroup<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -71,7 +39,6 @@ struct EditorMixerStrip: View {
                 commandScope: commandScope,
                 format: .percent,
                 accessibilityTitle: String(format: appLocalized("%@音量"), appLocalized(title)),
-                style: .slim,
                 onError: onError
             )
             .disabled(muted)

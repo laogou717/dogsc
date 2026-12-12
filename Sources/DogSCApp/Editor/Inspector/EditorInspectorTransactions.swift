@@ -249,14 +249,6 @@ struct EditorSliderRowLayout: Layout {
     }
 }
 
-/// How a slider row draws its parameter. A bar suits a quantity that reads as
-/// an extent (a duration, a size, an opacity); the slim rail stays for expert
-/// tuning rows where only the number matters.
-enum EditorSliderRowStyle {
-    case bar
-    case slim
-}
-
 struct EditorTransactionalSliderRow: View {
     @ObservedObject var editorStore: EditorStore
     let title: String
@@ -265,7 +257,6 @@ struct EditorTransactionalSliderRow: View {
     let commandScope: EditorInteractionCommandScope
     var format: EditorSliderValueFormat = .decimal2
     var accessibilityTitle: String? = nil
-    var style: EditorSliderRowStyle = .bar
     var showsCanvasValue = false
     @State private var readoutID = UUID()
     let onError: (String) -> Void
@@ -276,8 +267,7 @@ struct EditorTransactionalSliderRow: View {
     private var parameterTitle: String { accessibilityTitle ?? title }
 
     var body: some View {
-        // One parameter grammar everywhere: label, rail, editable value.
-        slimBody
+        parameterRow
             .onChange(of: showsCanvasValue && isSliderEditing ? format.text(for: value.wrappedValue) : nil) { _, text in
                 editorStore.canvasParameter.display(owner: readoutID, title: parameterTitle, text: text)
             }
@@ -286,8 +276,7 @@ struct EditorTransactionalSliderRow: View {
             }
     }
 
-    /// The quiet rail with the number at the right, for expert tuning rows.
-    private var slimBody: some View {
+    private var parameterRow: some View {
         EditorSliderRowLayout {
             Text(appLocalized(title))
                 .font(.appUI(size: 13))

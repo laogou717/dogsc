@@ -1213,20 +1213,22 @@ struct EditorInspectorView: View, Equatable {
         let target = screenAppearanceTarget
         let canvas = editorStore.previewProject.screenCanvas(for: target)
         return EditorInspectorSection("画面与外观") {
-            EditorKnobRow {
-                knob(
+            EditorParameterGroup {
+                sliderRow(
                     "画布边距", label: "边距",
                     value: canvasBinding(\.padding, actionName: "调整画布边距"),
-                    range: 0...360, format: .points
+                    range: 0...360, format: .points,
+                    showsCanvasValue: true
                 )
                 if canvas.screenFrame == .none {
-                    knob(
+                    sliderRow(
                         "画面圆角", label: "圆角",
                         value: screenAppearanceBinding(\.cornerRadius, target: target, actionName: "调整画面圆角"),
-                        range: 0...160, interactionScope: .project, format: .points
+                        range: 0...160, interactionScope: .project, format: .points,
+                        showsCanvasValue: true
                     )
                 } else {
-                    knob(
+                    sliderRow(
                         "内容圆角", label: "圆角",
                         value: screenFrameRadiusBinding(
                             \.screenFrameContentCornerRadius,
@@ -1234,18 +1236,21 @@ struct EditorInspectorView: View, Equatable {
                             target: target,
                             actionName: "调整样机内容圆角"
                         ),
-                        range: 0...160, interactionScope: .project, format: .points
+                        range: 0...160, interactionScope: .project, format: .points,
+                        showsCanvasValue: true
                     )
                 }
-                knob(
+                sliderRow(
                     "外描边", label: "描边",
                     value: screenAppearanceBinding(\.borderWidth, target: target, actionName: "调整屏幕描边"),
-                    range: 0...40, interactionScope: .project, format: .points
+                    range: 0...40, interactionScope: .project, format: .points,
+                    showsCanvasValue: true
                 )
-                knob(
+                sliderRow(
                     "阴影强度", label: "阴影",
                     value: screenAppearanceBinding(\.shadowStrength, target: target, actionName: "调整屏幕阴影"),
-                    range: 0...1, interactionScope: .project, format: .percent
+                    range: 0...1, interactionScope: .project, format: .percent,
+                    showsCanvasValue: true
                 )
             }
             if canvas.borderWidth > 0 {
@@ -1285,21 +1290,23 @@ struct EditorInspectorView: View, Equatable {
                     .id(target)
 
                 if canvas.screenFrame != .none {
-                    EditorKnobRow {
-                        knob(
+                    EditorParameterGroup {
+                        sliderRow(
                             "框体比例",
                             value: screenAppearanceBinding(\.screenFrameScale, target: target, actionName: "调整屏幕样机大小"),
-                            range: 0.6...1.6, interactionScope: .project, format: .multiplier
+                            range: 0.6...1.6, interactionScope: .project, format: .multiplier,
+                            showsCanvasValue: true
                         )
                         if canvas.screenFrame.isWindowFrame
                             || canvas.screenFrame.isBrowserFrame {
-                            knob(
+                            sliderRow(
                                 "顶栏高度",
                                 value: screenAppearanceBinding(\.screenFrameToolbarScale, target: target, actionName: "调整样机顶栏高度"),
-                                range: 0.65...1.6, interactionScope: .project, format: .multiplier
+                                range: 0.65...1.6, interactionScope: .project, format: .multiplier,
+                                showsCanvasValue: true
                             )
                         }
-                        knob(
+                        sliderRow(
                             "框体外圆角", label: "外圆角",
                             value: screenFrameRadiusBinding(
                                 \.screenFrameOuterCornerRadius,
@@ -1308,7 +1315,8 @@ struct EditorInspectorView: View, Equatable {
                                 target: target,
                                 actionName: "调整样机外圆角"
                             ),
-                            range: 0...160, interactionScope: .project, format: .points
+                            range: 0...160, interactionScope: .project, format: .points,
+                            showsCanvasValue: true
                         )
                     }
                     .padding(.top, 6)
@@ -2114,24 +2122,27 @@ struct EditorInspectorView: View, Equatable {
                         playbackTime: playbackTime,
                         onError: onError
                     )
-                    EditorKnobRow {
-                        knob(
+                    EditorParameterGroup {
+                        sliderRow(
                             animation.paceMode == .slowPush ? "终点比例" : "放大比例",
                             label: animation.paceMode == .slowPush ? "终点" : "放大",
                             value: zoomAnimationDoubleBinding(index, keyPath: \.scale),
-                            range: 1...6, format: .multiplier
+                            range: 1...6, format: .multiplier,
+                            showsCanvasValue: true
                         )
                         if animation.paceMode == .hold {
-                            knob(
+                            sliderRow(
                                 "进入时长", label: "进入",
                                 value: zoomAnimationTransitionDurationBinding(index, entering: true),
-                                range: 0...3, format: .seconds
+                                range: 0...3, format: .seconds,
+                                showsCanvasValue: true
                             )
                         }
-                        knob(
+                        sliderRow(
                             "退出时长", label: "退出",
                             value: zoomAnimationTransitionDurationBinding(index, entering: false),
-                            range: 0...3, format: .seconds
+                            range: 0...3, format: .seconds,
+                            showsCanvasValue: true
                         )
                     }
                     .padding(.top, 4)

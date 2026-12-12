@@ -166,24 +166,21 @@ extension EditorInspectorView {
                                     value: motionBinding(\.cursorSpringMass, actionName: "调整光标弹簧质量"),
                                     range: 0.2...8,
                                     interactionScope: .motion,
-                                    format: .decimal1,
-                                    style: .slim
+                                    format: .decimal1
                                 )
                                 sliderRow(
                                     "光标刚度",
                                     value: motionBinding(\.cursorSpringStiffness, actionName: "调整光标弹簧刚度"),
                                     range: 40...1_200,
                                     interactionScope: .motion,
-                                    format: .points,
-                                    style: .slim
+                                    format: .points
                                 )
                                 sliderRow(
                                     "光标阻尼",
                                     value: motionBinding(\.cursorSpringDamping, actionName: "调整光标弹簧阻尼"),
                                     range: 4...220,
                                     interactionScope: .motion,
-                                    format: .points,
-                                    style: .slim
+                                    format: .points
                                 )
                             }
                         }
@@ -316,28 +313,32 @@ extension EditorInspectorView {
 
                 EditorInspectorSection("外观") {
                     if showsShape {
-                        EditorKnobRow {
-                            knob(
+                        EditorParameterGroup {
+                            sliderRow(
                                 "摄像头大小", label: "大小",
                                 value: cameraBinding(\.size, actionName: "调整摄像头大小"),
-                                range: 0.05...0.8, format: .percent
+                                range: 0.05...0.8, format: .percent,
+                                showsCanvasValue: true
                             )
                             if editorStore.sceneEditingPreviewProject.camera.shape != .circle {
-                                knob(
+                                sliderRow(
                                     "圆角程度", label: "圆角",
                                     value: cameraBinding(\.roundness, actionName: "调整摄像头圆角"),
-                                    range: 0...1, format: .percent
+                                    range: 0...1, format: .percent,
+                                    showsCanvasValue: true
                                 )
                             }
-                            knob(
+                            sliderRow(
                                 "摄像头描边", label: "描边",
                                 value: cameraBinding(\.borderWidth, actionName: "调整摄像头描边"),
-                                range: 0...18, format: .points
+                                range: 0...18, format: .points,
+                                showsCanvasValue: true
                             )
-                            knob(
+                            sliderRow(
                                 "摄像头阴影", label: "阴影",
                                 value: cameraBinding(\.shadowStrength, actionName: "调整摄像头阴影"),
-                                range: 0...1, format: .percent
+                                range: 0...1, format: .percent,
+                                showsCanvasValue: true
                             )
                         }
                     }
@@ -984,45 +985,24 @@ extension EditorInspectorView {
         )
     }
 
-    /// One rotary control. `title` names the undo step; `label` is the short
-    /// caption under the knob.
-    func knob(
+    func sliderRow(
         _ title: String,
         label: String? = nil,
         value: Binding<Double>,
         range: ClosedRange<Double>,
         interactionScope: EditorInteractionCommandScope? = nil,
-        format: EditorSliderValueFormat = .decimal2
+        format: EditorSliderValueFormat = .decimal2,
+        showsCanvasValue: Bool = false
     ) -> some View {
-        EditorTransactionalKnob(
+        EditorTransactionalSliderRow(
             editorStore: editorStore,
-            title: title,
-            label: label,
+            title: label ?? title,
             value: value,
             range: range,
             commandScope: interactionScope ?? inferredContinuousCommandScope,
             format: format,
-            onError: onError
-        )
-    }
-
-    func sliderRow(
-        _ title: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        interactionScope: EditorInteractionCommandScope? = nil,
-        format: EditorSliderValueFormat = .decimal2,
-        style: EditorSliderRowStyle = .bar
-    ) -> some View {
-        let commandScope = interactionScope ?? inferredContinuousCommandScope
-        return EditorTransactionalSliderRow(
-            editorStore: editorStore,
-            title: title,
-            value: value,
-            range: range,
-            commandScope: commandScope,
-            format: format,
-            style: style,
+            accessibilityTitle: title,
+            showsCanvasValue: showsCanvasValue,
             onError: onError
         )
     }

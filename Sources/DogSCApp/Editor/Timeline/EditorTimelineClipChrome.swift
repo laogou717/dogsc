@@ -19,13 +19,6 @@ enum EditorTimelineClipEmphasis: Equatable {
         return .idle
     }
 
-    var handleOpacity: Double {
-        switch self {
-        case .idle: 0
-        case .hovered, .selected, .editing: 1
-        }
-    }
-
     /// Track-colour wash for effect clips (light appearance).
     var trackLightFillOpacity: Double {
         switch self {
@@ -55,9 +48,6 @@ enum EditorTimelineClipEmphasis: Equatable {
         case .editing: 0.07
         }
     }
-
-    var showsHandles: Bool { self != .idle }
-
 }
 
 extension EditorConsolePalette {
