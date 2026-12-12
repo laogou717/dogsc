@@ -135,6 +135,11 @@ struct AppSettingsView: View {
         .onChange(of: appearancePreference) { _, _ in
             AppPreferences.applyAppearancePreferenceToOpenWindows()
         }
+        .onChange(of: recordingHidesDesktopIcons) { _, _ in WindowCoordinator.refreshRecordingSurfaceDefaults() }
+        .onChange(of: recordingHidesDock) { _, _ in WindowCoordinator.refreshRecordingSurfaceDefaults() }
+        .onChange(of: recordingCameraPreviewVisible) { _, _ in
+            NotificationCenter.default.post(name: .recordingCameraPreviewVisibilityDidChange, object: nil)
+        }
         .onChange(of: recordingCameraPreviewShape) { _, _ in
             NotificationCenter.default.post(
                 name: .recordingCameraPreviewShapeDidChange,
@@ -257,7 +262,7 @@ struct AppSettingsView: View {
             SettingsRow("导出到") {
                 SettingsPathControl(url: exportFolder, action: chooseExportFolder)
             }
-            SettingsRow("默认分辨率") {
+            SettingsRow("默认分辨率", detail: "用于新录制的项目") {
                 SettingsMenu(resolutionTitle(exportDefaultResolution)) {
                     ForEach(CanvasResolution.allCases) { resolution in
                         Button(resolutionTitle(resolution)) { exportDefaultResolution = resolution }

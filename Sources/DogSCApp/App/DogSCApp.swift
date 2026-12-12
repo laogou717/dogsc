@@ -657,6 +657,11 @@ enum WindowCoordinator {
         model?.openProjectPicker()
     }
 
+    static func refreshRecordingSurfaceDefaults() {
+        guard let model, model.phase == .setup else { return }
+        model.applyRecordingSurfaceDefaults()
+    }
+
     static func setDefaultSystemAudioRecordingEnabled(_ enabled: Bool) {
         if let model {
             model.setDefaultSystemAudioRecordingEnabled(enabled)

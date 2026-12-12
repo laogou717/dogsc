@@ -658,3 +658,26 @@ enum AppPreferences {
         defaults.removeObject(forKey: editorWindowFilledKey)
     }
 }
+
+/// Read defaults at the boundary of a new take. Loaded projects keep their
+/// exact export contract, including resolutions chosen in the editor.
+struct RecordingDefaults {
+    let hidesDesktopFiles: Bool
+    let hidesDock: Bool
+    let showsCameraPreview: Bool
+    let exportResolution: CanvasResolution?
+
+    init(_ defaults: UserDefaults = .standard) {
+        hidesDesktopFiles = defaults.bool(forKey: AppPreferences.recordingHidesDesktopIconsKey)
+        hidesDock = defaults.bool(forKey: AppPreferences.recordingHidesDockKey)
+        showsCameraPreview = defaults.object(forKey: AppPreferences.recordingCameraPreviewVisibleKey) as? Bool ?? true
+        exportResolution = defaults.string(forKey: AppPreferences.exportDefaultResolutionKey)
+            .flatMap(CanvasResolution.init(rawValue:))
+    }
+
+    func applying(to settings: ExportSettings) -> ExportSettings {
+        var next = settings
+        if let exportResolution { next.resolution = exportResolution }
+        return next
+    }
+}

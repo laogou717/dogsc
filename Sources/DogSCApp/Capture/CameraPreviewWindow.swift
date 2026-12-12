@@ -150,8 +150,12 @@ final class ImmediateCameraPreviewFrameSink: @unchecked Sendable {
     }
 }
 
+extension Notification.Name {
+    static let recordingCameraPreviewVisibilityDidChange = Notification.Name("DogSC.recordingCameraPreviewVisibilityDidChange")
+}
+
 @MainActor
-final class CameraPreviewWindowController {
+final class CameraPreviewWindowController: NSObject {
     let frameSink = ImmediateCameraPreviewFrameSink()
     private var panel: CameraPreviewPanel?
     private var presentationGeneration = 0
@@ -164,21 +168,38 @@ final class CameraPreviewWindowController {
     }
     private var sourceAspectRatio: CGFloat?
     private var sourcePixelSize: CGSize?
-    private var shapeObserver: NSObjectProtocol?
+    private enum Request { case hidden, connecting(String), live }
+    private var request: Request = .hidden
+    private var previewEnabled = RecordingDefaults().showsCameraPreview
 
-    init() {
-        shapeObserver = NotificationCenter.default.addObserver(
-            forName: .recordingCameraPreviewShapeDidChange,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.applyPreferredShapeToPanel()
-            }
+    override init() {
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(shapeChanged),
+            name: .recordingCameraPreviewShapeDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged),
+            name: .recordingCameraPreviewVisibilityDidChange, object: nil)
+    }
+
+    @objc private func shapeChanged() { applyPreferredShapeToPanel() }
+
+    @objc private func visibilityChanged() {
+        previewEnabled = RecordingDefaults().showsCameraPreview
+        guard previewEnabled else {
+            // Stop rendering the floating sink only. Studio, settings and the
+            // actual recording share the camera session and must stay live.
+            suspendPanel()
+            return
+        }
+        switch request {
+        case .hidden: break
+        case let .connecting(name): showConnecting(deviceName: name)
+        case .live: showPreview()
         }
     }
 
     func showConnecting(deviceName: String) {
+        request = .connecting(deviceName)
+        guard previewEnabled else { return }
         presentationGeneration += 1
         let panel = preparedPanel()
         (panel.contentView as? CameraPreviewSurface)?.showConnecting(
@@ -188,6 +209,8 @@ final class CameraPreviewWindowController {
     }
 
     func showPreview() {
+        request = .live
+        guard previewEnabled else { return }
         presentationGeneration += 1
         let panel = preparedPanel()
         (panel.contentView as? CameraPreviewSurface)?.showPreview()
@@ -195,6 +218,8 @@ final class CameraPreviewWindowController {
     }
 
     func showDisconnected(deviceName: String) {
+        request = .hidden
+        guard previewEnabled else { return }
         presentationGeneration += 1
         let generation = presentationGeneration
         let panel = preparedPanel()
@@ -209,6 +234,11 @@ final class CameraPreviewWindowController {
     }
 
     func hide() {
+        request = .hidden
+        suspendPanel()
+    }
+
+    private func suspendPanel() {
         presentationGeneration += 1
         (panel?.contentView as? CameraPreviewSurface)?.suspendPreview()
         panel?.orderOut(nil)
@@ -230,6 +260,7 @@ final class CameraPreviewWindowController {
     /// IOSurface even after the panel is ordered out, which keeps unnecessary
     /// CoreMedia/VideoToolbox state alive throughout an editor session.
     func releaseResources() {
+        request = .hidden
         presentationGeneration += 1
         guard let panel else {
             frameSink.attach(nil)

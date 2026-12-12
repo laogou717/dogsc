@@ -14,6 +14,12 @@ private let projectOpenLogger = Logger(
 )
 
 extension AppModel {
+    func applyRecordingSurfaceDefaults() {
+        guard purpose == .recording else { return }
+        let defaults = RecordingDefaults()
+        captureSetup.setSurfaceVisibility(hidesDesktopFiles: defaults.hidesDesktopFiles, hidesDock: defaults.hidesDock)
+    }
+
     func updateSurfaceVisibility(
         hidesDesktopFiles: Bool? = nil,
         hidesDock: Bool? = nil
@@ -21,6 +27,11 @@ extension AppModel {
         // The preparation popover edits the next recording's configuration.
         // Persist it even when no stream exists; only the live filter update
         // below depends on an active display/area recording.
+        if phase == .setup {
+            let defaults = UserDefaults.standard
+            if let hidesDesktopFiles { defaults.set(hidesDesktopFiles, forKey: AppPreferences.recordingHidesDesktopIconsKey) }
+            if let hidesDock { defaults.set(hidesDock, forKey: AppPreferences.recordingHidesDockKey) }
+        }
         let previous = configuration
         captureSetup.setSurfaceVisibility(
             hidesDesktopFiles: hidesDesktopFiles,
@@ -319,6 +330,7 @@ extension AppModel {
         // editor-only suspension. This avoids retaining device observers while
         // editing without showing stale choices on return to setup.
         captureDeviceLifecycle.start()
+        applyRecordingSurfaceDefaults()
         applySavedSystemAudioPreference()
         applySavedMicrophonePreferenceForSetup(clearingError: false)
         if configuration.recordsCamera,

@@ -3366,3 +3366,4 @@
 "30 帧节省空间，60 帧适合快速运动" = "30 fps saves space. Use 60 fps for fast motion.";
 "窗口录制节省空间" = "Smaller Window Recordings";
 "仅用于 HEVC 单窗口录制。保持分辨率和帧率，压缩更强，细节可能略有损失。" = "For single-window HEVC recordings. Stronger compression keeps resolution and frame rate but may soften fine details.";
+"用于新录制的项目" = "Applies to new recordings";

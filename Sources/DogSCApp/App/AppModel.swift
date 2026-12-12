@@ -304,6 +304,7 @@ final class AppModel: ObservableObject {
         self.purpose = purpose
         self.workspace = workspace
         self.captureSetup = captureSetup ?? CaptureSetupController()
+        if purpose == .recording { applyRecordingSurfaceDefaults() }
         workspace.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &workspaceSubscriptions)
@@ -394,6 +395,7 @@ final class AppModel: ObservableObject {
     func startRecording() {
         guard purpose == .recording, phase == .setup else { return }
         cancelPendingRecordingRestart()
+        applyRecordingSurfaceDefaults()
         defer {
             if phase == .setup && !cameraStudioIsPresented { captureSetup.recordingStartDidNotProceed() }
         }
@@ -534,6 +536,7 @@ final class AppModel: ObservableObject {
                 recorderTransitionStage = .creatingProject
                 let recordingCreatedAt = Date()
                 project.createdAt = recordingCreatedAt
+                project.exportSettings = RecordingDefaults().applying(to: project.exportSettings)
                 project.recordingMarkers = []
                 project.capture = plan.configuration
                 project.title = RecordingProjectNaming.title(
