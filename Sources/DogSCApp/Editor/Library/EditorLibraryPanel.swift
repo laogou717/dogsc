@@ -6,10 +6,7 @@ import RecorderCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// EDT-054: the left library — a working media browser, not a second
-/// inspector. A compact header (text tabs with a thin sliding underline,
-/// import and collapse on the panel itself), and the whole panel accepts
-/// dropped files. Pages swap with a short crossfade.
+/// The left library keeps each page's scroll position and draft after its first visit.
 struct EditorLibraryPanel: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         MainActor.assumeIsolated {
@@ -45,7 +42,8 @@ struct EditorLibraryPanel: View, Equatable {
     @AppStorage(EditorLibraryPanel.pageKey) private var pageRaw = Page.media.rawValue
     @State private var isDropTargeted = false
     @State private var visitedPages: Set<Page> = []
-    @Namespace private var underline
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
 
     private var page: Page {
         // "文本" was this page's earlier stored name.
@@ -57,9 +55,6 @@ struct EditorLibraryPanel: View, Equatable {
             header
             Rectangle().fill(EditorTheme.hairline).frame(height: 1)
             ZStack {
-                // EDT-061: pages stay alive in one stack and only fade and
-                // shift a little; nothing is rebuilt or resized, so the swap
-                // cannot tear. A page is created the first time it is shown.
                 pageLayer(.media) {
                     VStack(spacing: 0) {
                         GeometryReader { viewport in
@@ -68,7 +63,7 @@ struct EditorLibraryPanel: View, Equatable {
                                                recordingSources: editorStore.project.sources,
                                                recordingSequence: editorStore.project.timeline.sourceSequence,
                                                mediaRevealID: editorStore.mediaRevealID,
-                                               minimumHeight: page == .media ? max(viewport.size.height - 24, 0) : 0,
+                                               minimumHeight: max(viewport.size.height - 24, 0),
                                                isActive: page == .media,
                                                onImport: importFiles)
                                 .equatable()
@@ -104,6 +99,7 @@ struct EditorLibraryPanel: View, Equatable {
                         .transition(.opacity)
                 }
             }
+            .clipped()
             .animation(SpringMotion.standard, value: isDropTargeted)
         }
         .background(EditorTheme.panelSurface)
@@ -140,42 +136,72 @@ struct EditorLibraryPanel: View, Equatable {
         }
     }
 
-    @ViewBuilder
     private func pageLayer<Content: View>(_ item: Page, @ViewBuilder content: () -> Content) -> some View {
-        if visitedPages.contains(item) || item == page {
-            content()
-                .animation(SpringMotion.fade) { content in content.opacity(item == page ? 1 : 0) }
-                .allowsHitTesting(item == page)
-                .accessibilityHidden(item != page)
-                .onAppear { visitedPages.insert(item) }
-        }
+        let active = item == page
+        let precedes = Page.allCases.prefix { $0 != page }.contains(item)
+        let shift: CGFloat = precedes == (layoutDirection == .leftToRight) ? -12 : 12
+        // Keep the animated viewport in the hierarchy even before the first visit.
+        // Only the page inside it is lazy. Never animate the grid or scroll layout.
+        return Color.clear
+            .overlay(alignment: .topLeading) {
+                if active || visitedPages.contains(item) {
+                    content()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .transition(.identity)
+                        .onAppear { visitedPages.insert(item) }
+                }
+            }
+            .animation(reduceMotion ? nil : LibraryPageMotion.animation) { layer in
+                layer.modifier(LibraryPageMotion(visibility: active ? 1 : 0,
+                                                 shift: active || reduceMotion ? 0 : shift))
+            }
+            .allowsHitTesting(active)
+            .accessibilityHidden(!active)
     }
 
     private var header: some View {
         HStack(spacing: 2) {
-            ForEach(Page.allCases) { item in
-                LibraryTabButton(title: appLocalized(item.rawValue), selected: item == page, underline: underline) {
-                    pageRaw = item.rawValue
-                }
-            }
-            Spacer(minLength: 0)
-            if page == .media {
-                Button(action: importFiles) {
-                    EditorToolbarControlSurface(accessibilityTitle: "导入素材") {
-                        // Drops its word before anything else is squeezed.
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 5) {
-                                AppLineIcon(kind: .plus, size: 12)
-                                Text("导入").lineLimit(1).fixedSize()
-                            }
-                            AppLineIcon(kind: .plus, size: 12)
-                        }
-                        .contentShape(Rectangle())
+            HStack(spacing: 2) {
+                ForEach(Page.allCases) { item in
+                    LibraryTabButton(title: appLocalized(item.rawValue), selected: item == page) {
+                        if item != page { pageRaw = item.rawValue }
                     }
                 }
-                .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
-                .help(appLocalized("导入素材"))
             }
+            .backgroundPreferenceValue(LibraryTabBounds.self) { anchor in
+                GeometryReader { proxy in
+                    if let anchor {
+                        let rect = proxy[anchor]
+                        RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
+                            .fill(EditorTheme.selectionWash)
+                            .frame(width: rect.width, height: 28)
+                            .position(x: rect.midX, y: rect.midY)
+                            .animation(reduceMotion ? nil : SpringMotion.panel, value: page)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            Spacer(minLength: 0)
+            Button(action: importFiles) {
+                EditorToolbarControlSurface(accessibilityTitle: "导入素材") {
+                    // Drops its word before anything else is squeezed.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 5) {
+                            AppLineIcon(kind: .plus, size: 12)
+                            Text("导入").lineLimit(1).fixedSize()
+                        }
+                        AppLineIcon(kind: .plus, size: 12)
+                    }
+                    .contentShape(Rectangle())
+                }
+            }
+            .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
+            .help(appLocalized("导入素材"))
+            .opacity(page == .media ? 1 : 0)
+            .animation(reduceMotion ? nil : SpringMotion.fade, value: page == .media)
+            .allowsHitTesting(page == .media)
+            .accessibilityHidden(page != .media)
+            .disabled(page != .media)
             Button(action: onCollapse) {
                 EditorToolbarIconSurface(systemName: "sidebar.left")
             }
@@ -186,7 +212,6 @@ struct EditorLibraryPanel: View, Equatable {
         .padding(.leading, 6)
         .padding(.trailing, 6)
         .frame(height: 40)
-        .animation(SpringMotion.panel, value: pageRaw)
     }
 
     private func importIntoBin(_ urls: [URL]) {
@@ -1486,19 +1511,48 @@ private struct EditorLibraryRemovalNotice: View {
     }
 }
 
+/// Drive both properties from the same sample, including when a click reverses
+/// an unfinished transition. Ease through the panel colour so two text-heavy
+/// pages are never both at half strength.
+private struct LibraryPageMotion: ViewModifier, Animatable {
+    static let animation = Animation.timingCurve(0.25, 0.18, 0.2, 1, duration: 0.175)
+    var visibility: Double
+    var shift: CGFloat
+
+    nonisolated var animatableData: AnimatablePair<Double, CGFloat> {
+        get { .init(visibility, shift) }
+        set { visibility = newValue.first; shift = newValue.second }
+    }
+
+    func body(content: Content) -> some View {
+        // These are already interpolated. A second implicit opacity animation
+        // would keep chasing the previous frame after the slide has finished.
+        content.animation(nil) { layer in
+            layer.offset(x: shift).opacity(visibility * visibility)
+        }
+    }
+}
+
+// One persistent highlight follows the selected button's actual localized bounds.
+private struct LibraryTabBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
 /// A library tab: the whole tab (not just its word) is the target, with a
 /// soft hover wash so it is obvious what a click will hit.
 private struct LibraryTabButton: View {
     let title: String
     let selected: Bool
-    let underline: Namespace.ID
     let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.appUI(size: 14, weight: selected ? .semibold : .regular))
+                .font(.appUI(size: 14, weight: .medium))
                 // A narrow panel must never stack a two-character tab name
                 // vertically; the row gives up its own labels instead.
                 .lineLimit(1)
@@ -1508,13 +1562,14 @@ private struct LibraryTabButton: View {
                 .frame(height: 40)
                 .background(
                     RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                        .fill(selected ? EditorTheme.selectionWash : hovered ? EditorTheme.chrome(EditorStateWash.hover) : .clear)
-                        .matchedGeometryEffect(id: selected ? "underline" : "hover-\(title)", in: underline)
+                        .fill(hovered && !selected ? EditorTheme.chrome(EditorStateWash.hover) : .clear)
                         .padding(.vertical, 6)
                 )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .anchorPreference(key: LibraryTabBounds.self, value: .bounds) { selected ? $0 : nil }
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .onHover { inside in hovered = inside }
         .animation(SpringMotion.micro, value: hovered)
     }

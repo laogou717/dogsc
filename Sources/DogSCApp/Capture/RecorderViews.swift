@@ -416,7 +416,6 @@ private struct TakeIndicatorMotion: ViewModifier {
 struct RecorderTakeKey: View {
     let stopping: Bool
     @State private var hovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         let side: CGFloat = stopping ? 36 : 38
         let plate = RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous)
@@ -428,9 +427,6 @@ struct RecorderTakeKey: View {
                 RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                     .fill(.white).frame(width: 12, height: 12)
             } else {
-                Circle().strokeBorder(.white.opacity(hovered ? 0.95 : 0.58), lineWidth: 1.4)
-                    .frame(width: 22, height: 22)
-                    .scaleEffect(hovered && !reduced ? 1.1 : 1)
                 Circle().fill(.white).frame(width: 12, height: 12)
                     .modifier(TakeIndicatorMotion())
             }
