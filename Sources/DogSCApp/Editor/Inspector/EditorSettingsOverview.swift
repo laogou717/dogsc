@@ -88,7 +88,6 @@ struct EditorSettingsOverviewRow: Identifiable {
 struct EditorSettingsOverview: View {
     let rows: [EditorSettingsOverviewRow]
     var separateGlobalSettings = false
-    var navigationTitles: Namespace.ID?
     let open: (EditorSettingsPage) -> Void
 
     private static let groups: [[EditorSettingsPage]] = [
@@ -118,7 +117,7 @@ struct EditorSettingsOverview: View {
                 VStack(spacing: 1) {
                     ForEach(group, id: \.self) { page in
                         if let row = rows.first(where: { $0.page == page }) {
-                            EditorSettingsOverviewRowView(row: row, navigationTitles: navigationTitles) { open(page) }
+                            EditorSettingsOverviewRowView(row: row) { open(page) }
                         }
                     }
                 }
@@ -127,25 +126,8 @@ struct EditorSettingsOverview: View {
     }
 }
 
-/// Only the title travels to its destination. Its button, value, chevron
-/// and hit target remain in the scroll view.
-struct SettingsTitleMotion: ViewModifier {
-    let page: EditorSettingsPage
-    let namespace: Namespace.ID?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        if let namespace, !reduceMotion {
-            content.matchedGeometryEffect(id: page, in: namespace, properties: .position, anchor: .leading)
-        } else {
-            content
-        }
-    }
-}
-
 private struct EditorSettingsOverviewRowView: View {
     let row: EditorSettingsOverviewRow
-    let navigationTitles: Namespace.ID?
     @State private var hovered = false
     let action: () -> Void
 
@@ -155,7 +137,6 @@ private struct EditorSettingsOverviewRowView: View {
                 AppLineIcon(kind: row.page.icon, size: 16)
                     .foregroundStyle(EditorTheme.secondaryText)
                 Text(appLocalized(row.page.title))
-                    .modifier(SettingsTitleMotion(page: row.page, namespace: navigationTitles))
                     .font(.appUI(size: 13.5))
                     .foregroundStyle(row.isAvailable ? EditorTheme.primaryText : EditorTheme.tertiaryText)
                 Spacer(minLength: 8)

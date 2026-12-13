@@ -10,16 +10,14 @@ struct EditorAIInspector: View {
     @ObservedObject private var chat = AgentChatModel.shared
 
     var body: some View {
-        Group {
-            if chat.provider == nil {
+        let setup = chat.provider == nil
+        AppPageSwap(id: setup, from: setup ? .leading : .trailing) {
+            if setup {
                 AgentSetupView(chat: chat)
-                    .transition(.opacity)
             } else {
                 AgentConversationView(chat: chat)
-                    .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: chat.provider == nil)
     }
 }
 

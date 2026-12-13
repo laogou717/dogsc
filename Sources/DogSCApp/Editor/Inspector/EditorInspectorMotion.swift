@@ -1,22 +1,6 @@
 import Observation
 import SwiftUI
 
-// MARK: - Page arrival
-
-extension AnyTransition {
-    /// Only the scrollable controls travel. The title and edit scope stay
-    /// anchored, and reversing navigation doesn't leave two readable pages.
-    static func editorSubpage(returning: Bool, reduceMotion: Bool) -> AnyTransition {
-        guard !reduceMotion, !SpringMotion.reducesMotion else { return .identity }
-        let shift: CGFloat = returning ? -10 : 14
-        return .asymmetric(
-            insertion: .offset(x: shift).combined(with: .opacity)
-                .animation(SpringMotion.panel ?? .linear(duration: 0)),
-            removal: .opacity.animation(.easeOut(duration: 0.065))
-        )
-    }
-}
-
 // MARK: - Live readout on the canvas
 
 /// While a knob, slider or curve node is being moved, the canvas itself says

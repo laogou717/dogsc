@@ -42,7 +42,13 @@ enum AppSettingsSection: String, CaseIterable, Identifiable {
 
 @MainActor
 final class AppSettingsNavigation: ObservableObject {
-    @Published var selectedSection = AppSettingsSection.general
+    private(set) var entryEdge = Edge.bottom
+    @Published var selectedSection = AppSettingsSection.general {
+        didSet {
+            guard oldValue != selectedSection else { return }
+            entryEdge = editorSwapEdge(from: oldValue, to: selectedSection, in: AppSettingsSection.allCases, vertical: true)
+        }
+    }
 }
 
 /// The settings window: categories on the left, one setting per row on the
@@ -74,7 +80,7 @@ struct AppSettingsView: View {
     private var recordingFrameRate = OutputFrameRate.fps60.rawValue
     @AppStorage(AppPreferences.recordingHidesDesktopIconsKey)
     private var recordingHidesDesktopIcons = false
-    @Namespace private var sidebarSelection
+    @State private var scrollPositions = AppScrollPositionMemory<AppSettingsSection>()
     @AppStorage(RecorderCountdown.preference) private var recordingCountdown = false
     @AppStorage(AppPreferences.recordingHidesDockKey)
     private var recordingHidesDock = false
@@ -112,19 +118,19 @@ struct AppSettingsView: View {
         HStack(spacing: 0) {
             sidebar
             Rectangle().fill(EditorTheme.chrome(0.075)).frame(width: 1)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    pageContent(for: navigation.selectedSection)
+            let section = navigation.selectedSection
+            AppPageSwap(id: section, from: navigation.entryEdge) {
+                AppKeyboardFocusScrollView(savedPosition: scrollPositions.position(for: section)) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        pageContent(for: section)
+                    }
+                    .padding(.horizontal, 34)
+                    .padding(.top, 28)
+                    .padding(.bottom, 30)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 34)
-                .padding(.top, 28)
-                .padding(.bottom, 30)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .scrollIndicators(.automatic)
             }
-            .id(navigation.selectedSection)
-            .transition(.opacity)
-            .animation(SpringMotion.fade, value: navigation.selectedSection)
-            .scrollIndicators(.automatic)
             .background(EditorTheme.panelSurface)
         }
         .frame(width: AppSettingsWindowController.contentWidth, height: contentHeight)
@@ -159,7 +165,6 @@ struct AppSettingsView: View {
         }
         .onChange(of: navigation.selectedSection) { _, section in
             if section == .permissions { refreshPermissionStates() }
-            if section == .recording { refreshMicrophones() }
         }
         .onReceive(
             NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
@@ -180,19 +185,20 @@ struct AppSettingsView: View {
             Spacer(minLength: 0)
             sidebarItem(.about)
         }
+        .appSelectionIndicator(navigation.selectedSection) {
+            EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: EditorInterfaceRadius.row, style: .continuous))
+        }
         .padding(.horizontal, 10)
         .padding(.bottom, 12)
         .frame(width: 200)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(EditorTheme.backgroundDeep)
-        .animation(SpringMotion.panel, value: navigation.selectedSection)
     }
 
     private func sidebarItem(_ section: AppSettingsSection) -> some View {
         SettingsSidebarRow(
             section: section,
             selected: navigation.selectedSection == section,
-            selection: sidebarSelection,
             showsAlertDot: section == .permissions && !requiredPermissionsReady
         ) {
             if navigation.selectedSection != section {
@@ -345,7 +351,10 @@ struct AppSettingsView: View {
                     .accessibilityLabel(appLocalized("隐藏程序坞"))
             }
         }
-        .onAppear(perform: refreshMicrophones)
+        .task {
+            let snapshot = await CaptureDeviceCatalog.snapshotForUI()
+            if !Task.isCancelled { microphones = snapshot.microphones }
+        }
     }
 
     @ViewBuilder
@@ -382,12 +391,6 @@ struct AppSettingsView: View {
             SettingsPermissionItem(title: "麦克风", detail: "录下你的声音", icon: .microphone, required: false,
                                    status: status(for: microphonePermission), pane: "Privacy_Microphone"),
         ]
-    }
-
-    private func refreshMicrophones() {
-        Task { @MainActor in
-            microphones = await CaptureDeviceCatalog.snapshotForUI().microphones
-        }
     }
 
     /// Remembers the chosen microphone and turns it on for new recordings.
@@ -491,7 +494,6 @@ struct AppSettingsView: View {
 private struct SettingsSidebarRow: View {
     let section: AppSettingsSection
     let selected: Bool
-    let selection: Namespace.ID
     let showsAlertDot: Bool
     let action: () -> Void
     @State private var isHovered = false
@@ -510,7 +512,7 @@ private struct SettingsSidebarRow: View {
                 }
                 .frame(width: 16, height: 16)
                 Text(section.label)
-                    .font(.appUI(size: 13.5, weight: selected ? .medium : .regular))
+                    .font(.appUI(size: 13.5, weight: .medium))
                 Spacer(minLength: 0)
                 if showsAlertDot {
                     Circle().fill(EditorTheme.destructiveText).frame(width: 6, height: 6)
@@ -521,17 +523,13 @@ private struct SettingsSidebarRow: View {
             .padding(.horizontal, 9)
             .frame(height: 32)
             .background {
-                if selected {
-                    EditorRaisedThumb(shape: shape)
-                        .matchedGeometryEffect(id: "settings-page", in: selection)
-                } else {
-                    shape.fill(EditorTheme.chrome(hovered ? EditorStateWash.hover : 0))
-                        .animation(SpringMotion.micro, value: hovered)
-                }
+                shape.fill(EditorTheme.chrome(hovered ? EditorStateWash.hover : 0))
+                    .animation(SpringMotion.micro, value: hovered)
             }
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .appSelectionAnchor(selected)
         .appButtonKeyboardFocus(in: shape)
         .onHover { isHovered = $0 }
         .accessibilityLabel(section.label)

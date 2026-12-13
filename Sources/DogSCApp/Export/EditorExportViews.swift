@@ -137,22 +137,20 @@ struct ExportSheet: View {
             HStack(alignment: .top, spacing: 22) {
                 previewColumn
                     .frame(maxWidth: .infinity, alignment: .topLeading)
-                Group {
+                // The preview and footer keep the same geometry throughout a job.
+                AppPageSwap(id: phase, from: phase == .options ? .leading : .trailing) {
                     switch phase {
                     case .options:
-                        // Keep the sheet at its video-options size when the audio rows disappear.
                         ScrollView {
                             optionsColumn
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .scrollBounceBehavior(.basedOnSize)
-                        .frame(height: 420)
                     case .running: runningColumn
                     case .done: doneColumn
                     }
                 }
-                .frame(width: 300)
-                .frame(minHeight: 270)
+                .frame(width: 300, height: 420)
             }
             .padding(.horizontal, 22)
             .padding(.top, 16)
@@ -485,6 +483,13 @@ struct ExportSheet: View {
                     outputKindCard(.audio, title: "仅声音", detail: "剪辑后的混音 · M4A", icon: .waveform)
                 }
             }
+            outputDetails
+                .appContentReveal(on: selectedOutputKind)
+        }
+    }
+
+    private var outputDetails: some View {
+        VStack(alignment: .leading, spacing: 14) {
             if selectedOutputKind == .video {
                 option("分辨率") {
                     AppSegmentedChoice(
@@ -494,7 +499,6 @@ struct ExportSheet: View {
                         optionMinWidth: nil, fillsWidth: true
                     )
                 }
-                .transition(.opacity)
                 HStack(alignment: .top, spacing: 10) {
                     compactOption("帧率", note: outputFrameRate == .fps60 ? "更流畅" : "更小") {
                         AppSegmentedChoice(
@@ -513,7 +517,6 @@ struct ExportSheet: View {
                         )
                     }
                 }
-                .transition(.opacity)
                 option("画质", showsEstimate: true) {
                     AppSegmentedChoice(
                         options: ExportQuality.allCases,
@@ -526,7 +529,6 @@ struct ExportSheet: View {
                         .foregroundStyle(EditorTheme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .transition(.opacity)
             }
             option("文件", showsEstimate: selectedOutputKind == .audio) {
                 VStack(alignment: .leading, spacing: 6) {

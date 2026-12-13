@@ -78,8 +78,6 @@ struct EditorInspectorView: View, Equatable {
     /// The page "forward" returns to after going back to 全片设置.
     @State private var forwardPage: EditorSettingsPage?
     @State private var swipeProgress: CGFloat?
-    @Environment(\.accessibilityReduceMotion) private var reducePanelMotion
-    @Namespace private var navigationTitles
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         MainActor.assumeIsolated {
@@ -363,7 +361,7 @@ struct EditorInspectorView: View, Equatable {
     var inspector: some View {
         VStack(spacing: 0) {
             inspectorStackHeader
-            ZStack(alignment: .top) {
+            AppPageSwap(id: stackPageID, from: stackLevel == .overview || returnsToSegment ? .leading : .trailing) {
                 AppKeyboardFocusScrollView(
                     savedPosition: scrollPositions.position(for: inspectorScrollContext)
                 ) {
@@ -374,7 +372,6 @@ struct EditorInspectorView: View, Equatable {
                             EditorSettingsOverview(
                                 rows: overviewRows,
                                 separateGlobalSettings: sceneScopeContextSegmentID != nil,
-                                navigationTitles: navigationTitles,
                                 open: openSettingsPage
                             )
                         } else if isGroupSelection {
@@ -389,11 +386,7 @@ struct EditorInspectorView: View, Equatable {
                     .coordinateSpace(name: EditorConsole.scrollSpace)
                 }
                 .scrollIndicators(.hidden)
-                .id(stackPageID)
-                .transition(.editorSubpage(returning: stackLevel == .overview || returnsToSegment,
-                                            reduceMotion: reducePanelMotion))
             }
-            .clipped()
             if showsBackgroundFooter {
                 backgroundBlurSection
                     .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
@@ -467,18 +460,12 @@ struct EditorInspectorView: View, Equatable {
                     .padding(.leading, -6)
                     .transition(.opacity)
                 }
-                Group {
-                    if stackLevel == .settings, let page = settingsPage {
-                        Text(appLocalized(page.title))
-                            .modifier(SettingsTitleMotion(page: page, namespace: navigationTitles))
-                    } else {
-                        Text(appLocalized(stackTitle))
-                    }
-                }
-                .font(.appUI(size: 18, weight: .semibold))
-                .foregroundStyle(EditorTheme.primaryText)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
+                Text(appLocalized(stackTitle))
+                    .contentTransition(.identity)
+                    .font(.appUI(size: 18, weight: .semibold))
+                    .foregroundStyle(EditorTheme.primaryText)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if let scope = headerScope {
                     Text(scope)
@@ -1405,7 +1392,6 @@ struct EditorInspectorView: View, Equatable {
                     EditorInspectorSection("这一段的外观") {
                         EditorSettingsOverview(
                             rows: segmentOverviewRows(context.segment),
-                            navigationTitles: navigationTitles,
                             open: openSettingsPage
                         )
                     }

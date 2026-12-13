@@ -11,7 +11,10 @@ struct EditorBackgroundInspector: View {
     let onError: (String) -> Void
     var usesCompactLayout = false
 
-    @State private var selectedBackgroundTab: BackgroundPanelTab = .wallpaper
+    @State private var browsedTab: BackgroundPanelTab?
+    private var selectedBackgroundTab: BackgroundPanelTab {
+        browsedTab ?? Self.initialTab(for: editorStore.sceneEditingProject.canvas.backgroundSource)
+    }
     @State private var backgroundSwapEdge: Edge = .trailing
     @State private var selectedSystemAssetID: String?
     @State private var selectedSystemVariantByGroup: [String: String] = [:]
@@ -20,23 +23,15 @@ struct EditorBackgroundInspector: View {
     @State private var systemVideoGroupLimit = 12
 
     var body: some View {
-            // The frame subnavigation already names this task. In a short
-            // browser, spend that repeated heading's space on actual media.
-            // The 背景 sub-tab above already names this page; no second caption.
-            EditorInspectorSection("背景素材", showsTitle: false) {
-                // 页签切换只浏览候选；真正选择资源或调整颜色时才写入项目。
-                backgroundSourceNavigation
-
+        EditorInspectorSection("背景素材", showsTitle: false) {
+            backgroundSourceNavigation
+            AppPageSwap(id: selectedBackgroundTab, from: backgroundSwapEdge) {
                 VStack(alignment: .leading, spacing: EditorInterfaceSpacing.controlGap) {
-                switch selectedBackgroundTab {
-                case .wallpaper:
-                    wallpaperLibraryGrid
-                case .pattern:
-                    patternGrid
-                case .dynamic:
-                    dynamicFlowGrid
-                case .image:
-                    VStack(alignment: .leading, spacing: 8) {
+                    switch selectedBackgroundTab {
+                    case .wallpaper: wallpaperLibraryGrid
+                    case .pattern: patternGrid
+                    case .dynamic: dynamicFlowGrid
+                    case .image:
                         Button(action: chooseWallpaper) {
                             EditorSymbolLabel("选择图片或视频…", systemImage: "photo.badge.plus")
                                 .frame(maxWidth: .infinity)
@@ -44,17 +39,22 @@ struct EditorBackgroundInspector: View {
                         .buttonStyle(.editorQuiet)
                     }
                 }
-                }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .onAppear {
-                synchronizeBackgroundNavigation(
-                    with: editorStore.sceneEditingProject.canvas.backgroundSource
-                )
-            }
-            .onChange(of: editorStore.sceneEditingProject.canvas.backgroundSource) { _, source in
-                synchronizeBackgroundNavigation(with: source)
-            }
+        }
+        .onAppear {
+            synchronizeBackgroundNavigation(with: editorStore.sceneEditingProject.canvas.backgroundSource)
+        }
+        .onChange(of: editorStore.sceneEditingProject.canvas.backgroundSource) { _, source in
+            synchronizeBackgroundNavigation(with: source)
+        }
+    }
+
+    private func showSource(_ next: BackgroundPanelTab) {
+        if next != selectedBackgroundTab {
+            backgroundSwapEdge = editorSwapEdge(from: selectedBackgroundTab, to: next, in: BackgroundPanelTab.allCases)
+        }
+        browsedTab = next
     }
 
     var backgroundSourceNavigation: some View {
@@ -63,20 +63,17 @@ struct EditorBackgroundInspector: View {
                 options: BackgroundPanelTab.allCases,
                 title: { $0.localizedLabel },
                 icon: { $0.icon },
-                selection: Binding(
-                    get: { selectedBackgroundTab },
-                    set: { next in
-                        // Same swap as the frame sub-pages above: content
-                        // arrives from the side of the chosen source.
-                        backgroundSwapEdge = editorSwapEdge(
-                            from: selectedBackgroundTab, to: next, in: BackgroundPanelTab.allCases
-                        )
-                        selectedBackgroundTab = next
-                    }
-                )
+                selection: Binding(get: { selectedBackgroundTab }, set: showSource)
             )
-            if usesCompactLayout, selectedBackgroundTab == .wallpaper {
+            if usesCompactLayout {
+                // Keep the tab targets fixed when the reload action fades away.
+                let visible = selectedBackgroundTab == .wallpaper
                 wallpaperReloadButton
+                    .opacity(visible ? 1 : 0)
+                    .animation(SpringMotion.fade, value: visible)
+                    .disabled(!visible)
+                    .allowsHitTesting(visible)
+                    .accessibilityHidden(!visible)
             }
         }
     }
@@ -125,7 +122,7 @@ struct EditorBackgroundInspector: View {
                 ProgressView().controlSize(.mini)
             }
             Button(showsFullWallpaperGrid ? "收起" : "全部") {
-                withAnimation(SpringMotion.snappy) { showsFullWallpaperGrid.toggle() }
+                showsFullWallpaperGrid.toggle()
             }
             .buttonStyle(.editorGhost)
             .help(appLocalized(showsFullWallpaperGrid ? "收起全部壁纸" : "查看全部壁纸"))
@@ -145,16 +142,18 @@ struct EditorBackgroundInspector: View {
         let current = systemWallpaperCatalog.currentDesktopGroup
         let images = Array(systemWallpaperCatalog.imageGroups.prefix(systemImageGroupLimit))
         let groups = (current.map { [$0] } ?? []) + images.filter { $0.id != current?.id }
-        if showsFullWallpaperGrid {
-            systemGroupGrid(groups)
-                .transition(.opacity)
-            if systemWallpaperCatalog.imageGroups.count > systemImageGroupLimit {
-                Button("显示更多壁纸") { systemImageGroupLimit += 16 }
-                    .buttonStyle(.editorGhost)
+        AppPageSwap(id: showsFullWallpaperGrid, from: showsFullWallpaperGrid ? .bottom : .top) {
+            VStack(alignment: .leading, spacing: EditorInterfaceSpacing.controlGap) {
+                if showsFullWallpaperGrid {
+                    systemGroupGrid(groups)
+                    if systemWallpaperCatalog.imageGroups.count > systemImageGroupLimit {
+                        Button("显示更多壁纸") { systemImageGroupLimit += 16 }
+                            .buttonStyle(.editorGhost)
+                    }
+                } else {
+                    wallpaperAccordion(groups)
+                }
             }
-        } else {
-            wallpaperAccordion(groups)
-                .transition(.opacity)
         }
         if let issue = systemWallpaperCatalog.currentDesktopIssue, current == nil {
             Text(appLocalized(issue)).font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
@@ -279,7 +278,7 @@ struct EditorBackgroundInspector: View {
     ) {
         selectedSystemVariantByGroup[group.id] = asset.id
         selectedSystemAssetID = asset.id
-        selectedBackgroundTab = .wallpaper
+        showSource(.wallpaper)
         var canvas = editorStore.sceneEditingProject.canvas
         canvas.backgroundSource = asset.isVideo
             ? .systemVideo(absolutePath: asset.url.path)
@@ -304,24 +303,24 @@ struct EditorBackgroundInspector: View {
         }
     }
 
-    func synchronizeBackgroundNavigation(with source: BackgroundSource) {
+    // Resolve the first tab before creating a page. Otherwise a project using
+    // a pattern or a flow would briefly open and start monitoring wallpapers.
+    private static func initialTab(for source: BackgroundSource) -> BackgroundPanelTab {
         switch source {
-        case .pattern:
-            selectedSystemAssetID = nil
-            selectedBackgroundTab = .pattern
-        case .dynamicFlow:
-            selectedSystemAssetID = nil
-            selectedBackgroundTab = .dynamic
-        case .projectImage, .projectVideo:
-            selectedSystemAssetID = nil
-            // A background picked from the user's own files has nothing to
-            // show under 自定 but the file already in use, while the reason to
-            // open this page is almost always to pick a different wallpaper.
-            // Land on the browser; 自定 stays one tab away.
-            selectedBackgroundTab = .wallpaper
+        case .pattern: .pattern
+        case .dynamicFlow: .dynamic
+        // Custom files live on the canvas. The browser stays available for replacements.
+        case .projectImage, .projectVideo, .systemImage, .systemVideo: .wallpaper
+        }
+    }
+
+    func synchronizeBackgroundNavigation(with source: BackgroundSource) {
+        showSource(Self.initialTab(for: source))
+        switch source {
         case let .systemImage(absolutePath), let .systemVideo(absolutePath):
-            selectedBackgroundTab = .wallpaper
             selectedSystemAssetID = systemWallpaperCatalog.asset(forPath: absolutePath)?.id
+        default:
+            selectedSystemAssetID = nil
         }
     }
 

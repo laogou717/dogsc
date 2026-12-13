@@ -151,8 +151,8 @@ struct EditorLibraryPanel: View, Equatable {
                         .onAppear { visitedPages.insert(item) }
                 }
             }
-            .animation(reduceMotion ? nil : LibraryPageMotion.animation) { layer in
-                layer.modifier(LibraryPageMotion(visibility: active ? 1 : 0,
+            .animation(reduceMotion ? nil : AppPageMotion.animation) { layer in
+                layer.modifier(AppPageMotion(visibility: active ? 1 : 0,
                                                  shift: active || reduceMotion ? 0 : shift))
             }
             .allowsHitTesting(active)
@@ -168,18 +168,10 @@ struct EditorLibraryPanel: View, Equatable {
                     }
                 }
             }
-            .backgroundPreferenceValue(LibraryTabBounds.self) { anchor in
-                GeometryReader { proxy in
-                    if let anchor {
-                        let rect = proxy[anchor]
-                        RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                            .fill(EditorTheme.selectionWash)
-                            .frame(width: rect.width, height: 28)
-                            .position(x: rect.midX, y: rect.midY)
-                            .animation(reduceMotion ? nil : SpringMotion.panel, value: page)
-                    }
-                }
-                .allowsHitTesting(false)
+            .appSelectionIndicator(page) {
+                RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
+                    .fill(EditorTheme.selectionWash)
+                    .padding(.vertical, 6)
             }
             Spacer(minLength: 0)
             Button(action: importFiles) {
@@ -323,7 +315,13 @@ struct EditorMediaLibrary: View, Equatable {
     @ObservedObject private var library = AssetLibrary.shared
     /// Written, never read for drawing: the monitor's own overlay observes it.
     private let monitor = EditorAssetMonitor.shared
-    @Namespace private var scopeIndicator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct ResultsMode: Equatable {
+        let scope: Scope
+        let filter: String
+        let list: Bool
+    }
     @Namespace private var selectionSpace
 
     private var filter: MediaAssetKind? { MediaAssetKind(rawValue: filterRaw) }
@@ -386,7 +384,11 @@ struct EditorMediaLibrary: View, Equatable {
                 emptyImport
             } else {
                 searchField
+                // Keep the live grid, item IDs and hit frames intact. Only the
+                // result surface brightens, never each thumbnail or search edit.
+                let mode = ResultsMode(scope: scope, filter: filterRaw, list: showsList)
                 mediaItems
+                    .appContentReveal(on: mode)
                     .background(GeometryReader { geometry in
                         Color.clear.preference(key: EditorMediaContentTop.self,
                             value: geometry.frame(in: .named(selectionSpace)).minY)
@@ -578,11 +580,15 @@ struct EditorMediaLibrary: View, Equatable {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 2) {
                 mediaTypeChip("", "全部")
-                if scope == .project { mediaTypeChip("recording", "录制") }
+                if scope == .project { mediaTypeChip("recording", "录制").transition(.opacity) }
                 mediaTypeChip("video", "视频")
                 mediaTypeChip("image", "图片")
                 mediaTypeChip("audio", "音频")
                 mediaTypeChip("animation", "动效")
+            }
+            .animation(reduceMotion ? nil : SpringMotion.panel, value: scope)
+            .appSelectionIndicator(filterRaw) {
+                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(RecordingDesign.fill2)
             }
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -602,6 +608,11 @@ struct EditorMediaLibrary: View, Equatable {
             scopeButton(.project, "本项目", count: allAssets.count)
             scopeButton(.library, "素材库", count: library.entries.count(where: \.favorite))
         }
+        .appSelectionIndicator(scope) {
+            RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
+                .fill(EditorTheme.segmentThumb)
+                .shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
+        }
         .padding(2)
         .background(RoundedRectangle(cornerRadius: EditorInterfaceRadius.control + 2, style: .continuous).fill(EditorTheme.controlWell))
     }
@@ -610,10 +621,11 @@ struct EditorMediaLibrary: View, Equatable {
         LibraryScopeButton(
             title: appLocalized(title),
             count: count,
-            selected: scope == value,
-            namespace: scopeIndicator
+            selected: scope == value
         ) {
-            withAnimation(SpringMotion.snappy) { scopeRaw = value.rawValue }
+            guard value != scope else { return }
+            if value == .library, filterRaw == "recording" { filterRaw = "" }
+            scopeRaw = value.rawValue
         }
     }
 
@@ -1419,8 +1431,14 @@ struct EditorMediaBottomBar: View {
     var body: some View {
         HStack(spacing: 2) {
             Spacer(minLength: 4)
-            toggle(.grid, label: "网格", active: !showsList) { showsList = false }
-            toggle(.list, label: "列表", active: showsList) { showsList = true }
+            HStack(spacing: 2) {
+                toggle(.grid, label: "网格", active: !showsList) { showsList = false }
+                toggle(.list, label: "列表", active: showsList) { showsList = true }
+            }
+            .appSelectionIndicator(showsList) {
+                RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
+                    .fill(EditorTheme.selectionWash)
+            }
             EditorActionMenu(title: "素材箱", items: [
                 .action("放大缩略图", isEnabled: !showsList && tileWidth < 200) { tileWidth = min(tileWidth + 30, 200) },
                 .action("缩小缩略图", isEnabled: !showsList && tileWidth > 80) { tileWidth = max(tileWidth - 30, 80) },
@@ -1470,9 +1488,9 @@ struct EditorMediaBottomBar: View {
         Button(action: action) {
             AppLineIcon(kind: icon, size: 13)
                 .frame(width: 24, height: 24)
-                .background(RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous).fill(active ? EditorTheme.selectionWash : .clear))
                 .contentShape(Rectangle())
         }
+        .appSelectionAnchor(active)
         .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control, showsHover: !active))
         .foregroundStyle(active ? EditorTheme.primaryText : EditorTheme.secondaryText)
         .help(appLocalized(label))
@@ -1511,36 +1529,6 @@ private struct EditorLibraryRemovalNotice: View {
     }
 }
 
-/// Drive both properties from the same sample, including when a click reverses
-/// an unfinished transition. Ease through the panel colour so two text-heavy
-/// pages are never both at half strength.
-private struct LibraryPageMotion: ViewModifier, Animatable {
-    static let animation = Animation.timingCurve(0.25, 0.18, 0.2, 1, duration: 0.175)
-    var visibility: Double
-    var shift: CGFloat
-
-    nonisolated var animatableData: AnimatablePair<Double, CGFloat> {
-        get { .init(visibility, shift) }
-        set { visibility = newValue.first; shift = newValue.second }
-    }
-
-    func body(content: Content) -> some View {
-        // These are already interpolated. A second implicit opacity animation
-        // would keep chasing the previous frame after the slide has finished.
-        content.animation(nil) { layer in
-            layer.offset(x: shift).opacity(visibility * visibility)
-        }
-    }
-}
-
-// One persistent highlight follows the selected button's actual localized bounds.
-private struct LibraryTabBounds: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
 /// A library tab: the whole tab (not just its word) is the target, with a
 /// soft hover wash so it is obvious what a click will hit.
 private struct LibraryTabButton: View {
@@ -1568,7 +1556,7 @@ private struct LibraryTabButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .anchorPreference(key: LibraryTabBounds.self, value: .bounds) { selected ? $0 : nil }
+        .appSelectionAnchor(selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .onHover { inside in hovered = inside }
         .animation(SpringMotion.micro, value: hovered)
@@ -1586,18 +1574,20 @@ private struct LibraryFilterChip: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.appUI(size: 13, weight: selected ? .medium : .regular))
+                .font(.appUI(size: 13, weight: .medium))
                 .foregroundStyle(selected || hovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background(
-                    selected ? RecordingDesign.fill2 : (hovered ? EditorTheme.chrome(EditorStateWash.hover) : .clear),
+                    hovered && !selected ? EditorTheme.chrome(EditorStateWash.hover) : .clear,
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                 )
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .fixedSize()
         }
         .buttonStyle(.plain)
+        .appSelectionAnchor(selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .onHover { hovered = $0 }
         .animation(SpringMotion.micro, value: hovered)
     }
@@ -1607,7 +1597,6 @@ private struct LibraryScopeButton: View {
     let title: String
     let count: Int
     let selected: Bool
-    let namespace: Namespace.ID
     let action: () -> Void
     @State private var hovered = false
 
@@ -1615,7 +1604,7 @@ private struct LibraryScopeButton: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Text(title)
-                    .font(.appUI(size: 13, weight: selected ? .semibold : .regular))
+                    .font(.appUI(size: 13, weight: .medium))
                     .lineLimit(1)
                 if count > 0 {
                     Text("\(count)")
@@ -1627,19 +1616,14 @@ private struct LibraryScopeButton: View {
             .frame(maxWidth: .infinity)
             .frame(height: 24)
             .background {
-                if selected {
-                    RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                        .fill(EditorTheme.segmentThumb)
-                        .shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
-                        .matchedGeometryEffect(id: "scope", in: namespace)
-                } else if hovered {
-                    RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                        .fill(EditorTheme.chrome(EditorStateWash.hover))
-                }
+                RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
+                    .fill(hovered && !selected ? EditorTheme.chrome(EditorStateWash.hover) : .clear)
             }
             .contentShape(RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
         }
         .buttonStyle(.plain)
+        .appSelectionAnchor(selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .onHover { hovered = $0 }
         .animation(SpringMotion.micro, value: hovered)
     }
