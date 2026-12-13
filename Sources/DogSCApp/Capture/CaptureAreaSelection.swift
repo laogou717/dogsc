@@ -75,6 +75,13 @@ final class CaptureAreaSelector {
         transition.present(window)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
+        // Open with the area between the menu bar and the Dock already
+        // selected, so an area recording leaves both out by default. Its
+        // handles resize it; a drag anywhere else draws a new rectangle.
+        let workArea = screen.visibleFrame.offsetBy(
+            dx: -screen.frame.minX, dy: -screen.frame.minY
+        )
+        if workArea != view.bounds { view.preselect(workArea) }
     }
 
     func cancel(preservingRetiringPanels: Bool = false) {
@@ -387,6 +394,13 @@ final class CaptureAreaSelectionView: NSView {
     private var dimensionLinkEnabled = false
     private var dragOperation: DragOperation?
     private var selectionRect: CGRect?
+    /// True while the selection is still the one `preselect` made. It covers
+    /// almost the whole screen, so a drag inside it draws a new rectangle
+    /// instead of moving it.
+    private var selectionIsPreselected = false
+    /// The preselection a new drag replaced, put back if that drag turns out
+    /// to be a click, so a stray click doesn't throw the work area away.
+    private var restorablePreselection: CGRect?
     private var presentedSelectionRect: CGRect?
     private var presentedControlCardFrame: CGRect?
     private let sizeTransition = CaptureAreaSelectionMotion()
@@ -563,6 +577,27 @@ final class CaptureAreaSelectionView: NSView {
         heightField.isEditable = false
     }
 
+    /// Starts the picker with `rect` (view coordinates) selected. Edges round
+    /// inward so no menu bar or Dock pixel row is included. Does nothing when
+    /// a selection already exists or `rect` is too small to be useful.
+    func preselect(_ rect: CGRect) {
+        let minX = max(rect.minX.rounded(.up), bounds.minX)
+        let minY = max(rect.minY.rounded(.up), bounds.minY)
+        let maxX = min(rect.maxX.rounded(.down), bounds.maxX)
+        let maxY = min(rect.maxY.rounded(.down), bounds.maxY)
+        guard selectionRect == nil, maxX - minX >= 24, maxY - minY >= 24 else { return }
+        let target = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        selectionRect = target
+        selectionIsPreselected = true
+        updateSelectionUI()
+        onSelectionChanged?(NormalizedRect(
+            x: target.minX / bounds.width,
+            y: 1 - target.maxY / bounds.height,
+            width: target.width / bounds.width,
+            height: target.height / bounds.height
+        ))
+    }
+
     func beginRecordingHighlight(selection: NormalizedRect? = nil) -> Bool {
         if let selection {
             selectionRect = CGRect(
@@ -710,6 +745,7 @@ final class CaptureAreaSelectionView: NSView {
         // The confirmed model always contains the final region. Intermediate
         // animation frames must never become the recorded crop on Return.
         selectionRect = target
+        selectionIsPreselected = false
         updateSelectionUI(updateFields: updateFields)
         guard let start, start != target, !controlCard.isHidden,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
@@ -767,19 +803,22 @@ final class CaptureAreaSelectionView: NSView {
 
         stopSizeTransition(adoptingVisibleSelection: true)
         window?.makeFirstResponder(self)
+        restorablePreselection = nil
 
         if let selectionRect,
            let handle = resizeHandle(near: point, rect: selectionRect) {
             dragOperation = .resize(handle: handle, original: selectionRect)
-        } else if let selectionRect, selectionRect.contains(point) {
+        } else if let selectionRect, selectionRect.contains(point), !selectionIsPreselected {
             dragOperation = .move(offset: CGPoint(
                 x: point.x - selectionRect.minX,
                 y: point.y - selectionRect.minY
             ))
         } else {
+            if selectionIsPreselected { restorablePreselection = selectionRect }
             selectionRect = nil
             dragOperation = .create(anchor: point)
         }
+        selectionIsPreselected = false
         updateSelectionUI()
         layoutSubtreeIfNeeded()
     }
@@ -811,7 +850,16 @@ final class CaptureAreaSelectionView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard acceptsSelectionInput else { return }
         dragOperation = nil
+        let restorable = restorablePreselection
+        restorablePreselection = nil
         guard let rect = selectionRect, rect.width >= 24, rect.height >= 24 else {
+            if let restorable {
+                selectionRect = restorable
+                selectionIsPreselected = true
+                updateSelectionUI()
+                layoutSubtreeIfNeeded()
+                return
+            }
             selectionRect = nil
             updateSelectionUI()
             layoutSubtreeIfNeeded()
