@@ -50,7 +50,7 @@ struct RecordedTakeReview: View {
                 } else if let poster {
                     Image(decorative: poster, scale: 1).resizable().scaledToFit()
                 } else if loading {
-                    ProgressView().controlSize(.small)
+                    ActivityRing()
                 } else {
                     AppLineIcon(kind: .film, size: 20).foregroundStyle(EditorTheme.tertiaryText)
                 }
@@ -72,7 +72,7 @@ struct RecordedTakeReview: View {
                 Button(action: toggle) {
                     Group {
                         if waiting {
-                            ProgressView().controlSize(.small)
+                            ActivityRing()
                         } else {
                             RecorderGlyph(playing ? .pause : .play, 15)
                                 .foregroundStyle(EditorTheme.panelRaised)

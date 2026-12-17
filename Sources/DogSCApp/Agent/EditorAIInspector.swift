@@ -293,7 +293,7 @@ private struct AgentSetupView: View {
         let executable = candidate.executable
         if case .running(let label, _) = actionState {
             HStack(spacing: 5) {
-                ProgressView().controlSize(.mini)
+                ActivityRing(12)
                 Text(label)
                     .font(.appUI(size: 11, weight: .medium))
                     .foregroundStyle(EditorTheme.secondaryText)
@@ -319,7 +319,7 @@ private struct AgentSetupView: View {
             case .signedIn: pill(appLocalized("使用")) { chat.connect(candidate) }
             case .signedOut: pill(appLocalized("登录"), filled: false) { chat.signIn(candidate) }
             case .signingIn: pill(appLocalized("已登录")) { chat.refreshAccount(candidate) }
-            case .checking, .unknown: ProgressView().controlSize(.small)
+            case .checking, .unknown: ActivityRing()
             }
         }
     }
@@ -762,7 +762,7 @@ private struct AgentComposerView: View {
         Button { chat.stop() } label: {
             ZStack {
                 if chat.isStopping {
-                    ProgressView().controlSize(.mini)
+                    ActivityRing(12)
                 } else {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
                         .fill(EditorTheme.destructiveText)
@@ -786,7 +786,7 @@ private struct AgentComposerView: View {
         } label: {
             ZStack {
                 if chat.isStopping && stops {
-                    ProgressView().controlSize(.mini).tint(EditorTheme.onAccentFill)
+                    ActivityRing(12, tint: EditorTheme.onAccentFill)
                 } else if stops {
                     RoundedRectangle(cornerRadius: 2, style: .continuous).frame(width: 10, height: 10)
                 } else {
@@ -1439,7 +1439,7 @@ private struct PendingAttachmentTile: View {
                         if let image {
                             Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
                         } else {
-                            ProgressView().controlSize(.small)
+                            ActivityRing()
                         }
                     }
                     .frame(width: 56, height: 56)
@@ -1578,7 +1578,7 @@ private struct ComposerModelPopover: View {
         } else if chat.cliModels.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 section("模型")
-                ProgressView().controlSize(.small)
+                ActivityRing()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .onAppear {
                         if chat.provider == .codex { chat.loadCodexModels() }

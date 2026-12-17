@@ -115,8 +115,7 @@ struct ZoomFocusMap: View {
                         .frame(width: mapRect.width, height: mapRect.height)
                         .position(x: mapRect.midX, y: mapRect.midY)
 
-                    ProgressView()
-                        .controlSize(.small)
+                    ActivityRing()
                         .position(x: mapRect.midX, y: mapRect.midY)
                 }
 

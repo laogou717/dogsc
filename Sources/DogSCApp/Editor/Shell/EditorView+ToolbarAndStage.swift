@@ -884,7 +884,7 @@ extension EditorView {
         return HStack(alignment: detail.isEmpty ? .center : .top, spacing: 10) {
             Group {
                 if showsProgress {
-                    ProgressView().controlSize(.small)
+                    ActivityRing()
                 } else {
                     AppLineIcon(kind: .warning, size: 14).foregroundStyle(RecorderStyle.amberInk)
                 }

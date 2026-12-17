@@ -61,7 +61,7 @@ struct AppSettingsAIPage: View {
                     integrations.refresh()
                 } label: {
                     if cliStatus.isCheckingUpdates {
-                        ProgressView().controlSize(.mini)
+                        ActivityRing(12)
                     } else {
                         Text(appLocalized("检查更新"))
                     }
@@ -177,7 +177,7 @@ struct AppSettingsAIPage: View {
             Spacer(minLength: 12)
             HStack(spacing: 8) {
                 if case .running(let label, _) = actionState {
-                    ProgressView().controlSize(.mini)
+                    ActivityRing(12)
                     Text(label)
                         .font(.appUI(size: 12))
                         .foregroundStyle(EditorTheme.secondaryText)
@@ -222,7 +222,7 @@ struct AppSettingsAIPage: View {
                     case .signingIn:
                         Button(appLocalized("已登录")) { chat.refreshAccount(candidate) }.buttonStyle(.appSheet)
                     case .checking, .unknown:
-                        ProgressView().controlSize(.small)
+                        ActivityRing()
                     }
                 }
             }
@@ -305,7 +305,7 @@ struct AppSettingsAIPage: View {
                 SettingsStatusPill(text: "已连接", kind: .ok)
                 Button(appLocalized("移除")) { integrations.disconnect(target) }.buttonStyle(.appSheet)
             case .working:
-                ProgressView().controlSize(.small)
+                ActivityRing()
             }
         }
         .help(appLocalized("在它自己的用户配置里添加名为 dogsc 的 MCP 服务器，并安装 dogsc-editor 技能；使用时 DogSC 需要保持打开。"))

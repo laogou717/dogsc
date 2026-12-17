@@ -66,7 +66,7 @@ struct EditorScenePresetScopeSheet: View {
                 Text(count == 0 ? appLocalized("请选择片段") : String(format: appLocalized("已选 %lld 个片段"), Int64(count)))
                     .font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
                 Spacer(minLength: 8)
-                if isApplying { ProgressView().controlSize(.small) }
+                if isApplying { ActivityRing() }
                 Button("取消", action: onCancel).buttonStyle(.editorGhost).keyboardShortcut(.cancelAction).disabled(isApplying)
                 Button(action: onApply) {
                     Text(appliesToAll ? appLocalized("应用到全部片段") : String(format: appLocalized("应用到 %lld 个片段"), Int64(count)))

@@ -183,7 +183,7 @@ private struct CameraStudioView: View {
                         .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10)).padding()
                 } else if model.cameraRuntimeFormat == nil && !busy {
                     if model.configuration.recordsCamera {
-                        ProgressView().controlSize(.small).colorScheme(.dark)
+                        ActivityRing(tint: .white)
                     } else {
                         VStack(spacing: 10) {
                             RecorderGlyph(.camera, 24, muted: true)

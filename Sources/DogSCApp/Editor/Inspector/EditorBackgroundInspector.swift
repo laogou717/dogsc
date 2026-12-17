@@ -85,7 +85,7 @@ struct EditorBackgroundInspector: View {
                 EditorSymbol("arrow.clockwise", size: 14)
                     .opacity(usesCompactLayout && systemWallpaperCatalog.isLoading ? 0 : 1)
                 if usesCompactLayout, systemWallpaperCatalog.isLoading {
-                    ProgressView().controlSize(.mini)
+                    ActivityRing(12)
                 }
             }
             .frame(width: 14, height: 14)
@@ -118,7 +118,7 @@ struct EditorBackgroundInspector: View {
             Text("本机壁纸").font(EditorTypography.caption).foregroundStyle(EditorTheme.tertiaryText)
             Spacer()
             if systemWallpaperCatalog.isLoading {
-                ProgressView().controlSize(.mini)
+                ActivityRing(12)
             }
             if !usesCompactLayout {
                 Button {

@@ -264,7 +264,7 @@ private struct IOSDeviceSelectionCard: View {
                 if !devices.isEmpty {
                     Button(action: onRefresh) {
                         Group {
-                            if refreshing { ActivityRing(tint: EditorTheme.focus).frame(width: 14, height: 14) }
+                            if refreshing { ActivityRing(14, tint: EditorTheme.focus) }
                             else { AppLineIcon(kind: .refresh, size: 15) }
                         }.frame(width: 28, height: 28)
                     }
@@ -322,7 +322,7 @@ private struct IOSDeviceSelectionCard: View {
                 if devices.isEmpty {
                     Button(action: onRefresh) {
                         HStack(spacing: 7) {
-                            if refreshing { ActivityRing(tint: RecorderStyle.muted).frame(width: 13, height: 13) }
+                            if refreshing { ActivityRing(13, tint: RecorderStyle.muted) }
                             else { AppLineIcon(kind: .refresh, size: 13) }
                             Text("重新扫描")
                         }

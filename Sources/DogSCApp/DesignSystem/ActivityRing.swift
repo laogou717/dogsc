@@ -1,14 +1,48 @@
 import AppKit
 import SwiftUI
 
-/// Core Animation keeps this small arc turning while the first frame of a
-/// project is being laid out. The rest of the button stays perfectly still.
+/// One indeterminate progress mark in native and SwiftUI surfaces. Its layer
+/// can turn while a project opens without invalidating its parent every frame.
 struct ActivityRing: NSViewRepresentable {
-    let tint: Color
+    private let diameter: CGFloat
+    private let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    init(_ diameter: CGFloat = 16, tint: Color = EditorTheme.focus) {
+        self.diameter = diameter
+        self.tint = tint
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Ring, context: Context) -> CGSize? {
+        CGSize(width: diameter, height: diameter)
+    }
+
+    func makeNSView(context: Context) -> Ring { Ring() }
+
+    func updateNSView(_ view: Ring, context: Context) {
+        view.setAccessibilityLabel(appLocalized("处理中"))
+        view.show(color: NSColor(tint), animated: !reduceMotion)
+    }
+
     final class Ring: NSView {
-        let arc = CAShapeLayer()
+        private let arc = CAShapeLayer()
+        private var ink = SkyInk.focus
+        private var animated = false
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            arc.fillColor = nil
+            arc.lineWidth = 1.65
+            arc.lineCap = .round
+            arc.strokeEnd = 0.68
+            layer?.addSublayer(arc)
+            setAccessibilityElement(true)
+            setAccessibilityRole(.progressIndicator)
+        }
+
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func layout() {
             super.layout()
@@ -19,31 +53,49 @@ struct ActivityRing: NSViewRepresentable {
             arc.path = CGPath(ellipseIn: bounds.insetBy(dx: 1, dy: 1), transform: nil)
             CATransaction.commit()
         }
-    }
 
-    func makeNSView(context: Context) -> Ring {
-        let view = Ring()
-        view.wantsLayer = true
-        view.arc.fillColor = nil
-        view.arc.lineWidth = 1.65
-        view.arc.lineCap = .round
-        view.arc.strokeEnd = 0.68
-        view.layer?.addSublayer(view.arc)
-        return view
-    }
+        func show(color: NSColor, animated: Bool) {
+            ink = color
+            self.animated = animated
+            resolveColor()
+            syncAnimation()
+        }
 
-    func updateNSView(_ view: Ring, context: Context) {
-        let arc = view.arc
-        arc.strokeColor = NSColor(tint).cgColor
-        if reduceMotion {
-            arc.removeAnimation(forKey: "turn")
-        } else if arc.animation(forKey: "turn") == nil {
-            let turn = CABasicAnimation(keyPath: "transform.rotation.z")
-            turn.fromValue = 0
-            turn.toValue = -2 * Double.pi
-            turn.duration = 0.85
-            turn.repeatCount = .infinity
-            arc.add(turn, forKey: "turn")
+        func stop() {
+            animated = false
+            syncAnimation()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            syncAnimation()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            resolveColor()
+        }
+
+        private func resolveColor() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                arc.strokeColor = ink.cgColor
+                CATransaction.commit()
+            }
+        }
+
+        private func syncAnimation() {
+            if !animated || window == nil {
+                arc.removeAnimation(forKey: "turn")
+            } else if arc.animation(forKey: "turn") == nil {
+                let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+                turn.fromValue = 0
+                turn.toValue = -2 * Double.pi
+                turn.duration = 0.85
+                turn.repeatCount = .infinity
+                arc.add(turn, forKey: "turn")
+            }
         }
     }
 }

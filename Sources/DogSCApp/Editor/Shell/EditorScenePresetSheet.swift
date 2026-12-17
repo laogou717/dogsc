@@ -66,7 +66,7 @@ struct EditorScenePresetSheet: View {
             }
             HStack(spacing: 10) {
                 if isSaving {
-                    ProgressView().controlSize(.small)
+                    ActivityRing()
                     Text("正在保存背景与配置…").font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
                 }
                 Spacer()

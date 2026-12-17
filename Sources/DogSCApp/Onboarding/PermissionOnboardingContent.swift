@@ -335,8 +335,7 @@ struct RequiredRecordingPermissionView: View {
     ) -> some View {
         HStack(spacing: 9) {
             if opening {
-                ActivityRing(tint: presentation.openError == nil ? EditorTheme.focus : EditorTheme.onAccentFill)
-                    .frame(width: 17, height: 17)
+                ActivityRing(17, tint: presentation.openError == nil ? EditorTheme.focus : EditorTheme.onAccentFill)
             } else if let icon { AppLineIcon(kind: icon, size: 17) }
             Text(appLocalized(opening ? "正在打开项目" : title)).font(.appUI(size: 14, weight: .semibold))
                 .fixedSize()
@@ -357,7 +356,7 @@ struct RequiredRecordingPermissionView: View {
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                if opening { ActivityRing(tint: EditorTheme.focus).frame(width: 14, height: 14) }
+                if opening { ActivityRing(14, tint: EditorTheme.focus) }
                 else { AppLineIcon(kind: icon, size: 13) }
                 Text(appLocalized(opening ? "正在打开项目" : title)).font(.appUI(size: 12, weight: .medium))
             }.padding(.horizontal, 5).frame(height: 30).contentShape(Rectangle())

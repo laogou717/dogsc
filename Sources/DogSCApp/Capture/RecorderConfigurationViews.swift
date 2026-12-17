@@ -93,7 +93,7 @@ struct RecorderInputPopover: View {
                 ZStack(alignment: .bottomTrailing) {
                     RecorderCameraPreview(sink: model.configurationCameraFrameSink, mirrored: model.recordingCameraMirrored)
                     if model.cameraRuntimeFormat == nil {
-                        ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        ActivityRing().frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     Button { expandedResolution.toggle() } label: {
                         HStack(spacing: 4) {

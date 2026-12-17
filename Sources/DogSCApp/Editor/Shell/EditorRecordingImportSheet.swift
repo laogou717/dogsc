@@ -60,7 +60,7 @@ struct EditorRecordingImportSheet: View {
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                if busy { ProgressView().controlSize(.small) }
+                if busy { ActivityRing() }
                 Text(appLocalized(busy ? "正在导入录制…" : "一步导入，⌘Z 可撤销"))
                     .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
                 Spacer(minLength: 0)

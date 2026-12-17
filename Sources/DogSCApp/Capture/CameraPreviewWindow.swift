@@ -395,7 +395,7 @@ private final class CameraPreviewSurface: NSView {
     private let previewDisplay: LiveCameraPreviewDisplay
     private var previewLayer: CALayer { previewDisplay.container }
     private let statusView = NSView()
-    private let statusSpinner = NSProgressIndicator()
+    private let statusSpinner = ActivityRing.Ring()
     private let statusTitle = NSTextField(labelWithString: "")
     private var statusTitleKey = ""
     private var languageBinding: AppLanguageBinding?
@@ -438,9 +438,7 @@ private final class CameraPreviewSurface: NSView {
         statusView.isHidden = true
         addSubview(statusView)
 
-        statusSpinner.style = .spinning
-        statusSpinner.controlSize = .small
-        statusSpinner.appearance = nil
+        statusSpinner.setAccessibilityElement(false)
         statusView.addSubview(statusSpinner)
 
         statusTitle.alignment = .center
@@ -461,6 +459,7 @@ private final class CameraPreviewSurface: NSView {
     }
 
     func suspendPreview() {
+        statusSpinner.stop()
         previewDisplay.observe(nil)
     }
 
@@ -475,8 +474,7 @@ private final class CameraPreviewSurface: NSView {
     }
 
     func releaseResources() {
-        statusSpinner.stopAnimation(nil)
-        previewDisplay.observe(nil)
+        suspendPreview()
         previewLayer.removeFromSuperlayer()
     }
 
@@ -492,7 +490,7 @@ private final class CameraPreviewSurface: NSView {
         statusTitle.stringValue = appLocalized(statusTitleKey)
         statusDeviceName.stringValue = deviceName
         statusSpinner.isHidden = false
-        statusSpinner.startAnimation(nil)
+        statusSpinner.show(color: SkyInk.focus, animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         statusView.isHidden = false
         needsLayout = true
     }
@@ -502,7 +500,7 @@ private final class CameraPreviewSurface: NSView {
         statusTitleKey = "设备已断开"
         statusTitle.stringValue = appLocalized(statusTitleKey)
         statusDeviceName.stringValue = deviceName
-        statusSpinner.stopAnimation(nil)
+        statusSpinner.stop()
         statusSpinner.isHidden = true
         statusView.isHidden = false
         needsLayout = true
@@ -510,7 +508,7 @@ private final class CameraPreviewSurface: NSView {
 
     func showPreview() {
         previewDisplay.observe(window)
-        statusSpinner.stopAnimation(nil)
+        statusSpinner.stop()
         statusView.isHidden = true
         needsLayout = true
     }

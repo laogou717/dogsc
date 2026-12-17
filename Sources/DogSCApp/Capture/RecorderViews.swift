@@ -468,7 +468,7 @@ struct RecorderTakeIndicator: View {
                 RecorderStartPulse(tint: tint)
             }
             if state == .preparing || state == .finishing {
-                ActivityRing(tint: tint).frame(width: 20, height: 20)
+                ActivityRing(20, tint: tint)
             }
             if state == .paused {
                 HStack(spacing: 2) {

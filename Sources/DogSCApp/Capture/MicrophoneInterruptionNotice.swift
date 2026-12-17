@@ -17,6 +17,8 @@ final class MicrophoneInterruptionNotice {
         panel.isReleasedWhenClosed = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.animationBehavior = .none
         panel.hidesOnDeactivate = false
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .ignoresCycle]
@@ -24,12 +26,16 @@ final class MicrophoneInterruptionNotice {
             respond: { [weak self] _ in self?.dismiss() }))
         panel.contentView = view
         panel.setContentSize(view.fittingSize)
+        view.layoutSubtreeIfNeeded()
+        AppWindowSurface.clip(view, radius: EditorInterfaceRadius.floating)
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main {
             let frame = screen.visibleFrame
             panel.setFrameTopLeftPoint(NSPoint(x: frame.midX - panel.frame.width / 2, y: frame.maxY - 32))
         }
         self.panel = panel
         panel.orderFrontRegardless()
+        panel.displayIfNeeded()
+        panel.invalidateShadow()
         NSAccessibility.post(element: view, notification: .announcementRequested,
             userInfo: [.announcement: appLocalized(card.title), .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
