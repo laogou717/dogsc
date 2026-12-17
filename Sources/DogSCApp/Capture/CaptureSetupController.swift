@@ -207,6 +207,8 @@ final class CaptureSetupController: ObservableObject {
     @Published private(set) var isRefreshingWindows = false
     @Published private(set) var readiness: CaptureReadiness
 
+    var onScreenDevicesRefresh: (() -> Void)?
+    private let usesCustomProviders: Bool
     var onStartRequested: (() -> Void)?
     var onError: ((String?) -> Void)?
     var onSelectionPresentationStarted: ((RecorderSourceMode) -> Void)?
@@ -241,7 +243,7 @@ final class CaptureSetupController: ObservableObject {
         isDesignReview: Bool = CommandLine.arguments.contains("--design-review")
     ) {
         let presenter = presenter ?? CaptureSetupSelectorPresenter()
-        let usesCustomProviders = providers != nil
+        usesCustomProviders = providers != nil
         let providers = providers ?? .live
         let productConfiguration = Self.currentProductConfiguration(configuration)
         self.configuration = productConfiguration
@@ -406,7 +408,13 @@ final class CaptureSetupController: ObservableObject {
     }
 
     func refreshScreenDevices() {
-        _ = updateScreenDevices(providers.screenDevices())
+        // Opening the picker must not block on the hardware driver. Live
+        // scans share the connection observer's cancellation and teardown.
+        if !usesCustomProviders, let onScreenDevicesRefresh {
+            onScreenDevicesRefresh()
+        } else {
+            _ = updateScreenDevices(providers.screenDevices())
+        }
     }
 
     /// Returns the disconnected selected device ID so the hardware owner can

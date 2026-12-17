@@ -236,17 +236,6 @@ struct RecorderNativeActionButton<Label: View>: View {
     }
 }
 
-struct RecorderSelectionEntrance: ViewModifier {
-    @State private var appeared = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    func body(content: Content) -> some View {
-        content.opacity(appeared ? 1 : 0)
-            .offset(y: appeared || reduceMotion ? 0 : 7)
-            .scaleEffect(appeared || reduceMotion ? 1 : 0.985)
-            .onAppear { withAnimation(.easeOut(duration: reduceMotion ? 0.1 : 0.2)) { appeared = true } }
-    }
-}
-
 @MainActor
 func animateRecorderOverlayIn(_ window: NSWindow) {
     guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }

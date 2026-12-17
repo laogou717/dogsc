@@ -359,6 +359,7 @@ final class AppModel: ObservableObject {
         }
         self.captureSetup.onError = { [weak self] message in self?.errorMessage = message }
         self.captureSetup.onStartRequested = { [weak self] in self?.startRecording() }
+        self.captureSetup.onScreenDevicesRefresh = { [weak self] in self?.refreshCaptureDevicesInBackground() }
         self.captureSetup.onSelectionPresentationStarted = { source in
             WindowCoordinator.beginCaptureSourceSelection(source: source)
         }

@@ -1,6 +1,4 @@
 import AppKit
-import CoreText
-import ScreenCaptureKit
 import SwiftUI
 
 @MainActor
@@ -16,6 +14,8 @@ final class IOSDeviceCaptureSelector {
     private var localKeyMonitor: Any?
     private var recorderMoveObservers: [NSObjectProtocol] = []
     private var activeToken: CaptureSelectionToken?
+    private var refreshing = false
+    private let transition = WindowDissolve()
 
     func start(
         devices: [CaptureDeviceInfo],
@@ -41,8 +41,7 @@ final class IOSDeviceCaptureSelector {
         installRecorderMoveObservers()
         installKeyMonitor()
         NSApplication.shared.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
-        animateRecorderOverlayIn(panel)
+        transition.run(panel, .enter)
         DispatchQueue.main.async { [weak panel] in
             panel?.makeFirstResponder(nil)
         }
@@ -51,7 +50,9 @@ final class IOSDeviceCaptureSelector {
     func stop() {
         removeKeyMonitor()
         removeRecorderMoveObservers()
+        transition.cancel()
         panel?.orderOut(nil)
+        refreshing = false
         panel = nil
         devices = []
         selectedDeviceID = nil
@@ -59,7 +60,8 @@ final class IOSDeviceCaptureSelector {
     }
 
     func updateDevices(_ devices: [CaptureDeviceInfo]) {
-        guard panel != nil else { return }
+        guard panel != nil, refreshing || devices != self.devices else { return }
+        refreshing = false
         self.devices = devices
         if let selectedDeviceID,
            !devices.contains(where: { $0.id == selectedDeviceID }) {
@@ -69,7 +71,7 @@ final class IOSDeviceCaptureSelector {
     }
 
     private func select(id: String, token: CaptureSelectionToken) {
-        guard activeToken == token else { return }
+        guard activeToken == token, devices.contains(where: { $0.id == id }) else { return }
         selectedDeviceID = id
         updatePanel()
         if let device = devices.first(where: { $0.id == id }) {
@@ -78,22 +80,21 @@ final class IOSDeviceCaptureSelector {
     }
 
     private func refreshDevices(token: CaptureSelectionToken) {
-        guard activeToken == token else { return }
-        onRefresh?()
+        guard activeToken == token, !refreshing, let onRefresh else { return }
+        refreshing = true
+        updatePanel()
+        onRefresh()
     }
 
     private func updatePanel() {
-        guard let panel else { return }
-        let anchor = RecorderCaptureSourceAnchorResolver.recorderFrame
-        if let anchor,
-           let screen = NSScreen.screens.first(where: { $0.frame.intersects(anchor) }) {
-            panel.move(to: screen)
-        }
-        panel.update(
-            devices: devices,
-            selectedDeviceID: selectedDeviceID,
-            anchorFrame: anchor
-        )
+        panel?.update(devices: devices, selectedDeviceID: selectedDeviceID, refreshing: refreshing)
+    }
+
+    private func step(_ delta: Int) {
+        guard !devices.isEmpty, let token = activeToken else { return }
+        let origin = devices.firstIndex(where: { $0.id == selectedDeviceID }) ?? (delta > 0 ? -1 : devices.count)
+        let index = min(devices.count - 1, max(0, origin + delta))
+        if devices[index].id != selectedDeviceID { select(id: devices[index].id, token: token) }
     }
 
     private func startSelectedDevice(token: CaptureSelectionToken) {
@@ -114,19 +115,24 @@ final class IOSDeviceCaptureSelector {
         removeKeyMonitor()
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) {
             [weak self] event in
-            if event.keyCode == 53 {
-                guard let token = self?.activeToken else { return nil }
-                self?.cancelSelection(token: token)
+            guard let self, let token = self.activeToken, let panel = self.panel,
+                  event.window === panel || (event.window != nil && event.window === RecorderCaptureSourceAnchorResolver.recorderWindow)
+            else { return event }
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "r" {
+                if !event.isARepeat { self.startSelectedDevice(token: token) }
                 return nil
             }
-            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if modifiers.contains(.command),
-               event.charactersIgnoringModifiers?.lowercased() == "r" {
-                guard let token = self?.activeToken else { return nil }
-                self?.startSelectedDevice(token: token)
-                return nil
+            guard modifiers.isEmpty else { return event }
+            switch event.keyCode {
+            case 53: self.cancelSelection(token: token)
+            case 125, 126: self.step(event.keyCode == 125 ? 1 : -1)
+            case 36, 76:
+                guard self.selectedDeviceID != nil, !event.isARepeat else { return event }
+                self.startSelectedDevice(token: token)
+            default: return event
             }
-            return event
+            return nil
         }
     }
 
@@ -153,7 +159,7 @@ final class IOSDeviceCaptureSelector {
                 object: recorderWindow,
                 queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updatePanel() }
+                MainActor.assumeIsolated { self?.panel?.reposition() }
             }
         }
     }
@@ -177,228 +183,210 @@ final class IOSDeviceCaptureSelector {
     }
 }
 
+/// iOS uses a list, so the native panel occupies only the space of the list.
+/// Other apps and the recorder remain reachable while a cable is connected.
 private final class IOSDeviceSelectionPanel: NSPanel {
     var onSelect: ((String) -> Void)?
     var onStart: (() -> Void)?
     var onRefresh: (() -> Void)?
     var onCancel: (() -> Void)?
-
-    private var hostingView: NSHostingView<IOSDeviceSelectionOverlay>!
-    private var screenFrame: CGRect
-    private var visibleFrame: CGRect
+    private var host: NSHostingView<IOSDeviceSelectionCard>?
+    private let preferredScreen: NSScreen
+    private var count = 0
 
     init(screen: NSScreen) {
-        screenFrame = screen.frame
-        visibleFrame = screen.visibleFrame
-        super.init(
-            contentRect: screen.frame,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        setFrame(screen.frame, display: false)
-        appearance = nil
+        preferredScreen = screen
+        let initial = CaptureSelectionCardPlacement.deviceFrame(count: 0,
+            anchor: RecorderCaptureSourceAnchorResolver.recorderFrame, visible: screen.visibleFrame)
+        super.init(contentRect: initial, styleMask: .borderless, backing: .buffered, defer: false)
+        identifier = NSUserInterfaceItemIdentifier("cn.laogou.dogsc.device-picker")
+        title = appLocalized("选择要录制的设备")
+        appearance = AppPreferences.appearancePreference.appKitAppearance
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = false
+        hasShadow = true
+        animationBehavior = .none
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
         level = CaptureWindowLevelPolicy.level(for: .selectionOverlay)
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         sharingType = .readOnly
-        hostingView = NSHostingView(
-            rootView: makeRoot(
-                devices: [],
-                selectedDeviceID: nil,
-                anchorFrame: nil
-            )
-        )
-        contentView = hostingView
     }
 
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    override var canBecomeMain: Bool { false }
 
-    func move(to screen: NSScreen) {
-        guard screenFrame != screen.frame else { return }
-        screenFrame = screen.frame
-        visibleFrame = screen.visibleFrame
-        setFrame(screen.frame, display: false)
+    func reposition() {
+        let anchor = RecorderCaptureSourceAnchorResolver.recorderFrame
+        let display = RecorderCaptureSourceAnchorResolver.recorderWindow?.screen ?? preferredScreen
+        let frame = CaptureSelectionCardPlacement.deviceFrame(count: count, anchor: anchor, visible: display.visibleFrame)
+        if frame != self.frame { setFrame(frame, display: true) }
     }
 
-    func update(
-        devices: [CaptureDeviceInfo],
-        selectedDeviceID: String?,
-        anchorFrame: CGRect?
-    ) {
-        hostingView.rootView = makeRoot(
-            devices: devices,
-            selectedDeviceID: selectedDeviceID,
-            anchorFrame: anchorFrame
-        )
-        DispatchQueue.main.async { [weak self] in
-            self?.makeFirstResponder(nil)
-        }
-    }
-
-    private func makeRoot(
-        devices: [CaptureDeviceInfo],
-        selectedDeviceID: String?,
-        anchorFrame: CGRect?
-    ) -> IOSDeviceSelectionOverlay {
-        IOSDeviceSelectionOverlay(
-            devices: devices,
-            selectedDeviceID: selectedDeviceID,
-            screenFrame: screenFrame,
-            visibleFrame: visibleFrame,
-            anchorFrame: anchorFrame,
+    func update(devices: [CaptureDeviceInfo], selectedDeviceID: String?, refreshing: Bool) {
+        count = devices.count
+        reposition()
+        let card = IOSDeviceSelectionCard(
+            devices: devices, selectedDeviceID: selectedDeviceID, refreshing: refreshing,
             onSelect: { [weak self] id in self?.onSelect?(id) },
             onStart: { [weak self] in self?.onStart?() },
             onRefresh: { [weak self] in self?.onRefresh?() },
             onCancel: { [weak self] in self?.onCancel?() }
         )
+        if let host {
+            host.rootView = card
+        } else {
+            let view = NSHostingView(rootView: card)
+            view.sizingOptions = []
+            view.frame = NSRect(origin: .zero, size: frame.size)
+            view.autoresizingMask = [.width, .height]
+            contentView = view
+            host = view
+        }
     }
 }
 
-private struct IOSDeviceSelectionOverlay: View {
+private struct IOSDeviceSelectionCard: View {
     let devices: [CaptureDeviceInfo]
     let selectedDeviceID: String?
-    let screenFrame: CGRect
-    let visibleFrame: CGRect
-    let anchorFrame: CGRect?
+    let refreshing: Bool
     let onSelect: (String) -> Void
     let onStart: () -> Void
     let onRefresh: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
-        let contentHeight = devices.isEmpty
-            ? CGFloat(44)
-            : CGFloat(devices.count * 52 + max(devices.count - 1, 0) * 2)
-        let cardSize = CGSize(width: 380, height: 142 + contentHeight)
-        let cardCenter = CaptureSelectionCardPlacement.localCenter(
-            anchorFrame: anchorFrame,
-            cardSize: cardSize,
-            screenFrame: screenFrame,
-            visibleFrame: visibleFrame
-        )
-        ZStack {
-            Color.black.opacity(0.26)
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text("选择要录制的设备").font(.appUI(size: 15, weight: .semibold))
-                    Spacer()
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
+                Text("选择要录制的设备")
+                    .font(.appUI(size: 14.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.88)
+                Spacer(minLength: 0)
+                if !devices.isEmpty {
                     Button(action: onRefresh) {
-                        EditorSymbol("arrow.clockwise", size: 12).font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(RecorderStyle.muted).frame(width: 30, height: 30)
+                        Group {
+                            if refreshing { ActivityRing(tint: EditorTheme.focus).frame(width: 14, height: 14) }
+                            else { AppLineIcon(kind: .refresh, size: 15) }
+                        }.frame(width: 28, height: 28)
                     }
+                    .disabled(refreshing)
                     .buttonStyle(RecorderCirclePressStyle())
                     .help("重新扫描").accessibilityLabel("重新扫描")
                 }
-                .padding(.leading, 12).padding(.trailing, 4).frame(height: 34)
-
-                if devices.isEmpty {
-                    Text("未发现可录制设备")
-                        .font(.appUI(size: 13))
-                        .foregroundStyle(RecorderStyle.muted)
-                        .padding(.horizontal, 12)
-                        .frame(height: 44)
-                } else {
-                    VStack(spacing: 2) {
-                        ForEach(devices) { device in
-                            DeviceSelectionRow(
-                                device: device,
-                                selected: selectedDeviceID == device.id,
-                                onSelect: { onSelect(device.id) }
-                            )
-                            .accessibilityLabel(device.name)
-                            .accessibilityValue(
-                                selectedDeviceID == device.id ? "已选择" : "未选择"
-                            )
-                            .accessibilityAddTraits(
-                                selectedDeviceID == device.id ? .isSelected : []
-                            )
+                Button(action: onCancel) {
+                    AppLineIcon(kind: .close, size: 13).frame(width: 28, height: 28)
+                }
+                .buttonStyle(RecorderCirclePressStyle())
+                .help("按 Esc 取消").accessibilityLabel("取消")
+            }
+            .padding(.leading, 8)
+            .frame(height: 36)
+            if devices.isEmpty {
+                HStack(spacing: 12) {
+                    RecorderGlyph(.phone, 25).foregroundStyle(EditorTheme.focus)
+                        .frame(width: 40, height: 40)
+                        .background(RecorderStyle.selection, in: RoundedRectangle(cornerRadius: 11))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("未发现可录制设备").font(.appUI(size: 13, weight: .medium))
+                        Text("连接数据线，并在设备上完成解锁与信任")
+                            .font(.appUI(size: 11.5))
+                            .foregroundStyle(RecorderStyle.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(devices) { device in
+                                DeviceSelectionRow(device: device, selected: selectedDeviceID == device.id) {
+                                    onSelect(device.id)
+                                }
+                                .id(device.id)
+                            }
                         }
                     }
-                    .padding(.top, 4)
-                }
-
-                HStack(spacing: 4) {
-                    Button(action: onCancel) {
-                        HStack(spacing: 7) { Text("取消"); RecorderKeyHint(key: "esc") }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .onChange(of: selectedDeviceID) { _, id in
+                        if let id { withAnimation(RecorderMotion.quick) { proxy.scrollTo(id) } }
                     }
-                    .buttonStyle(RecorderPillButtonStyle(kind: .quiet))
-                    .focusEffectDisabled()
-                    .help("按 Esc 取消")
-
-                    Spacer()
-
+                }
+            }
+            HStack {
+                if !devices.isEmpty {
+                    Text("↑ ↓").font(.appUI(size: 12, weight: .medium))
+                    Text("选择设备").font(.appUI(size: 11.5))
+                }
+                Spacer()
+                if devices.isEmpty {
+                    Button(action: onRefresh) {
+                        HStack(spacing: 7) {
+                            if refreshing { ActivityRing(tint: RecorderStyle.muted).frame(width: 13, height: 13) }
+                            else { AppLineIcon(kind: .refresh, size: 13) }
+                            Text("重新扫描")
+                        }
+                    }
+                    .buttonStyle(AppSheetButtonStyle())
+                    .disabled(refreshing)
+                } else {
                     Button(action: onStart) {
                         HStack(spacing: 8) {
-                            Circle().fill(.white).frame(width: 8, height: 8)
+                            EditorSymbol("record.circle", size: 14)
                             Text("开始录制")
                         }
                     }
-                    .buttonStyle(RecorderPillButtonStyle(kind: .record))
-                    .focusEffectDisabled()
+                    .buttonStyle(AppSheetButtonStyle(kind: .primary))
                     .disabled(selectedDeviceID == nil)
+                    .help("⌘R")
                 }
-                .padding(.top, 12)
             }
-            .padding(.horizontal, 8).padding(.top, 14).padding(.bottom, 8)
-            .frame(width: 380)
-            .foregroundStyle(RecorderStyle.ink)
-            .recorderSurface(radius: RecorderStyle.cardRadius, castsShadow: true)
-            .modifier(RecorderSelectionEntrance())
-            .position(cardCenter)
+            .foregroundStyle(RecorderStyle.muted)
+            .padding(.top, 11).padding(.horizontal, 6)
+            .frame(height: 50)
         }
-        .ignoresSafeArea()
+        .padding(14)
+        .foregroundStyle(RecorderStyle.ink)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RecorderStyle.base)
+        .clipShape(RoundedRectangle(cornerRadius: RecorderStyle.cardRadius, style: .continuous))
         .appControlFocusAppearance()
-        .animation(RecorderMotion.settle, value: selectedDeviceID)
-        .animation(RecorderMotion.settle, value: devices.count)
     }
 }
 
-/// A device is a line of text. The chosen one is lit and ticked; the pointer
-/// leaves a soft trace on the others.
 private struct DeviceSelectionRow: View {
     let device: CaptureDeviceInfo
     let selected: Bool
     let onSelect: () -> Void
-
     @State private var hovering = false
 
     var body: some View {
         Button(action: onSelect) {
-            HStack(spacing: 12) {
-                EditorSymbol(selected ? "ipad.landscape" : "ipad", size: 16)
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(selected ? RecorderStyle.ink : RecorderStyle.muted)
-                    .frame(width: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(device.name)
-                        .font(.appUI(size: 13, weight: .medium))
-                        .foregroundStyle(selected ? RecorderStyle.ink : RecorderStyle.ink.opacity(0.72))
-                        .lineLimit(1)
-                    Text(appLocalized(selected ? "已选为录制来源" : "已连接"))
-                        .font(.appUI(size: 11))
-                        .foregroundStyle(RecorderStyle.muted)
-                }
-                Spacer()
-                EditorSymbol("checkmark", size: 12)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(RecorderStyle.ink)
-                    .opacity(selected ? 1 : 0).scaleEffect(selected ? 1 : 0.4)
+            HStack(spacing: 10) {
+                RecorderGlyph(.phone, 18)
+                Text(device.name)
+                    .font(.appUI(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 2)
+                AppLineIcon(kind: .check, size: 14)
+                    .opacity(selected ? 1 : 0)
             }
-            .padding(.horizontal, 12)
-            .frame(height: 52)
+            .padding(.horizontal, 11)
+            .frame(maxWidth: .infinity, minHeight: 42)
+            .foregroundStyle(selected ? EditorTheme.focus : RecorderStyle.ink)
             .background(selected ? RecorderStyle.selection : hovering ? RecorderStyle.well : .clear,
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 14))
+                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .contentShape(Rectangle())
         }
-        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 14, cornerStyle: .circular, showsHover: false))
-        .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 14))
+        .padding(.vertical, 2)
+        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 9, showsHover: false))
+        .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .focusEffectDisabled()
         .onHover { hovering = $0 }
         .animation(RecorderMotion.fade, value: hovering)
         .animation(RecorderMotion.quick, value: selected)
+        .help(device.name)
+        .accessibilityLabel(device.name)
+        .accessibilityValue(Text(appLocalized(selected ? "已选择" : "未选择")))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

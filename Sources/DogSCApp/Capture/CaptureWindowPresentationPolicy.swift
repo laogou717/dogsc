@@ -127,21 +127,17 @@ enum CaptureSelectionCardPlacement {
         return CGPoint(x: centerX, y: centerY)
     }
 
-    static func localCenter(
-        anchorFrame: CGRect?,
-        cardSize: CGSize,
-        screenFrame: CGRect,
-        visibleFrame: CGRect
-    ) -> CGPoint {
-        let global = globalCenter(
-            anchorFrame: anchorFrame,
-            cardSize: cardSize,
-            visibleFrame: visibleFrame
-        )
-        return CGPoint(
-            x: global.x - screenFrame.minX,
-            y: screenFrame.maxY - global.y
-        )
+    /// Use only the footprint of the device picker, including when many
+    /// devices are connected or the bar sits halfway down a small display.
+    static func deviceFrame(count: Int, anchor: CGRect?, visible: CGRect) -> CGRect {
+        let safe = visible.insetBy(dx: edgeInset, dy: edgeInset)
+        let room = anchor.map { max($0.minY - safe.minY, safe.maxY - $0.maxY) - attachmentGap } ?? safe.height
+        let list = count == 0 ? 80 : CGFloat(min(count, 4)) * 46
+        let height = min(safe.height, 114 + list, max(160, room))
+        let size = CGSize(width: min(358, safe.width), height: height)
+        let center = globalCenter(anchorFrame: anchor, cardSize: size, visibleFrame: visible)
+        return CGRect(x: round(center.x - size.width / 2), y: round(center.y - size.height / 2),
+                      width: size.width, height: size.height)
     }
 
     private static func clamp(
