@@ -143,7 +143,10 @@ private struct AgentSetupView: View {
         ScrollView {
             VStack(spacing: 18) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(appLocalized("AI 助手"))
+                    AppLineIcon(kind: .sparkle, size: 22)
+                        .foregroundStyle(EditorTheme.accent)
+                        .padding(.bottom, 5)
+                    Text(appLocalized("连接剪辑助手"))
                         .font(EditorTypography.pageTitle)
                         .foregroundStyle(EditorTheme.primaryText)
                     Text(appLocalized("选择一个本地 AI 助手开始剪辑、加字幕或做动效。"))
@@ -157,11 +160,11 @@ private struct AgentSetupView: View {
                     ForEach(Array(Self.providers.enumerated()), id: \.element.id) { index, candidate in
                         cliRow(candidate)
                         if index < Self.providers.count - 1 {
-                            Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.leading, 48)
+                            Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.leading, 38)
                         }
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(EditorTheme.groupSurface))
+
 
                 if let notice = cliStatus.statusNotice {
                     Text(notice)
@@ -177,11 +180,11 @@ private struct AgentSetupView: View {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(AgentChatModel.installInstructions, forType: .string)
-                        withAnimation(.easeOut(duration: 0.15)) { copiedPrompt = true }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { withAnimation { copiedPrompt = false } }
+                        withAnimation(SpringMotion.fade) { copiedPrompt = true }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { withAnimation(SpringMotion.fade) { copiedPrompt = false } }
                     } label: {
                         HStack(spacing: 5) {
-                            EditorSymbol(copiedPrompt ? "checkmark" : "doc.on.doc", size: 10.5)
+                            AppLineIcon(kind: copiedPrompt ? .check : .duplicate, size: 13)
                             Text(appLocalized(copiedPrompt ? "已复制接入提示词" : "复制给其他 AI 的接入提示词"))
                         }
                         .font(.appUI(size: 11.5))
@@ -279,7 +282,7 @@ private struct AgentSetupView: View {
                 .padding(.leading, 38)
             }
         }
-        .padding(10)
+        .padding(.vertical, 11)
         .onAppear { if installed, account == .unknown { chat.refreshAccount(candidate) } }
     }
 
@@ -379,20 +382,13 @@ private struct AgentConversationView: View {
     @State private var followLatestUpdate = EditorMainAction()
     @State private var scrollFollow = AIConversationFollowState()
 
-    private let suggestions: [(icon: AppLineIcon.Kind, text: String, prompt: String?, prepareSpeech: Bool)] = [
-        (.list, "生成中英双语字幕", nil, true),
-        (.sparkle, "在开头做一个标题动画", nil, false),
-        (.speaker, "加一段轻柔的背景音乐", nil, false),
-        (.scissors, "智能剪辑", "帮我智能剪辑这个项目。", true),
-    ]
-
     private var threadResetKey: String {
         "\(AgentBridgeServer.shared.workspaceURL?.path ?? "")::\(chat.currentThreadID ?? "")"
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if !chat.messages.isEmpty { threadHeader }
+            threadHeader
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
@@ -450,13 +446,20 @@ private struct AgentConversationView: View {
                     case .none: break
                     }
                 }
-                .overlay { if chat.messages.isEmpty { emptyState } }
+                .overlay {
+                    if chat.messages.isEmpty && !chat.isRunning {
+                        AssistantStartingPoints(context: chat.projectContext) { title, prepareSpeech in
+                            chat.send(title, prepareSpeech: prepareSpeech)
+                        }
+                        .transition(.opacity)
+                    }
+                }
                 .overlay(alignment: .bottom) {
                     if hasNewOutput {
                         Button {
                             followsLatest = true
                             hasNewOutput = false
-                            withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("ai-bottom", anchor: .bottom) }
+                            withAnimation(SpringMotion.wash) { proxy.scrollTo("ai-bottom", anchor: .bottom) }
                         } label: {
                             HStack(spacing: 5) {
                                 Text(appLocalized("有新进展"))
@@ -512,8 +515,8 @@ private struct AgentConversationView: View {
     /// The thread's name and the history / new-thread controls.
     private var threadHeader: some View {
         HStack(spacing: 6) {
-            Text(chat.threadTitle)
-                .font(.appUI(size: 14, weight: .semibold))
+            Text(chat.messages.isEmpty ? appLocalized("新对话") : chat.threadTitle)
+                .font(.appUI(size: 13, weight: .semibold))
                 .foregroundStyle(EditorTheme.primaryText)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -549,8 +552,7 @@ private struct AgentConversationView: View {
                     AppSettingsWindowController.shared.show(section: .ai)
                 }
             } label: {
-                EditorSymbol("ellipsis", size: 13)
-                    .font(.system(size: 13, weight: .semibold))
+                AppLineIcon(kind: .ellipsis, size: 16)
                     .foregroundStyle(EditorTheme.secondaryText)
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
@@ -563,53 +565,76 @@ private struct AgentConversationView: View {
         }
     }
 
-    private var emptyState: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack { Spacer(); headerButtons }
-            Spacer(minLength: 0)
-            Text(appLocalized("想怎么改这段视频？"))
-                .font(.appUI(size: 20, weight: .semibold))
-                .foregroundStyle(EditorTheme.primaryText)
-            Text(appLocalized("AI 能读到当前项目，直接帮你改字幕、加动画、配音乐、调画面。每一步都能撤销。"))
-                .font(.appUI(size: 14))
-                .foregroundStyle(EditorTheme.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-            let context = chat.projectContext
-            if !context.isEmpty {
-                AIFlowLayout(spacing: 6) {
-                    ForEach(context, id: \.self) { label in
-                        Text(label)
-                            .font(.appUI(size: 12))
+}
+
+/// Empty chats can be much shorter than the editor when the timeline is
+/// expanded. The welcome actions scroll without moving the composer.
+struct AssistantStartingPoints: View {
+    let context: [String]
+    let send: (String, Bool) -> Void
+    private let suggestions: [(icon: AppLineIcon.Kind, text: String, prompt: String?, prepareSpeech: Bool)] = [
+        (.scissors, "智能剪辑", "帮我智能剪辑这个项目。", true),
+        (.subtitle, "生成中英双语字幕", nil, true),
+        (.sparkle, "在开头做一个标题动画", nil, false),
+        (.waveform, "加一段轻柔的背景音乐", nil, false)
+    ]
+
+    var body: some View {
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Spacer(minLength: 6)
+                    HStack(spacing: 8) {
+                        AppLineIcon(kind: .sparkle, size: 20)
+                            .foregroundStyle(EditorTheme.accent)
+                        Text(appLocalized("想怎么改这段视频？"))
+                            .font(.appUI(size: 17, weight: .semibold))
+                            .foregroundStyle(EditorTheme.primaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !context.isEmpty {
+                        Text(context.joined(separator: " · "))
+                            .font(.appUI(size: 12, weight: .medium).monospacedDigit())
                             .foregroundStyle(EditorTheme.secondaryText)
-                            .padding(.horizontal, 8).padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(EditorTheme.controlWell))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                }
-            }
-            VStack(spacing: 6) {
-                ForEach(suggestions, id: \.text) { item in
-                    Button { chat.send(appLocalized(item.prompt ?? item.text), prepareSpeech: item.prepareSpeech) } label: {
-                        HStack(spacing: 10) {
-                            AppLineIcon(kind: item.icon, size: 15).foregroundStyle(EditorTheme.secondaryText)
-                            Text(appLocalized(item.text))
-                                .font(.appUI(size: 14))
-                                .foregroundStyle(EditorTheme.primaryText)
-                                .multilineTextAlignment(.leading)
-                            Spacer(minLength: 0)
+                    Text(appLocalized("助手会直接编辑当前项目。你可以预览结果，再决定是否撤销。"))
+                        .font(.appUI(size: 12.5))
+                        .foregroundStyle(EditorTheme.bodyText)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.top, 3)
+                    VStack(spacing: 2) {
+                        ForEach(suggestions, id: \.text) { item in
+                            let prompt = appLocalized(item.prompt ?? item.text)
+                            Button { send(prompt, item.prepareSpeech) } label: {
+                                HStack(spacing: 8) {
+                                    AppLineIcon(kind: item.icon, size: 16)
+                                        .foregroundStyle(EditorTheme.bodyText)
+                                    Text(appLocalized(item.text))
+                                        .font(.appUI(size: 13, weight: .medium))
+                                        .foregroundStyle(EditorTheme.primaryText)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 2)
+                                    AppLineIcon(kind: .arrowRight, size: 13)
+                                        .foregroundStyle(EditorTheme.tertiaryText)
+                                }
+                                .padding(.horizontal, 7)
+                                .frame(minHeight: 36)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.editorToolbarPress)
+                            .help(prompt)
                         }
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 40)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(EditorTheme.panelRaised))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(EditorTheme.hairline, lineWidth: 1))
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(AIPressStyle())
-                    .help(appLocalized(item.prompt ?? item.text))
+                    .padding(.horizontal, -7)
                 }
+                .padding(.horizontal, 16).padding(.bottom, 16)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .bottomLeading)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(.leading, 14).padding(.trailing, 8).padding(.bottom, 16)
-        .padding(.top, 6)
     }
 }
 
@@ -696,8 +721,7 @@ private struct AgentComposerView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(composerFocused ? EditorTheme.accent.opacity(0.55) : EditorTheme.hairline, lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.03), radius: 1, y: 0.5)
-        .shadow(color: .black.opacity(0.06), radius: 9, y: 3)
+        .shadow(color: EditorTheme.contactShadow, radius: 3, y: 1)
         .padding(.horizontal, 10).padding(.bottom, 10)
         .animation(SpringMotion.micro, value: composerFocused)
     }
@@ -766,13 +790,14 @@ private struct AgentComposerView: View {
                 } else if stops {
                     RoundedRectangle(cornerRadius: 2, style: .continuous).frame(width: 10, height: 10)
                 } else {
-                    AppLineIcon(kind: .chevronUp, size: 15)
+                    AppLineIcon(kind: .arrowRight, size: 17).rotationEffect(.degrees(-90))
                 }
             }
             .foregroundStyle(chat.isRunning || canSend ? EditorTheme.onAccentFill : EditorTheme.tertiaryText)
             .frame(width: 30, height: 30)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(chat.isRunning || canSend ? EditorTheme.accent : EditorTheme.selectionWash))
+            .background(Circle().fill(chat.isRunning || canSend ? EditorTheme.accent : EditorTheme.controlWell))
+            .contentShape(Circle())
+            .animation(SpringMotion.fade, value: canSend)
         }
         .buttonStyle(AIPressStyle())
         .disabled(chat.isStopping || !chat.isRunning && !canSend)
@@ -1843,19 +1868,7 @@ private struct AIIconButton: View {
 private struct AIPressStyle: ButtonStyle {
     var radius: CGFloat = 8
     func makeBody(configuration: ButtonStyleConfiguration) -> some View {
-        PressBody(configuration: configuration, radius: radius)
-    }
-    struct PressBody: View {
-        let configuration: ButtonStyleConfiguration
-        let radius: CGFloat
-        @State private var hovered = false
-        var body: some View {
-            configuration.label
-                .background(RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(EditorTheme.chrome(configuration.isPressed ? 0.08 : hovered ? 0.045 : 0)))
-                .onHover { hovered = $0 }
-                .animation(SpringMotion.micro, value: hovered)
-        }
+        EditorToolbarPressButtonStyle(cornerRadius: radius).makeBody(configuration: configuration)
     }
 }
 

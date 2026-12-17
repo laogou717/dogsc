@@ -75,6 +75,7 @@ final class UpdateDialog: ObservableObject {
             panel.isOpaque = false
             panel.backgroundColor = .clear
             panel.hasShadow = true
+            panel.animationBehavior = .none
             panel.isMovableByWindowBackground = true
             panel.hidesOnDeactivate = false
             panel.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
@@ -129,8 +130,7 @@ struct UpdateDialogCard: View {
         let page = dialog.page
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().scaledToFit()
-                    .frame(width: 54, height: 54).accessibilityHidden(true)
+                DogMark(size: 52).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(appLocalized(page.title)).font(.appUI(size: 20, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
@@ -182,11 +182,8 @@ struct UpdateDialogCard: View {
         .padding(20)
         .frame(width: 460, height: 260, alignment: .topLeading)
         .foregroundStyle(EditorTheme.primaryText)
-        .background(EditorTheme.panelSurface, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.floating))
-        .overlay {
-            RoundedRectangle(cornerRadius: EditorInterfaceRadius.floating)
-                .strokeBorder(EditorTheme.hairline, lineWidth: 0.75).allowsHitTesting(false)
-        }
+        .background(EditorTheme.panelRaised)
+        .clipShape(RoundedRectangle(cornerRadius: EditorInterfaceRadius.floating, style: .continuous))
         .appControlFocusAppearance()
     }
 }
