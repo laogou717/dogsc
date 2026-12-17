@@ -9,8 +9,10 @@ enum RecorderInputKind { case microphone, camera, systemAudio }
 struct RecorderInputPopover: View {
     @ObservedObject var model: AppModel
     let kind: RecorderInputKind
+    var source: RecorderSourceMode? = nil
+    private var isDevice: Bool { source.map { $0 == .device } ?? (model.configuration.source == .device) }
     private var title: String {
-        switch kind { case .microphone: "麦克风"; case .camera: "摄像头"; case .systemAudio: model.configuration.source == .device ? "设备声音" : "系统声音" }
+        switch kind { case .microphone: "麦克风"; case .camera: "摄像头"; case .systemAudio: isDevice ? "设备声音" : "系统声音" }
     }
     private var isOn: Bool {
         switch kind { case .microphone: model.configuration.recordsMicrophone; case .camera: model.configuration.recordsCamera; case .systemAudio: model.configuration.recordsSystemAudio }
@@ -30,10 +32,13 @@ struct RecorderInputPopover: View {
     var body: some View {
         RecorderPopoverSurface {
             VStack(alignment: .leading, spacing: 4) {
-                Toggle(appLocalized(title), isOn: enabled)
-                    .toggleStyle(RecorderInputToggleStyle(title: appLocalized(title)))
-                    .font(.appUI(size: 15, weight: .semibold))
-                    .padding(.horizontal, 10).frame(height: 40)
+                HStack(spacing: 12) {
+                    Toggle(appLocalized(title), isOn: enabled)
+                        .toggleStyle(RecorderInputToggleStyle(title: appLocalized(title)))
+                        .font(.appUI(size: 14, weight: .semibold))
+                    RecorderTrayCloseButton()
+                }
+                .padding(.horizontal, 8).frame(height: 32)
                 switch kind {
                 case .microphone: microphone
                 case .camera: camera
@@ -117,7 +122,7 @@ struct RecorderInputPopover: View {
 
     private var systemAudio: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if model.configuration.source == .device {
+            if isDevice {
                 Text("录制所选设备的声音").foregroundStyle(RecorderStyle.muted).padding(.horizontal, 10).padding(.vertical, 6)
             } else {
                 RecorderChoiceRow(title: "全部系统声音", selected: model.configuration.systemAudioScope == .all, isAlternative: true) {
@@ -192,120 +197,191 @@ struct RecorderSavePopover: View {
     let mode: RecorderSourceMode
     @ObservedObject private var memo = RecorderMemoController.shared
     @AppStorage(AppPreferences.compactWindowRecordingKey) private var compactHEVCWindow = false
-    @AppStorage(RecorderCountdown.preference) private var countdown = false
+    @AppStorage(RecorderCountdown.openEditor) private var opensEditor = false
+    @State private var showsFile = false
     @AppStorage(AppPreferences.recordingFrameRateKey) private var frameRate = OutputFrameRate.fps60.rawValue
     @State private var expandedQuality = false
     @Namespace private var codecSelection
     var body: some View {
-        RecorderPopoverSurface(width: 300) {
-            VStack(alignment: .leading, spacing: 4) {
-                RecorderSaveActionRow(title: model.recordingDestinationName, symbol: "folder.fill") { [model] in
-                    model.chooseProjectsFolder()
-                }
-                TextField("自动命名", text: $model.recordingTitleDraft)
-                    .textFieldStyle(.plain).padding(.horizontal, 12).frame(height: 34)
-                    .background(RecorderStyle.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .padding(.horizontal, 6).padding(.vertical, 4)
-                    .accessibilityLabel(appLocalized("文件名"))
-                if mode != .device {
-                    HStack(spacing: 0) {
-                        ForEach(CaptureCodec.allCases) { codec in
-                            let selected = model.configuration.captureCodec == codec
-                            Button { model.captureSetup.setCaptureCodec(codec) } label: {
-                                Text(codec == .proRes422 ? "ProRes" : codec.rawValue)
-                                    .font(.appUI(size: 12, weight: .medium))
-                                    .foregroundStyle(selected ? RecorderStyle.ink : RecorderStyle.muted)
-                                    .frame(maxWidth: .infinity).frame(height: 30)
-                                    .background {
-                                        if selected {
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous).fill(RecorderStyle.base)
-                                                .shadow(color: .black.opacity(0.1), radius: 1, y: 0.5)
-                                                .matchedGeometryEffect(id: "codec", in: codecSelection)
-                                        }
-                                    }
-                                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            }
-                            .buttonStyle(RecorderPlainPressButtonStyle())
-                            .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .accessibilityValue(selected ? appLocalized("已选择") : "")
+        RecorderPopoverSurface(width: 312) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    if showsFile {
+                        Button { showsFile = false } label: {
+                            AppLineIcon(kind: .chevronLeft, size: 14)
+                                .frame(width: 24, height: 26)
                         }
+                        .buttonStyle(EditorToolbarPressButtonStyle())
+                        .accessibilityLabel(appLocalized("返回"))
                     }
-                    .padding(2)
-                    .background(RecorderStyle.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .padding(.horizontal, 6).padding(.vertical, 4)
-                    .animation(RecorderMotion.quick, value: model.configuration.captureCodec)
+                    Text(appLocalized(showsFile ? "文件与画质" : "录制设置"))
+                        .font(.appUI(size: 14, weight: .semibold))
+                    Spacer()
+                    RecorderTrayCloseButton()
+                }
+                .padding(.horizontal, 8).frame(height: 30)
+                Group {
+                    if showsFile { filePage } else { overview }
+                }
+                .transition(.opacity)
+            }
+        }
+    }
 
-                    Button {
-                        withAnimation(Self.expand) { expandedQuality.toggle() }
-                    } label: {
-                        HStack(spacing: 10) {
-                            EditorSymbol("sparkles.tv", size: 13).font(.system(size: 13, weight: .medium)).frame(width: 18)
-                                .foregroundStyle(RecorderStyle.muted)
-                            Text(appLocalized(model.configuration.captureResolutionLimit.rawValue))
-                            Spacer()
-                            EditorSymbol("chevron.down", size: 9).font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(RecorderStyle.faint)
-                                .rotationEffect(.degrees(expandedQuality ? 180 : 0))
-                        }
-                        .font(.appUI(size: 13)).padding(.horizontal, 8).frame(height: 36)
-                        .contentShape(RoundedRectangle(cornerRadius: 10))
-                    }
-                    .buttonStyle(RecorderPlainPressButtonStyle())
-                    .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 10))
-                    .accessibilityLabel(appLocalized("画质"))
-                    if expandedQuality {
-                        VStack(spacing: 2) {
-                            ForEach(CaptureResolutionLimit.allCases) { limit in
-                                RecorderChoiceRow(title: limit.rawValue, selected: model.configuration.captureResolutionLimit == limit, isAlternative: true) {
-                                    model.captureSetup.setResolutionLimit(limit)
-                                    withAnimation(Self.expand) { expandedQuality = false }
-                                }
-                            }
-                        }
-                        .padding(.leading, 20)
-                        // Rows fade in place while the rows below make room;
-                        // nothing slides over the label above (EDT-065).
-                        .transition(.asymmetric(
-                            insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.08)),
-                            removal: .opacity.animation(.easeOut(duration: 0.08))))
-                    }
-                    RecorderCadenceRow(setup: model.captureSetup, frameRate: $frameRate)
-                    RecorderSaveToggleRow(title: "开录前倒计时 3 秒", symbol: "timer", isOn: $countdown)
-                    if mode == .window {
-                        if model.configuration.captureCodec == .hevc {
-                            RecorderSaveToggleRow(title: "窗口录制节省空间", symbol: "internaldrive", isOn: $compactHEVCWindow)
-                                .help(appLocalized("仅用于 HEVC 单窗口录制。保持分辨率和帧率，压缩更强，细节可能略有损失。"))
-                        }
-                    } else {
-                        RecorderSaveToggleRow(title: "隐藏桌面文件", symbol: "menubar.dock.rectangle",
-                            isOn: Binding(get: { model.configuration.hidesDesktopFiles }, set: { model.setHidesDesktopFiles($0) }))
-                        RecorderSaveToggleRow(title: "隐藏 Dock", symbol: "dock.rectangle",
-                            isOn: Binding(get: { model.configuration.hidesDock }, set: { model.setHidesDock($0) }))
-                    }
-                }
+    private var overview: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            RecorderSaveActionRow(title: "文件与画质", symbol: "folder",
+                                  detail: mode == .device ? nil : model.configuration.captureCodec.rawValue) {
+                showsFile = true
+            }
+            RecorderSaveActionRow(title: "备忘录", symbol: "note.text",
+                                  detail: memo.isVisible ? "开启" : "关闭") {
+                RecorderPopoverPresenter.shared.dismissAndPerform { WindowCoordinator.toggleRecorderMemo() }
+            }
+            if mode != .device {
                 rule
-                RecorderSaveActionRow(title: "打开项目…", symbol: "tray.full", showsChevron: false) { [model] in
-                    model.openProjectPicker()
+                HStack {
+                    Text(appLocalized("倒计时"))
+                    Spacer(minLength: 4)
+                    CountdownChoice()
+                }.padding(.horizontal, 8).frame(minHeight: 38)
+                RecorderCadenceRow(setup: model.captureSetup, frameRate: $frameRate)
+                if mode != .window {
+                    RecorderSaveToggleRow(title: "隐藏桌面文件",
+                        isOn: Binding(get: { model.configuration.hidesDesktopFiles }, set: { model.setHidesDesktopFiles($0) }))
+                    RecorderSaveToggleRow(title: "隐藏 Dock",
+                        isOn: Binding(get: { model.configuration.hidesDock }, set: { model.setHidesDock($0) }))
                 }
-                if !model.recentProjects.isEmpty {
-                    projectAction("继续上次项目", symbol: "clock.arrow.circlepath") { model.openMostRecentProject() }
-                }
+            }
+            RecorderSaveToggleRow(title: "录完直接进入剪辑台", isOn: $opensEditor)
+            if let warning = model.captureReadiness.frameRateWarningText, mode != .device {
+                Text(warning).font(.appUI(size: 11)).foregroundStyle(RecorderStyle.muted)
+                    .padding(.horizontal, 8).padding(.top, 4)
+            }
+            if !model.recoverableProjects.isEmpty || !model.captureReadiness.hasScreenRecordingPermission {
+                rule
                 if !model.recoverableProjects.isEmpty {
                     projectAction("恢复中断录制", symbol: "arrow.counterclockwise") { model.recoverMostRecentProject() }
                 }
                 if !model.captureReadiness.hasScreenRecordingPermission {
                     projectAction("打开录屏权限设置", symbol: "lock.shield") { model.openScreenRecordingSettings() }
                 }
-                RecorderSaveActionRow(title: memo.isVisible ? "收起备忘录" : "打开备忘录", symbol: "text.alignleft", showsChevron: false) {
-                    RecorderPopoverPresenter.shared.dismissAndPerform { WindowCoordinator.toggleRecorderMemo() }
+            }
+            rule
+            HStack(spacing: 3) {
+                EditorAppearanceToggleButton()
+                Button {
+                    RecorderPopoverPresenter.shared.dismissAndPerform { WindowCoordinator.showFirstLaunchGuide() }
+                } label: {
+                    HStack(spacing: 5) {
+                        AppLineIcon(kind: .chevronLeft, size: 12)
+                        Text(appLocalized("开场"))
+                    }.padding(.horizontal, 6).frame(height: 30)
+                }.buttonStyle(EditorToolbarPressButtonStyle())
+                Menu {
+                    if !model.recentProjects.isEmpty {
+                        Button(appLocalized("继续上次项目")) { run { model.openMostRecentProject() } }
+                    }
+                    Button(appLocalized("单独录制摄像头…")) { run { model.openCameraStudio() } }
+                    Button(appLocalized("设置…")) { run { AppSettingsWindowController.shared.show() } }
+                    Divider()
+                    Button(appLocalized("退出DogSC")) { run { NSApplication.shared.terminate(nil) } }
+                } label: {
+                    Text(appLocalized("更多")).font(.appUI(size: 12)).foregroundStyle(RecorderStyle.muted)
                 }
-                rule
-                RecorderSaveActionRow(title: "退出DogSC", symbol: "power", showsChevron: false) {
-                    RecorderPopoverPresenter.shared.dismissAndPerform { NSApplication.shared.terminate(nil) }
+                .menuStyle(.borderlessButton).fixedSize().frame(minWidth: 36)
+                .accessibilityLabel(appLocalized("更多操作"))
+                Spacer(minLength: 0)
+                Button { model.openProjectPicker() } label: {
+                    HStack(spacing: 6) {
+                        AppLineIcon(kind: .film, size: 14)
+                        Text(appLocalized("打开项目…")).lineLimit(1)
+                    }
+                }.buttonStyle(AppSheetButtonStyle())
+            }
+            .padding(.horizontal, 6).padding(.vertical, 2)
+        }
+    }
+
+    private func run(_ action: @escaping @MainActor () -> Void) {
+        RecorderPopoverPresenter.shared.dismissAndPerform(action)
+    }
+
+    private var filePage: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            RecorderSaveActionRow(title: model.recordingDestinationName, symbol: "folder.fill") { [model] in
+                model.chooseProjectsFolder()
+            }
+            TextField("自动命名", text: $model.recordingTitleDraft)
+                .textFieldStyle(.plain).padding(.horizontal, 12).frame(height: 34)
+                .background(RecorderStyle.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, 6).padding(.vertical, 4)
+                .accessibilityLabel(appLocalized("文件名"))
+            if mode != .device {
+                HStack(spacing: 0) {
+                    ForEach(CaptureCodec.allCases) { codec in
+                        let selected = model.configuration.captureCodec == codec
+                        Button { model.captureSetup.setCaptureCodec(codec) } label: {
+                            Text(codec == .proRes422 ? "ProRes" : codec.rawValue)
+                                .font(.appUI(size: 12, weight: .medium))
+                                .foregroundStyle(selected ? RecorderStyle.ink : RecorderStyle.muted)
+                                .frame(maxWidth: .infinity).frame(height: 30)
+                                .background {
+                                    if selected {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(RecorderStyle.base)
+                                            .shadow(color: .black.opacity(0.1), radius: 1, y: 0.5)
+                                            .matchedGeometryEffect(id: "codec", in: codecSelection)
+                                    }
+                                }
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(RecorderPlainPressButtonStyle())
+                        .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .accessibilityValue(selected ? appLocalized("已选择") : "")
+                    }
                 }
-                if let warning = model.captureReadiness.frameRateWarningText {
-                    Text(warning).font(.appUI(size: 11)).foregroundStyle(RecorderStyle.muted)
-                        .padding(.horizontal, 8).padding(.top, 4)
+                .padding(2)
+                .background(RecorderStyle.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, 6).padding(.vertical, 4)
+                .animation(RecorderMotion.quick, value: model.configuration.captureCodec)
+
+                Button {
+                    withAnimation(Self.expand) { expandedQuality.toggle() }
+                } label: {
+                    HStack(spacing: 10) {
+                        EditorSymbol("sparkles.tv", size: 13).font(.system(size: 13, weight: .medium)).frame(width: 18)
+                            .foregroundStyle(RecorderStyle.muted)
+                        Text(appLocalized(model.configuration.captureResolutionLimit.rawValue))
+                        Spacer()
+                        EditorSymbol("chevron.down", size: 9).font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(RecorderStyle.faint)
+                            .rotationEffect(.degrees(expandedQuality ? 180 : 0))
+                    }
+                    .font(.appUI(size: 13)).padding(.horizontal, 8).frame(height: 36)
+                    .contentShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(RecorderPlainPressButtonStyle())
+                .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityLabel(appLocalized("画质"))
+                if expandedQuality {
+                    VStack(spacing: 2) {
+                        ForEach(CaptureResolutionLimit.allCases) { limit in
+                            RecorderChoiceRow(title: limit.rawValue, selected: model.configuration.captureResolutionLimit == limit, isAlternative: true) {
+                                model.captureSetup.setResolutionLimit(limit)
+                                withAnimation(Self.expand) { expandedQuality = false }
+                            }
+                        }
+                    }
+                    .padding(.leading, 20)
+                    // Rows fade in place while the rows below make room;
+                    // nothing slides over the label above (EDT-065).
+                    .transition(.asymmetric(
+                        insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.08)),
+                        removal: .opacity.animation(.easeOut(duration: 0.08))))
+                }
+                if mode == .window && model.configuration.captureCodec == .hevc {
+                    RecorderSaveToggleRow(title: "窗口录制节省空间", symbol: "internaldrive", isOn: $compactHEVCWindow)
+                        .help(appLocalized("仅用于 HEVC 单窗口录制。保持分辨率和帧率，压缩更强，细节可能略有损失。"))
                 }
             }
         }
@@ -392,7 +468,8 @@ private struct RecorderCadenceRow: View {
                     .lineLimit(1).minimumScaleFactor(0.84)
             }
             Spacer(minLength: 0)
-            AppSegmentedChoice(options: [30, 60], selection: $frameRate, label: { "\($0)" }, optionMinWidth: 42)
+            AppSegmentedChoice(options: [30, 60], selection: $frameRate, label: { "\($0) fps" }, optionMinWidth: 64)
+                .fixedSize()
                 .accessibilityLabel(appLocalized("录制帧率"))
         }
         .padding(.horizontal, 8).padding(.vertical, 4)

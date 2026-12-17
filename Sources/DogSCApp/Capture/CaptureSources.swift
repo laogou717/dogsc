@@ -5,13 +5,10 @@ import QuartzCore
 import ScreenCaptureKit
 import SwiftUI
 
-// Whatever is being framed for capture is outlined in plain white: it reads on
-// any content and leaves colour to the take itself.
+// The recording boundary must remain visible over arbitrary screen content.
 let captureSelectionAccentNSColor = NSColor(calibratedWhite: 1, alpha: 1)
 
-// AppKit-drawn capture controls match the recorder's night glass. Their cards
-// are nearly opaque so arbitrary desktop content cannot reduce label contrast;
-// desktop dimming is a separate overlay.
+// Keep the same surface in the native and SwiftUI pickers.
 let captureSelectionInkNSColor = RecorderStyle.inkNSColor
 let captureSelectionSurfaceNSColor = RecorderStyle.baseNSColor
 /// The fill of the action that starts a take.

@@ -275,6 +275,7 @@ final class AppModel: ObservableObject {
     var pendingRecordingRestartGeneration: UInt64 = 0
     var microphoneMeterTask: Task<Void, Never>?
     var recordingRuns = RecordingRunState()
+    private var countdownSkip: RecorderCountdown.Skip?
     var preparationTask: Task<Void, Never>?
     var finishingTask: Task<Void, Never>?
     lazy var captureDeviceLifecycle = CaptureDeviceLifecycle { [weak self] in
@@ -381,6 +382,11 @@ final class AppModel: ObservableObject {
             hasCaptureTarget: cameraStudioIsPresented ? configuration.recordsCamera : captureSetup.canStartRecording,
             cameraReadiness: cameraReadiness
         )
+    }
+
+    func skipRecordingCountdown() {
+        guard phase == .preparing, case .countdown = recorderTransitionStage else { return }
+        countdownSkip?.request()
     }
 
     func cancelRecordingCountdown() {
@@ -515,9 +521,12 @@ final class AppModel: ObservableObject {
                 }
                 // Optional lead-in belongs before the package and every writer.
                 // Cancellation cannot leave a partial take or advance its clock.
-                if plan.configuration.source.capturesDesktop,
-                   UserDefaults.standard.bool(forKey: RecorderCountdown.preference) {
-                    try await RecorderCountdown.run { [weak self] seconds in
+                let seconds = RecorderCountdown.delay()
+                if plan.configuration.source.capturesDesktop, seconds > 0 {
+                    let skip = RecorderCountdown.Skip()
+                    countdownSkip = skip
+                    defer { if countdownSkip === skip { countdownSkip = nil } }
+                    try await RecorderCountdown.run(seconds: seconds, skip: skip) { [weak self] seconds in
                         guard let self, self.recordingRuns.isCurrent(run.id) else { throw CancellationError() }
                         self.recorderTransitionStage = .countdown(seconds)
                     }
@@ -1121,7 +1130,14 @@ final class AppModel: ObservableObject {
                 exporter.resetResultForNewEditorSession()
                 editorSessionID = UUID()
                 recorderTransitionStage = .idle
-                phase = .recordingComplete
+                if UserDefaults.standard.bool(forKey: RecorderCountdown.openEditor),
+                   errorMessage == nil, currentSession != nil,
+                   !WindowCoordinator.hasRecordingProjectEditor, !AppDialogPresenter.isPresenting {
+                    recorderTransitionStage = .openingEditor
+                    phase = .editor
+                } else {
+                    phase = .recordingComplete
+                }
             } else {
                 refreshRecentProjects()
                 resumeLiveInputIndicatorsForSetup()

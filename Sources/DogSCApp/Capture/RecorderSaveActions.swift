@@ -19,9 +19,10 @@ struct RecorderSaveActionRow: View {
                 Text(appLocalized(title)).font(.appUI(size: 13)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 if let detail {
-                    Text(appLocalized(detail)).font(.appUI(size: 11)).foregroundStyle(RecorderStyle.muted)
-                } else if showsChevron {
-                    EditorSymbol("chevron.right", size: 9).font(.system(size: 9, weight: .bold)).foregroundStyle(RecorderStyle.faint)
+                    Text(appLocalized(detail)).font(.appUI(size: 12, weight: .medium)).foregroundStyle(RecorderStyle.muted)
+                }
+                if showsChevron {
+                    AppLineIcon(kind: .chevronLeft, size: 11).rotationEffect(.degrees(180)).foregroundStyle(RecorderStyle.faint)
                 }
             }
             .padding(.horizontal, 8)

@@ -747,11 +747,17 @@ final class CaptureAreaSelectionView: NSView {
             width: min(escapeHintWidth, available.width),
             height: hintHeight
         )
-        if ready, !controlCard.isHidden,
-           hintFrame.intersects(controlCard.frame.insetBy(dx: -12 * scale, dy: -12 * scale)) {
-            // Keep the keyboard hint off the toolbar's native hit targets.
-            hintFrame.origin.y = available.maxY - hintHeight - 12 * scale
-            escapeHintCard.isHidden = hintFrame.intersects(controlCard.frame)
+        if ready, !controlCard.isHidden, let selection = visibleSelectionRect {
+            // Never lay a hint over the area the user is inspecting. On a
+            // full-display selection the toolbar alone is sufficient.
+            let gap = 8 * scale
+            let below = controlCard.frame.minY - hintHeight - gap
+            let above = controlCard.frame.maxY + gap
+            let candidate = controlCard.frame.midY < selection.midY ? below : above
+            hintFrame.origin.x = min(max(controlCard.frame.midX - hintFrame.width / 2, available.minX), available.maxX - hintFrame.width)
+            hintFrame.origin.y = candidate
+            escapeHintCard.isHidden = !available.insetBy(dx: 0, dy: gap).contains(hintFrame)
+                || hintFrame.intersects(selection) || hintFrame.intersects(controlCard.frame)
         }
         escapeHintCard.frame = hintFrame
         escapeHintCard.layer?.cornerRadius = 10 * scale
@@ -818,9 +824,13 @@ final class CaptureAreaSelectionView: NSView {
             NSSound.beep()
             return
         }
+        publishSelection()
+    }
+
+    private func publishSelection() {
         updateSelectionUI()
         layoutSubtreeIfNeeded()
-        guard bounds.width > 0, bounds.height > 0 else { return }
+        guard let rect = selectionRect, bounds.width > 0, bounds.height > 0 else { return }
         onSelectionChanged?(NormalizedRect(
             x: rect.minX / bounds.width,
             y: 1 - rect.maxY / bounds.height,
@@ -831,7 +841,20 @@ final class CaptureAreaSelectionView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard acceptsSelectionInput else { return }
-        if event.keyCode == 53 {
+        if (123...126).contains(event.keyCode),
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+           window?.firstResponder === self, hasValidSelection, dragOperation == nil {
+            stopSizeTransition(adoptingVisibleSelection: true)
+            guard let rect = selectionRect else { return }
+            let scale = max(1, window?.backingScaleFactor ?? 1)
+            let stride: CGFloat = (event.modifierFlags.contains(.shift) ? 10 : 1) / scale
+            let dx: CGFloat = event.keyCode == 123 ? -stride : event.keyCode == 124 ? stride : 0
+            let dy: CGFloat = event.keyCode == 125 ? -stride : event.keyCode == 126 ? stride : 0
+            selectionRect = CGRect(x: min(max(rect.minX + dx, bounds.minX), bounds.maxX - rect.width),
+                                   y: min(max(rect.minY + dy, bounds.minY), bounds.maxY - rect.height),
+                                   width: rect.width, height: rect.height)
+            publishSelection()
+        } else if event.keyCode == 53 {
             onComplete?(nil)
         } else if event.keyCode == 36 {
             confirmSelection(nil)
@@ -1113,41 +1136,34 @@ final class CaptureAreaSelectionView: NSView {
             drawRecordingHighlight(in: context)
             return
         }
-        context.setFillColor(NSColor.black.withAlphaComponent(0.25).cgColor)
+        context.setFillColor(NSColor.black.withAlphaComponent(0.36).cgColor)
         context.fill(bounds)
 
         guard let selectionRect = visibleSelectionRect else { return }
         context.clear(selectionRect)
 
         let scale = interfaceScale
-        let borderRect = selectionRect.insetBy(dx: 1.5 * scale, dy: 1.5 * scale)
+        // Keep the capture coordinates exact. Guides are inset only for
+        // visibility, including when a side lies flush with a display edge.
         context.saveGState()
-        context.setStrokeColor(captureSelectionAccentNSColor.withAlphaComponent(0.96).cgColor)
+        let hairline = selectionRect.insetBy(dx: 0.5 * scale, dy: 0.5 * scale)
+        context.setLineWidth(scale)
+        context.setStrokeColor(NSColor.white.withAlphaComponent(0.34).cgColor)
+        context.addPath(FramingGuides.thirds(in: hairline))
+        context.strokePath()
+        context.setShadow(offset: .zero, blur: 2, color: NSColor.black.withAlphaComponent(0.46).cgColor)
+        context.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
+        context.stroke(hairline)
+        context.setLineCap(.round)
         context.setLineWidth(3 * scale)
-        context.stroke(borderRect)
-        context.setStrokeColor(NSColor.white.withAlphaComponent(0.44).cgColor)
-        context.setLineWidth(max(scale, 1))
-        context.stroke(borderRect.insetBy(dx: 2 * scale, dy: 2 * scale))
+        context.setStrokeColor(NSColor.white.cgColor)
+        context.addPath(FramingGuides.handles(in: selectionRect.insetBy(dx: 1.5 * scale, dy: 1.5 * scale), scale: scale))
+        context.strokePath()
         context.restoreGState()
 
-        for handle in ResizeHandle.allCases {
-            let point = handle.point(in: selectionRect)
-            context.setFillColor(captureSelectionAccentNSColor.withAlphaComponent(0.98).cgColor)
-            context.fillEllipse(in: CGRect(
-                x: point.x - 8 * scale,
-                y: point.y - 8 * scale,
-                width: 16 * scale,
-                height: 16 * scale
-            ))
-            context.setFillColor(NSColor.white.cgColor)
-            context.fillEllipse(in: CGRect(
-                x: point.x - 5 * scale,
-                y: point.y - 5 * scale,
-                width: 10 * scale,
-                height: 10 * scale
-            ))
-        }
-
+        // The toolbar shows the final pixel count. Only show the live
+        // readout while the pointer is down, well away from the centre.
+        guard dragOperation != nil else { return }
         let backingScale = max(window?.backingScaleFactor ?? 1, 1)
         let targetRect = self.selectionRect ?? selectionRect
         let sizeText = "\(Int((targetRect.width * backingScale).rounded())) × "
@@ -1160,12 +1176,13 @@ final class CaptureAreaSelectionView: NSView {
             ]
         )
         let textSize = string.size()
-        let badge = CGRect(
-            x: selectionRect.midX - textSize.width / 2 - 14 * scale,
-            y: selectionRect.midY - 16 * scale,
-            width: textSize.width + 28 * scale,
-            height: 32 * scale
-        )
+        let safe = controlsAvailableBounds.insetBy(dx: 8, dy: 8)
+        let width = textSize.width + 24 * scale
+        let height = 26 * scale
+        let above = selectionRect.maxY + 8 * scale
+        let y = above + height <= safe.maxY ? above : selectionRect.maxY - height - 10 * scale
+        let badge = CGRect(x: min(max(selectionRect.midX - width / 2, safe.minX), safe.maxX - width),
+                           y: min(max(safe.minY, y), safe.maxY - height), width: width, height: height)
         NSColor.black.withAlphaComponent(0.78).setFill()
         NSBezierPath(roundedRect: badge, xRadius: 9 * scale, yRadius: 9 * scale).fill()
         string.draw(at: CGPoint(

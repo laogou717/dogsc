@@ -637,18 +637,17 @@ private final class WindowSelectionPanel: NSPanel {
     }
 }
 
-private final class WindowSelectionOverlayView: NSView {
+final class WindowSelectionOverlayView: NSView {
     var onStart: (() -> Void)?
     var onCancel: (() -> Void)?
     var onCanvasClick: ((CGPoint) -> Void)?
     private let dimmingLayer = CAShapeLayer()
     private let outlineLayer = CAShapeLayer()
+    private let rim = CAShapeLayer()
     private let card = NSView()
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let detailLabel = NSTextField(labelWithString: "")
-    private let checkmark = NSImageView()
-    private let separator = NSView()
     private let cancelButton = CaptureSelectionNativeButton()
     private let startButton = CaptureSelectionNativeButton()
     private var cutoutFrame: CGRect?
@@ -656,7 +655,6 @@ private final class WindowSelectionOverlayView: NSView {
     private var showsControls = false
     private var selectionLocked = false
     private var recordingHighlight = false
-    private var thumbnailTask: Task<Void, Never>?
     private var acceptsSelectionInput = true
     private let cardTransition = CaptureSelectionCardTransition()
     private var languageBinding: AppLanguageBinding?
@@ -670,9 +668,13 @@ private final class WindowSelectionOverlayView: NSView {
     private func configureSubviews() {
         wantsLayer = true
         dimmingLayer.fillRule = .evenOdd
-        outlineLayer.fillColor = nil
-        outlineLayer.strokeColor = captureSelectionAccentNSColor.withAlphaComponent(0.95).cgColor
+        for stroke in [rim, outlineLayer] {
+            stroke.fillColor = nil
+            stroke.lineCap = .round
+            stroke.lineJoin = .round
+        }
         layer?.addSublayer(dimmingLayer)
+        layer?.addSublayer(rim)
         layer?.addSublayer(outlineLayer)
         card.wantsLayer = true
         card.layer?.backgroundColor = captureSelectionSurfaceNSColor.cgColor
@@ -696,27 +698,21 @@ private final class WindowSelectionOverlayView: NSView {
         detailLabel.font = .systemFont(ofSize: 11)
         detailLabel.textColor = captureSelectionInkNSColor.withAlphaComponent(0.56)
         detailLabel.lineBreakMode = .byTruncatingTail
-        checkmark.image = EditorSymbolImage.image(.checkCircle, size: 18, description: appLocalized("已选择"))
-        checkmark.contentTintColor = captureSelectionAccentNSColor
-        separator.wantsLayer = true
-        separator.layer?.backgroundColor = captureSelectionInkNSColor.withAlphaComponent(0.08).cgColor
-        for view in [iconView, titleLabel, detailLabel, checkmark, separator, cancelButton, startButton] { card.addSubview(view) }
+        for view in [iconView, titleLabel, detailLabel, cancelButton, startButton] { card.addSubview(view) }
         for button in [cancelButton, startButton] {
             button.isBordered = false
             button.focusRingType = .none
             button.font = .systemFont(ofSize: 13, weight: .semibold)
             button.wantsLayer = true
-            button.layer?.cornerRadius = 22
+            button.layer?.cornerRadius = RecorderStyle.controlRadius
+            button.layer?.cornerCurve = .continuous
             button.target = self
         }
         cancelButton.title = appLocalized("取消")
         cancelButton.contentTintColor = captureSelectionInkNSColor
         cancelButton.layer?.backgroundColor = NSColor.clear.cgColor
-        // Locking is shown by the frame and by the action lighting up.
-        checkmark.isHidden = true
-        separator.isHidden = true
         cancelButton.action = #selector(cancelSelection(_:))
-        startButton.contentTintColor = .white
+        startButton.contentTintColor = SkyInk.inverse
         startButton.captureKeyboardFocusColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.65)
         startButton.layer?.backgroundColor = captureSelectionPlatinumNSColor.cgColor
         startButton.action = #selector(startRecording(_:))
@@ -725,21 +721,21 @@ private final class WindowSelectionOverlayView: NSView {
 
     private func refreshLanguage() {
         cancelButton.title = appLocalized("取消")
-        checkmark.image?.accessibilityDescription = appLocalized("已选择")
         updateStartAppearance()
     }
 
     private func updateStartAppearance() {
         startButton.layer?.backgroundColor = (selectionLocked
             ? captureSelectionPlatinumNSColor : RecorderStyle.chromeNSColor.withAlphaComponent(0.1)).cgColor
+        startButton.setAccessibilityLabel(appLocalized(selectionLocked ? "开始录制" : "单击窗口以锁定"))
         let startTitle = NSMutableAttributedString(string: selectionLocked
-            ? "●  " + appLocalized("开始录制（窗口选择）") : appLocalized("单击窗口以锁定"), attributes: [
+            ? "●  " + appLocalized("开始录制") : appLocalized("单击窗口以锁定"), attributes: [
             .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: selectionLocked ? NSColor.white : captureSelectionInkNSColor.withAlphaComponent(0.56)])
+            .foregroundColor: selectionLocked ? SkyInk.inverse : captureSelectionInkNSColor.withAlphaComponent(0.56)])
         if selectionLocked {
             startTitle.append(NSAttributedString(string: "  ⌘R", attributes: [
                 .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
-                .foregroundColor: NSColor.white.withAlphaComponent(0.62)]))
+                .foregroundColor: SkyInk.inverse.withAlphaComponent(0.76)]))
         }
         startButton.attributedTitle = startTitle
     }
@@ -752,8 +748,8 @@ private final class WindowSelectionOverlayView: NSView {
             card.layer?.backgroundColor = captureSelectionSurfaceNSColor.cgColor
             card.layer?.borderColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.08).cgColor
             card.layer?.shadowOpacity = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.38 : 0.16
-            separator.layer?.backgroundColor = captureSelectionInkNSColor.withAlphaComponent(0.08).cgColor
             updateStartAppearance()
+            needsLayout = true
             CATransaction.commit()
         }
     }
@@ -780,11 +776,9 @@ private final class WindowSelectionOverlayView: NSView {
         startButton.isEnabled = selectionLocked && self.showsControls
         startButton.alphaValue = 1
         updateStartAppearance()
-        if targetChanged {
-            thumbnailTask?.cancel()
+        if (targetChanged || firstLock), self.showsControls {
+            iconView.image = appIcon ?? NSImage(systemSymbolName: "macwindow", accessibilityDescription: appName)
         }
-        if (targetChanged || firstLock), self.showsControls { iconView.image = appIcon }
-        if recordingHighlight { thumbnailTask?.cancel() }
         needsLayout = true
         needsDisplay = true
         layoutSubtreeIfNeeded()
@@ -803,8 +797,6 @@ private final class WindowSelectionOverlayView: NSView {
         onStart = nil
         onCancel = nil
         onCanvasClick = nil
-        thumbnailTask?.cancel()
-        thumbnailTask = nil
         cardTransition.stop()
         cancelButton.isEnabled = false
         startButton.isEnabled = false
@@ -837,11 +829,11 @@ private final class WindowSelectionOverlayView: NSView {
             return
         }
         cardTransition.show(card, at: confirmationCardFrame(for: target))
-        iconView.frame = CGRect(x: 16, y: 15, width: 30, height: 30)
-        titleLabel.frame = CGRect(x: 56, y: 31, width: 150, height: 17)
-        detailLabel.frame = CGRect(x: 56, y: 14, width: 150, height: 15)
-        cancelButton.frame = CGRect(x: 214, y: 8, width: 62, height: 44)
-        startButton.frame = CGRect(x: card.bounds.width - 152, y: 8, width: 144, height: 44)
+        iconView.frame = CGRect(x: 14, y: 13, width: 30, height: 30)
+        titleLabel.frame = CGRect(x: 52, y: 29, width: 144, height: 17)
+        detailLabel.frame = CGRect(x: 52, y: 12, width: 144, height: 15)
+        cancelButton.frame = CGRect(x: 198, y: 9, width: 60, height: 38)
+        startButton.frame = CGRect(x: card.bounds.width - 144, y: 9, width: 136, height: 38)
     }
     @objc private func startRecording(_ sender: Any?) {
         guard acceptsSelectionInput, showsControls, selectionLocked else { return }
@@ -864,71 +856,64 @@ private final class WindowSelectionOverlayView: NSView {
         var borderPath: CGPath?
         if hasTarget, let target = visibleTarget {
             maskPath.addRoundedRect(in: target.insetBy(dx: -1, dy: -1), cornerWidth: 9, cornerHeight: 9)
-            borderPath = CGPath(roundedRect: target.insetBy(dx: 1.5, dy: 1.5),
-                                cornerWidth: 9, cornerHeight: 9, transform: nil)
+            borderPath = FramingGuides.brackets(
+                in: target.insetBy(dx: 2, dy: 2),
+                length: recordingHighlight ? 46 : selectionLocked ? 40 : 26, radius: 9
+            )
         }
-        let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let previousMask = dimmingLayer.presentation()?.path ?? dimmingLayer.path
         let previousBorder = outlineLayer.presentation()?.path ?? outlineLayer.path
-        let lineWidth: CGFloat = recordingHighlight ? 3 : (selectionLocked ? 3 : 2)
-        let lockedNow = selectionLocked && outlineLayer.lineWidth < 3 && borderPath != nil
+        let moves = previousBorder != nil && borderPath != nil && borderPath != outlineLayer.path
+        let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && !recordingHighlight
+        var ink = NSColor.controlAccentColor.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance { ink = SkyInk.action.cgColor }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         dimmingLayer.frame = bounds
         dimmingLayer.path = maskPath
-        dimmingLayer.fillColor = NSColor.black.withAlphaComponent(recordingHighlight ? 0.58 : 0.42).cgColor
-        outlineLayer.frame = bounds
-        outlineLayer.path = borderPath
-        outlineLayer.lineWidth = lineWidth
+        dimmingLayer.fillColor = NSColor.black.withAlphaComponent(
+            recordingHighlight ? 0.48 : selectionLocked ? 0.35 : 0.27
+        ).cgColor
+        // A pale under-stroke keeps the same four marks legible over dark,
+        // light and saturated windows. No full-screen pulse on confirmation.
+        for stroke in [outlineLayer, rim] {
+            stroke.frame = bounds
+            stroke.path = borderPath
+        }
+        outlineLayer.lineWidth = selectionLocked ? 3 : 2
+        outlineLayer.strokeColor = recordingHighlight ? NSColor.white.cgColor : ink
+        rim.strokeColor = (recordingHighlight ? NSColor.black : NSColor.white).withAlphaComponent(0.76).cgColor
+        rim.lineWidth = outlineLayer.lineWidth + 2
         CATransaction.commit()
-        guard !reducesMotion, !recordingHighlight else { return }
-        // The frame glides from one window to the next instead of jumping,
-        // and the hole in the dimmer travels with it.
-        if let previousBorder, let borderPath, previousBorder != borderPath,
-           let previousMask, previousBorder.boundingBox != borderPath.boundingBox {
-            for (layer, from, to) in [(dimmingLayer, previousMask, maskPath as CGPath), (outlineLayer, previousBorder, borderPath)] {
+        guard borderPath != nil, animated else {
+            for stroke in [dimmingLayer, rim, outlineLayer] {
+                stroke.removeAnimation(forKey: "glide")
+                stroke.removeAnimation(forKey: "arrive")
+            }
+            return
+        }
+        if moves, let previousBorder, let borderPath, let previousMask {
+            // Source every interrupted move from its live presentation path.
+            for (layer, from, to) in [(dimmingLayer, previousMask, maskPath as CGPath),
+                                     (outlineLayer, previousBorder, borderPath), (rim, previousBorder, borderPath)] {
                 let glide = CABasicAnimation(keyPath: "path")
                 glide.fromValue = from
                 glide.toValue = to
-                glide.duration = 0.26
+                glide.duration = selectionLocked ? 0.16 : 0.21
                 glide.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.2, 1)
                 layer.add(glide, forKey: "glide")
             }
-        } else if previousBorder == nil, borderPath != nil {
+        } else if previousBorder == nil {
             let arrive = CABasicAnimation(keyPath: "opacity")
             arrive.fromValue = 0
             arrive.toValue = 1
-            arrive.duration = 0.18
-            outlineLayer.add(arrive, forKey: "arrive")
-        }
-        // Locking a window rings once around its frame.
-        if lockedNow, let borderPath {
-            let ring = CAShapeLayer()
-            ring.frame = bounds
-            ring.path = borderPath
-            ring.fillColor = nil
-            ring.strokeColor = NSColor.white.cgColor
-            ring.opacity = 0
-            layer?.addSublayer(ring)
-            let widen = CABasicAnimation(keyPath: "lineWidth")
-            widen.fromValue = 3
-            widen.toValue = 16
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0.55
-            fade.toValue = 0
-            let group = CAAnimationGroup()
-            group.animations = [widen, fade]
-            group.duration = 0.5
-            group.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
-            CATransaction.begin()
-            CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
-            ring.add(group, forKey: "lock")
-            CATransaction.commit()
+            arrive.duration = 0.14
+            for stroke in [rim, outlineLayer] { stroke.add(arrive, forKey: "arrive") }
         }
     }
 
     private func confirmationCardFrame(for target: CGRect) -> CGRect {
-        let size = CGSize(width: 436, height: 60)
+        let size = CGSize(width: 406, height: 56)
         let centerX = min(max(target.midX, size.width / 2 + 20), bounds.maxX - size.width / 2 - 20)
         let above = target.maxY + 14
         let below = target.minY - size.height - 14

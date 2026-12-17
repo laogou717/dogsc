@@ -7,6 +7,7 @@ import SwiftUI
 final class RecorderPopoverPresenter: ObservableObject {
     static let shared = RecorderPopoverPresenter()
     private var panel: RecorderConfigurationPanel?
+    private let opacity = WindowDissolve()
     @Published private(set) var identifier: String?
     private var localMonitor: Any?
     private var globalMonitor: Any?
@@ -18,19 +19,18 @@ final class RecorderPopoverPresenter: ObservableObject {
         guard let owner = anchor.window, let screen = owner.screen else { return }
         let anchorRect = owner.convertToScreen(anchor.convert(anchor.bounds, to: nil))
         let visible = screen.visibleFrame.insetBy(dx: 12, dy: 12)
-        let maxHeight = visible.height - 16
-        let tipHeight: CGFloat = id == "camera" ? 8 : 0
-        let gap: CGFloat = tipHeight > 0 ? 2 : 16
+        let gap: CGFloat = 10
+        let roomBelow = owner.frame.minY - visible.minY - gap
+        let roomAbove = visible.maxY - owner.frame.maxY - gap
+        let maxHeight = max(80, max(roomAbove, roomBelow))
         let x = min(max(anchorRect.midX - width / 2, visible.minX), visible.maxX - width)
-        let roomBelow = anchorRect.minY - visible.minY - gap
         func placedFrame(height: CGFloat) -> NSRect {
-            let y = height <= roomBelow ? anchorRect.minY - gap - height
-                : min(anchorRect.maxY + gap, visible.maxY - height)
-            return NSRect(x: x, y: y, width: width, height: height)
+            let y = height <= roomBelow ? owner.frame.minY - gap - height
+                : min(owner.frame.maxY + gap, visible.maxY - height)
+            return NSRect(x: x.rounded(), y: y.rounded(), width: width, height: height)
         }
         let host = NSHostingController(rootView: RecorderPopoverViewport(content: content,
-            width: width, maxHeight: maxHeight, tipHeight: tipHeight, anchorX: anchorRect.midX - x,
-            roomBelow: roomBelow) { [weak self] height in
+            width: width, maxHeight: maxHeight) { [weak self] height in
             guard let self, self.identifier == id, let panel = self.panel,
                   abs(panel.frame.height - height) > 1 else { return }
             panel.setFrame(placedFrame(height: height), display: true)
@@ -43,6 +43,8 @@ final class RecorderPopoverPresenter: ObservableObject {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
+        panel.animationBehavior = .none
+        panel.hidesOnDeactivate = false
         panel.appearance = nil
         panel.level = NSWindow.Level(rawValue: owner.level.rawValue + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -52,8 +54,7 @@ final class RecorderPopoverPresenter: ObservableObject {
         self.panel = panel
         identifier = id
         owner.addChildWindow(panel, ordered: .above)
-        panel.makeKeyAndOrderFront(nil)
-        animateRecorderOverlayIn(panel)
+        opacity.run(panel, .enter)
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self, weak panel] event in
             if event.type == .keyDown, event.keyCode == 53 { self?.dismiss(); return nil }
             if event.type != .keyDown, event.window !== panel {
@@ -78,6 +79,7 @@ final class RecorderPopoverPresenter: ObservableObject {
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         localMonitor = nil; globalMonitor = nil
         observers.forEach(NotificationCenter.default.removeObserver); observers = []
+        opacity.cancel()
         let current = panel
         panel = nil; identifier = nil
         if let current { current.parent?.removeChildWindow(current) }
@@ -110,41 +112,22 @@ private struct RecorderPopoverViewport: View {
     let content: AnyView
     let width: CGFloat
     let maxHeight: CGFloat
-    let tipHeight: CGFloat
-    let anchorX: CGFloat
-    let roomBelow: CGFloat
     let onResize: (CGFloat) -> Void
     @State private var contentHeight: CGFloat = 300
     var body: some View {
-        let height = min(contentHeight + tipHeight, maxHeight)
-        let below = height <= roomBelow
+        let height = min(contentHeight, maxHeight)
         ScrollView(.vertical) {
             content.fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { value in
                     guard value > 0 else { return }
                     contentHeight = value
-                    onResize(min(value + tipHeight, maxHeight))
+                    onResize(min(value, maxHeight))
                 }
         }
-        .scrollIndicators(.hidden)
-        .frame(width: width, height: height - tipHeight)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .recorderSurface(radius: 12)
-        .padding(.top, below ? tipHeight : 0)
-        .padding(.bottom, below ? 0 : tipHeight)
-        .overlay(alignment: .topLeading) {
-            if tipHeight > 0 {
-                Path { path in
-                    let center = min(max(anchorX, 20), width - 20)
-                    let base = below ? tipHeight + 1 : height - tipHeight - 1
-                    path.move(to: CGPoint(x: center - tipHeight, y: base))
-                    path.addLine(to: CGPoint(x: center, y: below ? 0.5 : height - 0.5))
-                    path.addLine(to: CGPoint(x: center + tipHeight, y: base))
-                }
-                .fill(RecorderStyle.base).stroke(RecorderStyle.edgeTop, lineWidth: 1)
-                .allowsHitTesting(false)
-            }
-        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: width, height: height)
+        .recorderSurface(radius: 16)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 
@@ -180,8 +163,12 @@ struct RecorderPopoverButton<Label: View, Panel: View>: View {
         ZStack {
             label()
                 .frame(width: width, height: height)
-                .background(presenter.identifier == id ? RecorderStyle.selection : .clear,
-                            in: RoundedRectangle(cornerRadius: cornerRadius))
+                .background {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(presenter.identifier == id ? RecorderStyle.well : .clear)
+                        .frame(width: min(width, 36), height: min(height, 36))
+                        .animation(RecorderMotion.quick, value: presenter.identifier)
+                }
                 .modifier(RecorderPressFeedback(isPressed: pressed))
                 .accessibilityHidden(true)
             RecorderPopoverTrigger(id: id, title: title, content: { AnyView(panel()) }, panelWidth: panelWidth,
@@ -235,16 +222,22 @@ private struct RecorderPopoverTrigger: NSViewRepresentable {
 struct RecorderPopoverSurface<Content: View>: View {
     var width: CGFloat = 290
     @ViewBuilder let content: () -> Content
-    @State private var arrived = false
     var body: some View {
-        content().padding(10).frame(width: width)
+        content().padding(.horizontal, 12).padding(.vertical, 14).frame(width: width)
             .foregroundStyle(RecorderStyle.ink)
             .tint(RecorderStyle.mint)
-            .font(.appUI(size: 13))
-            // The panel fades in; its content settles a few points behind it.
-            .opacity(arrived ? 1 : 0)
-            .offset(y: arrived || RecorderMotion.reduces ? 0 : -6)
-            .onAppear { withAnimation(RecorderMotion.settle) { arrived = true } }
+            .font(.appUI(size: 13, weight: .medium))
+    }
+}
+
+struct RecorderTrayCloseButton: View {
+    var body: some View {
+        Button(action: RecorderPopoverPresenter.shared.dismiss) {
+            AppLineIcon(kind: .close, size: 12).foregroundStyle(RecorderStyle.muted)
+                .frame(width: 24, height: 24).background(RecorderStyle.well, in: Circle())
+        }
+        .buttonStyle(RecorderPlainPressButtonStyle())
+        .help(appLocalized("关闭")).accessibilityLabel(appLocalized("关闭"))
     }
 }
 

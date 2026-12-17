@@ -208,7 +208,7 @@ final class AreaActionButton: CaptureSelectionNativeButton {
         buttonTitleLabel.stringValue = localizedTitle
         buttonTitleLabel.alignment = .center
         buttonTitleLabel.textColor = primary
-            ? NSColor.white
+            ? SkyInk.inverse
             : captureSelectionInkNSColor
         addSubview(buttonTitleLabel)
         updateAppearance(hovering: false, pressed: false)

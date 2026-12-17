@@ -5,26 +5,23 @@ import SwiftUI
 /// SwiftUI target for the root's WindowDragGesture instead of requiring the
 /// user to find a few pixels between buttons. The shadow remains click-through.
 struct RecorderDragGrip: View {
+    @State private var gripping = false
+    var height: CGFloat = 40
     var body: some View {
-        HStack(spacing: 3) {
-            dots
-            dots
+        HStack(spacing: 2.5) {
+            ForEach(0..<2, id: \.self) { i in
+                Capsule().fill(gripping ? RecorderStyle.mint : RecorderStyle.faint.opacity(0.72))
+                    .frame(width: 1.6, height: (i == 0 ? 13 : 9) + (gripping ? 3 : 0))
+            }
         }
-        .foregroundStyle(RecorderStyle.faint)
-        .frame(width: 22, height: 40)
+        .frame(width: 22, height: height)
         .contentShape(Rectangle())
+        .onHover { gripping = $0 }
+        .animation(RecorderMotion.quick, value: gripping)
         .help(appLocalized("拖动录制条"))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(appLocalized("拖动录制条"))
         .accessibilityIdentifier("recorder.window-drag-grip")
-    }
-
-    private var dots: some View {
-        VStack(spacing: 3) {
-            ForEach(0..<3, id: \.self) { _ in
-                Circle().frame(width: 2, height: 2)
-            }
-        }
     }
 }
 

@@ -11,8 +11,8 @@ enum RecorderPanelPolicy {
     static let styleMask: NSWindow.StyleMask = [.borderless]
     /// Bootstrap sizes only. The localized content reports its intrinsic size;
     /// shadow drawing is owned by AppKit and needs no transparent canvas.
-    static let setupSize = NSSize(width: 374, height: 56)
-    static let progressSize = NSSize(width: 240, height: 48)
+    static let setupSize = NSSize(width: 358, height: 56)
+    static let progressSize = NSSize(width: 224, height: 48)
     static let savedFrameKey = "recorder.panel.last-frame"
 
     static func contentSize(
@@ -23,7 +23,7 @@ enum RecorderPanelPolicy {
         case .preparing, .finishing:
             progressSize
         case .recording:
-            NSSize(width: recordingWindowWidth(), height: 48)
+            RecorderIslandLayout.full
         case .editor, .recordingComplete:
             nil
         }
@@ -164,9 +164,14 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         guard revision == contentPresentationRevision, phase == currentPhase,
               RecorderPanelPolicy.contentSize(for: phase) != nil,
               let layout = RecorderPanelPolicy.measuredWindowLayout(requested) else { return }
+        var frame = panel.frame
+        if phase == .recording, let old = measuredWindowLayout {
+            frame.origin.x += RecorderIslandLayout.clockOffset(layout.placementSize)
+                - RecorderIslandLayout.clockOffset(old.placementSize)
+        }
         measuredWindowLayout = layout
         let destination = RecorderPanelPolicy.frame(
-            centeredOn: panel.frame, layout: layout,
+            centeredOn: frame, layout: layout,
             visibleFrame: panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
         )
         guard panel.frame != destination else { return }

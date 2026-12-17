@@ -148,22 +148,8 @@ struct RecorderMainWindowRoot: View {
                 case .preparing:
                     island {
                         if case let .countdown(seconds) = model.recorderTransitionStage {
-                            HStack(spacing: 10) {
-                                RecorderCountdownDial(seconds: seconds)
-                                Text(model.recorderTransitionStage.title).font(.appUI(size: 13, weight: .medium))
-                                Button(action: model.cancelRecordingCountdown) {
-                                    Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
-                                        .frame(width: 30, height: 30)
-                                        .background(RecorderStyle.well, in: Circle())
-                                }
-                                .buttonStyle(RecorderPlainPressButtonStyle())
-                                .keyboardShortcut(.cancelAction)
-                                .accessibilityLabel(appLocalized("取消倒计时"))
-                                .help(appLocalized("取消倒计时"))
-                            }
-                            .foregroundStyle(RecorderStyle.ink)
-                            .padding(.horizontal, 10).frame(height: 48)
-                            .accessibilityIdentifier(RecorderAccessibilityID.phasePreparing)
+                            RecorderLeadInBar(seconds: seconds, cancel: model.cancelRecordingCountdown,
+                                              skip: model.skipRecordingCountdown)
                         } else {
                             RecorderPhaseProgressView(
                                 title: model.recorderTransitionStage.title,
@@ -202,6 +188,9 @@ struct RecorderMainWindowRoot: View {
         .contentShape(RoundedRectangle(cornerRadius: RecorderStyle.islandRadius, style: .continuous))
         .environment(\.takeIndicatorNamespace, takeIndicator)
         .modifier(RecorderSystemWindowDragModifier())
+        .offset(x: phase == .recording
+            ? RecorderIslandLayout.clockOffset(islandSize) - RecorderIslandLayout.clockOffset(windowLayout.placementSize)
+            : 0)
         .animation(RecorderMotion.morph, value: islandSize)
         .animation(RecorderMotion.morph, value: phase)
         .frame(width: windowLayout.canvasSize.width, height: windowLayout.canvasSize.height)

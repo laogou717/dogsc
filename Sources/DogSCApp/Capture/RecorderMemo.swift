@@ -240,9 +240,9 @@ struct RecorderMemoButton: View {
     var body: some View {
         ZStack {
             if memo.isVisible {
-                Circle().fill(RecorderStyle.selection).padding(3).transition(.scale(scale: 0.6).combined(with: .opacity))
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(RecorderStyle.selection).padding(1).transition(.scale(scale: 0.6).combined(with: .opacity))
             }
-            EditorSymbol(memo.isVisible ? "note.text" : "note.text", size: 14).font(.system(size: 14, weight: .medium))
+            RecorderGlyph(.note, 15)
                 .foregroundStyle(memo.isVisible ? RecorderStyle.ink : RecorderStyle.muted)
                 .frame(width: size, height: size)
                 .accessibilityHidden(true)

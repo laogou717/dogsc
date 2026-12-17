@@ -2,13 +2,10 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// The idle island. One wheel chooses what to record, three glyphs say which
-/// inputs are live, and the red button goes and frames it. Everything else
-/// lives behind the ellipsis.
 struct RecorderSetupSurface: View {
     @ObservedObject var model: AppModel
     @AppStorage("recorder.capture-mode") private var storedMode = CaptureSource.display.rawValue
-    @State private var rollsForward = true
+    @State private var wheelPosition: Int?
     @State private var wheelHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -21,31 +18,31 @@ struct RecorderSetupSurface: View {
             wheel
                 .firstUseTourTarget("recorder.source", in: .recorder, highlight: .rounded(RecorderStyle.controlRadius))
 
+            Rectangle().fill(RecorderStyle.line).frame(width: 1, height: 20).padding(.leading, 5)
             HStack(spacing: 0) {
                 RecorderPopoverButton(id: "microphone", title: "麦克风", width: 44, height: 44) {
-                    RecorderMicrophoneGlyph(meter: model.microphoneInputLevel, enabled: model.configuration.recordsMicrophone)
+                    stateGlyph(.mic, enabled: model.configuration.recordsMicrophone)
                 } panel: { RecorderInputPopover(model: model, kind: .microphone) }
                 RecorderPopoverButton(id: "camera", title: "摄像头", width: 44, height: 44) {
-                    RecorderInputGlyph(on: "video", off: "video.slash", enabled: model.configuration.recordsCamera)
+                    stateGlyph(.camera, enabled: model.configuration.recordsCamera)
                 } panel: { RecorderInputPopover(model: model, kind: .camera) }
-                RecorderPopoverButton(id: "system-audio", title: "系统声音", width: 44, height: 44) {
-                    RecorderInputGlyph(on: "speaker.wave.2.fill", off: "speaker.slash.fill", enabled: model.configuration.recordsSystemAudio)
-                } panel: { RecorderInputPopover(model: model, kind: .systemAudio) }
+                RecorderPopoverButton(id: "system-audio", title: mode == .device ? "设备声音" : "系统声音", width: 44, height: 44) {
+                    stateGlyph(.speaker, enabled: model.configuration.recordsSystemAudio)
+                } panel: { RecorderInputPopover(model: model, kind: .systemAudio, source: mode) }
             }
             .firstUseTourTarget("recorder.inputs", in: .recorder, highlight: .recorderInputs)
-            .padding(.leading, 6)
 
-            RecorderPopoverButton(id: "destination", title: "保存与录制配置", width: 44, height: 44, panelWidth: 300) {
-                EditorSymbol("ellipsis", size: 15).font(.system(size: 15, weight: .semibold))
+            RecorderPopoverButton(id: "destination", title: "录制设置", width: 44, height: 44, panelWidth: 312) {
+                RecorderGlyph(.dots, 15)
                     .foregroundStyle(RecorderStyle.muted)
                     .frame(width: 44, height: 44)
             } panel: { RecorderSavePopover(model: model, mode: mode) }
             .firstUseTourTarget("recorder.save", in: .recorder, highlight: .rounded(RecorderStyle.controlRadius))
 
-            recordButton.padding(.leading, 4)
+            recordButton.padding(.leading, 8)
             RecorderDragGrip()
         }
-        .padding(.horizontal, 8)
+        .padding(.leading, 8).padding(.trailing, 4)
         .frame(height: 56)
         .foregroundStyle(RecorderStyle.ink)
         .onAppear {
@@ -55,30 +52,38 @@ struct RecorderSetupSurface: View {
         .firstUseTour(.recorder, enabled: model.phase == .setup && !model.showsRequiredPermissionGate)
     }
 
-    /// Let the selected label size the island. Its parent springs between
-    /// measurements while this mask keeps the outgoing label inside the wheel.
+    private func stateGlyph(_ mark: RecorderGlyph.Mark, enabled: Bool) -> some View {
+        RecorderGlyph(mark, muted: !enabled)
+            .foregroundStyle(enabled ? RecorderStyle.ink : RecorderStyle.faint)
+            .id(enabled)
+            .transition(.opacity)
+            .animation(RecorderMotion.quick, value: enabled)
+    }
+
+    // Keep all faces in the wheel so rapid input can reverse direction without
+    // stacking outgoing labels. The longest translation sets a stable width.
     private var wheel: some View {
-        HStack(spacing: 8) {
-            ZStack(alignment: .leading) {
-                modeLabel(mode)
-                    .id(mode)
-                    .transition(reduceMotion ? .identity : .asymmetric(
-                        insertion: .move(edge: rollsForward ? .bottom : .top).combined(with: .opacity),
-                        removal: .move(edge: rollsForward ? .top : .bottom).combined(with: .opacity)))
+        let modes = RecorderSourceMode.allCases
+        let index = modes.firstIndex(of: mode) ?? 0
+        let position = wheelPosition.flatMap { ($0 - index).isMultiple(of: modes.count) ? $0 : nil } ?? index
+        return HStack(spacing: 8) {
+            ZStack {
+                ForEach(Array(modes.enumerated()), id: \.offset) { i, item in
+                    modeLabel(item).modifier(RecorderWheelFace(
+                        position: CGFloat(i - position), count: CGFloat(modes.count)
+                    ))
+                }
             }
-            .frame(height: 34)
-            .clipped()
-            VStack(spacing: 0) {
-                AppLineIcon(kind: .chevronUp, size: 10)
-                AppLineIcon(kind: .chevronDown, size: 10)
-            }
-            .foregroundStyle(wheelHovered ? RecorderStyle.ink : RecorderStyle.muted)
-            .scaleEffect(y: wheelHovered && !reduceMotion ? 1.12 : 1)
-            .accessibilityHidden(true)
+            .frame(minWidth: 52, minHeight: 34, maxHeight: 34)
+            .clipped().accessibilityHidden(true)
+            .animation(reduceMotion ? nil : RecorderMotion.settle, value: position)
+            RecorderGlyph(.arrows, 10)
+                .foregroundStyle(wheelHovered ? RecorderStyle.ink : RecorderStyle.muted)
+                .scaleEffect(y: wheelHovered && !reduceMotion ? 1.1 : 1)
         }
         .padding(.horizontal, 10)
         .frame(height: 40)
-        .background(wheelHovered ? RecorderStyle.well : RecorderStyle.silver,
+        .background(wheelHovered ? RecorderStyle.selection : .clear,
                     in: RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous))
         .animation(RecorderMotion.quick, value: wheelHovered)
         .overlay {
@@ -90,7 +95,7 @@ struct RecorderSetupSurface: View {
 
     private func modeLabel(_ source: RecorderSourceMode) -> some View {
         HStack(spacing: 8) {
-            RecorderModeGlyph(mode: source)
+            RecorderModeGlyph(mode: source).foregroundStyle(RecorderStyle.mint)
             Text(appLocalized(Self.label(for: source))).font(.appUI(size: 13, weight: .semibold))
                 .fixedSize()
         }
@@ -112,15 +117,16 @@ struct RecorderSetupSurface: View {
         let all = RecorderSourceMode.allCases
         guard step != 0, let index = all.firstIndex(of: mode) else { return }
         let next = all[(index + step % all.count + all.count) % all.count]
-        rollsForward = step > 0
+        let baseline = wheelPosition.flatMap { ($0 - index).isMultiple(of: all.count) ? $0 : nil } ?? index
+        wheelPosition = baseline + step
         RecorderPopoverPresenter.shared.dismiss()
         if model.captureSetup.selectedSource != nil { model.captureSetup.reset() }
-        withAnimation(reduceMotion ? nil : RecorderMotion.settle) { storedMode = next.captureSource.rawValue }
+        storedMode = next.captureSource.rawValue
     }
 
     private static func label(for mode: RecorderSourceMode) -> String {
         switch mode {
-        case .display: "显示器"
+        case .display: "屏幕"
         case .window: "窗口"
         case .area: "区域"
         case .device: "设备"
@@ -128,24 +134,31 @@ struct RecorderSetupSurface: View {
     }
 }
 
-/// The app's own pictograms for the four things it can record, drawn on one
-/// grid with one stroke so they read as a family.
-/// The capture source as one of the app's icons (EDT-078).
+private struct RecorderWheelFace: ViewModifier, Animatable {
+    var position: CGFloat
+    let count: CGFloat
+    nonisolated var animatableData: CGFloat {
+        get { position }
+        set { position = newValue }
+    }
+    func body(content: Content) -> some View {
+        let delta = position.remainder(dividingBy: count)
+        content.animation(nil) { $0.offset(y: delta * 30).opacity(max(0, 1 - abs(delta))) }
+    }
+}
+
 struct RecorderModeGlyph: View {
     let mode: RecorderSourceMode
     var size: CGFloat = 18
     var body: some View {
-        AppLineIcon(kind: Self.kind(mode), size: size)
-    }
-
-    static func kind(_ mode: RecorderSourceMode) -> AppLineIcon.Kind {
         switch mode {
-        case .display: .display
-        case .window: .window
-        case .area: .spotlight
-        case .device: .portrait
+        case .display: RecorderGlyph(.display, size)
+        case .window: RecorderGlyph(.window, size)
+        case .area: RecorderGlyph(.region, size)
+        case .device: RecorderGlyph(.phone, size)
         }
     }
+
 }
 
 /// The wheel's input surface: scroll to roll either way, click or press the
@@ -203,49 +216,6 @@ private struct RecorderModeWheelInput: NSViewRepresentable {
     }
 }
 
-/// An input says whether it will be recorded with its own shape: a filled
-/// glyph when live, a struck-through one when off. No badge, no tinted disc.
-struct RecorderInputGlyph: View {
-    let on: String
-    let off: String
-    var enabled = true
-    var size: CGFloat = 16
-
-    var body: some View {
-        EditorSymbol(enabled ? on : off, size: size)
-            .font(.system(size: size, weight: .medium))
-            .foregroundStyle(enabled ? RecorderStyle.ink : RecorderStyle.faint)
-            .contentTransition(.symbolEffect(.replace))
-            .frame(width: 44, height: 44)
-            .animation(RecorderMotion.quick, value: enabled)
-    }
-}
-
-/// The microphone also shows that it can hear: a ring that opens with the
-/// live input level and rests when the room is quiet.
-struct RecorderMicrophoneGlyph: View {
-    @ObservedObject var meter: LiveMicrophoneLevelState
-    var enabled: Bool
-
-    var body: some View {
-        let level = enabled ? min(max(meter.value, 0), 1) : 0
-        ZStack {
-            Circle()
-                .strokeBorder(RecorderStyle.mint, lineWidth: 1.5)
-                .frame(width: 30, height: 30)
-                .scaleEffect(RecorderMotion.reduces ? 1 : 0.78 + 0.34 * level)
-                .opacity(min(1, level * 4))
-                .animation(RecorderMotion.reduces ? nil : .spring(response: 0.2, dampingFraction: 0.62), value: level)
-            RecorderInputGlyph(on: "mic.fill", off: "mic.slash.fill", enabled: enabled)
-        }
-        .frame(width: 44, height: 44)
-        .accessibilityLabel(appLocalized("输入电平"))
-        .accessibilityValue("\(Int(meter.value * 100))%")
-    }
-}
-
-/// A handful of bars that move with the microphone. Used wherever a compact
-/// "this is being heard" signal is enough.
 struct RecorderLevelBars: View {
     @ObservedObject var meter: LiveMicrophoneLevelState
     var active = true

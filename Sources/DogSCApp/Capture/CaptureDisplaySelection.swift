@@ -251,26 +251,22 @@ private struct DisplaySelectionOverlay: View {
     let onCancel: () -> Void
 
     var body: some View {
-        // Entry belongs to this view. Retirement belongs to the panel's
-        // single opacity transition: reversing this spring used to move the
-        // capsule while the red button was still releasing its own press.
+        // Entry and retirement have one owner each.
         let shown = arrived
         ZStack(alignment: .bottom) {
             Color.black.opacity(shown ? (selected ? 0.08 : 0.26) : 0)
                 .contentShape(Rectangle())
                 .onTapGesture { if !selected { onSelect() } }
-            CaptureViewfinder(inset: shown ? (selected ? 20 : 34) : -80, arm: selected ? 54 : 38)
-                .stroke(.white.opacity(selected ? 1 : 0.62),
+            CaptureViewfinder(inset: shown ? (selected ? 14 : 26) : -32, arm: selected ? 42 : 30)
+                .stroke(selected ? RecorderStyle.mint : Color.white.opacity(0.72),
                         style: StrokeStyle(lineWidth: selected ? 3 : 2, lineCap: .round, lineJoin: .round))
                 .shadow(color: .black.opacity(0.4), radius: 8)
                 .allowsHitTesting(false)
             island
                 .compositingGroup()
                 .opacity(shown ? 1 : 0)
-                .offset(y: shown || RecorderMotion.reduces ? 0 : 36)
-                .blur(radius: shown ? 0 : 8)
-                .scaleEffect(shown || RecorderMotion.reduces ? 1 : 0.94)
-                .padding(.bottom, 132)
+                .offset(y: shown || RecorderMotion.reduces ? 0 : 12)
+                .padding(.bottom, 92)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
@@ -283,13 +279,15 @@ private struct DisplaySelectionOverlay: View {
 
     private var island: some View {
         HStack(spacing: 6) {
+            RecorderGlyph(.display, 20).foregroundStyle(selected ? RecorderStyle.mint : RecorderStyle.muted)
+                .padding(.leading, 10)
             VStack(alignment: .leading, spacing: 2) {
                 Text(display.name).font(.appUI(size: 14, weight: .semibold)).lineLimit(1)
                 Text(verbatim: "\(display.width) × \(display.height) · \(display.refreshRate) Hz")
                     .font(.system(size: 11, weight: .medium, design: .rounded)).monospacedDigit()
                     .foregroundStyle(RecorderStyle.muted)
             }
-            .padding(.leading, 24).padding(.trailing, 18)
+            .padding(.leading, 5).padding(.trailing, 8)
             Button(action: onCancel) {
                 HStack(spacing: 7) { Text("取消"); RecorderKeyHint(key: "esc") }
             }
@@ -302,7 +300,7 @@ private struct DisplaySelectionOverlay: View {
                     Text(appLocalized("选择此显示器"))
                         .opacity(selected ? 0 : 1)
                     HStack(spacing: 8) {
-                        Circle().fill(.white).frame(width: 8, height: 8)
+                        Circle().fill(RecorderStyle.onPrimary).frame(width: 8, height: 8)
                         Text(appLocalized("开始录制"))
                         RecorderKeyHint(key: "⌘R")
                     }
@@ -310,7 +308,7 @@ private struct DisplaySelectionOverlay: View {
                 }
                 .accessibilityHidden(true)
             }
-            .buttonStyle(RecorderPillButtonStyle(kind: selected ? .record : .primary))
+            .buttonStyle(RecorderPillButtonStyle(kind: selected ? .record : .soft))
             .animation(RecorderMotion.fade, value: selected)
             .accessibilityLabel(appLocalized(selected ? "开始录制" : "选择此显示器"))
         }

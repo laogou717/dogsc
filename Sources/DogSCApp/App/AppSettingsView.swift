@@ -81,7 +81,7 @@ struct AppSettingsView: View {
     @AppStorage(AppPreferences.recordingHidesDesktopIconsKey)
     private var recordingHidesDesktopIcons = false
     @State private var scrollPositions = AppScrollPositionMemory<AppSettingsSection>()
-    @AppStorage(RecorderCountdown.preference) private var recordingCountdown = false
+    @AppStorage(RecorderCountdown.openEditor) private var opensEditorAfterTake = false
     @AppStorage(AppPreferences.recordingHidesDockKey)
     private var recordingHidesDock = false
     @AppStorage(AppPreferences.appearancePreferenceKey)
@@ -339,9 +339,10 @@ struct AppSettingsView: View {
                 AppSegmentedChoice(options: [OutputFrameRate.fps30.rawValue, OutputFrameRate.fps60.rawValue],
                                    selection: $recordingFrameRate, label: { "\($0)" }, optionMinWidth: 64)
             }
-            SettingsRow("开录前倒计时 3 秒") {
-                EditorToggle(isOn: $recordingCountdown)
-                    .accessibilityLabel(appLocalized("开录前倒计时 3 秒"))
+            SettingsRow("倒计时") { CountdownChoice() }
+            SettingsRow("录完直接进入剪辑台") {
+                EditorToggle(isOn: $opensEditorAfterTake)
+                    .accessibilityLabel(appLocalized("录完直接进入剪辑台"))
             }
             SettingsRow("隐藏桌面图标", detail: "录制时自动隐藏") {
                 EditorToggle(isOn: $recordingHidesDesktopIcons)

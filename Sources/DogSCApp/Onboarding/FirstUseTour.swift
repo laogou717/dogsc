@@ -14,9 +14,9 @@ enum FirstUseTourKind: String, CaseIterable {
             ]
         case .recorder:
             [
-                .init("recorder.source", "先选录制范围", "点按或滚动切换屏幕、窗口和区域。选好模式后用取景按钮指定目标，拖动右侧手柄可移动录制条。", "viewfinder"),
-                .init("recorder.inputs", "选好声音和镜头", "点按开关麦克风、摄像头和系统声音。右键点按可选择设备，或调整该项设置。", "mic"),
-                .init("recorder.save", "准备好就开始", "在「···」里调整倒计时、画质、提词器和保存位置，也能打开已有项目。蓝色按钮开始录制。", "folder")
+                .init("recorder.source", "先选录制范围", "点按或滚动切换屏幕、窗口、区域和设备。点蓝色录制键选择目标。按住右侧手柄可拖动录制条。", "viewfinder"),
+                .init("recorder.inputs", "选好声音和镜头", "点按图标打开对应的开关和设备列表。麦克风可以查看音量，摄像头可以预览取景。", "mic"),
+                .init("recorder.save", "准备好就开始", "在「···」里调整倒计时、画质和保存位置，也能打开备忘录或已有项目。蓝色按钮开始录制。", "folder")
             ]
         case .editor:
             [
