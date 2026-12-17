@@ -160,7 +160,7 @@ extension EditorView {
                                 .padding(.horizontal, 12).padding(.bottom, 14).transition(.opacity)
                         }
                     }
-                    .animation(.easeInOut(duration: 0.18), value: stylePresetAppliedNotice)
+                    .animation(SpringMotion.fade, value: stylePresetAppliedNotice)
                     .animation(SpringMotion.fade, value: undoToast?.id)
                     // Clipping trims pixels, not the hit regions of enlarged
                     // screen/camera overlays. Fence them inside the monitor.

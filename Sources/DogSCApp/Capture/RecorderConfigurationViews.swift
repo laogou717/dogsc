@@ -411,7 +411,7 @@ struct RecorderSavePopover: View {
                     .padding(.leading, 20)
                     // Rows fade in place while the rows below make room;
                     // nothing slides over the label above (EDT-065).
-                    .transition(.asymmetric(
+                    .transition(RecorderMotion.reduces ? .identity : .asymmetric(
                         insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.08)),
                         removal: .opacity.animation(.easeOut(duration: 0.08))))
                 }
