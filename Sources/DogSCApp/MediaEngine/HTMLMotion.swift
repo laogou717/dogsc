@@ -803,7 +803,9 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
           return { key: dogscKey(el), name, text, x: r.x, y: r.y, w: r.width, h: r.height, kind,
                    color: text ? hex(cs.color) : null,
                    fontFamily: text ? cs.fontFamily : null, fontWeight: text ? parseInt(cs.fontWeight) || 400 : null,
-                   fill: tag === 'svg' ? hex(cs.fill) : (hex(cs.backgroundColor) || hex(cs.borderTopColor)) };
+                   fill: tag === 'svg' ? hex(cs.fill) : (hex(cs.backgroundColor) ||
+                     (parseFloat(cs.borderTopWidth) > 0 ? hex(cs.borderTopColor) : null) ||
+                     (parseFloat(cs.borderLeftWidth) > 0 ? hex(cs.borderLeftColor) : null)) };
         }).filter(e => e.w >= 1 && e.h >= 1 && (e.w > 2 || e.h > 2)));
         """
 

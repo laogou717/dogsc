@@ -5,9 +5,15 @@ import SwiftUI
 struct EditorMotionTypographyControls: View {
     let element: MotionElement
     let edit: MotionElementEdit
+    var showsFamily = false
     let onFamily: (String?) -> Void
     let onWeight: (Int) -> Void
     @State private var showsFonts = false
+
+    private var familyTitle: String {
+        guard showsFamily else { return "字体" }
+        return edit.fontFamily ?? "原始字体"
+    }
 
     private var isBold: Bool { (edit.fontWeight ?? element.fontWeight ?? 400) >= 600 }
 
@@ -16,7 +22,9 @@ struct EditorMotionTypographyControls: View {
             EditorFloatBarButton(symbol: "bold", help: "加粗", isOn: isBold) {
                 onWeight(isBold ? 400 : 700)
             }
-            EditorFloatBarButton(title: "字体", help: "字体", isOn: showsFonts) { showsFonts = true }
+            EditorFloatBarButton(title: familyTitle, help: "字体", isOn: showsFonts) { showsFonts = true }
+                .lineLimit(1)
+                .truncationMode(.tail)
                 .editorPopover(isPresented: $showsFonts, arrowEdge: .bottom) {
                     FontFamilyPicker(selected: edit.fontFamily, defaultTitle: "原始字体") { family in
                         onFamily(family)

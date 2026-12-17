@@ -64,34 +64,76 @@ final class MotionElementEditor: ObservableObject {
     @Published var selected: Set<String> = [] {
         didSet {
             if let id = textEditingElementID, !selected.contains(id) { textEditingElementID = nil }
+            if oldValue != selected, Self.liveDrag?.isInspectorChange == true { clearPreview(refresh: true) }
         }
     }
     @Published var textEditingElementID: String?
-    /// EDT-076: a drag in progress — which elements and how far, in page
-    /// CSS px. The preview renders the real page with this offset at
-    /// pointer rate (one frame in flight, latest wins), without routing each
-    /// mouse move through the editor's state; release writes the edit once.
+    /// A value snapshot is copied into the render queue. No live document,
+    /// undo stack or UI state is shared with that queue.
     struct LiveDrag: Equatable, Sendable {
-        var target: MotionElementTarget
-        var ids: Set<String>
-        var offset: CGSize
-    }
-    nonisolated(unsafe) static var liveDrag: LiveDrag?
-    nonisolated(unsafe) static var onLiveDragChange: (() -> Void)?
-
-    /// `edits` with the live drag applied (rounded like the committed edit,
-    /// so the last live frame is exactly the committed picture).
-    static func applyingLiveDrag(_ edits: [String: MotionElementEdit], for target: MotionElementTarget) -> [String: MotionElementEdit] {
-        guard let drag = liveDrag, drag.target == target else { return edits }
-        var result = edits
-        for id in drag.ids {
-            var edit = result[id] ?? MotionElementEdit()
-            edit.dx = (edit.dx + Double(drag.offset.width)).rounded()
-            edit.dy = (edit.dy + Double(drag.offset.height)).rounded()
-            result[id] = edit
+        let target: MotionElementTarget
+        let ids: Set<String>
+        enum Change: Equatable, Sendable {
+            case move(CGSize)
+            case adjust(MotionElementParameter, Double)
+            case paint(MotionElementPaint, String?)
         }
-        return result
+        let change: Change
+
+        var isInspectorChange: Bool {
+            if case .move = change { return false }
+            return true
+        }
+
+        func applying(to edits: [String: MotionElementEdit]) -> [String: MotionElementEdit] {
+            var result = edits
+            for id in ids {
+                var edit = result[id] ?? MotionElementEdit()
+                switch change {
+                case .move(let offset):
+                    edit.dx = (edit.dx + Double(offset.width)).rounded()
+                    edit.dy = (edit.dy + Double(offset.height)).rounded()
+                case .adjust(let parameter, let value):
+                    parameter.apply(value, to: &edit)
+                case .paint(let paint, let hex):
+                    paint.apply(hex, to: &edit)
+                }
+                result[id] = edit
+            }
+            return result
+        }
     }
+    static var liveDrag: LiveDrag?
+    static var onLiveDragChange: (() -> Void)?
+    @Published private(set) var adjustingParameter = false
+
+    func preview(target: MotionElementTarget, ids: Set<String>, change: LiveDrag.Change) {
+        guard self.target == target, !ids.isEmpty, selected == ids else { return }
+        let next = LiveDrag(target: target, ids: ids, change: change)
+        guard next != Self.liveDrag else { return }
+        Self.liveDrag = next
+        let hidesBox: Bool
+        if case .adjust = change { hidesBox = true } else { hidesBox = false }
+        if adjustingParameter != hidesBox { adjustingParameter = hidesBox }
+        Self.onLiveDragChange?()
+    }
+
+    func takePreview(target: MotionElementTarget, ids: Set<String>, change: LiveDrag.Change,
+                     commit: Bool) -> LiveDrag? {
+        guard let live = Self.liveDrag, live.target == target, live.ids == ids,
+              live.change == change else { return nil }
+        let keep = commit && self.target == target && selected == ids
+        clearPreview(refresh: !keep)
+        return keep ? live : nil
+    }
+
+    fileprivate func clearPreview(refresh: Bool) {
+        guard Self.liveDrag != nil else { return }
+        Self.liveDrag = nil
+        if adjustingParameter { adjustingParameter = false }
+        if refresh { Self.onLiveDragChange?() }
+    }
+
     @Published private(set) var elements: [MotionElement] = []
     /// The edits the element boxes were measured with.
     private(set) var measuredEdits: [String: MotionElementEdit] = [:]
@@ -102,6 +144,7 @@ final class MotionElementEditor: ObservableObject {
 
     func begin(_ target: MotionElementTarget) {
         guard self.target != target else { return }
+        clearPreview(refresh: true)
         textEditingElementID = nil
         selected = []
         elements = []
@@ -110,6 +153,7 @@ final class MotionElementEditor: ObservableObject {
     }
 
     func end() {
+        clearPreview(refresh: true)
         target = nil
         textEditingElementID = nil
         selected = []
@@ -211,6 +255,8 @@ struct MotionElementEditingLayer: View {
     @State private var hovered: String?
     /// The current drag, in canvas points, while one is in progress.
     @State private var drag: CGSize?
+    @State private var dragID: UUID?
+    @State private var cancelled = false
     @State private var pressed: String?
     @State private var pressedSelected = false
     @State private var pressedClickCount = 1
@@ -225,7 +271,7 @@ struct MotionElementEditingLayer: View {
     /// Hidden elements are not on the canvas to pick (the inspector list
     /// shows them again).
     private var elements: [MotionElement] {
-        editor.elements.filter { $0.kind != "background" && placement.edits[$0.id]?.hidden != true }
+        editor.adjustingParameter ? [] : editor.elements.filter { $0.kind != "background" && placement.edits[$0.id]?.hidden != true }
     }
 
     var body: some View {
@@ -285,6 +331,13 @@ struct MotionElementEditingLayer: View {
         // queue behind (and slow) the page's own redraws.
         .onChange(of: placement) { _, _ in if drag == nil { refresh() } }
         .onAppear(perform: installKeys)
+        .onChange(of: placement.target) { _, _ in
+            removeKeys()
+            installKeys()
+        }
+        .onChange(of: editorStore.interaction?.id) { _, next in
+            if let dragID, dragID != next { cancelGesture() }
+        }
         .onDisappear(perform: removeKeys)
     }
 
@@ -339,6 +392,10 @@ struct MotionElementEditingLayer: View {
     private var pointerGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
             .onChanged { value in
+                if cancelled {
+                    guard NSApp.currentEvent?.type == .leftMouseDown else { return }
+                    cancelled = false
+                }
                 if drag == nil, marquee == nil, pressed == nil {
                     begin(at: value.startLocation)
                 }
@@ -355,23 +412,31 @@ struct MotionElementEditingLayer: View {
                     drag = .zero
                     dragBase = placement.edits
                     editorStore.beginInteraction(tool: .select, selection: placement.target.selection)
+                    dragID = editorStore.interaction?.id
                 }
                 let t = snapped(value.translation)
                 let offset = CGSize(width: t.width / placement.scale, height: t.height / placement.scale)
                 let target = placement.target
                 let selectedIDs = editor.selected
                 EditorDragFrameCoalescer.shared.submit {
+                    guard let dragID, dragID == editorStore.interaction?.id, editor.target == target else { return }
                     drag = t
-                    MotionElementEditor.liveDrag = .init(target: target, ids: selectedIDs, offset: offset)
+                    MotionElementEditor.liveDrag = .init(target: target, ids: selectedIDs, change: .move(offset))
                     MotionElementEditor.onLiveDragChange?()
                 }
             }
             .onEnded { value in
                 EditorDragFrameCoalescer.shared.flush()
                 defer {
-                    drag = nil; pressed = nil; snapX = false; snapY = false
+                    drag = nil
+                    dragID = nil
+                    cancelled = false
+                    pressed = nil
+                    snapX = false
+                    snapY = false
                     refresh()
                 }
+                guard !cancelled else { return }
                 if let box = marquee {
                     marquee = nil
                     let hits = Set(elements.filter { box.intersects(self.box($0)) }.map(\.id))
@@ -395,22 +460,20 @@ struct MotionElementEditingLayer: View {
                     }
                     return
                 }
+                guard let dragID, editorStore.interaction?.id == dragID, editor.target == placement.target else {
+                    cancelGesture()
+                    return
+                }
                 let final = drag ?? .zero
                 let ids = editor.selected, base = dragBase, target = placement.target
-                let dx = Double(final.width / placement.scale), dy = Double(final.height / placement.scale)
+                let offset = CGSize(width: final.width / placement.scale, height: final.height / placement.scale)
+                let preview = MotionElementEditor.LiveDrag(target: target, ids: ids, change: .move(offset))
                 editorStore.updateInteraction { project in
-                    var edits = base
-                    for id in ids {
-                        var edit = edits[id] ?? MotionElementEdit()
-                        edit.dx = (edit.dx + dx).rounded()
-                        edit.dy = (edit.dy + dy).rounded()
-                        edits[id] = edit
-                    }
-                    project.timeline.setMotionElementEdits(target, edits)
+                    project.timeline.setMotionElementEdits(target, preview.applying(to: base))
                 }
                 do { _ = try editorStore.commitInteraction(actionName: "移动动效元素") }
                 catch { editorStore.cancelInteraction() }
-                MotionElementEditor.liveDrag = nil
+                editor.clearPreview(refresh: false)
             }
     }
 
@@ -466,11 +529,28 @@ struct MotionElementEditingLayer: View {
         }
     }
 
+    private func cancelGesture() {
+        guard pressed != nil || dragID != nil || marquee != nil else { return }
+        cancelled = true
+        if let dragID, dragID == editorStore.interaction?.id { editorStore.cancelInteraction() }
+        dragID = nil
+        pressed = nil
+        drag = nil
+        marquee = nil
+        snapX = false
+        snapY = false
+        if case .move = MotionElementEditor.liveDrag?.change { editor.clearPreview(refresh: true) }
+    }
+
     private func installKeys() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard editor.isActive, !event.targetsPresentedContent else { return event }
             if let text = event.window?.firstResponder as? NSTextView, text.isEditable { return event }
+            if pressed != nil || dragID != nil || marquee != nil {
+                if event.keyCode == 53 { cancelGesture() }
+                return nil
+            }
             let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
             switch event.keyCode {
             case 53: // Esc
@@ -504,6 +584,7 @@ struct MotionElementEditingLayer: View {
     }
 
     private func removeKeys() {
+        cancelGesture()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
     }
@@ -600,11 +681,11 @@ struct MotionElementInspector: View {
             }
         } label: {
             HStack(spacing: 10) {
-                AppLineIcon(kind: Self.icon(row.kind), size: 13)
-                    .foregroundStyle(EditorTheme.tertiaryText)
+                AppLineIcon(kind: Self.icon(row.kind), size: 14)
+                    .foregroundStyle(selected ? EditorTheme.focus : EditorTheme.tertiaryText)
                     .frame(width: 16)
                 Text(row.name)
-                    .font(.appUI(size: 15, weight: selected ? .semibold : .regular))
+                    .font(.appUI(size: 13, weight: selected ? .semibold : .medium))
                     .foregroundStyle(row.hidden ? EditorTheme.tertiaryText : EditorTheme.primaryText)
                     .strikethrough(row.hidden, color: EditorTheme.tertiaryText)
                     .lineLimit(1)
@@ -625,9 +706,9 @@ struct MotionElementInspector: View {
                 }
             }
             .padding(.horizontal, 10)
-            .frame(height: 40)
+            .frame(height: 34)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(selected ? EditorTheme.controlWell : EditorTheme.controlWell.opacity(rowHovered == row.id ? 0.55 : 0)))
+                .fill(selected ? EditorTheme.selectionWash : EditorTheme.controlWell.opacity(rowHovered == row.id ? 0.7 : 0)))
             .contentShape(Rectangle())
             .onHover { rowHovered = $0 ? row.id : (rowHovered == row.id ? nil : rowHovered) }
             .animation(SpringMotion.contact, value: rowHovered)
@@ -713,50 +794,38 @@ private struct MotionElementDetail: View {
                     text: edit.text ?? element.text ?? "",
                     onCommit: { value in change("修改动效文字") { $0.text = value.isEmpty ? nil : value } }
                 )
-                colorRow(appLocalized("文字颜色"), current: edit.color ?? element.color) { hex in
-                    change("修改动效颜色") { $0.color = hex }
-                }
+                colorRow("文字颜色", .text, original: element.color)
                 HStack {
-                    Text(appLocalized("字体")).font(.appUI(size: 12)).foregroundStyle(EditorTheme.secondaryText)
+                    Text(appLocalized("字体")).font(EditorTypography.controlLabel).foregroundStyle(EditorTheme.secondaryText)
                     Spacer()
-                    EditorMotionTypographyControls(element: element, edit: edit) { family in
+                    EditorMotionTypographyControls(element: element, edit: edit, showsFamily: true) { family in
                         change("修改动效字体") { $0.fontFamily = family }
                     } onWeight: { weight in
                         change("切换动效粗体") { $0.fontWeight = weight }
                     }
                 }
             }
-            if element.kind != "image", element.text == nil || element.fill != nil {
-                colorRow(appLocalized(element.kind == "background" ? "背景颜色" : "填充颜色"),
-                         current: edit.fill ?? element.fill) { hex in
-                    change("修改动效颜色") { $0.fill = hex }
-                }
+            if element.kind != "image" {
+                colorRow(element.kind == "background" ? "背景颜色" : "填充颜色", .fill, original: element.fill)
             }
             if element.kind != "background" {
-                MotionElementSizeSlider(value: edit.scale) { scale, final in
-                    if final { change("调整动效元素大小") { $0.scale = scale } }
-                }
-                MotionElementSlider(title: "旋转", value: edit.rotation, range: -180...180, unit: "°") { v in
-                    change("旋转动效元素") { $0.rotation = (abs(v) < 0.5 ? 0 : v.rounded()) }
-                }
-                MotionElementSlider(title: "不透明度", value: edit.opacity * 100, range: 0...100, unit: "%") { v in
-                    change("调整动效元素不透明度") { $0.opacity = v.rounded() / 100 }
-                }
+                slider(.scale, edit.scale)
+                slider(.rotation, edit.rotation)
+                slider(.opacity, edit.opacity)
                 if element.text == nil {
-                    MotionElementSlider(title: "圆角", value: edit.radius ?? 0, range: 0...200, unit: "") { v in
-                        change("调整动效元素圆角") { $0.radius = v < 0.5 ? nil : v.rounded() }
-                    }
-                    MotionElementSlider(title: "描边", value: edit.strokeWidth ?? 0, range: 0...24, unit: "") { v in
-                        change("调整动效元素描边") { $0.strokeWidth = v < 0.5 ? nil : v.rounded() }
-                    }
+                    slider(.radius, edit.radius ?? 0)
+                    slider(.strokeWidth, edit.strokeWidth ?? 0)
                     if (edit.strokeWidth ?? 0) > 0 {
-                        colorRow(appLocalized("描边颜色"), current: edit.strokeColor ?? "#FFFFFF") { hex in
-                            change("修改动效描边颜色") { $0.strokeColor = hex }
-                        }
+                        colorRow("描边颜色", .stroke, original: "#FFFFFF")
                     }
                 }
             }
         }
+    }
+
+    private func slider(_ parameter: MotionElementParameter, _ value: Double) -> some View {
+        MotionElementSlider(editorStore: editorStore, target: target, ids: [element.id],
+                            parameter: parameter, value: value)
     }
 
     /// The picture: click to choose, or drop an image here.
@@ -810,75 +879,14 @@ private struct MotionElementDetail: View {
         change("替换图片") { $0.image = path }
     }
 
-    /// The colour panel reports every movement of its wheel; only the value
-    /// it rests on becomes one undo step.
-    @State private var colorCommit: Task<Void, Never>?
-
-    private func colorRow(_ title: String, current: String?, set apply: @escaping (String?) -> Void) -> some View {
-        let set: (String?) -> Void = { value in
-            colorCommit?.cancel()
-            colorCommit = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(350))
-                guard !Task.isCancelled else { return }
-                apply(value)
-            }
-        }
-        return colorPicker(title, current: current, set: set)
-    }
-
-    private func colorPicker(_ title: String, current: String?, set: @escaping (String?) -> Void) -> some View {
+    private func colorRow(_ title: String, _ paint: MotionElementPaint, original: String?) -> some View {
         HStack(spacing: EditorPropertyRowMetrics.gap) {
-            Text(title).font(.appUI(size: 13)).foregroundStyle(EditorTheme.secondaryText)
-                .frame(width: EditorPropertyRowMetrics.labelWidth, alignment: .leading)
-            EditorColorWell(title: title, value: current.flatMap { HexColor($0) } ?? HexColor(rgb24: 0xFFFFFF)) {
-                set($0.hexString)
-            }
-        }
-    }
-}
-
-/// Size of one element, 25–300 %, previewed while dragging and written on
-/// release.
-private struct MotionElementSizeSlider: View {
-    let value: Double
-    let onChange: (Double, Bool) -> Void
-
-    var body: some View {
-        MotionElementSlider(title: "大小", value: value * 100, range: 25...300, unit: "%") { v in
-            onChange(v.rounded() / 100, true)
-        }
-    }
-}
-
-/// One property row in the EDT-079 grammar — label, track, number — that
-/// previews nothing itself and writes one undo step on release.
-private struct MotionElementSlider: View {
-    let title: String
-    let value: Double
-    let range: ClosedRange<Double>
-    let unit: String
-    let onCommit: (Double) -> Void
-    @State private var draft: Double?
-
-    var body: some View {
-        EditorSliderRowLayout {
             Text(appLocalized(title))
-                .font(.appUI(size: 13))
+                .font(EditorTypography.controlLabel)
                 .foregroundStyle(EditorTheme.secondaryText)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(verbatim: "\(Int((draft ?? value).rounded()))\(unit)")
-                .font(.appUI(size: 12.5).monospacedDigit())
-                .foregroundStyle(EditorTheme.primaryText)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            EditorSlider(
-                value: Binding(get: { draft ?? value }, set: { draft = $0 }),
-                range: range,
-                showsFloatingValue: false,
-                onEditingChanged: { editing in
-                    if !editing, let draft { onCommit(draft); self.draft = nil }
-                }
-            )
+                .frame(width: EditorPropertyRowMetrics.labelWidth, alignment: .leading)
+            MotionElementSwatch(editorStore: editorStore, target: target, id: element.id, title: title,
+                                paint: paint, override: paint.hex(in: edit), original: original)
         }
     }
 }
@@ -891,12 +899,9 @@ private struct MotionElementGroupSize: View {
 
     var body: some View {
         let edits = editorStore.project.timeline.motionElementEdits(target)
-        let common = ids.compactMap { edits[$0]?.scale }.first ?? 1
-        MotionElementSizeSlider(value: common) { scale, final in
-            guard final else { return }
-            editorStore.changeMotionElementEdits(target, actionName: "调整动效元素大小") { all in
-                for id in ids { var e = all[id] ?? MotionElementEdit(); e.scale = scale; all[id] = e }
-            }
-        }
+        let common = ids.sorted().compactMap { edits[$0]?.scale }.first ?? 1
+        MotionElementSlider(editorStore: editorStore, target: target, ids: ids,
+                            parameter: .scale, value: common)
+            .id(ids)
     }
 }

@@ -197,14 +197,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     }
     private func applyingLiveDrag(_ edits: [String: MotionElementEdit], for target: MotionElementTarget) -> [String: MotionElementEdit] {
         guard let drag = liveMotionDrag, drag.target == target else { return edits }
-        var result = edits
-        for id in drag.ids {
-            var edit = result[id] ?? MotionElementEdit()
-            edit.dx = (edit.dx + Double(drag.offset.width)).rounded()
-            edit.dy = (edit.dy + Double(drag.offset.height)).rounded()
-            result[id] = edit
-        }
-        return result
+        return drag.applying(to: edits)
     }
     private func synchronizeCamera(_ source: PreviewPlaybackSource, tick: EditorPlaybackRenderTick) {
         guard tick.cameraIsAvailable, let player = source.cameraPlayer else { return }
