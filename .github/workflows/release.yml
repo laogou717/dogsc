@@ -215,8 +215,8 @@ jobs:
           dmg_background="$RUNNER_TEMP/DMGBackground.png"
 
           # Finder requires a 640 × 420 point representation. dmgbuild joins
-          # the matching 1x/2x files into a native HiDPI TIFF; the original AI
-          # background remains unchanged and supplies the full Retina pixels.
+          # the matching 1x/2x files into a native HiDPI TIFF. The icon centers
+          # below match the drag instruction rendered by Tools/InstallerLayout.swift.
           sips --resampleHeightWidth 420 640 \
             --setProperty dpiWidth 72 --setProperty dpiHeight 72 \
             "$GITHUB_WORKSPACE/Resources/DMGBackground.png" \
