@@ -809,6 +809,17 @@ extension AppModel {
         }
     }
 
+    /// The wheel is passive. Camera access starts only after an explicit
+    /// request to see the live view. The studio owns its own record key.
+    func confirmRecorderChoice(_ choice: CaptureSource) {
+        guard phase == .setup, !cameraStudioIsPresented else { return }
+        if choice == .cameraOnly {
+            RecorderPopoverPresenter.shared.dismissAndPerform { [weak self] in self?.openCameraStudio() }
+        } else if let picker = choice.pickerMode {
+            selectCaptureSource(picker)
+        }
+    }
+
     func selectCaptureSource(_ source: RecorderSourceMode, intent: CaptureSelectionIntent = .record) {
         cancelPendingRecordingRestart()
         guard phase == .setup else { return }
@@ -928,8 +939,8 @@ extension AppModel {
 
     func refreshCaptureDevicesInBackground() {
         captureCatalogTask?.cancel()
-        captureCatalogTask = Task { @MainActor [weak self] in
-            let snapshot = await CaptureDeviceCatalog.snapshotForUI()
+        captureCatalogTask = Task { @MainActor [weak self, captureSetup] in
+            let snapshot = await captureSetup.inputDevices()
             guard !Task.isCancelled, let self else { return }
             self.applyCaptureDeviceCatalog(snapshot)
         }

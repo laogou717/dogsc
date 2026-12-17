@@ -3,6 +3,28 @@ import Combine
 import RecorderCore
 import SwiftUI
 
+struct CameraMirrorButton: View {
+    @ObservedObject var model: AppModel
+    var size: CGFloat = 32
+
+    var body: some View {
+        Button { model.recordingCameraMirrored.toggle() } label: {
+            AppLineIcon(kind: .mirror, size: 17)
+                .foregroundStyle(model.recordingCameraMirrored ? RecorderStyle.positiveInk : RecorderStyle.ink)
+                .frame(width: 32, height: 32)
+                .background(model.recordingCameraMirrored ? RecorderStyle.selection : .clear,
+                            in: RoundedRectangle(cornerRadius: 8))
+                .frame(width: size, height: size)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(EditorToolbarPressButtonStyle())
+        .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 8))
+        .help(appLocalized("镜像画面")).accessibilityLabel(appLocalized("镜像画面"))
+        .accessibilityAddTraits(model.recordingCameraMirrored ? .isSelected : [])
+        .animation(RecorderMotion.quick, value: model.recordingCameraMirrored)
+    }
+}
+
 struct CameraBeautyControls: View {
     @ObservedObject var model: AppModel
 
@@ -127,7 +149,10 @@ final class CameraStudioWindowController: NSWindowController, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         switch model.phase {
         case .recording: model.stopRecording(); return false
-        case .preparing, .finishing: return false
+        case .preparing:
+            model.cancelRecordingCountdown()
+            return false
+        case .finishing: return false
         default: model.leaveCameraStudio(); return true
         }
     }
@@ -204,7 +229,12 @@ private struct CameraStudioView: View {
             }
             .coordinateSpace(name: "studio.preview")
             HStack(spacing: 0) {
-                if busy {
+                if case let .countdown(seconds) = model.recorderTransitionStage, model.phase == .preparing {
+                    RecorderLeadInBar(seconds: seconds, cancel: model.cancelRecordingCountdown,
+                                      skip: model.skipRecordingCountdown, embedded: true)
+                        .fixedSize()
+                        .frame(maxWidth: .infinity)
+                } else if busy {
                     RecorderTakeIndicator(state: model.phase == .preparing ? .preparing : .finishing)
                     Text(model.recorderTransitionStage.title)
                         .font(.appUI(size: 13, weight: .medium)).padding(.leading, 10)
@@ -237,17 +267,7 @@ private struct CameraStudioView: View {
                     Spacer(minLength: 6)
                     HStack(spacing: 6) {
                         if model.phase == .setup {
-                            Button { model.recordingCameraMirrored.toggle() } label: {
-                                AppLineIcon(kind: .mirror, size: 17)
-                                    .foregroundStyle(model.recordingCameraMirrored ? RecorderStyle.positiveInk : RecorderStyle.ink)
-                                    .frame(width: 32, height: 32)
-                                    .background(model.recordingCameraMirrored ? RecorderStyle.selection : .clear,
-                                                in: RoundedRectangle(cornerRadius: 8))
-                            }
-                            .buttonStyle(EditorToolbarPressButtonStyle())
-                            .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 8))
-                            .help(appLocalized("镜像画面")).accessibilityLabel(appLocalized("镜像画面"))
-                            .accessibilityAddTraits(model.recordingCameraMirrored ? .isSelected : [])
+                            CameraMirrorButton(model: model)
                             settingsButton
                         } else if recording {
                             takeButton(.restart)
@@ -329,6 +349,12 @@ private struct CameraStudioView: View {
                     }
                 }
                 CameraResolutionChoices(model: model)
+                Divider()
+                HStack {
+                    Text(appLocalized("倒计时"))
+                    Spacer(minLength: 4)
+                    CountdownChoice()
+                }
             }
             .foregroundStyle(RecorderStyle.ink).padding(14).frame(width: 286)
         }

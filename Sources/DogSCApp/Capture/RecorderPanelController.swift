@@ -132,7 +132,7 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         switch RecorderTransportKey(phase: currentPhase, stage: model.recorderTransitionStage, keyCode: keyCode) {
         case .begin:
             let savedMode = UserDefaults.standard.string(forKey: RecorderSourceMode.preferenceKey) ?? ""
-            model.selectCaptureSource(.restored(from: savedMode))
+            model.confirmRecorderChoice(.recorderChoice(savedMode))
         case .skip: model.skipRecordingCountdown()
         case .cancel: model.cancelRecordingCountdown()
         case .pause: model.toggleRecordingPause()

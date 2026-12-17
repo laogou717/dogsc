@@ -191,6 +191,7 @@ struct CaptureSetupProviders {
     var screenDevices: () -> [CaptureDeviceInfo]
     var readiness: (CaptureConfiguration, [CaptureDisplay]) -> CaptureReadiness
     var hasScreenRecordingPermission: () -> Bool
+    var inputDevices: () async -> CaptureDeviceCatalog.Snapshot = { await CaptureDeviceCatalog.snapshotForUI() }
 
     static let live = CaptureSetupProviders(
         displays: { CaptureDisplay.available() },
@@ -227,6 +228,10 @@ final class CaptureSetupController: ObservableObject {
     var selectionToken: CaptureSelectionToken? { selection.state.session?.token }
     var canStartRecording: Bool { selection.state.canStartRecording }
     var isPresentingSelection: Bool { presentationSource != nil }
+
+    func inputDevices() async -> CaptureDeviceCatalog.Snapshot {
+        await providers.inputDevices()
+    }
 
     func framedTarget(for mode: RecorderSourceMode) -> CaptureSelectionTarget? {
         guard mode.allowsFraming, !isPresentingSelection, target?.source == mode else { return nil }

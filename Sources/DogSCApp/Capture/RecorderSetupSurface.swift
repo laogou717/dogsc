@@ -9,8 +9,8 @@ struct RecorderSetupSurface: View {
     @State private var wheelHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var mode: RecorderSourceMode {
-        RecorderSourceMode.restored(from: storedMode)
+    private var mode: CaptureSource {
+        CaptureSource.recorderChoice(storedMode)
     }
 
     var body: some View {
@@ -24,13 +24,26 @@ struct RecorderSetupSurface: View {
                 RecorderPopoverButton(id: "microphone", title: "麦克风", width: 44, height: 44) {
                     stateGlyph(.mic, enabled: model.configuration.recordsMicrophone)
                 } panel: { RecorderInputPopover(model: model, kind: .microphone) }
-                RecorderPopoverButton(id: "camera", title: "摄像头", width: 44, height: 44) {
-                    stateGlyph(.camera, enabled: model.configuration.recordsCamera)
-                } panel: { RecorderInputPopover(model: model, kind: .camera) }
-                RecorderPopoverButton(id: "system-audio", title: mode == .device ? "设备声音" : "系统声音", width: 44, height: 44) {
-                    stateGlyph(.speaker, enabled: model.configuration.recordsSystemAudio)
-                } panel: { RecorderInputPopover(model: model, kind: .systemAudio, source: mode) }
+                if mode == .cameraOnly {
+                    CameraMirrorButton(model: model, size: 44)
+                    RecorderPopoverButton(id: "camera-beauty", title: "美颜", width: 44, height: 44) {
+                        AppLineIcon(kind: .sparkle, size: 17)
+                            .foregroundStyle(model.recordingCameraBeauty.isEnabled ? RecorderStyle.mint : RecorderStyle.ink)
+                    } panel: {
+                        RecorderPopoverSurface {
+                            CameraBeautyControls(model: model)
+                        }
+                    }
+                } else {
+                    RecorderPopoverButton(id: "camera", title: "摄像头", width: 44, height: 44) {
+                        stateGlyph(.camera, enabled: model.configuration.recordsCamera)
+                    } panel: { RecorderInputPopover(model: model, kind: .camera) }
+                    RecorderPopoverButton(id: "system-audio", title: mode == .device ? "设备声音" : "系统声音", width: 44, height: 44) {
+                        stateGlyph(.speaker, enabled: model.configuration.recordsSystemAudio)
+                    } panel: { RecorderInputPopover(model: model, kind: .systemAudio, source: mode.pickerMode) }
+                }
             }
+            .animation(RecorderMotion.fade, value: mode == .cameraOnly)
             .firstUseTourTarget("recorder.inputs", in: .recorder, highlight: .recorderInputs)
 
             RecorderPopoverButton(id: "destination", title: "录制设置", width: 44, height: 44, panelWidth: 312) {
@@ -45,10 +58,12 @@ struct RecorderSetupSurface: View {
         }
         .foregroundStyle(RecorderStyle.ink)
         .onAppear {
-            let restored = RecorderSourceMode.restored(from: storedMode).captureSource.rawValue
+            let restored = mode.rawValue
             if storedMode != restored { storedMode = restored }
         }
-        .background(RecorderFramingTag(model: model, mode: mode))
+        .background {
+            if let picker = mode.pickerMode { RecorderFramingTag(model: model, mode: picker) }
+        }
         .firstUseTour(.recorder, enabled: model.phase == .setup && !model.showsRequiredPermissionGate)
     }
 
@@ -63,7 +78,7 @@ struct RecorderSetupSurface: View {
     // Keep all faces in the wheel so rapid input can reverse direction without
     // stacking outgoing labels. The longest translation sets a stable width.
     private var wheel: some View {
-        let modes = RecorderSourceMode.allCases
+        let modes = CaptureSource.allCases
         let index = modes.firstIndex(of: mode) ?? 0
         let position = wheelPosition.flatMap { ($0 - index).isMultiple(of: modes.count) ? $0 : nil } ?? index
         return HStack(spacing: 8) {
@@ -93,7 +108,7 @@ struct RecorderSetupSurface: View {
         .help(appLocalized("点击或滚动切换录制模式"))
     }
 
-    private func modeLabel(_ source: RecorderSourceMode) -> some View {
+    private func modeLabel(_ source: CaptureSource) -> some View {
         HStack(spacing: 8) {
             RecorderModeGlyph(mode: source).foregroundStyle(RecorderStyle.mint)
             Text(appLocalized(Self.label(for: source))).font(.appUI(size: 13, weight: .semibold))
@@ -102,34 +117,36 @@ struct RecorderSetupSurface: View {
     }
 
     private var recordButton: some View {
-        RecorderNativeActionButton(accessibilityLabel: appLocalized("开始录制"),
+        let preview = mode == .cameraOnly
+        let title = appLocalized(preview ? "打开相机预览" : "开始录制")
+        return RecorderNativeActionButton(accessibilityLabel: title,
             accessibilityIdentifier: RecorderCaptureSourceAccessibilityID.value(for: mode), isEnabled: true,
-            width: 44, height: 44, cornerRadius: RecorderStyle.controlRadius, highlightOpacity: 0, action: {
-                RecorderPopoverPresenter.shared.dismiss()
-                model.selectCaptureSource(mode)
-            }) {
-            RecorderTakeKey(stopping: false)
-                .frame(width: 44, height: 44)
-        }
+            width: 44, height: 44, cornerRadius: RecorderStyle.controlRadius, highlightOpacity: 0,
+            action: { model.confirmRecorderChoice(mode) }) {
+                RecorderTakeKey(stopping: false, preview: preview)
+                    .frame(width: 44, height: 44)
+            }
+            .help(title)
     }
 
     private func roll(_ step: Int) {
-        let all = RecorderSourceMode.allCases
+        let all = CaptureSource.allCases
         guard step != 0, let index = all.firstIndex(of: mode) else { return }
         let next = all[(index + step % all.count + all.count) % all.count]
         let baseline = wheelPosition.flatMap { ($0 - index).isMultiple(of: all.count) ? $0 : nil } ?? index
         wheelPosition = baseline + step
         RecorderPopoverPresenter.shared.dismiss()
         if model.captureSetup.selectedSource != nil { model.captureSetup.reset() }
-        storedMode = next.captureSource.rawValue
+        storedMode = next.rawValue
     }
 
-    private static func label(for mode: RecorderSourceMode) -> String {
+    private static func label(for mode: CaptureSource) -> String {
         switch mode {
         case .display: "屏幕"
         case .window: "窗口"
         case .area: "区域"
         case .device: "设备"
+        case .cameraOnly: "相机"
         }
     }
 }
@@ -148,7 +165,7 @@ private struct RecorderWheelFace: ViewModifier, Animatable {
 }
 
 struct RecorderModeGlyph: View {
-    let mode: RecorderSourceMode
+    let mode: CaptureSource
     var size: CGFloat = 18
     var body: some View {
         switch mode {
@@ -156,6 +173,7 @@ struct RecorderModeGlyph: View {
         case .window: RecorderGlyph(.window, size)
         case .area: RecorderGlyph(.region, size)
         case .device: RecorderGlyph(.phone, size)
+        case .cameraOnly: RecorderGlyph(.camera, size)
         }
     }
 

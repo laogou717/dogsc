@@ -194,9 +194,10 @@ struct RecorderSavePopover: View {
         RecorderMotion.reduces ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.24)
     }
     @ObservedObject var model: AppModel
-    let mode: RecorderSourceMode
+    let mode: CaptureSource
     @ObservedObject private var memo = RecorderMemoController.shared
     @AppStorage(AppPreferences.compactWindowRecordingKey) private var compactHEVCWindow = false
+    @AppStorage("cameraStudio.prompter.open") private var studioPrompt = RecorderMemoController.shared.isVisible
     @AppStorage(RecorderCountdown.openEditor) private var opensEditor = false
     @State private var showsFile = false
     @AppStorage(AppPreferences.recordingFrameRateKey) private var frameRate = OutputFrameRate.fps60.rawValue
@@ -228,9 +229,13 @@ struct RecorderSavePopover: View {
         }
     }
 
+    private var needsScreenPermission: Bool {
+        mode.capturesDesktop && !model.captureReadiness.hasScreenRecordingPermission
+    }
+
     private var overview: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if mode.allowsFraming {
+            if let mode = mode.pickerMode, mode.allowsFraming {
                 Button {
                     RecorderPopoverPresenter.shared.dismissAndPerform {
                         model.selectCaptureSource(mode, intent: .frame)
@@ -247,17 +252,23 @@ struct RecorderSavePopover: View {
                                   detail: mode == .device ? nil : model.configuration.captureCodec.rawValue) {
                 showsFile = true
             }
-            RecorderSaveActionRow(title: "提词器", symbol: "note.text",
-                                  detail: memo.isVisible ? "开关状态 · 开启" : "开关状态 · 关闭") {
-                RecorderPopoverPresenter.shared.dismissAndPerform { WindowCoordinator.toggleRecorderMemo() }
+            if mode == .cameraOnly {
+                RecorderSaveToggleRow(title: "提词器", symbol: "note.text", isOn: $studioPrompt)
+            } else {
+                RecorderSaveActionRow(title: "提词器", symbol: "note.text",
+                                      detail: memo.isVisible ? "开关状态 · 开启" : "开关状态 · 关闭") {
+                    RecorderPopoverPresenter.shared.dismissAndPerform { WindowCoordinator.toggleRecorderMemo() }
+                }
             }
-            if mode != .device {
+            if mode.offersCountdown {
                 rule
                 HStack {
                     Text(appLocalized("倒计时"))
                     Spacer(minLength: 4)
                     CountdownChoice()
                 }.padding(.horizontal, 8).frame(minHeight: 38)
+            }
+            if mode.capturesDesktop {
                 RecorderCadenceRow(setup: model.captureSetup, frameRate: $frameRate)
                 if mode != .window {
                     RecorderSaveToggleRow(title: "隐藏桌面文件",
@@ -267,16 +278,16 @@ struct RecorderSavePopover: View {
                 }
             }
             RecorderSaveToggleRow(title: "录完直接进入剪辑台", isOn: $opensEditor)
-            if let warning = model.captureReadiness.frameRateWarningText, mode != .device {
+            if let warning = model.captureReadiness.frameRateWarningText, mode.capturesDesktop {
                 Text(warning).font(.appUI(size: 11)).foregroundStyle(RecorderStyle.muted)
                     .padding(.horizontal, 8).padding(.top, 4)
             }
-            if !model.recoverableProjects.isEmpty || !model.captureReadiness.hasScreenRecordingPermission {
+            if !model.recoverableProjects.isEmpty || needsScreenPermission {
                 rule
                 if !model.recoverableProjects.isEmpty {
                     projectAction("恢复中断录制", symbol: "arrow.counterclockwise") { model.recoverMostRecentProject() }
                 }
-                if !model.captureReadiness.hasScreenRecordingPermission {
+                if needsScreenPermission {
                     projectAction("打开录屏权限设置", symbol: "lock.shield") { model.openScreenRecordingSettings() }
                 }
             }
@@ -295,7 +306,9 @@ struct RecorderSavePopover: View {
                     if WindowCoordinator.activeEditorModel != nil || !model.recentProjects.isEmpty {
                         Button(appLocalized("打开其他项目…")) { run { model.openProjectPicker() } }
                     }
-                    Button(appLocalized("单独录制摄像头…")) { run { model.openCameraStudio() } }
+                    if mode != .cameraOnly {
+                        Button(appLocalized("单独录制摄像头…")) { run { model.openCameraStudio() } }
+                    }
                     Button(appLocalized("设置…")) { run { AppSettingsWindowController.shared.show() } }
                     Divider()
                     Button(appLocalized("退出DogSC")) { run { NSApplication.shared.terminate(nil) } }
@@ -314,7 +327,8 @@ struct RecorderSavePopover: View {
                 } label: {
                     HStack(spacing: 6) {
                         AppLineIcon(kind: latest == nil ? .folder : .editorLayout, size: 14)
-                        Text(appLocalized(latest == nil ? "打开项目…" : "继续剪辑")).lineLimit(1)
+                        Text(appLocalized(latest == nil ? "打开项目…" : "继续剪辑"))
+                            .lineLimit(1).minimumScaleFactor(0.84)
                     }
                 }
                 .buttonStyle(AppSheetButtonStyle())

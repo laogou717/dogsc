@@ -529,7 +529,7 @@ final class AppModel: ObservableObject {
                 // Optional lead-in belongs before the package and every writer.
                 // Cancellation cannot leave a partial take or advance its clock.
                 let seconds = RecorderCountdown.delay()
-                if plan.configuration.source.capturesDesktop, seconds > 0 {
+                if plan.configuration.source.offersCountdown, seconds > 0 {
                     let skip = RecorderCountdown.Skip()
                     countdownSkip = skip
                     defer { if countdownSkip === skip { countdownSkip = nil } }

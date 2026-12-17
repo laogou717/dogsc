@@ -66,6 +66,7 @@ struct RecorderLeadInBar: View {
     let seconds: Int
     let cancel: () -> Void
     let skip: () -> Void
+    var embedded = false
     var body: some View {
         RecorderBarRow(height: 48) {
             Button(action: cancel) {
@@ -93,7 +94,8 @@ struct RecorderLeadInBar: View {
             .buttonStyle(RecorderPlainPressButtonStyle())
             .help(appLocalized("跳过倒计时"))
             .accessibilityHint(appLocalized("跳过倒计时"))
-            RecorderDragGrip().padding(.trailing, 4)
+            .keyboardShortcut(.defaultAction)
+            if !embedded { RecorderDragGrip().padding(.trailing, 4) }
         }
         .foregroundStyle(RecorderStyle.ink)
         .accessibilityIdentifier(RecorderAccessibilityID.phasePreparing)

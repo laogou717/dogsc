@@ -3603,7 +3603,7 @@
 "选好声音和镜头" = "Check audio and camera";
 "点按图标打开对应的开关和设备列表。麦克风可以查看音量，摄像头可以预览取景。" = "Click an icon to choose a device or switch it on or off. Check your mic level and preview the camera.";
 "准备好就开始" = "Start when ready";
-"在「···」里调整倒计时、画质和保存位置，也能打开提词器或已有项目。蓝色按钮开始录制。" = "Use ··· to set the countdown, quality and folder, show the prompter or open a project. Click the blue button to record.";
+"在「···」里调整倒计时、画质和保存位置。点蓝色圆键开始录制。「相机」模式先点箭头预览，再录制。" = "Use ··· to set the countdown, quality and folder. Click the blue record button. In Camera mode, click the arrow to preview first.";
 "把素材放进时间线" = "Add media to the timeline";
 "从左侧导入素材，双击插入或拖到目标位置。点按当前栏目可以收起面板。" = "Import on the left. Double-click to insert, or drag media into place. Click the active tab to hide the panel.";
 "在监视器里调整构图" = "Frame your shot";
@@ -3730,3 +3730,5 @@
 "从选区内部重新框选" = "Draw a new area from inside the current one";
 "撤回当前拖动，再按退出取景" = "Undo this drag, then press again to exit";
 "录制时添加标记" = "Add a marker while recording";
+"打开相机预览" = "Open Camera Preview";
+"相机" = "Camera";

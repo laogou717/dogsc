@@ -440,6 +440,7 @@ struct RecorderTakePlate: Shape {
 
 struct RecorderTakeKey: View {
     let stopping: Bool
+    var preview = false
     @State private var hovered = false
     var body: some View {
         let side: CGFloat = stopping ? 36 : 38
@@ -448,12 +449,16 @@ struct RecorderTakeKey: View {
             if stopping {
                 RoundedRectangle(cornerRadius: 2.7, style: .continuous)
                     .fill(RecorderStyle.onPrimary).frame(width: 12, height: 12)
+            } else if preview {
+                AppLineIcon(kind: .arrowRight, size: 18)
+                    .foregroundStyle(RecorderStyle.onPrimary)
             } else {
                 Circle().strokeBorder(RecorderStyle.onPrimary, lineWidth: 1.55).frame(width: 19, height: 19)
                 Circle().fill(RecorderStyle.onPrimary).frame(width: 10, height: 10)
             }
         }
         .frame(width: side, height: side)
+        .animation(RecorderMotion.fade, value: preview)
         .brightness(hovered ? 0.05 : 0)
         .animation(RecorderMotion.quick, value: hovered)
         .onHover { hovered = $0 }
