@@ -289,7 +289,7 @@ struct RecordingBar: View {
         if let warning = qualityWarningMonitor.warning {
             RecorderPopoverButton(id: "recording-quality", title: warning.title, width: 24, height: 28) {
                 EditorSymbol("exclamationmark.triangle.fill", size: 12).font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(EditorTheme.destructiveText)
             } panel: {
                 RecorderActionList(title: warning.title, items: [
                     .info(warning.recentDroppedFramesText), .info(warning.recentWriteHealthText),

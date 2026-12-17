@@ -1902,20 +1902,20 @@ struct EditorInspectorView: View, Equatable {
                     .font(.appUI(size: 11, weight: .semibold))
                     .foregroundStyle(
                         destructive
-                            ? Color.red.opacity(0.86)
+                            ? EditorTheme.destructiveText.opacity(0.86)
                             : EditorTheme.primaryText.opacity(0.68)
                     )
                     .frame(width: 24, height: 24)
                     .background(
                         destructive
-                            ? Color.red.opacity(0.10)
+                            ? EditorTheme.destructiveText.opacity(0.10)
                             : EditorTheme.chrome(0.055),
                         in: Circle()
                     )
                 Text(appLocalized(title))
                     .font(.appUI(size: 13, weight: .medium))
                     .foregroundStyle(
-                        destructive ? Color.red.opacity(0.92) : EditorTheme.primaryText
+                        destructive ? EditorTheme.destructiveText.opacity(0.92) : EditorTheme.primaryText
                     )
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)

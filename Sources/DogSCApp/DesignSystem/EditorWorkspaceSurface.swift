@@ -163,45 +163,29 @@ struct EditorCanvasAspectMorph: Equatable {
     }
 }
 
-/// A quiet transport capsule; playback alone carries the primary ink fill.
+/// Small contextual tools share the same feedback as the monitor controls.
 struct EditorSoftRaisedButtonStyle: ButtonStyle {
-    var isPrimary = false
     func makeBody(configuration: Configuration) -> some View {
-        Surface(configuration: configuration, isPrimary: isPrimary)
+        Surface(configuration: configuration)
     }
 
     private struct Surface: View {
         @Environment(\.isEnabled) private var isEnabled
         @State private var isHovered = false
         let configuration: ButtonStyleConfiguration
-        let isPrimary: Bool
 
         var body: some View {
             let pressed = configuration.isPressed && isEnabled
             let hovered = isHovered && isEnabled
+            let shape = RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
             configuration.label
-                .foregroundStyle(isPrimary ? EditorTheme.onAccent : EditorTheme.primaryText)
-                .background {
-                    if isPrimary {
-                        Capsule()
-                            .fill(EditorTheme.platinumAccent)
-                            .overlay {
-                                Capsule().inset(by: 0.5).strokeBorder(
-                                    LinearGradient(colors: [EditorTheme.onAccent.opacity(0.28), .clear],
-                                                   startPoint: .top, endPoint: .center),
-                                    lineWidth: 1
-                                )
-                            }
-                            .overlay { Capsule().fill(EditorTheme.onAccent.opacity(pressed ? 0.16 : hovered ? 0.06 : 0)) }
-                    } else {
-                        Capsule()
-                            .fill(EditorTheme.chrome(pressed ? EditorStateWash.pressed + 0.05 : hovered ? EditorStateWash.hover + 0.05 : 0.05))
-                            .overlay { Capsule().strokeBorder(EditorTheme.chrome(hovered ? 0.08 : 0.045), lineWidth: 0.5) }
-                    }
-                }
-                .contentShape(Capsule())
-                .appKeyboardFocus(in: Capsule(), color: isPrimary ? EditorTheme.onAccent.opacity(0.65) : EditorTheme.chrome(0.40))
+                .foregroundStyle(EditorTheme.primaryText)
+                .background(EditorTheme.chrome(pressed ? EditorStateWash.pressed : hovered ? EditorStateWash.hover : 0.045), in: shape)
+                .contentShape(shape)
+                .appKeyboardFocus(in: shape, color: EditorTheme.chrome(0.40))
                 .opacity(isEnabled ? 1 : 0.38)
+                .scaleEffect(pressed ? 0.97 : 1)
+                .animation(SpringMotion.contact, value: pressed)
                 .onHover { isHovered = $0 }
                 .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
                 .animation(SpringMotion.hover, value: isHovered)

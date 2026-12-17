@@ -740,10 +740,10 @@
 "写下或粘贴要讲的内容…" = "Write or paste your talking points…";
 "自动保存到本机" = "Saved on this Mac";
 "背景不透明度" = "Background opacity";
-"备忘录背景不透明度" = "Memo background opacity";
-"备忘录文稿" = "Memo text";
-"缩小备忘录字号" = "Decrease Memo Text Size";
-"放大备忘录字号" = "Increase Memo Text Size";
+"提词器背景不透明度" = "Prompter background opacity";
+"提词器文稿" = "Prompter text";
+"缩小提词器字号" = "Decrease Prompter Text Size";
+"放大提词器字号" = "Increase Prompter Text Size";
 "切换到阅读，避免误改文稿" = "Read without accidentally editing your script";
 "编辑" = "Edit";
 

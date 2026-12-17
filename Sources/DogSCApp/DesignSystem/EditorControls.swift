@@ -213,7 +213,7 @@ struct EditorInspectorParameterReadout: View {
                         .font(EditorTypography.controlValue).monospacedDigit()
                         .foregroundStyle(
                             validationFailed
-                                ? Color.red.opacity(0.92)
+                                ? EditorTheme.destructiveText.opacity(0.92)
                                 : EditorTheme.platinumAccent
                         )
                         .multilineTextAlignment(centered ? .center : .trailing)
@@ -241,7 +241,7 @@ struct EditorInspectorParameterReadout: View {
                 .overlay {
                     if validationFailed {
                         Capsule(style: .continuous)
-                            .stroke(Color.red.opacity(0.58), lineWidth: 1)
+                            .stroke(EditorTheme.destructiveText.opacity(0.58), lineWidth: 1)
                             .allowsHitTesting(false)
                     }
                 }
@@ -1148,7 +1148,7 @@ struct EditorDestructiveIconButtonStyle: ButtonStyle {
             configuration.label
                 .font(.appUI(size: 11, weight: .semibold))
                 .foregroundStyle(
-                    Color.red.opacity(
+                    EditorTheme.destructiveText.opacity(
                         !isEnabled ? 0.32
                             : isHovered ? 0.98 : 0.76
                     )
@@ -1157,7 +1157,7 @@ struct EditorDestructiveIconButtonStyle: ButtonStyle {
                 .background(
                     Circle()
                         .fill(
-                            Color.red.opacity(
+                            EditorTheme.destructiveText.opacity(
                                 configuration.isPressed ? 0.16
                                     : isHovered && isEnabled ? 0.10 : 0
                             )

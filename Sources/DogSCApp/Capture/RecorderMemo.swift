@@ -299,17 +299,17 @@ private struct RecorderMemoView: View {
                 // The empty stretch of the bar is the handle the sheet moves by.
                 Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay { RecorderMemoWindowHandle(resizes: false) }
-                control("textformat.size.smaller", title: "缩小备忘录字号", enabled: store.fontSize > 16) {
+                control("textformat.size.smaller", title: "缩小提词器字号", enabled: store.fontSize > 16) {
                     store.fontSize = max(16, store.fontSize - 2)
                 }
-                control("textformat.size.larger", title: "放大备忘录字号", enabled: store.fontSize < 40) {
+                control("textformat.size.larger", title: "放大提词器字号", enabled: store.fontSize < 40) {
                     store.fontSize = min(40, store.fontSize + 2)
                 }
                 Slider(value: $store.opacity, in: 0.55...1)
                     .tint(RecorderStyle.positiveInk).controlSize(.mini)
                     .frame(width: 58).padding(.horizontal, 8)
                     .help("背景不透明度")
-                    .accessibilityLabel("备忘录背景不透明度")
+                    .accessibilityLabel("提词器背景不透明度")
                 control("xmark", title: "收起提词器", action: onClose)
             }
             .frame(height: 44)
@@ -386,7 +386,7 @@ struct RecorderMemoTextView: NSViewRepresentable {
         view.textColor = RecorderStyle.inkNSColor
         view.insertionPointColor = RecorderStyle.inkNSColor
         view.focusRingType = .none
-        view.setAccessibilityLabel(appLocalized("备忘录文稿"))
+        view.setAccessibilityLabel(appLocalized("提词器文稿"))
         view.string = text
         view.delegate = context.coordinator
         scroll.documentView = view
@@ -407,7 +407,7 @@ struct RecorderMemoTextView: NSViewRepresentable {
         context.coordinator.text = $text
         context.coordinator.onCursorChange = onCursorChange
         guard let view = scroll.documentView as? NSTextView else { return }
-        view.setAccessibilityLabel(appLocalized("备忘录文稿"))
+        view.setAccessibilityLabel(appLocalized("提词器文稿"))
         view.isEditable = true
         view.isSelectable = true
         if view.string != text, !view.hasMarkedText() { view.string = text }
