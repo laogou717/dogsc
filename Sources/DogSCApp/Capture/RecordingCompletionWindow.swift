@@ -369,11 +369,7 @@ private struct RecordingCompletionCard: View {
                       seconds: RecordingCompletionLayout.undoWindow)
             }
         }
-        .background(RoundedRectangle(cornerRadius: RecordingCompletionLayout.radius, style: .continuous)
-            .fill(EditorTheme.panelRaised))
-        .overlay(RoundedRectangle(cornerRadius: RecordingCompletionLayout.radius, style: .continuous)
-            .strokeBorder(EditorTheme.hairline, lineWidth: 1).allowsHitTesting(false))
-        .clipShape(RoundedRectangle(cornerRadius: RecordingCompletionLayout.radius, style: .continuous))
+        .recorderSurface(radius: RecordingCompletionLayout.radius)
         .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(EditorTheme.primaryText)
         .appControlFocusAppearance()

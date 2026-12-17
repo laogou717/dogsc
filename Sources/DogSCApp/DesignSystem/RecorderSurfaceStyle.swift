@@ -22,28 +22,25 @@ enum RecorderMotion {
     static var fade: Animation { SpringMotion.fade ?? .linear(duration: 0) }
 }
 
-/// Only draw a shadow if the surface sits inside a larger transparent panel.
+/// A native floating window supplies its own outline and shadow. Mask
+/// the content and fill together once, so the edge has one alpha ramp.
+/// A card floating inside a larger overlay instead draws its own shadow.
 struct RecorderSurface: ViewModifier {
     let radius: CGFloat
-    /// A surface inside a larger transparent window draws its own shadow.
     var castsShadow = false
-    func body(content: Content) -> some View {
-        content.background { RecorderSurfaceShape(radius: radius, castsShadow: castsShadow) }
-    }
-}
 
-struct RecorderSurfaceShape: View {
-    let radius: CGFloat
-    var castsShadow = false
-    var body: some View {
-        RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .fill(EditorTheme.panelRaised)
-            .shadow(color: EditorTheme.softShadow.opacity(castsShadow ? 0.6 : 0), radius: 20, y: 8)
-            .overlay {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(EditorTheme.hairline, lineWidth: 1)
+    func body(content: Content) -> some View {
+        let shell = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if castsShadow {
+            content.background {
+                shell.fill(EditorTheme.panelRaised)
+                    .shadow(color: EditorTheme.softShadow.opacity(0.6), radius: 20, y: 8)
+                    .overlay { shell.strokeBorder(EditorTheme.hairline, lineWidth: 1) }
                     .allowsHitTesting(false)
             }
+        } else {
+            content.background(EditorTheme.panelRaised).clipShape(shell)
+        }
     }
 }
 

@@ -127,7 +127,6 @@ private struct RecorderPopoverViewport: View {
         .scrollBounceBehavior(.basedOnSize)
         .frame(width: width, height: height)
         .recorderSurface(radius: 16)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 

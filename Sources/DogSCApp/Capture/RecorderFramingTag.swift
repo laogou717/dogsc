@@ -84,7 +84,6 @@ private struct RecorderFramingButton: View {
                 .animation(RecorderMotion.quick, value: label)
         }
         .recorderSurface(radius: 13)
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 }
 
