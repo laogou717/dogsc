@@ -94,10 +94,12 @@ final class EditorTimelineClock: NSObject {
     }
 
     func sample() {
-        guard let controller, controller.isPlaying, !controller.primarySeekIsPending,
-              let time = EditorPlaybackClockPolicy.playbackTime(
-                  playerTime: CMTimebaseGetTime(clock).seconds,
-                  rate: CMTimebaseGetEffectiveRate(clock), duration: controller.duration) else { return }
+        guard let controller, controller.isPlaying, !controller.primarySeekIsPending else { return }
+        let position = CMTimebaseGetTime(clock).seconds
+        let rate = CMTimebaseGetEffectiveRate(clock)
+        if controller.repeatsPreview, controller.tickRepeatHead(at: position, rate: rate) { return }
+        guard let time = EditorPlaybackClockPolicy.playbackTime(
+            playerTime: position, rate: rate, duration: controller.duration) else { return }
         // Audio hardware may expose a running clock up to ~180 ms *before*
         // the requested start. A seek explicitly sets the new resting time.
         guard time >= controller.latestOutputTime else { return }

@@ -23,6 +23,16 @@ private struct EditorCameraSyncAuditionRequest: Equatable {
 /// surface may pull pixels from these outputs, but it never owns or reads the
 /// players that drive them.
 struct EditorPlaybackMediaEndpoints {
+    static let pixelBufferAttributes: [String: any Sendable] = [
+        // Keep decoded H.264 frames in the hardware-native NV12 format.
+        // Core Image consumes this directly; asking AVPlayer for BGRA
+        // inserted a full-frame YCbCr conversion and 2.67x memory traffic
+        // before every preview composition.
+        kCVPixelBufferPixelFormatTypeKey as String:
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelBufferMetalCompatibilityKey as String: true,
+    ]
+
     let generation: UInt64
     let screenOutput: AVPlayerItemVideoOutput
     let cameraOutput: AVPlayerItemVideoOutput?
@@ -57,13 +67,16 @@ struct EditorPlaybackClockPolicy {
     static func playbackTime(playerTime: TimeInterval, rate: Double,
                              displayTime: TimeInterval? = nil, duration: TimeInterval,
                              maximumLead: TimeInterval = 1.0 / 30.0) -> TimeInterval? {
-        guard rate.isFinite, rate > 0, playerTime.isFinite, playerTime >= 0 else { return nil }
+        guard rate.isFinite, rate > 0, playerTime.isFinite else { return nil }
         // A seek can retire the output's host-time mapping. Only a short lead
         // over the audio timebase is a valid presentation prediction.
-        if let displayTime, displayTime.isFinite,
+        // A scheduled start can be in preroll now, yet already due on
+        // the display link's next drawable. Do not lose that first frame.
+        if let displayTime, displayTime.isFinite, displayTime >= 0,
            displayTime >= playerTime, displayTime - playerTime <= maximumLead {
             return clampedTime(displayTime, duration: duration)
         }
+        guard playerTime >= 0 else { return nil }
         return clampedTime(playerTime, duration: duration)
     }
 
@@ -235,6 +248,7 @@ final class EditorPlaybackController {
     var isPlaying = false {
         didSet {
             if oldValue != isPlaying {
+                if !isPlaying { discardRepeatHead() }
                 timelineLink?.invalidate()
                 timelineLink = isPlaying ? EditorTimelineClock.start(for: self) : nil
                 notifyNativeTimelineObservers()
@@ -344,10 +358,15 @@ final class EditorPlaybackController {
         var label: String { String(format: "%g×", Double(rawValue) / 100) }
     }
     private(set) var reviewSpeed = ReviewSpeed.normal
-    var repeatsPreview = false
+    var repeatsPreview = false {
+        didSet { if !repeatsPreview { discardRepeatHead() } }
+    }
+    @ObservationIgnored private var repeatHead: PreviewRepeatHead?
+    @ObservationIgnored private var finishingPlayer: AVPlayer?
 
     func setReviewSpeed(_ speed: ReviewSpeed) {
         guard speed != reviewSpeed else { return }
+        discardRepeatHead()
         reviewSpeed = speed
         guard let player = primaryPlayer as? AVPlayer else { return }
         player.defaultRate = speed.rate
@@ -368,6 +387,8 @@ final class EditorPlaybackController {
         guard monitorLevel != level else { return }
         monitorLevel = level
         (primaryPlayer as? AVPlayer)?.volume = level
+        repeatHead?.main.player.volume = level
+        finishingPlayer?.volume = level
     }
 
     private(set) var primaryPlayer: (any EditorPlaybackTransport)?
@@ -423,6 +444,7 @@ final class EditorPlaybackController {
     var primarySeekIsPending = false {
         didSet {
             if oldValue != primarySeekIsPending {
+                if primarySeekIsPending { discardRepeatHead() }
                 frameClock.revision &+= 1
             }
         }
@@ -561,15 +583,6 @@ final class EditorPlaybackController {
             latestOutputTime = EditorPlaybackClockPolicy.clampedTime(initialTime ?? outputTime, duration: duration)
             refreshPausedFrames(at: latestOutputTime)
         }
-        let pixelBufferAttributes: [String: any Sendable] = [
-            // Keep decoded H.264 frames in the hardware-native NV12 format.
-            // Core Image consumes this directly; asking AVPlayer for BGRA
-            // inserted a full-frame YCbCr conversion and 2.67x memory traffic
-            // before every preview composition.
-            kCVPixelBufferPixelFormatTypeKey as String:
-                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-        ]
         let timelineAudio: PreparedTimelineAudio
         do {
             timelineAudio = try await PreparedTimelineAudio.prepare(bundle, normalized: normalizesAudioLoudness,
@@ -589,7 +602,7 @@ final class EditorPlaybackController {
         item.audioTimePitchAlgorithm = .spectral
         // Native faders operate on source PCM; no taps or per-play rebuilds.
         let screenOutput = AVPlayerItemVideoOutput(
-            pixelBufferAttributes: pixelBufferAttributes
+            pixelBufferAttributes: EditorPlaybackMediaEndpoints.pixelBufferAttributes
         )
         item.add(screenOutput)
         let player = transportFactory(item, false)
@@ -598,7 +611,7 @@ final class EditorPlaybackController {
         let cameraItem = reusesCamera ? nil : bundle.cameraComposition.map { AVPlayerItem(asset: $0) }
         let cameraOutput = reusesCamera ? endpoints?.cameraOutput : cameraItem.map { item in
             let output = AVPlayerItemVideoOutput(
-                pixelBufferAttributes: pixelBufferAttributes
+                pixelBufferAttributes: EditorPlaybackMediaEndpoints.pixelBufferAttributes
             )
             item.add(output)
             return output
@@ -735,6 +748,7 @@ final class EditorPlaybackController {
         installedExternalClips = externalClips
         installedSpeech = speech
         guard let prepared = installedTimelineAudio else { return }
+        discardRepeatHead()
         primaryPlayer?.item?.audioMix = prepared.mix(audio: audio, overrides: primarySegmentAudioOverrides,
             externalClips: externalClips, speech: speech)
         if !isPlaying { anticipatePlayback() }
@@ -848,15 +862,10 @@ final class EditorPlaybackController {
             return
         }
         let bundle = prepared.composition
-        let pixelBufferAttributes: [String: any Sendable] = [
-            kCVPixelBufferPixelFormatTypeKey as String:
-                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-        ]
         let cameraItem = bundle.cameraComposition.map { AVPlayerItem(asset: $0) }
         let cameraOutput = cameraItem.map { item in
             let output = AVPlayerItemVideoOutput(
-                pixelBufferAttributes: pixelBufferAttributes
+                pixelBufferAttributes: EditorPlaybackMediaEndpoints.pixelBufferAttributes
             )
             item.add(output)
             return output
@@ -1430,6 +1439,72 @@ final class EditorPlaybackController {
         }
     }
 
+    /// The end notification can arrive several display frames after the
+    /// audio clock reaches the last sample. Allow for both the main-thread
+    /// handoff and Metal's two queued frames. The new clock stays negative
+    /// until the scheduled boundary, while the prior audio finishes.
+    func tickRepeatHead(at time: Double, rate: Double) -> Bool {
+        guard isPreviewActive, !cameraSyncAuditionIsActive, time.isFinite,
+              rate.isFinite else { return false }
+        let remaining = (duration - time) / (rate > 0 ? rate : Double(reviewSpeed.rate))
+        if let head = repeatHead, head.scheduled {
+            if !head.stillAligned(with: remaining) {
+                discardRepeatHead()
+            } else if remaining <= 3.5 / Double(PreviewAnimationCadence.framesPerSecond) {
+                return adoptRepeatHead()
+            } else if rate <= 0 {
+                discardRepeatHead()
+            }
+            return false
+        }
+        guard rate > 0, remaining > 0, remaining < 1.15 else { return false }
+        if repeatHead == nil {
+            guard remaining > 0.32, let screen = (primaryPlayer as? AVPlayer)?.currentItem else { return false }
+            repeatHead = PreviewRepeatHead(screen: screen, camera: cameraPlayer?.item,
+                                           volume: monitorLevel, speed: reviewSpeed.rate)
+        }
+        repeatHead?.prepare(remaining: remaining)
+        return false
+    }
+
+    private func discardRepeatHead() {
+        finishingPlayer?.pauseTransport()
+        finishingPlayer = nil
+        repeatHead?.cancel()
+        repeatHead = nil
+    }
+
+    private func adoptRepeatHead() -> Bool {
+        guard let head = repeatHead, let time = head.readyTime(),
+              let generation = endpoints?.generation else { return false }
+        let retiring = primaryPlayer as? AVPlayer
+        repeatHead = nil
+        timelineLink?.invalidate()
+        cameraPlayer?.pauseTransport()
+        cameraSeekToken &+= 1
+        cameraSeekIsPending = false
+        primaryPlayer = head.main.player
+        cameraPlayer = head.camera?.player
+        endpoints = EditorPlaybackMediaEndpoints(generation: generation, screenOutput: head.main.output,
+                                                cameraOutput: head.camera?.output)
+        latestOutputTime = time
+        advanceDiscontinuity()
+        lastCameraAvailability = cameraIsAvailable(at: time)
+        installObservers(for: head.main.item)
+        timelineLink = EditorTimelineClock.start(for: self)
+        if let retiring {
+            finishingPlayer = retiring
+            Task { @MainActor [weak self, weak retiring] in
+                try? await Task.sleep(for: .milliseconds(130))
+                if let self, let retiring, self.finishingPlayer === retiring {
+                    retiring.pauseTransport()
+                    self.finishingPlayer = nil
+                }
+            }
+        }
+        return true
+    }
+
     private func installObservers(for item: AVPlayerItem) {
         removeObservers()
         endObserver = NotificationCenter.default.addObserver(
@@ -1442,6 +1517,7 @@ final class EditorPlaybackController {
                       self.isPlaying, !self.primarySeekIsPending else { return }
                 if self.repeatsPreview, self.activeCameraSyncAuditionID == nil,
                    self.isPreviewActive, self.canPlay {
+                    if self.adoptRepeatHead() { return }
                     // Stay in playback mode across a repeat. A pause would
                     // tear down the render clock, refresh every filmstrip and
                     // serialize the camera seek behind the master seek.
@@ -1615,6 +1691,7 @@ final class EditorPlaybackController {
     }
 
     func advanceDiscontinuity() {
+        discardRepeatHead()
         discontinuityID &+= 1
     }
 
