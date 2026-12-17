@@ -202,6 +202,12 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var editorSessionID = UUID()
+    // The user can open another project without leaving the workspace.
+    // Keep its entrance until a close succeeds, including across save retries.
+    enum EditorLanding { case home, recorder }
+    var editorLanding: EditorLanding = .recorder
+    let playheadHistory = EditorPlayheadHistory()
+    var deferredInputResume = false
     @Published var editorContextRevision: UInt64 = 0
     @Published var isMediaExchangeRunning = false
     @Published var hasVerifiedScreenRecordingPermission = false

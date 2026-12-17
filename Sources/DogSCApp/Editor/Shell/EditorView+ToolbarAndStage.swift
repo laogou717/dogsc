@@ -410,7 +410,7 @@ extension EditorView {
                 Button {
                     // The window delegate applies the normal save/close barrier,
                     // including the pending-take decision and failure paths.
-                    editorWindow?.performClose(nil)
+                    WindowCoordinator.returnToRecorder(from: editorWindow)
                 } label: {
                     HStack(spacing: 6) {
                         AppLineIcon(kind: .record, size: 17)

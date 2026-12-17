@@ -118,7 +118,7 @@ extension AppModel {
         return await persistCompletedRecording(resumingLiveInputs: false)
     }
 
-    func requestCloseProject() {
+    func requestCloseProject(returningTo override: EditorLanding? = nil) {
         if phase == .recordingComplete {
             Task { @MainActor [weak self] in
                 await self?.requestCloseCompletedRecording()
@@ -126,8 +126,9 @@ extension AppModel {
             return
         }
         guard phase == .editor else { return }
+        let landing = override ?? editorLanding
         guard currentSession != nil else {
-            closeProject()
+            closeProject(returningTo: landing)
             return
         }
         if offersDiscardForUntouchedRecording,
@@ -147,8 +148,8 @@ extension AppModel {
                 guard let self, self.phase == .editor,
                       self.currentSession?.packageURL == sessionURL else { return }
                 switch response.actionID {
-                case "keep": self.closePersistedProjectWithoutLocationPrompt()
-                case "delete": self.deleteCurrentProjectAndClose()
+                case "keep": self.closePersistedProjectWithoutLocationPrompt(returningTo: landing)
+                case "delete": self.deleteCurrentProjectAndClose(returningTo: landing)
                 default: break
                 }
             }
@@ -156,7 +157,7 @@ extension AppModel {
         }
 
         if isCurrentProjectSaved {
-            flushCurrentProjectAndClose()
+            flushCurrentProjectAndClose(returningTo: landing)
             return
         }
 
@@ -170,7 +171,7 @@ extension AppModel {
                 for: project,
                 session: session
            ) {
-            saveCurrentProject(to: destination, closeAfterSave: true)
+            saveCurrentProjectAndClose(to: destination, returningTo: landing)
             return
         }
 
@@ -193,9 +194,9 @@ extension AppModel {
                 Task { @MainActor [weak self] in
                     guard let self, let destination = await self.chooseProjectSaveDestination(),
                           self.phase == .editor, self.currentSession?.packageURL == sessionURL else { return }
-                    self.saveCurrentProject(to: destination, closeAfterSave: true)
+                    self.saveCurrentProjectAndClose(to: destination, returningTo: landing)
                 }
-            case "delete": self.deleteCurrentProjectAndClose()
+            case "delete": self.deleteCurrentProjectAndClose(returningTo: landing)
             default: break
             }
         }
@@ -214,13 +215,13 @@ extension AppModel {
         )) { [weak self] response in
             guard let self, response.actionID == "delete", self.phase == .editor,
                   self.currentSession?.packageURL == sessionURL else { return }
-            self.deleteCurrentProjectAndClose()
+            self.deleteCurrentProjectAndClose(returningTo: self.editorLanding)
         }
     }
 
-    private func closePersistedProjectWithoutLocationPrompt() {
+    private func closePersistedProjectWithoutLocationPrompt(returningTo landing: EditorLanding) {
         if isCurrentProjectSaved {
-            flushCurrentProjectAndClose()
+            flushCurrentProjectAndClose(returningTo: landing)
             return
         }
         guard let session = currentSession,
@@ -231,7 +232,7 @@ extension AppModel {
             errorMessage = "无法解析默认项目保存位置。"
             return
         }
-        saveCurrentProject(to: destination, closeAfterSave: true)
+        saveCurrentProjectAndClose(to: destination, returningTo: landing)
     }
 
     /// Title submission flushes the updated project and renames the package in
@@ -283,7 +284,7 @@ extension AppModel {
         }
     }
 
-    func closeProject(resumingLiveInputs: Bool = true) {
+    func closeProject(resumingLiveInputs: Bool = true, returningTo landing: EditorLanding = .recorder) {
         guard currentSession == nil else {
             errorMessage = "项目保存或关闭屏障尚未完成。"
             return
@@ -305,15 +306,19 @@ extension AppModel {
         currentRecordingHasEditorChanges = false
         project = EditorStylePresetStore.newRecording(capture: configuration)
         captureSetup.reset()
-        if resumingLiveInputs { resumeLiveInputIndicatorsForSetup() }
+        editorLanding = .recorder
+        deferredInputResume = resumingLiveInputs && landing == .home
+        if resumingLiveInputs && !deferredInputResume { resumeLiveInputIndicatorsForSetup() }
         phase = .setup
-        refreshRecentProjects()
+        if landing == .home { WindowCoordinator.showRecorderHome(returningFrom: self) }
+        else { refreshRecentProjects() }
     }
 
     /// Recording suspends camera preview and microphone metering. Returning
     /// to setup must restart them, otherwise the level bar stays dead until
     /// the user manually re-selects the microphone.
     func resumeLiveInputIndicatorsForSetup() {
+        deferredInputResume = false
         guard purpose == .recording else { return }
         // start() is idempotent and refreshes the catalog immediately after an
         // editor-only suspension. This avoids retaining device observers while
@@ -627,6 +632,7 @@ extension AppModel {
         projectToFlush: RecorderProject?
     ) {
         guard projectOpenTask == nil else { return }
+        let fromHome = phase == .setup && WindowCoordinator.isOnWelcomePage(self)
         recorderTransitionStage = .openingEditor
         phase = .finishing
         projectOpenTask = Task { @MainActor [weak self] in
@@ -667,6 +673,7 @@ extension AppModel {
                 milestone("snapshot loaded")
                 try Task.checkCancellation()
                 try applyProjectOpenSnapshot(loaded)
+                if fromHome { editorLanding = .home }
                 milestone("project applied")
                 recorderTransitionStage = .idle
             } catch is CancellationError {
@@ -678,7 +685,10 @@ extension AppModel {
                 // While Home is up, the recording panel is hidden. Anchor
                 // failures to the visible window, with a path to another file.
                 let message = ProjectOpenSnapshot.failureDescription(error)
-                resumeLiveInputIndicatorsForSetup()
+                let keepHome = fromHome && WindowCoordinator.isOnWelcomePage(self)
+                editorLanding = .recorder
+                if keepHome { deferredInputResume = true }
+                else { resumeLiveInputIndicatorsForSetup() }
                 recorderTransitionStage = .idle
                 phase = .setup
                 if error is RecordingRecoveryError, purpose == .recording {
@@ -994,6 +1004,7 @@ extension AppModel {
 
     func openCameraStudio() {
         guard purpose == .recording, phase == .setup, !cameraStudioIsPresented else { return }
+        if deferredInputResume { resumeLiveInputIndicatorsForSetup() }
         cameraBeforeStudio = availableCameras.first { $0.id == configuration.cameraDeviceID }
         resolutionBeforeStudio = configuration.cameraCaptureResolution
         cameraStudioIsPresented = true

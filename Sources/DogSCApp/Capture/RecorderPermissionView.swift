@@ -109,6 +109,7 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     }
 
     var isVisible: Bool { introduction.isPresenting || windowController.window?.isVisible == true }
+    var isOnWelcomePage: Bool { isVisible && !opacity.isLeaving }
     /// A normal visit ends when a project or the camera studio takes
     /// over. A replay floats over the existing workspace until dismissed.
     var isManualGuideActive: Bool {
@@ -170,7 +171,9 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
         presentation.isTourReady = false
         dragAssistant.hide()
         if let window = windowController.window, window.isVisible {
-            opacity.run(window, .leave, animated: animated)
+            opacity.run(window, .leave, animated: animated) { [weak self] in
+                self?.setOpeningProject(false)
+            }
         }
         FirstUseTourController.setPermissionPagePresented(false)
     }
@@ -215,6 +218,7 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     }
 
     private func show(_ window: NSWindow, playIntroduction: Bool) {
+        setOpeningProject(false)
         presentation.openError = nil
         FirstUseTourController.setPermissionPagePresented(true)
         NSApp.activate(ignoringOtherApps: true)

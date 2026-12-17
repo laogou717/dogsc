@@ -14,6 +14,20 @@ let localTestTargets: [Target] = ["DogSCApp", "RecorderCore"].compactMap { modul
     return .testTarget(name: name, dependencies: [.byName(name: module)], path: path)
 }
 
+// SwiftUI's initial layout touches thousands of concrete types. On this
+// compiler the direct accessors save ~350 ms on the first editor load.
+// This frontend option is toolchain-specific. Re-measure on the next Swift.
+#if compiler(>=6.4) && compiler(<6.5)
+let editorBuildSettings: [SwiftSetting] = [
+    .unsafeFlags(
+        ["-Xfrontend", "-disable-concrete-type-metadata-mangled-name-accessors"],
+        .when(configuration: .release)
+    ),
+]
+#else
+let editorBuildSettings: [SwiftSetting] = []
+#endif
+
 let package = Package(
     name: "DogSC",
     platforms: [.macOS(.v14)],
@@ -47,6 +61,7 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             path: "Sources/DogSCApp",
+            swiftSettings: editorBuildSettings,
             linkerSettings: [
                 .unsafeFlags([
                     "-Xlinker",

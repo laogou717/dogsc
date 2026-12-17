@@ -55,12 +55,6 @@ struct RequiredRecordingPermissionView: View {
         .ignoresSafeArea(.container, edges: .top)
         .background(EditorTheme.panelRaised)
         .allowsHitTesting(!presentation.isIntroAnimating && !presentation.isOpeningProject)
-        .overlay(alignment: .bottom) {
-            if presentation.isOpeningProject {
-                ProgressView().controlSize(.small).padding(.bottom, 25)
-                    .accessibilityLabel(appLocalized("正在打开项目"))
-            }
-        }
         .firstUseTour(.permissions, enabled: presentation.showsSteps && presentation.showsAccess && presentation.isTourReady)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(RecorderAccessibilityID.permissionGate)
@@ -120,7 +114,7 @@ struct RequiredRecordingPermissionView: View {
                     if isReview {
                         textAction("返回工作区", icon: .arrowRight) { onLeaveReview?() }
                     } else if presentation.showsAccess {
-                        textAction("打开项目", icon: .folder) { model.openProjectPicker() }
+                        textAction("打开项目", icon: .folder, opening: presentation.isOpeningProject) { model.openProjectPicker() }
                     } else {
                         textAction("单独录制摄像头", icon: .camera) { model.openCameraStudio() }
                     }
@@ -163,7 +157,7 @@ struct RequiredRecordingPermissionView: View {
             } else if let project = continuationProject {
                 let name = project.deletingPathExtension().lastPathComponent
                 Button { model.requestOpenProject(at: project) } label: {
-                    label("继续剪辑", icon: .editorLayout, detail: name)
+                    label("继续剪辑", icon: .editorLayout, detail: name, opening: presentation.isOpeningProject)
                 }
                 .buttonStyle(PermissionActionButtonStyle())
                 .help(project.path)
@@ -189,7 +183,7 @@ struct RequiredRecordingPermissionView: View {
                 .padding(.top, 8)
             } else {
                 Button { model.openProjectPicker() } label: {
-                    label("打开项目", icon: .folder, detail: "⌘O")
+                    label("打开项目", icon: .folder, detail: "⌘O", opening: presentation.isOpeningProject)
                 }
                 .buttonStyle(PermissionActionButtonStyle())
                 .accessibilityIdentifier("welcome.open")
@@ -220,7 +214,7 @@ struct RequiredRecordingPermissionView: View {
                 .help(issue.message)
                 .padding(.top, 5).padding(.bottom, 26)
             Button { model.openProjectPicker() } label: {
-                label("打开其他项目…", icon: .folder)
+                label("打开其他项目…", icon: .folder, opening: presentation.isOpeningProject)
             }
             .buttonStyle(PermissionActionButtonStyle(primary: true))
             textAction("返回", icon: .arrowLeft) { presentation.openError = nil }
@@ -336,28 +330,36 @@ struct RequiredRecordingPermissionView: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func label(_ title: String, icon: AppLineIcon.Kind?, detail: String? = nil) -> some View {
+    private func label(
+        _ title: String, icon: AppLineIcon.Kind?, detail: String? = nil, opening: Bool = false
+    ) -> some View {
         HStack(spacing: 9) {
-            if let icon { AppLineIcon(kind: icon, size: 17) }
-            Text(appLocalized(title)).font(.appUI(size: 14, weight: .semibold))
+            if opening {
+                ActivityRing(tint: presentation.openError == nil ? EditorTheme.focus : EditorTheme.onAccentFill)
+                    .frame(width: 17, height: 17)
+            } else if let icon { AppLineIcon(kind: icon, size: 17) }
+            Text(appLocalized(opening ? "正在打开项目" : title)).font(.appUI(size: 14, weight: .semibold))
                 .fixedSize()
             Spacer(minLength: 0)
-            if let detail {
+            if let detail, !opening {
                 Text(verbatim: detail).font(.appUI(size: 12, weight: .medium))
                     .foregroundStyle(EditorTheme.secondaryText)
                     .lineLimit(1).truncationMode(.middle)
-            } else {
+            } else if !opening {
                 AppLineIcon(kind: .arrowRight, size: 15)
             }
         }
         .padding(.horizontal, 16).frame(height: 44).contentShape(Rectangle())
     }
 
-    private func textAction(_ title: String, icon: AppLineIcon.Kind, action: @escaping () -> Void) -> some View {
+    private func textAction(
+        _ title: String, icon: AppLineIcon.Kind, opening: Bool = false, action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                AppLineIcon(kind: icon, size: 13)
-                Text(appLocalized(title)).font(.appUI(size: 12, weight: .medium))
+                if opening { ActivityRing(tint: EditorTheme.focus).frame(width: 14, height: 14) }
+                else { AppLineIcon(kind: icon, size: 13) }
+                Text(appLocalized(opening ? "正在打开项目" : title)).font(.appUI(size: 12, weight: .medium))
             }.padding(.horizontal, 5).frame(height: 30).contentShape(Rectangle())
         }.buttonStyle(.editorToolbarPress)
     }

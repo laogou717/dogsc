@@ -30,6 +30,7 @@ extension EditorView {
         AgentBridgeServer.shared.detach(store: editorStore)
         stylePresetTask?.cancel()
         resolveExternalAction(.windowClosing)
+        context.playhead?.remember(playbackController.latestOutputTime, duration: playbackController.duration)
         playbackController.invalidate()
         mediaSession.invalidate()
         HTMLMotionRenderer.shared.close()

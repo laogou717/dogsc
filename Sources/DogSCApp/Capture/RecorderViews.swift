@@ -459,7 +459,6 @@ struct RecorderTakeIndicator: View {
     enum Phase { case preparing, live, paused, finishing }
     let state: Phase
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var turning = false
 
     var body: some View {
         let tint = state == .paused ? RecorderStyle.amberInk : RecorderStyle.recording
@@ -469,13 +468,7 @@ struct RecorderTakeIndicator: View {
                 RecorderStartPulse(tint: tint)
             }
             if state == .preparing || state == .finishing {
-                Circle().trim(from: 0, to: 0.68)
-                    .stroke(tint, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-                    .rotationEffect(.degrees(turning && !reduced ? 360 : 0))
-                    .animation(reduced ? nil : .linear(duration: 0.85).repeatForever(autoreverses: false),
-                               value: turning)
-                    .onAppear { turning = true }
-                    .onDisappear { turning = false }
+                ActivityRing(tint: tint).frame(width: 20, height: 20)
             }
             if state == .paused {
                 HStack(spacing: 2) {

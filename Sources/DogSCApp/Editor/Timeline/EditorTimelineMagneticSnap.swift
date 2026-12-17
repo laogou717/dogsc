@@ -25,7 +25,8 @@ final class EditorTimelineMagneticSnap {
     }
 
     func resolve(_ proposed: TimeInterval, offsets: [TimeInterval], initial: [TimeInterval],
-                 pointsPerSecond: Double, targets: () -> [TimeInterval]) -> TimeInterval {
+                 pointsPerSecond: Double, modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags,
+                 targets: () -> [TimeInterval]) -> TimeInterval {
         guard proposed.isFinite, pointsPerSecond > 0 else { return proposed }
         let capture = 7 / pointsPerSecond
         let escape = 14 / pointsPerSecond
@@ -38,8 +39,9 @@ final class EditorTimelineMagneticSnap {
         suppressed = suppressed.filter { point in
             offsets.contains { abs(proposed + $0 - point) <= escape }
         }
-        // ⌘ held while dragging suspends the magnet (Shift kept as before).
-        if !NSEvent.modifierFlags.intersection([.command, .shift]).isEmpty { release(); return proposed }
+        // Option at mouse-down is the blade. Once dragging has begun it
+        // releases the magnet, just like the existing Command/Shift gesture.
+        if !modifiers.intersection([.option, .command, .shift]).isEmpty { release(); return proposed }
         if let targetTime, abs(proposed + heldOffset - targetTime) <= escape {
             return targetTime - heldOffset
         }

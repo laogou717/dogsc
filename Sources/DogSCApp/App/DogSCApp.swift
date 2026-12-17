@@ -334,10 +334,22 @@ private struct EditorSessionHost: View {
 
 @MainActor
 enum WindowCoordinator {
-    static func showRecorderHome() {
-        guard let model, model.phase == .setup, !model.cameraStudioIsPresented,
+    static func isOnWelcomePage(_ source: AppModel) -> Bool {
+        source === model && permissionWindowController?.isOnWelcomePage == true
+    }
+
+    static func returnToRecorder(from window: NSWindow?) {
+        guard let window else { return }
+        editorWindowController.requestClose(window, returningTo: .recorder)
+    }
+
+    static func showRecorderHome(returningFrom editor: AppModel? = nil) {
+        guard let model, editor == nil || editor === model,
+              model.phase == .setup, !model.cameraStudioIsPresented,
               let permissionWindowController else { return }
         RecorderPopoverPresenter.shared.dismiss()
+        // Reduced motion and native full screen skip the normal dissolve.
+        if editor != nil { editorWindowController.closeForPhaseChange() }
         RecorderMemoController.shared.suspend()
         recorderPanelController?.hide()
         permissionWindowController.presentManually(replay: false)
@@ -362,6 +374,9 @@ enum WindowCoordinator {
 
     static func resumeWorkspaceAfterPermissionGuide(replay: Bool) {
         guard let model else { return }
+        if model.phase == .setup, model.deferredInputResume {
+            model.resumeLiveInputIndicatorsForSetup()
+        }
         if replay {
             FirstUseTourController.controller(for: .recorder).prepareReplay()
             FirstUseTourController.controller(for: .editor).prepareReplay()
@@ -438,7 +453,7 @@ enum WindowCoordinator {
             permissionWindowController.setOpeningProject(true)
             return
         }
-        permissionWindowController.setOpeningProject(false)
+        if phase != .editor { permissionWindowController.setOpeningProject(false) }
         if phase == .finishing, editorWindowController.isDeparting { return }
         // Readiness changes during a manual review must not bring the existing
         // floating recorder/editor back above the unfinished permission page.
@@ -735,7 +750,7 @@ enum WindowCoordinator {
 
 /// Owns one editor session at a time. Closing its traffic-light button asks the
 /// model to close the project; the model's phase transition then tears down this
-/// window and restores the recorder bar. Returning `false` from the delegate is
+/// window and restores the previous surface. Returning `false` from the delegate is
 /// important because the close request may be cancelled by the save alert.
 @MainActor
 private final class EditorWindowController: NSObject, NSWindowDelegate {
@@ -762,8 +777,8 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
     private weak var model: AppModel?
     private var windowController: NSWindowController?
     /// Keep the type-erased hosting view so phase teardown can replace its
-    /// root before AppKit detaches the window. Merely setting
-    /// `contentViewController = nil` does not synchronously dismantle a
+    /// root before AppKit detaches the window. Removing the content
+    /// view on its own does not synchronously dismantle a
     /// SwiftUI graph; its local event monitors can otherwise keep the entire
     /// editor generation (players and Core Image surfaces included) alive in
     /// the recorder phase.
@@ -811,7 +826,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
             return
         }
 
-        let hostingController = NSViewController()
         let hostingView = EditorFirstMouseHostingView(
             rootView: AnyView(EditorSessionHost(model: model))
         )
@@ -819,7 +833,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         // not replace the display-sized initial frame during attachment.
         hostingView.sizingOptions = []
         self.hostingView = hostingView
-        hostingController.view = hostingView
         let targetVisibleFrame = preferredVisibleFrame
             ?? activeCursorScreen()?.visibleFrame
             ?? systemMainScreen()?.visibleFrame
@@ -856,7 +869,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         window.sharingType = .readOnly
         window.collectionBehavior = [.managed]
         window.contentMinSize = editorMinimumSize()
-        window.contentViewController = hostingController
         window.delegate = self
         let firstVisit = FirstUseTourController.controller(for: .editor).isPending
         if AppPreferences.editorWindowPrefersFilled || firstVisit {
@@ -879,6 +891,12 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
                 )
             }
         }
+        // Restore the frame before mounting the editor. Attaching to a
+        // second, provisional size builds a throwaway timeline and document
+        // layout, and can expose collapsed sidebars to the first lesson.
+        hostingView.frame = NSRect(origin: .zero, size: window.contentView?.bounds.size ?? window.frame.size)
+        hostingView.autoresizingMask = [.width, .height]
+        window.contentView = hostingView
         let controller = NSWindowController(window: window)
         windowController = controller
         installFirstMouseActivationMonitor(for: window)
@@ -917,7 +935,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
             CaptureEditorWindows.shared.unregister(window)
             window.delegate = nil
             window.orderOut(nil)
-            window.contentViewController = nil
+            window.contentView = nil
             window.close()
         }
         hostingView = nil
@@ -1004,21 +1022,25 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        persistWindowFrameState(sender)
         guard !isClosingForPhaseChange else { return true }
-        guard !isRequestingProjectClose else { return false }
+        requestClose(sender)
+        return false
+    }
+
+    func requestClose(_ sender: NSWindow, returningTo landing: AppModel.EditorLanding? = nil) {
+        guard sender === windowController?.window, !isRequestingProjectClose, !isClosingForPhaseChange else { return }
+        persistWindowFrameState(sender)
         isRequestingProjectClose = true
         // Run after AppKit finishes the current close dispatch. A successful
         // request changes the phase and closes this window through the method
         // above; cancelling the alert leaves the editor exactly as it was.
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.model?.requestCloseProject()
+        Task { @MainActor [weak self, weak sender] in
+            guard let self, let sender, sender === self.windowController?.window else { return }
+            self.model?.requestCloseProject(returningTo: landing)
             if self.model?.phase == .editor {
                 self.isRequestingProjectClose = false
             }
         }
-        return false
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {

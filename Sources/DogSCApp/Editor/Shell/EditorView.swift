@@ -122,7 +122,9 @@ struct EditorView: View {
             )
         )
         _mediaSession = State(initialValue: context.makeMediaSession())
-        _playbackController = State(initialValue: EditorPlaybackController())
+        let playback = EditorPlaybackController()
+        if let position = context.playhead?.time, position > 0 { playback.latestOutputTime = position }
+        _playbackController = State(initialValue: playback)
         _timelineTrackVisibility = State(
             initialValue: AppPreferences.timelineTrackVisibility(
                 for: context.document.project

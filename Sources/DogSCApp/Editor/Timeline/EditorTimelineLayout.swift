@@ -243,7 +243,7 @@ extension EditorTimelineView {
                     isSnappingEnabled.toggle()
                 }
                 .help(appLocalized(isSnappingEnabled
-                    ? "吸附播放头、相邻片段边缘和字幕起止；按住 ⌘ 拖动临时关闭"
+                    ? "吸附到播放头、片段边缘和字幕起止。拖动中按住 ⌥ 或 ⌘ 可临时关闭。"
                     : "吸附已关闭，点击开启") + "  N")
                 .accessibilityLabel("时间线吸附")
                 .accessibilityValue(appLocalized(isSnappingEnabled ? "开关状态 · 开启" : "开关状态 · 关闭"))

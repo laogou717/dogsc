@@ -229,6 +229,7 @@ struct EditorSessionContext {
     let id: EditorSessionID
     let document: ProjectDocument
     let projectIdentity: EditorProjectIdentity
+    private(set) var playhead: EditorPlayheadHistory.Entry?
     let media: EditorSessionMediaInputs
     let exporter: VideoExporter
     let hostActions: EditorHostActions
@@ -471,5 +472,44 @@ extension EditorSessionContext {
             wallpaperURLResolver: wallpaperResolver.resolve,
             projectAssetURLResolver: wallpaperResolver.resolve(relativePath:)
         )
+        if let package = projectIdentity.packageURL {
+            playhead = model.playheadHistory.entry(for: package, createdAt: document.project.createdAt)
+        }
+    }
+}
+
+
+/// Return to the last edit in this launch, without saving transient UI state
+/// into a portable project. A replacement file at the same path starts fresh.
+@MainActor
+final class EditorPlayheadHistory {
+    @MainActor
+    final class Entry {
+        fileprivate let package: URL
+        fileprivate let creation: Date
+        private(set) var time: TimeInterval = 0
+
+        fileprivate init(package: URL, creation: Date) {
+            self.package = package
+            self.creation = creation
+        }
+
+        func remember(_ position: TimeInterval, duration: TimeInterval) {
+            // A quick close while loading must not overwrite a valid position.
+            guard position.isFinite, duration.isFinite, duration > 0 else { return }
+            time = EditorPlaybackClockPolicy.clampedTime(position, duration: duration)
+        }
+    }
+
+    private var recent: [Entry] = []
+
+    func entry(for package: URL, createdAt: Date) -> Entry {
+        let url = package.standardizedFileURL
+        let entry = recent.first { $0.package == url && $0.creation == createdAt }
+            ?? Entry(package: url, creation: createdAt)
+        recent.removeAll { $0.package == url }
+        recent.insert(entry, at: 0)
+        if recent.count > 20 { recent.removeLast() }
+        return entry
     }
 }

@@ -29,7 +29,7 @@ struct EditorShortcutReference: View {
             Entry(keys: "F", action: "显示完整时间线"),
             Entry(keys: "← ↑ ↓ →（裁切）", action: "按像素移动选区，按住 ⇧ 移动 10 像素"),
             Entry(keys: "空格（裁切）", action: "预览选区，再按继续裁切"),
-            Entry(keys: "⌘ 拖动", action: "临时关闭吸附"),
+            Entry(keys: "拖动中按 ⌥ / ⌘", action: "临时关闭吸附"),
             Entry(keys: "⇧ / ⌘ 点击主片段", action: "连续选择 / 增减选择主片段"),
             Entry(keys: "⌥ 点击主片段", action: "在点击处直接切分"),
             Entry(keys: "悬停剪切缝", action: "合并或还原该处剪切"),

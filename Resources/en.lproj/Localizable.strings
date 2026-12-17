@@ -2657,7 +2657,7 @@
 "时间线工具" = "Timeline Tool";
 "选择（A）：点选、拖动移动、拖两端修剪" = "Select (A): click to select, drag to move, drag either end to trim";
 "切割（B）：点哪切哪，切完自动回到选择" = "Cut (B): click where to cut; returns to Select afterwards";
-"吸附播放头、相邻片段边缘和字幕起止；按住 ⌘ 拖动临时关闭" = "Snaps to the playhead, neighbouring clip edges and subtitle in/out points; hold ⌘ while dragging to bypass";
+"吸附到播放头、片段边缘和字幕起止。拖动中按住 ⌥ 或 ⌘ 可临时关闭。" = "Snap to the playhead, clip edges, and caption boundaries. Hold ⌥ or ⌘ after starting a drag to bypass snapping.";
 "吸附已关闭，点击开启" = "Snapping is off; click to turn it on";
 "主轨道" = "Main Track";
 "画面叠加" = "Overlays";
@@ -3570,7 +3570,7 @@
 "在播放头切开片段" = "Split at playhead";
 "向前修剪，移除播放头前的部分" = "Trim from the start of the clip to the playhead";
 "向后修剪，移除播放头后的部分" = "Trim from the playhead to the end of the clip";
-"⌘ 拖动" = "⌘ Drag";
+"拖动中按 ⌥ / ⌘" = "⌥ / ⌘ mid-drag";
 "临时关闭吸附" = "Temporarily disable snapping";
 "在素材面板搜索" = "Search Media";
 "返回上一级设置" = "Back to previous settings";

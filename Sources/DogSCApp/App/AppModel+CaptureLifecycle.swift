@@ -498,38 +498,19 @@ extension AppModel {
         }
     }
 
-    func saveCurrentProject(to destination: URL, closeAfterSave: Bool) {
-        if closeAfterSave {
-            guard phase == .editor else { return }
-            // 同步关闭编辑器窗口：flush 是异步的，期间的新编辑既不能落盘
-            // （invalidate 后 autosave 被拒收）也不应被静默丢弃。
-            recorderTransitionStage = .savingProject
-            phase = .finishing
-        }
+    func saveCurrentProjectAndClose(to destination: URL, returningTo landing: EditorLanding) {
+        guard phase == .editor else { return }
+        recorderTransitionStage = .savingProject
+        phase = .finishing
         let projectSnapshot = project
-        let exit = closeAfterSave ? WindowCoordinator.leaveEditor(for: self) : nil
+        let exit = WindowCoordinator.leaveEditor(for: self)
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let result = if closeAfterSave {
-                    try await workspace.moveAndInvalidate(projectSnapshot, to: destination)
-                } else {
-                    try await workspace.move(projectSnapshot, to: destination)
-                }
-                guard let result else {
-                    if closeAfterSave {
-                        recorderTransitionStage = .idle
-                        phase = .editor
-                    }
+                guard let moved = try await workspace.moveAndInvalidate(projectSnapshot, to: destination)?.session else {
+                    recorderTransitionStage = .idle
+                    phase = .editor
                     return
-                }
-
-                let moved = result.session
-                if !closeAfterSave {
-                    relocateEditorMedia(
-                        for: projectSnapshot,
-                        to: moved
-                    )
                 }
                 ProjectStore.registerRecentProject(moved.packageURL)
                 try? ProjectStore.setSavedProjectsFolder(
@@ -537,23 +518,19 @@ extension AppModel {
                 )
                 refreshRecentProjects()
 
-                if closeAfterSave {
-                    await exit?.settled()
-                    closeProject()
-                }
+                await exit?.settled()
+                closeProject(returningTo: landing)
             } catch {
                 errorMessage = String(format: appLocalized("保存项目失败：%@"), appErrorDescription(error))
-                if closeAfterSave {
-                    recorderTransitionStage = .idle
-                    phase = .editor
-                }
+                recorderTransitionStage = .idle
+                phase = .editor
             }
         }
     }
 
-    func flushCurrentProjectAndClose() {
+    func flushCurrentProjectAndClose(returningTo landing: EditorLanding) {
         guard currentSession != nil else {
-            closeProject()
+            closeProject(returningTo: landing)
             return
         }
         guard phase == .editor else { return }
@@ -571,7 +548,7 @@ extension AppModel {
                     return
                 }
                 await exit?.settled()
-                closeProject()
+                closeProject(returningTo: landing)
             } catch {
                 errorMessage = String(format: appLocalized("保存项目失败：%@"), appErrorDescription(error))
                 recorderTransitionStage = .idle
@@ -580,9 +557,9 @@ extension AppModel {
         }
     }
 
-    func deleteCurrentProjectAndClose() {
+    func deleteCurrentProjectAndClose(returningTo landing: EditorLanding) {
         guard currentSession != nil else {
-            closeProject()
+            closeProject(returningTo: landing)
             return
         }
         guard phase == .editor else { return }
@@ -602,7 +579,7 @@ extension AppModel {
                 try await ProjectPackageDisposal.moveToTrash(session.packageURL)
                 ProjectStore.forgetRecentProject(session.packageURL)
                 await exit?.settled()
-                closeProject()
+                closeProject(returningTo: landing)
             } catch {
                 workspace.activate(session: session, isSaved: wasSaved)
                 errorMessage = String(format: appLocalized("无法删除项目：%@"), appErrorDescription(error))
