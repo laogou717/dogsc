@@ -749,7 +749,7 @@ extension CanvasPreview {
                     isCameraMaskFramingActive.toggle()
                     cameraFramingDragOrigin = nil
                 } label: {
-                    Label(
+                    EditorSymbolLabel(
                         appLocalized(isMaskFraming ? "完成蒙版取景" : "调整蒙版内取景"),
                         systemImage: isMaskFraming ? "checkmark.circle" : "crop"
                     )
@@ -761,7 +761,7 @@ extension CanvasPreview {
                         actionName: "切换摄像头镜像", onError: onError)
                     mirrored.wrappedValue.toggle()
                 } label: {
-                    Label(appLocalized("镜像摄像头"), systemImage: interactionSceneProject.camera.isMirrored ? "checkmark" : "flip.horizontal")
+                    EditorSymbolLabel(appLocalized("镜像摄像头"), systemImage: interactionSceneProject.camera.isMirrored ? "checkmark" : "flip.horizontal")
                 }
             }
             .overlay(alignment: evaluation.rect.y > 44 ? .top : .bottom) {

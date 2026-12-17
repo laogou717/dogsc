@@ -46,6 +46,7 @@ enum EditorSymbolCatalog {
         case "photo.badge.plus": .photoAdd
         case "doc.on.clipboard": .paste
         case "arrow.up.left.and.arrow.down.right": .expand
+        case "arrow.down.right.and.arrow.up.left": .converge
         case "aspectratio": .aspect
         case "hand.draw": .move
         case "arrow.triangle.2.circlepath", "arrow.clockwise", "arrow.counterclockwise", "rotate.right": .refresh
@@ -108,7 +109,7 @@ enum EditorSymbolCatalog {
         case "person.crop.rectangle": .person
         case "pause.rectangle": .freezeFrame
         case "arrow.down": .arrowDown
-        case "bolt.fill": .lightning
+        case "bolt.fill", "bolt.circle": .lightning
         case "bolt.slash": .lightningOff
         case "tray.full", "tray": .box
         case "power": .close
@@ -135,7 +136,7 @@ enum EditorSymbolCatalog {
         case "pause.fill", "pause": .pause
         case "film.fill": .film
         case "photo.fill": .image
-        case "square.on.square.dashed", "plus.square.on.square": .duplicate
+        case "square.on.square.dashed", "plus.square.on.square", "doc.on.doc": .duplicate
         case "ipad", "ipad.landscape", "iphone": .portrait
         case "arrow.up.square": .export
         default: nil

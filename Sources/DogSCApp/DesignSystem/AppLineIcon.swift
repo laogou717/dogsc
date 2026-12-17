@@ -19,7 +19,7 @@ struct AppLineIcon: View {
         case play, pause, stop, previousFrame, nextFrame, scissors, minus
         case waveform, eye, eyeOff, fit, grid, crop, layout, film
         // Editor glyphs that used to fall back to system symbols.
-        case magnet, clock, cube, link, repeatPlayback, photoAdd, paste, expand, aspect, target, move
+        case magnet, clock, cube, link, repeatPlayback, photoAdd, paste, expand, converge, aspect, target, move
         case contract, wideMonitor, narrowMonitor
         case pin, speed, drop, halfCircle, bookmark, swap, speakerOff, cameraOff
         case search, noSymbol, chevronLeft, chevronUp, noFrame, portrait, arrowRight
@@ -183,6 +183,11 @@ struct AppLineIcon: View {
                 } else {
                     box(6.5, 7.2, 7, 5.6, 1.1)
                 }
+            case .converge:
+                line([(3.5, 3.5), (8.4, 8.4)])
+                line([(8.4, 3.9), (8.4, 8.4), (3.9, 8.4)])
+                line([(16.5, 16.5), (11.6, 11.6)])
+                line([(11.6, 16.1), (11.6, 11.6), (16.1, 11.6)])
             case .expand:
                 line([(11.5, 4), (16, 4), (16, 8.5)]); line([(16, 4), (11, 9)]); line([(8.5, 16), (4, 16), (4, 11.5)]); line([(4, 16), (9, 11)])
             case .fit:

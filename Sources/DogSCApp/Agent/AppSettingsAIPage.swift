@@ -23,7 +23,7 @@ struct AppSettingsAIPage: View {
                             if chat.provider == nil { chat.connect(candidate) } else { chat.switchProvider(to: candidate) }
                         } label: {
                             if chat.provider == candidate {
-                                Label(candidate.title, systemImage: "checkmark")
+                                EditorSymbolLabel(candidate.title, systemImage: "checkmark")
                             } else {
                                 Text(candidate.title)
                             }
@@ -128,7 +128,7 @@ struct AppSettingsAIPage: View {
                     chat.selectCLIModel(model)
                 } label: {
                     if chat.selectedCLIModel?.slug == model.slug {
-                        Label(model.name, systemImage: "checkmark")
+                        EditorSymbolLabel(model.name, systemImage: "checkmark")
                     } else {
                         Text(model.name)
                     }
