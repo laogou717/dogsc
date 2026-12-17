@@ -335,6 +335,17 @@ final class EditorPlaybackController {
 
     // 以下传输与令牌成员的读写放宽到模块内，仅供给
     // `EditorPlaybackHoverPreview.swift` 扩展使用；其他代码不得触碰。
+    /// Listening level belongs to the player, never to the saved mix or export.
+    /// A replaced composition inherits it even after a trim or an undo.
+    @ObservationIgnored private(set) var monitorLevel: Float = 1
+
+    func setMonitorLevel(_ value: Float) {
+        let level = value.isFinite ? min(max(value, 0), 1) : 1
+        guard monitorLevel != level else { return }
+        monitorLevel = level
+        (primaryPlayer as? AVPlayer)?.volume = level
+    }
+
     private(set) var primaryPlayer: (any EditorPlaybackTransport)?
     private(set) var cameraPlayer: (any EditorPlaybackTransport)?
     private(set) var preparedMedia: EditorPreparedMedia?
@@ -652,6 +663,7 @@ final class EditorPlaybackController {
         self.cameraPlayer?.cancelPendingSeeks()
         installedTimelineAudio = timelineAudio
         primaryPlayer = player
+        (player as? AVPlayer)?.volume = monitorLevel
         self.cameraPlayer = cameraPlayer
         primarySeekIsPending = false
         preparedMedia = prepared

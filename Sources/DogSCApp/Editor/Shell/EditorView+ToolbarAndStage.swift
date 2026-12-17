@@ -4,9 +4,9 @@ import SwiftUI
 
 extension EditorView {
     func editorStage(size: CGSize, layout: EditorWorkspaceLayout) -> some View {
-        let inset = layout.value(regular: 28, compact: 16)
+        let inset = layout.value(regular: 22, compact: 12)
         let barHeight: CGFloat = EditorCanvasBarMetrics.height + EditorCanvasBarMetrics.progressHitHeight
-        let barGap: CGFloat = EditorCanvasBarMetrics.gap * 2
+        let barGap: CGFloat = EditorCanvasBarMetrics.gap * 3 + EditorCanvasBarMetrics.tools
         var workspaceCanvas = editorStore.previewProject.canvas
         if isCropping {
             workspaceCanvas.aspectRatio = .adaptive
@@ -80,8 +80,8 @@ extension EditorView {
         transientAspect: CGFloat?
     ) -> some View {
         let availableWidth = max(size.width - inset * 2, 0)
-        let availableHeight = max(size.height - inset * 2 - barHeight - barGap, 120)
-        let canvasWidth = min(max(availableWidth, 160), availableHeight * ratio)
+        let availableHeight = max(size.height - 8 - barHeight - barGap, 40)
+        let canvasWidth = min(max(availableWidth, 1), availableHeight * ratio)
         let canvasHeight = canvasWidth / ratio
         return ZStack {
             EditorTheme.stage
@@ -94,7 +94,7 @@ extension EditorView {
                         onSend: {
                             showsQuickPrompt = false
                             EditorLibraryPanel.remember(.ai)
-                            if !showsLibraryPanel { performWorkspaceReflow { showsLibraryPanel = true } }
+                            setBinVisible(true)
                         },
                         onClose: { withAnimation(SpringMotion.fade) { showsQuickPrompt = false } }
                     )
@@ -105,13 +105,16 @@ extension EditorView {
                 .zIndex(3)
             }
             VStack(spacing: EditorCanvasBarMetrics.gap) {
+                monitorTools(width: max(size.width - 20, 1))
+                    .frame(height: EditorCanvasBarMetrics.tools)
+                    .firstUseTourTarget("editor.canvasbar", in: .editor, highlight: .rounded(EditorInterfaceRadius.group))
                 previewArea(transientAspect: transientAspect)
                     .frame(width: canvasWidth, height: canvasHeight)
                     .clipped()
                     .overlay {
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .strokeBorder(EditorTheme.islandOutline, lineWidth: 1)
-                            .allowsHitTesting(false)
+                        if showsCompositionGrid && !isCropping && !assetMonitor.isPreviewing {
+                            EditorCompositionGrid().transition(.opacity)
+                        }
                     }
                     .overlay { EditorConsoleHUDOverlay() }
                     // Previewing one asset takes over the monitor; the
@@ -151,6 +154,7 @@ extension EditorView {
                     // Clipping trims pixels, not the hit regions of enlarged
                     // screen/camera overlays. Fence them inside the monitor.
                     .contentShape(Rectangle())
+                    .frame(width: availableWidth, height: availableHeight)
                 // The one thin progress line between the picture and the
                 // transport: the accent shows what has played; drag to seek.
                 Group {
@@ -165,9 +169,8 @@ extension EditorView {
                         .help(appLocalized("拖动定位"))
                     }
                 }
-                .frame(width: canvasWidth, height: EditorCanvasBarMetrics.progressHitHeight)
-                canvasBar(canvasWidth: canvasWidth, availableWidth: availableWidth)
-                    .firstUseTourTarget("editor.canvasbar", in: .editor, highlight: .rounded(EditorInterfaceRadius.group))
+                .frame(width: availableWidth, height: EditorCanvasBarMetrics.progressHitHeight)
+                canvasBar(canvasWidth: availableWidth, availableWidth: availableWidth)
                     .zIndex(1)
             }
             .frame(width: size.width, height: size.height)
@@ -193,6 +196,7 @@ extension EditorView {
     /// Every workspace divider behaves the same: drag writes memory only and
     /// freezes the canvas raster, release persists, double-click restores.
     func beginSplitterDrag() {
+        reflowGeneration &+= 1
         workspaceReflowTask?.cancel()
         if !isWorkspaceReflowing { isWorkspaceReflowing = true }
     }
@@ -225,8 +229,33 @@ extension EditorView {
         withTransaction(instant, change)
     }
 
-    /// Drag the library's right edge to resize it (240–480 pt). The floor is
-    /// what the panel's own tab row needs; below it the header would clip.
+    func panelLayout(width: CGFloat) -> EditorPanelLayout {
+        EditorPanelLayout(width: width, rail: EditorLibraryRail.width,
+            library: showsLibraryPanel ? CGFloat(libraryResizeDraft ?? libraryPanelWidth) : nil,
+            inspector: showsInspector ? resolvedInspectorWidth : nil,
+            preferBin: prefersBin && !isCropping)
+    }
+
+    var currentPanels: EditorPanelLayout {
+        panelLayout(width: editorWindow?.contentView?.bounds.width ?? 1280)
+    }
+
+    func setBinVisible(_ visible: Bool) {
+        guard visible != currentPanels.hasBin else { return }
+        performWorkspaceReflow {
+            showsLibraryPanel = visible
+            prefersBin = visible
+        }
+    }
+
+    func toggleInspector() {
+        let visible = !currentPanels.hasInspector
+        performWorkspaceReflow {
+            showsInspector = visible
+            prefersBin = !visible
+        }
+    }
+
     var libraryResizeHandle: some View {
         Color.clear
             .frame(width: 8)
@@ -238,7 +267,7 @@ extension EditorView {
                         beginSplitterDrag()
                         let origin = libraryResizeOrigin ?? libraryResizeDraft ?? libraryPanelWidth
                         libraryResizeOrigin = origin
-                        let nextWidth = min(max(origin + value.translation.width, 240), 480)
+                        let nextWidth = min(max(origin + value.translation.width, 250), 480)
                         EditorDragFrameCoalescer.shared.submit {
                             instantly { libraryResizeDraft = nextWidth }
                         }
@@ -248,7 +277,7 @@ extension EditorView {
             .simultaneousGesture(TapGesture(count: 2).onEnded {
                 instantly {
                     libraryResizeDraft = nil
-                    libraryPanelWidth = 280
+                    libraryPanelWidth = 310
                 }
             })
             .help(appLocalized("拖动调整宽度，双击恢复默认"))
@@ -289,12 +318,12 @@ extension EditorView {
         EditorInspectorSizing.clampedContentWidth(CGFloat(inspectorResizeDraft ?? inspectorWidth))
     }
 
-    func editorInspectorColumn() -> some View {
+    func editorInspectorColumn(width: CGFloat) -> some View {
         // Freeze the width passed into `EditorInspectorView` during active
         // splitter dragging so `.equatable()` skips diffing the 2,200-line
         // inspector tree on every drag pixel; the outer container clips smoothly
         // and commits the exact width once on release.
-        let stableContentWidth = EditorInspectorSizing.clampedContentWidth(CGFloat(inspectorWidth))
+        let stableContentWidth = inspectorResizeDraft == nil ? width : EditorInspectorSizing.clampedContentWidth(CGFloat(inspectorWidth))
         return GeometryReader { column in
             VStack(spacing: 0) {
                 // EditorInspectorView only branches on `contentHeight < 340`;
@@ -308,7 +337,7 @@ extension EditorView {
                 .firstUseTourTarget("editor.inspector", in: .editor, highlight: .rounded(0))
             }
         }
-        .frame(width: resolvedInspectorWidth)
+        .frame(width: width)
         .background(EditorTheme.panelSurface)
         .clipped()
     }
@@ -321,7 +350,9 @@ extension EditorView {
             .separator,
             .action("导出项目源文件…", isEnabled: context.media.source != nil) { hostActions.exportProjectSourceMedia() },
             .separator,
-            .action("键盘快捷键") { showsShortcutCheatsheet = true }
+            .action("键盘快捷键", systemImage: "keyboard") { showsShortcutCheatsheet = true },
+            .separator,
+            .action("删除当前项目…", systemImage: "trash", isEnabled: !isEditingTitle) { hostActions.deleteProject() }
         ]) {
             AppLineIcon(kind: .chevronDown, size: 10)
                 .foregroundStyle(EditorTheme.secondaryText)
@@ -331,52 +362,72 @@ extension EditorView {
         .accessibilityIdentifier("editor.project.menu")
     }
 
-    /// The title bar: project identity and history on the left, scene and
-    /// app actions on the right, and the one solid action — Export — last.
-    /// It leaves room for the native traffic lights and stays one flat band.
-    func editorToolbar(layout: EditorWorkspaceLayout) -> some View {
-        ZStack {
+    /// The order of title, disclosure and pencil doesn't change while typing.
+    func editorToolbar(layout: EditorWorkspaceLayout, width: CGFloat) -> some View {
+        let compact = width < 1120
+        let inspectorShown = panelLayout(width: width).hasInspector
+        return ZStack {
             EditorWindowChromeInteraction().accessibilityHidden(true)
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
+                DogMark(size: 21)
                 HStack(spacing: 0) {
                     titleEditor
+                        .frame(maxWidth: compact ? 145 : min(width * 0.23, 370), alignment: .leading)
+                        .fixedSize(horizontal: !isEditingTitle, vertical: false)
                     projectMenu
+                    Button {
+                        if isEditingTitle { commitTitleEdit() } else { beginTitleEditing() }
+                    } label: {
+                        AppLineIcon(kind: isEditingTitle ? .check : .pencil, size: 15)
+                            .foregroundStyle(isEditingTitle ? EditorTheme.focus : EditorTheme.bodyText)
+                            .frame(width: 28, height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.editorToolbarPress)
+                    .help(appLocalized(isEditingTitle ? "完成" : "重命名项目"))
+                    .accessibilityLabel(appLocalized(isEditingTitle ? "完成" : "重命名项目"))
+                    .accessibilityIdentifier("editor.project.pencil")
                 }
-                .frame(maxWidth: layout.value(regular: 420, compact: 260), alignment: .leading)
-                .fixedSize(horizontal: true, vertical: false)
+                .background(EditorTextInputRegionAnchor(region: titleInputRegion))
                 persistenceIndicator
                 EditorToolbarDivider()
-                Button { editorStore.prepareForUserUndoOrRedo(); undoManager?.undo() } label: {
-                    EditorToolbarIconSurface(systemName: "arrow.uturn.backward")
+                Button {
+                    // The window delegate applies the normal save/close barrier,
+                    // including the pending-take decision and failure paths.
+                    editorWindow?.performClose(nil)
+                } label: {
+                    HStack(spacing: 6) {
+                        AppLineIcon(kind: .record, size: 17)
+                        if !compact { Text(appLocalized("录制")).font(EditorTypography.controlLabel) }
+                    }
+                    .foregroundStyle(EditorTheme.bodyText)
+                    .padding(.horizontal, 7).frame(height: 30).contentShape(Rectangle())
                 }
-                .buttonStyle(EditorToolbarPressButtonStyle())
-                .disabled(isCropping || !canUndo)
-                .help("撤销（⌘Z）").accessibilityLabel("撤销")
-                Button { editorStore.prepareForUserUndoOrRedo(); undoManager?.redo() } label: {
-                    EditorToolbarIconSurface(systemName: "arrow.uturn.forward")
-                }
-                .buttonStyle(EditorToolbarPressButtonStyle())
-                .disabled(isCropping || !canRedo)
-                .help("重做（⌘⇧Z）").accessibilityLabel("重做")
-                Spacer(minLength: 16)
-                stylePresetControl()
+                .buttonStyle(.editorToolbarPress)
+                .disabled(isCropping || isEditingTitle)
+                .help(appLocalized("关闭当前项目，返回录制条"))
+                .accessibilityLabel(appLocalized("返回录制条"))
+                .accessibilityIdentifier("editor.recorder")
+                Spacer(minLength: 4)
+                stylePresetControl(compact: compact)
                     .disabled(isCropping || isSavingStylePreset)
                     .help("保存或复用完整场景配置")
                 EditorAppearanceToggleButton()
+                Button(action: toggleInspector) {
+                    EditorToolbarIconSurface(systemName: "sidebar.right", isActive: inspectorShown)
+                }
+                .buttonStyle(.editorToolbarPress)
+                .help(appLocalized(inspectorShown ? "收起检查器" : "显示检查器"))
+                .accessibilityLabel(appLocalized("检查器"))
+                .accessibilityValue(appLocalized(inspectorShown ? "显示" : "收起"))
+                .accessibilityIdentifier("editor.inspector.toggle")
                 Button { AppSettingsWindowController.shared.show() } label: {
-                    EditorToolbarIconSurface(systemName: "gearshape")
+                    AppLineIcon(kind: .sliders, size: 18)
+                        .foregroundStyle(EditorTheme.bodyText)
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
                 }
                 .buttonStyle(EditorToolbarPressButtonStyle())
                 .help("设置（⌘,）").accessibilityLabel("设置")
                 .accessibilityIdentifier("editor.app-settings")
-                Button { hostActions.deleteProject() } label: {
-                    EditorToolbarIconSurface(systemName: "trash")
-                }
-                .buttonStyle(EditorToolbarPressButtonStyle())
-                .disabled(isCropping || isEditingTitle)
-                .help("删除当前项目…")
-                .accessibilityLabel("删除当前项目")
-                .accessibilityIdentifier("editor.project.delete")
                 EditorToolbarDivider()
                 EditorExportPreferencesButton(context: context, store: editorStore, media: mediaSession,
                     playback: playbackController, session: exportPreferences,
@@ -387,8 +438,8 @@ extension EditorView {
                     .zIndex(1)
                 Button { presentExport(scope: .fullProject) } label: {
                     HStack(spacing: 6) {
-                        AppLineIcon(kind: .share, size: 14)
-                        Text("导出")
+                        AppLineIcon(kind: .external, size: 15)
+                        Text(appLocalized("导出")).fixedSize()
                     }
                 }
                 .buttonStyle(EditorPrimaryPillButtonStyle())
@@ -405,12 +456,51 @@ extension EditorView {
         .background(EditorTheme.chromeBar)
     }
 
-    /// The canvas bar sits flush under the picture in three fixed groups:
-    /// what is on the canvas (ratio, crop, add) on the left, transport in the
-    /// centre, time and preview quality on the right. Cropping swaps only the
-    /// left group, so the playhead stays reachable while framing. Previewing a
-    /// bin file swaps all three: the one bar under the monitor always drives
-    /// whatever the monitor is showing.
+    /// Keep framing at the top and playback below, even during a crop.
+    @ViewBuilder
+    private func monitorTools(width: CGFloat) -> some View {
+        if assetMonitor.isPreviewing && !isCropping {
+            Button { assetMonitor.returnToProgramme() } label: {
+                HStack(spacing: 5) {
+                    AppLineIcon(kind: .arrowLeft, size: 15)
+                    Text(appLocalized("返回时间线")).font(EditorTypography.controlLabel)
+                }
+                .padding(.horizontal, 7).frame(height: 28)
+            }
+            .buttonStyle(.editorToolbarPress)
+            .frame(width: width, alignment: .leading)
+        } else {
+            ScrollView(.horizontal) {
+                HStack(spacing: 3) {
+                    programmeBarLeading
+                    if !isCropping {
+                        Button {
+                            withAnimation(SpringMotion.fade) { showsCompositionGrid.toggle() }
+                        } label: {
+                            AppLineIcon(kind: .grid, size: 16)
+                                .foregroundStyle(showsCompositionGrid ? EditorTheme.focus : EditorTheme.bodyText)
+                                .frame(width: 29, height: 29)
+                                .background(showsCompositionGrid ? EditorTheme.selectionWash : .clear,
+                                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.editorToolbarPress)
+                        .help(appLocalized("构图参考线，仅预览"))
+                        .accessibilityLabel(appLocalized("构图参考线"))
+                        .accessibilityAddTraits(showsCompositionGrid ? .isSelected : [])
+                        .accessibilityIdentifier("editor.monitor.grid")
+                        Spacer(minLength: 5)
+                        EditorPreviewQualityToggle(mode: $previewResolutionMode)
+                    }
+                }
+                .frame(minWidth: width, minHeight: 34, alignment: .leading)
+            }
+            .scrollIndicators(.never)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .frame(width: width)
+        }
+    }
+
     func canvasBar(canvasWidth: CGFloat, availableWidth: CGFloat) -> some View {
         let layout = EditorMonitorBarLayout(canvasWidth: canvasWidth, availableWidth: availableWidth)
         return ScrollView(.horizontal) {
@@ -428,14 +518,9 @@ extension EditorView {
                     }
                 } else {
                     layout {
-                        programmeBarLeading
+                        transportTime(compact: availableWidth < 438)
                         transportButtons
-                        HStack(spacing: 10) {
-                            transportTime
-                            if !isCropping {
-                                EditorPreviewQualityToggle(mode: $previewResolutionMode)
-                            }
-                        }
+                        EditorListeningLevel(playback: playbackController, compact: availableWidth < 390)
                     }
                 }
             }
@@ -456,11 +541,8 @@ extension EditorView {
                     .action("导入贴图…", systemImage: "photo.badge.plus") { addStickerAtPlayhead() },
                     .action("粘贴图片", systemImage: "doc.on.clipboard", isEnabled: canPasteOverlayImage) { addPastedSticker() }
                 ]) {
-                    EditorMonitorBarButtonSurface(accessibilityTitle: "添加到画面") {
-                        HStack(spacing: 6) {
-                            AppLineIcon(kind: .plus, size: 16)
-                            Text("添加")
-                        }
+                    EditorMonitorBarButtonSurface(accessibilityTitle: "添加到画面", iconOnly: true) {
+                        AppLineIcon(kind: .plus, size: 16)
                     }
                 }
                 .disabled(transportDuration <= 0)
@@ -493,7 +575,7 @@ extension EditorView {
             Button { playbackController.togglePlayback() } label: {
                 AppLineIcon(kind: playbackController.isPlaying ? .pause : .play, size: 18)
                     .foregroundStyle(EditorTheme.onAccent)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 36, height: 36)
                     .background(EditorTheme.platinumAccent, in: Circle())
             }
             .buttonStyle(EditorMonitorPlayButtonStyle())
@@ -516,7 +598,7 @@ extension EditorView {
         mediaSession.displayDuration(for: editorStore.project.timeline.sourceSequence)
     }
 
-    var transportTime: some View {
+    func transportTime(compact: Bool) -> some View {
         let total = transportDuration
         let duration = Self.transportTimestamp(total)
         return HStack(spacing: 4) {
@@ -526,9 +608,11 @@ extension EditorView {
                 .fixedSize()
                 .frame(minWidth: 70, minHeight: 20)
                 .overlay { NativePlaybackTimeView(playbackController: playbackController, duration: total) }
-            Text("/ " + duration)
-                .foregroundStyle(EditorTheme.tertiaryText)
-                .fixedSize()
+            if !compact {
+                Text("/ " + duration)
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .fixedSize()
+            }
         }
         .font(.system(size: 14, weight: .medium, design: .monospaced))
     }
@@ -557,15 +641,21 @@ extension EditorView {
         }
     }
 
+    private func beginTitleEditing() {
+        guard !isEditingTitle else { return }
+        titleDraft = context.projectIdentity.titleDraft(for: editorStore.project.title)
+        isEditingTitle = true
+        titleFieldFocused = true
+    }
+
     @ViewBuilder
     var titleEditor: some View {
         if isEditingTitle {
             TextField(appLocalized("项目名称"), text: $titleDraft)
-                .textFieldStyle(.plain).font(.appUI(size: 13, weight: .medium))
+                .textFieldStyle(.plain).font(.appUI(size: 13, weight: .semibold))
                 .tint(nil)
                 .padding(.horizontal, 8).frame(height: 28)
                 .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
-                .background(EditorTextInputRegionAnchor(region: titleInputRegion))
                 .overlay {
                     RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
                         .strokeBorder(EditorTheme.selectionTint.opacity(0.5))
@@ -580,11 +670,7 @@ extension EditorView {
                     if !focused { commitTitleEdit() }
                 }
         } else {
-            Button {
-                titleDraft = context.projectIdentity.titleDraft(for: editorStore.project.title)
-                isEditingTitle = true
-                titleFieldFocused = true
-            } label: {
+            Button(action: beginTitleEditing) {
                 Text(projectDisplayTitle)
                     .font(.appUI(size: 13, weight: .semibold))
                     .foregroundStyle(EditorTheme.primaryText)
@@ -617,22 +703,19 @@ extension EditorView {
                     set: { value in
                         guard cropPresentation.permits(.changeCanvasAspectRatio) else { return }
                         performEditorCommand {
-                            try editorStore.replaceCanvas(with: value, actionName: "调整画布比例")
+                            try editorStore.changeProgrammeAspect(value.aspectRatio, custom: value.customAspectRatio)
                         }
                     }))
                     .accessibilityIdentifier("editor.canvas.aspect-ratio")
 
                 Button { beginCrop() } label: {
-                    EditorMonitorBarButtonSurface(accessibilityTitle: "裁切") {
-                        HStack(spacing: 6) {
-                            AppLineIcon(kind: .crop, size: 16)
-                            Text("裁切")
-                        }
+                    EditorMonitorBarButtonSurface(accessibilityTitle: "裁切", iconOnly: true) {
+                        AppLineIcon(kind: .crop, size: 17)
                     }
                 }
                 .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
                 .accessibilityIdentifier("editor.crop.begin")
-                .help("直接拖动八个控制点裁切素材；按 Esc 取消")
+                .help("拖动边角裁剪录制画面，按 Esc 取消")
             }
         }
     }

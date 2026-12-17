@@ -61,7 +61,7 @@ extension EditorTimelineView {
     }
 
     private func timelineToggleInk(_ isOn: Bool) -> Color {
-        isOn ? EditorTheme.accent : EditorTheme.secondaryText
+        isOn ? EditorTheme.focus : EditorTheme.secondaryText
     }
 
     private var controlDivider: some View {
@@ -171,6 +171,22 @@ extension EditorTimelineView {
             controlDivider
             timelineAddMenu
             recordingMarkerMenu
+            if !layout.compactTimelineControls { controlDivider }
+            Button { EditorMenuBridge.shared.quickPromptRequest.send() } label: {
+                HStack(spacing: 6) {
+                    AppLineIcon(kind: .sparkle, size: 17).foregroundStyle(EditorTheme.focus)
+                    if !layout.iconOnlyTimelineControls {
+                        Text(appLocalized("AI 剪辑"))
+                            .font(.appUI(size: 12.5, weight: .semibold)).lineLimit(1)
+                            .foregroundStyle(EditorTheme.primaryText)
+                    }
+                }
+                .padding(.horizontal, 6).frame(height: 28).contentShape(Rectangle())
+            }
+            .buttonStyle(EditorTimelineControlButtonStyle())
+            .help(appLocalized("告诉助手你想怎么剪辑"))
+            .accessibilityLabel(appLocalized("AI 剪辑"))
+            .accessibilityIdentifier("editor.timeline.assistant")
             Spacer(minLength: 8)
 
             HStack(spacing: 4) {
@@ -194,7 +210,7 @@ extension EditorTimelineView {
                     }
                 }
                 .help(appLocalized(isHoverPreviewEnabled
-                    ? "扫视已开启：指针扫过时间线即在画布显示该帧，S/Q/W 作用于指针位置"
+                    ? "扫视已开启。指针只预览画面，S、Q、W 在播放头处剪辑"
                     : "扫视：开启后指针扫过时间线即在画布显示该帧"))
                 .accessibilityLabel("时间线悬浮预览")
                 .accessibilityValue(appLocalized(isHoverPreviewEnabled ? "开关状态 · 开启" : "开关状态 · 关闭"))
@@ -239,6 +255,15 @@ extension EditorTimelineView {
                         : appLocalized("放大时间线，精确查看片段"))
                     .accessibilityLabel("放大时间线")
                 }
+                Button { EditorMenuBridge.shared.shortcutCheatsheetRequest.send() } label: {
+                    AppLineIcon(kind: .keyboard, size: 17)
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
+                        .foregroundStyle(EditorTheme.bodyText)
+                }
+                .buttonStyle(EditorTimelineControlButtonStyle())
+                .help(appLocalized("键盘快捷键"))
+                .accessibilityLabel(appLocalized("键盘快捷键"))
+                .accessibilityIdentifier("editor.timeline.keyboard")
             }
         }
         .padding(.horizontal, layout.compactTimelineControls ? 10 : 18)
@@ -269,6 +294,9 @@ extension EditorTimelineView {
             .padding(.horizontal, layout.iconOnlyTimelineControls ? 6 : 9)
             .frame(minWidth: 28)
             .frame(height: 28)
+            .background(EditorTheme.focus.opacity(isOn ? 0.085 : 0),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .animation(SpringMotion.micro, value: isOn)
             .contentShape(Rectangle())
         }
         .buttonStyle(EditorTimelineControlButtonStyle())
@@ -380,7 +408,7 @@ extension EditorTimelineView {
                 timelineLabel(
                     "摄像同步",
                     symbol: .wave,
-                    tint: EditorConsole.Track.cameraSync.stroke,
+                    tint: EditorTheme.focus,
                     height: cameraSyncTimelineHeight)
                 .transition(.timelineLane)
             }

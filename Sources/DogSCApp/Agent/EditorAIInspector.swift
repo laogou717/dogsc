@@ -266,7 +266,7 @@ private struct AgentSetupView: View {
                 HStack(spacing: 6) {
                     Text(message)
                         .font(.appUI(size: 10.5))
-                        .foregroundStyle(EditorTheme.amberAccent)
+                        .foregroundStyle(EditorTheme.destructiveText)
                         .lineLimit(2)
                     Spacer(minLength: 4)
                     Button(appLocalized("复制命令")) {
@@ -323,12 +323,12 @@ private struct AgentSetupView: View {
 
     private func cliDotColor(installed: Bool, account: AgentChatModel.CodexAccount,
                              actionState: AgentCLIStatusStore.ActionState) -> Color {
-        if case .failed = actionState { return EditorTheme.amberAccent }
+        if case .failed = actionState { return EditorTheme.destructiveText }
         if actionState.isRunning { return EditorTheme.accent }
         guard installed else { return EditorTheme.tertiaryText.opacity(0.45) }
         switch account {
         case .signedIn: return EditorTheme.success
-        case .signedOut: return EditorTheme.amberAccent
+        case .signedOut: return EditorTheme.destructiveText
         case .signingIn, .checking, .unknown: return EditorTheme.tertiaryText
         }
     }
@@ -706,7 +706,7 @@ private struct AgentComposerView: View {
     private var modelButton: some View {
         Button { showsModelSettings.toggle() } label: {
             HStack(spacing: 5) {
-                Circle().fill(chat.cliAccount == .signedOut ? EditorTheme.amberAccent : EditorTheme.success)
+                Circle().fill(chat.cliAccount == .signedOut ? EditorTheme.destructiveText : EditorTheme.success)
                     .frame(width: 6, height: 6)
                 Text(modelButtonTitle)
                     .font(.appUI(size: 13))
@@ -1698,7 +1698,7 @@ private struct ComposerModelPopover: View {
         HStack(spacing: 8) {
             let statusColor: Color = switch chat.cliAccount {
             case .signedIn: EditorTheme.success
-            case .signedOut: EditorTheme.amberAccent
+            case .signedOut: EditorTheme.destructiveText
             case .signingIn, .checking, .unknown: EditorTheme.tertiaryText
             }
             let statusText: String = switch chat.cliAccount {

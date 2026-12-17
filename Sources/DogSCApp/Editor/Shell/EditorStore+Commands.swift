@@ -4,6 +4,17 @@ import RecorderCore
 
 @MainActor
 extension EditorStore {
+    /// The output shape belongs to the programme. Never round-trip these
+    /// two fields through a resolved scene: that would create (or overwrite)
+    /// an appearance override on the occurrence under the playhead.
+    func changeProgrammeAspect(_ ratio: CanvasAspectRatio, custom: CanvasCustomAspectRatio? = nil) throws {
+        var canvas = project.canvas
+        canvas.aspectRatio = ratio
+        if let custom { canvas.customAspectRatio = custom }
+        guard let command = ProjectCommand.replacingCanvas(in: project, with: canvas) else { return }
+        try perform(command, actionName: "调整画布比例")
+    }
+
     func replaceCanvas(with style: CanvasStyle, actionName: String? = nil) throws {
         if let id = sceneEditingSegmentID, project.timeline.recordingSegment(id: id) != nil {
             var presented = sceneEditingProject

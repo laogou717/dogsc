@@ -27,6 +27,7 @@ struct EditorView: View {
     /// previewing swaps the progress row and the canvas bar for the file's.
     @ObservedObject var assetMonitor = EditorAssetMonitor.shared
     @Environment(\.undoManager) var undoManager
+    @State var showsCompositionGrid = false
     @State var cropSourceID: UUID?
     @State var pendingRecordingImport: RecordingImportBatch?
     @State var queuedRecordingImports: [([URL], TimeInterval?)] = []
@@ -83,6 +84,8 @@ struct EditorView: View {
     @State var isPreviewUpdateStatusRevealed = false
     @State var workspaceScreenSize = NSScreen.main?.visibleFrame.size
     @State var isWorkspaceReflowing = false
+    @State var reflowGeneration = 0
+    @State var prefersBin = false
     @State var isWindowResizing = false
     /// Preview-only canvas shape transition (ratio / orientation changes).
     @State var canvasAspectMorph: EditorCanvasAspectMorph?
@@ -90,7 +93,7 @@ struct EditorView: View {
     @State var workspaceReflowTask: Task<Void, Never>?
     /// EDT-054: left library panel (media bin, subtitles, AI).
     @AppStorage("editor.libraryPanel.visible") var showsLibraryPanel = true
-    @AppStorage("editor.libraryPanel.width") var libraryPanelWidth = 280.0
+    @AppStorage("editor.libraryPanel.width") var libraryPanelWidth = 310.0
     @State var libraryResizeOrigin: Double?
     @State var libraryResizeDraft: Double?
     @AppStorage("editor.inspector.visible") var showsInspector = true
@@ -131,11 +134,12 @@ struct EditorView: View {
     var body: some View {
         GeometryReader { window in
             let layout = EditorWorkspaceLayout(size: window.size, screenSize: workspaceScreenSize)
+            let panels = panelLayout(width: window.size.width)
             // Docked studio layout: a slim title bar, the stage with its
             // transport HUD, the inspector docked to the right edge, and the
             // timeline spanning the full width below. Panels meet at hairlines.
             VStack(spacing: 0) {
-                editorToolbar(layout: layout)
+                editorToolbar(layout: layout, width: window.size.width)
                     .zIndex(1)
                 Rectangle().fill(EditorTheme.hairline).frame(height: 1)
                 GeometryReader { geometry in
@@ -150,19 +154,19 @@ struct EditorView: View {
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
                             Group {
-                                if showsLibraryPanel {
-                                    EditorLibraryPanel(editorStore: editorStore, mediaSession: mediaSession) {
-                                        performWorkspaceReflow { showsLibraryPanel = false }
+                                if panels.hasBin {
+                                    EditorLibraryPanel(editorStore: editorStore, mediaSession: mediaSession, command: performShelfCommand) {
+                                        setBinVisible(false)
                                     }
                                     .equatable()
-                                    .frame(width: libraryResizeDraft ?? libraryPanelWidth)
+                                    .frame(width: panels.leading)
                                     .firstUseTourTarget("editor.library", in: .editor, highlight: .rounded(0))
                                     .overlay(alignment: .trailing) { libraryResizeHandle }
                                     .transition(.opacity)
                                 } else {
                                     EditorLibraryRail { page in
                                         EditorLibraryPanel.remember(page)
-                                        performWorkspaceReflow { showsLibraryPanel = true }
+                                        setBinVisible(true)
                                     }
                                     .firstUseTourTarget("editor.library", in: .editor, highlight: .rounded(0))
                                     .transition(.opacity)
@@ -189,11 +193,11 @@ struct EditorView: View {
                                     place(EditorMediaPlacement(asset: asset))
                                 }
                             }
-                            if showsInspector {
+                            if panels.hasInspector {
                                 Rectangle().fill(EditorTheme.hairline).frame(width: 1)
                                     .overlay { inspectorResizeHandle }
                                     .zIndex(2)
-                                editorInspectorColumn()
+                                editorInspectorColumn(width: panels.trailing)
                                     .transition(.opacity)
                             }
                         }
@@ -214,8 +218,7 @@ struct EditorView: View {
         .frame(minWidth: EditorWorkspaceLayout.minimumWindowSize.width,
                minHeight: EditorWorkspaceLayout.minimumWindowSize.height)
         .background(EditorTheme.backgroundDeep)
-        // 界面交互使用铂金强调；橙/红/绿只表达内容身份与录制状态。
-        .tint(editorAccent)
+        .tint(EditorTheme.accent)
         .font(.appUI(size: 13))
         .focusEffectDisabled()
         .firstUseTour(.editor, enabled: showsInspector && !showsExportSheet && !isCropping && !isNamingStylePreset && !showsShortcutCheatsheet)
@@ -224,6 +227,7 @@ struct EditorView: View {
             exportPreferences.cancel()
             endSplitterDrag()
             workspaceReflowTask?.cancel()
+            reflowGeneration &+= 1
             isWorkspaceReflowing = false
         }
         .background {
@@ -333,18 +337,18 @@ struct EditorView: View {
         }
         .onReceive(EditorMenuBridge.shared.toggleLibraryRequest) { _ in
             guard !isCropping else { return }
-            performWorkspaceReflow { showsLibraryPanel.toggle() }
+            setBinVisible(!currentPanels.hasBin)
         }
         .onReceive(EditorMenuBridge.shared.quickPromptRequest) { _ in
             guard !isCropping else { return }
             withAnimation(SpringMotion.fade) { showsQuickPrompt.toggle() }
         }
         .onReceive(EditorMenuBridge.shared.revealLibraryRequest) { _ in
-            if !showsLibraryPanel { performWorkspaceReflow { showsLibraryPanel = true } }
+            setBinVisible(true)
         }
         .onReceive(EditorMenuBridge.shared.toggleInspectorRequest) { _ in
             guard !isCropping else { return }
-            performWorkspaceReflow { showsInspector.toggle() }
+            toggleInspector()
         }
         .onReceive(EditorMenuBridge.shared.shortcutCheatsheetRequest) { _ in
             guard !isCropping, !showsShortcutCheatsheet else { return }
@@ -413,7 +417,7 @@ struct EditorView: View {
                 UserDefaults.standard.set("project", forKey: "editor.mediaLibrary.scope")
                 UserDefaults.standard.set("recording", forKey: "editor.mediaLibrary.filter")
                 editorStore.mediaRevealID = id
-                if !showsLibraryPanel { performWorkspaceReflow { showsLibraryPanel = true } }
+                setBinVisible(true)
             }
             editorStore.requestRecordingImports = { urls, time in prepareRecordingImports(urls, at: time) }
             editorStore.placeMedia = { placement in place(placement) }

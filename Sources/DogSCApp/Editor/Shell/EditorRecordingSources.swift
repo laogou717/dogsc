@@ -47,7 +47,7 @@ struct RecordingSourceLibraryCard: View {
         if isHovered || favorite {
             items.append(.init(id: "favorite", symbol: favorite ? "star.fill" : "star",
                                help: favorite ? "取消收藏" : "收藏，所有项目都能在素材库里找到它",
-                               tint: favorite ? EditorTheme.amberAccent : .white, action: toggleFavorite))
+                               tint: favorite ? EditorTheme.focus : .white, action: toggleFavorite))
         }
         return items
     }
@@ -78,7 +78,7 @@ struct RecordingSourceLibraryCard: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     if let color { RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 8, height: 8) }
-                    if favorite { EditorSymbol("star.fill", size: 8).foregroundStyle(EditorTheme.amberAccent) }
+                    if favorite { EditorSymbol("star.fill", size: 8).foregroundStyle(EditorTheme.focus) }
                     Text(name).font(.appUI(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
                 }.foregroundStyle(EditorTheme.primaryText)
                 HStack(spacing: 4) {

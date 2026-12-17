@@ -1,26 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// Each track has a distinct ink and paper pair for both appearances. These
-/// values are independent of the sidebar palette and resolved once per hue.
+/// Lane identity is conveyed by its glyph, content and label. The same
+/// blue always identifies the active edit, even across different lanes.
 enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
     case primary, subtitle, overlay, picture, animation, zoom, motion3D, cameraMotion, region, audio, soundEffect
-
-    private var colors: (ink: UInt32, fill: UInt32, darkInk: UInt32, darkFill: UInt32) {
-        switch self {
-        case .primary:      (0x436A8C, 0xDFE8ED, 0xADCADF, 0x314456)
-        case .subtitle:     (0x475770, 0xE8EBF1, 0xC5D1E7, 0x343C4A)
-        case .overlay:      (0x765AA6, 0xECE6F6, 0xC6A9FF, 0x40334F)
-        case .picture:      (0x95639D, 0xF1E7F2, 0xE4ACEC, 0x4A364D)
-        case .animation:    (0x7756A5, 0xEFE7F8, 0xC9ACFF, 0x403351)
-        case .zoom:         (0x60794C, 0xE6ECDF, 0xBBD899, 0x36432E)
-        case .motion3D:     (0x977039, 0xF4EADA, 0xEFC789, 0x483D2E)
-        case .cameraMotion: (0xA35767, 0xF6E5E9, 0xF1ACB9, 0x4E353F)
-        case .region:       (0x237B6F, 0xDCEFE9, 0x81D4C3, 0x26443E)
-        case .audio:        (0x386EA1, 0xDEEBFA, 0xA2C9FB, 0x2C4259)
-        case .soundEffect:  (0x347E93, 0xE0EFF4, 0x8AD3E1, 0x2C4650)
-        }
-    }
 
     var glyph: TimelineGlyph.Kind {
         switch self {
@@ -37,40 +21,16 @@ enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
         }
     }
 
-    private struct Palette {
-        let solid, idle, hovered, selected, editing: Color
-    }
-
-    private static let palettes: [Self: Palette] = Dictionary(
-        uniqueKeysWithValues: Self.allCases.map { hue in
-            func rgb(_ hex: UInt32) -> NSColor {
-                NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255,
-                        blue: CGFloat(hex & 255) / 255, alpha: 1)
-            }
-            let pair = hue.colors
-            func dynamic(_ fraction: CGFloat) -> Color {
-                let light = rgb(pair.fill).blended(withFraction: fraction, of: rgb(pair.ink)) ?? rgb(pair.ink)
-                let dark = rgb(pair.darkFill).blended(withFraction: fraction, of: rgb(pair.darkInk)) ?? rgb(pair.darkInk)
-                return Color(nsColor: NSColor(name: nil) { appearance in
-                    appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-                })
-            }
-            return (hue, Palette(solid: dynamic(1), idle: dynamic(0), hovered: dynamic(0.065),
-                                 selected: dynamic(0.13), editing: dynamic(0.19)))
-        }
-    )
-
-    private var palette: Palette { Self.palettes[self]! }
-    var solid: Color { palette.solid }
-    var clipInk: Color { palette.solid }
-    var occupancy: Color { solid.opacity(0.4) }
+    var solid: Color { EditorTheme.bodyText }
+    var clipInk: Color { EditorTheme.primaryText }
+    var occupancy: Color { solid.opacity(0.42) }
 
     func clipFill(_ emphasis: EditorTimelineClipEmphasis) -> Color {
         switch emphasis {
-        case .idle: palette.idle
-        case .hovered: palette.hovered
-        case .selected: palette.selected
-        case .editing: palette.editing
+        case .idle: EditorTheme.chrome(self == .subtitle ? 0.070 : 0.046)
+        case .hovered: EditorTheme.chrome(0.11)
+        case .selected: EditorTheme.accent.opacity(0.14)
+        case .editing: EditorTheme.accent.opacity(0.20)
         }
     }
 
@@ -170,7 +130,7 @@ struct EditorTimelineClipSelectionChrome: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .animation(RecorderMotion.reduces ? nil : .easeOut(duration: 0.11), value: active)
+        .animation(SpringMotion.fade, value: active)
         .accessibilityHidden(true)
         .allowsHitTesting(false)
     }

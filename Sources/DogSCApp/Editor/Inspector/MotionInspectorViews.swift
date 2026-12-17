@@ -945,7 +945,6 @@ struct CameraShapeIconPicker: View {
     let selection: CameraShape
     let onSelect: (CameraShape) -> Void
     @Namespace private var shapeSelection
-    @Environment(\.consolePalette) private var palette
 
     private func icon(for shape: CameraShape) -> String {
         switch shape {

@@ -14,7 +14,6 @@ struct EditorSlider: View {
     var onEditingChanged: (Bool) -> Void = { _ in }
 
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.consolePalette) private var palette
     @State private var isDragging = false
     @State private var dragStartValue: Double?
     @State private var isFocused = false

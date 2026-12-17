@@ -31,7 +31,6 @@ struct EditorFloatBar<Content: View>: View {
             .background(EditorTheme.panelRaised, in: shape)
             .overlay { shape.strokeBorder(EditorTheme.chrome(0.075), lineWidth: 0.5).allowsHitTesting(false) }
             .shadow(color: .black.opacity(0.16), radius: 11, y: 6)
-            .environment(\.consolePalette, EditorConsole.opening)
             .contentShape(shape)
     }
 }

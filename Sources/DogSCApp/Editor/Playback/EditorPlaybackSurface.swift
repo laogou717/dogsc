@@ -549,10 +549,5 @@ extension NativeMonitorProgressNSView: EditorPlaybackTimelineObserver {
 }
 
 enum EditorPlayheadColor {
-    /// The editor accent: the playhead is the one coloured line on screen.
-    static let line = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(calibratedRed: 0.855, green: 0.478, blue: 0.322, alpha: 1)
-            : NSColor(calibratedRed: 0.769, green: 0.388, blue: 0.247, alpha: 1)
-    }
+    static let line = SkyInk.focus
 }

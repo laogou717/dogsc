@@ -35,23 +35,13 @@ struct EditorLibraryPanel: View, Equatable {
     }
     enum Page: String, CaseIterable, Identifiable {
         case media = "素材"
+        case layers = "图层"
         case subtitles = "字幕"
+        case sound = "声音"
+        case movement = "运镜"
         case ai = "AI"
         var id: String { rawValue }
-        var symbol: String {
-            switch self {
-            case .media: "photo.on.rectangle"
-            case .subtitles: "captions.bubble"
-            case .ai: "sparkles"
-            }
-        }
-        var lineIcon: AppLineIcon.Kind {
-            switch self {
-            case .media: .photoAdd
-            case .subtitles: .list
-            case .ai: .sparkle
-            }
-        }
+        var title: String { appLocalized(self == .ai ? "助手" : rawValue) }
     }
 
     static let pageKey = "editor.libraryPanel.page"
@@ -59,6 +49,7 @@ struct EditorLibraryPanel: View, Equatable {
 
     let editorStore: EditorStore
     var mediaSession: EditorMediaSession?
+    let command: (EditorShelfCommand) -> Void
     let onCollapse: () -> Void
     @AppStorage(EditorLibraryPanel.pageKey) private var pageRaw = Page.media.rawValue
     @State private var isDropTargeted = false
@@ -80,6 +71,16 @@ struct EditorLibraryPanel: View, Equatable {
     }
 
     var body: some View {
+        HStack(spacing: 0) {
+            EditorLibraryRail(selected: page) { item in
+                if item == page { onCollapse() } else { pageRaw = item.rawValue }
+            }
+            Rectangle().fill(EditorTheme.hairline).frame(width: 1)
+            pageContent
+        }
+    }
+
+    private var pageContent: some View {
         VStack(spacing: 0) {
             header
             Rectangle().fill(EditorTheme.hairline).frame(height: 1)
@@ -102,6 +103,11 @@ struct EditorLibraryPanel: View, Equatable {
                         if !editorStore.project.sources.isEmpty || !editorStore.previewProject.timeline.mediaAssets.isEmpty || !AssetLibrary.shared.entries.isEmpty {
                             EditorMediaBottomBar(editorStore: editorStore)
                         }
+                    }
+                }
+                ForEach([Page.layers, .sound, .movement]) { item in
+                    pageLayer(item) {
+                        EditorClipShelf(page: item, store: editorStore, command: command)
                     }
                 }
                 pageLayer(.subtitles) {
@@ -185,50 +191,34 @@ struct EditorLibraryPanel: View, Equatable {
     }
 
     private var header: some View {
-        HStack(spacing: 2) {
-            HStack(spacing: 2) {
-                ForEach(Page.allCases) { item in
-                    LibraryTabButton(title: appLocalized(item.rawValue), selected: item == page) {
-                        if item != page { pageRaw = item.rawValue }
-                    }
-                }
-            }
-            .appSelectionIndicator(page) {
-                RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                    .fill(EditorTheme.selectionWash)
-                    .padding(.vertical, 6)
-            }
+        HStack(spacing: 5) {
+            Text(page.title)
+                .font(EditorTypography.pageTitle)
+                .foregroundStyle(EditorTheme.primaryText)
+                .lineLimit(1)
             Spacer(minLength: 0)
-            Button(action: importFiles) {
-                EditorToolbarControlSurface(accessibilityTitle: "导入素材") {
-                    // Drops its word before anything else is squeezed.
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 5) {
-                            AppLineIcon(kind: .plus, size: 12)
-                            Text("导入").lineLimit(1).fixedSize()
-                        }
-                        AppLineIcon(kind: .plus, size: 12)
-                    }
-                    .contentShape(Rectangle())
+            if page == .media {
+                Button(action: importFiles) {
+                    AppLineIcon(kind: .plus, size: 16)
+                        .frame(width: 26, height: 26)
+                        .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
+                .buttonStyle(.editorToolbarPress)
+                .help(appLocalized("导入素材"))
+                .accessibilityLabel(appLocalized("导入素材"))
+                .accessibilityIdentifier("editor.library.import")
+                .transition(.opacity)
             }
-            .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
-            .help(appLocalized("导入素材"))
-            .opacity(page == .media ? 1 : 0)
-            .animation(reduceMotion ? nil : SpringMotion.fade, value: page == .media)
-            .allowsHitTesting(page == .media)
-            .accessibilityHidden(page != .media)
-            .disabled(page != .media)
             Button(action: onCollapse) {
                 EditorToolbarIconSurface(systemName: "sidebar.left")
             }
-            .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
+            .buttonStyle(.editorToolbarPress)
             .help(appLocalized("收起（⌥⌘L）"))
             .accessibilityLabel(appLocalized("收起素材面板"))
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 6)
-        .frame(height: 40)
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
+        .frame(height: 48)
         .background { Color.clear.contentShape(Rectangle()).onTapGesture { editorStore.clearWorkspaceSelection() } }
     }
 
@@ -268,38 +258,6 @@ struct EditorLibraryPanel: View, Equatable {
         ) { urls in
             importIntoBin(urls, destination: destination)
         }
-    }
-}
-
-/// The collapsed library: a slim strip whose icons reopen it on a page.
-struct EditorLibraryRail: View {
-    let onOpen: (EditorLibraryPanel.Page) -> Void
-    @State private var hovered: EditorLibraryPanel.Page?
-
-    var body: some View {
-        VStack(spacing: 4) {
-            ForEach(EditorLibraryPanel.Page.allCases) { page in
-                Button { onOpen(page) } label: {
-                    AppLineIcon(kind: page.lineIcon, size: 15)
-                        .frame(width: 28, height: 28)
-                        .background(
-                            RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                                .fill(hovered == page ? EditorTheme.chrome(EditorStateWash.hover) : .clear)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(hovered == page ? EditorTheme.primaryText : EditorTheme.secondaryText)
-                .help(appLocalized(page.rawValue))
-                .onHover { hovered = $0 ? page : (hovered == page ? nil : hovered) }
-            }
-            Spacer()
-        }
-        .padding(.top, 8)
-        .frame(width: 40)
-        .frame(maxHeight: .infinity)
-        .background(EditorTheme.panelSurface)
-        .animation(SpringMotion.micro, value: hovered)
     }
 }
 
@@ -409,8 +367,9 @@ struct EditorMediaLibrary: View, Equatable {
         return recordings.contains { $0.id == id } || assets.contains { $0.id == id } ? id : nil
     }
 
+    static let audioExtensions = ["mp3", "m4a", "wav", "aiff", "aif", "aac", "caf", "flac"]
     static let extensions = ["mov", "mp4", "m4v", "png", "jpg", "jpeg", "heic", "gif", "webp", "tiff",
-                             "mp3", "m4a", "wav", "aiff", "aif", "aac", "caf", "flac", "html", "dmhtml", "dogscproject"]
+                             "html", "dmhtml", "dogscproject"] + audioExtensions
 
     private enum ScrollTarget { case top }
 
@@ -1178,7 +1137,7 @@ struct EditorMediaLibrary: View, Equatable {
                                     .font(.appUI(size: 12, weight: .semibold))
                                     .buttonStyle(.plain)
                                     .padding(.horizontal, 10).frame(height: 24)
-                                    .background(Capsule().fill(EditorTheme.amberAccent.opacity(0.9)))
+                                    .background(Capsule().fill(EditorTheme.focus.opacity(0.9)))
                                     .foregroundStyle(.white)
                             } else {
                                 Text(appLocalized("文件缺失")).font(.appUI(size: 12, weight: .semibold)).foregroundStyle(RecorderStyle.amberInk)
@@ -1237,7 +1196,7 @@ struct EditorMediaLibrary: View, Equatable {
                     .opacity(missing ? 0.35 : 1)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
-                        if favorite { EditorSymbol("star.fill", size: 8).font(.system(size: 8)).foregroundStyle(EditorTheme.amberAccent) }
+                        if favorite { EditorSymbol("star.fill", size: 8).font(.system(size: 8)).foregroundStyle(EditorTheme.focus) }
                         Text(asset.displayName)
                             .font(.appUI(size: 13, weight: .medium))
                             .lineLimit(1).truncationMode(.middle)
@@ -1295,7 +1254,7 @@ struct EditorMediaLibrary: View, Equatable {
         if hovered || favorite {
             items.append(.init(id: "favorite", symbol: favorite ? "star.fill" : "star",
                                help: favorite ? "取消收藏" : "收藏，所有项目都能在素材库里找到它",
-                               tint: favorite ? EditorTheme.amberAccent : .white) { toggleFavorite(asset) })
+                               tint: favorite ? EditorTheme.focus : .white) { toggleFavorite(asset) })
         }
         return items
     }
@@ -1976,40 +1935,6 @@ private struct EditorLibraryRemovalNotice: View {
 
 /// A library tab: the whole tab (not just its word) is the target, with a
 /// soft hover wash so it is obvious what a click will hit.
-private struct LibraryTabButton: View {
-    let title: String
-    let selected: Bool
-    let action: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.appUI(size: 14, weight: .medium))
-                // A narrow panel must never stack a two-character tab name
-                // vertically; the row gives up its own labels instead.
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(selected || hovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
-                .padding(.horizontal, 10)
-                .frame(height: 40)
-                .background(
-                    RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                        .fill(hovered && !selected ? EditorTheme.chrome(EditorStateWash.hover) : .clear)
-                        .padding(.vertical, 6)
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .appSelectionAnchor(selected)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .onHover { inside in hovered = inside }
-        .animation(SpringMotion.micro, value: hovered)
-    }
-}
-
-/// Self-contained filter chip with local hover state so hovering category tabs
-/// gives immediate visual feedback without rebuilding the media grid.
 private struct LibraryFilterChip: View {
     let title: String
     let selected: Bool

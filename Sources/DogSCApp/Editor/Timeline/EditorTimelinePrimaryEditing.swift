@@ -216,12 +216,12 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
         } label: {
             ZStack {
                 Circle()
-                    .fill(EditorConsole.Track.primary.fill)
+                    .fill(EditorTheme.accent)
                 EditorSymbol(junction.hasRemovedSourceGap
                     ? "arrow.uturn.backward"
                     : "link", size: 10.5)
                     .font(.appUI(size: 10, weight: .bold))
-                    .foregroundStyle(EditorConsole.Track.primary.ink)
+                    .foregroundStyle(EditorTheme.onAccentFill)
             }
             .frame(width: 17, height: 17)
             .frame(width: 28, height: 28)
@@ -252,10 +252,10 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
             restorePrimaryLeadingGap()
         } label: {
             ZStack {
-                Circle().fill(EditorConsole.Track.primary.fill)
+                Circle().fill(EditorTheme.accent)
                 EditorSymbol("arrow.uturn.backward", size: 10.5)
                     .font(.appUI(size: 10, weight: .bold))
-                    .foregroundStyle(EditorConsole.Track.primary.ink)
+                    .foregroundStyle(EditorTheme.onAccentFill)
             }
             .frame(width: 17, height: 17)
             .frame(width: 28, height: 28)
@@ -273,10 +273,10 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
             restorePrimaryTrailingGap(gap)
         } label: {
             ZStack {
-                Circle().fill(EditorConsole.Track.primary.fill)
+                Circle().fill(EditorTheme.accent)
                 EditorSymbol("arrow.uturn.backward", size: 10.5)
                     .font(.appUI(size: 10, weight: .bold))
-                    .foregroundStyle(EditorConsole.Track.primary.ink)
+                    .foregroundStyle(EditorTheme.onAccentFill)
             }
             .frame(width: 17, height: 17)
             .frame(width: 28, height: 28)

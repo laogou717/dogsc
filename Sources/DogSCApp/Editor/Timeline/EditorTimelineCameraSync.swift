@@ -107,7 +107,7 @@ extension EditorTimelineView {
                 path.addLine(to: CGPoint(x: width, y: baselineY))
             }
             .stroke(
-                EditorConsole.Track.cameraSync.stroke.opacity(0.30),
+                EditorTheme.focus.opacity(0.30),
                 style: StrokeStyle(lineWidth: 1, dash: [4, 4])
             )
             .allowsHitTesting(false)
@@ -117,12 +117,12 @@ extension EditorTimelineView {
                 duration: duration,
                 displayRange: displayRange
             )
-            .stroke(EditorConsole.Track.cameraSync.stroke, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+            .stroke(EditorTheme.focus, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
             .allowsHitTesting(false)
 
             Text(String(format: appLocalized("基准 %@"), cameraSyncOffsetLabel(cameraSyncBaselineOffset)))
                 .font(.appUI(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(EditorConsole.Track.cameraSync.text)
+                .foregroundStyle(EditorTheme.focus)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
                 .background(EditorTheme.panelRaised.opacity(0.92), in: Capsule())
@@ -213,7 +213,7 @@ extension EditorTimelineView {
             if !isSelected {
                 Text(cameraSyncOffsetLabel(cameraSyncBaselineOffset + anchor.offset))
                     .font(.appUI(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(EditorConsole.Track.cameraSync.text)
+                    .foregroundStyle(EditorTheme.focus)
                     .frame(width: 70)
                     .offset(x: min(max(x - 35, 0), max(width - 70, 0)), y: 3)
                     .allowsHitTesting(false)
@@ -221,10 +221,10 @@ extension EditorTimelineView {
 
             ZStack {
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(isSelected ? Color.white : editorCameraSyncClip)
+                    .fill(isSelected ? Color.white : EditorTheme.accent)
                     .overlay {
                         RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .stroke(EditorConsole.Track.cameraSync.stroke, lineWidth: isSelected ? 2 : 1)
+                            .stroke(EditorTheme.focus, lineWidth: isSelected ? 2 : 1)
                     }
                     .frame(width: 11, height: 11)
                     .rotationEffect(.degrees(45))
@@ -260,7 +260,7 @@ extension EditorTimelineView {
         HStack(spacing: 3) {
             Text(cameraSyncOffsetLabel(cameraSyncBaselineOffset + anchor.offset))
                 .font(.appUI(size: 10, weight: .bold, design: .monospaced))
-                .foregroundStyle(EditorConsole.Track.cameraSync.text)
+                .foregroundStyle(EditorTheme.focus)
             Button { nudgeCameraSyncAnchor(id: anchor.id, by: -cameraSyncAdjustmentStep) } label: {
                 Text("延\(cameraSyncAdjustmentStepMilliseconds)")
                     .font(.appUI(size: 10, weight: .semibold))
@@ -287,7 +287,7 @@ extension EditorTimelineView {
         )
         .overlay {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(editorCameraSyncClip.opacity(0.45), lineWidth: 0.75)
+                .stroke(EditorTheme.accent.opacity(0.45), lineWidth: 0.75)
         }
     }
 

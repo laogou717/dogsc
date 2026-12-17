@@ -1439,40 +1439,14 @@ extension EditorTimelineView {
         end: TimeInterval,
         duration: TimeInterval
     ) {
-        // 空白处创建：范围拟合进两段之间的空隙（小间隙也能放下、洞口吸到相接），
-        // 只有完全没有空隙时才不创建。
-        guard var animation = EditorTimelineMath.fitZoomAnimation(
-            start: start,
-            end: end,
-            among: editorStore.project.zoomAnimations,
-            duration: duration,
-            scale: editorStore.project.motion.defaultZoomScale ?? AppPreferences.rememberedZoomCreationScale,
-            easing: editorStore.project.motion.defaultZoomEasing,
-            transitionDuration: editorStore.project.motion.defaultZoomTransitionDuration
-        ) else { return }
-        // CAM-002/CAM-008: a range drawn by hand chooses its timing, not a
-        // permanently fixed camera point. Seed the automatic composition from
-        // the recorded pointer at the fitted start; the inspector still lets
-        // the user opt into manual positioning for this exact clip.
-        if animation.origin == .automatic,
-           let pointer = mediaSession.mediaPlan?.pointer.evaluation(
-               at: animation.startTime,
-               motion: editorStore.project.motion,
-               style: editorStore.project.cursorStyle
-           ).position {
-            animation.focus = pointer.constrained(
-                to: ZoomViewportTransform.focusEdgeInset
-            )
-        }
         do {
-            try editorStore.insertZoom(animation, actionName: "添加缩放")
+            if let id = try editorStore.createZoom(in: mediaSession, start: start, end: end, duration: duration) {
+                activateTimelineSelection(.zoom(id))
+            }
         } catch {
             onError(error.localizedDescription)
-            return
         }
-        activateTimelineSelection(.zoom(animation.id))
     }
-
 
     /// A clip's length as people say it: "4.7s", "12s", "1:05".
     func timelineClipLength(_ duration: TimeInterval) -> String {
@@ -1488,5 +1462,40 @@ extension EditorTimelineView {
         let seconds = (centiseconds / 100) % 60
         let fraction = centiseconds % 100
         return String(format: "%d:%02d.%02d", minutes, seconds, fraction)
+    }
+}
+
+extension EditorStore {
+    /// Drawing on the track and inserting from the library share the same
+    /// neighbour constraints, pointer seed and single undo operation.
+    func createZoom(in mediaSession: EditorMediaSession, start: TimeInterval,
+                    end: TimeInterval, duration: TimeInterval) throws -> UUID? {
+        // 空白处创建：范围拟合进两段之间的空隙（小间隙也能放下、洞口吸到相接），
+        // 只有完全没有空隙时才不创建。
+        guard var animation = EditorTimelineMath.fitZoomAnimation(
+            start: start,
+            end: end,
+            among: project.zoomAnimations,
+            duration: duration,
+            scale: project.motion.defaultZoomScale ?? AppPreferences.rememberedZoomCreationScale,
+            easing: project.motion.defaultZoomEasing,
+            transitionDuration: project.motion.defaultZoomTransitionDuration
+        ) else { return nil }
+        // CAM-002/CAM-008: a range drawn by hand chooses its timing, not a
+        // permanently fixed camera point. Seed the automatic composition from
+        // the recorded pointer at the fitted start; the inspector still lets
+        // the user opt into manual positioning for this exact clip.
+        if animation.origin == .automatic,
+           let pointer = mediaSession.mediaPlan?.pointer.evaluation(
+               at: animation.startTime,
+               motion: project.motion,
+               style: project.cursorStyle
+           ).position {
+            animation.focus = pointer.constrained(
+                to: ZoomViewportTransform.focusEdgeInset
+            )
+        }
+        try insertZoom(animation, actionName: "添加缩放")
+        return animation.id
     }
 }

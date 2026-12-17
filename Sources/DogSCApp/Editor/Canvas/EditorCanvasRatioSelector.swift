@@ -101,7 +101,7 @@ struct EditorCanvasRatioSelector: View {
         // 编辑器第二版: the ratio glyph and the value, no disclosure chevron.
         HStack(spacing: 6) {
             AppLineIcon(kind: .aspect, size: 16)
-            Text(valueLabel).lineLimit(1).fixedSize()
+            Text(valueLabel).foregroundStyle(EditorTheme.focus).lineLimit(1).fixedSize()
         }
     }
 

@@ -166,7 +166,7 @@ struct EditorTiltPad: View {
             }
         } label: {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(EditorConsole.Track.screenMotion.fill.opacity(0.55))
+                .fill(EditorTheme.accent.opacity(0.55))
                 .frame(width: 24, height: 15)
                 .rotation3DEffect(.degrees(axis.angle), axis: (x: axis.x, y: axis.y, z: 0), perspective: 0.8)
                 .frame(maxWidth: .infinity)

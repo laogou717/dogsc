@@ -439,7 +439,7 @@ extension EditorInspectorView {
                 icon: cameraSyncIsUnmodified
                     ? "checkmark.circle.fill"
                     : "waveform.path.ecg",
-                iconTint: cameraSyncIsUnmodified ? EditorConsole.frame.stroke : EditorConsole.camera.stroke,
+                iconTint: cameraSyncIsUnmodified ? EditorTheme.secondaryText : EditorTheme.focus,
                 expanded: $isCameraSyncEditing,
                 accessibilityHint: isCameraSyncEditing ? "收起校正设置" : "展开校正设置"
             ) {
@@ -1075,7 +1075,6 @@ struct CursorClickEffectStylePicker: View {
     let selection: CursorClickEffectStyle
     let onSelect: (CursorClickEffectStyle) -> Void
 
-    @Environment(\.consolePalette) private var palette
     @State private var hoveredStyle: CursorClickEffectStyle?
 
     private func shortName(for style: CursorClickEffectStyle) -> String {

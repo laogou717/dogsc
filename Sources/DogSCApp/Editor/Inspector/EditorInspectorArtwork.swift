@@ -375,7 +375,6 @@ struct EditorScreenMotionStage: View {
 /// one raised and lit. Reading "which clip is this" takes a glance instead
 /// of a number.
 struct EditorSegmentMap: View {
-    @Environment(\.consolePalette) private var palette
     let segments: [ResolvedRecordingSegment]
     let selectedIndex: Int
     let totalDuration: TimeInterval
@@ -395,7 +394,7 @@ struct EditorSegmentMap: View {
                     Capsule()
                         .fill(
                             index == selectedIndex
-                                ? (palette?.fill ?? EditorTheme.platinumAccent)
+                                ? EditorTheme.accent
                                 : EditorTheme.chrome(0.17)
                         )
                         .frame(
@@ -404,7 +403,7 @@ struct EditorSegmentMap: View {
                         )
                         .shadow(
                             color: index == selectedIndex
-                                ? (palette?.fill ?? EditorTheme.platinumAccent).opacity(0.35)
+                                ? EditorTheme.accent.opacity(0.35)
                                 : .clear,
                             radius: 3
                         )

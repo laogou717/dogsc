@@ -5,7 +5,6 @@ import SwiftUI
 /// The visual pad, exact X/Y entry and reset action all share the caller's
 /// single continuous interaction instead of exposing three competing paths.
 struct EditorPositionPad: View {
-    @Environment(\.consolePalette) private var palette
     @Environment(\.editorInsideTile) private var insideTile
     @State private var isCoordinateEditing = false
 

@@ -51,15 +51,15 @@ extension EditorView {
     }
 
     @ViewBuilder
-    func stylePresetControl() -> some View {
+    func stylePresetControl(compact: Bool) -> some View {
         if savedStylePresets.isEmpty {
             Button { beginSavingScenePreset() } label: {
-                scenePresetLabel(title: appLocalized("保存场景"), showsMenu: false)
+                scenePresetLabel(title: appLocalized("保存场景"), showsMenu: false, compact: compact)
             }
             .buttonStyle(EditorToolbarPressButtonStyle())
         } else {
             Button { showsScenePresetPopover.toggle() } label: {
-                scenePresetLabel(title: activeScenePreset?.name ?? appLocalized("场景预设"), showsMenu: true)
+                scenePresetLabel(title: activeScenePreset?.name ?? appLocalized("场景预设"), showsMenu: true, compact: compact)
             }
             .buttonStyle(EditorToolbarPressButtonStyle())
             .focusEffectDisabled()
@@ -135,19 +135,18 @@ extension EditorView {
         .buttonStyle(EditorActionRowStyle(selected: false))
     }
 
-    private func scenePresetLabel(title: String, showsMenu: Bool) -> some View {
+    private func scenePresetLabel(title: String, showsMenu: Bool, compact: Bool) -> some View {
         let modified = scenePresetIsModified
         return EditorToolbarControlSurface(accessibilityTitle: title) {
             HStack(spacing: 6) {
                 AppLineIcon(kind: .layers, size: 15)
-                Text(title)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 160)
-                    .fixedSize(horizontal: true, vertical: false)
+                if !compact {
+                    Text(title).lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: 130).fixedSize(horizontal: true, vertical: false)
+                }
                 if modified {
                     Circle()
-                        .fill(EditorTheme.amberAccent)
+                        .fill(EditorTheme.focus)
                         .frame(width: 5, height: 5)
                         .accessibilityLabel("已修改")
                 }
@@ -354,7 +353,7 @@ private struct EditorScenePresetRow: View {
             if hovered || isDefault {
                 Button(action: onToggleDefault) {
                     EditorSymbol(isDefault ? "star.fill" : "star", size: 12)
-                        .foregroundStyle(isDefault ? EditorTheme.amberAccent : EditorTheme.secondaryText)
+                        .foregroundStyle(isDefault ? EditorTheme.focus : EditorTheme.secondaryText)
                         .frame(width: 24, height: 24)
                 }
                 .buttonStyle(EditorToolbarPressButtonStyle())

@@ -101,33 +101,29 @@ extension EditorInspectorView {
                 ? (overridden ? "已自定义此素材的外观" : "使用插入素材的默认外观")
                 : (overridden ? "已覆盖此段的画面外观" : "继承全片画面外观"))
             let span = "\(segmentTimestamp(resolved.outputStart)) – \(segmentTimestamp(resolved.outputEnd))"
-            VStack(alignment: .leading, spacing: 8) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        Text(status).fixedSize()
-                        Spacer(minLength: 0)
-                        Text(span).monospacedDigit().fixedSize()
-                    }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(status)
-                        Text(span).monospacedDigit()
-                    }
-                }
-                .font(.appUI(size: 11.5))
-                .foregroundStyle(EditorTheme.secondaryText)
-                .accessibilityElement(children: .combine)
-                .help(sceneEditingMarkerTarget == segmentID
-                      ? appLocalized("播放头停在这一段，调整只作用于它") : status)
-                if overridden {
-                    Button(appLocalized(isInserted ? "恢复默认外观" : "恢复继承")) {
-                        performEditorCommand {
-                            try editorStore.clearSceneStyle(
-                                forSegmentID: segmentID, actionName: "恢复片段外观继承")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 5) {
+                    Text(span).monospacedDigit().lineLimit(1)
+                        .foregroundStyle(EditorTheme.secondaryText)
+                    Spacer(minLength: 0)
+                    if !isInserted || overridden {
+                        EditorActionMenu(title: "片段外观",
+                            items: appearanceActions(segmentID, isInserted: isInserted, overridden: overridden)) {
+                            HStack(spacing: 5) {
+                                Text(appLocalized(overridden ? "独立外观" : "继承全片"))
+                                AppLineIcon(kind: .chevronDown, size: 10)
+                            }
+                            .padding(.horizontal, 6).frame(height: 26)
+                            .foregroundStyle(overridden ? EditorTheme.focus : EditorTheme.bodyText)
                         }
+                        .accessibilityValue(status)
+                        .accessibilityIdentifier("editor.scene.scope")
+                    } else {
+                        Text(appLocalized("素材默认外观")).foregroundStyle(EditorTheme.secondaryText)
                     }
-                    .buttonStyle(.editorGhost)
                 }
-                if !isInserted { sceneStyleSpreadControls(segmentID) }
+                .font(.appUI(size: 11.5, weight: .medium))
+                .help(status + " · " + appLocalized("调整仅作用于这一段"))
                 segmentCropScope(segmentID)
             }
             .padding(.horizontal, 2)
@@ -170,40 +166,34 @@ extension EditorInspectorView {
     /// cut into eight clips has to be restylable as a whole from any one of
     /// them. Counts are on the buttons so neither action can be mistaken for
     /// the other, and neither carries crop or sound along.
-    @ViewBuilder
-    func sceneStyleSpreadControls(_ segmentID: UUID) -> some View {
-        let (recordingCount, programmeCount) = spreadCounts(for: segmentID)
-        if programmeCount > 1 {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("把这一段的外观应用到")
-                    .font(.appUI(size: 11)).foregroundStyle(EditorTheme.tertiaryText)
-                HStack(spacing: 8) {
-                    if recordingCount > 1, recordingCount < programmeCount {
-                        Button(String(format: appLocalized("这份录制 · %lld 段"), Int64(recordingCount))) {
-                            performEditorCommand {
-                                try editorStore.spreadSceneStyle(
-                                    ofSegmentID: segmentID, to: .recording,
-                                    actionName: "应用此段外观到整份录制")
-                            }
-                        }
-                        .buttonStyle(.editorGhost)
-                        .help("同一份录制的每一段都用这一段的画面外观，其他录制不变。")
-                    }
-                    Button(String(format: appLocalized("全片 · %lld 段"), Int64(programmeCount))) {
-                        performEditorCommand {
-                            try editorStore.spreadSceneStyle(
-                                ofSegmentID: segmentID, to: .programme,
-                                actionName: "应用此段外观到全片")
-                        }
-                    }
-                    .buttonStyle(.editorGhost)
-                    .help("把这一段的外观写回全片设置，并清掉其他片段的单独外观。")
+    private func appearanceActions(_ id: UUID, isInserted: Bool, overridden: Bool) -> [RecorderMenuItem] {
+        let (recordingCount, programmeCount) = spreadCounts(for: id)
+        var items = [RecorderMenuItem.info("调整仅作用于这一段")]
+        if overridden {
+            items.append(.action(isInserted ? "恢复默认外观" : "恢复继承", systemImage: "arrow.counterclockwise") {
+                performEditorCommand {
+                    try editorStore.clearSceneStyle(forSegmentID: id, actionName: "恢复片段外观继承")
                 }
-                Text("裁切和声音不随这个操作改变。")
-                    .font(.appUI(size: 10)).foregroundStyle(EditorTheme.tertiaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            })
         }
+        guard !isInserted, programmeCount > 1 else { return items }
+        items += [.separator, .info("把这一段的外观应用到")]
+        if recordingCount > 1, recordingCount < programmeCount {
+            items.append(.action(String(format: appLocalized("这份录制 · %lld 段"), Int64(recordingCount)),
+                                 detail: "只改变同一录制中的片段") {
+                performEditorCommand {
+                    try editorStore.spreadSceneStyle(ofSegmentID: id, to: .recording, actionName: "应用此段外观到整份录制")
+                }
+            })
+        }
+        items.append(.action(String(format: appLocalized("全片 · %lld 段"), Int64(programmeCount)),
+                             detail: "覆盖录制片段的独立外观，可撤销") {
+            performEditorCommand {
+                try editorStore.spreadSceneStyle(ofSegmentID: id, to: .programme, actionName: "应用此段外观到全片")
+            }
+        })
+        items.append(.info("裁切和声音不随这个操作改变。"))
+        return items
     }
 
     /// The same note for a clip that carries only a crop: it has no appearance

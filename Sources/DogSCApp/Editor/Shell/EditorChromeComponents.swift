@@ -76,7 +76,7 @@ struct EditorPlaybackInstallIdentity: Equatable {
 /// timeline lane sizing (PRE-033): the drag writes only memory, mouse-up
 /// persists, double-click restores the default.
 enum EditorInspectorSizing {
-    static let defaultContentWidth: CGFloat = 360
+    static let defaultContentWidth: CGFloat = 322
     static let minimumContentWidth: CGFloat = 320
     static let maximumContentWidth: CGFloat = 480
 
@@ -100,8 +100,8 @@ struct EditorToolbarIconSurface: View {
                 EditorSymbol(systemName, size: 18).font(.appUI(size: 13, weight: .regular))
             }
         }
-        .foregroundStyle(isActive ? EditorTheme.primaryText : EditorTheme.secondaryText)
-        .frame(width: 28, height: 28)
+        .foregroundStyle(isActive ? EditorTheme.focus : EditorTheme.bodyText)
+        .frame(width: 30, height: 30)
         .background(isActive ? EditorTheme.selectionWash : .clear,
                     in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
@@ -112,8 +112,7 @@ struct EditorToolbarIconSurface: View {
     }
 }
 
-/// The one solid action on the editor's top edge: an ink capsule with an
-/// inverted label. Hover only lifts its tone; press settles it slightly.
+/// The one filled action on the top edge.
 struct EditorPrimaryPillButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { Pill(configuration: configuration) }
 
@@ -126,18 +125,19 @@ struct EditorPrimaryPillButtonStyle: ButtonStyle {
             configuration.label
                 .font(.appUI(size: 13, weight: .semibold))
                 .foregroundStyle(EditorTheme.onAccentFill)
-                .padding(.horizontal, 16)
-                .frame(height: 32)
+                .padding(.horizontal, 13)
+                .frame(height: 34)
                 // The window's one accent-filled action.
                 .background(EditorTheme.accent,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(Color.black.opacity(pressed ? 0.14 : hovered && isEnabled ? 0.07 : 0)))
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .appKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
                 .opacity(isEnabled ? 1 : 0.4)
                 .onHover { hovered = $0 }
-                .animation(SpringMotion.micro, value: pressed)
+                .scaleEffect(pressed ? 0.957 : 1)
+                .animation(pressed ? SpringMotion.contact : SpringMotion.snappy, value: pressed)
                 .animation(SpringMotion.micro, value: hovered)
         }
     }
@@ -150,7 +150,7 @@ struct EditorToolbarControlSurface<Content: View>: View {
     var body: some View {
         content()
             .font(.appUI(size: 12, weight: .medium))
-            .foregroundStyle(isActive ? EditorTheme.primaryText : EditorTheme.secondaryText)
+            .foregroundStyle(isActive ? EditorTheme.focus : EditorTheme.bodyText)
             .padding(.horizontal, 8).frame(height: 28)
             .background(isActive ? EditorTheme.selectionWash : .clear,
                         in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
@@ -161,15 +161,14 @@ struct EditorToolbarControlSurface<Content: View>: View {
 }
 
 enum EditorChromeMetrics {
-    static let titleBarHeight: CGFloat = 44
+    static let titleBarHeight: CGFloat = 52
 }
 
 enum EditorCanvasBarMetrics {
-    /// 编辑器第二版 · 监视器: a 44-high transport row under a 3-pt progress
-    /// line, 12 apart from the picture and from each other.
-    static let height: CGFloat = 44
-    static let progressHitHeight: CGFloat = 15
-    static let gap: CGFloat = 6
+    static let tools: CGFloat = 40
+    static let height: CGFloat = 42
+    static let progressHitHeight: CGFloat = 14
+    static let gap: CGFloat = 3
 }
 
 /// The transport row's quiet button (`.tbtn`): transparent, 30 high, 13-pt
@@ -211,10 +210,10 @@ struct EditorPreviewQualityToggle: View {
                     withAnimation(SpringMotion.snappy) { mode = option }
                 } label: {
                     Text(option.label)
-                        .font(.appUI(size: 13, weight: .medium))
+                        .font(.appUI(size: 11, weight: .semibold))
                         .foregroundStyle(selected ? EditorTheme.primaryText : EditorTheme.secondaryText)
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
                         .background {
                             if selected {
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)

@@ -166,10 +166,10 @@ private struct EditorSettingsOverviewRowView: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                AppLineIcon(kind: row.page.icon, size: roomy ? 18 : 16)
+                AppLineIcon(kind: row.page.icon, size: roomy ? 17 : 16)
                     .foregroundStyle(EditorTheme.secondaryText)
                 Text(appLocalized(row.page.title))
-                    .font(.appUI(size: roomy ? 14 : 13.5, weight: .medium))
+                    .font(.appUI(size: roomy ? 13 : 12.5, weight: .medium))
                     .onGeometryChange(for: CGPoint.self) { proxy in
                         let rect = proxy.frame(in: .named(InspectorRowLocations.space))
                         return CGPoint(x: rect.minX, y: rect.midY)
@@ -189,7 +189,7 @@ private struct EditorSettingsOverviewRowView: View {
                     .animation(SpringMotion.snappy, value: hovered)
             }
             .padding(.horizontal, 8)
-            .frame(minHeight: roomy ? 42 : 34)
+            .frame(minHeight: roomy ? 37 : 33)
             .contentShape(Rectangle())
         }
         .buttonStyle(InspectorRowPressStyle(page: row.page, locations: locations))
@@ -301,5 +301,76 @@ extension EditorInspectorView {
     static func number(_ value: Double) -> String {
         let rounded = (value * 10).rounded() / 10
         return rounded == rounded.rounded() ? String(format: "%.0f", rounded) : String(format: "%.1f", rounded)
+    }
+}
+
+/// A small set of output formats, with exact custom dimensions and all
+/// orientations still available beside the monitor.
+struct ProgrammeAspectStrip: View {
+    let ratio: CanvasAspectRatio
+    let change: (CanvasAspectRatio) -> Void
+    @Namespace private var motion
+
+    private var choices: [CanvasAspectRatio] {
+        [.adaptive, .landscape, .portrait, .square, [.adaptive, .landscape, .portrait, .square].contains(ratio) ? .standard : ratio]
+    }
+
+    private func shape(_ item: CanvasAspectRatio) -> CGSize {
+        switch item {
+        case .portrait, .standardPortrait, .cinemaPortrait: .init(width: 10, height: 16)
+        case .square: .init(width: 15, height: 15)
+        case .landscape: .init(width: 22, height: 12)
+        case .cinema: .init(width: 24, height: 10)
+        default: .init(width: 18, height: 14)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(choices) { item in
+                let selected = ratio == item
+                Button {
+                    if !selected { change(item) }
+                } label: {
+                    VStack(spacing: 3) {
+                        Group {
+                            if item == .adaptive {
+                                AppLineIcon(kind: .expand, size: 16)
+                            } else {
+                                let size = shape(item)
+                                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                    .strokeBorder(lineWidth: selected ? 1.7 : 1.25)
+                                    .frame(width: size.width, height: size.height)
+                            }
+                        }
+                        .frame(height: 18)
+                        .foregroundStyle(selected ? EditorTheme.focus : EditorTheme.secondaryText)
+                        Text(appLocalized(item.rawValue))
+                            .font(.appUI(size: 10.5, weight: .medium))
+                            .lineLimit(1).minimumScaleFactor(0.82)
+                    }
+                    .foregroundStyle(EditorTheme.primaryText)
+                    .frame(maxWidth: .infinity, minHeight: 42)
+                    .background {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(EditorTheme.panelRaised)
+                                .shadow(color: EditorTheme.chrome(0.10), radius: 2, y: 1)
+                                .matchedGeometryEffect(id: "selection", in: motion)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(appLocalized(item.rawValue))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .animation(SpringMotion.snappy, value: ratio)
+        .padding(3)
+        .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(appLocalized("全片画布比例"))
+        .help("设置全片画布比例，更多比例在监视器左上角")
     }
 }

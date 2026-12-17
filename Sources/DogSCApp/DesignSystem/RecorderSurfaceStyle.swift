@@ -2,60 +2,37 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-/// Shared opaque surfaces for the recorder and settings. The same shapes and
-/// interactions use paper/graphite in Aqua and ink/silver in Dark Aqua.
-/// Native colours stay dynamic; layers resolve them in their view's appearance.
+/// Recorder surfaces share all their colour roles with the workspace.
 enum RecorderStyle {
     static func adaptive(_ light: NSColor, _ dark: NSColor) -> NSColor {
-        NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-        }
+        SkyInk.adaptive(light, dark)
     }
-    static let chromeNSColor = adaptive(.black, .white)
-    // Same neutral family as the editor (EditorTheme): raised white, ink type.
-    static let inkNSColor = adaptive(
-        NSColor(calibratedRed: 0.110, green: 0.110, blue: 0.106, alpha: 1),
-        NSColor(calibratedRed: 0.925, green: 0.925, blue: 0.914, alpha: 1))
-    static let baseNSColor = adaptive(
-        NSColor(calibratedRed: 1.000, green: 1.000, blue: 1.000, alpha: 1),
-        NSColor(calibratedRed: 0.176, green: 0.176, blue: 0.169, alpha: 1))
-    static let canvasNSColor = adaptive(
-        NSColor(calibratedRed: 0.949, green: 0.949, blue: 0.941, alpha: 1),
-        NSColor(calibratedRed: 0.106, green: 0.106, blue: 0.102, alpha: 1))
-    /// The one accent (EditorTheme.accent): record, start, primary actions.
-    static let accentNSColor = adaptive(
-        NSColor(calibratedRed: 0.769, green: 0.388, blue: 0.247, alpha: 1),
-        NSColor(calibratedRed: 0.855, green: 0.478, blue: 0.322, alpha: 1))
-    static let accent = Color(nsColor: accentNSColor)
-    static let ink = Color(nsColor: inkNSColor)
-    static let chrome = Color(nsColor: chromeNSColor)
-    static let muted = Color(nsColor: adaptive(NSColor(white: 0.36, alpha: 1), NSColor(white: 1, alpha: 0.56)))
-    static let faint = Color(nsColor: adaptive(NSColor(white: 0.50, alpha: 1), NSColor(white: 1, alpha: 0.32)))
-    /// Live indicators retain green; text/icons use a darker green on paper.
-    static let mintNSColor = NSColor(calibratedRed: 0.30, green: 0.85, blue: 0.55, alpha: 1)
-    static let mint = Color(nsColor: mintNSColor)
-    static let positiveInk = Color(nsColor: adaptive(
-        NSColor(calibratedRed: 0.10, green: 0.46, blue: 0.28, alpha: 1),
-        NSColor(calibratedRed: 0.30, green: 0.85, blue: 0.55, alpha: 1)))
-    static let silver = chrome.opacity(0.06)
-    static let well = chrome.opacity(0.08)
-    static let selectionNSColor = adaptive(.black.withAlphaComponent(0.075), .white.withAlphaComponent(0.14))
-    static let selection = Color(nsColor: selectionNSColor)
-    static let line = chrome.opacity(0.09)
-    static let lift = Color(nsColor: adaptive(.black.withAlphaComponent(0.14), .black.withAlphaComponent(0.4)))
-    /// The take itself: record, start and stop keep the familiar red.
-    static let recordingNSColor = NSColor(calibratedRed: 1.0, green: 0.27, blue: 0.23, alpha: 1)
-    static let recording = Color(nsColor: recordingNSColor)
-    static let destructiveInk = Color(nsColor: adaptive(
-        NSColor(calibratedRed: 0.76, green: 0.16, blue: 0.13, alpha: 1),
-        NSColor(calibratedRed: 1.0, green: 0.27, blue: 0.23, alpha: 1)))
-    static let amberInk = Color(nsColor: adaptive(
-        NSColor(calibratedRed: 0.55, green: 0.34, blue: 0.08, alpha: 1),
-        NSColor(calibratedRed: 0.95, green: 0.68, blue: 0.28, alpha: 1)))
-    static let base = Color(nsColor: baseNSColor)
-    static let onPrimary = Color(nsColor: adaptive(.white, NSColor(calibratedRed: 0.106, green: 0.106, blue: 0.102, alpha: 1)))
-    // One hairline all round, like every editor surface.
-    static let edgeTop = Color(nsColor: adaptive(.black.withAlphaComponent(0.08), .white.withAlphaComponent(0.08)))
+    static let chromeNSColor = SkyInk.title
+    static let inkNSColor = SkyInk.title
+    static let baseNSColor = SkyInk.raised
+    static let canvasNSColor = SkyInk.page
+    static let accentNSColor = SkyInk.action
+    static let accent = EditorTheme.accent
+    static let ink = EditorTheme.primaryText
+    static let chrome = EditorTheme.primaryText
+    static let muted = EditorTheme.secondaryText
+    static let faint = EditorTheme.tertiaryText
+    static let mintNSColor = SkyInk.action
+    static let mint = EditorTheme.accent
+    static let positiveInk = EditorTheme.focus
+    static let silver = EditorTheme.controlWell
+    static let well = EditorTheme.chrome(0.08)
+    static let selectionNSColor = SkyInk.action.withAlphaComponent(0.10)
+    static let selection = EditorTheme.selectionWash
+    static let line = EditorTheme.hairline
+    static let lift = EditorTheme.softShadow
+    static let recordingNSColor = SkyInk.action
+    static let recording = EditorTheme.recording
+    static let destructiveInk = EditorTheme.destructiveText
+    static let amberInk = EditorTheme.bodyText
+    static let base = EditorTheme.panelRaised
+    static let onPrimary = EditorTheme.onAccentFill
+    static let edgeTop = EditorTheme.islandOutline
     static let edgeBottom = edgeTop
     /// Surface radii shared with the editor's floating panels.
     static let islandRadius: CGFloat = 14
@@ -67,17 +44,13 @@ enum RecorderStyle {
 /// so a surface never arrives empty.
 enum RecorderMotion {
     // AppKit card transitions sample these same springs on their frame clock.
-    static let morphSpring = Spring(response: 0.5, dampingRatio: 0.82)
-    static let settleSpring = Spring(response: 0.36, dampingRatio: 0.84)
+    static let morphSpring = Spring(response: 0.423, dampingRatio: 0.90)
+    static let settleSpring = Spring(response: 0.315, dampingRatio: 0.875)
     static var reduces: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    static var morph: Animation? {
-        reduces ? nil : .spring(response: morphSpring.response, dampingFraction: morphSpring.dampingRatio)
-    }
-    static var settle: Animation? {
-        reduces ? nil : .spring(response: settleSpring.response, dampingFraction: settleSpring.dampingRatio)
-    }
-    static var quick: Animation? { reduces ? nil : .spring(response: 0.26, dampingFraction: 0.86) }
-    static var fade: Animation { .easeOut(duration: 0.18) }
+    static var morph: Animation? { SpringMotion.envelope }
+    static var settle: Animation? { SpringMotion.standard }
+    static var quick: Animation? { SpringMotion.snappy }
+    static var fade: Animation { SpringMotion.fade ?? .linear(duration: 0) }
     static var handoffSettleDuration: TimeInterval { reduces ? 0.2 : 0.45 }
 }
 

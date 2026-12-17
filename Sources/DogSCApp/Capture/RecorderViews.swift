@@ -2,11 +2,7 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-// 全局表面跟随统一明暗外观；内容身份色与侧栏任务调色板同源。
 let dividerColor = EditorTheme.hairline
-/// 中性控件的基础强调色；任务控件使用各自的 EditorConsole 调色板。
-let editorAccent = EditorTheme.platinumAccent
-let editorCameraSyncClip = EditorConsole.Track.cameraSync.fill
 
 func recordingWindowWidth() -> CGFloat {
     // Initial size only; the live bar reports its actual localized width.

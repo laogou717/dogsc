@@ -115,7 +115,6 @@ struct EditorInfoNote: View {
 /// its document-style scale overwhelms a narrow inspector and cannot express
 /// the direct action that releases an invalid selection.
 struct EditorInspectorEmptyState: View {
-    @Environment(\.consolePalette) private var palette
     let title: String
     let detail: String
     let systemImage: String
@@ -127,15 +126,15 @@ struct EditorInspectorEmptyState: View {
         VStack(spacing: 12) {
             EditorSymbol(systemImage, size: 21)
                 .font(.appUI(size: 15, weight: .semibold))
-                .foregroundStyle((palette?.stroke ?? EditorTheme.platinumAccent).opacity(palette == nil ? 0.82 : 1))
+                .foregroundStyle(EditorTheme.focus)
                 .frame(width: 38, height: 38)
                 .background(
-                    (palette?.fill ?? EditorTheme.platinumAccent).opacity(palette == nil ? 0.09 : 0.16),
+                    EditorTheme.selectionWash,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                 )
                 .overlay {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke((palette?.stroke ?? EditorTheme.platinumAccent).opacity(palette == nil ? 0.14 : 0.35), lineWidth: 0.75)
+                        .stroke(EditorTheme.accent.opacity(0.28), lineWidth: 0.75)
                 }
 
             VStack(spacing: 4) {
@@ -179,7 +178,6 @@ struct EditorSegmentedControl<Option: Hashable>: View {
     @Binding var selection: Option
     @Environment(\.recordingDesignControls) private var recordingColors
     @Namespace private var segmentNamespace
-    @Environment(\.consolePalette) private var palette
     @Environment(\.editorInsideTile) private var insideTile
     @State private var hoveredOption: Option?
 
@@ -345,7 +343,6 @@ private struct EditorTileSelectorButton: View {
     let isSelected: Bool
     let namespace: Namespace.ID
     let action: () -> Void
-    @Environment(\.consolePalette) private var palette
     @State private var isHovered = false
 
     var body: some View {

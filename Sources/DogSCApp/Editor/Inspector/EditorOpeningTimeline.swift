@@ -14,7 +14,6 @@ struct EditorOpeningTimeline: View {
     let icon: (OpeningSequenceElement) -> String
     let onError: (String) -> Void
 
-    @Environment(\.consolePalette) private var palette
     @Environment(\.editorInsideTile) private var insideTile
     @Environment(\.isEnabled) private var isEnabled
     @State private var frozenDomain: Double?
@@ -103,8 +102,8 @@ struct EditorOpeningTimeline: View {
 
     private func bar(index: Int, interval: ClosedRange<Double>, width: CGFloat,
                      originX: CGFloat, inputWidth: CGFloat) -> some View {
-        let fill = palette?.fill ?? EditorTheme.platinumAccent
-        let ink = palette?.ink ?? EditorTheme.onAccent
+        let fill = EditorTheme.accent
+        let ink = EditorTheme.onAccentFill
         let active = activeIndex == index
         let hovered = hoveredIndex == index
         return ZStack(alignment: .leading) {

@@ -244,12 +244,11 @@ extension EditorView {
 
     func performWorkspaceReflow(_ changes: () -> Void) {
         workspaceReflowTask?.cancel()
+        reflowGeneration &+= 1
+        let generation = reflowGeneration
         isWorkspaceReflowing = true
-        withAnimation(SpringMotion.standard, changes)
-        workspaceReflowTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled else { return }
-            isWorkspaceReflowing = false
+        withAnimation(SpringMotion.standard, completionCriteria: .logicallyComplete, changes) {
+            if reflowGeneration == generation { isWorkspaceReflowing = false }
         }
     }
 

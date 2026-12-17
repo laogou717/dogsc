@@ -1,138 +1,88 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Design Tokens (Soft Silver / Graphite)
+/// The same adaptive sRGB inks drive native windows, layer-backed controls
+/// and SwiftUI. Keep footage, authored colours and the identity artwork out
+/// of the interface palette. Resolve to CGColor in the owning view's appearance.
+enum SkyInk {
+    static let page      = pair(0xF2F2F2, 0x141414)
+    static let sheet     = pair(0xFCFCFC, 0x1E1E1E)
+    static let raised    = pair(0xFFFFFF, 0x2D2D2D)
+    static let inset     = pair(0xEBEBEB, 0x0F0F0F)
+    static let title     = pair(0x181C24, 0xF4F6F9)
+    static let body      = pair(0x3C424B, 0xCFD4DB)
+    static let secondary = pair(0x5B626D, 0xAAB2BD)
+    static let mark      = pair(0x68717D, 0x939DAA)
+    static let action    = pair(0x155FC5, 0x88C3FF)
+    static let inverse   = pair(0xFFFFFF, 0x09182F)
+    static let signal    = pair(0xB6352C, 0xFF9388)
+    static let focus     = pair(0x0953AD, 0x86C4FF)
 
-public enum EditorTheme {
-    // Warm neutral palette (DogSC redesign, 2026-10-31). The ground the
-    // canvas stands on is the deepest layer, panels sit one step above it and
-    // raised things (popovers, segmented thumbs) are lightest. One accent:
-    // export, the playhead and keyboard focus.
-    public static let backgroundDeep = adaptive(
-        light: NSColor(calibratedRed: 0.949, green: 0.949, blue: 0.941, alpha: 1),
-        dark: NSColor(calibratedRed: 0.106, green: 0.106, blue: 0.102, alpha: 1)
-    )
-    public static let panelSurface = adaptive(
-        light: NSColor(calibratedRed: 0.980, green: 0.980, blue: 0.976, alpha: 1),
-        dark: NSColor(calibratedRed: 0.137, green: 0.137, blue: 0.133, alpha: 1)
-    )
-    public static let panelRaised = adaptive(
-        light: NSColor(calibratedRed: 1.000, green: 1.000, blue: 1.000, alpha: 1),
-        dark: NSColor(calibratedRed: 0.176, green: 0.176, blue: 0.169, alpha: 1)
-    )
-    public static let cardElevated = panelRaised
-    static let chromeBar = panelSurface
-    static let stage = backgroundDeep
-
-    /// The one accent: export, the playhead, keyboard focus.
-    public static let accent = adaptive(
-        light: NSColor(calibratedRed: 0.769, green: 0.388, blue: 0.247, alpha: 1),
-        dark: NSColor(calibratedRed: 0.855, green: 0.478, blue: 0.322, alpha: 1)
-    )
-    /// Text on the accent.
-    public static let onAccentFill = adaptive(
-        light: NSColor(calibratedRed: 1.000, green: 1.000, blue: 1.000, alpha: 1),
-        dark: NSColor(calibratedRed: 0.106, green: 0.106, blue: 0.102, alpha: 1)
-    )
-    /// Ink used for solid controls (play, switches on, slider fill).
-    public static let platinumAccent = adaptive(
-        light: NSColor(calibratedRed: 0.110, green: 0.110, blue: 0.106, alpha: 1),
-        dark: NSColor(calibratedRed: 0.925, green: 0.925, blue: 0.914, alpha: 1)
-    )
-    static let timelineZoomAccent = EditorConsole.Track.zoom.stroke
-    public static let mediaAccent = Color(red: 0.945, green: 0.945, blue: 0.937)
-    public static let platinumMuted = secondaryText
-    /// Foreground on ink-filled controls.
-    public static let onAccent = adaptive(
-        light: NSColor(calibratedRed: 0.980, green: 0.980, blue: 0.976, alpha: 1),
-        dark: NSColor(calibratedRed: 0.106, green: 0.106, blue: 0.102, alpha: 1)
-    )
-    public static let controlWell = adaptive(
-        light: NSColor(calibratedRed: 0.110, green: 0.110, blue: 0.106, alpha: 0.05),
-        dark: NSColor(calibratedRed: 0.925, green: 0.925, blue: 0.914, alpha: 0.055)
-    )
-    /// The raised plate of the current choice in a segmented track.
-    public static let segmentThumb = adaptive(
-        light: NSColor(calibratedRed: 1.000, green: 1.000, blue: 1.000, alpha: 1),
-        dark: NSColor(calibratedRed: 0.227, green: 0.227, blue: 0.220, alpha: 1)
-    )
-    public static let amberAccent = Color(red: 0.85, green: 0.58, blue: 0.24)
-    public static let success = Color(red: 0.31, green: 0.54, blue: 0.36)
-    public static let recording = Color(red: 0.85, green: 0.28, blue: 0.23)
-
-    /// Selection outlines use the same terracotta throughout the editor.
-    /// Ink-filled controls and the unselected timeline retain their neutral palette.
-    public static let selectionTint = accent
-    public static let selectionWash = adaptive(
-        light: NSColor(calibratedRed: 0.110, green: 0.110, blue: 0.106, alpha: 0.08),
-        dark: NSColor(calibratedRed: 0.925, green: 0.925, blue: 0.914, alpha: 0.1)
-    )
-    public static let hairline = chrome(0.08)
-    static let groupSurface = chrome(0.035)
-    static let cardFill = chrome(0.04)
-    static let popoverSecondaryText = adaptive(
-        light: NSColor(calibratedRed: 0.408, green: 0.404, blue: 0.392, alpha: 1),
-        dark: NSColor(calibratedRed: 0.639, green: 0.635, blue: 0.620, alpha: 1)
-    )
-    static let sliderRail = chrome(0.08)
-    static let sliderInk = adaptive(
-        light: NSColor(calibratedRed: 0.110, green: 0.110, blue: 0.106, alpha: 1),
-        dark: NSColor(calibratedRed: 0.925, green: 0.925, blue: 0.914, alpha: 1)
-    )
-    static let sliderThumb = adaptive(
-        light: NSColor(calibratedRed: 1.000, green: 1.000, blue: 1.000, alpha: 1),
-        dark: NSColor(calibratedRed: 0.953, green: 0.953, blue: 0.945, alpha: 1)
-    )
-    static let islandOutline = adaptive(
-        light: NSColor(calibratedRed: 0.110, green: 0.110, blue: 0.106, alpha: 0.08),
-        dark: NSColor(calibratedRed: 0.925, green: 0.925, blue: 0.914, alpha: 0.08)
-    )
-    static let contactShadow = adaptive(
-        light: NSColor(calibratedRed: 0.000, green: 0.000, blue: 0.000, alpha: 0.06),
-        dark: NSColor(calibratedRed: 0.000, green: 0.000, blue: 0.000, alpha: 0.5)
-    )
-    public static let softShadow = adaptive(
-        light: NSColor(calibratedRed: 0.000, green: 0.000, blue: 0.000, alpha: 0.1),
-        dark: NSColor(calibratedRed: 0.000, green: 0.000, blue: 0.000, alpha: 0.45)
-    )
-    static let ambientShadow = adaptive(
-        light: NSColor(calibratedRed: 0.000, green: 0.000, blue: 0.000, alpha: 0.06),
-        dark: NSColor(calibratedRed: 0.000, green: 0.000, blue: 0.000, alpha: 0.3)
-    )
-    static let primaryText = platinumAccent
-    // Define the smaller type in sRGB so its contrast stays predictable
-    // across Aqua/Graphite and both panel elevations.
-    static let secondaryText = adaptive(
-        light: NSColor(srgbRed: 0.345, green: 0.341, blue: 0.332, alpha: 1),
-        dark: NSColor(srgbRed: 0.745, green: 0.741, blue: 0.725, alpha: 1)
-    )
-    static let tertiaryText = adaptive(
-        light: NSColor(srgbRed: 0.435, green: 0.431, blue: 0.419, alpha: 1),
-        dark: NSColor(srgbRed: 0.651, green: 0.647, blue: 0.635, alpha: 1)
-    )
-    static let destructiveText = adaptive(
-        light: NSColor(calibratedRed: 0.706, green: 0.251, blue: 0.173, alpha: 1),
-        dark: NSColor(calibratedRed: 0.878, green: 0.439, blue: 0.357, alpha: 1)
-    )
-
-    /// Ink for chrome at an opacity: warm, never pure black or white.
-    public static func chrome(_ opacity: Double = 1) -> Color {
-        primaryText.opacity(opacity)
+    static func rgb(_ value: UInt32) -> NSColor {
+        NSColor(srgbRed: CGFloat(value >> 16 & 255) / 255, green: CGFloat(value >> 8 & 255) / 255,
+                blue: CGFloat(value & 255) / 255, alpha: 1)
     }
 
-    private static func adaptive(light: NSColor, dark: NSColor) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? dark
-                : light
-        })
+    static func adaptive(_ light: NSColor, _ dark: NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        }
+    }
+
+    static func pair(_ light: UInt32, _ dark: UInt32) -> NSColor {
+        adaptive(rgb(light), rgb(dark))
+    }
+
+    static func shadow(_ day: CGFloat, _ night: CGFloat) -> Color {
+        Color(nsColor: adaptive(.black.withAlphaComponent(day), .black.withAlphaComponent(night)))
     }
 }
 
-/// A close type scale keeps a tool dense without giving every label the
-/// weight of a heading. PuHui remains the single interface font family.
-/// One set of state washes for every flat control: hover lifts the same
-/// amount everywhere, press a little more, an open menu trigger in between.
+public enum EditorTheme {
+    public static let backgroundDeep = Color(nsColor: SkyInk.page)
+    public static let panelSurface = Color(nsColor: SkyInk.sheet)
+    public static let panelRaised = Color(nsColor: SkyInk.raised)
+    public static let cardElevated = panelRaised
+    static let inset = Color(nsColor: SkyInk.inset)
+    static let chromeBar = panelSurface
+    static let stage = backgroundDeep
+
+    public static let accent = Color(nsColor: SkyInk.action)
+    public static let onAccentFill = Color(nsColor: SkyInk.inverse)
+    static let focus = Color(nsColor: SkyInk.focus)
+    static let primaryText = Color(nsColor: SkyInk.title)
+    static let bodyText = Color(nsColor: SkyInk.body)
+    static let secondaryText = Color(nsColor: SkyInk.secondary)
+    static let tertiaryText = Color(nsColor: SkyInk.mark)
+    static let destructiveText = Color(nsColor: SkyInk.signal)
+    static let popoverSecondaryText = secondaryText
+    public static let platinumAccent = primaryText
+    public static let platinumMuted = secondaryText
+    public static let onAccent = panelSurface
+    public static let mediaAccent = Color.white
+    public static let success = focus
+    public static let recording = accent
+    static let timelineZoomAccent = focus
+    public static let selectionTint = accent
+    public static let selectionWash = accent.opacity(0.10)
+    public static let hairline = chrome(0.10)
+    public static let controlWell = chrome(0.058)
+    public static let segmentThumb = panelRaised
+    static let groupSurface = chrome(0.035)
+    static let cardFill = chrome(0.045)
+    static let sliderRail = chrome(0.14)
+    static let sliderInk = accent
+    static let sliderThumb = Color.white
+    static let islandOutline = hairline
+    static let contactShadow = SkyInk.shadow(0.08, 0.5)
+    public static let softShadow = SkyInk.shadow(0.12, 0.45)
+    static let ambientShadow = SkyInk.shadow(0.06, 0.3)
+
+    public static func chrome(_ opacity: Double = 1) -> Color {
+        primaryText.opacity(opacity)
+    }
+}
+
 enum EditorStateWash {
     static let hover: Double = 0.07
     static let open: Double = 0.1
@@ -146,7 +96,7 @@ enum EditorTypography {
     static var display: Font { .appUI(size: 20, weight: .semibold) }
     static var pageTitle: Font { .appUI(size: 15, weight: .semibold) }
     static var sectionTitle: Font { .appUI(size: 13, weight: .semibold) }
-    static var controlLabel: Font { .appUI(size: 12) }
+    static var controlLabel: Font { .appUI(size: 12, weight: .medium) }
     static var controlValue: Font { .appUI(size: 12, weight: .medium).monospacedDigit() }
     static var helper: Font { .appUI(size: 11) }
     static var caption: Font { .appUI(size: 11, weight: .medium) }
@@ -167,13 +117,13 @@ enum EditorInterfaceSpacing {
 enum EditorInterfaceRadius {
     static let mark: CGFloat = 4
     static let compact: CGFloat = 6
-    static let control: CGFloat = 6
-    static let group: CGFloat = 10
-    static let row: CGFloat = 8
-    static let card: CGFloat = 10
-    static let floating: CGFloat = 10
+    static let control: CGFloat = 9
+    static let group: CGFloat = 12
+    static let row: CGFloat = 9
+    static let card: CGFloat = 12
+    static let floating: CGFloat = 20
     /// Settings-style tiles holding a group of controls.
-    static let tile: CGFloat = 10
+    static let tile: CGFloat = 12
 }
 
 enum EditorInterfaceHeight {
@@ -192,24 +142,20 @@ public enum SpringMotion {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
-    /// Hover and press colour: 0.08 s.
-    public static var micro: Animation {
-        reducesMotion ? .linear(duration: 0.01) : .easeOut(duration: 0.08)
+    private static func spring(_ response: Double, _ damping: Double) -> Animation? {
+        reducesMotion ? nil : .interactiveSpring(response: response, dampingFraction: damping, blendDuration: 0.052)
     }
-    /// Immediate control transitions: segmented thumbs, toggles, chips, tabs.
-    public static var snappy: Animation? {
-        reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.10)
+
+    public static var micro: Animation { contact ?? .linear(duration: 0) }
+    static var contact: Animation? { spring(0.13, 0.98) }
+    public static var snappy: Animation? { spring(0.245, 0.815) }
+    public static var standard: Animation? { spring(0.315, 0.875) }
+    static var envelope: Animation? { spring(0.423, 0.90) }
+    static var wash: Animation? {
+        reducesMotion ? nil : .timingCurve(0.28, 0.86, 0.22, 1, duration: 0.225)
     }
-    /// Selection thumbs, position and size changes, disclosure.
-    public static var standard: Animation? {
-        reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.14)
-    }
-    /// Continuous export progress is visual only and follows the latest sample.
     static var progress: Animation? { reducesMotion ? nil : .linear(duration: 0.16) }
-    /// Inspector navigation. Keep geometry monotonic during quick reversals.
-    public static var panel: Animation? {
-        reducesMotion ? nil : .timingCurve(0.22, 0.72, 0.12, 1, duration: 0.175)
-    }
+    public static var panel: Animation? { standard }
     /// The workspace samples this curve directly when changing aspect ratio.
     static let canvasMorphDuration: TimeInterval = 0.22
     static let canvasMorphCurve = UnitCurve.bezier(
@@ -218,7 +164,7 @@ public enum SpringMotion {
     )
     /// Content and notices fading in.
     public static var fade: Animation? {
-        reducesMotion ? nil : .easeOut(duration: 0.10)
+        reducesMotion ? nil : .timingCurve(0.22, 0.75, 0.24, 1, duration: 0.146)
     }
 
     public static var interactive: Animation? { snappy }
@@ -229,20 +175,17 @@ public enum SpringMotion {
 
 // MARK: - Shared finishes
 
-/// The raised slab used for every current choice: segmented thumbs, tool
-/// rail selection, tiles and toggles in a toolbar. Paper on Aqua, a lit
-/// graphite slab on Dark Aqua, with a top bevel and a two-step shadow.
+/// The current choice rises just above the common recessed track.
 struct EditorRaisedThumb<S: InsettableShape>: View {
     let shape: S
     var fill: Color = EditorTheme.segmentThumb
     var elevated = true
 
     var body: some View {
-        // One raised plate for every current choice: segmented thumbs, tile
-        // selectors and toolbar toggles share it. No task tint, no glow.
         shape
             .fill(fill)
-            .shadow(color: .black.opacity(elevated ? 0.12 : 0), radius: 1.5, y: 0.5)
+            .overlay { shape.strokeBorder(EditorTheme.chrome(elevated ? 0.055 : 0), lineWidth: 0.65) }
+            .shadow(color: elevated ? EditorTheme.softShadow : .clear, radius: 1.65, y: 0.8)
             .allowsHitTesting(false)
     }
 }

@@ -999,7 +999,7 @@ private struct SubtitleLineField: NSViewRepresentable {
         field.usesSingleLineMode = false
         field.cell?.wraps = true
         field.cell?.isScrollable = false
-        field.font = NSFont(name: "AlibabaPuHuiTi_3_55_Regular", size: 14) ?? .systemFont(ofSize: 14)
+        field.font = .systemFont(ofSize: 14)
         field.textColor = NSColor(EditorTheme.primaryText)
         field.delegate = context.coordinator
         field.stringValue = text

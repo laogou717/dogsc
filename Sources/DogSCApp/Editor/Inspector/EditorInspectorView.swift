@@ -271,7 +271,6 @@ struct EditorInspectorView: View, Equatable {
 
     var body: some View {
         inspector
-        .environment(\.consolePalette, EditorConsole.palette(for: selectedInspector))
         .onChange(of: sceneEditingCandidateID, initial: true) { _, id in
             if editorStore.interaction == nil, editorStore.sceneEditingSegmentID != id {
                 editorStore.sceneEditingSegmentID = id
@@ -409,6 +408,14 @@ struct EditorInspectorView: View, Equatable {
                         if let id = sceneScopeContextSegmentID { sceneScopeContext(id) }
                         else if let id = segmentCropScopeID { segmentCropScopeNote(id) }
                         if stackLevel == .overview {
+                            if viewport.size.height >= 420 {
+                                ProgrammeAspectStrip(ratio: editorStore.project.canvas.aspectRatio) { ratio in
+                                    performEditorCommand { try editorStore.changeProgrammeAspect(ratio) }
+                                }
+                                if viewport.size.height >= 530 {
+                                    screenSurfaceSliders
+                                }
+                            }
                             EditorSettingsOverview(
                                 rows: overviewRows, locations: rowLocations,
                                 isOverview: true, compact: viewport.size.height < 470,
@@ -427,7 +434,7 @@ struct EditorInspectorView: View, Equatable {
                     .padding(.bottom, 24)
                     .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .topLeading)
                     .background(InspectorDragSpace(motion: inspectorMotion))
-                    .coordinateSpace(name: EditorConsole.scrollSpace)
+                    .coordinateSpace(name: "inspector.scroll")
                 }
                 .scrollIndicators(.hidden)
             }
@@ -485,7 +492,7 @@ struct EditorInspectorView: View, Equatable {
                 }
                 Text(appLocalized(stackTitle))
                     .contentTransition(.identity)
-                    .font(.appUI(size: 18, weight: .semibold))
+                    .font(.appUI(size: 15, weight: .semibold))
                     .foregroundStyle(EditorTheme.primaryText)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
@@ -494,10 +501,10 @@ struct EditorInspectorView: View, Equatable {
                 if let scope = headerScope {
                     Text(scope)
                         .font(.appUI(size: 12, weight: .medium))
-                        .foregroundStyle(EditorTheme.primaryText)
+                        .foregroundStyle(EditorTheme.focus)
                         .lineLimit(1)
                         .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(EditorTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        .background(EditorTheme.focus.opacity(0.085), in: RoundedRectangle(cornerRadius: 6))
                         .layoutPriority(1)
                         .accessibilityIdentifier("editor.settings.scope")
                 }
@@ -619,7 +626,7 @@ struct EditorInspectorView: View, Equatable {
             return EditorGroupInspector.title(for: editorStore.groupSelection, timeline: editorStore.previewProject.timeline)
         }
         switch stackLevel {
-        case .overview: return "设置"
+        case .overview: return "画布"
         case .settings: return settingsPage?.title ?? inspectorHeader.title
         case .object: return inspectorHeader.title
         }
@@ -1214,50 +1221,56 @@ struct EditorInspectorView: View, Equatable {
             keyPath: keyPath, actionName: actionName, onError: onError)
     }
 
+    private var screenSurfaceSliders: some View {
+        let target = screenAppearanceTarget
+        let canvas = editorStore.previewProject.screenCanvas(for: target)
+        return EditorParameterGroup {
+            sliderRow(
+                "画布边距", label: "边距",
+                value: canvasBinding(\.padding, actionName: "调整画布边距"),
+                range: 0...360, format: .points,
+                showsCanvasValue: true
+            )
+            if canvas.screenFrame == .none {
+                sliderRow(
+                    "画面圆角", label: "圆角",
+                    value: screenAppearanceBinding(\.cornerRadius, target: target, actionName: "调整画面圆角"),
+                    range: 0...160, interactionScope: .project, format: .points,
+                    showsCanvasValue: true
+                )
+            } else {
+                sliderRow(
+                    "内容圆角", label: "圆角",
+                    value: screenFrameRadiusBinding(
+                        \.screenFrameContentCornerRadius,
+                        fallback: canvas.screenFrame.defaultContentCornerRadius,
+                        target: target,
+                        actionName: "调整样机内容圆角"
+                    ),
+                    range: 0...160, interactionScope: .project, format: .points,
+                    showsCanvasValue: true
+                )
+            }
+            sliderRow(
+                "外描边", label: "描边",
+                value: screenAppearanceBinding(\.borderWidth, target: target, actionName: "调整屏幕描边"),
+                range: 0...40, interactionScope: .project, format: .points,
+                showsCanvasValue: true
+            )
+            sliderRow(
+                "阴影强度", label: "阴影",
+                value: screenAppearanceBinding(\.shadowStrength, target: target, actionName: "调整屏幕阴影"),
+                range: 0...1, interactionScope: .project, format: .percent,
+                showsCanvasValue: true
+            )
+        }
+    }
+
     var screenSurfaceAppearanceSection: some View {
         let target = screenAppearanceTarget
         let canvas = editorStore.previewProject.screenCanvas(for: target)
         return EditorInspectorSection("画面与外观") {
-            EditorParameterGroup {
-                sliderRow(
-                    "画布边距", label: "边距",
-                    value: canvasBinding(\.padding, actionName: "调整画布边距"),
-                    range: 0...360, format: .points,
-                    showsCanvasValue: true
-                )
-                if canvas.screenFrame == .none {
-                    sliderRow(
-                        "画面圆角", label: "圆角",
-                        value: screenAppearanceBinding(\.cornerRadius, target: target, actionName: "调整画面圆角"),
-                        range: 0...160, interactionScope: .project, format: .points,
-                        showsCanvasValue: true
-                    )
-                } else {
-                    sliderRow(
-                        "内容圆角", label: "圆角",
-                        value: screenFrameRadiusBinding(
-                            \.screenFrameContentCornerRadius,
-                            fallback: canvas.screenFrame.defaultContentCornerRadius,
-                            target: target,
-                            actionName: "调整样机内容圆角"
-                        ),
-                        range: 0...160, interactionScope: .project, format: .points,
-                        showsCanvasValue: true
-                    )
-                }
-                sliderRow(
-                    "外描边", label: "描边",
-                    value: screenAppearanceBinding(\.borderWidth, target: target, actionName: "调整屏幕描边"),
-                    range: 0...40, interactionScope: .project, format: .points,
-                    showsCanvasValue: true
-                )
-                sliderRow(
-                    "阴影强度", label: "阴影",
-                    value: screenAppearanceBinding(\.shadowStrength, target: target, actionName: "调整屏幕阴影"),
-                    range: 0...1, interactionScope: .project, format: .percent,
-                    showsCanvasValue: true
-                )
-            }
+            screenSurfaceSliders
             if canvas.borderWidth > 0 {
                 EditorTransactionalColorInput(
                     editorStore: editorStore,

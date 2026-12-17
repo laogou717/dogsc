@@ -237,7 +237,7 @@ struct AppSettingsAIPage: View {
 
     private func detailColor(for state: AgentCLIStatusStore.ActionState) -> Color {
         switch state {
-        case .failed: return EditorTheme.amberAccent
+        case .failed: return EditorTheme.destructiveText
         case .completed: return EditorTheme.success
         case .idle, .running: return EditorTheme.tertiaryText
         }

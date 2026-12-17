@@ -1605,15 +1605,6 @@ struct TimelineOverlayClip: Identifiable, Equatable {
 enum TimelinePostLane: String, CaseIterable {
     case subtitles, layers, effects, audio
 
-    var palette: EditorConsolePalette {
-        switch self {
-        case .subtitles: EditorConsole.Track.subtitle
-        case .layers: EditorConsole.Track.overlay
-        case .effects: EditorConsole.Track.region
-        case .audio: EditorConsole.Track.music
-        }
-    }
-
     var title: String {
         switch self {
         case .subtitles: "字幕"

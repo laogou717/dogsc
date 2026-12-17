@@ -31,7 +31,7 @@ struct EditorScenePresetSheet: View {
                 if nameConflict {
                     Text("这个名称已存在，请换一个名称；更新已有预设请使用“更新此预设”。")
                         .font(.appUI(size: 11))
-                        .foregroundStyle(EditorTheme.recording)
+                        .foregroundStyle(EditorTheme.destructiveText)
                 }
             }
             VStack(alignment: .leading, spacing: 13) {
@@ -54,7 +54,7 @@ struct EditorScenePresetSheet: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let error {
-                Text(error).font(.appUI(size: 11)).foregroundStyle(EditorTheme.recording)
+                Text(error).font(.appUI(size: 11)).foregroundStyle(EditorTheme.destructiveText)
             }
             HStack(spacing: 10) {
                 if isSaving {

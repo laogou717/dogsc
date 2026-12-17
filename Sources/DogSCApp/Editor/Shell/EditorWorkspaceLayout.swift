@@ -45,3 +45,23 @@ struct EditorWorkspaceLayout: Equatable {
                    value(regular: budget, compact: compactBudget))
     }
 }
+
+/// Preserve a useful picture even when the saved panel widths came from a
+/// much larger display. Collapsing due to space never overwrites preferences.
+struct EditorPanelLayout: Equatable {
+    let hasBin: Bool
+    let hasInspector: Bool
+    let leading: CGFloat
+    let trailing: CGFloat
+
+    init(width: CGFloat, rail: CGFloat, library: CGFloat?, inspector: CGFloat?, preferBin: Bool) {
+        let budget = width - 402
+        let minimumBin = rail + 251
+        let shareSpace = budget < minimumBin + EditorInspectorSizing.minimumContentWidth
+        hasBin = library != nil && (inspector == nil || !shareSpace || preferBin)
+        hasInspector = inspector != nil && !(shareSpace && hasBin)
+        trailing = hasInspector ? min(EditorInspectorSizing.clampedContentWidth(inspector ?? 0),
+                                      budget - (hasBin ? minimumBin : rail)) : 0
+        leading = hasBin ? min(rail + 1 + max(250, min(480, library ?? 0)), budget - trailing) : rail
+    }
+}
