@@ -885,7 +885,9 @@ extension EditorTimelineView {
             let selection = clip.kind.selection(id: clip.id)
             return focused == selection || selected.contains(selection) || hovered == selection
                 || drag?.id == clip.id || overlayGroupOriginals[selection] != nil
-                || (clip.sourcePath != nil && clip.kind != .audio && clip.timing.duration * scale >= 112)
+                // While playing we only display previously decoded posters.
+                // Mount an image loader if one is needed when playback stops.
+                || (allowsImages && clip.sourcePath != nil && clip.kind != .audio && clip.timing.duration * scale >= 112)
         }
         let grip: TimelineOverlayClip? = selected.count <= 1 ? visibleClips.first(where: {
             $0.kind.selection(id: $0.id) == focused && $0.timing.duration / max(duration, 0.001) * width < TimelineTrimGrip.minimumInsideWidth

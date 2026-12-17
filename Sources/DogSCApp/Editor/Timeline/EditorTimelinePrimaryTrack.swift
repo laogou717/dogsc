@@ -197,55 +197,6 @@ extension EditorTimelineView {
         segmentsCount == 1 ? appLocalized("屏幕片段") : String(format: appLocalized("片段 %d"), index + 1)
     }
 
-    private func pictureOverview(
-        _ band: TimelinePictureOverview.Band,
-        segments: [ResolvedRecordingSegment], lane: PrimaryLaneLayout,
-        inputs: [String: EditorMediaInput]?
-    ) -> some View {
-        let inset = EditorTimelineClipGeometry.contentInset
-        let height = max(lane.height - inset * 2, 1)
-        let filmHeight = height * (lane.showsWaveforms ? 1 - EditorTimelineClipGeometry.waveformBandFraction : 1)
-        return ZStack(alignment: .topLeading) {
-            Rectangle().fill(EditorTimelineHue.primary.clipFill(.idle))
-            ForEach(band.tiles) { tile in
-                let clip = segments[tile.index]
-                Group {
-                    if let media = clip.media {
-                        InsertedMediaFilmstrip(media: media, input: inputs?[media.timelinePicturePath],
-                            sourceStart: clip.sourceStart, sourceDuration: clip.sourceDuration,
-                            visibleRange: nil, priorityRange: nil, isEnabled: lane.enablesFrames)
-                    } else {
-                        EditorTimelineFilmstrip(mediaSession: mediaSession, sourceID: clip.sourceID,
-                            sourceStart: clip.sourceStart, sourceDuration: clip.sourceDuration,
-                            visibleRange: nil, priorityRange: nil, isEnabled: lane.enablesFrames)
-                    }
-                }
-                .frame(width: tile.width, height: filmHeight)
-                .opacity(lane.waveform ? 0 : 1)
-                .offset(x: tile.start)
-            }
-            // Every cut is visible, even across sources that cannot merge.
-            Path { path in
-                for x in band.cuts {
-                    path.addRect(CGRect(x: x - 0.4, y: 0, width: 0.8, height: 6))
-                }
-            }
-            .fill(EditorTheme.panelSurface.opacity(0.90))
-            if lane.waveform && !lane.showsWaveforms && band.width >= 110 {
-                Text("没有声音")
-                    .font(EditorTypography.controlLabel)
-                    .foregroundStyle(EditorTheme.secondaryText)
-                    .frame(width: band.width, height: height)
-            }
-        }
-        .frame(width: band.width, height: height, alignment: .topLeading)
-        .clipShape(RoundedRectangle(cornerRadius: min(8, band.width / 4), style: .continuous))
-        .offset(x: band.start, y: inset)
-        .animation(EditorSwapTiming.crossfade, value: lane.waveform)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
     private func clipHelp(_ segment: ResolvedRecordingSegment, index: Int) -> String {
         if segment.sourceID == RecordingSource.primaryID || segment.media != nil {
             return String(format: appLocalized("主片段 %lld · %@ · ⇧ 连选 · ⌘ 增减选择 · ⌥ 单击切分"),
@@ -513,15 +464,8 @@ extension EditorTimelineView {
         // Multiple selected cuts only need the shared outline while idle.
         // Keep an individually selected clip and live trim targets editable.
         let active = many && selectedPrimarySegmentIDs.count == 1 ? selectedPrimarySegmentIDs : []
-        let drawn = visibleSegments.compactMap { item -> TimelineFilmstripRow.Cell? in
-            let clip = item.clip
-            guard many, !overview.compact.contains(clip.id), !retainedIDs.contains(clip.id),
-                  !active.contains(clip.id) else { return nil }
-            let box = window.frame(start: clip.outputStart, duration: clip.outputDuration,
-                                   minimum: 1, height: primaryVideoHeight)
-            // A few very long cuts are cheaper to keep on their independent,
-            // clipped filmstrips. They can span hours at maximum zoom.
-            guard box.width <= 512 else { return nil }
+        func filmCell(at index: Int, frame box: CGRect, showsLabels: Bool) -> TimelineFilmstripRow.Cell {
+            let clip = segments[index]
             let input: EditorMediaInput?
             let offset: TimeInterval
             if let media = clip.media {
@@ -531,10 +475,32 @@ extension EditorTimelineView {
                 input = mediaSession.prepared?.request.screenInput(for: clip.sourceID)
                 offset = mediaSession.prepared?.plan.sources[clip.sourceID]?.videoRange.start ?? 0
             }
-            let name = box.width >= 116 ? primaryTitle(index: item.index, segment: clip,
+            let name = showsLabels && box.width >= 116 ? primaryTitle(index: index, segment: clip,
                 segmentsCount: segments.count, sourceOrdinal: ordinals[clip.id]) : nil
-            return .init(index: item.index, segment: clip, frame: box, input: input, offset: offset,
-                         name: name?.0, tint: name?.1, duration: box.width >= 58 ? timelineClipLength(clip.outputDuration) : nil)
+            return .init(index: index, segment: clip, frame: box, input: input, offset: offset,
+                         name: name?.0, tint: name?.1,
+                         duration: showsLabels && box.width >= 58 ? timelineClipLength(clip.outputDuration) : nil)
+        }
+        // A narrow band and an individual cut are two sampling densities
+        // of the same row. Crossing the threshold must not tear down dozens
+        // of image readers, labels and hit targets at the end of a pinch.
+        let bands = overview.bands.map { band -> TimelineFilmstripRow.Band in
+            let box = CGRect(x: band.start - window.origin, y: 0, width: band.width, height: primaryVideoHeight)
+            let tiles = band.tiles.map { tile in
+                let frame = CGRect(x: box.minX + tile.start, y: 0, width: tile.width, height: box.height)
+                return filmCell(at: tile.index, frame: frame, showsLabels: false)
+            }
+            return .init(frame: box, tiles: tiles, cuts: band.cuts)
+        }
+        let drawn = visibleSegments.compactMap { item -> TimelineFilmstripRow.Cell? in
+            let clip = item.clip
+            guard many, !overview.compact.contains(clip.id), !retainedIDs.contains(clip.id),
+                  !active.contains(clip.id) else { return nil }
+            let box = window.frame(start: clip.outputStart, duration: clip.outputDuration,
+                                   minimum: 1, height: primaryVideoHeight)
+            // Keep exceptionally long cuts on their own clipped filmstrips.
+            guard box.width <= max(4096, window.width) else { return nil }
+            return filmCell(at: item.index, frame: box, showsLabels: true)
         }
         let drawnIDs = Set(drawn.map(\.index))
         let cells = visibleSegments.compactMap { item -> PrimaryCellPlacement? in
@@ -592,12 +558,9 @@ extension EditorTimelineView {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            ForEach(overview.bands) { band in
-                pictureOverview(band, segments: segments, lane: lane, inputs: inputs)
-            }
-            if !drawn.isEmpty {
+            if !drawn.isEmpty || !bands.isEmpty {
                 TimelineFilmstripRow(session: mediaSession,
-                    content: .init(window: window, cells: drawn, waveformOnly: lane.waveform,
+                    content: .init(window: window, bands: bands, cells: drawn, waveformOnly: lane.waveform,
                                    hasWaveform: lane.showsWaveforms, loadFrames: lane.enablesFrames && editorIsActive))
                     .frame(width: window.width, height: primaryVideoHeight)
                     .offset(x: window.origin)

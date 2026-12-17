@@ -4,7 +4,7 @@ import CoreText
 /// A label keeps its natural size during a scale gesture. Reusing the same
 /// text image across layers avoids laying out and rasterizing an entire row of
 /// captions for every fractional change to a clip's width. The cache is scoped
-/// to a drawing view and released with it or on an appearance change.
+/// to the timeline document and renewed on appearance or display scale changes.
 @MainActor
 final class TimelineScaleText {
     private struct Key: Hashable {
@@ -91,7 +91,7 @@ final class TimelineScaleText {
     }
 
     private func key(_ text: String, _ font: NSFont, _ color: CGColor) -> Key {
-        // Ink owns the fonts and resolved colours for the life of this view.
+        // Ink owns the fonts and resolved colours for the lifetime of the cache.
         Key(text: text, font: ObjectIdentifier(font), color: ObjectIdentifier(color))
     }
 

@@ -21,7 +21,13 @@ class TimelineDrawingView: NSView {
     }
     private var scales = [Double: String]()
     private var glyphs = [GlyphKey: CGPath]()
-    private var overlayPictures = [UUID: CGImage]()
+    private struct Poster {
+        let version: EditorMediaFileVersion
+        let start: Double
+        let frame: CGImage?
+    }
+    private var overlayPictures = [UUID: Poster]()
+    func clearPosters() { overlayPictures.removeAll(keepingCapacity: true) }
     var audio = [EditorMediaFileVersion: EditorTimelineWaveformData]()
     override var isFlipped: Bool { true }
 
@@ -35,18 +41,37 @@ class TimelineDrawingView: NSView {
     required init?(coder: NSCoder) { nil }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    private var displayScale: CGFloat = 0
-    private var appearanceName: NSAppearance.Name?
-    func drawLayers(_ update: () -> Void) {
-        guard let layer else { return }
+    struct Lettering {
+        let appearance: NSAppearance.Name?
+        let scale: CGFloat
+        let ink: Ink
+        let text: TimelineScaleText
+    }
+
+    private var lettering: Lettering?
+
+    private func prepareText() {
         let name = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
         let density = window?.backingScaleFactor ?? 2
-        if panel == nil || name != appearanceName || density != displayScale {
-            appearanceName = name
-            displayScale = density
-            effectiveAppearance.performAsCurrentDrawingAppearance { panel = Ink() }
-            labels = TimelineScaleText(scale: density)
+        if let lettering, lettering.appearance == name, lettering.scale == density { return }
+        let document = enclosingScrollView?.documentView as? NativeTimelineDocument
+        let resolved: Lettering
+        if let cached = document?.lettering, cached.appearance == name, cached.scale == density {
+            resolved = cached
+        } else {
+            var ink: Ink!
+            effectiveAppearance.performAsCurrentDrawingAppearance { ink = Ink() }
+            resolved = Lettering(appearance: name, scale: density, ink: ink, text: TimelineScaleText(scale: density))
+            document?.lettering = resolved
         }
+        lettering = resolved
+        panel = resolved.ink
+        labels = resolved.text
+    }
+
+    func drawLayers(_ update: () -> Void) {
+        guard let layer else { return }
+        prepareText()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         cells.begin(layer)
@@ -175,8 +200,12 @@ class TimelineDrawingView: NSView {
                     indent += 18
                 }
             } else if let input, clip.kind == .video || clip.kind == .sticker {
-                overlay(for: clip, input: input, frame: frame, leading: anchor)
-                indent = 44
+                if overlay(for: clip, input: input, frame: frame, leading: anchor) {
+                    indent = 44
+                } else {
+                    glyph(kind, x: anchor + indent, mid: frame.midY, size: 13, color: panel.text)
+                    indent += 18
+                }
             } else if !subtitle && available >= 96 {
                 glyph(kind, x: anchor + indent, mid: frame.midY, size: 13, color: panel.text)
                 indent += 18
@@ -209,16 +238,17 @@ class TimelineDrawingView: NSView {
         fill(path, panel.text, opacity: width >= 82 ? 0.66 : 0.8)
     }
 
-    private func overlay(for clip: TimelineOverlayClip, input: EditorMediaInput, frame: CGRect, leading: CGFloat) {
-        if overlayPictures[clip.id] == nil {
+    private func overlay(for clip: TimelineOverlayClip, input: EditorMediaInput, frame: CGRect, leading: CGFloat) -> Bool {
+        if overlayPictures[clip.id]?.version != input.version || overlayPictures[clip.id]?.start != clip.sourceStart {
             let path = input.url.path
             let source = InsertedMedia(path: path, fileDuration: clip.timing.duration,
                                        name: clip.title, imagePath: clip.kind == .sticker ? path : nil)
             let images = TimelineInsertedPictures.shared.samples(version: input.version, media: source)
             let time = clip.sourceStart * 600
-            overlayPictures[clip.id] = images.min { abs(Double($0.key) - time) < abs(Double($1.key) - time) }?.value
+            let image = images.min { abs(Double($0.key) - time) < abs(Double($1.key) - time) }?.value
+            overlayPictures[clip.id] = Poster(version: input.version, start: clip.sourceStart, frame: image)
         }
-        guard let image = overlayPictures[clip.id] else { return }
+        guard let image = overlayPictures[clip.id]?.frame else { return false }
         let tile = pictures.next()
         tile.frame = CGRect(x: leading + 1, y: frame.minY, width: 38, height: frame.height)
         tile.contents = image
@@ -226,6 +256,7 @@ class TimelineDrawingView: NSView {
         tile.masksToBounds = true
         tile.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         tile.cornerRadius = 5
+        return true
     }
 
     func focus(frame: CGRect, segment: TimelineZoomSegment, profile: TimelineZoomProfile?,
@@ -326,7 +357,13 @@ final class ScalePool<L: CALayer> {
         return item
     }
     func end() {
-        if count < lastCount { for i in count..<lastCount { values[i].isHidden = true } }
+        if count < lastCount {
+            for i in count..<lastCount {
+                values[i].isHidden = true
+                // A previously dense row should not pin inactive thumbnails.
+                if values[i].contents != nil { values[i].contents = nil }
+            }
+        }
         root = nil
     }
 }

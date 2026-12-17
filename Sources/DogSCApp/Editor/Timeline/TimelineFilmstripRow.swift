@@ -16,8 +16,15 @@ struct TimelineFilmstripRow: NSViewRepresentable {
         let duration: String?
     }
 
+    struct Band: Equatable {
+        let frame: CGRect
+        let tiles: [Cell]
+        let cuts: [CGFloat]
+    }
+
     struct Content: Equatable {
         let window: TimelineLaneWindow
+        let bands: [Band]
         let cells: [Cell]
         let waveformOnly: Bool
         let hasWaveform: Bool
@@ -50,7 +57,11 @@ struct TimelineFilmstripRow: NSViewRepresentable {
             guard self.session !== session || self.content != content else { return }
             self.session = session
             self.content = content
-            redraw()
+            stop()
+            // Coalesce new contents and AppKit's following bounds change.
+            // During a zoom commit the old bounds still belong to the old row.
+            renderedSize = .zero
+            needsLayout = true
         }
 
         override func layout() {
@@ -115,20 +126,42 @@ struct TimelineFilmstripRow: NSViewRepresentable {
             let viewport = content.window.viewport
             let height = bounds.height * (content.hasWaveform ? 1 - EditorTimelineClipGeometry.waveformBandFraction : 1)
             var buffer: [Sample] = []
+            func picture(_ cell: Cell, leading: Bool = true, trailing: Bool = true) {
+                let box = cell.frame
+                let visible = box.maxX > viewport.lowerBound && box.minX < viewport.upperBound
+                let target: ((Sample) -> Void)? = if visible || missing == nil { missing } else { { buffer.append($0) } }
+                drawFilm(segment: cell.segment, input: cell.input, session: session,
+                         frame: CGRect(x: box.minX, y: 0, width: box.width, height: height),
+                         leading: leading, trailing: trailing, roundedBottom: !content.hasWaveform, missing: target)
+            }
+            func background(_ box: CGRect) {
+                rect(box, panel.base, min(8, box.width / 4))
+                if content.waveformOnly && !content.hasWaveform && box.width > 106 {
+                    text(appLocalized("没有声音"), x: box.midX - 25, mid: box.midY,
+                         width: 64, font: panel.font, color: panel.secondary)
+                }
+            }
             drawLayers {
+                if !content.bands.isEmpty {
+                    let path = CGMutablePath()
+                    for band in content.bands {
+                        background(band.frame)
+                        if !content.waveformOnly {
+                            for (index, cell) in band.tiles.enumerated() {
+                                picture(cell, leading: index == 0, trailing: index == band.tiles.count - 1)
+                            }
+                        }
+                        for cut in band.cuts {
+                            path.addRect(CGRect(x: band.frame.minX + cut - 0.4, y: 0, width: 0.8, height: 6))
+                        }
+                    }
+                    fill(path, panel.cut)
+                }
                 for cell in content.cells {
                     let box = cell.frame
                     let visible = box.maxX > viewport.lowerBound && box.minX < viewport.upperBound
-                    rect(box, panel.base, min(8, box.width / 4))
-                    if !content.waveformOnly {
-                        let target: ((Sample) -> Void)? = if visible || missing == nil { missing } else { { buffer.append($0) } }
-                        drawFilm(segment: cell.segment, input: cell.input, session: session,
-                                 frame: CGRect(x: box.minX, y: 0, width: box.width, height: height),
-                                 leading: true, trailing: true, roundedBottom: !content.hasWaveform, missing: target)
-                    } else if !content.hasWaveform, box.width > 106 {
-                        text(appLocalized("没有声音"), x: box.midX - 25, mid: box.midY,
-                             width: 64, font: panel.font, color: panel.secondary)
-                    }
+                    background(box)
+                    if !content.waveformOnly { picture(cell) }
                     if box.width >= 58 {
                         let start = visible ? max(box.minX, viewport.lowerBound) : box.minX
                         badges(frame: box, start: start, waveformOnly: content.waveformOnly, segment: cell.segment,

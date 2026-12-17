@@ -53,6 +53,7 @@ struct TimelineLaneDrawing<Content: TimelineLaneContent>: NSViewRepresentable, E
         func update(_ content: Content) {
             guard content != self.content else { return }
             self.content = content
+            clearPosters()
             let inputs = content.audioInputs
             let versions = inputs.map(\.version)
             if versions != loaded {
@@ -80,7 +81,10 @@ struct TimelineLaneDrawing<Content: TimelineLaneContent>: NSViewRepresentable, E
                     }
                 }
             }
-            redraw()
+            // Coalesce new contents and AppKit's following bounds change.
+            // During a zoom commit the old bounds still belong to the old row.
+            renderedSize = .zero
+            needsLayout = true
         }
 
         override func layout() {

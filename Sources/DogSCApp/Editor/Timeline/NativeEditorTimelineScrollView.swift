@@ -47,6 +47,9 @@ final class NativeTimelineDocument: NSView {
     static let projectionChanged = Notification.Name("DogSCTimelineProjectionChanged")
     private var target: (width: CGFloat, offset: CGFloat)?
     fileprivate var projectedOffset: CGFloat? { target?.offset }
+    // The transient projection and each resting row use identical label
+    // metrics. Retain one bounded cache for the lifetime of this document.
+    var lettering: TimelineDrawingView.Lettering?
     private var projection: TimelineScaleProjection?
     private var settleTask: Task<Void, Never>?
     private var commit: ((CGFloat, ClosedRange<CGFloat>) -> Void)?
