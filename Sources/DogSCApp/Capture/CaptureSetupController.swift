@@ -24,10 +24,12 @@ protocol CaptureSetupSelectorPresenting: AnyObject {
     var onAreaSelectionChanged: ((NormalizedRect) -> Void)? { get set }
 
     func startDisplay(displays: [CaptureDisplay], token: CaptureSelectionToken)
-    func startWindow(token: CaptureSelectionToken)
+    func startWindow(token: CaptureSelectionToken, intent: CaptureSelectionIntent)
     func startArea(
         displayID: UInt32?,
         token: CaptureSelectionToken,
+        intent: CaptureSelectionIntent,
+        initial: CaptureSelectionTarget?,
         completion: @escaping (CaptureSelectionToken, CaptureAreaSelectionOutcome) -> Void
     )
     func startDevice(
@@ -109,18 +111,22 @@ final class CaptureSetupSelectorPresenter: CaptureSetupSelectorPresenting {
         displaySelector.start(displays: displays, token: token)
     }
 
-    func startWindow(token: CaptureSelectionToken) {
-        windowSelector.start(token: token)
+    func startWindow(token: CaptureSelectionToken, intent: CaptureSelectionIntent) {
+        windowSelector.start(token: token, intent: intent)
     }
 
     func startArea(
         displayID: UInt32?,
         token: CaptureSelectionToken,
+        intent: CaptureSelectionIntent,
+        initial: CaptureSelectionTarget?,
         completion: @escaping (CaptureSelectionToken, CaptureAreaSelectionOutcome) -> Void
     ) {
         areaSelector.start(
             on: displayID,
             token: token,
+            intent: intent,
+            initial: initial,
             completion: completion,
             onSelectionChanged: onAreaSelectionChanged
         )
@@ -222,6 +228,11 @@ final class CaptureSetupController: ObservableObject {
     var canStartRecording: Bool { selection.state.canStartRecording }
     var isPresentingSelection: Bool { presentationSource != nil }
 
+    func framedTarget(for mode: RecorderSourceMode) -> CaptureSelectionTarget? {
+        guard mode.allowsFraming, !isPresentingSelection, target?.source == mode else { return nil }
+        return target
+    }
+
     private let presenter: any CaptureSetupSelectorPresenting
     private let providers: CaptureSetupProviders
     private let isDesignReview: Bool
@@ -229,6 +240,7 @@ final class CaptureSetupController: ObservableObject {
     private let windowGeometryRuntime: CaptureWindowGeometryRuntime
     private var windowsRefreshToken: CaptureSelectionToken?
     private var focusRestorationGeneration: UInt64 = 0
+    private var framingToken: CaptureSelectionToken?
     private var startRequestedToken: CaptureSelectionToken?
     private var presentationSource: RecorderSourceMode?
     private var selectionBaselineToken: CaptureSelectionToken?
@@ -270,7 +282,12 @@ final class CaptureSetupController: ObservableObject {
         presenter.updateScreenDevices(availableScreenDevices)
     }
 
-    func selectSource(_ source: RecorderSourceMode) {
+    func selectSource(_ source: RecorderSourceMode, intent: CaptureSelectionIntent = .record) {
+        guard intent == .record || source.allowsFraming else { return }
+        if intent == .record, framedTarget(for: source) != nil, let token = selectionToken {
+            requestStart(token: token)
+            return
+        }
         focusRestorationGeneration &+= 1
         let baselineConfiguration = configuration
         let baselineTarget = selection.state.target
@@ -280,6 +297,7 @@ final class CaptureSetupController: ObservableObject {
         selectionBaselineTarget = baselineTarget
         startRequestedToken = nil
         stopPresentation()
+        framingToken = intent == .frame ? session.token : nil
         // Resolve the originating screen before hiding the setup window.
         let requestedDisplayID = recorderDisplayID?()
         presentationSource = source
@@ -304,12 +322,14 @@ final class CaptureSetupController: ObservableObject {
             presenter.startDisplay(displays: availableDisplays, token: session.token)
         case .window:
             refreshWindows(token: session.token)
-            presenter.startWindow(token: session.token)
+            presenter.startWindow(token: session.token, intent: intent)
         case .area:
             availableDisplays = providers.displays()
             presenter.startArea(
                 displayID: requestedDisplayID,
-                token: session.token
+                token: session.token,
+                intent: intent,
+                initial: baselineTarget
             ) { [weak self] token, outcome in
                 self?.completeAreaSelection(
                     token: token,
@@ -471,6 +491,7 @@ final class CaptureSetupController: ObservableObject {
     }
 
     func stopPresentation(preservingRetiringSelections: Bool = false) {
+        framingToken = nil
         windowsRefreshToken = nil
         isRefreshingWindows = false
         windowGeometryRuntime.stop()
@@ -505,9 +526,8 @@ final class CaptureSetupController: ObservableObject {
 
     private func wirePresenterCallbacks() {
         presenter.onAreaSelectionChanged = { [weak self] rect in
-            guard let self else { return }
-            // 拖选落下即生效：区域配置立即发布，开始按钮马上可用，
-            // 不必等单独的点“确认”步骤。
+            guard let self, presentationSource == .area, framingToken == nil else { return }
+            // Manual preselection remains a draft until explicitly confirmed.
             var updated = self.configuration
             updated.source = .area
             updated.area = rect.constrained()
@@ -522,18 +542,21 @@ final class CaptureSetupController: ObservableObject {
         }
         presenter.onDisplayCancel = { [weak self] token in self?.cancel(token: token) }
         presenter.onWindowSelect = { [weak self] window, token in
-            _ = self?.confirmWindow(window, token: token)
+            guard let self, presentationSource == .window, framingToken != token else { return }
+            _ = confirmWindow(window, token: token)
         }
         presenter.onWindowUnlock = { [weak self] token in
-            guard let self, selection.unlock(token: token) else { return }
+            guard let self, presentationSource == .window, selection.unlock(token: token) else { return }
             var updated = configuration
             clearTarget(for: .window, in: &updated)
             publishConfiguration(updated)
             onError?(nil)
         }
         presenter.onWindowStart = { [weak self] window, token in
-            guard let self, confirmWindow(window, token: token) else { return }
-            if isDesignReview {
+            guard let self, presentationSource == .window, confirmWindow(window, token: token) else { return }
+            if framingToken == token {
+                finishFraming(token: token)
+            } else if isDesignReview {
                 presenter.beginRecordingPresentation(configuration: configuration)
             } else {
                 requestStart(token: token)
@@ -555,6 +578,7 @@ final class CaptureSetupController: ObservableObject {
         token: CaptureSelectionToken,
         outcome: CaptureAreaSelectionOutcome
     ) {
+        guard presentationSource == .area else { return }
         guard selection.isCurrent(token) else { return }
         switch outcome {
         case .cancelled:
@@ -571,10 +595,21 @@ final class CaptureSetupController: ObservableObject {
                 rect: result.rect
             )
             guard confirm(target, token: token) else { return }
-            // “开始录制”按钮（及回车）直接进入录制：选择器窗口随即关闭，
-            // 录制蒙版由 beginRecordingPresentation 接续显示，选区不会消失。
-            requestStart(token: token)
+            if framingToken == token {
+                finishFraming(token: token)
+            } else {
+                requestStart(token: token)
+            }
         }
+    }
+
+    private func finishFraming(token: CaptureSelectionToken) {
+        guard framingToken == token, selection.isCurrent(token), target != nil else { return }
+        selectionBaselineToken = nil
+        selectionBaselineConfiguration = nil
+        selectionBaselineTarget = nil
+        stopPresentation(preservingRetiringSelections: true)
+        restoreFocus(allowingSelectedSource: true)
     }
 
     private func confirmDisplay(
@@ -588,6 +623,7 @@ final class CaptureSetupController: ObservableObject {
         _ window: CaptureWindowInfo,
         token: CaptureSelectionToken
     ) -> Bool {
+        guard selection.isCurrent(token) else { return false }
         availableWindows = availableWindows.filter { $0.id != window.id } + [window]
         return confirm(
             .window(
@@ -641,7 +677,7 @@ final class CaptureSetupController: ObservableObject {
         token: CaptureSelectionToken,
         errorMessage: String? = nil
     ) {
-        guard let source = selection.state.session?.source,
+        guard let source = selection.state.session?.source, presentationSource == source,
               selection.cancel(token: token) else { return }
         startRequestedToken = nil
         let baselineConfiguration = selectionBaselineToken == token

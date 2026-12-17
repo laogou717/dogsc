@@ -49,6 +49,7 @@ struct RecorderSetupSurface: View {
             let restored = RecorderSourceMode.restored(from: storedMode).captureSource.rawValue
             if storedMode != restored { storedMode = restored }
         }
+        .background(RecorderFramingTag(model: model, mode: mode))
         .firstUseTour(.recorder, enabled: model.phase == .setup && !model.showsRequiredPermissionGate)
     }
 

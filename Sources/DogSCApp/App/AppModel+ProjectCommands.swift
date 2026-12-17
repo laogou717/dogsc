@@ -801,7 +801,7 @@ extension AppModel {
         }
     }
 
-    func selectCaptureSource(_ source: RecorderSourceMode) {
+    func selectCaptureSource(_ source: RecorderSourceMode, intent: CaptureSelectionIntent = .record) {
         cancelPendingRecordingRestart()
         guard phase == .setup else { return }
         RecorderPopoverPresenter.shared.dismiss()
@@ -810,7 +810,7 @@ extension AppModel {
             beginRequiredPermissionOnboardingIfNeeded()
             return
         }
-        captureSetup.selectSource(source)
+        captureSetup.selectSource(source, intent: intent)
     }
 
     func refreshCaptureReadiness() {

@@ -14,7 +14,7 @@ enum FirstUseTourKind: String, CaseIterable {
             ]
         case .recorder:
             [
-                .init("recorder.source", "先选录制范围", "点按或滚动切换屏幕、窗口、区域和设备。点蓝色录制键选择目标。按住右侧手柄可拖动录制条。", "viewfinder"),
+                .init("recorder.source", "先选录制范围", "点按或滚动切换模式。选「窗口」或「区域」后，可先点取景按钮选好范围。拖动右侧手柄可移动录制条。", "viewfinder"),
                 .init("recorder.inputs", "选好声音和镜头", "点按图标打开对应的开关和设备列表。麦克风可以查看音量，摄像头可以预览取景。", "mic"),
                 .init("recorder.save", "准备好就开始", "在「···」里调整倒计时、画质和保存位置，也能打开提词器或已有项目。蓝色按钮开始录制。", "folder")
             ]
@@ -351,7 +351,7 @@ final class FirstUseTourController {
         })
     }
 
-    private func requestUpdate() {
+    func requestUpdate() {
         guard !completed, !isSuspended, !isBlockedByModalSurface, !updatePending else { return }
         updatePending = true
         DispatchQueue.main.async { [weak self] in
@@ -428,7 +428,14 @@ final class FirstUseTourController {
             lastCardIndex = index
         }
         let height = ceil(max(138, cardPanel.contentView?.fittingSize.height ?? 160))
-        let cardFrame = Self.cardFrame(target: target, size: CGSize(width: cardWidth, height: height), visible: visible, side: step.side)
+        var anchorRect = target
+        if kind == .recorder, let child = owner.childWindows?.first(where: {
+            $0.identifier == RecorderFramingTag.identifier && $0.isVisible
+        }) {
+            anchorRect = owner.frame.union(child.frame)
+        }
+        let cardFrame = Self.cardFrame(target: anchorRect, size: CGSize(width: cardWidth, height: height),
+                                      visible: visible, side: step.side)
         let maskFrame = owner.frame
         shadePanel.setFrame(maskFrame, display: false)
         shadePanel.contentView?.layoutSubtreeIfNeeded()

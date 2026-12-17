@@ -70,6 +70,15 @@ struct EditorShortcutReference: View {
             Entry(keys: "双击分栏柄", action: "恢复面板默认尺寸"),
             Entry(keys: "Esc", action: "取消裁切 / 中止时间线拖动"),
         ]),
+        Group(title: "录制取景", icon: .record, entries: [
+            Entry(keys: "Tab / ⇧Tab", action: "换选可见窗口，按回车确认"),
+            Entry(keys: "1 / 2 / 3 / 4 / 5", action: "自由 / 横屏 / 正方形 / 竖屏 / 4∶3"),
+            Entry(keys: "R", action: "清空录制选区"),
+            Entry(keys: "⌥ 拖动", action: "从选区内部重新框选"),
+            Entry(keys: "← ↑ ↓ →", action: "按像素移动选区，按住 ⇧ 移动 10 像素"),
+            Entry(keys: "Esc", action: "撤回当前拖动，再按退出取景"),
+            Entry(keys: "⌃⌥M", action: "录制时添加标记"),
+        ]),
     ]
 
     private var results: [Group] {

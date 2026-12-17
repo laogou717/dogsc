@@ -5,6 +5,8 @@ import RecorderCore
 enum RecorderSourceMode: CaseIterable, Sendable {
     case display, window, area, device
 
+    var allowsFraming: Bool { self == .window || self == .area }
+
     var captureSource: CaptureSource {
         switch self {
         case .display: .display
@@ -17,6 +19,12 @@ enum RecorderSourceMode: CaseIterable, Sendable {
     static func restored(from preference: String) -> Self {
         allCases.first { $0.captureSource.rawValue == preference } ?? .display
     }
+}
+
+/// The auxiliary button prepares a target. Only the blue record button
+/// may ask the picker to go straight into the countdown.
+enum CaptureSelectionIntent: Sendable {
+    case frame, record
 }
 
 struct CaptureSelectionToken: RawRepresentable, Equatable, Hashable, Sendable {

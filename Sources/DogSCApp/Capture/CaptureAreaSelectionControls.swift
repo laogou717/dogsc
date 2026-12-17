@@ -4,7 +4,17 @@ import QuartzCore
 
 /// Resolve dynamic colors after AppKit has installed the card's backing layer
 /// and inherited the selection window's appearance, including the first draw.
-final class AreaSelectionCardView: NSView {
+final class CaptureSelectionCardView: NSView {
+    func useSelectionStyle(radius: CGFloat) {
+        wantsLayer = true
+        layer?.cornerRadius = radius
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowRadius = 24
+        layer?.shadowOffset = CGSize(width: 0, height: -12)
+    }
+
     override var wantsUpdateLayer: Bool { true }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -368,6 +378,8 @@ final class MousePassthroughLabel: NSTextField {
 }
 
 final class EscapeHintContentView: NSView {
+    enum Kind { case window, area, frameArea }
+    var kind: Kind = .area { didSet { refreshLanguage() } }
     var showsStartShortcut = false {
         didSet {
             guard showsStartShortcut != oldValue else { return }
@@ -393,14 +405,28 @@ final class EscapeHintContentView: NSView {
     }
 
     func refreshLanguage() {
-        setAccessibilityLabel(appLocalized(showsStartShortcut
-            ? "按空格开始录制，按 Esc 取消"
-            : "拖动选择录制区域，按 Esc 取消"))
+        let message: String
+        switch kind {
+        case .window: message = "点按锁定窗口，按 Tab 换选，按 Esc 取消"
+        case _ where !showsStartShortcut: message = "拖动选择录制区域，按 Esc 取消"
+        case .area: message = "按空格开始录制，按 Esc 取消"
+        case .frameArea: message = "按空格选用区域，按 Esc 取消"
+        }
+        setAccessibilityLabel(appLocalized(message))
         needsDisplay = true
     }
 
+    private var title: String {
+        switch kind {
+        case .window: return "点按锁定窗口，按 Tab 换选"
+        case _ where !showsStartShortcut: return "拖动选择录制区域"
+        case .area: return "按空格开始录制"
+        case .frameArea: return "按空格选用区域"
+        }
+    }
+
     private func lines(for scale: CGFloat) -> (title: CTLine, key: CTLine) {
-        (makeLine(appLocalized(showsStartShortcut ? "按空格开始录制" : "拖动选择录制区域"), font: .systemFont(ofSize: 13 * scale, weight: .semibold), color: captureSelectionInkNSColor),
+        (makeLine(appLocalized(title), font: .systemFont(ofSize: 13 * scale, weight: .semibold), color: captureSelectionInkNSColor),
          makeLine("esc", font: .systemFont(ofSize: 11 * scale, weight: .semibold),
                   color: captureSelectionInkNSColor.withAlphaComponent(0.56)))
     }

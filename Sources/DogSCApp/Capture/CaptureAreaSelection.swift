@@ -9,6 +9,7 @@ final class CaptureAreaSelector {
     private var selectionWindow: NSWindow?
     private var recordingOverlayWindow: NSWindow?
     private var activeToken: CaptureSelectionToken?
+    private var intent: CaptureSelectionIntent = .record
     private var completion: ((CaptureSelectionToken, CaptureAreaSelectionOutcome) -> Void)?
     private var escapeKeyMonitor: Any?
     private var activeDisplay: CaptureDisplayIdentity?
@@ -20,6 +21,8 @@ final class CaptureAreaSelector {
     func start(
         on displayID: UInt32?,
         token: CaptureSelectionToken,
+        intent: CaptureSelectionIntent = .record,
+        initial: CaptureSelectionTarget? = nil,
         completion: @escaping (CaptureSelectionToken, CaptureAreaSelectionOutcome) -> Void,
         onSelectionChanged: ((NormalizedRect) -> Void)? = nil
     ) {
@@ -32,10 +35,11 @@ final class CaptureAreaSelector {
         }
 
         activeToken = token
+        self.intent = intent
         self.completion = completion
         activeDisplay = resolvedDisplay
 
-        let view = CaptureAreaSelectionView(frame: CGRect(origin: .zero, size: screen.frame.size))
+        let view = CaptureAreaSelectionView(frame: CGRect(origin: .zero, size: screen.frame.size), intent: intent)
         view.onComplete = { [weak self] selection in
             self?.complete(with: selection, token: token)
         }
@@ -54,6 +58,9 @@ final class CaptureAreaSelector {
         window.isReleasedWhenClosed = false
         view.autoresizingMask = [.width, .height]
         window.contentView = view
+        if case let .area(id, _, rect) = initial, id == resolvedDisplay.id {
+            view.restore(rect)
+        }
         window.appearance = nil
         window.isOpaque = false
         window.backgroundColor = .clear
@@ -65,9 +72,11 @@ final class CaptureAreaSelector {
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.sharingType = .readOnly
         self.escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) {
-            [weak self] event in
+            [weak self, weak view] event in
             guard event.keyCode == 53 else { return event }
-            self?.complete(with: nil, token: token)
+            if !event.isARepeat, view?.cancelDrag() != true {
+                self?.complete(with: nil, token: token)
+            }
             return nil
         }
         NSApplication.shared.activate(ignoringOtherApps: true)
@@ -186,7 +195,7 @@ final class CaptureAreaSelector {
         guard activeToken == token else { return }
         let completion = completion
         let display = activeDisplay
-        if selection != nil, display != nil {
+        if selection != nil, display != nil, intent == .record {
             if !adoptSelectionForRecording() { closeSelection(animated: false) }
         } else {
             closeSelection(animated: animated)
@@ -260,9 +269,9 @@ final class CaptureAreaSelectionView: NSView {
     private enum AspectPreset: Int, CaseIterable {
         case free
         case landscape16x9
-        case landscape4x3
         case square
         case portrait9x16
+        case landscape4x3
 
         var title: String {
             switch self {
@@ -332,9 +341,9 @@ final class CaptureAreaSelectionView: NSView {
         case resize(handle: ResizeHandle, original: CGRect)
     }
 
-    private let controlCard = AreaSelectionCardView()
+    private let controlCard = CaptureSelectionCardView()
     private let presetSelection = AreaPresetSelectionView()
-    private let escapeHintCard = AreaSelectionCardView()
+    private let escapeHintCard = CaptureSelectionCardView()
     private let escapeHintContent = EscapeHintContentView()
     private let controlDividers = (0..<3).map { _ in NSView() }
     private let widthCaption = NSTextField(labelWithString: appLocalized("宽"))
@@ -361,7 +370,7 @@ final class CaptureAreaSelectionView: NSView {
         action: #selector(cancelSelection(_:))
     )
     private lazy var confirmButton = AreaActionButton(
-        title: "开始录制",
+        title: intent == .frame ? "选用区域" : "开始录制",
         primary: true,
         target: self,
         action: #selector(confirmSelection(_:))
@@ -386,6 +395,8 @@ final class CaptureAreaSelectionView: NSView {
     private var selectedPreset: AspectPreset = .free
     private var dimensionLinkEnabled = false
     private var dragOperation: DragOperation?
+    private var dragBaseline: CGRect?
+    private let intent: CaptureSelectionIntent
     private var selectionRect: CGRect?
     private var presentedSelectionRect: CGRect?
     private var presentedControlCardFrame: CGRect?
@@ -410,14 +421,26 @@ final class CaptureAreaSelectionView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override init(frame frameRect: NSRect) {
+    init(frame frameRect: NSRect, intent: CaptureSelectionIntent = .record) {
+        self.intent = intent
         super.init(frame: frameRect)
         configureControls()
     }
 
     required init?(coder: NSCoder) {
+        intent = .record
         super.init(coder: coder)
         configureControls()
+    }
+
+    func restore(_ crop: NormalizedRect) {
+        let rect = crop.constrained()
+        selectionRect = CGRect(
+            x: rect.x * bounds.width, y: (1 - rect.y - rect.height) * bounds.height,
+            width: rect.width * bounds.width, height: rect.height * bounds.height
+        )
+        if !hasValidSelection { selectionRect = nil }
+        updateSelectionUI()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -454,12 +477,7 @@ final class CaptureAreaSelectionView: NSView {
         wantsLayer = true
 
         [controlCard, escapeHintCard].forEach { card in
-            card.wantsLayer = true
-            card.layer?.cornerRadius = RecorderStyle.cardRadius
-            card.layer?.borderWidth = 1
-            card.layer?.shadowColor = NSColor.black.cgColor
-            card.layer?.shadowRadius = 26
-            card.layer?.shadowOffset = CGSize(width: 0, height: -12)
+            card.useSelectionStyle(radius: RecorderStyle.cardRadius)
             addSubview(card)
         }
         sizeWell.wantsLayer = true
@@ -513,9 +531,10 @@ final class CaptureAreaSelectionView: NSView {
         confirmButton.keyEquivalent = "\r"
         confirmButton.isEnabled = false
         cancelButton.setAccessibilityHelp(appLocalized("按 Esc 取消区域选择"))
-        confirmButton.setAccessibilityHelp(appLocalized("按 Return 开始录制"))
+        confirmButton.setAccessibilityHelp(appLocalized(intent == .frame ? "按 Return 选用区域" : "按 Return 开始录制"))
         [applySizeButton, cancelButton, confirmButton].forEach(controlCard.addSubview)
 
+        escapeHintContent.kind = intent == .frame ? .frameArea : .area
         configureEscapeHint()
         languageBinding = AppLanguageBinding { [weak self] in self?.refreshLanguage() }
         NotificationCenter.default.addObserver(
@@ -532,7 +551,7 @@ final class CaptureAreaSelectionView: NSView {
         widthField.setAccessibilityLabel(appLocalized("录制区域宽度（像素）"))
         heightField.setAccessibilityLabel(appLocalized("录制区域高度（像素）"))
         cancelButton.setAccessibilityHelp(appLocalized("按 Esc 取消区域选择"))
-        confirmButton.setAccessibilityHelp(appLocalized("按 Return 开始录制"))
+        confirmButton.setAccessibilityHelp(appLocalized(intent == .frame ? "按 Return 选用区域" : "按 Return 开始录制"))
         presetButtons.forEach { $0.refreshLanguage() }
         [applySizeButton, cancelButton, confirmButton].forEach { $0.refreshLanguage() }
         dimensionLinkButton.refreshLanguage()
@@ -771,10 +790,16 @@ final class CaptureAreaSelectionView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         guard controlCard.isHidden || !controlCardTransition.visibleFrame(of: controlCard).contains(point) else { return }
 
+        // The logical destination of an in-flight preset animation is
+        // the original selection if this new gesture is cancelled.
+        dragBaseline = selectionRect
         stopSizeTransition(adoptingVisibleSelection: true)
         window?.makeFirstResponder(self)
 
-        if let selectionRect,
+        if event.modifierFlags.contains(.option) {
+            selectionRect = nil
+            dragOperation = .create(anchor: point)
+        } else if let selectionRect,
            let handle = resizeHandle(near: point, rect: selectionRect) {
             dragOperation = .resize(handle: handle, original: selectionRect)
         } else if let selectionRect, selectionRect.contains(point) {
@@ -815,16 +840,26 @@ final class CaptureAreaSelectionView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard acceptsSelectionInput else { return }
-        dragOperation = nil
-        guard let rect = selectionRect, rect.width >= 24, rect.height >= 24 else {
-            selectionRect = nil
-            updateSelectionUI()
-            layoutSubtreeIfNeeded()
-            NSSound.beep()
+        guard acceptsSelectionInput, dragOperation != nil else { return }
+        guard hasValidSelection else {
+            _ = cancelDrag()
             return
         }
+        dragOperation = nil
+        dragBaseline = nil
         publishSelection()
+    }
+
+    /// Esc while holding the mouse ends the stroke, not the picker. The
+    /// trailing drag/up events must not publish a stale or empty region.
+    func cancelDrag() -> Bool {
+        guard dragOperation != nil else { return false }
+        selectionRect = dragBaseline
+        dragOperation = nil
+        dragBaseline = nil
+        updateSelectionUI()
+        layoutSubtreeIfNeeded()
+        return true
     }
 
     private func publishSelection() {
@@ -841,6 +876,23 @@ final class CaptureAreaSelectionView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard acceptsSelectionInput else { return }
+        if window?.firstResponder === self, dragOperation == nil,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "r":
+                stopSizeTransition()
+                selectionRect = nil
+                updateSelectionUI()
+                layoutSubtreeIfNeeded()
+                return
+            case let key? where key.count == 1 && "12345".contains(key):
+                if !event.isARepeat, let index = Int(key) {
+                    changeAspectPreset(presetButtons[index - 1])
+                }
+                return
+            default: break
+            }
+        }
         if (123...126).contains(event.keyCode),
            event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
            window?.firstResponder === self, hasValidSelection, dragOperation == nil {
@@ -855,8 +907,8 @@ final class CaptureAreaSelectionView: NSView {
                                    width: rect.width, height: rect.height)
             publishSelection()
         } else if event.keyCode == 53 {
-            onComplete?(nil)
-        } else if event.keyCode == 36 {
+            if !event.isARepeat, !cancelDrag() { onComplete?(nil) }
+        } else if event.keyCode == 36 || event.keyCode == 76 {
             confirmSelection(nil)
         } else if event.keyCode == 49, !event.isARepeat,
                   event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
@@ -965,6 +1017,7 @@ final class CaptureAreaSelectionView: NSView {
     }
 
     @objc private func confirmSelection(_ sender: Any?) {
+        guard acceptsSelectionInput, dragOperation == nil else { return }
         stopSizeTransition()
         guard let rect = selectionRect,
               rect.width >= 24,
