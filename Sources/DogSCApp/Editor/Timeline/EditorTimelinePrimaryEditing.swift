@@ -31,19 +31,21 @@ struct EditorDeferredMenuContent<Content: View>: View {
 }
 
 extension EditorTimelineView {
-var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
+    var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
         guard let timelineMap else { return [] }
-        return derivedPresentationCache.segmentJunctions(for: timelineMap)
+        return derivedPresentationCache.segmentJunctions(
+            for: timelineMap, audio: editorStore.project.timeline.primarySegmentAudioOverrides
+        )
     }
 
     var primaryLeadingGap: EditorTimelineLeadingGap? {
         guard let timelineMap else { return nil }
-        return derivedPresentationCache.leadingGap(for: timelineMap)
+        return EditorPrimaryTimelinePresentation.leadingGap(from: timelineMap)
     }
 
     var primaryTrailingGap: EditorTimelineTrailingGap? {
         guard let timelineMap else { return nil }
-        return derivedPresentationCache.trailingGap(for: timelineMap)
+        return EditorPrimaryTimelinePresentation.trailingGap(from: timelineMap)
     }
 
     @ViewBuilder
@@ -202,91 +204,6 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
 
     func timelinePlaybackRateText(_ rate: Double) -> String {
         EditorSliderValueFormat.compact(rate, unit: "×")
-    }
-
-    func segmentJunctionAction(
-        _ junction: EditorTimelineSegmentJunction
-    ) -> some View {
-        return Button {
-            if junction.hasRemovedSourceGap {
-                restorePrimaryGap(junction)
-            } else {
-                mergePrimarySegments(at: junction)
-            }
-        } label: {
-            ZStack {
-                Circle()
-                    .fill(EditorTheme.accent)
-                EditorSymbol(junction.hasRemovedSourceGap
-                    ? "arrow.uturn.backward"
-                    : "link", size: 10.5)
-                    .font(.appUI(size: 10, weight: .bold))
-                    .foregroundStyle(EditorTheme.onAccentFill)
-            }
-            .frame(width: 17, height: 17)
-            .frame(width: 28, height: 28)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.editorInlineAction)
-        .contentShape(Rectangle())
-        .help(
-            junction.hasRemovedSourceGap
-                ? String(format: appLocalized("撤销这一处剪辑（已剪 %@）"), timelineTimestamp(junction.removedDuration))
-                : appLocalized("合并这两个已剪开的片段")
-        )
-        .accessibilityLabel(
-            appLocalized(junction.hasRemovedSourceGap ? "还原剪切缺口" : "合并相邻主片段")
-        )
-        .accessibilityValue(
-            junction.hasRemovedSourceGap
-                ? timelineTimestamp(junction.removedDuration)
-                : appLocalized("未删除素材")
-        )
-        .accessibilityIdentifier(
-            "editor.timeline.cut-junction.\(junction.nextSegmentID.uuidString)"
-        )
-    }
-
-    func leadingGapAction(_ gap: EditorTimelineLeadingGap) -> some View {
-        Button {
-            restorePrimaryLeadingGap()
-        } label: {
-            ZStack {
-                Circle().fill(EditorTheme.accent)
-                EditorSymbol("arrow.uturn.backward", size: 10.5)
-                    .font(.appUI(size: 10, weight: .bold))
-                    .foregroundStyle(EditorTheme.onAccentFill)
-            }
-            .frame(width: 17, height: 17)
-            .frame(width: 28, height: 28)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.editorInlineAction)
-        .help(String(format: appLocalized("还原开头剪辑（已剪 %@）"), timelineTimestamp(gap.removedDuration)))
-        .accessibilityLabel("还原开头剪辑")
-        .accessibilityValue(timelineTimestamp(gap.removedDuration))
-        .accessibilityIdentifier("editor.timeline.leading-gap")
-    }
-
-    func trailingGapAction(_ gap: EditorTimelineTrailingGap) -> some View {
-        Button {
-            restorePrimaryTrailingGap(gap)
-        } label: {
-            ZStack {
-                Circle().fill(EditorTheme.accent)
-                EditorSymbol("arrow.uturn.backward", size: 10.5)
-                    .font(.appUI(size: 10, weight: .bold))
-                    .foregroundStyle(EditorTheme.onAccentFill)
-            }
-            .frame(width: 17, height: 17)
-            .frame(width: 28, height: 28)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.editorInlineAction)
-        .help(String(format: appLocalized("还原结尾剪辑（已剪 %@）"), timelineTimestamp(gap.removedDuration)))
-        .accessibilityLabel("还原结尾剪辑")
-        .accessibilityValue(timelineTimestamp(gap.removedDuration))
-        .accessibilityIdentifier("editor.timeline.trailing-gap")
     }
 
     func restorePrimaryGap(_ junction: EditorTimelineSegmentJunction) {
@@ -617,7 +534,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
                     let segmentWidth = CGFloat(segment.outputDuration / max(duration, 0.001)) * laneWidth
                     let grip = primaryOutsideGrip(at: value.startLocation, laneWidth: laneWidth, duration: duration)
                     let edge = grip?.edge ?? primaryTrimEdge(at: value.startLocation.x - originX, segmentWidth: segmentWidth)
-                    let junction = grip == nil ? primarySegmentJunctions.first {
+                    let junction = grip == nil && !editorStore.trackLocks.tracks.contains(.primary) ? primarySegmentJunctions.first {
                         let bordersPressedEdge = (edge == .left && $0.nextSegmentID == segment.id)
                             || (edge == .right && $0.previousSegmentID == segment.id)
                         return bordersPressedEdge
@@ -637,7 +554,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
                     guard hypot(value.translation.width, value.translation.height) >= 3 else { return }
                     press.isDragging = true
                     primaryPointerSession = press
-                    hoveredSeamID = nil
+                    hoveredCut = nil
                 }
                 if updatePrimaryVisualTransfer(press, location: value.location, translation: value.translation) { return }
                 updatePrimaryPointerDrag(press, translation: value.translation.width)
@@ -678,7 +595,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
                         segmentWidth: CGFloat(press.segment.outputDuration / max(press.duration, 0.001)) * press.laneWidth)
                 } else if !press.modifiers.contains(.shift), !press.modifiers.contains(.command),
                           let junction = press.junction {
-                    hoveredSeamID = nil
+                    hoveredCut = nil
                     if junction.hasRemovedSourceGap { restorePrimaryGap(junction) }
                     else { mergePrimarySegments(at: junction) }
                 } else {
@@ -1073,7 +990,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
                   gestureOwnership.activeIntent == .primaryMove(segmentID),
                   interactionMotion.pickup?.destination == draft.destination else { return }
             if pickedUp, primaryReorderDraft == nil, !showsCameraSyncTimeline,
-               !motionGroupFolded, !isRestoreCutMode {
+               !motionGroupFolded {
                 if interactionMotion.reordering == nil {
                     interactionMotion.reordering = TimelineReorderProjection(
                         scroll: timelineScrollView, id: segmentID, scene: scaleScene(width: laneWidth))

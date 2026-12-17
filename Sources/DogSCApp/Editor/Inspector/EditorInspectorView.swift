@@ -1425,12 +1425,13 @@ struct EditorInspectorView: View, Equatable {
         guard let map = inspectorTimelineMap,
               let index = timelineIndex.primaryIndex(for: map.segments).positions[id] else { return nil }
         let frameRate = max(editorStore.project.captureFrameRate(for: map.segments[index].sourceID).rawValue, 1)
+        let audio = editorStore.project.timeline.primarySegmentAudioOverrides
         return PrimarySegmentPanelContext(
             segment: map.segments[index],
             index: index,
             total: map.segments.count,
-            junctionBefore: EditorPrimaryTimelinePresentation.junction(before: index, in: map),
-            junctionAfter: EditorPrimaryTimelinePresentation.junction(before: index + 1, in: map),
+            junctionBefore: EditorPrimaryTimelinePresentation.junction(before: index, in: map, audio: audio),
+            junctionAfter: EditorPrimaryTimelinePresentation.junction(before: index + 1, in: map, audio: audio),
             leadingGap: EditorPrimaryTimelinePresentation.leadingGap(from: map),
             trailingGap: EditorPrimaryTimelinePresentation.trailingGap(from: map),
             sourceDurations: map.sourceDurations,

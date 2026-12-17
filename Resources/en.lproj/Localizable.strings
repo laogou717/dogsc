@@ -3774,3 +3774,7 @@
 "定位 App" = "Find App";
 "无填充" = "No Fill";
 "还原模板颜色" = "Restore Template Color";
+"恢复开头 %@ 秒" = "Restore %@ s at start";
+"恢复结尾 %@ 秒" = "Restore %@ s at end";
+"合并切口" = "Join cut";
+"恢复 %@ 秒" = "Restore %@ s";

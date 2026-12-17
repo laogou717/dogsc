@@ -1404,7 +1404,7 @@ extension EditorTimelineView {
         // tree only needs a new layout when the gesture comes to rest.
         let document = scrollView.documentView as? NativeTimelineDocument
         let shouldProject = document != nil && !isLayoutTransitioning && !hasTransientTimelineGesture
-            && !timelineMediaDragActive && !isRestoreCutMode && !showsCameraSyncTimeline
+            && !timelineMediaDragActive && !showsCameraSyncTimeline
             && !motionGroupFolded && timelineDuration > 0 && !primaryDisplaySegments.isEmpty
         // Commit the overview, slider, content and cursor in a single frame.
         if shouldProject {

@@ -241,41 +241,30 @@ enum EditorPrimaryTimelinePresentation {
         )
     }
 
-    static func segmentJunctions(from map: TimelineMap) -> [EditorTimelineSegmentJunction] {
-        guard map.segments.count > 1 else { return [] }
-        return map.segments.indices.dropFirst().compactMap { junction(before: $0, in: map) }
+    static func segmentJunctions(
+        from map: TimelineMap, audio: [UUID: PrimarySegmentAudioOverrides]
+    ) -> [EditorTimelineSegmentJunction] {
+        map.segments.indices.dropFirst().compactMap { junction(before: $0, in: map, audio: audio) }
     }
 
-    /// The inspector needs only the two boundaries touching its selected clip.
-    static func junction(before index: Int, in map: TimelineMap) -> EditorTimelineSegmentJunction? {
+    /// A hole between recordings of the same source can be restored even
+    /// when either neighbour has since been graded, cropped or retimed.
+    static func junction(
+        before index: Int, in map: TimelineMap, audio: [UUID: PrimarySegmentAudioOverrides] = [:]
+    ) -> EditorTimelineSegmentJunction? {
         guard index > 0, index < map.segments.count else { return nil }
         let previous = map.segments[index - 1], next = map.segments[index]
-        guard previous.sourceID == next.sourceID else { return nil }
-        // A reversed/reordered seam is a real edit boundary but cannot be
-        // merged or filled with a forward source interval.
-        guard next.sourceStart >= previous.sourceEnd - 1.0 / 120_000.0 else {
+        let gap = next.sourceStart - previous.sourceEnd
+        let restores = gap > 1.0 / 120_000.0 && previous.media == nil && next.media == nil
+            && previous.sourceID == next.sourceID
+        guard restores || ProjectTimelineEditing.primaryMergeIssue(previous, next, audio: audio) == nil else {
             return nil
-        }
-        // A seam beside an inserted video is a plain cut: nothing of the
-        // recording can be restored or merged there.
-        if previous.media != nil || next.media != nil {
-            // Only two pieces of the same inserted video with identical
-            // media settings and crop can be rejoined.
-            guard previous.media == next.media,
-                  previous.crop == next.crop,
-                  abs(next.sourceStart - previous.sourceEnd) <= 1.0 / 120_000.0 else { return nil }
-            return EditorTimelineSegmentJunction(
-                previousSegmentID: previous.id,
-                nextSegmentID: next.id,
-                outputTime: previous.outputEnd,
-                removedDuration: 0
-            )
         }
         return EditorTimelineSegmentJunction(
             previousSegmentID: previous.id,
             nextSegmentID: next.id,
             outputTime: previous.outputEnd,
-            removedDuration: max(next.sourceStart - previous.sourceEnd, 0)
+            removedDuration: restores ? gap : 0
         )
     }
 

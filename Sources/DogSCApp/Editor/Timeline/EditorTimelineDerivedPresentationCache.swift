@@ -294,9 +294,8 @@ final class EditorTimelineDerivedPresentationCache {
     private var cameraMotionClips: [EditorMotionTimelineClip] = []
     private var cameraMotionClipIndicesByID: [UUID: Int] = [:]
     private var primaryJunctionMap: TimelineMap?
+    private var junctionAudio: [UUID: PrimarySegmentAudioOverrides] = [:]
     private var primaryJunctions: [EditorTimelineSegmentJunction] = []
-    private var primaryLeadingGap: EditorTimelineLeadingGap?
-    private var primaryTrailingGap: EditorTimelineTrailingGap?
     private var syncAnchorsInput: [MediaSyncAnchor]?
     private var syncCurve = MediaSyncAnchorCurve([])
     private var syncDisplayRange: TimeInterval = 0.118
@@ -441,19 +440,13 @@ final class EditorTimelineDerivedPresentationCache {
         id.flatMap { cameraMotionClipIndicesByID[$0] }
     }
 
-    func segmentJunctions(for map: TimelineMap) -> [EditorTimelineSegmentJunction] {
-        preparePrimaryJunctions(for: map)
+    func segmentJunctions(for map: TimelineMap, audio: [UUID: PrimarySegmentAudioOverrides]) -> [EditorTimelineSegmentJunction] {
+        if primaryJunctionMap != map || junctionAudio != audio {
+            primaryJunctionMap = map
+            junctionAudio = audio
+            primaryJunctions = EditorPrimaryTimelinePresentation.segmentJunctions(from: map, audio: audio)
+        }
         return primaryJunctions
-    }
-
-    func leadingGap(for map: TimelineMap) -> EditorTimelineLeadingGap? {
-        preparePrimaryJunctions(for: map)
-        return primaryLeadingGap
-    }
-
-    func trailingGap(for map: TimelineMap) -> EditorTimelineTrailingGap? {
-        preparePrimaryJunctions(for: map)
-        return primaryTrailingGap
     }
 
     func cameraSyncCurve(for anchors: [MediaSyncAnchor]) -> MediaSyncAnchorCurve {
@@ -511,13 +504,6 @@ final class EditorTimelineDerivedPresentationCache {
         return samples
     }
 
-    private func preparePrimaryJunctions(for map: TimelineMap) {
-        guard primaryJunctionMap != map else { return }
-        primaryJunctionMap = map
-        primaryJunctions = EditorPrimaryTimelinePresentation.segmentJunctions(from: map)
-        primaryLeadingGap = EditorPrimaryTimelinePresentation.leadingGap(from: map)
-        primaryTrailingGap = EditorPrimaryTimelinePresentation.trailingGap(from: map)
-    }
 
     private func prepareCameraSyncPresentation(for anchors: [MediaSyncAnchor]) {
         guard syncAnchorsInput != anchors else { return }

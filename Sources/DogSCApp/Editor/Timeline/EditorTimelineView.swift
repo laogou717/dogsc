@@ -808,7 +808,6 @@ struct EditorTimelineView: View {
         get { interactionMotion.retime }
         nonmutating set { interactionMotion.retime = newValue }
     }
-    @State var isRestoreCutMode = false
     /// 选择 (A) / 切割 (B).
     @State var timelineTool: EditorTimelineTool = .select
     @State var toolKeyMonitor: Any?
@@ -816,8 +815,8 @@ struct EditorTimelineView: View {
     @AppStorage("editor.timeline.collapsedGroups") var collapsedTimelineGroupsRaw = "effects"
     /// "还有 N 层 · 展开" was clicked: show every picture layer.
     @State var showsAllOverlayLayers = false
-    /// Hovered cut seam on the main track (shows "剪掉 1.2 秒 · 点击合并").
-    @State var hoveredSeamID: UUID?
+    /// A mergeable cut or a restorable source interval under the pointer.
+    @State var hoveredCut: TimelineCutAction?
     @State var usesWaveformClips: Bool
     @Namespace var displayModeSelection
     /// 时间轴悬浮预览轴开关（Skimming）：默认关闭，主动开启后按悬浮位置预览。
@@ -1211,6 +1210,15 @@ struct EditorTimelineView: View {
                         .padding(.leading, presentedLabelWidth)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
+                }
+                .overlay(alignment: .topLeading) {
+                    // Keep the button above the independently composited playhead.
+                    EditorTimelineLaneContent {
+                        if hoveredCut != nil {
+                            primaryCutTip(width: primaryInteractionWidth, duration: duration)
+                                .offset(x: presentedLabelWidth)
+                        }
+                    }
                 }
                 .overlay(alignment: .topLeading) {
                     EditorTimelineLaneContent {

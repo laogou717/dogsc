@@ -624,6 +624,40 @@ public enum ProjectTimelineEditing {
         return result
     }
 
+    /// Given two neighbours from a resolved timeline, predict exactly the
+    /// same refusal that a merge would produce without performing the edit.
+    public static func primaryMergeIssue(
+        _ previous: ResolvedRecordingSegment,
+        _ next: ResolvedRecordingSegment,
+        audio: [UUID: PrimarySegmentAudioOverrides]
+    ) -> ProjectTimelineEditingError? {
+        guard previous.sourceID == next.sourceID else {
+            return .cannotMergeDifferentSources(previous: previous.id, next: next.id)
+        }
+        guard previous.media == next.media,
+              abs(next.sourceStart - previous.sourceEnd) <= epsilon else {
+            return .cannotMergeDeletedGap(
+                previous: previous.id,
+                next: next.id
+            )
+        }
+        guard abs(next.playbackRate - previous.playbackRate) <= epsilon else {
+            return .cannotMergeDifferentPlaybackRates(
+                previous: previous.id,
+                next: next.id
+            )
+        }
+        guard previous.sceneStyle == next.sceneStyle,
+              previous.crop == next.crop else {
+            return .cannotMergeDifferentSceneStyles
+        }
+        guard audio[previous.id, default: PrimarySegmentAudioOverrides()]
+            == audio[next.id, default: PrimarySegmentAudioOverrides()] else {
+            return .cannotMergeDifferentAudioOverrides(previous: previous.id, next: next.id)
+        }
+        return nil
+    }
+
     /// CUT-002: remove a structural split between two source-contiguous
     /// segments. Output time and every timed effect stay unchanged because no
     /// media interval is inserted or removed.
@@ -646,37 +680,8 @@ public enum ProjectTimelineEditing {
         }
         let previous = map.segments[previousIndex]
         let next = map.segments[previousIndex + 1]
-        guard previous.sourceID == next.sourceID else {
-            throw ProjectTimelineEditingError.cannotMergeDifferentSources(previous: previousSegmentID, next: nextSegmentID)
-        }
-        guard previous.media == next.media,
-              abs(next.sourceStart - previous.sourceEnd) <= epsilon else {
-            throw ProjectTimelineEditingError.cannotMergeDeletedGap(
-                previous: previousSegmentID,
-                next: nextSegmentID
-            )
-        }
-        guard abs(next.playbackRate - previous.playbackRate) <= epsilon else {
-            throw ProjectTimelineEditingError.cannotMergeDifferentPlaybackRates(
-                previous: previousSegmentID,
-                next: nextSegmentID
-            )
-        }
-        guard previous.sceneStyle == next.sceneStyle,
-              previous.crop == next.crop else {
-            throw ProjectTimelineEditingError.cannotMergeDifferentSceneStyles
-        }
-        guard primarySegmentAudioOverrides(
-            in: timeline,
-            segmentID: previousSegmentID
-        ) == primarySegmentAudioOverrides(
-            in: timeline,
-            segmentID: nextSegmentID
-        ) else {
-            throw ProjectTimelineEditingError.cannotMergeDifferentAudioOverrides(
-                previous: previousSegmentID,
-                next: nextSegmentID
-            )
+        if let issue = primaryMergeIssue(previous, next, audio: timeline.primarySegmentAudioOverrides) {
+            throw issue
         }
 
         var segments = map.segments.map(Self.authoredSegment)

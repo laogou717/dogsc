@@ -541,9 +541,9 @@ extension EditorTimelineView {
                     scrollView: timelineScrollView,
                     duration: duration,
                     canvasHeight: timelineCanvasHeight,
-                    badgeY: isRestoreCutMode ? 2 : timelineRulerHeight - 22,
+                    badgeY: timelineRulerHeight - 22,
                     isEnabled: gestureOwnership.activeIntent == nil
-                        && draggedPrimarySegmentID == nil && isHoverPreviewEnabled
+                        && hoveredCut == nil && draggedPrimarySegmentID == nil && isHoverPreviewEnabled
                 )
             }
             .frame(width: width, height: timelineDocumentHeight)
@@ -552,9 +552,6 @@ extension EditorTimelineView {
             .zIndex(10)
 
             EditorTimelineLaneContent { magneticGuide(width: width, duration: duration) }
-
-            primarySeamMergeTip(width: width, duration: duration)
-                .zIndex(32)
 
             timelineToolOverlay(width: width, duration: duration)
 
@@ -629,34 +626,6 @@ extension EditorTimelineView {
             .frame(width: max(preparedRange.upperBound - preparedRange.lowerBound, 1), height: timelineRulerHeight)
             .offset(x: preparedRange.lowerBound)
             .allowsHitTesting(false)
-            if isRestoreCutMode && gestureOwnership.primaryEdgeID == nil && primaryReorderDraft == nil {
-                let junctions = primarySegmentJunctions
-                let visibleJunctionIndices = EditorTimelineViewportPresentation
-                    .visiblePointIndices(
-                        in: junctions,
-                        timeRange: visibleTimeRange,
-                        time: \.outputTime
-                    )
-                ForEach(visibleJunctionIndices, id: \.self) { index in
-                    let junction = junctions[index]
-                    let junctionX = CGFloat(
-                        junction.outputTime / max(duration, 0.001)
-                    ) * width
-                    segmentJunctionAction(junction)
-                        .offset(
-                            x: min(max(junctionX - 11, 0), max(width - 22, 0)),
-                            y: timelineRulerHeight - 22
-                        )
-                }
-                if let leadingGap = primaryLeadingGap {
-                    leadingGapAction(leadingGap)
-                        .offset(x: 0, y: timelineRulerHeight - 22)
-                }
-                if let trailingGap = primaryTrailingGap {
-                    trailingGapAction(trailingGap)
-                        .offset(x: max(width - 22, 0), y: timelineRulerHeight - 22)
-                }
-            }
             if let cutX {
                 TimelineGlyph(kind: .cut, size: 16)
                     .font(.appUI(size: 10, weight: .bold))
@@ -713,6 +682,7 @@ extension EditorTimelineView {
     }
 
     func updateTimelineVisibleDocumentRange(from scrollView: NSScrollView) {
+        if hoveredCut != nil { hoveredCut = nil }
         if let document = scrollView.documentView as? NativeTimelineDocument, document.isProjecting {
             document.presentProjection()
             return

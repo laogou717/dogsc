@@ -76,7 +76,7 @@ extension EditorTimelineView {
 
     @ViewBuilder func recordingMarkerRuler(width: CGFloat, duration: TimeInterval,
                                            visibleRange: ClosedRange<TimeInterval>) -> some View {
-        if !isRestoreCutMode && gestureOwnership.primaryEdgeID == nil && primaryReorderDraft == nil {
+        if gestureOwnership.primaryEdgeID == nil && primaryReorderDraft == nil {
             let markers = recordingMarkers
             let indices = EditorTimelineViewportPresentation.visiblePointIndices(
                 in: markers, timeRange: visibleRange, time: \.outputTime)
