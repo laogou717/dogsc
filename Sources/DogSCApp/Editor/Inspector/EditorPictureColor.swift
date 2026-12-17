@@ -1,0 +1,48 @@
+import RecorderCore
+import SwiftUI
+
+extension EditorInspectorView {
+    func pictureColorSection(scope: String?) -> some View {
+        let value = canvasBinding(\.pictureColor, actionName: "调整画面色彩")
+        let look = Binding<PictureColor.Look>(
+            get: { value.wrappedValue.look },
+            set: { next in
+                guard next != value.wrappedValue.look else { return }
+                value.wrappedValue.look = next
+            }
+        )
+        return EditorInspectorSection("画面色彩", icon: .halfCircle, detail: scope) {
+            EditorSegmentedControl(
+                options: PictureColor.Look.allCases,
+                title: { choice in
+                    switch choice {
+                    case .natural: "标准"
+                    case .vivid: "鲜明"
+                    case .monochrome: "黑白"
+                    }
+                },
+                selection: look
+            )
+            .accessibilityIdentifier("editor.picture.look")
+            if look.wrappedValue != .monochrome {
+                sliderRow("饱和度", value: canvasBinding(\.pictureColor.saturation, actionName: "调整饱和度"),
+                          range: 0...1.8, interactionScope: .canvas, format: .percent, showsCanvasValue: true)
+            }
+            if !value.wrappedValue.isNeutral {
+                Button { value.wrappedValue = PictureColor() } label: {
+                    HStack(spacing: 5) {
+                        AppLineIcon(kind: .refresh, size: 13)
+                        Text(appLocalized("恢复原色")).font(.appUI(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(EditorTheme.bodyText)
+                    .padding(.horizontal, 5)
+                    .frame(height: 24)
+                }
+                .buttonStyle(.editorToolbarPress)
+                .accessibilityIdentifier("editor.picture.reset")
+                .transition(.opacity)
+            }
+        }
+        .animation(SpringMotion.wash, value: value.wrappedValue.isNeutral)
+    }
+}

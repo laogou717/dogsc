@@ -479,6 +479,7 @@ struct EditorInspectorView: View, Equatable {
                 screenSurfaceSliders
                 links([.layout, .mockup])
             }
+            pictureColorSection(scope: localScope)
             EditorInspectorSection("录制与运镜", icon: .lens, detail: localScope) {
                 links([.cursor, .camera, .motion])
             }

@@ -52,7 +52,8 @@ extension ProjectValidationError: LocalizedError {
 /// value the user authored.
 public enum ProjectValidator {
     public static func validate(_ style: CanvasStyle) throws {
-        guard finite(style.padding, in: 0...1_000),
+        guard style.pictureColor.isValid,
+              finite(style.padding, in: 0...1_000),
               finite(style.contentScale, in: 0.05...8),
               finite(style.contentPosition.x, in: 0...1),
               finite(style.contentPosition.y, in: 0...1),

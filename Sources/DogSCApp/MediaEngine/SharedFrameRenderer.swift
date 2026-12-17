@@ -111,6 +111,9 @@ enum SharedFrameRenderer {
                 resources.screen = black
             }
         }
+        // Resolve a still or motion replacement first. This also supplies
+        // the correct colour to mosaics sampled from the primary picture.
+        resources.screen = graded(resources.screen, with: scene.screen.pictureColor)
         // Insert an attached camera next to its owner in the mixed visual stack.
         // A higher title or video can still cover it, and a lower video cannot
         // fill the aperture between a template and its camera.
@@ -886,6 +889,28 @@ enum SharedFrameRenderer {
         )
     }
 
+    /// Remain on the same lazy Core Image graph as the screen transform.
+    /// Unadjusted footage bypasses the filter, including HDR originals.
+    nonisolated static func graded(_ source: CIImage, with color: PictureColor) -> CIImage {
+        guard !color.isNeutral, color.isValid else { return source }
+        let saturation: Double
+        let contrast: Double
+        switch color.look {
+        case .natural:
+            saturation = color.saturation
+            contrast = 1
+        case .vivid:
+            saturation = color.saturation * 1.25
+            contrast = 1.08
+        case .monochrome:
+            saturation = 0
+            contrast = 1.18
+        }
+        return source.applyingFilter("CIColorControls", parameters: [
+            kCIInputSaturationKey: saturation, kCIInputContrastKey: contrast
+        ])
+    }
+
     private nonisolated static func renderCamera(
         source: CIImage,
         scene: FrameCameraScene,
@@ -955,7 +980,8 @@ enum SharedFrameRenderer {
             cameraLayer = border.composited(over: cameraLayer)
         }
 
-        let normalizedSource = normalized(CameraBeautyRenderer.apply(to: source, settings: scene.beauty, tracking: tracking))
+        let retouched = CameraBeautyRenderer.apply(to: source, settings: scene.beauty, tracking: tracking)
+        let normalizedSource = normalized(graded(retouched, with: scene.pictureColor))
         guard let fill = scene.contentFill ?? CameraContentFill.layout(
             sourceWidth: normalizedSource.extent.width,
             sourceHeight: normalizedSource.extent.height,

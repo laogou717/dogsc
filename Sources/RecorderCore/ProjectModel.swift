@@ -768,7 +768,27 @@ public struct NormalizedCrop: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// A look belongs to the scene's primary picture. Other artwork, the
+/// pointer and a talking-head inset keep their own colours.
+public struct PictureColor: Codable, Equatable, Sendable {
+    public enum Look: String, Codable, CaseIterable, Sendable {
+        case natural, vivid, monochrome
+    }
+
+    public var look: Look
+    public var saturation: Double
+
+    public init(look: Look = .natural, saturation: Double = 1) {
+        self.look = look
+        self.saturation = saturation
+    }
+
+    public var isNeutral: Bool { look == .natural && saturation == 1 }
+    public var isValid: Bool { saturation.isFinite && (0...1.8).contains(saturation) }
+}
+
 public struct CanvasStyle: Codable, Equatable, Sendable {
+    public var pictureColor = PictureColor()
     public var aspectRatio: CanvasAspectRatio
     public var customAspectRatio: CanvasCustomAspectRatio
     public var backgroundSource: BackgroundSource
@@ -876,6 +896,7 @@ public struct CanvasStyle: Codable, Equatable, Sendable {
         case screenFrameTitle
         case screenFrameBrowserAddress
         case patternScale
+        case pictureColor
         case patternOpacity
     }
 
@@ -932,6 +953,7 @@ public struct CanvasStyle: Codable, Equatable, Sendable {
             String.self,
             forKey: .screenFrameBrowserAddress
         ) ?? "").prefix(240))
+        pictureColor = try container.decodeIfPresent(PictureColor.self, forKey: .pictureColor) ?? PictureColor()
         patternScale = min(max(
             try container.decodeIfPresent(Double.self, forKey: .patternScale) ?? 1,
             0.4
@@ -970,6 +992,9 @@ public struct CanvasStyle: Codable, Equatable, Sendable {
         )
         try container.encode(screenFrameTitle, forKey: .screenFrameTitle)
         try container.encode(screenFrameBrowserAddress, forKey: .screenFrameBrowserAddress)
+        // Keep existing projects and their cache keys byte-for-byte
+        // compatible when the editor has not changed the picture.
+        if !pictureColor.isNeutral { try container.encode(pictureColor, forKey: .pictureColor) }
         try container.encode(patternScale, forKey: .patternScale)
         try container.encode(patternOpacity, forKey: .patternOpacity)
     }

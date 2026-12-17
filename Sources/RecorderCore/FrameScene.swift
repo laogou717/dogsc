@@ -200,6 +200,7 @@ public struct FrameMosaicScene: Equatable, Sendable {
 }
 
 public struct FrameScreenScene: Equatable, Sendable {
+    public var pictureColor = PictureColor()
     public var sourceCrop: NormalizedCrop
     public var baseRect: CompositionRect
     public var finalRect: CompositionRect
@@ -266,6 +267,7 @@ public struct FrameScreenScene: Equatable, Sendable {
 }
 
 public struct FrameCameraScene: Equatable, Sendable {
+    public var pictureColor = PictureColor()
     /// The video immediately beneath this camera inset in paint order.
     public var insetVideoID: UUID?
     /// A normally foreground camera sits just below this video, still above
@@ -1050,6 +1052,9 @@ public enum FrameSceneEvaluator {
             .sorted(by: MotionCameraSlot.layerOrder)
         var animations = activeAnimations.map { FrameAnimationScene(clip: $0, at: animationTime($0)) }
         let cameraOnly = insertedMedia == nil && (activeSource?.capture.source ?? project.capture.source) == .cameraOnly
+        // A camera-only take has no screen plane. Resolve the primary
+        // plane once here for scrubbing, playback and both export paths.
+        if !cameraOnly { screen.pictureColor = project.canvas.pictureColor }
         let cameraIsFullscreen = geometry.camera.map {
             abs($0.rect.x) < 0.001 && abs($0.rect.y) < 0.001
                 && abs($0.rect.width - width) < 0.001 && abs($0.rect.height - height) < 0.001
@@ -1206,6 +1211,7 @@ public enum FrameSceneEvaluator {
                 usesCircularCorners: cameraHost?.cameraSlot?.aboveGraphics == false,
                 sourceFocus: sourceFocus, contentScale: placement.contentScale
             )
+            if cameraOnly { frame.pictureColor = project.canvas.pictureColor }
             frame.insetVideoID = insetVideo?.id
             frame.coveringVideoID = coveringVideo?.id
             return frame
