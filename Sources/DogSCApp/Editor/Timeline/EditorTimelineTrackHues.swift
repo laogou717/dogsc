@@ -65,9 +65,7 @@ enum EditorTimelineTool: Equatable {
 enum EditorTimelineScissorsCursor {
     /// The pointer turns into scissors while the Cut tool is active.
     static let cursor: NSCursor = {
-        let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
-        guard let symbol = NSImage(systemSymbolName: "scissors", accessibilityDescription: nil)?
-            .withSymbolConfiguration(configuration) else { return .crosshair }
+        guard let symbol = EditorSymbolImage.image(.scissors, size: 16) else { return .crosshair }
         let size = NSSize(width: 22, height: 22)
         let image = NSImage(size: size, flipped: false) { rect in
             // Match the editor's selection and cut-guide accent.

@@ -381,7 +381,7 @@ struct EditorMediaLibrary: View, Equatable {
                 HStack(spacing: 6) {
                     searchField
                     Button { createFolder(items: []) } label: {
-                        Image(systemName: "folder.badge.plus").font(.system(size: 14))
+                        AppLineIcon(kind: .folderAdd, size: 16)
                             .foregroundStyle(EditorTheme.secondaryText)
                             .frame(width: 28, height: 28).contentShape(Rectangle())
                     }
@@ -871,7 +871,7 @@ struct EditorMediaLibrary: View, Equatable {
                 receive($0, destination: nil)
             }
             HStack(spacing: 6) {
-                Image(systemName: "folder.fill").foregroundStyle(EditorTheme.accent)
+                AppLineIcon(kind: .folder, size: 16).foregroundStyle(EditorTheme.accent)
                 if editingFolderID == folder.id {
                     FolderNameField(folder: folder) { finishRename(folder, name: $0) }
                 } else {
@@ -887,7 +887,7 @@ struct EditorMediaLibrary: View, Equatable {
                 }
             }
             Menu { folderMenu(folder) } label: {
-                Image(systemName: "ellipsis").frame(width: 24, height: 24)
+                AppLineIcon(kind: .ellipsis, size: 16).frame(width: 24, height: 24)
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .accessibilityLabel(appLocalized("文件夹选项"))

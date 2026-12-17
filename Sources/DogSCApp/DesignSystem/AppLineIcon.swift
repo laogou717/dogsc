@@ -6,8 +6,10 @@ import SwiftUI
 /// stop are solid. The line weight stays the same at every size.
 struct AppLineIcon: View {
     enum Kind: Equatable {
-        case settings, sliders, record, shield, info, appearance, sun, moon, globe
+        case settings, sliders, mirror, record, shield, info, appearance, sun, moon, globe
         case shapeCircle, shapeRounded, shapeWide
+        case smallerType, largerType, microphoneOff, folderAdd, storage, arrowDown, bold
+        case layerUp, layerDown, layerTop, layerBottom, lightning, lightningOff
         case bell, speaker, box, download, sparkle, display, window, microphone
         case cursor, camera, folder, check, checkCircle, warning, refresh
         case code, feedback, cup, external, chevron, person, close, arrowLeft
@@ -282,6 +284,10 @@ struct AppLineIcon: View {
                 box(3, 4, 14, 12); line([(3, 12.5), (17, 12.5)]); line([(7, 4), (7, 12.5)])
             case .lens:
                 circle(10, 10, 6.5); circle(10, 10, 2.5)
+            case .mirror:
+                line([(10, 2.5), (10, 17.5)])
+                closed([(7.2, 5), (2, 14.8), (7.2, 14.8)])
+                closed([(12.8, 5), (18, 14.8), (12.8, 14.8)])
             case .eyedropper:
                 line([(12.5, 3.5), (16.5, 7.5)]); closed([(11, 5), (15, 9), (8, 16), (4, 16), (4, 12)])
             case .note:
@@ -291,21 +297,26 @@ struct AppLineIcon: View {
             case .presets:
                 box(3.5, 4, 5.5, 5.5, 1.5); box(11, 4, 5.5, 5.5, 1.5); box(3.5, 11.5, 13, 4.5, 1.5)
 
-            case .folder:
+            case .folder, .folderAdd:
                 p.move(to: pt(3, 6.5)); p.addQuadCurve(to: pt(4.5, 5), control: pt(3, 5)); p.addLine(to: pt(7.7, 5))
                 p.addLine(to: pt(9.3, 6.8)); p.addLine(to: pt(15.5, 6.8)); p.addQuadCurve(to: pt(17, 8.3), control: pt(17, 6.8))
                 p.addLine(to: pt(17, 14.5)); p.addQuadCurve(to: pt(15.5, 16), control: pt(17, 16)); p.addLine(to: pt(4.5, 16))
                 p.addQuadCurve(to: pt(3, 14.5), control: pt(3, 16)); p.closeSubpath()
+                if kind == .folderAdd {
+                    line([(7.5, 11.5), (12.5, 11.5)])
+                    line([(10, 9), (10, 14)])
+                }
 
             // MARK: Capture and devices
             case .display:
                 box(2.5, 4, 15, 10); line([(10, 14), (10, 16.5)]); line([(7, 16.5), (13, 16.5)])
             case .window:
                 box(3, 4, 14, 12); line([(3, 7.5), (17, 7.5)]); dot(5.5, 5.8); dot(7.5, 5.8)
-            case .microphone:
+            case .microphone, .microphoneOff:
                 box(7.5, 3, 5, 9, 2.5)
                 p.move(to: pt(5, 10)); p.addArc(center: pt(10, 10), radius: 5, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: true)
                 line([(10, 15), (10, 17)])
+                if kind == .microphoneOff { line([(3, 3), (17, 17)]) }
             case .camera:
                 box(2.5, 5, 11, 10); closed([(13.5, 9), (17.5, 6.5), (17.5, 13.5), (13.5, 11)])
             case .cameraOff:
@@ -345,6 +356,38 @@ struct AppLineIcon: View {
                 box(3, 4, 14, 12); closed([(8.5, 7.5), (12.5, 10), (8.5, 12.5)])
             case .text:
                 line([(5, 5.5), (5, 4), (15, 4), (15, 5.5)]); line([(10, 4), (10, 16)]); line([(8, 16), (12, 16)])
+            case .smallerType, .largerType:
+                line([(2.5, 6), (2.5, 4.5), (11.5, 4.5), (11.5, 6)])
+                line([(7, 4.5), (7, 15.5)])
+                line([(5.3, 15.5), (8.7, 15.5)])
+                line([(12, 12.5), (18, 12.5)])
+                if kind == .largerType { line([(15, 9.5), (15, 15.5)]) }
+            case .bold:
+                line([(6, 4), (6, 16), (11, 16)])
+                p.addCurve(to: pt(11, 9.5), control1: pt(15.8, 16), control2: pt(15.8, 9.5))
+                p.addLine(to: pt(6, 9.5))
+                p.move(to: pt(10.5, 9.5))
+                p.addCurve(to: pt(10.5, 4), control1: pt(14.6, 9.5), control2: pt(14.6, 4))
+                p.addLine(to: pt(6, 4))
+            case .arrowDown:
+                line([(10, 3), (10, 17)])
+                line([(4.5, 11.5), (10, 17), (15.5, 11.5)])
+            case .storage:
+                box(2.5, 10, 15, 5.5)
+                line([(2.8, 11), (5, 4.5), (15, 4.5), (17.2, 11)])
+                dot(14, 12.8)
+            case .lightning, .lightningOff:
+                closed([(11.4, 2), (4.6, 10.7), (9.4, 10.7), (8.4, 18), (15.5, 9.1), (10.7, 9.1)])
+                if kind == .lightningOff { line([(2.5, 2.5), (17.5, 17.5)]) }
+            case .layerUp, .layerDown, .layerTop, .layerBottom:
+                let up = kind == .layerUp || kind == .layerTop
+                let edge = kind == .layerTop || kind == .layerBottom
+                let end: CGFloat = edge ? 6.7 : 4.5
+                let top = up ? end : 20 - end
+                let back = up ? top + 4.3 : top - 4.3
+                line([(5.5, back), (10, top), (14.5, back)])
+                line([(10, top), (10, up ? 16 : 4)])
+                if edge { line([(4, up ? 3 : 17), (16, up ? 3 : 17)]) }
             case .subtitle:
                 box(2.5, 4.5, 15, 11); line([(6, 11.5), (10, 11.5)]); line([(12, 11.5), (14, 11.5)]); line([(6, 8.5), (14, 8.5)])
             case .shape:
@@ -446,9 +489,9 @@ struct AppLineIcon: View {
                     box(7.3, 7.6, 1.7, 4.8, 0.75)
                     box(11.0, 7.6, 1.7, 4.8, 0.75)
                 }
-            case .microphone:
+            case .microphone, .microphoneOff:
                 if face { box(7.5, 3, 5, 9, 2.5) }
-            case .folder:
+            case .folder, .folderAdd:
                 if face { box(3, 6.8, 14, 9.2, 1.5) }
             case .trash:
                 if face { poly([(5.5, 6), (6.2, 15.5), (13.8, 15.5), (14.5, 6)]) }
@@ -548,6 +591,8 @@ struct AppLineIcon: View {
                 if face { box(3, 12.5, 14, 3.5, 1.5) }
             case .lens:
                 if face { circle(10, 10, 6.5) } else { circle(10, 10, 1.2) }
+            case .mirror:
+                if face { poly([(12.8, 5), (18, 14.8), (12.8, 14.8)]) }
             case .eyedropper:
                 if face { poly([(11, 5), (15, 9), (8, 16), (4, 16), (4, 12)]) }
             case .pencil:

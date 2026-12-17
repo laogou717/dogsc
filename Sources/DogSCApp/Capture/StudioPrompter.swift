@@ -186,7 +186,7 @@ struct StudioPrompter: View {
 
     private func control(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 12, weight: .medium))
+            EditorSymbol(symbol, size: 14)
                 .frame(width: 24, height: 24).contentShape(Rectangle())
         }
         .buttonStyle(.plain).help(appLocalized(label)).accessibilityLabel(appLocalized(label))
@@ -229,7 +229,7 @@ struct StudioPrompter: View {
             EditorActionMenu(title: "提词设置", items: [
                 .action("偏离稿件时提示", isOn: warnsOffScript) { warnsOffScript.toggle() }
             ], arrowEdge: .top) {
-                Image(systemName: "slider.horizontal.3").frame(width: 24, height: 28)
+                AppLineIcon(kind: .sliders, size: 15).frame(width: 24, height: 28)
             }
             Text(appLocalized("显示行数")).font(.appUI(size: 12, weight: .medium))
             EditorSegmentedControl(options: [1, 2, 3], title: { String($0) }, selection: $store.lineCount)

@@ -76,7 +76,7 @@ final class CameraStudioWindowController: NSWindowController, NSWindowDelegate {
 
     init(model: AppModel, screen: NSScreen?) {
         self.model = model
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 405 + 128),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 405 + CameraStudioView.headerHeight + CameraStudioView.footerHeight),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         super.init(window: window)
@@ -134,8 +134,8 @@ final class CameraStudioWindowController: NSWindowController, NSWindowDelegate {
 }
 
 private struct CameraStudioView: View {
-    static let headerHeight: CGFloat = 58
-    static let footerHeight: CGFloat = 70
+    static let headerHeight: CGFloat = 48
+    static let footerHeight: CGFloat = 62
     @ObservedObject var model: AppModel
     @State private var settingsOpen = false
     @State private var pendingTakeAction: AppDialog?
@@ -152,28 +152,29 @@ private struct CameraStudioView: View {
 
     private func studio(width: CGFloat) -> some View {
         VStack(spacing: 0) {
-            VStack(spacing: 3) {
-                Text(appLocalized("摄像头录制")).font(.appUI(size: 16, weight: .semibold))
-                EditorActionMenu(title: "摄像头", items: model.availableCameras.map { device in
-                    .action(device.name, isOn: device.id == model.configuration.cameraDeviceID) {
-                        if model.phase == .setup, model.configuration.cameraDeviceID != device.id { model.selectCamera(device) }
+            HStack(spacing: 3) {
+                Color.clear.frame(width: 74)
+                Spacer(minLength: 0)
+                if recording {
+                    HStack(spacing: 8) {
+                        RecorderTakeIndicator(state: model.isRecordingPaused ? .paused : .live)
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            let seconds = Int(model.elapsedRecordingTime(at: context.date))
+                            Text(String(format: "%02d:%02d", seconds / 60, seconds % 60)).monospacedDigit()
+                        }
+                        .font(.appUI(size: 15, weight: .semibold))
                     }
-                }) {
-                    HStack(spacing: 6) {
-                        Text(model.configuration.cameraDeviceName ?? appLocalized("选择摄像头"))
-                            .lineLimit(1).truncationMode(.middle)
-                        Image(systemName: "chevron.down").font(.caption2)
-                    }
-                    .font(.appUI(size: 12, weight: .medium)).foregroundStyle(RecorderStyle.muted)
-                    .padding(.horizontal, 8).frame(height: 22)
+                } else {
+                    cameraChoice
                 }
-                .accessibilityValue(model.configuration.cameraDeviceName ?? "")
-                .disabled(model.phase != .setup || model.availableCameras.isEmpty)
+                Spacer(minLength: 0)
+                HStack(spacing: 4) {
+                    prompterButton
+                    EditorAppearanceToggleButton()
+                }
+                .frame(width: 74)
             }
-            .frame(maxWidth: .infinity).frame(height: Self.headerHeight)
-            .overlay(alignment: .trailing) {
-                if width < 480 { prompterButton.padding(.trailing, 12) }
-            }
+            .padding(.horizontal, 10).frame(height: Self.headerHeight)
             ZStack {
                 Color.black
                 RecorderCameraPreview(sink: model.studioCameraFrameSink, mirrored: model.recordingCameraMirrored)
@@ -184,7 +185,11 @@ private struct CameraStudioView: View {
                     if model.configuration.recordsCamera {
                         ProgressView().controlSize(.small).colorScheme(.dark)
                     } else {
-                        Label(appLocalized("未发现设备"), systemImage: "video.slash").foregroundStyle(.white)
+                        VStack(spacing: 10) {
+                            RecorderGlyph(.camera, 24, muted: true)
+                            Text(appLocalized("未发现设备")).font(.appUI(size: 13, weight: .medium))
+                        }
+                        .foregroundStyle(.white.opacity(0.8))
                     }
                 }
             }
@@ -198,72 +203,87 @@ private struct CameraStudioView: View {
                     presented: $prompterOpen)
             }
             .coordinateSpace(name: "studio.preview")
-            ZStack {
-                HStack {
-                    microphoneControls
-                    Spacer()
-                    if width >= 480 { prompterButton }
-                    if model.phase == .setup {
-                        Button { model.recordingCameraMirrored.toggle() } label: {
-                            Image(systemName: "flip.horizontal")
-                                .foregroundStyle(model.recordingCameraMirrored ? RecorderStyle.positiveInk : RecorderStyle.ink)
+            HStack(spacing: 0) {
+                if busy {
+                    RecorderTakeIndicator(state: model.phase == .preparing ? .preparing : .finishing)
+                    Text(model.recorderTransitionStage.title)
+                        .font(.appUI(size: 13, weight: .medium)).padding(.leading, 10)
+                } else {
+                    microphoneControls.frame(width: 78, alignment: .leading)
+                    Spacer(minLength: 6)
+                    if recording {
+                        Button { model.toggleRecordingPause() } label: {
+                            RecorderGlyph(model.isRecordingPaused ? .play : .pause, 16)
                                 .frame(width: 32, height: 32)
                         }
                         .buttonStyle(EditorToolbarPressButtonStyle())
                         .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 8))
-                        .help(appLocalized("镜像画面")).accessibilityLabel(appLocalized("镜像画面"))
-                        .accessibilityAddTraits(model.recordingCameraMirrored ? .isSelected : [])
-                        settingsButton
-                    } else if recording {
-                        takeButton(.restart)
-                        takeButton(.discard)
+                        .disabled(model.isPauseTransitioning)
+                        .accessibilityLabel(appLocalized(model.isRecordingPaused ? "继续录制" : "暂停录制"))
+                        .help(appLocalized(model.isRecordingPaused ? "继续录制" : "暂停录制"))
+                        .padding(.trailing, 10)
                     }
-                }
-                if busy {
-                    HStack { ProgressView().controlSize(.small); Text(model.recorderTransitionStage.title) }
-                } else {
-                    HStack(spacing: 10) {
-                        if recording {
-                            Button { model.toggleRecordingPause() } label: {
-                                Image(systemName: model.isRecordingPaused ? "play.fill" : "pause.fill")
+                    Button {
+                        if recording { model.stopRecording() } else { model.startRecording() }
+                    } label: {
+                        RecorderTakeKey(stopping: recording)
+                    }
+                    .buttonStyle(RecorderPlainPressButtonStyle())
+                    .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 12))
+                    .disabled(!recording && !ready)
+                    .opacity(recording || ready ? 1 : 0.5)
+                    .accessibilityLabel(appLocalized(recording ? "结束录制" : "开始录制"))
+                    .help(appLocalized(recording ? "结束录制" : "开始录制"))
+                    Spacer(minLength: 6)
+                    HStack(spacing: 6) {
+                        if model.phase == .setup {
+                            Button { model.recordingCameraMirrored.toggle() } label: {
+                                AppLineIcon(kind: .mirror, size: 17)
+                                    .foregroundStyle(model.recordingCameraMirrored ? RecorderStyle.positiveInk : RecorderStyle.ink)
+                                    .frame(width: 32, height: 32)
+                                    .background(model.recordingCameraMirrored ? RecorderStyle.selection : .clear,
+                                                in: RoundedRectangle(cornerRadius: 8))
                             }
                             .buttonStyle(EditorToolbarPressButtonStyle())
-                            .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 6))
-                            .disabled(model.isPauseTransitioning)
-                            .accessibilityLabel(appLocalized(model.isRecordingPaused ? "继续录制" : "暂停录制"))
+                            .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 8))
+                            .help(appLocalized("镜像画面")).accessibilityLabel(appLocalized("镜像画面"))
+                            .accessibilityAddTraits(model.recordingCameraMirrored ? .isSelected : [])
+                            settingsButton
+                        } else if recording {
+                            takeButton(.restart)
+                            takeButton(.discard)
                         }
-                        Button {
-                            if recording { model.stopRecording() } else { model.startRecording() }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: recording ? "stop.fill" : "circle.fill")
-                                if recording {
-                                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                                        let seconds = Int(model.elapsedRecordingTime(at: context.date))
-                                        Text(String(format: "%02d:%02d", seconds / 60, seconds % 60)).monospacedDigit()
-                                    }
-                                } else { Text(appLocalized("开始录制")) }
-                            }
-                            .font(.appUI(size: 15, weight: .semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 18).frame(height: 40)
-                            .background(RecorderStyle.recording, in: RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(RecorderPlainPressButtonStyle())
-                        .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 12), color: .white.opacity(0.85))
-                        .disabled(!recording && !ready)
-                        .opacity(recording || ready ? 1 : 0.5)
-                        .accessibilityLabel(appLocalized(recording ? "结束录制" : "开始录制"))
                     }
+                    .frame(width: 78, alignment: .trailing)
                 }
             }
-            .padding(.horizontal, 18).frame(height: Self.footerHeight)
+            .padding(.horizontal, width < 450 ? 12 : 18).frame(height: Self.footerHeight)
         }
         .background(RecorderStyle.base).foregroundStyle(RecorderStyle.ink)
     }
 
+    private var cameraChoice: some View {
+        EditorActionMenu(title: "摄像头", items: model.availableCameras.map { device in
+            .action(device.name, isOn: device.id == model.configuration.cameraDeviceID) {
+                if model.phase == .setup, model.configuration.cameraDeviceID != device.id { model.selectCamera(device) }
+            }
+        }) {
+            HStack(spacing: 7) {
+                RecorderGlyph(.camera, 16)
+                Text(model.configuration.cameraDeviceName ?? appLocalized("选择摄像头"))
+                    .lineLimit(1).truncationMode(.middle)
+                AppLineIcon(kind: .chevronDown, size: 12).foregroundStyle(RecorderStyle.muted)
+            }
+            .font(.appUI(size: 13, weight: .semibold))
+            .padding(.horizontal, 6).frame(height: 30)
+        }
+        .accessibilityValue(model.configuration.cameraDeviceName ?? "")
+        .disabled(model.phase != .setup || model.availableCameras.isEmpty)
+    }
+
     private func takeButton(_ action: RecordingTakeAction) -> some View {
         Button { pendingTakeAction = action.confirmation(for: model) } label: {
-            Image(systemName: action.symbol).frame(width: 28, height: 32)
+            AppLineIcon(kind: action == .restart ? .refresh : .trash, size: 16).frame(width: 32, height: 32)
         }
         .buttonStyle(EditorToolbarPressButtonStyle())
         .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 8))
@@ -273,7 +293,7 @@ private struct CameraStudioView: View {
 
     private var prompterButton: some View {
         Button { prompterOpen.toggle() } label: {
-            Image(systemName: "text.rectangle")
+            RecorderGlyph(.note, 16)
                 .foregroundStyle(prompterOpen ? RecorderStyle.positiveInk : RecorderStyle.ink)
                 .frame(width: 32, height: 32)
                 .background(prompterOpen ? RecorderStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -286,7 +306,7 @@ private struct CameraStudioView: View {
 
     private var settingsButton: some View {
         Button { settingsOpen.toggle() } label: {
-            Image(systemName: "gearshape")
+            AppLineIcon(kind: .sliders, size: 17)
                 .frame(width: 32, height: 32)
                 .background(settingsOpen ? RecorderStyle.selection : .clear,
                             in: RoundedRectangle(cornerRadius: 8))
@@ -326,13 +346,13 @@ private struct CameraStudioView: View {
         }
         return HStack(spacing: 3) {
             EditorActionMenu(title: "麦克风", items: [off] + devices, arrowEdge: .top) {
-                Image(systemName: model.configuration.recordsMicrophone ? "mic" : "mic.slash")
+                RecorderGlyph(.mic, 17, muted: !model.configuration.recordsMicrophone)
                     .frame(width: 28, height: 32)
             }
             .disabled(model.phase != .setup)
             .accessibilityValue(model.configuration.microphoneDeviceName ?? appLocalized("关闭"))
             if recording, let warning = model.microphoneInterruption {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(EditorTheme.destructiveText)
+                AppLineIcon(kind: .warning, size: 15).foregroundStyle(EditorTheme.destructiveText)
                     .help(warning).accessibilityLabel(warning)
             } else {
                 StudioMicrophoneMeter(meter: model.microphoneInputLevel,
@@ -350,9 +370,9 @@ private struct StudioMicrophoneMeter: View {
         let level = active ? meter.value : 0
         HStack(spacing: 3) {
             ForEach(0..<4) { index in
-                RoundedRectangle(cornerRadius: 2)
+                Capsule()
                     .fill(level > Double(index) / 4 + 0.02 ? RecorderStyle.mint : RecorderStyle.chrome.opacity(0.18))
-                    .frame(width: 7, height: 12)
+                    .frame(width: 4, height: level > Double(index) / 4 + 0.02 ? 12 : 4)
             }
         }
         .fixedSize()

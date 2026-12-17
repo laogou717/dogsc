@@ -23,6 +23,29 @@ struct DogMark: View {
     }
 }
 
+extension DogMark {
+    @MainActor
+    static func menuBarImage(description: String) -> NSImage {
+        // Knock out the portrait. macOS supplies the right contrast on
+        // every wallpaper, including when the menu is selected.
+        let side: CGFloat = 17
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: true) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.scaleBy(x: side / 912, y: side / 912)
+            context.translateBy(x: -56, y: -44)
+            context.setFillColor(NSColor.black.cgColor)
+            context.addPath(DogArtwork.silhouette())
+            context.drawPath(using: .eoFill)
+            context.addPath(DogArtwork.iris(radius: 48))
+            context.fillPath()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = description
+        return image
+    }
+}
+
 struct DogSignature: View {
     let size: CGFloat
     var body: some View {

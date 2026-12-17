@@ -71,12 +71,12 @@ struct RecorderInputPopover: View {
                 expandedDevices.toggle()
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: isOn ? "checkmark" : "video")
+                    AppLineIcon(kind: isOn ? .check : .camera, size: 16)
                         .foregroundStyle(isOn ? RecorderStyle.positiveInk : RecorderStyle.muted)
                     Text(model.configuration.cameraDeviceName ?? appLocalized("选择摄像头"))
                         .lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Image(systemName: expandedDevices ? "chevron.up" : "chevron.down")
+                    AppLineIcon(kind: expandedDevices ? .chevronUp : .chevronDown, size: 12)
                         .font(.caption).foregroundStyle(RecorderStyle.muted)
                 }
                 .font(.appUI(size: 13, weight: .medium))
@@ -98,7 +98,7 @@ struct RecorderInputPopover: View {
                     Button { expandedResolution.toggle() } label: {
                         HStack(spacing: 4) {
                             Text(model.cameraRuntimeFormat?.resolution.aspectRatioLabel ?? appLocalized("自动"))
-                            Image(systemName: "chevron.down").font(.system(size: 8))
+                            AppLineIcon(kind: .chevronDown, size: 10)
                         }
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(.white)
                         .padding(.horizontal, 6).padding(.vertical, 3)
@@ -234,7 +234,7 @@ struct RecorderSavePopover: View {
                                   detail: mode == .device ? nil : model.configuration.captureCodec.rawValue) {
                 showsFile = true
             }
-            RecorderSaveActionRow(title: "备忘录", symbol: "note.text",
+            RecorderSaveActionRow(title: "提词器", symbol: "note.text",
                                   detail: memo.isVisible ? "开启" : "关闭") {
                 RecorderPopoverPresenter.shared.dismissAndPerform { WindowCoordinator.toggleRecorderMemo() }
             }

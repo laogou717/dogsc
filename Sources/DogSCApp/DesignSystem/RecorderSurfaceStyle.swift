@@ -119,8 +119,7 @@ struct RecorderPillButtonStyle: ButtonStyle {
 
         private var foreground: Color {
             switch kind {
-            case .record: .white
-            case .primary: RecorderStyle.onPrimary
+            case .record, .primary: RecorderStyle.onPrimary
             case .soft: RecorderStyle.ink
             case .quiet: RecorderStyle.ink.opacity(0.78)
             }

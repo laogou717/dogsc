@@ -777,7 +777,7 @@ final class WindowSelectionOverlayView: NSView {
         startButton.alphaValue = 1
         updateStartAppearance()
         if (targetChanged || firstLock), self.showsControls {
-            iconView.image = appIcon ?? NSImage(systemSymbolName: "macwindow", accessibilityDescription: appName)
+            iconView.image = appIcon ?? EditorSymbolImage.image(.window, description: appName)
         }
         needsLayout = true
         needsDisplay = true

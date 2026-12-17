@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 /// Local scratch text belongs to the recorder, not the recorded project.
@@ -9,12 +10,18 @@ final class RecorderMemoStore: ObservableObject {
         static let text = "recorder.memo.text"
         static let fontSize = "recorder.memo.font-size"
         static let opacity = "recorder.memo.background-opacity"
+        static let speed = "recorder.memo.speed"
         static let lineCount = "cameraStudio.prompter.lineCount"
     }
 
     @Published var text: String { didSet { scheduleSave() } }
     @Published var fontSize: Double { didSet { scheduleSave() } }
     @Published var opacity: Double { didSet { scheduleSave() } }
+    @Published var isScrolling = false
+    @Published var speed: Double {
+        didSet { defaults.set(speed, forKey: Key.speed) }
+    }
+    static let speeds: [Double] = [0.3, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5]
     @Published var lineCount: Int { didSet { defaults.set(lineCount, forKey: Key.lineCount) } }
     private let defaults: UserDefaults
     private var pendingSave: Task<Void, Never>?
@@ -24,6 +31,8 @@ final class RecorderMemoStore: ObservableObject {
         self.defaults = defaults
         let savedText = defaults.string(forKey: Key.text) ?? ""
         text = savedText
+        let rate = defaults.double(forKey: Key.speed)
+        speed = Self.speeds.contains(rate) ? rate : 1
         let savedSize = defaults.object(forKey: Key.fontSize) as? Double ?? 22
         let savedOpacity = defaults.object(forKey: Key.opacity) as? Double ?? 0.92
         fontSize = savedSize.isFinite ? min(max(savedSize, 16), 40) : 22
@@ -126,7 +135,7 @@ final class RecorderMemoController: NSObject, ObservableObject, NSWindowDelegate
         panel.isMovableByWindowBackground = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.appearance = nil
-        appLocalizeWindowTitle(panel, "备忘录")
+        appLocalizeWindowTitle(panel, "提词器")
         panel.identifier = NSUserInterfaceItemIdentifier("recorder.memo.window")
         // CaptureSurfaceFilter excludes this process's helper windows, including
         // memos opened mid-recording. Other recorders may capture the memo.
@@ -155,6 +164,7 @@ final class RecorderMemoController: NSObject, ObservableObject, NSWindowDelegate
     }
 
     func suspend() {
+        store.isScrolling = false
         guard isVisible else { return }
         store.save()
         saveFrame()
@@ -247,12 +257,12 @@ struct RecorderMemoButton: View {
                 .frame(width: size, height: size)
                 .accessibilityHidden(true)
             RecorderActionTrigger(action: WindowCoordinator.toggleRecorderMemo,
-                accessibilityLabel: appLocalized(memo.isVisible ? "收起备忘录" : "打开备忘录"),
+                accessibilityLabel: appLocalized(memo.isVisible ? "收起提词器" : "打开提词器"),
                 accessibilityIdentifier: "recorder.memo.toggle", cornerRadius: size / 2, highlightOpacity: 0.05)
         }
         .frame(width: size, height: size)
         .animation(RecorderMotion.quick, value: memo.isVisible)
-        .help("备忘录")
+        .help(appLocalized("提词器"))
     }
 }
 
@@ -265,6 +275,27 @@ private struct RecorderMemoView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
+                Button {
+                    store.isScrolling.toggle()
+                } label: {
+                    RecorderGlyph(store.isScrolling ? .pause : .play, 14)
+                        .foregroundStyle(RecorderStyle.onPrimary)
+                        .frame(width: 26, height: 26)
+                        .background(RecorderStyle.accent, in: Circle())
+                }
+                .buttonStyle(RecorderPlainPressButtonStyle())
+                .disabled(store.text.isEmpty)
+                .opacity(store.text.isEmpty ? 0.4 : 1)
+                .help(appLocalized(store.isScrolling ? "暂停滚动" : "开始滚动"))
+                .accessibilityLabel(appLocalized(store.isScrolling ? "暂停滚动" : "开始滚动"))
+                .padding(.horizontal, 5)
+                EditorActionMenu(title: "滚动速度", items: RecorderMemoStore.speeds.map { speed in
+                    .action(speed.formatted() + "×", isOn: speed == store.speed) { store.speed = speed }
+                }) {
+                    Text(store.speed.formatted() + "×")
+                        .font(.appUI(size: 12, weight: .semibold)).monospacedDigit()
+                        .frame(width: 46, height: 30)
+                }
                 // The empty stretch of the bar is the handle the sheet moves by.
                 Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay { RecorderMemoWindowHandle(resizes: false) }
@@ -275,19 +306,20 @@ private struct RecorderMemoView: View {
                     store.fontSize = min(40, store.fontSize + 2)
                 }
                 Slider(value: $store.opacity, in: 0.55...1)
-                    .tint(RecorderStyle.chrome.opacity(0.7)).controlSize(.mini)
+                    .tint(RecorderStyle.positiveInk).controlSize(.mini)
                     .frame(width: 58).padding(.horizontal, 8)
                     .help("背景不透明度")
                     .accessibilityLabel("备忘录背景不透明度")
-                control("xmark", title: "收起备忘录", action: onClose)
+                control("xmark", title: "收起提词器", action: onClose)
             }
-            .frame(height: 40)
+            .frame(height: 44)
             .padding(.horizontal, 6)
+            Rectangle().fill(EditorTheme.hairline).frame(height: 0.5).padding(.horizontal, 14)
 
             ZStack(alignment: .topLeading) {
-                RecorderMemoTextView(text: $store.text, fontSize: store.fontSize)
+                RecorderMemoTextView(text: $store.text, fontSize: store.fontSize, scrollScript: store)
                 if store.text.isEmpty {
-                    Text("写下或粘贴要讲的内容…")
+                    Text(appLocalized("写下或粘贴要讲的内容…"))
                         .font(.system(size: store.fontSize)).foregroundStyle(RecorderStyle.faint)
                         .padding(.horizontal, 16).padding(.vertical, 14)
                         .allowsHitTesting(false)
@@ -297,14 +329,8 @@ private struct RecorderMemoView: View {
         }
         .foregroundStyle(RecorderStyle.ink)
         // Only the sheet fades. Fading the entire NSWindow would also wash out text.
-        .background(RecorderStyle.base.opacity(store.opacity), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(LinearGradient(colors: [RecorderStyle.edgeTop, RecorderStyle.edgeBottom],
-                                             startPoint: .top, endPoint: .bottom), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
+        .background(RecorderStyle.base.opacity(store.opacity), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(alignment: .bottomTrailing) {
             // An invisible corner still resizes; nothing is drawn for it.
             Color.clear.frame(width: 18, height: 18)
@@ -315,7 +341,7 @@ private struct RecorderMemoView: View {
 
     private func control(_ symbol: String, title: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            EditorSymbol(symbol).font(.system(size: symbol.hasPrefix("textformat") ? 15 : 12, weight: .semibold))
+            EditorSymbol(symbol, size: symbol.hasPrefix("textformat") ? 18 : 14)
                 .foregroundStyle(RecorderStyle.muted)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 30, height: 30)
@@ -334,6 +360,7 @@ struct RecorderMemoTextView: NSViewRepresentable {
     let fontSize: Double
     var initialOffset: Int? = nil
     var onCursorChange: ((Int) -> Void)? = nil
+    var scrollScript: RecorderMemoStore? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
     func makeNSView(context: Context) -> NSScrollView {
@@ -393,6 +420,11 @@ struct RecorderMemoTextView: NSViewRepresentable {
             view.textStorage?.addAttribute(.paragraphStyle, value: paragraph,
                 range: NSRange(location: 0, length: (view.string as NSString).length))
         }
+        (scroll as? MemoScrollView)?.synchronize(with: scrollScript)
+    }
+
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        (scroll as? MemoScrollView)?.stopClock()
     }
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var text: Binding<String>
@@ -400,6 +432,7 @@ struct RecorderMemoTextView: NSViewRepresentable {
         init(text: Binding<String>) { self.text = text }
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView else { return }
+            (view.enclosingScrollView as? MemoScrollView)?.pauseScript()
             text.wrappedValue = view.string
         }
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -452,6 +485,60 @@ struct RecorderMemoTextView: NSViewRepresentable {
     }
 
     final class MemoScrollView: NSScrollView {
+        private weak var script: RecorderMemoStore?
+        private var clock: CADisplayLink?
+        private var lastFrame: CFTimeInterval?
+        private var position: CGFloat = 0
+
+        func synchronize(with script: RecorderMemoStore?) {
+            self.script = script
+            guard script?.isScrolling == true, let window else { stopClock(); return }
+            guard clock == nil else { return }
+            position = contentView.bounds.minY
+            if position >= limit - 0.5 { position = 0 }
+            let link = window.displayLink(target: self, selector: #selector(advance(_:)))
+            link.add(to: .main, forMode: .common)
+            clock = link
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            synchronize(with: script)
+        }
+
+        override func scrollWheel(with event: NSEvent) {
+            pauseScript()
+            super.scrollWheel(with: event)
+        }
+
+        func pauseScript() {
+            stopClock()
+            if script?.isScrolling == true { script?.isScrolling = false }
+        }
+
+        func stopClock() {
+            clock?.invalidate()
+            clock = nil
+            lastFrame = nil
+        }
+
+        private var limit: CGFloat { max(0, (documentView?.frame.height ?? 0) - contentSize.height) }
+
+        // Keep the sub-pixel remainder outside AppKit, which rounds scroll
+        // positions. No text layout or SwiftUI updates happen per frame.
+        @objc private func advance(_ sender: CADisplayLink) {
+            guard let script, script.isScrolling, window?.isVisible == true else { pauseScript(); return }
+            let now = sender.timestamp
+            let seconds = min(0.08, max(0, now - (lastFrame ?? now)))
+            lastFrame = now
+            let bottom = limit
+            position = min(bottom, position + seconds * script.speed * script.fontSize * 0.85)
+            let origin = NSPoint(x: 0, y: position)
+            contentView.scroll(to: origin)
+            reflectScrolledClipView(contentView)
+            if position >= bottom { pauseScript() }
+        }
+
         override func layout() {
             super.layout()
             guard let view = documentView as? NSTextView else { return }

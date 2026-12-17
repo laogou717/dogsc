@@ -253,16 +253,7 @@ final class DogSCApplicationDelegate: NSObject,
         let applicationName = AppIdentity.displayName
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            // A full-colour Dock icon becomes a pale square at 18pt and is
-            // illegible in the monochrome macOS status bar. Use the native
-            // recording symbol here; the branded asset remains authoritative
-            // for Dock, app switcher and the editor toolbar.
-            let statusImage = NSImage(
-                systemSymbolName: "record.circle",
-                accessibilityDescription: applicationName
-            ) ?? NSImage()
-            statusImage.isTemplate = true
-            button.image = statusImage
+            button.image = DogMark.menuBarImage(description: applicationName)
             button.imageScaling = .scaleProportionallyDown
             button.imagePosition = .imageOnly
             button.toolTip = applicationName

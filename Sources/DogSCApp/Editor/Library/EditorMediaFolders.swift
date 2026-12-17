@@ -58,7 +58,7 @@ struct MediaFolderTile: View {
         Group {
             if editingFolderID == folder.id {
                 HStack(spacing: 8) {
-                    Image(systemName: "folder.fill").font(.system(size: 19)).foregroundStyle(EditorTheme.accent)
+                    AppLineIcon(kind: .folder, size: 20).foregroundStyle(EditorTheme.accent)
                     FolderNameField(folder: folder, finish: finishRename)
                 }
                 .padding(.horizontal, 10)
@@ -73,13 +73,13 @@ struct MediaFolderTile: View {
     private var button: some View {
         Button(action: open) {
             HStack(spacing: 8) {
-                Image(systemName: "folder.fill")
-                    .overlay {
+                AppLineIcon(kind: .folder, size: 21)
+                    .overlay(alignment: .topTrailing) {
                         if folder.generatedKind != nil {
-                            Image(systemName: "sparkles").font(.system(size: 10)).foregroundStyle(.white).offset(y: 1)
+                            AppLineIcon(kind: .sparkle, size: 10)
+                                .background(EditorTheme.panelRaised, in: Circle()).offset(x: 1, y: -1)
                         }
                     }
-                    .font(.system(size: 19))
                     .foregroundStyle(EditorTheme.accent)
                     .scaleEffect(!reduceMotion && highlighted ? 1.12 : 1)
                 Text(folder.name)
@@ -202,8 +202,7 @@ struct MediaFolderBackIndicator: View {
                 Capsule().frame(width: 11 * progress, height: 1.5)
                     .offset(x: 0.5 * travel)
             }
-            Image(systemName: "chevron.backward")
-                .font(.system(size: 12, weight: .medium))
+            AppLineIcon(kind: .chevronLeft, size: 14)
                 .offset(x: -2.5 * travel)
         }
         .frame(width: 24, height: 24)

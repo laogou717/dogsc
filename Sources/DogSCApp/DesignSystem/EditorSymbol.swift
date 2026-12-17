@@ -57,7 +57,7 @@ enum EditorSymbolCatalog {
         case "arrow.left.and.right": .swap
         case "magnifyingglass", "plus.magnifyingglass": .search
         case "slash.circle": .noSymbol
-        case "chevron.left": .chevronLeft
+        case "chevron.left", "chevron.backward": .chevronLeft
         case "chevron.up": .chevronUp
         case "chevron.right": .chevron
         case "chevron.down": .chevronDown
@@ -93,18 +93,30 @@ enum EditorSymbolCatalog {
         case "exclamationmark.circle": .info
         case "folder.fill": .folder
         case "lock.shield": .shield
-        case "mic.slash", "mic.slash.fill": .microphone
+        case "mic.slash", "mic.slash.fill": .microphoneOff
         case "music.note": .waveform
         case "photo.on.rectangle", "photo.stack": .image
         case "play.rectangle", "play.rectangle.fill": .opening
         case "square.grid.2x2", "square.grid.2x2.fill": .presets
         case "text.alignleft": .list
-        case "textformat.size.larger", "textformat.size.smaller": .text
+        case "textformat.size.larger": .largerType
+        case "textformat.size.smaller": .smallerType
+        case "flip.horizontal": .mirror
+        case "bold": .bold
+        case "internaldrive": .storage
+        case "folder.badge.plus": .folderAdd
+        case "person.crop.rectangle": .person
+        case "pause.rectangle": .freezeFrame
+        case "arrow.down": .arrowDown
+        case "bolt.fill": .lightning
+        case "bolt.slash": .lightningOff
         case "tray.full", "tray": .box
         case "power": .close
         case "record.circle", "record.circle.fill": .record
-        case "square.2.layers.3d.bottom.filled", "square.3.layers.3d.bottom.filled",
-             "square.2.layers.3d.top.filled": .layers
+        case "square.2.layers.3d.bottom.filled": .layerDown
+        case "square.3.layers.3d.bottom.filled": .layerBottom
+        case "square.2.layers.3d.top.filled": .layerUp
+        case "square.3.layers.3d.top.filled": .layerTop
         case "ellipsis", "ellipsis.circle": .ellipsis
         case "sidebar.left", "sidebar.right": .sidebar
         case "star": .star
@@ -125,9 +137,7 @@ enum EditorSymbolCatalog {
         case "photo.fill": .image
         case "square.on.square.dashed", "plus.square.on.square": .duplicate
         case "ipad", "ipad.landscape", "iphone": .portrait
-        case "arrow.up.square", "square.3.layers.3d.top.filled": .layers
-        // Layer order keeps the system glyphs: their front/back distinction
-        // has no drawn equivalent yet.
+        case "arrow.up.square": .export
         default: nil
         }
     }
