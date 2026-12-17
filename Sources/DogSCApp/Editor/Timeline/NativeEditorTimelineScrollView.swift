@@ -124,7 +124,9 @@ final class NativeTimelineDocument: NSView {
                 commit?(destination.width, lower...upper)
                 install(width: destination.width, offset: destination.offset)
                 if flush {
-                    window?.contentView?.layoutSubtreeIfNeeded()
+                    // Only the document's hit regions must settle before this
+                    // mouse event. The rest of the editor can update normally.
+                    host.layoutSubtreeIfNeeded()
                     // A layout queued before the gesture (e.g. focus loss)
                     // can clamp a fresh pointer-down to the old scroll limit.
                     if let clip = enclosingScrollView?.contentView, abs(clip.bounds.minX - destination.offset) > 0.5 {
@@ -161,8 +163,9 @@ private final class TimelineViewportScrollView: NSScrollView {
 /// enters SwiftUI ScrollView's synchronous commit/layout feedback path.
 struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     let playbackController: EditorPlaybackController
-    let documentWidth: CGFloat
-    let mediaContentWidth: CGFloat
+    private let resolveMediaWidth: () -> CGFloat
+    private var mediaContentWidth: CGFloat { resolveMediaWidth() }
+    private var documentWidth: CGFloat { TimelineAxis.documentWidth(mediaContentWidth) }
     let duration: TimeInterval
     let documentHeight: CGFloat
     let onResolve: (NSScrollView?) -> Void
@@ -180,16 +183,14 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
 
     init(
         playbackController: EditorPlaybackController,
-        documentWidth: CGFloat,
-        mediaContentWidth: CGFloat? = nil,
+        mediaContentWidth: @autoclosure @escaping () -> CGFloat,
         duration: TimeInterval,
         documentHeight: CGFloat,
         onResolve: @escaping (NSScrollView?) -> Void,
         content: @autoclosure @escaping () -> Content
     ) {
         self.playbackController = playbackController
-        self.documentWidth = documentWidth
-        self.mediaContentWidth = mediaContentWidth ?? documentWidth
+        resolveMediaWidth = mediaContentWidth
         self.duration = duration
         self.documentHeight = documentHeight
         self.onResolve = onResolve

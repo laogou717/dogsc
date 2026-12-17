@@ -725,14 +725,23 @@ struct EditorTimelineView: View {
     @State private var lastHeightReportLayout: EditorWorkspaceLayout?
     @State var derivedPresentationCache: EditorTimelineDerivedPresentationCache
     @State var zoomControl: TimelineScaleControl
-    @State var settledZoom: Double
+    var settledZoom: Double {
+        get { zoomControl.viewport.zoom }
+        nonmutating set { zoomControl.viewport.zoom = newValue }
+    }
     var timelineZoom: Double {
         get { zoomControl.level }
         nonmutating set { zoomControl.level = newValue }
     }
-    @State var timelineContentWidth: CGFloat = 1
+    var timelineContentWidth: CGFloat {
+        get { zoomControl.viewport.width }
+        nonmutating set { zoomControl.viewport.width = newValue }
+    }
     @State var timelineScrollView: NSScrollView?
-    @State var timelineVisibleDocumentRange: ClosedRange<CGFloat> = 0...1
+    var timelineVisibleDocumentRange: ClosedRange<CGFloat> {
+        get { zoomControl.viewport.visible }
+        nonmutating set { zoomControl.viewport.visible = newValue }
+    }
     @State var timelineBoundsObservation: NSObjectProtocol?
     @State var timelineViewportUpdate = EditorMainAction()
     @State var isTimelineTrackManagerPresented = false
@@ -925,7 +934,6 @@ struct EditorTimelineView: View {
         self.onError = onError
         let zoom = AppPreferences.timelineZoom(for: editorStore.project)
         _zoomControl = State(initialValue: TimelineScaleControl(zoom))
-        _settledZoom = State(initialValue: zoom)
         _derivedPresentationCache = State(
             initialValue: EditorTimelineDerivedPresentationCache()
         )
@@ -1114,6 +1122,23 @@ struct EditorTimelineView: View {
         }
     }
 
+    /// Resolve the timeline's media width only inside consumers that lay out
+    /// clips. Keeping this inside the document avoids invalidating unrelated
+    /// track labels or the surrounding vertical scroll layout on zoom.
+    private func mediaWidth(for viewportWidth: CGFloat, canvas: Bool = false) -> CGFloat {
+        if isLayoutTransitioning && timelineContentWidth > 1 { return timelineContentWidth }
+        // The AppKit scroll view already tracks live zoom. Rebuilding it
+        // on release would force a second, window-wide layout. Its hosted
+        // content observes only the committed zoom for hit-testing.
+        return TimelineAxis.mediaWidth(viewportWidth) * CGFloat(canvas ? settledZoom : timelineZoom)
+    }
+
+    private func reconcileViewport(_ viewportWidth: CGFloat) {
+        guard !isLayoutTransitioning else { return }
+        let next = mediaWidth(for: viewportWidth)
+        if abs(timelineContentWidth - next) > 0.5 { timelineContentWidth = next }
+    }
+
     var body: some View {
         let duration = max(timelineDuration, 0.001)
         return EditorTimelineColumnLayout(labelWidth: timelineLabelWidth) { presentedLabelWidth in
@@ -1124,14 +1149,6 @@ struct EditorTimelineView: View {
                 .frame(height: timelineDividerHeight, alignment: .center)
             GeometryReader { geometry in
                 let viewportWidth = max(geometry.size.width - presentedLabelWidth, 1)
-                let contentWidth = TimelineAxis.mediaWidth(viewportWidth) * CGFloat(settledZoom)
-                // Freeze timeline canvas width during animated window zoom /
-                // workspace reflow so 50+ subtitles and clips don't re-layout
-                // on every intermediate animation tick. Pointer input uses that
-                // same displayed width and stays live throughout the reflow.
-                let renderedContentWidth = (isLayoutTransitioning && timelineContentWidth > 1)
-                    ? timelineContentWidth : contentWidth
-
                 ScrollView(.vertical, showsIndicators: true) {
                 HStack(alignment: .top, spacing: 0) {
                     timelineLabels
@@ -1139,8 +1156,7 @@ struct EditorTimelineView: View {
 
                     NativeEditorTimelineScrollView(
                         playbackController: playbackController,
-                        documentWidth: TimelineAxis.documentWidth(renderedContentWidth),
-                        mediaContentWidth: renderedContentWidth,
+                        mediaContentWidth: mediaWidth(for: viewportWidth),
                         duration: duration,
                         documentHeight: timelineDocumentHeight,
                         onResolve: { resolved in
@@ -1149,7 +1165,7 @@ struct EditorTimelineView: View {
                             installTimelineBoundsObservation(on: resolved)
                         },
                         content: timelineCanvas(
-                            width: renderedContentWidth,
+                            width: mediaWidth(for: viewportWidth, canvas: true),
                             duration: duration
                         )
                     )
@@ -1170,7 +1186,7 @@ struct EditorTimelineView: View {
                             duration: duration,
                             scrollView: timelineScrollView,
                             leadingInset: presentedLabelWidth,
-                            documentWidth: renderedContentWidth,
+                            documentWidth: mediaWidth(for: viewportWidth),
                             isEmphasized: gestureOwnership.activeIntent == .scrub
                         )
                     }
@@ -1192,7 +1208,7 @@ struct EditorTimelineView: View {
                             scrollView: timelineScrollView,
                             suspended: !editorIsActive || gestureOwnership.activeIntent != nil
                                 || timelineMediaDragActive || draggedPrimarySegmentID != nil
-                        ) { agentTimelineLayout(duration: duration, width: renderedContentWidth) }
+                        ) { agentTimelineLayout(duration: duration, width: mediaWidth(for: viewportWidth)) }
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: timelineCanvasHeight)
@@ -1201,36 +1217,33 @@ struct EditorTimelineView: View {
                     .accessibilityHidden(true)
                 }
                 }
-                .onAppear { timelineContentWidth = contentWidth }
-                .onChange(of: viewportWidth) { _, _ in
+                .onAppear { reconcileViewport(viewportWidth) }
+                .onChange(of: viewportWidth) { _, newWidth in
                     (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection()
-                }
-                .onChange(of: contentWidth) { _, newValue in
-                    guard !isLayoutTransitioning, abs(timelineContentWidth - newValue) > 0.5 else { return }
-                    timelineContentWidth = newValue
+                    reconcileViewport(newWidth)
                 }
                 .onChange(of: isLayoutTransitioning) { _, transitioning in
-                    if !transitioning, timelineContentWidth != contentWidth {
-                        timelineContentWidth = contentWidth
-                    }
+                    if !transitioning { reconcileViewport(viewportWidth) }
                 }
             }
             .frame(height: timelineViewportHeight)
             .background(EditorTheme.chrome(0.018))
             HStack(spacing: 0) {
                 EditorTimelineLaneContent { timelineOverviewReadout }.frame(width: presentedLabelWidth)
-                NativeTimelineOverviewView(
-                    scrollView: timelineScrollView,
-                    playbackController: playbackController,
-                    duration: duration,
-                    contentWidth: timelineContentWidth > 1 ? timelineContentWidth : nil,
-                    markers: derivedPresentationCache.overviewMarkers(for: editorStore, segments: timelineMap?.segments ?? [],
-                                                                     duration: duration),
-                    resize: resizeTimelineOverview
-                )
-                .accessibilityLabel("时间线总览")
-                .accessibilityValue(String(format: appLocalized("当前缩放 %@ 倍"), String(format: "%.1f", settledZoom)))
-                .help(appLocalized("拖动中间平移，拖动两端缩放，双击全览，按住 ⌥ 拖动定位播放头"))
+                EditorTimelineLaneContent {
+                    NativeTimelineOverviewView(
+                        scrollView: timelineScrollView,
+                        playbackController: playbackController,
+                        duration: duration,
+                        contentWidth: timelineContentWidth > 1 ? timelineContentWidth : nil,
+                        markers: derivedPresentationCache.overviewMarkers(for: editorStore, segments: timelineMap?.segments ?? [],
+                                                                         duration: duration),
+                        resize: resizeTimelineOverview
+                    )
+                    .accessibilityLabel("时间线总览")
+                    .accessibilityValue(String(format: appLocalized("当前缩放 %@ 倍"), String(format: "%.1f", settledZoom)))
+                    .help(appLocalized("拖动中间平移，拖动两端缩放，双击全览，按住 ⌥ 拖动定位播放头"))
+                }
             }
             .frame(height: timelineOverviewHeight)
             .overlay(alignment: .top) { Rectangle().fill(EditorTheme.chrome(0.065)).frame(height: 0.5) }

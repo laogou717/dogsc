@@ -2,11 +2,24 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
+/// Scrolling a bucket only invalidates the lanes that consume it. Keeping
+/// these properties in @State at the workspace root caused every scale
+/// commit to lay out the entire toolbar, label column and editing surface.
+@MainActor @Observable
+final class TimelineSettledViewport {
+    var zoom: Double
+    @ObservationIgnored var width: CGFloat = 1
+    var visible: ClosedRange<CGFloat> = 0...1
+
+    init(_ zoom: Double) { self.zoom = zoom }
+}
+
 /// The live thumb and readout track native viewport changes. The editing
 /// document and controls observe settledZoom when the gesture finishes.
 @MainActor
 final class TimelineScaleControl {
     let slider: EditorSliderPosition
+    let viewport: TimelineSettledViewport
     lazy var primaryWaveform = WaveformEnvelopeModel()
     weak var readout: TimelineScaleReadout.Label?
     var level: Double {
@@ -18,6 +31,7 @@ final class TimelineScaleControl {
 
     init(_ level: Double) {
         self.level = level
+        viewport = TimelineSettledViewport(level)
         slider = EditorSliderPosition(Self.fraction(level))
     }
 
