@@ -346,17 +346,23 @@ enum EditorPrimaryTimelinePresentation {
         segmentID: UUID,
         edge: RecordingSegmentTrimEdge,
         map: TimelineMap,
-        sourceDurations: [UUID: TimeInterval]
+        sourceDurations: [UUID: TimeInterval],
+        minimumSegmentDuration: TimeInterval
     ) -> PrimarySegmentTrimDraft? {
         guard let segment = map.segments.first(where: { $0.id == segmentID }) else {
             return nil
         }
         let previousSourceEnd: TimeInterval = 0
         let nextSourceStart = segment.media?.editableDuration ?? sourceDurations[segment.sourceID] ?? 0
-        let minimumOutputTime = segment.outputStart
-            - max(segment.sourceStart - previousSourceEnd, 0) / segment.playbackRate
-        let maximumOutputTime = segment.outputEnd
-            + max(nextSourceStart - segment.sourceEnd, 0) / segment.playbackRate
+        // A nearby magnet can be the opposite edge of a tiny clip. Keep the
+        // same legal interval through pointer, frame and magnetic alignment.
+        let removable = max(0, segment.outputDuration - max(minimumSegmentDuration, 0.000_001))
+        let minimumOutputTime = edge == .left
+            ? segment.outputStart - max(segment.sourceStart - previousSourceEnd, 0) / segment.playbackRate
+            : segment.outputEnd - removable
+        let maximumOutputTime = edge == .right
+            ? segment.outputEnd + max(nextSourceStart - segment.sourceEnd, 0) / segment.playbackRate
+            : segment.outputStart + removable
         return PrimarySegmentTrimDraft(
             segmentID: segmentID,
             edge: edge,

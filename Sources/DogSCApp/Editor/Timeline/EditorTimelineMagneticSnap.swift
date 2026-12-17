@@ -147,11 +147,14 @@ extension EditorTimelineView {
     }
 
     func magneticTime(_ time: TimeInterval, width: CGFloat, duration: TimeInterval,
-                      offsets: [TimeInterval] = [0], initial: [TimeInterval] = []) -> TimeInterval {
+                      offsets: [TimeInterval] = [0], initial: [TimeInterval] = [],
+                      legalTargets: ClosedRange<TimeInterval>? = nil) -> TimeInterval {
         guard isSnappingEnabled else { timelineSnap.reset(); return time }
         return timelineSnap.resolve(time, offsets: offsets, initial: initial,
             pointsPerSecond: Double(width) / max(duration, 0.001)) {
-                magneticTargets(duration: duration)
+                let targets = magneticTargets(duration: duration)
+                guard let legalTargets else { return targets }
+                return targets.filter(legalTargets.contains)
             }
     }
 

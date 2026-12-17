@@ -668,7 +668,8 @@ extension EditorTimelineView {
                       segmentID: segment.id,
                       edge: edge,
                       map: map,
-                      sourceDurations: sourceDurations
+                      sourceDurations: sourceDurations,
+                      minimumSegmentDuration: minimumPrimarySegmentDuration
                   ) else { return }
             origin = created
         }
@@ -688,7 +689,8 @@ extension EditorTimelineView {
             upperBound: origin.maximumOutputTime
         )
         let outputTime = min(max(magneticTime(frameTime, width: laneWidth, duration: duration,
-            initial: [edge == .left ? origin.original.outputStart : origin.original.outputEnd]),
+            initial: [edge == .left ? origin.original.outputStart : origin.original.outputEnd],
+            legalTargets: origin.minimumOutputTime...origin.maximumOutputTime),
             origin.minimumOutputTime), origin.maximumOutputTime)
         timelineSnap.validate(edges: [outputTime])
         let draft = PrimarySegmentTrimDraft(
