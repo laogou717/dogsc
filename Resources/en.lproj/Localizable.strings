@@ -3651,3 +3651,17 @@
 "双击时间尺或按 M 添加标记" = "Double-click the ruler or press M to mark a recording.";
 "移到录制片段上添加标记" = "Move to a recorded clip to mark it.";
 "预览倍速，不影响成片" = "Playback speed for preview only";
+
+/* Scene gallery and recording imports */
+"正在导入录制…" = "Importing recordings…";
+"鼠标" = "Pointer";
+"原生" = "Native";
+"演示" = "Present";
+"方寸" = "Square";
+"讲解" = "Explain";
+"各段保留自己的裁剪、声音和运镜。" = "Each clip keeps its crop, audio and camera moves.";
+"这个名称已存在，请换一个名称。" = "This name is already in use. Choose another.";
+"我的场景" = "My scenes";
+"应用时一并切换画布比例。" = "Also changes the project’s aspect ratio.";
+"保存当前场景" = "Save current scene";
+"准备 %d%%" = "Prep %d%%";

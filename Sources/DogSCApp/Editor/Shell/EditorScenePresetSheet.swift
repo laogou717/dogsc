@@ -15,21 +15,29 @@ struct EditorScenePresetSheet: View {
     @FocusState private var nameFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(appLocalized(isUpdating ? "更新场景预设" : "保存场景预设"))
                     .font(.appUI(size: 15, weight: .semibold))
                 Text("把这套配置留给下一次录制。")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EditorTheme.secondaryText)
             }
             VStack(alignment: .leading, spacing: 7) {
                 Text("预设名称").font(.appUI(size: 12, weight: .medium))
                 TextField("例如：全屏上下裁切", text: $name)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
+                    .font(.appUI(size: 13))
+                    .padding(.horizontal, 10).frame(height: 34)
+                    .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: EditorInterfaceRadius.control)
+                            .strokeBorder(nameFocused ? EditorTheme.accent : Color.clear, lineWidth: 1.5)
+                            .allowsHitTesting(false)
+                    }
                     .focused($nameFocused)
                     .disabled(isSaving)
                 if nameConflict {
-                    Text("这个名称已存在，请换一个名称；更新已有预设请使用“更新此预设”。")
+                    Text("这个名称已存在，请换一个名称。")
                         .font(.appUI(size: 11))
                         .foregroundStyle(EditorTheme.destructiveText)
                 }
@@ -37,7 +45,7 @@ struct EditorScenePresetSheet: View {
             VStack(alignment: .leading, spacing: 13) {
                 configurationRow("rectangle.inset.filled", "画布与屏幕", "比例、大小、位置、裁切、样机、描边与阴影")
                 HStack {
-                    Text("裁切").foregroundStyle(.secondary)
+                    Text("裁切").foregroundStyle(EditorTheme.secondaryText)
                     Spacer()
                     Text(sceneCropSummary(project.canvas.crop, size: sourceSize))
                         .monospacedDigit()
@@ -51,7 +59,7 @@ struct EditorScenePresetSheet: View {
             .background(EditorTheme.cardFill, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.tile, style: .continuous))
             Text("保留当前项目的素材、剪辑、分段声音和时间线动画。新录制默认场景可在预设菜单中单独选择。")
                 .font(.appUI(size: 11))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(EditorTheme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             if let error {
                 Text(error).font(.appUI(size: 11)).foregroundStyle(EditorTheme.destructiveText)
@@ -59,7 +67,7 @@ struct EditorScenePresetSheet: View {
             HStack(spacing: 10) {
                 if isSaving {
                     ProgressView().controlSize(.small)
-                    Text("正在保存背景与配置…").font(.appUI(size: 11)).foregroundStyle(.secondary)
+                    Text("正在保存背景与配置…").font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
                 }
                 Spacer()
                 Button("取消", action: onCancel)
@@ -74,8 +82,9 @@ struct EditorScenePresetSheet: View {
                     .disabled(isSaving || nameConflict || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .padding(24)
-        .frame(width: 480)
+        .foregroundStyle(EditorTheme.primaryText)
+        .padding(22)
+        .frame(width: 460)
         .background(EditorTheme.panelSurface)
         .appControlFocusAppearance()
         .interactiveDismissDisabled(isSaving)
@@ -84,10 +93,10 @@ struct EditorScenePresetSheet: View {
 
     private func configurationRow(_ icon: String, _ title: LocalizedStringKey, _ detail: LocalizedStringKey) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            EditorSymbol(icon, size: 14).frame(width: 18).foregroundStyle(.secondary)
+            EditorSymbol(icon, size: 14).frame(width: 18).foregroundStyle(EditorTheme.secondaryText)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.appUI(size: 12, weight: .medium))
-                Text(detail).font(.appUI(size: 11)).foregroundStyle(.secondary)
+                Text(detail).font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
             }
         }
     }

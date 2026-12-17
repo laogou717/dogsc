@@ -94,9 +94,8 @@ struct EditorExportPreferencesPanel: View {
                 }
                 .foregroundStyle(EditorTheme.secondaryText)
             } else if draft.canRemember {
-                Toggle(appLocalized("设为新项目默认"), isOn: $draft.remember)
-                    .toggleStyle(.checkbox)
-                    .tint(EditorTheme.primaryText)
+                EditorToggle(isOn: $draft.remember, title: "设为新项目默认")
+                    .fixedSize(horizontal: true, vertical: false)
                     .help(appLocalized("仅用于以后新录制的项目，其他已有项目保持原设置。"))
                     .accessibilityIdentifier("editor.export.preferences.remember")
             } else {

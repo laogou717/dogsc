@@ -60,6 +60,7 @@ struct EditorInspectorView: View, Equatable {
     /// Parameter panel width. Tool navigation is owned by the workspace.
     let contentWidth: CGFloat
     let contentHeight: CGFloat
+    let hasSceneMenu: Bool
     let onChooseWallpaper: () async -> BackgroundSource?
     let onError: (String) -> Void
 
@@ -98,6 +99,7 @@ struct EditorInspectorView: View, Equatable {
                 && lhs.cropSourceID == rhs.cropSourceID
                 && lhs.contentWidth == rhs.contentWidth
                 && lhs.contentHeight == rhs.contentHeight
+                && lhs.hasSceneMenu == rhs.hasSceneMenu
         }
     }
 
@@ -116,6 +118,7 @@ struct EditorInspectorView: View, Equatable {
         startCrop: @escaping () -> Void = {},
         contentWidth: CGFloat = EditorInspectorSizing.defaultContentWidth,
         contentHeight: CGFloat = .infinity,
+        hasSceneMenu: Bool = false,
         onChooseWallpaper: @escaping () async -> BackgroundSource?,
         onError: @escaping (String) -> Void
     ) {
@@ -136,6 +139,7 @@ struct EditorInspectorView: View, Equatable {
         self.cropSourceID = cropSourceID
         self.contentWidth = EditorInspectorSizing.clampedContentWidth(contentWidth)
         self.contentHeight = contentHeight
+        self.hasSceneMenu = hasSceneMenu
         self.onChooseWallpaper = onChooseWallpaper
         self.onError = onError
     }
@@ -559,6 +563,7 @@ struct EditorInspectorView: View, Equatable {
                     .lineLimit(1)
             }
         }
+        .padding(.trailing, hasSceneMenu ? (stackLevel == .overview ? 182 : 32) : 0)
         .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)

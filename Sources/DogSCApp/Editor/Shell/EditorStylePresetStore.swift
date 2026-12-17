@@ -20,7 +20,8 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
     var opening: OpeningSequence?
     var backgroundAsset: ScenePresetBackgroundAsset?
 
-    var includesCrop: Bool { (formatVersion ?? 1) >= 2 }
+    var look: EditorSceneLook? { EditorSceneLook.find(id) }
+    var includesCrop: Bool { look == nil && (formatVersion ?? 1) >= 2 }
 
     init(
         id: UUID = UUID(),
@@ -52,6 +53,7 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
         to baseline: RecorderProject,
         backgroundOverride: BackgroundSource? = nil
     ) -> RecorderProject {
+        if let look { return look.applying(to: baseline, cameraOnly: baseline.capture.source == .cameraOnly) }
         var result = baseline
         var appliedCanvas = canvas
         if !includesCrop { appliedCanvas.crop = baseline.canvas.crop }
@@ -97,14 +99,22 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
         let unselectedSources = Set(clips.lazy.filter { $0.media == nil && !ids.contains($0.id) }.map(\.resolvedSourceID))
         let crop = canvas.crop.clamped()
         var updatedSources = Set<UUID>()
+        let composition = look
+        let usesCrop = includesCrop
         let authored = clips.map { original -> RecordingSegment in
             guard ids.contains(original.id) else { return original }
             var clip = original
-            let local = baseline.sceneProject(forSegmentID: clip.id)
-            let applied = applying(to: local, backgroundOverride: backgroundOverride)
+            let local = baseline.sceneProject(for: clip)
+            let applied: RecorderProject
+            if let composition {
+                let capture = baseline.source(clip.resolvedSourceID)?.capture ?? baseline.capture
+                applied = composition.applying(to: local, cameraOnly: clip.media == nil && capture.source == .cameraOnly)
+            } else {
+                applied = applying(to: local, backgroundOverride: backgroundOverride)
+            }
             clip.sceneStyle = SegmentSceneStyle(project: applied, presetID: id, presetName: name)
             clip.media?.usesFrameStyle = true
-            guard includesCrop, clip.media?.imagePath == nil, clip.media?.motionPath == nil else { return clip }
+            guard usesCrop, clip.media?.imagePath == nil, clip.media?.motionPath == nil else { return clip }
             // Shared recording crops must not change unselected siblings.
             // Inserted videos and individually framed clips own their crop.
             if clip.media != nil || unselectedSources.contains(clip.resolvedSourceID) {

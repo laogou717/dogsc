@@ -114,23 +114,35 @@ struct MediaFolderTile: View {
     }
 }
 
-/// A single field editor per active folder. Selecting the default name after
-/// the view has a window also handles creation from a tracking context menu.
 struct FolderNameField: View {
     let folder: MediaFolderIndex.Folder
     let finish: (String?) -> Void
 
     var body: some View {
-        InlineName(name: folder.name, finish: finish)
-            .id(folder.id)
+        EditorInlineNameField(id: folder.id, name: folder.name, label: "文件夹名称", finish: finish)
+    }
+}
+
+/// Keep the insertion point in the row and select the old name after the
+/// source menu has stopped tracking. Return and blur commit, Escape discards.
+struct EditorInlineNameField: View {
+    let id: UUID
+    let name: String
+    let label: String
+    let finish: (String?) -> Void
+
+    var body: some View {
+        InlineName(name: name, label: label, finish: finish)
+            .id(id)
             .padding(.horizontal, 5)
             .frame(maxWidth: .infinity).frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 5).fill(EditorTheme.panelSurface))
+            .background(RoundedRectangle(cornerRadius: 5).fill(EditorTheme.panelRaised))
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(EditorTheme.accent, lineWidth: 1.5))
     }
 
     private struct InlineName: NSViewRepresentable {
         let name: String
+        let label: String
         let finish: (String?) -> Void
 
         func makeNSView(context: Context) -> Field {
@@ -145,7 +157,7 @@ struct FolderNameField: View {
             field.cell?.usesSingleLineMode = true
             field.cell?.isScrollable = true
             field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            field.setAccessibilityLabel(appLocalized("文件夹名称"))
+            field.setAccessibilityLabel(appLocalized(label))
             return field
         }
 

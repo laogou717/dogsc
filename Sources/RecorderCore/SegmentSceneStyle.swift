@@ -253,9 +253,18 @@ public extension HexColor {
 public extension RecorderProject {
     func sceneProject(forSegmentID id: UUID?) -> RecorderProject {
         guard let id, let segment = timeline.recordingSegment(id: id) else { return self }
+        return sceneProject(for: segment)
+    }
+
+    /// Batch changes already have the authored occurrence. Avoid scanning the
+    /// entire programme again for each selected cut.
+    func sceneProject(for segment: RecordingSegment) -> RecorderProject {
         var result = self
-        result.canvas = screenCanvas(for: segment.media == nil
-            ? .recording(segment.resolvedSourceID) : .insertedSegment(id))
+        if let media = segment.media {
+            result.canvas = screenCanvas(forInsertedMedia: media)
+        } else {
+            result.canvas = screenCanvas(for: .recording(segment.resolvedSourceID))
+        }
         // `apply(to:)` preserves whatever crop the caller resolved, so the
         // occurrence's own rectangle has to be in place before the style runs.
         result.canvas.crop = resolvedCrop(for: segment)

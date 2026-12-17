@@ -318,6 +318,7 @@ struct EditorMediaLibrary: View, Equatable {
     @State private var backTarget = false
     @State private var folderMotion = InspectorMotion()
     @State private var editingFolderID: UUID?
+    @State private var editingSourceID: UUID?
     private var mediaSelection: EditorMediaSelection { editorStore.mediaSelection }
     private var selection: Set<UUID> {
         get { mediaSelection.ids }
@@ -432,7 +433,7 @@ struct EditorMediaLibrary: View, Equatable {
                 }
             }
             .modifier(MediaFolderBackGesture(
-                folderID: isActive && editingFolderID == nil ? currentFolder?.id : nil,
+                folderID: isActive && editingFolderID == nil && editingSourceID == nil ? currentFolder?.id : nil,
                 motion: folderMotion, back: leaveFolder
             ))
         }
@@ -449,6 +450,9 @@ struct EditorMediaLibrary: View, Equatable {
                 .onChange(of: editingFolderID) { _, id in
                     guard let id, currentFolder == nil else { return }
                     proxy.scrollTo(id, anchor: .center)
+                }
+                .onChange(of: editingSourceID) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .center) }
                 }
                 .onChange(of: resultsMode) { previous, next in
                     guard mediaRevealID == nil,
@@ -544,17 +548,17 @@ struct EditorMediaLibrary: View, Equatable {
         .focusEffectDisabled()
         .focused($focused)
         .onDeleteCommand {
-            guard isActive else { return }
+            guard isActive, editingFolderID == nil, editingSourceID == nil else { return }
             deleteSelection()
         }
         // A full keyboard's forward delete reads as "remove" too.
         .onKeyPress(.deleteForward) {
-            guard isActive else { return .ignored }
+            guard isActive, editingFolderID == nil, editingSourceID == nil else { return .ignored }
             deleteSelection()
             return .handled
         }
         .onKeyPress(.return) {
-            guard isActive else { return .ignored }
+            guard isActive, editingFolderID == nil, editingSourceID == nil else { return .ignored }
             if selection.count == 1, let id = selection.first, recordings.contains(where: { $0.id == id }) {
                 insertRecording(id); return .handled
             }
@@ -564,7 +568,8 @@ struct EditorMediaLibrary: View, Equatable {
         }
         .onKeyPress(.escape) {
             guard isActive else { return .ignored }
-            if editingFolderID != nil { editingFolderID = nil }
+            if editingSourceID != nil { editingSourceID = nil }
+            else if editingFolderID != nil { editingFolderID = nil }
             else if selection.isEmpty, currentFolder != nil { leaveFolder() }
             else { clearMediaSelection() }
             return .handled
@@ -698,6 +703,12 @@ struct EditorMediaLibrary: View, Equatable {
                 toggleFavorite: { toggleRecordingFavorite(source) },
                 actionWidth: tileWidth - 8,
                 showsList: showsList,
+                isRenaming: editingSourceID == source.id,
+                finishRename: { name in
+                    guard editingSourceID == source.id else { return }
+                    editingSourceID = nil
+                    editorStore.renameRecordingSource(source.id, to: name)
+                },
                 insert: { insertRecording(source.id) })
                 .contextMenu { EditorDeferredMenuContent { recordingMenu(source) } }
                 .id(source.id)
@@ -715,7 +726,7 @@ struct EditorMediaLibrary: View, Equatable {
             toggleRecordingFavorite(source)
         }
         if source.id != RecordingSource.primaryID {
-            Button(appLocalized("重命名录制…")) { editorStore.renameRecordingSource(source.id) }
+            Button(appLocalized("重命名录制")) { editingSourceID = source.id }
         }
         if source.id != RecordingSource.primaryID || targets.count > 1 {
             Divider()

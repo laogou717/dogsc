@@ -36,6 +36,8 @@ struct RecordingSourceLibraryCard: View {
     /// Width the hover actions may use, as for any other media card.
     var actionWidth: CGFloat = 0
     var showsList = false
+    var isRenaming = false
+    var finishRename: (String?) -> Void = { _ in }
     let insert: () -> Void
     @State private var duration = 0.0
     @State private var isHovered = false
@@ -64,9 +66,13 @@ struct RecordingSourceLibraryCard: View {
             }
             HStack(spacing: 5) {
                 if let color { RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 8, height: 8) }
-                Text(name).font(.appUI(size: 12, weight: .medium)).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                MediaInsertButton(action: insert)
+                if isRenaming {
+                    nameField
+                } else {
+                    Text(name).font(.appUI(size: 12, weight: .medium)).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    MediaInsertButton(action: insert)
+                }
             }.foregroundStyle(EditorTheme.bodyText)
         }
     }
@@ -80,7 +86,11 @@ struct RecordingSourceLibraryCard: View {
                 HStack(spacing: 4) {
                     if let color { RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 8, height: 8) }
                     if favorite { EditorSymbol("star.fill", size: 8).foregroundStyle(EditorTheme.focus) }
-                    Text(name).font(.appUI(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    if isRenaming {
+                        nameField
+                    } else {
+                        Text(name).font(.appUI(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    }
                 }.foregroundStyle(EditorTheme.primaryText)
                 HStack(spacing: 4) {
                     Text(appLocalized("录制"))
@@ -88,26 +98,37 @@ struct RecordingSourceLibraryCard: View {
                 }.font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
             }
             Spacer(minLength: 4)
-            if isHovered { EditorMediaCardActions(items: actions) }
+            if isHovered && !isRenaming { EditorMediaCardActions(items: actions) }
         }
         .padding(.horizontal, 6).padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
             .fill(selected ? EditorTheme.selectionWash : isHovered ? EditorTheme.chrome(0.04) : .clear))
     }
 
+    private var nameField: some View {
+        EditorInlineNameField(id: source.id, name: name, label: "录制名称", finish: finishRename)
+            .layoutPriority(1)
+    }
+
+    @ViewBuilder private var card: some View { if showsList { listRow } else { gridCard } }
+
     var body: some View {
         Group {
-            if showsList { listRow } else { gridCard }
+            if isRenaming {
+                card
+            } else {
+                card
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: select)
+                    .onDrag { EditorMediaDrag.provider(for: .recording(source.id)) }
+                    .help(name)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAction(named: Text(appLocalized("插入到主轨")), insert)
+            }
         }
         .onHover { inside in
             withAnimation(SpringMotion.fade) { isHovered = inside }
         }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: select)
-        .onDrag { EditorMediaDrag.provider(for: .recording(source.id)) }
-        .help(name)
-        .accessibilityElement(children: .combine)
-        .accessibilityAction(named: Text(appLocalized("插入到主轨")), insert)
         .task(id: url) {
             guard knownDuration == nil, let url else { return }
             if let track = try? await TimelinePreviewCompositionLoader.loadTrack(at: url, mediaType: .video, role: "录制") {
@@ -118,22 +139,15 @@ struct RecordingSourceLibraryCard: View {
 }
 
 extension EditorStore {
-    func renameRecordingSource(_ sourceID: UUID) {
-        guard sourceID != RecordingSource.primaryID, let source = project.source(sourceID) else { return }
-        Task { @MainActor in
-            let response = await AppDialogPresenter.response(to: AppDialog(
-                title: "重命名录制", message: "", symbol: "pencil", input: source.name,
-                inputPlaceholder: "录制名称",
-                actions: [.init(id: "cancel", title: "取消", role: .cancel),
-                          .init(id: "rename", title: "保存", role: .primary, requiresInput: true)]))
-            let name = response.input.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard response.actionID == "rename", !name.isEmpty,
-                  let index = project.additionalSources.firstIndex(where: { $0.id == sourceID }) else { return }
-            var updated = project
-            updated.additionalSources[index].name = name
-            do { try replaceProject(with: updated, actionName: "重命名录制") }
-            catch { reportError?(appErrorDescription(error)) }
-        }
+    func renameRecordingSource(_ sourceID: UUID, to draft: String?) {
+        guard let name = draft?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+              sourceID != RecordingSource.primaryID,
+              let index = project.additionalSources.firstIndex(where: { $0.id == sourceID }),
+              project.additionalSources[index].name != name else { return }
+        var updated = project
+        updated.additionalSources[index].name = name
+        do { try replaceProject(with: updated, actionName: "重命名录制") }
+        catch { reportError?(appErrorDescription(error)) }
     }
 
     func mediaRemovalDialog(assets: Set<UUID>, recordings: Set<UUID>) -> AppDialog? {

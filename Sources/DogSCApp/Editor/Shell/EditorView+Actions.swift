@@ -414,7 +414,7 @@ extension EditorView {
 
     func editorInspector(contentWidth: CGFloat, contentHeight: CGFloat) -> some View {
         @Bindable var route = inspectorRoute
-        return EditorInspectorView(
+        let inspector = EditorInspectorView(
             editorStore: editorStore,
             mediaSession: mediaSession,
             playbackController: playbackController,
@@ -429,9 +429,31 @@ extension EditorView {
             startCrop: { beginCrop() },
             contentWidth: contentWidth,
             contentHeight: contentHeight,
+            hasSceneMenu: !isCropping,
             onChooseWallpaper: hostActions.chooseWallpaper,
             onError: hostActions.reportError
         )
-        .equatable()
+        // One live menu anchor above the inspector's navigating surfaces.
+        // Hidden destination pages must not create a second floating panel.
+        let overview = inspector.stackLevel == .overview
+        return inspector.equatable()
+            .overlay(alignment: .topTrailing) {
+                if !isCropping {
+                    HStack(spacing: 4) {
+                        stylePresetControl(compact: !overview)
+                        if overview {
+                            Button(action: toggleInspector) {
+                                AppLineIcon(kind: .sidebar, size: 15)
+                                    .foregroundStyle(EditorTheme.bodyText)
+                                    .frame(width: 26, height: 28).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.editorToolbarPress)
+                            .accessibilityLabel(appLocalized("收起检查器"))
+                            .help(appLocalized("收起检查器"))
+                        }
+                    }
+                    .padding(.top, 11).padding(.trailing, 11)
+                }
+            }
     }
 }

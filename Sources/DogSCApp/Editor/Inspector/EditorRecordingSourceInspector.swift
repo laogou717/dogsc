@@ -72,8 +72,22 @@ struct RecordingSourceCanvasBadge: View {
     let mediaSession: EditorMediaSession
     let playback: EditorPlaybackController
     let isCropping: Bool
-    let rename: (UUID) -> Void
+    let rename: (UUID, String?) -> Void
+    @State private var editingID: UUID?
+
     var body: some View {
+        if let id = editingID, let source = project.source(id) {
+            EditorInlineNameField(id: id, name: source.name, label: "录制名称") { value in
+                editingID = nil
+                rename(id, value)
+            }
+            .frame(maxWidth: 190)
+        } else {
+            badge
+        }
+    }
+
+    private var badge: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !playback.isPlaying)) { _ in
             let time = playback.hoverPreviewTime ?? playback.latestOutputTime
             if let sourceID = mediaSession.sourceID(at: time), isCropping || (showsName && sourceID != RecordingSource.primaryID) {
@@ -89,7 +103,10 @@ struct RecordingSourceCanvasBadge: View {
                     .contentShape(Rectangle())
                     .contextMenu {
                         if sourceID != RecordingSource.primaryID {
-                            Button(appLocalized("重命名录制…")) { rename(sourceID) }
+                            Button(appLocalized("重命名录制")) {
+                                playback.pause()
+                                editingID = sourceID
+                            }
                         }
                         if !isCropping {
                             Button(appLocalized("隐藏录制名称")) { showsName = false }

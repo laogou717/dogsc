@@ -408,9 +408,7 @@ extension EditorView {
                 .accessibilityLabel(appLocalized("返回录制条"))
                 .accessibilityIdentifier("editor.recorder")
                 Spacer(minLength: 4)
-                stylePresetControl(compact: compact)
-                    .disabled(isCropping || isSavingStylePreset)
-                    .help("保存或复用完整场景配置")
+                if !inspectorShown { stylePresetControl(compact: compact) }
                 EditorAppearanceToggleButton()
                 Button(action: toggleInspector) {
                     EditorToolbarIconSurface(systemName: "sidebar.right", isActive: inspectorShown)

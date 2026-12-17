@@ -4,16 +4,17 @@ import SwiftUI
 
 extension EditorView {
     var activeScenePreset: EditorStylePreset? {
-        let selectedID = scenePresetCurrentSegment?.sceneStyle?.presetID
-        let id = selectedID ?? (!editorStore.project.hasSegmentSceneStyles ? activeStylePresetID : nil)
+        guard !savedStylePresets.isEmpty else { return nil }
+        let id = editorStore.project.hasSegmentSceneStyles
+            ? scenePresetCurrentSegment?.sceneStyle?.presetID : activeStylePresetID
+        guard let id else { return nil }
         return savedStylePresets.first { $0.id == id }
     }
 
     var scenePresetIsModified: Bool {
-        guard let activeStyleSnapshot, activeScenePreset?.id == activeStylePresetID else { return false }
+        guard let activeStyleSnapshot, let preset = activeScenePreset, preset.id == activeStylePresetID else { return false }
         var current = scenePresetEditingProject
-        if let preset = activeScenePreset,
-           isKnownScenePresetBackground(current.canvas.backgroundSource, for: preset) {
+        if isKnownScenePresetBackground(current.canvas.backgroundSource, for: preset) {
             current.canvas.backgroundSource = activeStyleSnapshot.canvas.backgroundSource
         }
         return !activeStyleSnapshot.matchesConfiguration(of: current, zoomCreationScale: AppPreferences.rememberedZoomCreationScale)
@@ -50,77 +51,102 @@ extension EditorView {
         isNamingStylePreset = true
     }
 
-    @ViewBuilder
     func stylePresetControl(compact: Bool) -> some View {
-        if savedStylePresets.isEmpty {
-            Button { beginSavingScenePreset() } label: {
-                scenePresetLabel(title: appLocalized("保存场景"), showsMenu: false, compact: compact)
-            }
-            .buttonStyle(EditorToolbarPressButtonStyle())
-        } else {
-            Button { showsScenePresetPopover.toggle() } label: {
-                scenePresetLabel(title: activeScenePreset?.name ?? appLocalized("场景预设"), showsMenu: true, compact: compact)
-            }
-            .buttonStyle(EditorToolbarPressButtonStyle())
-            .focusEffectDisabled()
-            .editorPopoverKeyboardEntry { showsScenePresetPopover = true }
-            .editorPopover(isPresented: $showsScenePresetPopover, arrowEdge: .bottom) {
-                scenePresetMenu
-            }
+        let title = activeScenePreset?.name ?? appLocalized("场景预设")
+        return Button { showsScenePresetPopover.toggle() } label: {
+            scenePresetLabel(title: title, compact: compact)
         }
+        .buttonStyle(EditorToolbarPressButtonStyle())
+        .focusEffectDisabled()
+        .editorPopoverKeyboardEntry { showsScenePresetPopover = true }
+        .editorContentSizedPopover(isPresented: $showsScenePresetPopover, width: 476) {
+            if showsScenePresetPopover { scenePresetMenu }
+        }
+        .disabled(isCropping || isSavingStylePreset)
+        .help("保存或复用完整场景配置")
+        .accessibilityIdentifier("editor.scene-presets")
     }
 
     private var scenePresetMenu: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(savedStylePresets) { preset in
-                        EditorScenePresetRow(
-                            name: preset.name,
-                            isActive: preset.id == activeScenePreset?.id,
-                            isDefault: defaultStylePresetID == preset.id,
-                            onApply: {
-                                showsScenePresetPopover = false
-                                requestScenePresetApplication(preset)
-                            },
-                            onToggleDefault: {
-                                setDefaultScenePreset(defaultStylePresetID == preset.id ? nil : preset.id)
-                            },
-                            onDelete: { deleteStylePreset(preset) }
-                        )
+        let current = scenePresetCurrentSegment
+        let reference = EditorSceneGallery.Reference(
+            project: editorStore.project, segment: current, playhead: playbackController.latestOutputTime,
+            insertedURL: current?.media.flatMap { media in
+                let path = media.timelinePicturePath
+                return path.hasPrefix("/") ? URL(fileURLWithPath: path) : context.projectAssetURL(for: path)
+            })
+        let active = activeScenePreset
+        return VStack(alignment: .leading, spacing: 9) {
+            EditorSceneGallery(session: mediaSession, reference: reference) { preset in
+                showsScenePresetPopover = false
+                requestScenePresetApplication(preset)
+            }
+            if !savedStylePresets.isEmpty {
+                HStack {
+                    Text("我的场景").font(.appUI(size: 12, weight: .semibold)).foregroundStyle(EditorTheme.primaryText)
+                    Spacer()
+                    Text(appLocalized(defaultStylePresetID == nil ? "新录制使用默认外观" : "星标预设会用于新录制"))
+                        .font(EditorTypography.helper).foregroundStyle(EditorTheme.popoverSecondaryText)
+                }.padding(.horizontal, 7)
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(savedStylePresets) { preset in
+                            EditorScenePresetRow(
+                                name: preset.name,
+                                isActive: preset.id == active?.id,
+                                isDefault: defaultStylePresetID == preset.id,
+                                onApply: {
+                                    showsScenePresetPopover = false
+                                    requestScenePresetApplication(preset)
+                                },
+                                onToggleDefault: {
+                                    setDefaultScenePreset(defaultStylePresetID == preset.id ? nil : preset.id)
+                                },
+                                onDelete: { deleteStylePreset(preset) }
+                            )
+                        }
                     }
                 }
-            }
-            .scrollIndicators(.hidden)
-            .frame(height: min(CGFloat(savedStylePresets.count) * 32, 288))
-            Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.vertical, 4)
-            if let active = activeScenePreset {
-                menuAction(String(format: appLocalized("更新“%@”…"), active.name), systemImage: "arrow.triangle.2.circlepath") {
-                    showsScenePresetPopover = false
-                    beginSavingScenePreset(updating: active)
+                .frame(height: min(CGFloat(savedStylePresets.count) * 30, 114))
+                if let preset = savedStylePresets.first(where: { $0.id == defaultStylePresetID }),
+                   preset.includesCrop, preset.canvas.crop != .full {
+                    EditorToggle(isOn: Binding(
+                        get: { usesDefaultPresetCrop },
+                        set: { value in
+                            usesDefaultPresetCrop = value
+                            EditorStylePresetStore.usesDefaultCrop = value
+                        }), title: "新录制也使用星标预设的裁剪")
+                        .padding(.horizontal, 7)
                 }
             }
-            menuAction("另存为新预设…", systemImage: "plus") {
-                showsScenePresetPopover = false
-                beginSavingScenePreset()
+            Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.horizontal, 6)
+            HStack(spacing: 6) {
+                if let active {
+                    menuAction(String(format: appLocalized("更新“%@”…"), active.name), systemImage: "arrow.triangle.2.circlepath") {
+                        showsScenePresetPopover = false
+                        beginSavingScenePreset(updating: active)
+                    }
+                } else {
+                    Text("应用时一并切换画布比例。")
+                        .font(EditorTypography.helper).foregroundStyle(EditorTheme.popoverSecondaryText)
+                        .padding(.leading, 7)
+                }
+                Spacer(minLength: 6)
+                Button {
+                    showsScenePresetPopover = false
+                    beginSavingScenePreset()
+                } label: {
+                    HStack(spacing: 6) {
+                        AppLineIcon(kind: .plus, size: 13)
+                        Text(active == nil ? appLocalized("保存当前场景") : appLocalized("另存为新预设…"))
+                    }.fixedSize()
+                }
+                .buttonStyle(.editorPrimary(minHeight: 30))
             }
-            if let preset = savedStylePresets.first(where: { $0.id == defaultStylePresetID }),
-               preset.includesCrop, preset.canvas.crop != .full {
-                Toggle(appLocalized("新录制也使用星标预设的裁剪"), isOn: Binding(
-                    get: { usesDefaultPresetCrop },
-                    set: { value in
-                        usesDefaultPresetCrop = value
-                        EditorStylePresetStore.usesDefaultCrop = value
-                    }))
-                    .toggleStyle(.checkbox)
-                    .font(.appUI(size: 12))
-                    .padding(.horizontal, 8).padding(.top, 6)
-            }
-            Text(appLocalized(defaultStylePresetID == nil ? "新录制使用默认外观" : "星标预设会用于新录制"))
-                .font(EditorTypography.helper).foregroundStyle(EditorTheme.popoverSecondaryText)
-                .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 2)
+            .padding(.horizontal, 5)
+            .padding(.bottom, 4)
         }
-        .padding(4).frame(width: 260)
+        .padding(9).frame(width: 476)
     }
 
     private func menuAction(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
@@ -135,14 +161,14 @@ extension EditorView {
         .buttonStyle(EditorActionRowStyle(selected: false))
     }
 
-    private func scenePresetLabel(title: String, showsMenu: Bool, compact: Bool) -> some View {
+    private func scenePresetLabel(title: String, compact: Bool) -> some View {
         let modified = scenePresetIsModified
         return EditorToolbarControlSurface(accessibilityTitle: title) {
             HStack(spacing: 6) {
                 AppLineIcon(kind: .layers, size: 15)
                 if !compact {
                     Text(title).lineLimit(1).truncationMode(.middle)
-                        .frame(maxWidth: 130).fixedSize(horizontal: true, vertical: false)
+                        .frame(maxWidth: 86, alignment: .leading).fixedSize(horizontal: true, vertical: false)
                 }
                 if modified {
                     Circle()
@@ -150,9 +176,9 @@ extension EditorView {
                         .frame(width: 5, height: 5)
                         .accessibilityLabel("已修改")
                 }
-                if showsMenu {
-                    AppLineIcon(kind: .chevronDown, size: 10)
-                        .foregroundStyle(.secondary)
+                if !compact {
+                    AppLineIcon(kind: .chevron, size: 10)
+                        .foregroundStyle(EditorTheme.secondaryText)
                 }
             }
         }
@@ -290,10 +316,10 @@ extension EditorView {
                 if !preset.hasAvailableBackground {
                     notices.append(appLocalized("此预设的背景未包含或已不可用，已保留当前背景。"))
                 }
-                if !preset.includesCrop {
+                if !preset.includesCrop, preset.look == nil {
                     notices.append(appLocalized("这是旧版外观预设，已保留当前裁切和摄像头显隐。更新此预设后可保存完整场景。"))
                 }
-                if !preset.camera.isHidden, !baseline.sources.contains(where: { $0.media.camera != nil }) {
+                if preset.look == nil, !preset.camera.isHidden, !baseline.sources.contains(where: { $0.media.camera != nil }) {
                     notices.append(appLocalized("摄像头布局已应用；当前项目没有摄像头素材。"))
                 }
                 if !notices.isEmpty { stylePresetNotice = notices.joined(separator: "\n\n") }

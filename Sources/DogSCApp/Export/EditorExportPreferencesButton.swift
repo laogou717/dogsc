@@ -114,7 +114,7 @@ private struct ExportPreferenceIndicator: View {
         guard let coverage = preparation.coverage else {
             return appLocalized(preparation.displayedCoverage != nil ? "检查缓存" : "导出偏好")
         }
-        return String(format: appLocalized("画面 %d%%"), coverage.percent)
+        return String(format: appLocalized("准备 %d%%"), coverage.percent)
     }
 }
 

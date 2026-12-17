@@ -156,15 +156,16 @@ public extension RecorderProject {
                 result.crop = source.crop
             }
         case let .insertedSegment(id):
-            result.crop = .full
-            if case let .edited(segments) = timeline.sourceSequence {
-                let media = segments.first { $0.id == id }?.media
-                media?.screenAppearanceOverride?.apply(to: &result)
-                if media?.imagePath != nil, media?.usesFrameStyle == false {
-                    result.padding = 0
-                }
-            }
+            result = screenCanvas(forInsertedMedia: timeline.recordingSegment(id: id)?.media)
         }
+        return result
+    }
+
+    func screenCanvas(forInsertedMedia media: InsertedMedia?) -> CanvasStyle {
+        var result = canvas
+        result.crop = .full
+        media?.screenAppearanceOverride?.apply(to: &result)
+        if media?.imagePath != nil, media?.usesFrameStyle == false { result.padding = 0 }
         return result
     }
 

@@ -594,7 +594,15 @@ final class EditorMediaSession {
             let request = EditorMediaThumbnailRequest(source: ImmutablePreviewAsset(asset), maximumSize: maximumSize, tolerance: 1 / 30)
             return try? await request.image(at: CMTime(seconds: sourceTime, preferredTimescale: 600), timeout: .seconds(4))
         }
-        guard let prepared, let input = prepared.screenFrameInput(at: outputTime) else { return nil }
+        return await referenceThumbnail(prepared?.screenFrameInput(at: outputTime), maximumSize: maximumSize)
+    }
+
+    func cameraThumbnail(atOutputTime outputTime: TimeInterval, maximumSize: CGSize) async -> CGImage? {
+        await referenceThumbnail(prepared?.cameraFrameInput(at: outputTime), maximumSize: maximumSize)
+    }
+
+    private func referenceThumbnail(_ frame: EditorRecordingFrameInput?, maximumSize: CGSize) async -> CGImage? {
+        guard let prepared, let input = frame else { return nil }
         let decoder = thumbnailDecoders[input.cacheKey] ?? EditorMediaThumbnailDecoder()
         thumbnailDecoders[input.cacheKey] = decoder
         let expectedGeneration = prepared.generation

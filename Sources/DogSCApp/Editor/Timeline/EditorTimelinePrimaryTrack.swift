@@ -510,11 +510,13 @@ extension EditorTimelineView {
         let scale = width / max(duration, 0.001)
         let window = TimelineLaneWindow(documentWidth: width, viewport: viewport, scale: scale)
         let many = segments.count >= 12 && movingIDs == nil && draggedID == nil && recordingDropPreview.gap == nil
-        let active = many ? selectedPrimarySegmentIDs : []
+        // Multiple selected cuts only need the shared outline while idle.
+        // Keep an individually selected clip and live trim targets editable.
+        let active = many && selectedPrimarySegmentIDs.count == 1 ? selectedPrimarySegmentIDs : []
         let drawn = visibleSegments.compactMap { item -> TimelineFilmstripRow.Cell? in
             let clip = item.clip
             guard many, !overview.compact.contains(clip.id), !retainedIDs.contains(clip.id),
-                  !active.contains(clip.id), previewIDs?.contains(clip.id) != true else { return nil }
+                  !active.contains(clip.id) else { return nil }
             let box = window.frame(start: clip.outputStart, duration: clip.outputDuration,
                                    minimum: 1, height: primaryVideoHeight)
             // A few very long cuts are cheaper to keep on their independent,

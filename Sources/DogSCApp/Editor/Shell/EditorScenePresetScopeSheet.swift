@@ -11,7 +11,7 @@ struct EditorScenePresetScopeSheet: View {
     let onCancel: () -> Void
     let onApply: () -> Void
 
-    private var targets: Set<UUID> { appliesToAll ? Set(segments.map(\.id)) : selectedIDs }
+    private var count: Int { appliesToAll ? segments.count : selectedIDs.count }
     private var ratioChange: String? {
         let canvas = preset.canvas
         guard canvas.aspectRatio != project.canvas.aspectRatio ||
@@ -44,31 +44,35 @@ struct EditorScenePresetScopeSheet: View {
                 EditorSegmentedControl(options: [false, true], title: { $0 ? "全部片段" : "选中片段" }, selection: $appliesToAll)
                     .disabled(isApplying)
                 if let ratioChange {
-                    Label(ratioChange, systemImage: "aspectratio")
+                    HStack(spacing: 6) { AppLineIcon(kind: .aspect, size: 13); Text(ratioChange) }
+                        .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
+                }
+                if preset.look != nil {
+                    Text("各段保留自己的裁剪、声音和运镜。")
                         .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
                 }
                 ScrollView {
-                    VStack(spacing: 6) {
+                    LazyVStack(spacing: 6) {
                         ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
                             segmentRow(segment, index: index)
                         }
                     }.padding(.vertical, 1)
                 }
                 .scrollIndicators(.automatic)
-                .frame(height: min(max(CGFloat(segments.count) * 62 - 6, 0), 304))
+                .frame(height: min(max(CGFloat(segments.count) * 60 - 4, 0), 296))
                 .padding(.top, 7)
             }.padding(.horizontal, 20)
             HStack(spacing: 8) {
-                Text(targets.isEmpty ? appLocalized("请选择片段") : String(format: appLocalized("已选 %lld 个片段"), Int64(targets.count)))
+                Text(count == 0 ? appLocalized("请选择片段") : String(format: appLocalized("已选 %lld 个片段"), Int64(count)))
                     .font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
                 Spacer(minLength: 8)
                 if isApplying { ProgressView().controlSize(.small) }
                 Button("取消", action: onCancel).buttonStyle(.editorGhost).keyboardShortcut(.cancelAction).disabled(isApplying)
                 Button(action: onApply) {
-                    Text(appliesToAll ? appLocalized("应用到全部片段") : String(format: appLocalized("应用到 %lld 个片段"), Int64(targets.count)))
+                    Text(appliesToAll ? appLocalized("应用到全部片段") : String(format: appLocalized("应用到 %lld 个片段"), Int64(count)))
                 }
                 .buttonStyle(.editorPrimary(minHeight: 30)).keyboardShortcut(.defaultAction)
-                .disabled(targets.isEmpty || isApplying)
+                .disabled(count == 0 || isApplying)
             }.padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 18)
         }
         .foregroundStyle(EditorTheme.primaryText).frame(width: 436)
@@ -76,8 +80,13 @@ struct EditorScenePresetScopeSheet: View {
         .interactiveDismissDisabled(isApplying)
     }
 
+    private func timecode(_ value: TimeInterval) -> String {
+        let ticks = Int((max(0, value) * 100).rounded())
+        return String(format: "%d:%02d.%02d", ticks / 6_000, ticks / 100 % 60, ticks % 100)
+    }
+
     private func segmentRow(_ segment: ResolvedRecordingSegment, index: Int) -> some View {
-        let selected = targets.contains(segment.id)
+        let selected = appliesToAll || selectedIDs.contains(segment.id)
         let source = project.source(segment.sourceID)
         let device = source?.capture.source == .device
         let sourceName = segment.media?.name ?? (device ? appLocalized("设备录制") : RecordingSourcePresentation.name(segment.sourceID, in: project))
@@ -90,17 +99,18 @@ struct EditorScenePresetScopeSheet: View {
                     .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(selected ? EditorTheme.accent : EditorTheme.chrome(0.24), lineWidth: 1))
                     .overlay { if selected { EditorSymbol("checkmark", size: 10).foregroundStyle(.white) } }
                     .frame(width: 15, height: 15)
-                EditorSymbol(device ? "iphone" : "display", size: 17)
+                EditorSymbol(segment.media != nil ? "film" : (source?.capture.source == .cameraOnly ? "video" :
+                    (device ? "iphone" : "display")), size: 17)
                     .foregroundStyle(device ? RecordingDesign.sourceColors[0] : EditorTheme.secondaryText)
                     .frame(width: 31, height: 29).background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 5))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(String(format: appLocalized("第 %lld 段 · %@"), Int64(index + 1), sourceName))
                         .font(.appUI(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                    Text("\(RecordingSourcePresentation.duration(segment.outputStart)) – \(RecordingSourcePresentation.duration(segment.outputEnd))")
+                    Text("\(timecode(segment.outputStart)) – \(timecode(segment.outputEnd))")
                         .font(.system(size: 10, design: .monospaced)).foregroundStyle(EditorTheme.secondaryText)
                 }
                 Spacer(minLength: 0)
-                Text(RecordingSourcePresentation.duration(segment.outputDuration))
+                Text(timecode(segment.outputDuration))
                     .font(.system(size: 11, design: .monospaced)).foregroundStyle(EditorTheme.secondaryText)
             }.padding(.horizontal, 10).frame(height: 54).contentShape(Rectangle())
                 .background(selected ? EditorTheme.accent.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 7))
