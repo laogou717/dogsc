@@ -100,12 +100,6 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
     private var hasPositionedPanel = false
     private var currentPhase: AppPhase
     private var measuredWindowLayout: RecorderIslandLayout?
-    private var transitionSettleDeadline: CFTimeInterval = 0
-
-    var remainingTransitionSettleTime: TimeInterval {
-        guard panel.isVisible else { return 0 }
-        return max(0, transitionSettleDeadline - CACurrentMediaTime())
-    }
     private var contentPresentationRevision: UInt64 = 0
     private var selectionIsActive = false
     private var selectionSource: RecorderSourceMode?
@@ -210,9 +204,6 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             for: phase) else {
             transition.hide(panel, animated: false)
             return
-        }
-        if phaseChanged {
-            transitionSettleDeadline = CACurrentMediaTime() + RecorderMotion.handoffSettleDuration
         }
         let layout = measuredWindowLayout ?? .compact(fallbackSize)
         let contentSize = layout.canvasSize

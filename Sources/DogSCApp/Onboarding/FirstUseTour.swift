@@ -14,18 +14,19 @@ enum FirstUseTourKind: String, CaseIterable {
             ]
         case .recorder:
             [
-                .init("recorder.source", "选择录制范围", "录整个屏幕、一个窗口，或自己框选区域。连接的设备也可以作为录制来源。", "viewfinder"),
-                .init("recorder.inputs", "按需开启声音与摄像头", "在这里选择麦克风、摄像头和系统声音。只开启这次录制需要的输入。", "mic"),
-                .init("recorder.save", "设置保存位置", "选择项目位置、格式和画质。已有项目也可以从这里打开，继续编辑。", "folder")
+                .init("recorder.source", "先选录制范围", "点按或滚动切换屏幕、窗口和区域。选好模式后用取景按钮指定目标，拖动右侧手柄可移动录制条。", "viewfinder"),
+                .init("recorder.inputs", "选好声音和镜头", "点按开关麦克风、摄像头和系统声音。右键点按可选择设备，或调整该项设置。", "mic"),
+                .init("recorder.save", "准备好就开始", "在「···」里调整倒计时、画质、提词器和保存位置，也能打开已有项目。蓝色按钮开始录制。", "folder")
             ]
         case .editor:
             [
-                .init("editor.library", "素材、字幕与 AI", "左侧放项目素材和素材库，字幕在「字幕」页逐条编辑，AI 可以帮你剪辑。", "square.grid.2x2", side: .right),
-                .init("editor.inspector", "全片设置", "右侧列出整段视频的每一项设置和当前的值，点一项进去调整。选中时间线上的东西，这里会直接显示它。", "slider.horizontal.3", side: .left),
-                .init("editor.canvasbar", "画布与播放", "画布下方依次是比例、裁切、添加到画面，中间是播放，右侧是时间和预览质量。", "play.rectangle", side: .above),
-                .init("editor.timeline", "在时间线上剪辑", "移动播放指针定位内容，拖动片段边缘调整长度。吸附和预览可以在时间线上方开关。", "film", side: .above),
-                .init(ExportPreferencesIntroduction.target, "提前准备导出", "在这里选好画质和编码，管理后台预渲染。外圈显示准备进度，常用设置可以存为新项目默认。", "bolt.circle"),
-                .init("editor.export", "完成后导出", "导出时会沿用项目设置。确认文件名和保存位置就能导出，无需等待预渲染完成。", "square.and.arrow.up")
+                .init("editor.library", "把素材放进时间线", "从左侧导入素材，双击插入或拖到目标位置。点按当前栏目可以收起面板。", "square.grid.2x2", side: .right),
+                .init("editor.canvasbar", "在监视器里调整构图", "拖动画面里的镜头或图层调整位置。左上角可改全片比例，点裁剪后拖动边角，回车完成。", "play.rectangle"),
+                .init("editor.inspector", "看清正在调整的范围", "右上角会标明当前片段或全片。调整边距和圆角后，点外观菜单可将效果应用到其他片段。", "slider.horizontal.3", side: .left),
+                .init("editor.timeline", "安排片段的顺序", "拖动片段重新排序，拖两端修剪。点时间尺定位播放头，空格播放或暂停。", "film", side: .above),
+                .init("editor.cuts", "留下需要的部分", "S 在播放头切开，D 删除选中内容。Q 向前修剪，W 向后修剪。按 ⌘Z 撤销。", "scissors", side: .above),
+                .init(ExportPreferencesIntroduction.target, "提前准备导出", "在这里设置画质和编码，查看预渲染进度。可存为新项目的默认值，也可直接导出。", "bolt.circle"),
+                .init("editor.export", "保存成片", "选择文件名和保存位置。剪辑会保存在项目里，导出的视频可以单独分享。", "square.and.arrow.up")
             ]
         }
     }
@@ -369,11 +370,16 @@ final class FirstUseTourController {
                 flow.step == .screen ? "屏幕录制已授权，无需重复设置。可以继续查看下一步。"
                     : "辅助功能已授权，无需重复设置。可以继续查看下一步。", step.symbol, side: step.side)
         }
-        guard let anchor = targets[step.target]?.view, anchor.window === owner,
+        // An inspector can be folded by hand mid-tour, including when the
+        // window becomes narrow. Never strand the user on a stale card.
+        let fallback = step.target == "editor.inspector" ? targets["editor.inspector.button"]?.view : nil
+        guard let anchor = targets[step.target]?.view ?? fallback, anchor.window === owner,
               anchor.bounds.width > 0, anchor.bounds.height > 0 else { return }
         let target = owner.convertToScreen(anchor.convert(anchor.bounds, to: nil))
-        let screenBounds = screen.frame
-        let visible = screen.visibleFrame.insetBy(dx: 14, dy: 14)
+        let visibleArea = owner.frame.intersection(screen.visibleFrame)
+        let desktop = kind == .editor && visibleArea.width > 386 && visibleArea.height > 370
+            ? visibleArea : screen.visibleFrame
+        let visible = desktop.insetBy(dx: 12, dy: 12)
         if cardPanel == nil {
             if kind == .permissions {
                 // The permission window has already settled into place during the introduction handoff.
@@ -395,7 +401,7 @@ final class FirstUseTourController {
             }
         }
         guard let shadePanel, let cardPanel else { return }
-        let cardWidth = min(320, visible.width)
+        let cardWidth = min(kind == .editor ? 316 : 302, visible.width)
         let changedStep = lastCardIndex >= 0 && index != lastCardIndex
         if index != lastCardIndex {
             let content = FirstUseTourCard(step: step, index: index, count: kind.steps.count,
@@ -407,9 +413,9 @@ final class FirstUseTourController {
             cardPanel.contentView = NSHostingView(rootView: content.frame(width: cardWidth).appControlFocusAppearance())
             lastCardIndex = index
         }
-        let height = max(160, cardPanel.contentView?.fittingSize.height ?? 190)
+        let height = ceil(max(138, cardPanel.contentView?.fittingSize.height ?? 160))
         let cardFrame = Self.cardFrame(target: target, size: CGSize(width: cardWidth, height: height), visible: visible, side: step.side)
-        let maskFrame = kind == .editor ? owner.frame : screenBounds
+        let maskFrame = owner.frame
         shadePanel.setFrame(maskFrame, display: false)
         shadePanel.contentView?.layoutSubtreeIfNeeded()
         let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -421,14 +427,17 @@ final class FirstUseTourController {
         }
         // Keep the real target aligned during window movement. Only a step
         // change gives the compact callout a short opacity transition.
-        cardPanel.setFrame(cardFrame, display: true)
+        let didResize = cardPanel.frame.size != cardFrame.size
+        if cardFrame != cardPanel.frame { cardPanel.setFrame(cardFrame, display: false) }
         cardPanel.contentView?.layoutSubtreeIfNeeded()
+        cardPanel.displayIfNeeded()
+        if didResize { cardPanel.invalidateShadow() }
         if changedStep, !reducesMotion {
             // The callout lets the spotlight lead, then settles beside it.
             cardPanel.alphaValue = 0
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.3
-                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.6, 0, 0.3, 1)
+                context.duration = 0.145
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 cardPanel.animator().alphaValue = 1
             }
         }
@@ -469,9 +478,7 @@ final class FirstUseTourController {
 
     private func makePanels() {
         guard let owner else { return }
-        let screen = owner.screen ?? NSScreen.main
-        let screenBounds = screen?.frame ?? owner.frame
-        let maskFrame = kind == .editor ? owner.frame : screenBounds
+        let maskFrame = owner.frame
         let shade = NSPanel(contentRect: maskFrame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         shade.ignoresMouseEvents = true
         shade.hasShadow = false
@@ -575,7 +582,7 @@ final class FirstUseTourController {
     }
 
     static func cardFrame(target: CGRect, size: CGSize, visible: CGRect, side: FirstUseTourStep.Side) -> CGRect {
-        let gap: CGFloat = 24
+        let gap: CGFloat = 13
         let below = CGRect(x: target.midX - size.width / 2, y: target.minY - gap - size.height, width: size.width, height: size.height)
         let above = CGRect(x: target.midX - size.width / 2, y: target.maxY + gap, width: size.width, height: size.height)
         let left = CGRect(x: target.minX - gap - size.width, y: target.midY - size.height / 2, width: size.width, height: size.height)
@@ -615,10 +622,10 @@ final class FirstUseTourShadeView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         shade.fillRule = .evenOdd
-        shade.fillColor = NSColor(white: 0.04, alpha: 0.36).cgColor
+        shade.fillColor = NSColor(white: 0.025, alpha: 0.19).cgColor
         edge.fillColor = nil
         edge.strokeColor = RecorderStyle.accentNSColor.cgColor
-        edge.lineWidth = 2
+        edge.lineWidth = 1.35
         layer?.addSublayer(shade)
         layer?.addSublayer(edge)
         shade.frame = bounds
@@ -635,7 +642,13 @@ final class FirstUseTourShadeView: NSView {
     func show(target: CGRect, highlight: FirstUseTourHighlight, glides: Bool) {
         let viewBounds = bounds.isEmpty ? CGRect(origin: .zero, size: window?.frame.size ?? .zero) : bounds
         guard !viewBounds.isEmpty else { return }
-        let outline = highlight.path(in: target)
+        let editor = window?.parent?.identifier == recorderEditorWindowIdentifier
+        let inset: CGFloat = editor ? 5 : 2
+        let available = target.intersection(viewBounds.insetBy(dx: inset, dy: inset))
+        guard !available.isNull, available.width > 3, available.height > 3 else { return }
+        let focus = highlight.radius == 0 ? FirstUseTourHighlight.rounded(10) : highlight
+        let outline = focus.path(in: available)
+        edge.strokeColor = RecorderStyle.accentNSColor.cgColor
         let cover = CGMutablePath()
         cover.addRect(viewBounds)
         cover.addPath(outline)
@@ -669,68 +682,65 @@ struct FirstUseTourCard: View {
     var primaryTitle: String? = nil
     var showsPrevious = true
 
+    private var lesson: EditorLesson.Example? {
+        switch step.target {
+        case "editor.library": .library
+        case "editor.canvasbar": .monitor
+        case "editor.inspector": .inspector
+        case "editor.timeline": .timeline
+        case "editor.cuts": .trim
+        case ExportPreferencesIntroduction.target: .deliver
+        case "editor.export": .deliver
+        default: nil
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                EditorSymbol(step.symbol, size: 14)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(EditorTheme.primaryText)
-                    .frame(width: 30, height: 30)
-                    .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        let shell = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
                 Text(appLocalized(step.title))
-                    .font(.appUI(size: 16, weight: .semibold))
+                    .font(.appUI(size: 15, weight: .semibold))
                     .foregroundStyle(EditorTheme.primaryText)
+                Spacer(minLength: 0)
+                Button(action: onSkip) {
+                    AppLineIcon(kind: .close, size: 12).frame(width: 23, height: 23)
+                }
+                .buttonStyle(FirstUseTourButtonStyle())
+                .accessibilityLabel(appLocalized("跳过引导")).help(appLocalized("跳过引导"))
+            }
+            if let lesson {
+                EditorLesson(step: lesson, title: step.title)
+                    .frame(height: 68)
             }
             Text(appLocalized(step.detail))
-                .font(.appUI(size: 14)).foregroundStyle(EditorTheme.secondaryText)
-                .fixedSize(horizontal: false, vertical: true).lineSpacing(4)
-                .padding(.top, 12)
+                .font(.appUI(size: 12.5, weight: .medium)).foregroundStyle(EditorTheme.bodyText)
+                .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
-                progress
+                Text("\(index + 1) / \(count)")
+                    .font(.appUI(size: 11.5, weight: .medium)).monospacedDigit()
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .accessibilityLabel(String(format: appLocalized("第 %d 步，共 %d 步"), index + 1, count))
                 Spacer(minLength: 0)
-                Button(action: onSkip) { Text("跳过引导").font(.appUI(size: 13)).padding(.horizontal, 8).frame(height: 30) }
-                    .buttonStyle(FirstUseTourButtonStyle())
                 if showsPrevious, index > 0 {
-                    Button(action: onPrevious) { EditorSymbol("chevron.left", size: 12).font(.system(size: 12, weight: .semibold)).frame(width: 30, height: 30) }
-                        .buttonStyle(FirstUseTourButtonStyle()).accessibilityLabel("上一步")
+                    Button(action: onPrevious) {
+                        AppLineIcon(kind: .chevronLeft, size: 12).frame(width: 30, height: 28)
+                    }
+                    .buttonStyle(FirstUseTourButtonStyle()).accessibilityLabel(appLocalized("上一步"))
                 }
                 Button(action: onNext) {
-                    HStack(spacing: 6) {
-                        Text(primaryTitle ?? (index == count - 1 ? appLocalized("知道了") : appLocalized("下一步")))
-                        EditorSymbol(index == count - 1 ? "checkmark" : "arrow.right", size: 11)
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    .font(.appUI(size: 13, weight: .medium)).padding(.horizontal, 12).frame(height: 30)
+                    Text(primaryTitle ?? appLocalized(index == count - 1 ? "完成" : "下一步"))
+                        .font(.appUI(size: 12.5, weight: .semibold)).padding(.horizontal, 12).frame(height: 28)
                 }
                 .buttonStyle(FirstUseTourButtonStyle(primary: true))
             }
-            .padding(.top, 18)
+            .padding(.top, 3)
         }
-        .padding(18)
-        // The editor's popover surface: white card, hairline, soft shadow.
-        .background {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(EditorTheme.panelRaised)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(EditorTheme.hairline, lineWidth: 1)
-                }
-        }
+        .padding(.horizontal, 16).padding(.vertical, 13)
+        .background(EditorTheme.panelRaised, in: shell)
+        .clipShape(shell)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("首次使用引导")
-    }
-
-    /// The current step is the long mark; the count stays readable to VoiceOver.
-    private var progress: some View {
-        HStack(spacing: 5) {
-            ForEach(0..<count, id: \.self) { position in
-                Capsule()
-                    .fill(position == index ? EditorTheme.accent : EditorTheme.chrome(0.18))
-                    .frame(width: position == index ? 16 : 5, height: 5)
-            }
-        }
-        .accessibilityElement()
-        .accessibilityLabel(String(format: appLocalized("第 %d 步，共 %d 步"), index + 1, count))
+        .accessibilityLabel(appLocalized("首次使用引导"))
     }
 }
 

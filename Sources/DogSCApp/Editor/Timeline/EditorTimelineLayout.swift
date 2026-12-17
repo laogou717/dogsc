@@ -168,6 +168,7 @@ extension EditorTimelineView {
             timelineToolPicker
             controlDivider
             timelineEditButtons
+                .firstUseTourTarget("editor.cuts", in: .editor, highlight: .rounded(7))
             controlDivider
             timelineAddMenu
             recordingMarkerMenu

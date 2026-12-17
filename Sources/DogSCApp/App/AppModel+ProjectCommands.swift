@@ -666,11 +666,6 @@ extension AppModel {
                 }
                 milestone("snapshot loaded")
                 try Task.checkCancellation()
-                let recorderSettleTime = WindowCoordinator.recorderTransitionSettleTime
-                if recorderSettleTime > 0 {
-                    try await Task.sleep(for: .seconds(recorderSettleTime))
-                    milestone("settle wait \(recorderSettleTime)s")
-                }
                 try applyProjectOpenSnapshot(loaded)
                 milestone("project applied")
                 recorderTransitionStage = .idle

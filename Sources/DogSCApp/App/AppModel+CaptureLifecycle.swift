@@ -507,6 +507,7 @@ extension AppModel {
             phase = .finishing
         }
         let projectSnapshot = project
+        let exit = closeAfterSave ? WindowCoordinator.leaveEditor(for: self) : nil
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -515,7 +516,13 @@ extension AppModel {
                 } else {
                     try await workspace.move(projectSnapshot, to: destination)
                 }
-                guard let result else { return }
+                guard let result else {
+                    if closeAfterSave {
+                        recorderTransitionStage = .idle
+                        phase = .editor
+                    }
+                    return
+                }
 
                 let moved = result.session
                 if !closeAfterSave {
@@ -531,6 +538,7 @@ extension AppModel {
                 refreshRecentProjects()
 
                 if closeAfterSave {
+                    await exit?.settled()
                     closeProject()
                 }
             } catch {
@@ -553,6 +561,7 @@ extension AppModel {
         recorderTransitionStage = .savingProject
         phase = .finishing
         let projectSnapshot = project
+        let exit = WindowCoordinator.leaveEditor(for: self)
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -561,6 +570,7 @@ extension AppModel {
                     phase = .editor
                     return
                 }
+                await exit?.settled()
                 closeProject()
             } catch {
                 errorMessage = String(format: appLocalized("保存项目失败：%@"), appErrorDescription(error))
@@ -579,6 +589,7 @@ extension AppModel {
         // 删除同样是最终屏障：同步关窗，避免等待窗口期内继续编辑。
         recorderTransitionStage = .discardingRecording
         phase = .finishing
+        let exit = WindowCoordinator.leaveEditor(for: self)
         let wasSaved = isCurrentProjectSaved
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -590,6 +601,7 @@ extension AppModel {
             do {
                 try await ProjectPackageDisposal.moveToTrash(session.packageURL)
                 ProjectStore.forgetRecentProject(session.packageURL)
+                await exit?.settled()
                 closeProject()
             } catch {
                 workspace.activate(session: session, isSaved: wasSaved)

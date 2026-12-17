@@ -1,555 +1,350 @@
 import AppKit
-import CoreImage
-import CoreText
 import QuartzCore
 import SwiftUI
-
-/// What the live permission page shows beneath the opening title.
-enum PermissionIntroStage: Int, Comparable {
-    /// The window is an empty sheet; its controls wait out of sight.
-    case blank
-    /// The brand is docking into the header and the controls rise into place.
-    case settling
-    case settled
-
-    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
-}
 
 @MainActor
 final class PermissionOnboardingPresentation: ObservableObject {
     @Published var isIntroAnimating = false
     @Published var isTourReady = false
-    @Published var introStage: PermissionIntroStage = .settled
-    /// Read while a stage change is being rendered. Resetting, skipping and
-    /// cancelling jump straight to their state instead of animating toward it.
-    var animatesIntro = true
+    @Published var isOpeningProject = false
+    @Published var showsAccess = false
+    @Published var showsSteps = false
+    @Published var lastSettings: RequiredRecordingPermissionKind?
 }
 
-/// The opening title: one take on a darkened, defocused desktop.
-///
-/// The icon pulls into focus, a hairline ring records one revolution around
-/// it, and the wordmark rises from its baseline. The stage then clears while
-/// the brand docks into the real permission window. Everything is finite
-/// compositor animation scheduled once: no screenshot, display timer, media
-/// decoder or per-frame layout, and no second set of controls.
+/// Only the film covers the display. Its last frame matches DogPortrait in
+/// the ordinary, movable welcome window. No Space or screen capture involved.
 @MainActor
 final class FirstLaunchIntroduction {
     static let seenKey = "permissions.soft-light-introduction-seen"
-    /// Matches the first-use tour's shade so one hands over to the other.
-    private static let tourDim = NSColor(white: 0.04, alpha: 0.48)
-    private static let ink = RecorderStyle.inkNSColor
-    private static let recording = NSColor(red: 1.0, green: 0.31, blue: 0.29, alpha: 1)
-
-    private var glassPanel: NSPanel?
-    private var brandPanel: IntroductionPanel?
-    private var dimPanel: NSPanel?
-    private var sequence: Task<Void, Never>?
-    private var resignationObserver: NSObjectProtocol?
-    private var screenObserver: NSObjectProtocol?
-    private weak var destinationWindow: NSWindow?
-    private var completion: (() -> Void)?
+    private let film = FirstLight()
     private let presentation: PermissionOnboardingPresentation
+    var isPresenting: Bool { film.active }
 
     init(presentation: PermissionOnboardingPresentation) {
         self.presentation = presentation
     }
 
-    private(set) var isPresenting = false
-
-    /// - Parameter leadsIntoTour: the step-by-step guide follows immediately,
-    ///   so the stage settles into the guide's dimmer instead of a bare desktop.
-    func play(over destination: NSWindow, leadsIntoTour: Bool, completion: @escaping () -> Void) {
-        guard !isPresenting else { return }
-        closeDim()
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              let screen = destination.screen ?? NSScreen.main else {
-            UserDefaults.standard.set(true, forKey: Self.seenKey)
-            destination.makeKeyAndOrderFront(nil)
-            completion()
-            return
-        }
-
-        isPresenting = true
-        destinationWindow = destination
-        self.completion = completion
-        presentation.animatesIntro = false
-        presentation.introStage = .blank
+    func play(over destination: NSWindow, completion: @escaping () -> Void) {
+        cancel()
+        let theme: DogLight = destination.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .night : .day
         presentation.isIntroAnimating = true
-
-        let screenFrame = screen.frame
-        let bounds = NSRect(origin: .zero, size: screenFrame.size)
-        let backing = screen.backingScaleFactor
-        let target = destination.frame.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)
-        let stageLevel = NSWindow.Level.mainMenu.rawValue + 1
-
-        // Defocused desktop. The system material is live, so nothing is captured.
-        let glass = Self.stagePanel(frame: screenFrame, level: stageLevel)
-        let effect = NSVisualEffectView(frame: bounds)
-        effect.material = .fullScreenUI
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.appearance = NSAppearance(named: .darkAqua)
-        let veil = NSView(frame: bounds)
-        veil.wantsLayer = true
-        let tint = CALayer()
-        tint.frame = bounds
-        tint.backgroundColor = NSColor(white: 0.02, alpha: 0.38).cgColor
-        veil.layer?.addSublayer(tint)
-        let vignette = CAGradientLayer()
-        vignette.type = .radial
-        vignette.frame = bounds
-        vignette.colors = [NSColor.clear.cgColor, NSColor(white: 0, alpha: 0.46).cgColor]
-        vignette.locations = [0.3, 1]
-        vignette.startPoint = CGPoint(x: 0.5, y: 0.5)
-        vignette.endPoint = CGPoint(x: 1.08, y: 1.08)
-        veil.layer?.addSublayer(vignette)
-        effect.addSubview(veil)
-        glass.contentView = effect
-        glass.alphaValue = 0
-        glassPanel = glass
-
-        let brand = IntroductionPanel(contentRect: screenFrame, styleMask: [.borderless], backing: .buffered, defer: false)
-        Self.configure(brand, level: stageLevel + 1)
-        brand.setAccessibilityLabel(appLocalized("DogSC 启动动画，按 Esc 跳过"))
-        brand.onSkip = { [weak self] in self?.finish(activateDestination: true) }
-        let root = CALayer()
-        root.frame = bounds
-        root.contentsScale = backing
-        let view = NSView(frame: bounds)
-        view.layer = root
-        view.wantsLayer = true
-        brand.contentView = view
-        brandPanel = brand
-
-        // MARK: Composition
-
-        let scale = min(max(bounds.height / 1000, 0.86), 1.3)
-        let iconSize = 132 * scale
-        let wordSize = 58 * scale
-        let centre = CGPoint(x: bounds.midX, y: bounds.midY + 26 * scale)
-        let iconCentre = CGPoint(x: centre.x, y: centre.y + 64 * scale)
-        let ringRadius = iconSize * 0.75
-
-        let glow = CAGradientLayer()
-        glow.type = .radial
-        glow.bounds = CGRect(x: 0, y: 0, width: 820 * scale, height: 820 * scale)
-        glow.position = CGPoint(x: centre.x, y: centre.y + 20 * scale)
-        glow.colors = [NSColor(red: 0.86, green: 0.92, blue: 1, alpha: 0.16).cgColor,
-                       NSColor(red: 0.86, green: 0.92, blue: 1, alpha: 0.045).cgColor,
-                       NSColor.clear.cgColor]
-        glow.locations = [0, 0.42, 1]
-        glow.startPoint = CGPoint(x: 0.5, y: 0.5)
-        glow.endPoint = CGPoint(x: 1, y: 1)
-        glow.opacity = 0
-        root.addSublayer(glow)
-
-        let ringSide = ringRadius * 2 + 8 * scale
-        let ringPath = CGMutablePath()
-        ringPath.addArc(center: CGPoint(x: ringSide / 2, y: ringSide / 2), radius: ringRadius,
-                        startAngle: .pi / 2, endAngle: .pi / 2 - 2 * .pi, clockwise: true)
-        let ring = CAShapeLayer()
-        ring.bounds = CGRect(x: 0, y: 0, width: ringSide, height: ringSide)
-        ring.position = iconCentre
-        ring.path = ringPath
-        ring.fillColor = nil
-        ring.strokeColor = NSColor(white: 1, alpha: 0.36).cgColor
-        ring.lineWidth = max(1, 1.25 * scale)
-        ring.lineCap = .round
-        ring.strokeEnd = 0
-        root.addSublayer(ring)
-
-        // Blurred and sharp copies cross-fade: a focus pull without a live filter.
-        let pixels = max(256, (iconSize * backing).rounded(.up))
-        var proposed = CGRect(x: 0, y: 0, width: pixels, height: pixels)
-        let iconImage = NSApplication.shared.applicationIconImage.cgImage(forProposedRect: &proposed, context: nil, hints: nil)
-        let icon = CALayer()
-        icon.bounds = CGRect(x: 0, y: 0, width: iconSize, height: iconSize)
-        icon.position = iconCentre
-        icon.shadowColor = NSColor.black.cgColor
-        icon.shadowOpacity = 0.42
-        icon.shadowRadius = 30 * scale
-        icon.shadowOffset = CGSize(width: 0, height: -16 * scale)
-        icon.opacity = 0
-        let soft = CALayer()
-        let sharp = CALayer()
-        for (layer, image) in [(soft, iconImage.flatMap { Self.defocused($0) } ?? iconImage), (sharp, iconImage)] {
-            layer.frame = icon.bounds
-            layer.contents = image
-            layer.contentsGravity = .resizeAspect
-            layer.contentsScale = backing
-            icon.addSublayer(layer)
-        }
-        sharp.opacity = 0
-        root.addSublayer(icon)
-
-        // The stroke's leading point: the one colour on the stage.
-        let headSize = 7 * scale
-        let head = CALayer()
-        head.bounds = CGRect(x: 0, y: 0, width: headSize, height: headSize)
-        head.cornerRadius = headSize / 2
-        head.backgroundColor = Self.recording.cgColor
-        head.shadowColor = Self.recording.cgColor
-        head.shadowOpacity = 0.95
-        head.shadowRadius = 9 * scale
-        head.shadowOffset = .zero
-        head.position = CGPoint(x: iconCentre.x, y: iconCentre.y + ringRadius)
-        head.opacity = 0
-        root.addSublayer(head)
-        let orbit = CGMutablePath()
-        orbit.addArc(center: iconCentre, radius: ringRadius,
-                     startAngle: .pi / 2, endAngle: .pi / 2 - 2 * .pi, clockwise: true)
-
-        let pulseSide = headSize * 2.2
-        let pulse = CAShapeLayer()
-        pulse.bounds = CGRect(x: 0, y: 0, width: pulseSide, height: pulseSide)
-        pulse.position = head.position
-        pulse.path = CGPath(ellipseIn: pulse.bounds, transform: nil)
-        pulse.fillColor = nil
-        pulse.strokeColor = Self.recording.cgColor
-        pulse.lineWidth = max(1, 1.25 * scale)
-        pulse.opacity = 0
-        root.addSublayer(pulse)
-
-        let word = Self.wordmark("DogSC", size: wordSize, backing: backing)
-        word.container.position = CGPoint(x: centre.x, y: centre.y - 62 * scale)
-        root.addSublayer(word.container)
-
-        let subtitleText = appLocalized("丝滑录屏")
-        let isWideScript = subtitleText.unicodeScalars.contains { $0.value >= 0x2E80 }
-        let subtitle = Self.textLayer(subtitleText, size: 17 * scale, kern: (isWideScript ? 7 : 0.6) * scale,
-                                      color: NSColor(white: 1, alpha: 0.6), backing: backing)
-        let subtitleRest = CGPoint(x: centre.x, y: centre.y - 112 * scale)
-        subtitle.position = subtitleRest
-        subtitle.opacity = 0
-        root.addSublayer(subtitle)
-
-        let skip = Self.textLayer(appLocalized("按 Esc 跳过"), size: 12, kern: 0.4,
-                                  color: NSColor(white: 1, alpha: 0.4), backing: backing)
-        skip.position = CGPoint(x: bounds.midX, y: max(40, bounds.height * 0.06))
-        skip.opacity = 0
-        root.addSublayer(skip)
-
-        // MARK: Timeline
-
-        let start = CACurrentMediaTime() + 0.08
-        let arrive = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
-        let sweep = CAMediaTimingFunction(controlPoints: 0.62, 0, 0.3, 1)
-        let dock = CAMediaTimingFunction(controlPoints: 0.34, 0, 0.1, 1)
-
-        Self.animate(glow, "opacity", from: 0, to: 1, at: start + 0.1, duration: 1.1)
-
-        Self.animate(icon, "opacity", from: 0, to: 1, at: start + 0.15, duration: 0.4)
-        Self.animate(icon, "transform.scale", from: 1.2, to: 1, at: start + 0.15, duration: 1.0, timing: arrive)
-        Self.animate(sharp, "opacity", from: 0, to: 1, at: start + 0.36, duration: 0.5)
-        Self.animate(soft, "opacity", from: 1, to: 0, at: start + 0.56, duration: 0.42)
-
-        let ringStart = start + 0.4, ringDuration = 0.86
-        Self.animate(ring, "strokeEnd", from: 0, to: 1, at: ringStart, duration: ringDuration, timing: sweep)
-        Self.animate(head, "opacity", from: 0, to: 1, at: ringStart, duration: 0.16)
-        let travel = CAKeyframeAnimation(keyPath: "position")
-        travel.path = orbit
-        travel.calculationMode = .paced
-        travel.beginTime = ringStart
-        travel.duration = ringDuration
-        travel.timingFunction = sweep
-        travel.fillMode = .both
-        travel.isRemovedOnCompletion = false
-        head.add(travel, forKey: "orbit")
-
-        // One revolution completes: the point rings out and the title takes over.
-        let closed = ringStart + ringDuration
-        Self.animate(pulse, "opacity", from: 0.8, to: 0, at: closed, duration: 0.6, key: "pulse.fade")
-        Self.animate(pulse, "transform.scale", from: 1, to: 4.2, at: closed, duration: 0.6, timing: arrive, key: "pulse.grow")
-        Self.animate(head, "opacity", from: 1, to: 0, at: closed + 0.08, duration: 0.36, key: "head.exit")
-        Self.animate(ring, "opacity", from: 1, to: 0, at: closed + 0.04, duration: 0.62, key: "ring.exit")
-        Self.animate(ring, "transform.scale", from: 1, to: 1.08, at: closed + 0.04, duration: 0.62, timing: arrive, key: "ring.grow")
-
-        let lineHeight = word.container.bounds.height
-        for (index, letter) in word.letters.enumerated() {
-            let rest = letter.position
-            Self.animate(letter, "position", from: NSValue(point: CGPoint(x: rest.x, y: rest.y - lineHeight)),
-                         to: NSValue(point: rest), at: start + 0.92 + Double(index) * 0.055, duration: 0.7, timing: arrive)
-        }
-        Self.animate(subtitle, "opacity", from: 0, to: 1, at: start + 1.36, duration: 0.5)
-        Self.animate(subtitle, "position", from: NSValue(point: CGPoint(x: subtitleRest.x, y: subtitleRest.y - 9 * scale)),
-                     to: NSValue(point: subtitleRest), at: start + 1.36, duration: 0.7, timing: arrive)
-        Self.animate(skip, "opacity", from: 0, to: 1, at: start + 0.7, duration: 0.4)
-
-        // Hand-off: the brand docks where the live header will draw it.
-        let settle = start + 2.3
-        let brandSize = PermissionOnboardingStyle.brandSize
-        let brandCentre = CGPoint(x: target.minX + PermissionOnboardingStyle.brandInset.x + brandSize / 2,
-                                  y: target.maxY - PermissionOnboardingStyle.brandInset.y - brandSize / 2)
-        let wordScale = 15 / wordSize
-        let wordCentre = CGPoint(x: target.minX + PermissionOnboardingStyle.brandInset.x + brandSize + 9
-                                    + word.width * wordScale / 2,
-                                 y: brandCentre.y)
-        Self.animate(glow, "opacity", from: 1, to: 0, at: settle, duration: 0.5, key: "glow.exit")
-        Self.animate(subtitle, "opacity", from: 1, to: 0, at: settle, duration: 0.22, key: "subtitle.exit")
-        Self.animate(skip, "opacity", from: 1, to: 0, at: settle, duration: 0.2, key: "skip.exit")
-        Self.animate(icon, "position", from: NSValue(point: icon.position), to: NSValue(point: brandCentre),
-                     at: settle, duration: 0.9, timing: dock)
-        Self.animate(icon, "transform.scale", from: 1, to: brandSize / iconSize, at: settle, duration: 0.9, timing: dock, key: "icon.dock")
-        Self.animate(icon, "shadowOpacity", from: 0.42, to: 0, at: settle, duration: 0.45)
-        Self.animate(word.container, "position", from: NSValue(point: word.container.position), to: NSValue(point: wordCentre),
-                     at: settle + 0.03, duration: 0.9, timing: dock)
-        Self.animate(word.container, "transform.scale", from: 1, to: wordScale, at: settle + 0.03, duration: 0.9, timing: dock)
-        for letter in word.letters {
-            Self.animate(letter, "foregroundColor", from: NSColor.white.cgColor, to: Self.ink.cgColor,
-                         at: settle + 0.22, duration: 0.5)
-        }
-
-        // MARK: Presentation
-
-        NSApp.activate(ignoringOtherApps: true)
-        // Lay out the real page once; it stays invisible until the hand-off.
-        destination.alphaValue = 0
-        destination.orderFront(nil)
         destination.contentView?.layoutSubtreeIfNeeded()
-        destination.contentView?.displayIfNeeded()
-        glass.orderFront(nil)
-        brand.makeKeyAndOrderFront(nil)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.55
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            glass.animator().alphaValue = 1
+        let land = { [weak destination] in
+            guard let destination, !destination.isVisible else { return }
+            destination.alphaValue = 1
+            destination.orderFront(nil)
+            destination.displayIfNeeded()
         }
-
-        // No input monitor survives the stage. App switches, display changes
-        // and Esc all remove it and restore the live window.
-        resignationObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.finish(activateDestination: false) }
-        }
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard !NSScreen.screens.contains(where: { $0.frame == screenFrame }) else { return }
-                self?.finish(activateDestination: false)
-            }
-        }
-        sequence = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(for: .milliseconds(2380))
-                self?.beginHandOff(leadsIntoTour: leadsIntoTour)
-                try await Task.sleep(for: .milliseconds(260))
-                self?.revealPage()
-                try await Task.sleep(for: .milliseconds(740))
-            } catch { return }
-            self?.finish(activateDestination: true, natural: true)
+        film.show(on: destination, theme: theme, pace: SpringMotion.reducesMotion ? 0 : 1, landing: land) {
+            [weak self, weak destination] in
+            guard let self, let destination else { return }
+            self.presentation.isIntroAnimating = false
+            UserDefaults.standard.set(true, forKey: Self.seenKey)
+            land()
+            destination.contentView?.layoutSubtreeIfNeeded()
+            destination.displayIfNeeded()
+            if NSApp.isActive { destination.makeKeyAndOrderFront(nil) }
+            completion()
         }
     }
 
     func cancel() {
-        if isPresenting { finish(activateDestination: false) }
-        else { closeDim() }
-    }
-
-    private func beginHandOff(leadsIntoTour: Bool) {
-        guard isPresenting, let destination = destinationWindow else { return }
-        if leadsIntoTour {
-            // A plain dimmer rises beneath the window as the glass clears, so
-            // the guide's own shade can take over without the desktop flashing.
-            let dim = Self.stagePanel(frame: glassPanel?.frame ?? destination.frame, level: destination.level.rawValue)
-            dim.ignoresMouseEvents = true
-            dim.backgroundColor = Self.tourDim
-            dim.alphaValue = 0
-            dim.order(.below, relativeTo: destination.windowNumber)
-            dimPanel = dim
-        }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.78
-            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            glassPanel?.animator().alphaValue = 0
-            dimPanel?.animator().alphaValue = 1
-        }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.5
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            destination.animator().alphaValue = 1
-        }
-    }
-
-    private func revealPage() {
-        guard isPresenting else { return }
-        presentation.animatesIntro = true
-        presentation.introStage = .settling
-    }
-
-    private func finish(activateDestination: Bool, natural: Bool = false) {
-        guard isPresenting else { return }
-        isPresenting = false
-        sequence?.cancel()
-        sequence = nil
-        if let resignationObserver { NotificationCenter.default.removeObserver(resignationObserver) }
-        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
-        resignationObserver = nil
-        screenObserver = nil
-        let destination = destinationWindow
-        destinationWindow = nil
-        destination?.alphaValue = 1
-        UserDefaults.standard.set(true, forKey: Self.seenKey)
-
-        presentation.animatesIntro = false
-        presentation.introStage = .settled
+        film.cancel()
         presentation.isIntroAnimating = false
-
-        let brand = brandPanel, glass = glassPanel
-        brandPanel = nil
-        glassPanel = nil
-        brand?.onSkip = nil
-        let closePanels: @MainActor @Sendable () -> Void = {
-            for panel in [brand, glass] {
-                panel?.orderOut(nil)
-                panel?.contentView = nil
-                panel?.close()
-            }
-        }
-        if natural {
-            // Let the live header repaint beneath its docked copy first.
-            destination?.contentView?.layoutSubtreeIfNeeded()
-            destination?.contentView?.displayIfNeeded()
-            // Fade out the docked brandPanel smoothly so the live SwiftUI header
-            // seamlessly takes over beneath it without any single-frame gap.
-            glass?.orderOut(nil)
-            glass?.contentView = nil
-            glass?.close()
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.16
-                brand?.animator().alphaValue = 0
-            } completionHandler: {
-                MainActor.assumeIsolated {
-                    brand?.orderOut(nil)
-                    brand?.contentView = nil
-                    brand?.close()
-                }
-            }
-        } else {
-            closePanels()
-        }
-        if activateDestination, NSApp.isActive, destination?.isVisible == true {
-            destination?.makeKeyAndOrderFront(nil)
-        }
-
-        let callback = completion
-        completion = nil
-        callback?()
-        closeDim()
-    }
-
-    private func closeDim() {
-        dimPanel?.orderOut(nil)
-        dimPanel?.close()
-        dimPanel = nil
-    }
-
-    // MARK: - Building blocks
-
-    private static func stagePanel(frame: NSRect, level: Int) -> NSPanel {
-        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        configure(panel, level: level)
-        return panel
-    }
-
-    private static func configure(_ panel: NSPanel, level: Int) {
-        panel.level = NSWindow.Level(rawValue: level)
-        panel.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
-        panel.backgroundColor = .clear
-        panel.isOpaque = false
-        panel.hasShadow = false
-        panel.hidesOnDeactivate = true
-        panel.isReleasedWhenClosed = false
-        panel.animationBehavior = .none
-    }
-
-    private static let blurContext = CIContext(options: [.cacheIntermediates: false])
-
-    private static func defocused(_ image: CGImage) -> CGImage? {
-        let source = CIImage(cgImage: image)
-        let blurred = source.clampedToExtent()
-            .applyingGaussianBlur(sigma: Double(image.width) * 0.05)
-            .cropped(to: source.extent)
-        return blurContext.createCGImage(blurred, from: source.extent)
-    }
-
-    private static func font(size: CGFloat, weight: NSFont.Weight) -> NSFont {
-        // Registers the bundled faces before AppKit looks them up by name.
-        _ = Font.appUI(size: size, weight: .semibold)
-        let face = weight == .semibold ? "75_SemiBold" : "55_Regular"
-        return NSFont(name: "AlibabaPuHuiTi_3_\(face)", size: size) ?? NSFont.systemFont(ofSize: size, weight: weight)
-    }
-
-    /// Each glyph is its own layer at the position Core Text gives it in the
-    /// whole word, inside a clipping line box it can rise into.
-    private static func wordmark(_ text: String, size: CGFloat, backing: CGFloat)
-        -> (container: CALayer, letters: [CATextLayer], width: CGFloat) {
-        let font = font(size: size, weight: .semibold)
-        let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        let measured = (text as NSString).size(withAttributes: attributes)
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
-        let container = CALayer()
-        container.bounds = CGRect(x: 0, y: 0, width: ceil(measured.width), height: ceil(measured.height))
-        container.masksToBounds = true
-        var letters: [CATextLayer] = []
-        let units = Array(text.utf16)
-        for index in units.indices {
-            let glyph = String(utf16CodeUnits: [units[index]], count: 1)
-            let layer = CATextLayer()
-            layer.string = glyph
-            layer.font = font
-            layer.fontSize = size
-            layer.foregroundColor = NSColor.white.cgColor
-            layer.contentsScale = backing
-            layer.alignmentMode = .left
-            layer.anchorPoint = .zero
-            layer.bounds = CGRect(x: 0, y: 0,
-                                  width: ceil((glyph as NSString).size(withAttributes: attributes).width) + 2,
-                                  height: container.bounds.height)
-            layer.position = CGPoint(x: CTLineGetOffsetForStringIndex(line, index, nil), y: 0)
-            container.addSublayer(layer)
-            letters.append(layer)
-        }
-        return (container, letters, measured.width)
-    }
-
-    private static func textLayer(_ text: String, size: CGFloat, kern: CGFloat, color: NSColor, backing: CGFloat) -> CATextLayer {
-        let font = font(size: size, weight: .regular)
-        let attributed = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .kern: kern])
-        let layer = CATextLayer()
-        layer.string = attributed
-        // Kerning trails the last glyph too; trimming it keeps the word centred.
-        layer.bounds = CGRect(x: 0, y: 0, width: ceil(attributed.size().width - kern) + 2,
-                              height: ceil(attributed.size().height) + 2)
-        layer.alignmentMode = .left
-        layer.contentsScale = backing
-        return layer
-    }
-
-    private static func animate(_ layer: CALayer, _ path: String, from: Any, to: Any, at time: CFTimeInterval, duration: CFTimeInterval,
-                                timing: CAMediaTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut), key: String? = nil) {
-        let animation = CABasicAnimation(keyPath: path)
-        animation.fromValue = from
-        animation.toValue = to
-        animation.beginTime = time
-        animation.duration = duration
-        animation.timingFunction = timing
-        // A property's first animation also holds its starting value; later
-        // ones on the same property only take over once they begin.
-        animation.fillMode = key == nil ? .both : .forwards
-        animation.isRemovedOnCompletion = false
-        layer.add(animation, forKey: key ?? path)
     }
 }
 
-@MainActor
-private final class IntroductionPanel: NSPanel {
-    var onSkip: (() -> Void)?
+private final class StageCanvas: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private final class StageWindow: NSPanel {
+    var skip: () -> Void = {}
     override var canBecomeKey: Bool { true }
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { onSkip?() }
-        else { super.keyDown(with: event) }
+    override var canBecomeMain: Bool { false }
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown && [53, 36, 49].contains(event.keyCode) {
+            skip()
+        } else if event.type == .leftMouseDown {
+            skip()
+        } else {
+            super.sendEvent(event)
+        }
     }
-    override func cancelOperation(_ sender: Any?) { onSkip?() }
+}
+
+/// One finite sequence. Vector shapes and the wordmark are prepared once,
+/// then Core Animation composites everything, including the flight to the card.
+@MainActor private final class FirstLight {
+    private var panel: StageWindow?
+    private var playback: Task<Void, Never>?
+    private var observers = [NSObjectProtocol]()
+    private var finished: (() -> Void)?
+    var window: NSWindow? { panel }
+    var active: Bool { panel != nil }
+    private static let length = 3.58
+
+    func show(on window: NSWindow, theme: DogLight, pace: Double,
+              landing: @escaping () -> Void, done: @escaping () -> Void) {
+        finish()
+        guard pace > 0, let screen = window.screen ?? NSScreen.main else { landing(); done(); return }
+        let frame = screen.frame
+        let bounds = CGRect(origin: .zero, size: frame.size)
+        let stage = StageWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        stage.backgroundColor = .clear
+        stage.isOpaque = false
+        stage.isReleasedWhenClosed = false
+        stage.isRestorable = false
+        stage.hasShadow = false
+        stage.animationBehavior = .none
+        stage.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+        stage.collectionBehavior = [.fullScreenAuxiliary, .transient, .moveToActiveSpace, .ignoresCycle]
+        stage.setAccessibilityLabel(appLocalized("DogSC 开场，点按或按 Esc 跳过"))
+        stage.skip = { [weak self] in self?.finish() }
+        panel = stage
+        finished = done
+
+        let host = StageCanvas(frame: bounds)
+        let root = CALayer()
+        root.frame = bounds
+        root.contentsScale = screen.backingScaleFactor
+        root.isGeometryFlipped = true
+        host.layer = root
+        host.wantsLayer = true
+        stage.contentView = host
+        let tree = CALayer()
+        tree.frame = bounds
+        tree.contentsScale = screen.backingScaleFactor
+        let ratio = DogLanding.scale(in: window.frame.size)
+        let goal = CGPoint(x: window.frame.midX - frame.minX + DogLanding.left * ratio,
+                           y: frame.maxY - window.frame.midY + DogLanding.top * ratio)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let film = SequenceArt(canvas: tree, theme: theme, scale: screen.backingScaleFactor, timing: pace)
+        film.arrange(at: goal, side: DogLanding.side * ratio)
+        stage.makeKeyAndOrderFront(nil)
+        stage.displayIfNeeded()
+        root.addSublayer(tree)
+        tree.beginTime = root.convertTime(CACurrentMediaTime(), from: nil)
+        CATransaction.commit()
+
+        let density = screen.backingScaleFactor
+        for event in [NSApplication.didResignActiveNotification, NSApplication.didChangeScreenParametersNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: event, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated {
+                    if event == NSApplication.didChangeScreenParametersNotification,
+                       let current = self?.panel?.screen,
+                       current.frame == frame, current.backingScaleFactor == density {
+                        return
+                    }
+                    self?.finish()
+                }
+            })
+        }
+        playback = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.51 * pace))
+            guard !Task.isCancelled else { return }
+            landing()
+            try? await Task.sleep(for: .seconds((Self.length - 2.51) * pace))
+            guard !Task.isCancelled else { return }
+            self?.finish()
+        }
+    }
+
+    func cancel() {
+        finished = nil
+        finish()
+    }
+
+    func finish() {
+        guard let panel else { return }
+        self.panel = nil
+        playback?.cancel()
+        playback = nil
+        for token in observers { NotificationCenter.default.removeObserver(token) }
+        observers.removeAll()
+        let end = finished
+        finished = nil
+        end?()
+        panel.orderOut(nil)
+        panel.contentView?.layer?.removeAllAnimations()
+        panel.contentView = nil
+    }
+}
+
+private struct SequenceArt {
+    let canvas: CALayer
+    let theme: DogLight
+    let scale: CGFloat
+    let timing: Double
+    private var bounds: CGRect { canvas.bounds }
+    private let ease = CAMediaTimingFunction(controlPoints: 0.18, 0.78, 0.19, 1)
+    private let coast = CAMediaTimingFunction(controlPoints: 0.63, 0.02, 0.18, 1)
+    private let soft = CAMediaTimingFunction(controlPoints: 0.34, 0, 0.30, 1)
+    private let straight = CAMediaTimingFunction(name: .linear)
+
+    func layer(_ parent: CALayer, box: CGRect, tint: CGColor? = nil) -> CALayer {
+        let l = CALayer()
+        l.frame = box
+        l.contentsScale = scale
+        l.backgroundColor = tint
+        parent.addSublayer(l)
+        return l
+    }
+
+    // All key times are on one clock, even if initial layout takes more than one frame.
+    func move(_ target: CALayer, _ key: String, _ samples: [(Double, Any)],
+              _ curves: [CAMediaTimingFunction] = []) {
+        let a = CAKeyframeAnimation(keyPath: key)
+        let first = samples.first!.0
+        let duration = samples.last!.0 - first
+        a.beginTime = max(0.00001, first * timing)
+        a.duration = duration * timing
+        a.keyTimes = samples.map { NSNumber(value: ($0.0 - first) / duration) }
+        a.values = samples.map { $0.1 }
+        a.timingFunctions = (0..<(samples.count - 1)).map { $0 < curves.count ? curves[$0] : ease }
+        a.fillMode = .both
+        a.isRemovedOnCompletion = false
+        target.add(a, forKey: key)
+    }
+
+    func arrange(at goal: CGPoint, side: CGFloat) {
+        let hero = min(420, max(238, min(bounds.width, bounds.height) * 0.34))
+        let center = CGPoint(x: bounds.midX, y: bounds.midY - hero * 0.12)
+        let base = layer(canvas, box: bounds)
+        // A single, soft field falls away to reveal the live window underneath.
+        let sky = CAGradientLayer()
+        sky.frame = bounds
+        sky.colors = (theme.dark ? [DogLight.Pigment.depth, .midnight, .dusk] : [.snow, .frost, .air])
+            .map { theme.pigment($0).cgColor }
+        sky.startPoint = .init(x: 0.35, y: 0)
+        sky.endPoint = .init(x: 0.65, y: 1.22)
+        base.addSublayer(sky)
+        let bloom = CAGradientLayer()
+        bloom.type = .radial
+        let halo = min(bounds.height * 1.5, bounds.width)
+        bloom.bounds = CGRect(x: 0, y: 0, width: halo, height: halo)
+        bloom.position = center
+        bloom.colors = [theme.pigment(theme.dark ? .azure : .snow).withAlphaComponent(theme.dark ? 0.37 : 0.97).cgColor,
+                        theme.pigment(theme.dark ? .azure : .snow).withAlphaComponent(0).cgColor]
+        bloom.startPoint = .init(x: 0.5, y: 0.5)
+        bloom.endPoint = .init(x: 1, y: 1)
+        base.addSublayer(bloom)
+        move(bloom, "transform.scale", [(0, 0.12), (1.6, 1.03), (3.3, 1.33)], [soft, soft])
+        move(base, "opacity", [(0, 0), (0.24, 1), (2.51, 1), (3.40, 0)], [ease, straight, soft])
+
+        let assembly = layer(canvas, box: CGRect(x: 0, y: 0, width: hero, height: hero))
+        assembly.position = center
+        let pupil = CGPoint(x: hero * DogArtwork.eye.x / 1000, y: hero * DogArtwork.eye.y / 1000)
+        let pin = CGPoint(x: center.x + hero * 0.5 - pupil.x, y: bounds.midY + hero * 0.5 - pupil.y)
+        let way = CGPoint(x: goal.x + (center.x - goal.x) * 0.39, y: goal.y - hero * 0.061)
+        move(assembly, "position", [(0, pin), (0.42, pin), (1.66, center), (2.39, center),
+                                    (2.93, way), (3.43, goal)], [straight, soft, straight,
+                                    .init(controlPoints: 0.65, 0, 0.78, 0.54), .init(controlPoints: 0.16, 0.42, 0.24, 1)])
+        move(assembly, "transform.scale", [(0, 1), (2.41, 1), (3.4, side / hero)], [straight, coast])
+
+        // The record dot is the eye. Its local coordinates stay fixed as
+        // the paper leaves fan out, lock together and land on the next page.
+        for i in 0..<2 {
+            let trace = CAShapeLayer()
+            let r = hero * (i == 0 ? 0.45 : 0.51)
+            trace.path = CGPath(ellipseIn: .init(x: -r, y: -r, width: r*2, height: r*2), transform: nil)
+            trace.position = pupil
+            trace.fillColor = nil
+            trace.strokeColor = theme.resolved(SkyInk.focus).cgColor
+            trace.lineWidth = i == 0 ? 1.25 : 0.65
+            trace.lineCap = .round
+            trace.contentsScale = scale
+            assembly.addSublayer(trace)
+            let dt = Double(i) * 0.1
+            move(trace, "transform.scale", [(0.24+dt, 0.05), (1.62+dt, 1.18)], [soft])
+            move(trace, "transform.rotation", [(0.2, -1.5), (1.9, 2.2)], [soft])
+            move(trace, "strokeEnd", [(0.24, 0.02), (1.21, 1)])
+            move(trace, "strokeStart", [(0.75, 0), (1.86, 1)], [soft])
+            move(trace, "opacity", [(0.20, 0), (0.36, 0.4), (1.55, 0)], [ease, soft])
+        }
+
+        var matrix = CGAffineTransform(scaleX: hero / 1000, y: hero / 1000)
+        let dPath = DogArtwork.outer().copy(using: &matrix)!
+        for i in (1...3).reversed() {
+            let leaf = CAShapeLayer()
+            leaf.path = dPath
+            leaf.fillColor = theme.pigment([.midnight, .dusk, .azure, .air][i]).cgColor
+            leaf.frame = assembly.bounds
+            leaf.contentsScale = scale
+            leaf.position = assembly.bounds.centerPoint
+            assembly.addSublayer(leaf)
+            let depth = Double(i)
+            let t = 0.43 + Double(3 - i) * 0.076
+            let pivot = CGPoint(x: hero * (0.5 - depth * 0.080), y: hero * (0.5 + depth * 0.036))
+            move(leaf, "opacity", [(t, 0), (t+0.11, 0.96), (1.48, 0.96), (1.75, 0)])
+            move(leaf, "transform.scale", [(t, 0.05), (t+0.61, 1-depth*0.018), (1.74, 0.988)], [ease, soft])
+            move(leaf, "position", [(t, pupil), (t+0.49, pivot), (1.74, assembly.bounds.centerPoint)], [ease, soft])
+            move(leaf, "transform.rotation", [(t, -0.76), (t+0.46, -0.043*depth), (1.70, 0)], [ease, soft])
+        }
+
+        let portrait = layer(assembly, box: assembly.bounds)
+        portrait.contents = makePortrait(side: max(hero, side))
+        portrait.shadowColor = NSColor.black.withAlphaComponent(theme.dark ? 0.42 : 0.17).cgColor
+        portrait.shadowOffset = .init(width: 0, height: 12)
+        portrait.shadowRadius = 19
+        portrait.shadowPath = dPath
+        portrait.shadowOpacity = 1
+        move(portrait, "opacity", [(0.64, 0), (0.91, 1)])
+        move(portrait, "transform.scale", [(0.64, 0.11), (1.38, 1.023), (1.83, 1)], [ease, soft])
+        move(portrait, "transform.rotation", [(0.64, -0.32), (1.31, 0.019), (1.82, 0)], [ease, soft])
+        let shine = CAGradientLayer()
+        shine.frame = portrait.bounds
+        shine.colors = [0, 0.20, 0].map { theme.pigment(.snow).withAlphaComponent($0).cgColor }
+        let mask = CAShapeLayer()
+        mask.frame = portrait.bounds
+        mask.path = DogArtwork.silhouette().copy(using: &matrix)
+        mask.fillRule = .evenOdd
+        mask.contentsScale = scale
+        shine.mask = mask
+        portrait.addSublayer(shine)
+        move(shine, "startPoint", [(1.21, CGPoint(x: -0.65, y: 0.40)), (2.27, CGPoint(x: 1.21, y: 0.40))], [soft])
+        move(shine, "endPoint", [(1.21, CGPoint(x: -0.26, y: 0.57)), (2.27, CGPoint(x: 1.60, y: 0.57))], [soft])
+
+        let r = hero * 0.0265
+        let dot = layer(assembly, box: .init(x: pupil.x-r, y: pupil.y-r, width: 2*r, height: 2*r),
+                        tint: theme.pigment(.midnight).cgColor)
+        dot.cornerRadius = r
+        move(dot, "transform.scale", [(0.1, 0), (0.34, 1.19), (0.56, 0.85), (1.21, 1)], [ease, soft, soft])
+        move(dot, "backgroundColor", [(0.21, theme.resolved(SkyInk.focus).cgColor), (1.17, theme.pigment(.midnight).cgColor)], [soft])
+        move(dot, "opacity", [(0.08, 0), (0.2, 1)])
+
+        let text = CATextLayer()
+        let pt = hero * 0.14
+        let normal = NSFont.systemFont(ofSize: pt, weight: .bold)
+        let font = normal.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: pt) } ?? normal
+        let attributed = NSAttributedString(string: "DogSC", attributes:
+                [.font: font, .foregroundColor: theme.resolved(SkyInk.title), .kern: -pt * 0.05])
+        text.contentsScale = scale
+        text.alignmentMode = .center
+        text.string = attributed
+        text.bounds = .init(origin: .zero, size: .init(width: ceil(attributed.size().width) + 8, height: pt * 1.38))
+        let baseline = center.y + hero * 0.545
+        text.position = .init(x: center.x, y: baseline)
+        canvas.addSublayer(text)
+        move(text, "position.y", [(1.16, baseline + 24), (1.85, baseline), (2.38, baseline), (2.72, baseline - 11)],
+             [ease, straight, soft])
+        move(text, "opacity", [(1.16, 0), (1.77, 1), (2.36, 1), (2.69, 0)], [ease, straight, soft])
+    }
+
+    func makePortrait(side: CGFloat) -> CGImage? {
+        let n = Int(ceil(side * scale))
+        guard let g = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: DogArtwork.Printer.space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        g.translateBy(x: 0, y: CGFloat(n))
+        g.scaleBy(x: CGFloat(n) / 1000, y: -CGFloat(n) / 1000)
+        DogArtwork.paint(g, theme: theme, eyeAmount: 0)
+        return g.makeImage()
+    }
+}
+private extension CGRect {
+    var centerPoint: CGPoint { .init(x: midX, y: midY) }
 }

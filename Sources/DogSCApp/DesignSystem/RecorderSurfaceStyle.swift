@@ -51,7 +51,6 @@ enum RecorderMotion {
     static var settle: Animation? { SpringMotion.standard }
     static var quick: Animation? { SpringMotion.snappy }
     static var fade: Animation { SpringMotion.fade ?? .linear(duration: 0) }
-    static var handoffSettleDuration: TimeInterval { reduces ? 0.2 : 0.45 }
 }
 
 /// The one surface: a solid shape with a machined top edge.

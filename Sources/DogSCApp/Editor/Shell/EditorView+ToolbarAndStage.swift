@@ -420,6 +420,7 @@ extension EditorView {
                 .accessibilityLabel(appLocalized("检查器"))
                 .accessibilityValue(appLocalized(inspectorShown ? "显示" : "收起"))
                 .accessibilityIdentifier("editor.inspector.toggle")
+                .firstUseTourTarget("editor.inspector.button", in: .editor, highlight: .rounded(7))
                 Button { AppSettingsWindowController.shared.show() } label: {
                     AppLineIcon(kind: .sliders, size: 18)
                         .foregroundStyle(EditorTheme.bodyText)

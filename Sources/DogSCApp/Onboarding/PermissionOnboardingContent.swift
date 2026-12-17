@@ -2,220 +2,301 @@ import AppKit
 import SwiftUI
 
 enum PermissionOnboardingStyle {
-    static let size = NSSize(width: 640, height: 460)
-    // The editor's palette: neutral ground, white card, ink type.
-    static let background = NSColor(EditorTheme.backgroundDeep)
-    static let ink = EditorTheme.primaryText
-    static let muted = EditorTheme.secondaryText
-    static let line = EditorTheme.hairline
-    static let card = EditorTheme.panelRaised
-    static let brandInset = CGPoint(x: 36, y: 34)
-    static let brandSize: CGFloat = 32
-    static let cardRadius: CGFloat = 12
-    static let buttonRadius: CGFloat = 8
+    static let size = DogLanding.card
+    static let background = SkyInk.raised
+    static let buttonRadius: CGFloat = 11
 }
 
-/// The same live permission page sits underneath the introduction from its
-/// first frame. The animation never renders or owns a second set of controls.
+/// The welcome and permission states share one regular window. Returning
+/// from System Settings refreshes the rows without stealing focus.
 struct RequiredRecordingPermissionView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var presentation: PermissionOnboardingPresentation
     var isReview = false
     var onContinue: (() -> Void)?
     var onOpenSettings: ((RequiredRecordingPermissionKind) -> Void)?
+    var onReplay: (() -> Void)?
+    var onLeaveReview: (() -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focusedPermission: RequiredRecordingPermissionKind?
-    @FocusState private var isEntryButtonFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 9) {
-                Image(nsImage: NSApplication.shared.applicationIconImage)
-                    .resizable().interpolation(.high)
-                    .frame(width: PermissionOnboardingStyle.brandSize, height: PermissionOnboardingStyle.brandSize)
-                Text("DogSC").font(.appUI(size: 15, weight: .semibold))
-                    .foregroundStyle(PermissionOnboardingStyle.ink)
-            }
-            .opacity(presentation.isIntroAnimating ? 0 : 1)
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text("准备好录制").font(.appUI(size: 26, weight: .semibold))
-                    .foregroundStyle(PermissionOnboardingStyle.ink)
-                Text("完成以下授权，开始录制")
-                    .font(.appUI(size: 14)).foregroundStyle(PermissionOnboardingStyle.muted)
-            }
-            .padding(.top, 18)
-            .modifier(introReveal(0))
-
-            VStack(spacing: 0) {
-                permissionRow(.screenRecording)
-                    .firstUseTourTarget("permission.screen", in: .permissions, highlight: .rounded(12, corners: .top))
-                Rectangle().fill(PermissionOnboardingStyle.line).frame(height: 0.5).padding(.horizontal, 18)
-                permissionRow(.accessibility)
-                    .firstUseTourTarget("permission.pointer", in: .permissions, highlight: .rounded(12, corners: .bottom))
-            }
-            .background {
-                RoundedRectangle(cornerRadius: PermissionOnboardingStyle.cardRadius, style: .continuous)
-                    .fill(PermissionOnboardingStyle.card)
-                    .shadow(color: EditorTheme.contactShadow, radius: 1, y: 0.5)
-                    .shadow(color: EditorTheme.ambientShadow, radius: 12, y: 4)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: PermissionOnboardingStyle.cardRadius, style: .continuous)
-                    .strokeBorder(EditorTheme.hairline, lineWidth: 1)
+        GeometryReader { proxy in
+            let factor = DogLanding.scale(in: proxy.size)
+            ZStack {
+                LinearGradient(colors: [EditorTheme.backgroundDeep, EditorTheme.panelRaised],
+                               startPoint: .leading, endPoint: .center)
                     .allowsHitTesting(false)
-            }
-            .padding(.top, 22)
-            .modifier(introReveal(1))
-
-            permissionNotes.padding(.top, 20)
-                .modifier(introReveal(2))
-
-            Spacer(minLength: 18)
-            if model.hasRequiredRecordingPermissions {
-                Button {
-                    isEntryButtonFocused = false
-                    if let onContinue { onContinue() }
-                    else { model.finishRequiredPermissionOnboarding() }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(isReview ? appLocalized("完成") : appLocalized("进入 DogSC"))
-                        EditorSymbol("arrow.right")
-                    }
-                    .font(.appUI(size: 13, weight: .semibold))
-                    .frame(maxWidth: .infinity).frame(height: 34)
+                DogPortrait()
+                    .opacity(presentation.isIntroAnimating ? 0 : 1)
+                    .offset(x: DogLanding.left, y: DogLanding.top)
+                if presentation.showsAccess {
+                    permissionPage
+                        .frame(width: 348, alignment: .leading)
+                        .offset(x: 196)
+                        .transition(pageTransition)
+                } else {
+                    welcomePage.frame(width: 308, alignment: .leading)
+                        .offset(x: 177)
+                        .transition(pageTransition)
                 }
-                .buttonStyle(PermissionActionButtonStyle(primary: true, focused: isEntryButtonFocused))
-                .focused($isEntryButtonFocused).focusEffectDisabled()
-                .firstUseTourTarget("permission.finish", in: .permissions, highlight: .rounded(8))
-                .modifier(introReveal(3))
-            } else if !isReview {
-                Button(appLocalized("单独录制摄像头…")) { model.openCameraStudio() }
-                    .buttonStyle(.link).modifier(introReveal(3))
+                chrome
+            }
+            .foregroundStyle(EditorTheme.primaryText)
+            .frame(width: DogLanding.card.width, height: DogLanding.card.height)
+            .scaleEffect(factor)
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .background(EditorTheme.panelRaised)
+        .allowsHitTesting(!presentation.isIntroAnimating && !presentation.isOpeningProject)
+        .overlay(alignment: .bottom) {
+            if presentation.isOpeningProject {
+                ProgressView().controlSize(.small).padding(.bottom, 25)
+                    .accessibilityLabel(appLocalized("正在打开项目"))
             }
         }
-        .padding(.horizontal, PermissionOnboardingStyle.brandInset.x)
-        .padding(.top, PermissionOnboardingStyle.brandInset.y)
-        .padding(.bottom, 28)
-        .frame(width: PermissionOnboardingStyle.size.width, height: PermissionOnboardingStyle.size.height)
-        .allowsHitTesting(!presentation.isIntroAnimating)
-        // The AppKit window uses a full-size content view. Its fixed page
-        // already reserves the titlebar in brandInset; applying that safe
-        // area again pushes the page below its frame and clips footer space.
-        .ignoresSafeArea(.container, edges: .top)
-        .foregroundStyle(PermissionOnboardingStyle.ink)
-        .background(Color(nsColor: PermissionOnboardingStyle.background))
-        .appControlFocusAppearance()
-        .firstUseTour(.permissions)
+        .firstUseTour(.permissions, enabled: presentation.showsSteps && presentation.showsAccess && presentation.isTourReady)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(RecorderAccessibilityID.permissionGate)
+        .appControlFocusAppearance()
         .onChange(of: model.permissionTourAccess, initial: true) { _, access in
             FirstUseTourController.controller(for: .permissions).updatePermissions(access)
         }
-        .task(id: presentation.isTourReady) {
-            guard presentation.isTourReady else { return }
+        .task(id: presentation.isTourReady && presentation.showsAccess) {
+            guard presentation.isTourReady, presentation.showsAccess else { return }
             if model.showsRequiredPermissionGate { model.beginRequiredPermissionOnboardingIfNeeded() }
-            while !Task.isCancelled, presentation.isTourReady {
+            while !Task.isCancelled, presentation.isTourReady, presentation.showsAccess {
                 if model.phase == .setup {
                     await model.verifyRequiredRecordingPermissions()
                 } else if isReview {
                     model.refreshRequiredRecordingPermissions()
                 } else { return }
-                // Checking permissions may update the visible state, but must
-                // never activate the recorder while System Settings owns focus.
-                // The ready page's explicit Continue action owns that handoff.
                 do { try await Task.sleep(for: .seconds(1)) }
                 catch { return }
             }
         }
     }
 
-    private func introReveal(_ order: Int) -> PermissionIntroReveal {
-        PermissionIntroReveal(isShown: presentation.introStage >= .settling,
-                              animates: presentation.animatesIntro, order: order)
+    private var pageTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8))
     }
 
-    private var permissionNotes: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 20) {
-                automaticCheckNote
-                optionalPermissionNote
+    private func navigate(access: Bool) {
+        focusedPermission = nil
+        presentation.lastSettings = nil
+        presentation.showsSteps = false
+        withAnimation(SpringMotion.standard) { presentation.showsAccess = access }
+    }
+
+    private var chrome: some View {
+        VStack {
+            HStack(spacing: 6) {
+                Button { onReplay?() } label: {
+                    HStack(spacing: 6) {
+                        AppLineIcon(kind: .refresh, size: 14)
+                        Text(appLocalized("重播开场")).font(.appUI(size: 12, weight: .medium))
+                    }.padding(.horizontal, 9).frame(height: 30)
+                }
+                .buttonStyle(.editorToolbarPress)
+                .accessibilityIdentifier("welcome.replay")
+                Spacer()
+                EditorAppearanceToggleButton()
             }
-            .fixedSize()
-            VStack(alignment: .leading, spacing: 6) {
-                automaticCheckNote
-                optionalPermissionNote
+            .padding(.leading, 60)
+            Spacer()
+            HStack(spacing: 6) {
+                AppLineIcon(kind: .shield, size: 14)
+                Text(appLocalized("仅在启用时请求麦克风和摄像头权限。"))
+                    .font(.appUI(size: 11.5))
+                Spacer()
+                if isReview {
+                    textAction("返回工作区", icon: .arrowRight) { onLeaveReview?() }
+                } else if presentation.showsAccess {
+                    textAction("打开项目", icon: .folder) { model.openProjectPicker() }
+                } else {
+                    textAction("单独录制摄像头", icon: .camera) { model.openCameraStudio() }
+                }
             }
-            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 6)
         }
-        .font(.appUI(size: 12))
-        .foregroundStyle(PermissionOnboardingStyle.muted)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+        .foregroundStyle(EditorTheme.secondaryText)
     }
 
-    private var automaticCheckNote: some View {
-        EditorSymbolLabel("返回后自动检查", systemImage: "checkmark.circle")
+    private var welcomePage: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            DogSignature(size: 48)
+            Text(appLocalized("录下屏幕，或继续上次的剪辑。"))
+                .font(.appUI(size: 14)).foregroundStyle(EditorTheme.secondaryText)
+                .padding(.top, 9).padding(.bottom, 31)
+            Button {
+                if model.hasRequiredRecordingPermissions && !isReview { onContinue?() }
+                else { navigate(access: true) }
+            } label: {
+                label(isReview ? "查看录制准备" : "开始录制", icon: .record)
+            }
+            .buttonStyle(PermissionActionButtonStyle(primary: true))
+            .accessibilityIdentifier("welcome.record")
+            if isReview {
+                Button { onContinue?() } label: { label("重看使用引导", icon: .editorLayout) }
+                    .buttonStyle(PermissionActionButtonStyle())
+                    .disabled(!model.hasRequiredRecordingPermissions)
+                    .padding(.top, 10)
+            } else {
+                Button { model.openProjectPicker() } label: { label("打开项目", icon: .folder) }
+                    .buttonStyle(PermissionActionButtonStyle())
+                    .accessibilityIdentifier("welcome.open")
+                    .padding(.top, 10)
+                if !model.recentProjects.isEmpty {
+                    EditorActionMenu(title: "最近项目", items: recent) {
+                        HStack(spacing: 6) {
+                            AppLineIcon(kind: .clock, size: 14)
+                            Text(appLocalized("最近项目"))
+                            Spacer()
+                            Text(model.recentProjects.first?.deletingPathExtension().lastPathComponent ?? "")
+                                .foregroundStyle(EditorTheme.secondaryText)
+                                .lineLimit(1).truncationMode(.middle)
+                            AppLineIcon(kind: .chevronDown, size: 11)
+                        }
+                        .font(.appUI(size: 12, weight: .medium))
+                        .padding(.horizontal, 10).frame(height: 32)
+                    }
+                    .padding(.top, 9)
+                }
+            }
+        }
     }
 
-    private var optionalPermissionNote: some View {
-        EditorSymbolLabel("摄像头和麦克风在启用时再授权", systemImage: "video")
+    private var recent: [RecorderMenuItem] {
+        model.recentProjects.prefix(10).map { url in
+            .action(url.deletingPathExtension().lastPathComponent) { model.requestOpenProject(at: url) }
+        } + [.separator, .action("打开其他项目…") { model.openProjectPicker() }]
+    }
+
+    private var permissionPage: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            DogSignature(size: 25)
+            Text(appLocalized(model.hasRequiredRecordingPermissions ? "可以开始了" : "录制前的准备"))
+                .font(.appUI(size: 24, weight: .semibold)).padding(.top, 15)
+            Text(note)
+                .font(.appUI(size: 12.5)).foregroundStyle(EditorTheme.secondaryText)
+                .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 38, alignment: .leading).padding(.top, 5)
+            permissionRow(.screenRecording)
+                .firstUseTourTarget("permission.screen", in: .permissions, highlight: .rounded(10))
+            Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.leading, 36)
+            permissionRow(.accessibility)
+                .firstUseTourTarget("permission.pointer", in: .permissions, highlight: .rounded(10))
+            Button(action: nextStep) {
+                label(primaryTitle, icon: nil)
+            }
+            .buttonStyle(PermissionActionButtonStyle(primary: true))
+            .padding(.top, 14)
+            .firstUseTourTarget("permission.finish", in: .permissions, highlight: .rounded(10))
+            .accessibilityIdentifier("welcome.permissions.next")
+            HStack {
+                textAction("返回", icon: .arrowLeft) { navigate(access: false) }
+                Spacer()
+                if !isReview && !model.hasRequiredRecordingPermissions {
+                    textAction("单独录制摄像头", icon: .camera) { model.openCameraStudio() }
+                }
+                textAction("分步引导", icon: .info) {
+                    let tour = FirstUseTourController.controller(for: .permissions)
+                    presentation.showsSteps = true
+                    tour.prepareReplay()
+                    tour.resume()
+                }
+            }.padding(.top, 5)
+        }
+    }
+
+    private var nextPermission: RequiredRecordingPermissionKind? {
+        RequiredRecordingPermissionKind.allCases.first { !$0.isGranted(in: model) }
+    }
+
+    private var note: String {
+        guard nextPermission != nil else { return appLocalized("两项权限已就绪。接下来选择录制范围。") }
+        if let active = presentation.lastSettings, !active.isGranted(in: model) {
+            return String(format: appLocalized("请在「%@」中打开 %@ 的开关。若系统要求重启，请退出后重新打开。"),
+                          active.settingsListName, AppIdentity.displayName)
+        }
+        return appLocalized("请在系统设置中允许以下两项权限。返回后会自动检查。")
+    }
+
+    private var primaryTitle: String {
+        guard let nextPermission else { return appLocalized(isReview ? "重看使用引导" : "打开录制条") }
+        return String(format: appLocalized("设置%@"), nextPermission.title)
+    }
+
+    private func nextStep() {
+        if let nextPermission { request(nextPermission) }
+        else if let onContinue { onContinue() }
+        else { model.finishRequiredPermissionOnboarding() }
+    }
+
+    private func request(_ permission: RequiredRecordingPermissionKind) {
+        focusedPermission = nil
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        if let onOpenSettings { onOpenSettings(permission) }
+        else { model.openRequiredPermissionSettings(permission) }
     }
 
     private func permissionRow(_ permission: RequiredRecordingPermissionKind) -> some View {
         let granted = permission.isGranted(in: model)
-        return HStack(spacing: 14) {
-            EditorSymbol(permission.systemImage, size: 17)
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(PermissionOnboardingStyle.ink)
-                .frame(width: 40, height: 40)
-                .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            VStack(alignment: .leading, spacing: 5) {
-                Text(permission.title).font(.appUI(size: 14, weight: .semibold))
-                    .foregroundStyle(PermissionOnboardingStyle.ink)
-                Text(permission.purpose).font(.appUI(size: 12))
-                    .foregroundStyle(PermissionOnboardingStyle.muted)
+        return HStack(spacing: 12) {
+            AppLineIcon(kind: permission == .screenRecording ? .display : .cursor, size: 20)
+                .foregroundStyle(granted ? EditorTheme.focus : EditorTheme.bodyText).frame(width: 24)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(permission.title).font(.appUI(size: 13.5, weight: .semibold))
+                Text(permission.purpose).font(.appUI(size: 12)).foregroundStyle(EditorTheme.secondaryText)
             }
-            Spacer(minLength: 12)
+            Spacer(minLength: 3)
             if granted {
-                EditorSymbolLabel("已授权", systemImage: "checkmark.circle.fill")
-                    .font(.appUI(size: 12, weight: .medium))
-                    .foregroundStyle(EditorTheme.success)
-                    .frame(width: 92, height: 34)
-                    .transition(.opacity)
+                HStack(spacing: 4) {
+                    AppLineIcon(kind: .check, size: 13)
+                    Text(appLocalized("已允许"))
+                }
+                .font(.appUI(size: 12, weight: .medium))
+                .foregroundStyle(EditorTheme.focus)
+                .padding(.horizontal, 10).frame(height: 30)
+                .background(EditorTheme.focus.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             } else {
-                Button {
-                    focusedPermission = nil
-                    NSApplication.shared.keyWindow?.makeFirstResponder(nil)
-                    if let onOpenSettings { onOpenSettings(permission) }
-                    else { model.openRequiredPermissionSettings(permission) }
-                } label: {
-                    Text("打开设置").font(.appUI(size: 12, weight: .medium))
-                        .frame(width: 92, height: 34)
+                Button { request(permission) } label: {
+                    HStack(spacing: 3) {
+                        Text(appLocalized("打开设置"))
+                        AppLineIcon(kind: .external, size: 12)
+                    }
+                    .font(.appUI(size: 12, weight: .medium))
+                    .padding(.horizontal, 10).frame(height: 30)
                 }
                 .buttonStyle(PermissionActionButtonStyle(focused: focusedPermission == permission))
                 .focused($focusedPermission, equals: permission).focusEffectDisabled()
                 .accessibilityLabel("打开\(permission.title)设置")
             }
         }
-        .padding(.horizontal, 18).frame(height: 76)
+        .frame(height: 63)
         .animation(SpringMotion.fade, value: granted)
         .accessibilityElement(children: .contain)
     }
-}
 
-/// Page content waits beneath the opening title, then rises in reading order
-/// as the brand docks into the header. Offsets never change the laid-out
-/// frames that the first-use tour measures.
-private struct PermissionIntroReveal: ViewModifier {
-    let isShown: Bool
-    let animates: Bool
-    let order: Int
+    private func label(_ title: String, icon: AppLineIcon.Kind?) -> some View {
+        HStack(spacing: 9) {
+            if let icon { AppLineIcon(kind: icon, size: 17) }
+            Text(appLocalized(title)).font(.appUI(size: 14, weight: .semibold))
+            Spacer()
+            AppLineIcon(kind: .arrowRight, size: 15)
+        }
+        .padding(.horizontal, 16).frame(height: 44).contentShape(Rectangle())
+    }
 
-    func body(content: Content) -> some View {
-        content
-            .opacity(isShown ? 1 : 0)
-            .offset(y: isShown ? 0 : 16)
-            .animation(animates ? .timingCurve(0.2, 0, 0, 1, duration: 0.42)
-                .delay(Double(order) * 0.06) : nil, value: isShown)
+    private func textAction(_ title: String, icon: AppLineIcon.Kind, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                AppLineIcon(kind: icon, size: 13)
+                Text(appLocalized(title)).font(.appUI(size: 12, weight: .medium))
+            }.padding(.horizontal, 5).frame(height: 30).contentShape(Rectangle())
+        }.buttonStyle(.editorToolbarPress)
     }
 }
 
@@ -240,43 +321,6 @@ private struct PermissionActionButtonStyle: ButtonStyle {
             .onHover { hovered = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
-    }
-}
-
-struct PermissionDragAssistantView: View {
-    let permission: RequiredRecordingPermissionKind
-    let applicationURL: URL
-    let onApplicationDragEnded: (Bool) -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        HStack(spacing: 18) {
-            DraggableApplicationIcon(applicationURL: applicationURL, onDragEnded: onApplicationDragEnded)
-                .frame(width: 72, height: 72)
-                .background(EditorTheme.chrome(hovered ? 0.1 : 0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .onHover { hovered = $0 }
-            VStack(alignment: .leading, spacing: 7) {
-                Text("找不到 DogSC？").font(.appUI(size: 15, weight: .semibold))
-                    .foregroundStyle(PermissionOnboardingStyle.ink)
-                Text(String(format: appLocalized("把图标拖入“%@”列表，再打开开关。"), permission.settingsListName))
-                    .font(.appUI(size: 13)).foregroundStyle(PermissionOnboardingStyle.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 22)
-        .frame(maxWidth: .infinity).frame(height: 116)
-        .foregroundStyle(PermissionOnboardingStyle.ink)
-        .background {
-            RoundedRectangle(cornerRadius: 18)
-                .fill(PermissionOnboardingStyle.card)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 18)
-                        .strokeBorder(EditorTheme.hairline, lineWidth: 1)
-                }
-                .shadow(color: EditorTheme.ambientShadow, radius: 12, y: 4)
-        }
-        .appControlFocusAppearance()
     }
 }
 

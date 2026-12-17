@@ -221,7 +221,7 @@ struct EditorView: View {
         .tint(EditorTheme.accent)
         .font(.appUI(size: 13))
         .focusEffectDisabled()
-        .firstUseTour(.editor, enabled: showsInspector && !showsExportSheet && !isCropping && !isNamingStylePreset && !showsShortcutCheatsheet)
+        .firstUseTour(.editor, enabled: !showsExportSheet && !isCropping && !isNamingStylePreset && !showsShortcutCheatsheet)
         .environment(\.editorIsActive, isEditorActive)
         .onDisappear {
             exportPreferences.cancel()

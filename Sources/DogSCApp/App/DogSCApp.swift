@@ -429,6 +429,13 @@ enum WindowCoordinator {
         guard let recorderPanelController,
               let permissionWindowController else { return }
         permissionWindowController.refreshDragAssistantState()
+        if phase == .finishing, model.recorderTransitionStage == .openingEditor,
+           permissionWindowController.isVisible {
+            permissionWindowController.setOpeningProject(true)
+            return
+        }
+        permissionWindowController.setOpeningProject(false)
+        if phase == .finishing, editorWindowController.isDeparting { return }
         // Readiness changes during a manual review must not bring the existing
         // floating recorder/editor back above the unfinished permission page.
         if permissionWindowController.isManualGuideActive,
@@ -454,7 +461,7 @@ enum WindowCoordinator {
             return
         }
 
-        permissionWindowController.hide()
+        if phase != .editor { permissionWindowController.hide() }
         if let editor = recordingProjectEditor.presentedModel {
             // Recorder notifications must not steal focus from a recording
             // or force a still-valid editor to recreate its playback graph.
@@ -469,9 +476,10 @@ enum WindowCoordinator {
             if !editorWindowController.isShowing(model: model) || pendingExternalProjectVisibleFrame != nil {
                 showEditor(model: model)
             }
-        } else {
+        } else if !editorWindowController.isDeparting {
             editorWindowController.closeForPhaseChange()
         }
+        if phase == .editor { permissionWindowController.hide(animated: true) }
         if model.cameraStudioIsPresented {
             if cameraStudio == nil {
                 let controller = CameraStudioWindowController(model: model, screen: recorderPanelController.window.screen)
@@ -521,8 +529,10 @@ enum WindowCoordinator {
 
     static var hasRecordingProjectEditor: Bool { recordingProjectEditor.model != nil }
 
-    static var recorderTransitionSettleTime: TimeInterval {
-        recorderPanelController?.remainingTransitionSettleTime ?? 0
+    /// Start the visual exit only after all user decisions. Saving runs
+    /// concurrently; a failed save returns to the same editable session.
+    static func leaveEditor(for model: AppModel) -> WindowDissolve? {
+        editorWindowController.beginDeparture(for: model)
     }
 
     /// All URL entrances share this routing, including Dock, Finder and the
@@ -712,6 +722,26 @@ enum WindowCoordinator {
 /// important because the close request may be cancelled by the save alert.
 @MainActor
 private final class EditorWindowController: NSObject, NSWindowDelegate {
+    private let opacity = WindowDissolve()
+    var isDeparting: Bool { opacity.isLeaving }
+
+    func beginDeparture(for model: AppModel) -> WindowDissolve? {
+        guard self.model === model, let window = windowController?.window, window.isVisible,
+              !window.styleMask.contains(.fullScreen), !window.isMiniaturized, !SpringMotion.reducesMotion
+        else { return nil }
+        FirstUseTourController.controller(for: .editor).suspend()
+        removeFirstMouseActivationMonitor()
+        // The save barrier has begun. Neither a pointer nor a key event can
+        // edit the retiring document while its last live frame dissolves.
+        window.ignoresMouseEvents = true
+        window.identifier = .init("dogsc.editor.retiring")
+        window.resignKey()
+        opacity.run(window, .leave) { [weak self] in
+            self?.closeForPhaseChange()
+        }
+        return opacity
+    }
+
     private weak var model: AppModel?
     private var windowController: NSWindowController?
     /// Keep the type-erased hosting view so phase teardown can replace its
@@ -741,7 +771,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
     }
 
     func show(model: AppModel, preferredVisibleFrame: NSRect? = nil) {
-        if self.model !== model { closeForPhaseChange() }
+        if self.model !== model || isDeparting { closeForPhaseChange() }
         self.model = model
 
         if let window = windowController?.window {
@@ -811,7 +841,8 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         window.contentMinSize = editorMinimumSize()
         window.contentViewController = hostingController
         window.delegate = self
-        if AppPreferences.editorWindowPrefersFilled {
+        let firstVisit = FirstUseTourController.controller(for: .editor).isPending
+        if AppPreferences.editorWindowPrefersFilled || firstVisit {
             // Fill the target display's work area cleanly, even if the last
             // session ran on a smaller or larger monitor.
             window.setFrame(targetVisibleFrame, display: false)
@@ -835,16 +866,15 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         windowController = controller
         installFirstMouseActivationMonitor(for: window)
         NSApplication.shared.activate(ignoringOtherApps: true)
-        controller.showWindow(nil)
-        window.makeKeyAndOrderFront(nil)
-        window.orderFrontRegardless()
+        let restoresSpace = !firstVisit && UserDefaults.standard.bool(forKey: AppPreferences.editorWindowFullScreenKey)
+        opacity.run(window, .enter, animated: !restoresSpace) {
+            FirstUseTourController.controller(for: .editor).resume()
+        }
         CaptureEditorWindows.shared.register(window)
         // 不把键盘焦点交给第一个可聚焦控件（导出按钮等），避免无边框
         // 窗口出现"键盘控制"焦点环；与录制条面板同一先例。
         window.makeFirstResponder(nil)
-        if UserDefaults.standard.bool(
-            forKey: AppPreferences.editorWindowFullScreenKey
-        ) {
+        if restoresSpace {
             DispatchQueue.main.async { [weak window] in
                 guard let window,
                       !window.styleMask.contains(.fullScreen) else { return }
@@ -854,6 +884,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
     }
 
     func closeForPhaseChange() {
+        opacity.cancel()
         guard let controller = windowController else { return }
         removeFirstMouseActivationMonitor()
         isClosingForPhaseChange = true
@@ -880,7 +911,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
     }
 
     func isShowing(model: AppModel) -> Bool {
-        windowController != nil && self.model === model
+        windowController != nil && self.model === model && !isDeparting
     }
 
     func bringToFront() {
