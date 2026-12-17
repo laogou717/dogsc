@@ -602,13 +602,16 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
         max((timelineScrollView?.documentView as? NativeTimelineDocument)?.mediaWidth ?? timelineContentWidth, 1)
     }
 
-    func primarySegmentPointerGesture(segment: ResolvedRecordingSegment,
+    func primarySegmentPointerGesture(segment cell: ResolvedRecordingSegment?,
                                       duration: TimeInterval) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(editorTimelineDocumentCoordinateSpace))
             .onChanged { value in
                 if primaryPointerSession == nil {
                     guard gestureOwnership.activeIntent == nil else { return }
                     let laneWidth = primaryInteractionWidth
+                    guard let segment = cell ?? timelineMap?.segment(
+                        atOutputTime: value.startLocation.x / laneWidth * duration
+                    ) else { return }
                     let originX = CGFloat(segment.outputStart / max(duration, 0.001)) * laneWidth
                     let segmentWidth = CGFloat(segment.outputDuration / max(duration, 0.001)) * laneWidth
                     let grip = primaryOutsideGrip(at: value.startLocation, laneWidth: laneWidth, duration: duration)
@@ -620,14 +623,14 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
                             && abs(CGFloat($0.outputTime / max(duration, 0.001)) * laneWidth - value.startLocation.x) <= 4
                     } : nil
                     primaryPointerSession = PrimarySegmentPointerSession(
-                        pressedID: segment.id,
+                        cellID: cell?.id, pressedID: segment.id,
                         segment: grip?.segment ?? segment,
                         edge: edge,
                         modifiers: NSEvent.modifierFlags, junction: junction,
                         laneWidth: laneWidth, duration: duration, startX: value.startLocation.x
                     )
                 }
-                guard var press = primaryPointerSession, (press.pressedID ?? press.segment.id) == segment.id,
+                guard var press = primaryPointerSession, press.cellID == cell?.id,
                       !press.modifiers.contains(.option) else { return }
                 if !press.isDragging {
                     guard hypot(value.translation.width, value.translation.height) >= 3 else { return }
@@ -640,7 +643,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
             }
             .onEnded { value in
                 EditorDragFrameCoalescer.shared.flush()
-                guard let press = primaryPointerSession, (press.pressedID ?? press.segment.id) == segment.id else { return }
+                guard let press = primaryPointerSession, press.cellID == cell?.id else { return }
                 defer { primaryPointerSession = nil; NSCursor.arrow.set() }
                 if press.isDragging {
                     let segment = press.segment
@@ -678,7 +681,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
                     if junction.hasRemovedSourceGap { restorePrimaryGap(junction) }
                     else { mergePrimarySegments(at: junction) }
                 } else {
-                    selectPrimarySegment(segment.id, extendingWith: press.modifiers)
+                    selectPrimarySegment(press.pressedID, extendingWith: press.modifiers)
                 }
             }
     }

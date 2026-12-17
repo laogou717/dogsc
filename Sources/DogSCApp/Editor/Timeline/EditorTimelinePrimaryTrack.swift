@@ -190,7 +190,153 @@ extension EditorTimelineView {
         segmentsCount == 1 ? appLocalized("屏幕片段") : String(format: appLocalized("片段 %d"), index + 1)
     }
 
+    private func pictureOverview(
+        _ band: TimelinePictureOverview.Band,
+        segments: [ResolvedRecordingSegment], lane: PrimaryLaneLayout,
+        inputs: [String: EditorMediaInput]?
+    ) -> some View {
+        let inset = EditorTimelineClipGeometry.contentInset
+        let height = max(lane.height - inset * 2, 1)
+        let filmHeight = height * (lane.showsWaveforms ? 1 - EditorTimelineClipGeometry.waveformBandFraction : 1)
+        return ZStack(alignment: .topLeading) {
+            Rectangle().fill(EditorTimelineHue.primary.clipFill(.idle))
+            ForEach(band.tiles) { tile in
+                let clip = segments[tile.index]
+                Group {
+                    if let media = clip.media {
+                        InsertedMediaFilmstrip(media: media, input: inputs?[media.timelinePicturePath],
+                            sourceStart: clip.sourceStart, sourceDuration: clip.sourceDuration,
+                            visibleRange: nil, priorityRange: nil, isEnabled: lane.enablesFrames)
+                    } else {
+                        EditorTimelineFilmstrip(mediaSession: mediaSession, sourceID: clip.sourceID,
+                            sourceStart: clip.sourceStart, sourceDuration: clip.sourceDuration,
+                            visibleRange: nil, priorityRange: nil, isEnabled: lane.enablesFrames)
+                    }
+                }
+                .frame(width: tile.width, height: filmHeight)
+                .opacity(lane.waveform ? 0 : 1)
+                .offset(x: tile.start)
+            }
+            // Every cut is visible, even across sources that cannot merge.
+            Path { path in
+                for x in band.cuts {
+                    path.addRect(CGRect(x: x - 0.4, y: 0, width: 0.8, height: 6))
+                }
+            }
+            .fill(EditorTheme.panelSurface.opacity(0.90))
+            if lane.waveform && !lane.showsWaveforms && band.width >= 110 {
+                Text("没有声音")
+                    .font(EditorTypography.controlLabel)
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .frame(width: band.width, height: height)
+            }
+        }
+        .frame(width: band.width, height: height, alignment: .topLeading)
+        .clipShape(RoundedRectangle(cornerRadius: min(8, band.width / 4), style: .continuous))
+        .offset(x: band.start, y: inset)
+        .animation(EditorSwapTiming.crossfade, value: lane.waveform)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 
+    private func clipHelp(_ segment: ResolvedRecordingSegment, index: Int) -> String {
+        if segment.sourceID == RecordingSource.primaryID || segment.media != nil {
+            return String(format: appLocalized("主片段 %lld · %@ · ⇧ 连选 · ⌘ 增减选择 · ⌥ 单击切分"),
+                          Int64(index + 1), timelineTimestamp(segment.outputDuration))
+        }
+        let name = RecordingSourcePresentation.name(segment.sourceID, in: editorStore.project)
+        return "\(name) · \(timelineTimestamp(segment.sourceStart)) – \(timelineTimestamp(segment.sourceEnd))"
+    }
+
+    private func hoverClip(_ segment: ResolvedRecordingSegment?, localX: CGFloat, duration: TimeInterval) {
+        hoveredPrimarySegmentID = segment?.id
+        guard primaryPointerSession == nil, !isOptionHeld, !isCutToolActive else { return }
+        let edge = segment.flatMap {
+            primaryTrimEdge(at: localX, segmentWidth: max($0.outputDuration / max(duration, 0.001) * primaryInteractionWidth, 1))
+        }
+        let target: NSCursor = edge == nil ? .arrow : .resizeLeftRight
+        if NSCursor.current != target { target.set() }
+    }
+
+    // Keep a single, stable gesture when a trim or pickup moves a clip out
+    // of the shared filmstrip mid-drag. Empty space never intercepts clicks.
+    private func overviewInteractions(
+        _ overview: TimelinePictureOverview, segments: [ResolvedRecordingSegment],
+        positions: [UUID: Int], width: CGFloat, lane: PrimaryLaneLayout
+    ) -> some View {
+        let scale = width / max(lane.duration, 0.001)
+        let hit = Path { path in
+            for band in overview.bands {
+                path.addRect(CGRect(x: band.start, y: 0, width: band.width, height: lane.height))
+            }
+        }
+        let hovered = overview.bands.isEmpty ? nil : hoveredPrimarySegmentID.flatMap {
+            overview.compact.contains($0) ? positions[$0] : nil
+        }
+        let selected = overview.bands.isEmpty ? [] : editorStore.scenePresetPreviewSegmentIDs ?? selectedPrimarySegmentIDs
+        func frame(_ index: Int) -> CGRect {
+            let clip = segments[index]
+            return CGRect(x: clip.outputStart * scale, y: 0,
+                          width: max(1, clip.outputDuration * scale), height: lane.height)
+        }
+        return ZStack(alignment: .topLeading) {
+            if let hovered {
+                Path(frame(hovered)).fill(Color.white.opacity(0.24))
+            }
+            let selection = Path { path in
+                for id in selected where overview.compact.contains(id) {
+                    if let index = positions[id] { path.addRect(frame(index)) }
+                }
+            }
+            selection.fill(EditorTheme.accent.opacity(0.42))
+            selection.stroke(EditorTheme.accent, lineWidth: 1)
+        }
+        .frame(width: width, height: lane.height, alignment: .topLeading)
+        .contentShape(.interaction, hit)
+        .gesture(primarySegmentPointerGesture(segment: nil, duration: lane.duration))
+        .contextMenu {
+            EditorDeferredMenuContent {
+                // A right-click can arrive without a preceding hover (e.g.
+                // immediately after zooming). The mouse-down monitor records
+                // the time before AppKit builds the menu.
+                if let time = clipboardContextTime, let clip = timelineMap?.segment(atOutputTime: time),
+                   overview.compact.contains(clip.id) {
+                    primarySegmentContextMenu(segment: clip)
+                } else if let hovered {
+                    primarySegmentContextMenu(segment: segments[hovered])
+                }
+            }
+        }
+        .onContinuousHover { phase in
+            if case let .active(point) = phase, hit.contains(point),
+               let clip = timelineMap?.segment(atOutputTime: point.x / scale),
+               overview.compact.contains(clip.id) {
+                hoverClip(clip, localX: point.x - clip.outputStart * scale, duration: lane.duration)
+            } else if let id = hoveredPrimarySegmentID, overview.compact.contains(id) {
+                hoverClip(nil, localX: 0, duration: lane.duration)
+            }
+        }
+        .help(hovered.map { clipHelp(segments[$0], index: $0) } ?? "")
+        .accessibilityRepresentation {
+            ZStack(alignment: .topLeading) {
+                ForEach(overview.bands) { band in
+                    ForEach(band.range, id: \.self) { index in
+                        let clip = segments[index]
+                        let rect = frame(index)
+                        Button(primarySegmentTitle(index: index, segmentsCount: segments.count)) {
+                            selectPrimarySegment(clip.id)
+                        }
+                        .frame(width: rect.width, height: rect.height)
+                        .offset(x: rect.minX)
+                        .accessibilityValue(timelineTimestamp(clip.outputDuration))
+                        .accessibilityAddTraits(selected.contains(clip.id) ? .isSelected : [])
+                        .accessibilityIdentifier("editor.timeline.primary.segment.\(clip.id.uuidString)")
+                    }
+                }
+            }
+            .frame(width: width, height: lane.height, alignment: .topLeading)
+        }
+    }
 
     private func primarySegmentView(key: PrimaryCellKey) -> some View {
         let segment = key.segment
@@ -261,18 +407,9 @@ extension EditorTimelineView {
                 .onContinuousHover { phase in
                     switch phase {
                     case let .active(point):
-                        hoveredPrimarySegmentID = segment.id
-                        let localX = point.x + hitStart
-                        if primaryPointerSession == nil, !isOptionHeld, !isCutToolActive {
-                            let segmentWidth = max(CGFloat(segment.outputDuration / max(duration, 0.001)) * primaryInteractionWidth, 1)
-                            let edge = primaryTrimEdge(at: localX, segmentWidth: segmentWidth)
-                            let target: NSCursor = edge == nil ? .arrow : .resizeLeftRight
-                            if NSCursor.current != target { target.set() }
-                        }
+                        hoverClip(segment, localX: point.x + hitStart, duration: duration)
                     case .ended:
-                        if hoveredPrimarySegmentID == segment.id { hoveredPrimarySegmentID = nil }
-                        if primaryPointerSession == nil, !isOptionHeld, !isCutToolActive,
-                           NSCursor.current != .arrow { NSCursor.arrow.set() }
+                        if hoveredPrimarySegmentID == segment.id { hoverClip(nil, localX: 0, duration: duration) }
                     }
                 }
                 .offset(x: hitStart)
@@ -281,9 +418,7 @@ extension EditorTimelineView {
         .frame(height: primaryVideoHeight, alignment: .topLeading)
         .editorClipDragFeedback(isMoving, radius: 8)
         .transition(.identity)
-        .help(segment.sourceID == RecordingSource.primaryID || segment.media != nil
-            ? "主片段 \(index + 1) · \(timelineTimestamp(segment.outputDuration)) · ⇧ 连选 · ⌘ 增减选择 · ⌥ 单击切分"
-            : "\(RecordingSourcePresentation.name(segment.sourceID, in: editorStore.project)) · \(timelineTimestamp(segment.sourceStart)) – \(timelineTimestamp(segment.sourceEnd))")
+        .help(clipHelp(segment, index: index))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             primarySegmentTitle(
@@ -347,7 +482,13 @@ extension EditorTimelineView {
         let compensation = primaryPickedUp ? 0 : (primaryReorderDraft?.floatingOffset ?? 0) * width / max(duration, 0.001)
         let draggedID = draggedPrimarySegmentID
         let inputs = timelineFiles?.inputs
-        let cells = visibleSegments.map { item in
+        let overview = TimelinePictureOverview(
+            segments: segments, visible: Array(visibleSegmentIndices),
+            pointsPerSecond: width / max(duration, 0.001),
+            excluding: retainedIDs
+        )
+        let cells = visibleSegments.compactMap { item -> PrimaryCellPlacement? in
+            guard !overview.compact.contains(item.clip.id) else { return nil }
             let id = item.clip.id
             let reordered = movingIDs?.contains(id) == true
             let trimming = trimmedID == id
@@ -401,6 +542,13 @@ extension EditorTimelineView {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
+            ForEach(overview.bands) { band in
+                pictureOverview(band, segments: segments, lane: lane, inputs: inputs)
+            }
+            EditorTimelineLaneContent {
+                overviewInteractions(overview, segments: segments, positions: index.positions,
+                                     width: width, lane: lane)
+            }
             ForEach(cells) { cell in
                 let hit = cell.key.hitRange ?? 0...cell.frame.width
                 EditorTimelineCell(key: cell.key) {
@@ -442,7 +590,7 @@ extension EditorTimelineView {
                         if !Task.isCancelled, primarySeamCue?.id == cue.id { primarySeamCue = nil }
                     }
             }
-            primarySeams(width: width, duration: duration)
+            primarySeams(width: width, duration: duration, overview: overview)
                 .allowsHitTesting(false)
 
         }

@@ -490,6 +490,9 @@ extension EditorTimelineView {
             if event.type == .leftMouseDown {
                 if isTimelinePress(event) {
                     // Clicking a clip ends text/bin editing before shortcuts run.
+                    if event.modifierFlags.contains(.control) {
+                        clipboardContextTime = clipboardTime(at: event.locationInWindow, in: event.window)
+                    }
                     pressHadMediaSelection = !editorStore.mediaSelection.ids.isEmpty
                     event.window?.makeFirstResponder(nil)
                     editorStore.claimTimelineKeyboardFocus()

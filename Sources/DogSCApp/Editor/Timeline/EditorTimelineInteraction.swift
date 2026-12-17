@@ -140,7 +140,9 @@ struct PrimarySegmentReorderDraft: Equatable {
 /// share this session rather than competing hit-test layers.
 struct PrimarySegmentPointerSession {
     let id = UUID()
-    var pressedID: UUID? = nil
+    /// A nil cell owns the shared hit surface of a dense overview.
+    let cellID: UUID?
+    let pressedID: UUID
     let segment: ResolvedRecordingSegment
     let edge: RecordingSegmentTrimEdge?
     let modifiers: NSEvent.ModifierFlags

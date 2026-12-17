@@ -247,7 +247,7 @@ extension EditorTimelineView {
     /// Seams are paint only. A full-height merge hit target used to cover
     /// both trim edges; raising a handle inside its clip cannot outrank it.
     @ViewBuilder
-    func primarySeams(width: CGFloat, duration: TimeInterval) -> some View {
+    func primarySeams(width: CGFloat, duration: TimeInterval, overview: TimelinePictureOverview) -> some View {
         if gestureOwnership.primaryEdgeID == nil, primaryReorderDraft == nil, draggedPrimarySegmentID == nil {
             let visible = EditorTimelineViewportPresentation.bufferedTimeRange(
                 documentWidth: width, duration: duration,
@@ -261,9 +261,10 @@ extension EditorTimelineView {
             // A single bounded vector path keeps hundreds of cuts out of
             // SwiftUI layout. The interaction layer still owns each seam.
             Path { path in
-                for junction in junctions where visible.contains(junction.outputTime) {
-                    let x = CGFloat(junction.outputTime) * pointsPerSecond - origin - 1
-                    path.addRoundedRect(in: CGRect(x: x, y: 0, width: 2, height: height),
+                for junction in junctions where visible.contains(junction.outputTime)
+                    && !overview.compact.contains(junction.nextSegmentID) {
+                    let x = CGFloat(junction.outputTime) * pointsPerSecond - origin
+                    path.addRoundedRect(in: CGRect(x: x - 1, y: 0, width: 2, height: height),
                                         cornerSize: CGSize(width: 1, height: 1), style: .continuous)
                 }
             }
