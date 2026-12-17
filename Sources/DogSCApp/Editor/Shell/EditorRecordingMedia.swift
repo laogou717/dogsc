@@ -9,6 +9,39 @@ struct EditorRecordingGeometry: Equatable, Sendable {
     let cameraSize: CGSize?
 }
 
+/// Values used to lay out the workspace. A rebuilt AV composition may have
+/// a different edit order and still use the very same recording files. Keep
+/// this projection free of transport objects, output times and pointer data.
+struct EditorRecordingCatalog: Equatable {
+    let inventories: [UUID: EditorMediaInventories]
+    let screens: [UUID: EditorMediaInput]
+    let microphones: [UUID: EditorMediaInput]
+    let displaySizes: [UUID: CGSize]
+    let cameraSizes: [UUID: CGSize]
+    let durations: [UUID: TimeInterval]
+    let ranges: [UUID: RecordingSourceMedia]
+
+    init(_ media: EditorPreparedMedia?) {
+        let request = media?.request
+        var inputs = request?.additionalSources.compactMapValues { $0.screen } ?? [:]
+        inputs[RecordingSource.primaryID] = request?.source
+        screens = inputs
+        var microphones = request?.additionalSources.compactMapValues { $0.microphone } ?? [:]
+        microphones[RecordingSource.primaryID] = request?.microphone
+        self.microphones = microphones
+        inventories = media?.payload.inventoriesBySource ?? [:]
+        displaySizes = media?.composition.recordingSources.compactMapValues { $0.screen.displaySize } ?? [:]
+        cameraSizes = media?.composition.recordingSources.compactMapValues {
+            CameraLetterboxAnalysis.croppedDisplaySize($0.camera?.displaySize, crop: $0.cameraContentCrop)
+        } ?? [:]
+        durations = media?.plan.timelineMap.sourceDurations ?? [:]
+        ranges = media?.plan.sources.mapValues {
+            RecordingSourceMedia(manifest: nil, videoRange: $0.videoRange, systemAudioRange: $0.systemAudioRange,
+                                 microphoneRange: $0.microphoneRange)
+        } ?? [:]
+    }
+}
+
 struct EditorRecordingFrameInput {
     let asset: ImmutablePreviewAsset
     let assetTime: TimeInterval
@@ -87,16 +120,15 @@ extension EditorMediaSession {
     }
 
     func sourceDisplaySize(for sourceID: UUID) -> CGSize? {
-        prepared?.composition.recordingSources[sourceID]?.screen.displaySize
+        recordings.displaySizes[sourceID]
     }
 
     func cameraDisplaySize(for sourceID: UUID) -> CGSize? {
-        guard let tracks = prepared?.composition.recordingSources[sourceID] else { return nil }
-        return CameraLetterboxAnalysis.croppedDisplaySize(tracks.camera?.displaySize, crop: tracks.cameraContentCrop)
+        recordings.cameraSizes[sourceID]
     }
 
     func inventories(for sourceID: UUID) -> EditorMediaInventories {
-        prepared?.payload.inventoriesBySource[sourceID] ?? .empty
+        recordings.inventories[sourceID] ?? .empty
     }
 }
 
@@ -196,14 +228,10 @@ enum EditorRecordingCanvasGeometry {
 
 extension EditorMediaSession {
     func canvasSourceSize(for project: RecorderProject) -> CGSize {
-        // The canvas does not need the per-camera letterbox analysis.
-        let sizes = prepared?.composition.recordingSources.mapValues {
-            $0.screen.displaySize ?? CGSize(width: 1920, height: 1080)
-        } ?? [:]
-        return EditorRecordingCanvasGeometry.sourceSize(project: project, sizes: sizes,
+        EditorRecordingCanvasGeometry.sourceSize(project: project, sizes: recordings.displaySizes,
             recordingIDs: canvasRecordingIDs(for: project.timeline.sourceSequence))
     }
-    var hasSystemAudio: Bool { prepared?.payload.inventoriesBySource.values.contains { $0.source.hasAudio } == true }
-    var hasMicrophoneAudio: Bool { prepared?.payload.inventoriesBySource.values.contains { $0.microphone.hasAudio } == true }
-    var hasCameraVideo: Bool { prepared?.payload.inventoriesBySource.values.contains { $0.camera.hasVideo } == true }
+    var hasSystemAudio: Bool { recordings.inventories.values.contains { $0.source.hasAudio } }
+    var hasMicrophoneAudio: Bool { recordings.inventories.values.contains { $0.microphone.hasAudio } }
+    var hasCameraVideo: Bool { recordings.inventories.values.contains { $0.camera.hasVideo } }
 }

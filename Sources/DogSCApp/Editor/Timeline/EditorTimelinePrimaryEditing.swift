@@ -372,17 +372,15 @@ extension EditorTimelineView {
         // session intentionally retains its previous plan until AVFoundation
         // is ready. Always map cached PCM through the displayed sequence,
         // including the first frame after the gesture draft is cleared.
-        guard let prepared = mediaSession.prepared else { return nil }
+        guard !mediaSession.recordings.ranges.isEmpty else { return nil }
         return derivedPresentationCache.waveformPlan(
             for: editorStore,
-            generation: prepared.generation,
+            generation: mediaSession.recordingRevision,
             segments: segments
         ) {
-            var sources = prepared.plan.sources
+            var sources = mediaSession.recordings.ranges
             for id in sources.keys {
                 sources[id]?.manifest = editorStore.project.source(id)?.media
-                sources[id]?.pointerEvents = []
-                sources[id]?.cameraRange = nil
             }
             return sources
         }
@@ -431,15 +429,14 @@ extension EditorTimelineView {
 
     @MainActor
     var audioWaveformSourceKey: [UUID: EditorAudioWaveformSourceKey] {
-        guard let prepared = mediaSession.prepared else { return [:] }
-        return prepared.payload.inventoriesBySource.reduce(into: [:]) { result, entry in
-                let id = entry.key
-                let inventory = entry.value
-                result[id] = EditorAudioWaveformSourceKey(source: prepared.request.screenInput(for: id),
-                    sourceRange: inventory.source.audioTimeRange,
-                    microphone: id == RecordingSource.primaryID ? prepared.request.microphone : prepared.request.additionalSources[id]?.microphone,
-                    microphoneRange: inventory.microphone.audioTimeRange)
-            }
+        let recordings = mediaSession.recordings
+        return recordings.inventories.reduce(into: [:]) { result, entry in
+            let (id, inventory) = entry
+            result[id] = EditorAudioWaveformSourceKey(source: recordings.screens[id],
+                sourceRange: inventory.source.audioTimeRange,
+                microphone: recordings.microphones[id],
+                microphoneRange: inventory.microphone.audioTimeRange)
+        }
     }
 
     func loadAudioWaveforms() async {

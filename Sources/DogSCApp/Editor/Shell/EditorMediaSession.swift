@@ -491,7 +491,20 @@ final class EditorMediaSession {
     /// this value is enough to avoid tearing down the playing transport.
     // Consumers of the last usable frame only need the replacement. Reading
     // the progress state here made the entire workspace lay out twice.
-    private(set) var prepared: EditorPreparedMedia?
+    private(set) var prepared: EditorPreparedMedia? {
+        didSet {
+            let catalog = EditorRecordingCatalog(prepared)
+            if recordings != catalog {
+                recordings = catalog
+                recordingRevision &+= 1
+            }
+            let duration = prepared?.outputDuration ?? 0
+            if outputDuration != duration { outputDuration = duration }
+        }
+    }
+    private(set) var recordings = EditorRecordingCatalog(nil)
+    private(set) var recordingRevision: UInt64 = 0
+    private(set) var outputDuration: TimeInterval = 0
 
     // The same timeline is queried by canvas layout, inspector previews and
     // export sizing. Only keep the source membership. Crops and dimensions
@@ -554,18 +567,14 @@ final class EditorMediaSession {
         }
     }
 
-    var primarySourceDisplaySize: CGSize { prepared?.primarySourceDisplaySize ?? CGSize(width: 1920, height: 1080) }
+    var primarySourceDisplaySize: CGSize { recordings.displaySizes[RecordingSource.primaryID] ?? CGSize(width: 1920, height: 1080) }
 
     var mediaPlan: ProjectTimelineMediaPlan? {
         prepared?.plan
     }
 
     var sourceDurations: [UUID: TimeInterval] {
-        prepared?.plan.timelineMap.sourceDurations ?? [:]
-    }
-
-    var outputDuration: TimeInterval {
-        prepared?.outputDuration ?? 0
+        recordings.durations
     }
 
     @ObservationIgnored private var pendingDuration: (generation: UInt64, sequence: SourceSequence, seconds: TimeInterval)?
@@ -687,9 +696,8 @@ final class EditorMediaSession {
 
     func filmstripCachedFrames(sourceID: UUID, sourceStart: TimeInterval, sourceDuration: TimeInterval) -> [Int64: CGImage] {
         guard sourceStart.isFinite, sourceDuration.isFinite, sourceDuration > 0,
-              let prepared, let cache = filmstripCaches[sourceID],
-              cache.input == prepared.request.screenInput(for: sourceID) else { return [:] }
-        let offset = prepared.plan.sources[sourceID]?.videoRange.start ?? 0
+              let cache = filmstripCaches[sourceID], cache.input == recordings.screens[sourceID] else { return [:] }
+        let offset = recordings.ranges[sourceID]?.videoRange.start ?? 0
         let offsetValue = CMTime(seconds: offset, preferredTimescale: 600).value
         return Dictionary(uniqueKeysWithValues: cache.frames.compactMap { assetTime, image in
             let sourceTime = assetTime - offsetValue

@@ -144,12 +144,10 @@ struct EditorInspectorView: View, Equatable {
 
     private var inspectorTimelineMap: TimelineMap? {
         let sequence = editorStore.project.timeline.sourceSequence
-        // Segment controls also read appearance overrides. Structural parity
-        // alone cannot authorize reusing the prepared styles after a scene edit.
-        if let prepared = mediaSession.prepared, prepared.request.sourceSequence == sequence {
-            return prepared.plan.timelineMap
-        }
+        // The visible clips and the inspector must agree even while audio
+        // preparation lags behind a reorder or a scene edit.
         return timelineIndex.timelineMap(sourceSequence: sequence, sourceDurations: mediaSession.sourceDurations)
+            ?? mediaSession.mediaPlan?.timelineMap
     }
 
     var playheadSourcePosition: RecordingSourcePosition? {
@@ -1203,10 +1201,7 @@ struct EditorInspectorView: View, Equatable {
            let context = primarySegmentContext(id: id) {
             return context.segment.media == nil ? .recording(context.segment.sourceID) : .insertedSegment(id)
         }
-        let timelineMap: TimelineMap? = mediaSession.mediaPlan?.timelineMap
-            ?? (try? TimelineMap(sourceSequence: editorStore.previewProject.timeline.sourceSequence,
-                                 sourceDurations: mediaSession.sourceDurations))
-        if let map = timelineMap,
+        if let map = inspectorTimelineMap,
            let segment = map.segment(atOutputTime: EditorPlaybackClockPolicy.frameLookupTime(playbackTime, duration: map.outputDuration)) {
             return segment.media == nil ? .recording(segment.sourceID) : .insertedSegment(segment.id)
         }
@@ -1654,7 +1649,7 @@ struct EditorInspectorView: View, Equatable {
                 recordingSourceCard(context.segment)
             }
 
-            if let map = mediaSession.mediaPlan?.timelineMap {
+            if let map = inspectorTimelineMap {
                 EditorSegmentMap(
                     segments: map.segments,
                     selectedIndex: context.index,

@@ -51,8 +51,8 @@ struct EditorTimelineFilmstrip: View {
     }
 
     private var sourceIdentity: SourceIdentity? {
-        guard let prepared = mediaSession.prepared, let input = prepared.request.screenInput(for: sourceID) else { return nil }
-        return SourceIdentity(input: input, timeOffset: prepared.plan.sources[sourceID]?.videoRange.start ?? 0)
+        guard let input = mediaSession.recordings.screens[sourceID] else { return nil }
+        return SourceIdentity(input: input, timeOffset: mediaSession.recordings.ranges[sourceID]?.videoRange.start ?? 0)
     }
 
     var body: some View {

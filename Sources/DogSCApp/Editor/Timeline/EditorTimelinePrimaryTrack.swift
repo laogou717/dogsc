@@ -472,8 +472,8 @@ extension EditorTimelineView {
                 input = inputs?[media.timelinePicturePath]
                 offset = 0
             } else {
-                input = mediaSession.prepared?.request.screenInput(for: clip.sourceID)
-                offset = mediaSession.prepared?.plan.sources[clip.sourceID]?.videoRange.start ?? 0
+                input = mediaSession.recordings.screens[clip.sourceID]
+                offset = mediaSession.recordings.ranges[clip.sourceID]?.videoRange.start ?? 0
             }
             let name = showsLabels && box.width >= 116 ? primaryTitle(index: index, segment: clip,
                 segmentsCount: segments.count, sourceOrdinal: ordinals[clip.id]) : nil
