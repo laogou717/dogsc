@@ -678,10 +678,13 @@ extension EditorTimelineView {
     }
 
     func clampedTimelineVisibleDocumentRange(width: CGFloat) -> ClosedRange<CGFloat> {
-        EditorTimelineViewportPresentation.visibleDocumentRange(
+        let document = timelineScrollView?.documentView as? NativeTimelineDocument
+        let useLayoutWidth = document?.mediaInset == TimelineAxis.inset && document?.isProjecting == false
+        return EditorTimelineViewportPresentation.visibleDocumentRange(
             documentWidth: width,
             nativeVisibleRect: timelineScrollView?.timelineVisibleMediaRect,
-            fallback: timelineVisibleDocumentRange
+            fallback: timelineVisibleDocumentRange,
+            layoutZoom: useLayoutWidth ? settledZoom : nil
         )
     }
 

@@ -312,13 +312,24 @@ enum EditorTimelineViewportPresentation {
     static func visibleDocumentRange(
         documentWidth: CGFloat,
         nativeVisibleRect: CGRect?,
-        fallback: ClosedRange<CGFloat>
+        fallback: ClosedRange<CGFloat>,
+        layoutZoom: Double? = nil
     ) -> ClosedRange<CGFloat> {
         let width = max(documentWidth.isFinite ? documentWidth : 0, 1)
         let range: ClosedRange<CGFloat>
         if let rect = nativeVisibleRect,
            rect.minX.isFinite, rect.maxX.isFinite, rect.width > 1, rect.height > 0 {
-            range = rect.minX...rect.maxX
+            // SwiftUI lays out the new document before NSClipView has its
+            // new frame. A stale width can cut the last label in half even
+            // though both sizes share the same waveform cache window.
+            // Keep the live scroll position, but size it to this layout.
+            if let layoutZoom, layoutZoom >= 1, layoutZoom.isFinite {
+                let span = TimelineAxis.documentWidth(width / CGFloat(layoutZoom))
+                let left = min(max(rect.minX, -TimelineAxis.inset), width + TimelineAxis.inset - span)
+                range = left...(left + span)
+            } else {
+                range = rect.minX...rect.maxX
+            }
         } else {
             range = fallback
         }
