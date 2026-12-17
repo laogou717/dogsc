@@ -81,7 +81,6 @@ struct EditorView: View {
     @State var timelineResizeOrigin: CGFloat?
     @State var timelineHeightDraft: Double?
     @State var isEditorActive = true
-    @State var isPreviewUpdateStatusRevealed = false
     @State var workspaceScreenSize = NSScreen.main?.visibleFrame.size
     @State var isWorkspaceReflowing = false
     @State var reflowGeneration = 0
@@ -702,6 +701,10 @@ struct EditorMediaSessionSync: View, Equatable {
                 cameraTimingRevision: mediaSession.cameraTimingRevision,
                 normalizesAudioLoudness: normalizesAudioLoudness
             )) {
+                // There is no previous player to retire until the first
+                // successful preparation. The media session already reports
+                // opening progress and failure, including missing resources.
+                if mediaSession.prepared == nil, playbackController.lifecycle == .empty { return }
                 let initialMix = EditorLiveAudioMixState(project: editorStore.previewProject)
                 let rates: [UUID: Int] = editorStore.project.sources.reduce(into: [:]) { values, source in
                     values[source.id] = source.capture.captureFrameRate.rawValue
