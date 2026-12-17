@@ -273,11 +273,27 @@ extension EditorInspectorView {
 /// orientations still available beside the monitor.
 struct ProgrammeAspectStrip: View {
     let ratio: CanvasAspectRatio
-    let change: (CanvasAspectRatio) -> Void
+    let custom: CanvasCustomAspectRatio
+    let change: (CanvasAspectRatio, CanvasCustomAspectRatio?) -> Void
     @Namespace private var motion
 
-    private var choices: [CanvasAspectRatio] {
-        [.adaptive, .landscape, .portrait, .square, [.adaptive, .landscape, .portrait, .square].contains(ratio) ? .standard : ratio]
+    // The sample's 12:5 is deliberately distinct from an authored 2.39:1
+    // cinema project. Show uncommon active shapes in the same trailing slot.
+    static let wide = CanvasCustomAspectRatio(width: 2.4, height: 1)
+
+    var choices: [CanvasAspectRatio] {
+        let base: [CanvasAspectRatio] = [.adaptive, .landscape, .portrait, .square, .standard]
+        return base + [base.contains(ratio) ? .custom : ratio]
+    }
+
+    private var customChoice: CanvasCustomAspectRatio { ratio == .custom ? custom : Self.wide }
+
+    func title(for item: CanvasAspectRatio) -> String {
+        guard item == .custom else { return appLocalized(item.rawValue) }
+        let pair = customChoice
+        if abs(pair.value - Self.wide.value) < 1e-9 { return "2.4:1" }
+        let label = String(format: "%g:%g", pair.width, pair.height)
+        return label.count <= 6 ? label : appLocalized("自定义")
     }
 
     private func shape(_ item: CanvasAspectRatio) -> CGSize {
@@ -286,6 +302,8 @@ struct ProgrammeAspectStrip: View {
         case .square: .init(width: 15, height: 15)
         case .landscape: .init(width: 22, height: 12)
         case .cinema: .init(width: 24, height: 10)
+        case .custom: .init(width: min(24, 16 * customChoice.value),
+                            height: min(16, 24 / customChoice.value))
         default: .init(width: 18, height: 14)
         }
     }
@@ -295,7 +313,7 @@ struct ProgrammeAspectStrip: View {
             ForEach(choices) { item in
                 let selected = ratio == item
                 Button {
-                    if !selected { change(item) }
+                    if !selected { change(item, item == .custom ? Self.wide : nil) }
                 } label: {
                     VStack(spacing: 3) {
                         Group {
@@ -310,7 +328,7 @@ struct ProgrammeAspectStrip: View {
                         }
                         .frame(height: 18)
                         .foregroundStyle(selected ? EditorTheme.focus : EditorTheme.secondaryText)
-                        Text(appLocalized(item.rawValue))
+                        Text(title(for: item))
                             .font(.appUI(size: 10.5, weight: .medium))
                             .lineLimit(1).minimumScaleFactor(0.82)
                     }
@@ -327,7 +345,7 @@ struct ProgrammeAspectStrip: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(appLocalized(item.rawValue))
+                .accessibilityLabel(title(for: item))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }

@@ -454,8 +454,9 @@ struct EditorInspectorView: View, Equatable {
         }
         return VStack(alignment: .leading, spacing: 0) {
             EditorInspectorSection("画布比例", icon: .aspect, detail: appLocalized("全片")) {
-                ProgrammeAspectStrip(ratio: editorStore.project.canvas.aspectRatio) { ratio in
-                    performEditorCommand { try editorStore.changeProgrammeAspect(ratio) }
+                ProgrammeAspectStrip(ratio: editorStore.project.canvas.aspectRatio,
+                                     custom: editorStore.project.canvas.customAspectRatio) { ratio, custom in
+                    performEditorCommand { try editorStore.changeProgrammeAspect(ratio, custom: custom) }
                 }
                 HStack(spacing: 10) {
                     EditorToggle(isOn: $showsCompositionGrid, title: "构图参考线")
@@ -476,7 +477,7 @@ struct EditorInspectorView: View, Equatable {
                 if let id = currentID { sceneScopeContext(id) }
                 else if let id = segmentCropScopeID { segmentCropScopeNote(id) }
                 links([.background])
-                screenSurfaceSliders
+                screenSurfaceSliders(overview: true)
                 links([.layout, .mockup])
             }
             pictureColorSection(scope: localScope)
@@ -1223,7 +1224,7 @@ struct EditorInspectorView: View, Equatable {
             keyPath: keyPath, actionName: actionName, onError: onError)
     }
 
-    private var screenSurfaceSliders: some View {
+    private func screenSurfaceSliders(overview: Bool) -> some View {
         let target = screenAppearanceTarget
         let canvas = editorStore.previewProject.screenCanvas(for: target)
         return EditorParameterGroup {
@@ -1233,38 +1234,55 @@ struct EditorInspectorView: View, Equatable {
                 range: 0...360, format: .points,
                 showsCanvasValue: true
             )
-            if canvas.screenFrame == .none {
+            if overview && canvas.padding <= 0 && canvas.screenFrame == .none
+                && canvas.cornerRadius <= 0 && canvas.borderWidth <= 0 {
+                Button {
+                    openSettingsPage(.layout)
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(appLocalized("在布局里调整圆角、描边和阴影"))
+                            .font(.appUI(size: 11.5))
+                        EditorSymbol("chevron.right", size: 10)
+                    }
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                if canvas.screenFrame == .none {
+                    sliderRow(
+                        "画面圆角", label: "圆角",
+                        value: screenAppearanceBinding(\.cornerRadius, target: target, actionName: "调整画面圆角"),
+                        range: 0...160, interactionScope: .project, format: .points,
+                        showsCanvasValue: true
+                    )
+                } else {
+                    sliderRow(
+                        "内容圆角", label: "圆角",
+                        value: screenFrameRadiusBinding(
+                            \.screenFrameContentCornerRadius,
+                            fallback: canvas.screenFrame.defaultContentCornerRadius,
+                            target: target,
+                            actionName: "调整样机内容圆角"
+                        ),
+                        range: 0...160, interactionScope: .project, format: .points,
+                        showsCanvasValue: true
+                    )
+                }
                 sliderRow(
-                    "画面圆角", label: "圆角",
-                    value: screenAppearanceBinding(\.cornerRadius, target: target, actionName: "调整画面圆角"),
-                    range: 0...160, interactionScope: .project, format: .points,
+                    "外描边", label: "描边",
+                    value: screenAppearanceBinding(\.borderWidth, target: target, actionName: "调整屏幕描边"),
+                    range: 0...40, interactionScope: .project, format: .points,
                     showsCanvasValue: true
                 )
-            } else {
                 sliderRow(
-                    "内容圆角", label: "圆角",
-                    value: screenFrameRadiusBinding(
-                        \.screenFrameContentCornerRadius,
-                        fallback: canvas.screenFrame.defaultContentCornerRadius,
-                        target: target,
-                        actionName: "调整样机内容圆角"
-                    ),
-                    range: 0...160, interactionScope: .project, format: .points,
+                    "阴影强度", label: "阴影",
+                    value: screenAppearanceBinding(\.shadowStrength, target: target, actionName: "调整屏幕阴影"),
+                    range: 0...1, interactionScope: .project, format: .percent,
                     showsCanvasValue: true
                 )
             }
-            sliderRow(
-                "外描边", label: "描边",
-                value: screenAppearanceBinding(\.borderWidth, target: target, actionName: "调整屏幕描边"),
-                range: 0...40, interactionScope: .project, format: .points,
-                showsCanvasValue: true
-            )
-            sliderRow(
-                "阴影强度", label: "阴影",
-                value: screenAppearanceBinding(\.shadowStrength, target: target, actionName: "调整屏幕阴影"),
-                range: 0...1, interactionScope: .project, format: .percent,
-                showsCanvasValue: true
-            )
         }
     }
 
@@ -1272,7 +1290,7 @@ struct EditorInspectorView: View, Equatable {
         let target = screenAppearanceTarget
         let canvas = editorStore.previewProject.screenCanvas(for: target)
         return EditorInspectorSection("画面与外观", icon: .layout) {
-            screenSurfaceSliders
+            screenSurfaceSliders(overview: false)
             if canvas.borderWidth > 0 {
                 EditorTransactionalColorInput(
                     editorStore: editorStore,

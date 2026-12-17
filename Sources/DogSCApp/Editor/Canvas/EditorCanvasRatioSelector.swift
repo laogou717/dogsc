@@ -29,6 +29,9 @@ struct EditorCanvasRatioSelector: View {
     private static let landscapePresets: [Preset] = [
         Preset(id: "16:9", label: "16:9", hint: "B站 · YouTube", width: 16, height: 9, ratio: .landscape),
         Preset(id: "4:3", label: "4:3", hint: "课件 · iPad", width: 4, height: 3, ratio: .standard),
+        Preset(id: "5:4", label: "5:4", hint: nil, width: 5, height: 4, ratio: .custom),
+        Preset(id: "2.4:1", label: "2.4:1", hint: "宽银幕", width: ProgrammeAspectStrip.wide.width,
+               height: ProgrammeAspectStrip.wide.height, ratio: .custom),
         Preset(id: "2.39:1", label: "2.39:1", hint: "电影宽银幕", width: 2.39, height: 1, ratio: .cinema),
         Preset(id: "1:1", label: "1:1", hint: "方形", width: 1, height: 1, ratio: .square),
     ]
@@ -36,6 +39,9 @@ struct EditorCanvasRatioSelector: View {
         Preset(id: "9:16", label: "9:16", hint: "抖音 · 视频号 · Reels", width: 9, height: 16, ratio: .portrait),
         Preset(id: "3:4", label: "3:4", hint: "小红书", width: 3, height: 4, ratio: .standardPortrait),
         Preset(id: "4:5", label: "4:5", hint: "Instagram", width: 4, height: 5, ratio: .custom),
+        Preset(id: "1:2.4", label: "1:2.4", hint: nil, width: ProgrammeAspectStrip.wide.height,
+               height: ProgrammeAspectStrip.wide.width, ratio: .custom),
+        Preset(id: "1:2.39", label: "1:2.39", hint: nil, width: 1, height: 2.39, ratio: .cinemaPortrait),
         Preset(id: "1:1", label: "1:1", hint: "方形", width: 1, height: 1, ratio: .square),
     ]
 
@@ -45,7 +51,7 @@ struct EditorCanvasRatioSelector: View {
         guard !editingCustom else { return false }
         if preset.ratio == .custom {
             return canvas.aspectRatio == .custom
-                && abs(canvas.customAspectRatio.width / canvas.customAspectRatio.height - preset.width / preset.height) < 0.001
+                && abs(canvas.customAspectRatio.value - preset.width / preset.height) < 1e-9
         }
         return canvas.aspectRatio == preset.ratio
     }
@@ -58,7 +64,9 @@ struct EditorCanvasRatioSelector: View {
         // toolbar must never grow wider because of the authored ratio text.
         if canvas.aspectRatio == .custom {
             let w = canvas.customAspectRatio.width, h = canvas.customAspectRatio.height
-            if abs(w / h - 0.8) < 0.001 { return "4:5" }
+            if let exact = (Self.landscapePresets + Self.portraitPresets).first(where: {
+                $0.ratio == .custom && abs($0.width / $0.height - canvas.customAspectRatio.value) < 1e-9
+            }) { return exact.label }
             return w / h < 10 && number(w).count + number(h).count <= 6 ? "\(number(w)):\(number(h))" : appLocalized("自定义")
         }
         return appLocalized(canvas.aspectRatio.rawValue)
@@ -239,31 +247,32 @@ struct EditorCanvasRatioSelector: View {
             .accessibilityIdentifier(field == .width ? "editor.canvas.custom.width" : "editor.canvas.custom.height")
     }
 
-    /// Switches the list; a preset already in use flips to its partner
-    /// (16:9 ↔ 9:16, 4:3 ↔ 3:4). 适应、1:1 and custom values stay.
+    /// Presets reverse exactly. Never silently convert an authored cinema
+    /// shape to 9:16, or a custom photo ratio to 4:3, when switching lists.
+    static func oriented(_ canvas: CanvasStyle, portrait: Bool) -> CanvasStyle {
+        guard let value = canvas.resolvedFixedAspectRatio, (value < 1) != portrait else { return canvas }
+        var result = canvas
+        switch canvas.aspectRatio {
+        case .landscape, .portrait: result.aspectRatio = portrait ? .portrait : .landscape
+        case .standard, .standardPortrait: result.aspectRatio = portrait ? .standardPortrait : .standard
+        case .cinema, .cinemaPortrait: result.aspectRatio = portrait ? .cinemaPortrait : .cinema
+        case .custom:
+            let partners = portrait ? portraitPresets : landscapePresets
+            guard partners.contains(where: { $0.ratio == .custom && abs($0.width / $0.height - 1 / value) < 1e-9 })
+                else { return canvas }
+            result.customAspectRatio = .init(width: canvas.customAspectRatio.height, height: canvas.customAspectRatio.width)
+        case .adaptive, .square: break
+        }
+        return result
+    }
+
     private func orientationButton(_ title: String, kind: AppLineIcon.Kind, isPortrait: Bool) -> some View {
         let on = showsPortrait == isPortrait
         return Button {
             guard !on else { return }
             withAnimation(SpringMotion.snappy) { showsPortrait = isPortrait }
-            let flipped: CanvasAspectRatio? = switch canvas.aspectRatio {
-            case .landscape where isPortrait: .portrait
-            case .portrait where !isPortrait: .landscape
-            case .standard where isPortrait: .standardPortrait
-            case .standardPortrait where !isPortrait: .standard
-            case .cinema where isPortrait: .portrait
-            case .cinemaPortrait where !isPortrait: .cinema
-            default: nil
-            }
-            if let flipped {
-                var updated = canvas
-                updated.aspectRatio = flipped
-                canvas = updated
-            } else if canvas.aspectRatio == .custom, isSelectedFourFive, !isPortrait {
-                var updated = canvas
-                updated.aspectRatio = .standard
-                canvas = updated
-            }
+            let updated = Self.oriented(canvas, portrait: isPortrait)
+            if updated != canvas { canvas = updated }
         } label: {
             HStack(spacing: 6) {
                 AppLineIcon(kind: kind, size: 13)
@@ -286,10 +295,6 @@ struct EditorCanvasRatioSelector: View {
         .buttonStyle(.plain)
         .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .accessibilityAddTraits(on ? .isSelected : [])
-    }
-
-    private var isSelectedFourFive: Bool {
-        abs(canvas.customAspectRatio.width / canvas.customAspectRatio.height - 0.8) < 0.001
     }
 
     private func number(_ value: Double) -> String {
