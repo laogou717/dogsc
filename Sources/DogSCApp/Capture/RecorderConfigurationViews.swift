@@ -271,7 +271,7 @@ struct RecorderSavePopover: View {
             HStack(spacing: 3) {
                 EditorAppearanceToggleButton()
                 Button {
-                    RecorderPopoverPresenter.shared.dismissAndPerform { WindowCoordinator.showFirstLaunchGuide() }
+                    RecorderPopoverPresenter.shared.dismissAndPerform { WindowCoordinator.showRecorderHome() }
                 } label: {
                     HStack(spacing: 5) {
                         AppLineIcon(kind: .chevronLeft, size: 12)
@@ -279,8 +279,8 @@ struct RecorderSavePopover: View {
                     }.padding(.horizontal, 6).frame(height: 30)
                 }.buttonStyle(EditorToolbarPressButtonStyle())
                 Menu {
-                    if !model.recentProjects.isEmpty {
-                        Button(appLocalized("继续上次项目")) { run { model.openMostRecentProject() } }
+                    if WindowCoordinator.activeEditorModel != nil || !model.recentProjects.isEmpty {
+                        Button(appLocalized("打开其他项目…")) { run { model.openProjectPicker() } }
                     }
                     Button(appLocalized("单独录制摄像头…")) { run { model.openCameraStudio() } }
                     Button(appLocalized("设置…")) { run { AppSettingsWindowController.shared.show() } }
@@ -292,12 +292,20 @@ struct RecorderSavePopover: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(minWidth: 28)
                 .accessibilityLabel(appLocalized("更多操作"))
                 Spacer(minLength: 0)
-                Button { model.openProjectPicker() } label: {
-                    HStack(spacing: 6) {
-                        AppLineIcon(kind: .film, size: 14)
-                        Text(appLocalized("打开项目…")).lineLimit(1)
+                let latest = WindowCoordinator.activeEditorModel?.currentSession?.packageURL ?? model.recentProjects.first
+                Button {
+                    run {
+                        if let latest { model.requestOpenProject(at: latest) }
+                        else { model.openProjectPicker() }
                     }
-                }.buttonStyle(AppSheetButtonStyle())
+                } label: {
+                    HStack(spacing: 6) {
+                        AppLineIcon(kind: latest == nil ? .folder : .editorLayout, size: 14)
+                        Text(appLocalized(latest == nil ? "打开项目…" : "继续剪辑")).lineLimit(1)
+                    }
+                }
+                .buttonStyle(AppSheetButtonStyle())
+                .help(latest?.deletingPathExtension().lastPathComponent ?? appLocalized("打开项目…"))
             }
             .padding(.horizontal, 6).padding(.vertical, 2)
         }

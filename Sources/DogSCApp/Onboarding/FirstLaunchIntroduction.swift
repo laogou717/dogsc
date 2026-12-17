@@ -7,6 +7,11 @@ final class PermissionOnboardingPresentation: ObservableObject {
     @Published var isIntroAnimating = false
     @Published var isTourReady = false
     @Published var isOpeningProject = false
+    struct ProjectIssue {
+        let name: String
+        let message: String
+    }
+    @Published var openError: ProjectIssue?
     @Published var showsAccess = false
     @Published var showsSteps = false
     @Published var lastSettings: RequiredRecordingPermissionKind?

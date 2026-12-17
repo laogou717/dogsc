@@ -675,12 +675,16 @@ extension AppModel {
                 projectOpenLogger.error(
                     "project open failed url=\(packageURL.path, privacy: .private) error=\(String(reflecting: error), privacy: .public)"
                 )
-                errorMessage = appErrorDescription(error)
+                // While Home is up, the recording panel is hidden. Anchor
+                // failures to the visible window, with a path to another file.
+                let message = ProjectOpenSnapshot.failureDescription(error)
                 resumeLiveInputIndicatorsForSetup()
                 recorderTransitionStage = .idle
                 phase = .setup
                 if error is RecordingRecoveryError, purpose == .recording {
                     presentRecoveryFailure(at: packageURL)
+                } else if !WindowCoordinator.showWelcomeOpenError(message, url: packageURL, for: self) {
+                    errorMessage = message
                 }
             }
         }

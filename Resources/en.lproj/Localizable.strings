@@ -3690,3 +3690,9 @@
 "显示完整时间线（F）" = "Fit Timeline (F)";
 "平移" = "Pan";
 "平移（H） · 拖动查看其他位置，按 A 或 Esc 回到选择" = "Pan (H) · Drag to look around, A or Esc to select";
+"继续剪辑" = "Resume Editing";
+"暂时无法打开项目" = "Can’t Open This Project";
+"重温录制和剪辑的常用操作。" = "Review the essentials of recording and editing.";
+"录下屏幕，或打开已有的项目。" = "Record your screen or open an existing project.";
+"在原位置找不到项目文件。若移动过项目，请从新位置重新打开。" = "This project file is missing. If you moved the project, open it from its new location.";
+"没有权限读取这个项目。请在访达中检查访问权限。" = "DogSC can’t read this project. Check its access permissions in Finder.";

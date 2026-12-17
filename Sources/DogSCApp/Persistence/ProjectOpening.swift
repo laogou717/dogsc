@@ -13,6 +13,19 @@ enum RecordingRecoveryError: LocalizedError {
 /// A fully resolved project payload. Loading happens before AppModel publishes
 /// any of these values, so the editor cannot observe mixed project/media state.
 struct ProjectOpenSnapshot: Sendable {
+    static func failureDescription(_ error: any Error) -> String {
+        if let fileError = error as? CocoaError {
+            switch fileError.code {
+            case .fileNoSuchFile, .fileReadNoSuchFile:
+                return appLocalized("在原位置找不到项目文件。若移动过项目，请从新位置重新打开。")
+            case .fileReadNoPermission:
+                return appLocalized("没有权限读取这个项目。请在访达中检查访问权限。")
+            default: break
+            }
+        }
+        return appErrorDescription(error)
+    }
+
     let normalizedURL: URL
     let session: RecordingSession
     let project: RecorderProject

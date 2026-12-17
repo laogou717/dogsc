@@ -30,7 +30,12 @@ struct RequiredRecordingPermissionView: View {
                 DogPortrait()
                     .opacity(presentation.isIntroAnimating ? 0 : 1)
                     .offset(x: DogLanding.left, y: DogLanding.top)
-                if presentation.showsAccess {
+                if let issue = presentation.openError {
+                    projectIssuePage(issue)
+                        .frame(width: 308, alignment: .leading)
+                        .offset(x: 177)
+                        .transition(pageTransition)
+                } else if presentation.showsAccess {
                     permissionPage
                         .frame(width: 348, alignment: .leading)
                         .offset(x: 196)
@@ -60,6 +65,7 @@ struct RequiredRecordingPermissionView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(RecorderAccessibilityID.permissionGate)
         .appControlFocusAppearance()
+        .animation(reduceMotion ? nil : SpringMotion.fade, value: presentation.openError != nil)
         .onChange(of: model.permissionTourAccess, initial: true) { _, access in
             FirstUseTourController.controller(for: .permissions).updatePermissions(access)
         }
@@ -110,12 +116,14 @@ struct RequiredRecordingPermissionView: View {
                 Text(appLocalized("仅在启用时请求麦克风和摄像头权限。"))
                     .font(.appUI(size: 11.5))
                 Spacer()
-                if isReview {
-                    textAction("返回工作区", icon: .arrowRight) { onLeaveReview?() }
-                } else if presentation.showsAccess {
-                    textAction("打开项目", icon: .folder) { model.openProjectPicker() }
-                } else {
-                    textAction("单独录制摄像头", icon: .camera) { model.openCameraStudio() }
+                if presentation.openError == nil {
+                    if isReview {
+                        textAction("返回工作区", icon: .arrowRight) { onLeaveReview?() }
+                    } else if presentation.showsAccess {
+                        textAction("打开项目", icon: .folder) { model.openProjectPicker() }
+                    } else {
+                        textAction("单独录制摄像头", icon: .camera) { model.openCameraStudio() }
+                    }
                 }
             }
             .padding(.horizontal, 6)
@@ -124,17 +132,26 @@ struct RequiredRecordingPermissionView: View {
         .foregroundStyle(EditorTheme.secondaryText)
     }
 
+    private var continuationProject: URL? {
+        WindowCoordinator.activeEditorModel?.currentSession?.packageURL ?? model.recentProjects.first
+    }
+
+    private var welcomeNote: String {
+        if isReview { return "重温录制和剪辑的常用操作。" }
+        return continuationProject == nil ? "录下屏幕，或打开已有的项目。" : "录下屏幕，或继续上次的剪辑。"
+    }
+
     private var welcomePage: some View {
         VStack(alignment: .leading, spacing: 0) {
             DogSignature(size: 48)
-            Text(appLocalized("录下屏幕，或继续上次的剪辑。"))
+            Text(appLocalized(welcomeNote))
                 .font(.appUI(size: 14)).foregroundStyle(EditorTheme.secondaryText)
                 .padding(.top, 9).padding(.bottom, 31)
             Button {
                 if model.hasRequiredRecordingPermissions && !isReview { onContinue?() }
                 else { navigate(access: true) }
             } label: {
-                label(isReview ? "查看录制准备" : "开始录制", icon: .record)
+                label(isReview ? "查看录制准备" : "打开录制条", icon: .record)
             }
             .buttonStyle(PermissionActionButtonStyle(primary: true))
             .accessibilityIdentifier("welcome.record")
@@ -143,27 +160,40 @@ struct RequiredRecordingPermissionView: View {
                     .buttonStyle(PermissionActionButtonStyle())
                     .disabled(!model.hasRequiredRecordingPermissions)
                     .padding(.top, 10)
-            } else {
-                Button { model.openProjectPicker() } label: { label("打开项目", icon: .folder) }
-                    .buttonStyle(PermissionActionButtonStyle())
-                    .accessibilityIdentifier("welcome.open")
-                    .padding(.top, 10)
-                if !model.recentProjects.isEmpty {
-                    EditorActionMenu(title: "最近项目", items: recent) {
-                        HStack(spacing: 6) {
-                            AppLineIcon(kind: .clock, size: 14)
-                            Text(appLocalized("最近项目"))
-                            Spacer()
-                            Text(model.recentProjects.first?.deletingPathExtension().lastPathComponent ?? "")
-                                .foregroundStyle(EditorTheme.secondaryText)
-                                .lineLimit(1).truncationMode(.middle)
-                            AppLineIcon(kind: .chevronDown, size: 11)
-                        }
-                        .font(.appUI(size: 12, weight: .medium))
-                        .padding(.horizontal, 10).frame(height: 32)
-                    }
-                    .padding(.top, 9)
+            } else if let project = continuationProject {
+                let name = project.deletingPathExtension().lastPathComponent
+                Button { model.requestOpenProject(at: project) } label: {
+                    label("继续剪辑", icon: .editorLayout, detail: name)
                 }
+                .buttonStyle(PermissionActionButtonStyle())
+                .help(project.path)
+                .accessibilityIdentifier("welcome.resume")
+                .padding(.top, 10)
+                HStack(spacing: 4) {
+                    textAction("打开其他项目…", icon: .folder) { model.openProjectPicker() }
+                        .accessibilityIdentifier("welcome.open")
+                    Spacer(minLength: 0)
+                    if model.recentProjects.contains(where: { $0 != project }) {
+                        EditorActionMenu(title: "最近项目", items: recent) {
+                            HStack(spacing: 5) {
+                                AppLineIcon(kind: .clock, size: 13)
+                                Text(appLocalized("最近项目"))
+                                AppLineIcon(kind: .chevronDown, size: 11)
+                            }
+                            .font(.appUI(size: 12, weight: .medium))
+                            .padding(.horizontal, 5).frame(height: 30)
+                        }
+                    }
+                }
+                .foregroundStyle(EditorTheme.secondaryText)
+                .padding(.top, 8)
+            } else {
+                Button { model.openProjectPicker() } label: {
+                    label("打开项目", icon: .folder, detail: "⌘O")
+                }
+                .buttonStyle(PermissionActionButtonStyle())
+                .accessibilityIdentifier("welcome.open")
+                .padding(.top, 10)
             }
         }
     }
@@ -171,7 +201,33 @@ struct RequiredRecordingPermissionView: View {
     private var recent: [RecorderMenuItem] {
         model.recentProjects.prefix(10).map { url in
             .action(url.deletingPathExtension().lastPathComponent) { model.requestOpenProject(at: url) }
-        } + [.separator, .action("打开其他项目…") { model.openProjectPicker() }]
+        }
+    }
+
+    private func projectIssuePage(_ issue: PermissionOnboardingPresentation.ProjectIssue) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            DogSignature(size: 25)
+            Text(appLocalized("暂时无法打开项目"))
+                .font(.appUI(size: 22, weight: .semibold))
+                .padding(.top, 20)
+            Text(verbatim: issue.name)
+                .font(.appUI(size: 14, weight: .medium))
+                .lineLimit(1).truncationMode(.middle).help(issue.name)
+                .padding(.top, 12)
+            Text(verbatim: issue.message)
+                .font(.appUI(size: 13)).foregroundStyle(EditorTheme.secondaryText)
+                .lineSpacing(3).lineLimit(5).textSelection(.enabled)
+                .help(issue.message)
+                .padding(.top, 5).padding(.bottom, 26)
+            Button { model.openProjectPicker() } label: {
+                label("打开其他项目…", icon: .folder)
+            }
+            .buttonStyle(PermissionActionButtonStyle(primary: true))
+            textAction("返回", icon: .arrowLeft) { presentation.openError = nil }
+                .keyboardShortcut(.cancelAction)
+                .padding(.top, 10)
+        }
+        .accessibilityIdentifier("welcome.open.error")
     }
 
     private var permissionPage: some View {
@@ -280,12 +336,19 @@ struct RequiredRecordingPermissionView: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func label(_ title: String, icon: AppLineIcon.Kind?) -> some View {
+    private func label(_ title: String, icon: AppLineIcon.Kind?, detail: String? = nil) -> some View {
         HStack(spacing: 9) {
             if let icon { AppLineIcon(kind: icon, size: 17) }
             Text(appLocalized(title)).font(.appUI(size: 14, weight: .semibold))
-            Spacer()
-            AppLineIcon(kind: .arrowRight, size: 15)
+                .fixedSize()
+            Spacer(minLength: 0)
+            if let detail {
+                Text(verbatim: detail).font(.appUI(size: 12, weight: .medium))
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .lineLimit(1).truncationMode(.middle)
+            } else {
+                AppLineIcon(kind: .arrowRight, size: 15)
+            }
         }
         .padding(.horizontal, 16).frame(height: 44).contentShape(Rectangle())
     }
@@ -319,8 +382,8 @@ private struct PermissionActionButtonStyle: ButtonStyle {
             }
             .contentShape(shape)
             .onHover { hovered = $0 }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : SpringMotion.fade, value: hovered)
+            .animation(reduceMotion ? nil : SpringMotion.fade, value: configuration.isPressed)
     }
 }
 

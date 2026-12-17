@@ -75,6 +75,7 @@ private struct DogSCSettingsScene: Scene {
                 Button(appLocalized("首次使用引导…")) {
                     WindowCoordinator.showFirstLaunchGuide()
                 }
+                .keyboardShortcut("0", modifiers: .command)
                 .disabled(!guideAccess.isAvailable)
             }
             CommandGroup(after: .toolbar) {
@@ -333,6 +334,20 @@ private struct EditorSessionHost: View {
 
 @MainActor
 enum WindowCoordinator {
+    static func showRecorderHome() {
+        guard let model, model.phase == .setup, !model.cameraStudioIsPresented,
+              let permissionWindowController else { return }
+        RecorderPopoverPresenter.shared.dismiss()
+        RecorderMemoController.shared.suspend()
+        recorderPanelController?.hide()
+        permissionWindowController.presentManually(replay: false)
+    }
+
+    static func showWelcomeOpenError(_ message: String, url: URL, for source: AppModel) -> Bool {
+        guard source === model else { return false }
+        return permissionWindowController?.reportOpeningError(for: url, message: message) == true
+    }
+
     static func showFirstLaunchGuide() {
         guard FirstLaunchGuideAccess.shared.isAvailable,
               let permissionWindowController else { return }
@@ -545,6 +560,19 @@ enum WindowCoordinator {
         let separateEditorIsRequired = recorder.cameraStudioIsPresented || hasRecordingProjectEditor
             || recorderOwnsPendingTake
         guard separateEditorIsRequired else { return false }
+        if permissionWindowController?.isManualGuideActive == true {
+            permissionWindowController?.dismissForProject()
+            apply(phase: recorder.phase, model: recorder)
+        }
+        // Going back to the project that is already open must preserve its
+        // playhead, undo history and any export in flight.
+        if let active = recordingProjectEditor.presentedModel,
+           let currentURL = active.currentSession?.packageURL,
+           currentURL.standardizedFileURL.resolvingSymlinksInPath()
+            == packageURL.standardizedFileURL.resolvingSymlinksInPath() {
+            editorWindowController.bringToFront()
+            return true
+        }
         recordingProjectEditor.openProject(at: packageURL)
         return true
     }
