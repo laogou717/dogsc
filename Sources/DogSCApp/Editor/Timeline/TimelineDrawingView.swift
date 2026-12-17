@@ -69,6 +69,19 @@ class TimelineDrawingView: NSView {
         labels = resolved.text
     }
 
+    /// Artwork stays in viewport coordinates. Only displaced neighbours get a
+    /// shared parent so every part of the clip travels together on the GPU.
+    func groupLayers(in parent: CALayer?) {
+        let root = parent ?? layer
+        cells.root = root
+        pictures.root = root
+        shapes.root = root
+        tags.root = root
+        names.root = root
+        icons.root = root
+        outlines.root = root
+    }
+
     func drawLayers(_ update: () -> Void) {
         guard let layer else { return }
         prepareText()
@@ -332,7 +345,7 @@ class TimelineDrawingView: NSView {
 @MainActor
 final class ScalePool<L: CALayer> {
     let depth: CGFloat
-    private var root: CALayer?
+    fileprivate var root: CALayer?
     private var values = [L]()
     private var count = 0
     private var lastCount = 0
@@ -348,10 +361,10 @@ final class ScalePool<L: CALayer> {
             let item = L()
             item.zPosition = depth
             item.cornerCurve = .continuous
-            root?.addSublayer(item)
             values.append(item)
         }
         let item = values[count]
+        if item.superlayer !== root { root?.addSublayer(item) }
         if count >= lastCount { item.isHidden = false }
         count += 1
         return item

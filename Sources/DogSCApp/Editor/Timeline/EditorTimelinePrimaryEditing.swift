@@ -696,10 +696,12 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
         } else {
             guard beginTimelineGesture(.primaryMove(press.segment.id)) else { return }
             if draggedPrimarySegmentID == nil && interactionMotion.pickup == nil {
-                if !selectedPrimarySegmentIDs.contains(press.segment.id) {
+                // The grabbed card is already highlighted. Only a range or
+                // additive selection changes which clips travel together.
+                // Avoid switching the inspector under the pointer mid-move.
+                if !selectedPrimarySegmentIDs.contains(press.segment.id),
+                   !press.modifiers.intersection([.command, .shift]).isEmpty {
                     selectPrimarySegment(press.segment.id, extendingWith: press.modifiers)
-                } else {
-                    editorStore.selection = .primarySegment(press.segment.id)
                 }
                 playbackController.pause(revealingPlayhead: false)
             }
@@ -848,9 +850,15 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
     }
 
     func selectPrimarySegment(_ id: UUID) {
-        multiSelection = []
-        selectedPrimarySegmentIDs = [id]
+        if !multiSelection.isEmpty { multiSelection = [] }
+        if selectedPrimarySegmentIDs != [id] { selectedPrimarySegmentIDs = [id] }
         editorStore.selection = .primarySegment(id)
+        // A direct pick has an unambiguous scene. Resolve it before the
+        // inspector is laid out, avoiding a second pass for the prior scene.
+        if editorStore.interaction == nil, editorStore.sceneEditingSegmentID != id,
+           editorStore.project.timeline.recordingSegment(id: id) != nil {
+            editorStore.sceneEditingSegmentID = id
+        }
     }
 
     func selectPrimarySegment(
@@ -889,9 +897,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
             }
             return
         }
-        multiSelection = []
-        selectedPrimarySegmentIDs = [id]
-        editorStore.selection = .primarySegment(id)
+        selectPrimarySegment(id)
     }
 
     func prepareEmptyTimelineClick() {
@@ -1051,7 +1057,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
             target: CGPoint(x: draft.insertionTime * scale, y: primaryLaneTop + 6),
             caption: "#\(draft.destination + 1)   \(timelineTimestamp(draft.insertionTime))",
             cursor: (primaryPointerSession?.startX ?? 0) + translation,
-            shadeOrigin: primaryReorderDraft == nil) == true
+            shadeOrigin: primaryReorderDraft == nil && interactionMotion.reordering == nil) == true
         // Keep the pointer responsive while the new slot is being resolved.
         // Publish the lane order and its dependent tracks in one layout pass.
         if changed { interactionMotion.pickup = draft }
@@ -1066,6 +1072,18 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
             guard editorStore.timelineRevision == revision,
                   gestureOwnership.activeIntent == .primaryMove(segmentID),
                   interactionMotion.pickup?.destination == draft.destination else { return }
+            if pickedUp, primaryReorderDraft == nil, !showsCameraSyncTimeline,
+               !motionGroupFolded, !isRestoreCutMode {
+                if interactionMotion.reordering == nil {
+                    interactionMotion.reordering = TimelineReorderProjection(
+                        scroll: timelineScrollView, id: segmentID, scene: scaleScene(width: laneWidth))
+                }
+                if let projection = interactionMotion.reordering {
+                    projection.apply(draft, timeline: result, store: editorStore, durations: sourceDurations)
+                    interactionMotion.surface?.revealSlot()
+                    return
+                }
+            }
             if pickedUp {
                 draggedPrimarySegmentID = segmentID
                 primaryPickedUp = true
@@ -1084,12 +1102,16 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
     }
 
     private func finishPrimarySegmentDrag(segmentID: UUID) {
-        defer {
-            interactionMotion.surface?.land()
-            endPrimarySegmentDrag()
-        }
+        interactionMotion.surface?.land(beforeReorder: interactionMotion.reordering != nil)
+        defer { endPrimarySegmentDrag() }
         guard let draft = interactionMotion.pickup, draft.segmentID == segmentID,
               timelineMap?.segments == draft.originalSegments else { return }
+        if !selectedPrimarySegmentIDs.contains(segmentID) {
+            rangeAnchor = .primarySegment(segmentID)
+            selectPrimarySegment(segmentID)
+        } else if editorStore.selection != .primarySegment(segmentID) {
+            editorStore.selection = .primarySegment(segmentID)
+        }
         // The latest pointer result is authoritative even if the projection
         // worker has not returned. Never re-hit-test moving neighbours.
         guard draft.segments.map(\.id) != draft.originalSegments.map(\.id) else { return }
@@ -1097,8 +1119,8 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
             let timeline = try interactionMotion.resolveReorder(draft, timeline: editorStore.project.timeline,
                                                                durations: sourceDurations)
             try editorStore.replaceTimeline(with: timeline, actionName: "调整主片段顺序")
-            selectedPrimarySegmentIDs = draft.segmentIDs
-            editorStore.selection = .primarySegment(segmentID)
+            if selectedPrimarySegmentIDs != draft.segmentIDs { selectedPrimarySegmentIDs = draft.segmentIDs }
+            if editorStore.selection != .primarySegment(segmentID) { editorStore.selection = .primarySegment(segmentID) }
             if let moved = draft.segments.first(where: { $0.id == segmentID }) { seekTimeline(to: moved.outputStart) }
         } catch { onError(error.localizedDescription) }
     }

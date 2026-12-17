@@ -7,7 +7,8 @@ import SwiftUI
 /// without repeatedly laying out controls, hit areas or accessibility views.
 @MainActor
 final class TimelineScaleProjection: TimelineFilmView {
-    private let scene: TimelineScaleScene
+    private var scene: TimelineScaleScene
+    private let reflow: TimelineReflow?
     private var width: CGFloat = 0
     private var origin: CGFloat = 0
     private var scale: CGFloat { width / scene.layout.duration }
@@ -21,7 +22,8 @@ final class TimelineScaleProjection: TimelineFilmView {
     private var rulerLabels = [Double: String]()
     private var waveform: TimelineScaleWaveform?
 
-    init(scene: TimelineScaleScene) {
+    init(scene: TimelineScaleScene, reflow: TimelineReflow? = nil) {
+        self.reflow = reflow
         self.scene = scene
         super.init(frame: .zero)
         if scene.layout.tracks.contains(where: { if case .post(.audio) = $0.kind { true } else { false } }) {
@@ -32,7 +34,7 @@ final class TimelineScaleProjection: TimelineFilmView {
                 self.redraw()
             }
         }
-        if let layer, let request = scene.waveform, !request.channels.isEmpty {
+        if reflow == nil, let layer, let request = scene.waveform, !request.channels.isEmpty {
             waveform = TimelineScaleWaveform(layer: layer, request: request, last: scene.currentEnvelope)
         }
     }
@@ -52,18 +54,36 @@ final class TimelineScaleProjection: TimelineFilmView {
         redraw()
     }
 
+    func reorder(_ scene: TimelineScaleScene) {
+        self.scene = scene
+        titles.removeAll(keepingCapacity: true)
+        redraw()
+    }
+
+    /// All sublayers of an identifiable clip share one interrupted motion.
+    /// The scale-only path continues to batch small lines into a single path.
+    private func place(_ id: EditorSelection, at point: CGPoint) {
+        guard let reflow, let layer else { return }
+        groupLayers(in: reflow.place(id, at: CGPoint(x: point.x - origin, y: point.y), in: layer))
+    }
+
+    private func finishGroup() {
+        if reflow != nil { groupLayers(in: nil) }
+    }
+
     private func redraw() {
         guard width > 0 else { return }
         drawLayers {
             ruler()
             primary()
             tracks()
+            reflow?.finish()
         }
     }
 
     private func ruler() {
         let h = scene.layout.ruler
-        for band in scene.bands where band.end > visible.lowerBound && band.start < visible.upperBound {
+        for band in scene.bands where reflow == nil && band.end > visible.lowerBound && band.start < visible.upperBound {
             let left = max(0, x(band.start))
             let right = min(bounds.width, x(band.end))
             let color = band.hue == .primary ? panel.accent : panel.body
@@ -116,8 +136,10 @@ final class TimelineScaleProjection: TimelineFilmView {
             visibleRange: max(0, -origin)...max(0, -origin, min(width, bounds.width - origin)))
         let indices = EditorTimelineViewportPresentation.visibleIntervalIndices(
             in: segments, timeRange: buffer, startTime: \.outputStart, endTime: \.outputEnd, retainingIndices: [])
-        let overview = TimelinePictureOverview(segments: segments, visible: Array(indices), pointsPerSecond: scale)
+        let overview = TimelinePictureOverview(segments: segments, visible: Array(indices), pointsPerSecond: scale,
+                                               excluding: reflow.map { [$0.moving] } ?? [])
         let cuts = CGMutablePath()
+        let compactPeaks = CGMutablePath()
         let slots = CGMutablePath()
         let frames = !layout.waveformOnly
         for band in overview.bands {
@@ -141,13 +163,28 @@ final class TimelineScaleProjection: TimelineFilmView {
             let left = x(segment.outputStart), right = x(segment.outputEnd)
             guard left < bounds.width, right > 0 else { continue }
             let box = CGRect(x: left, y: y, width: max(1, right - left), height: height)
+            if segment.id == reflow?.moving {
+                rect(box.insetBy(dx: min(1, box.width / 4), dy: 0), panel.focus, 7)
+                continue
+            }
+            // The overview already draws these as one band. Batch its
+            // waveform above the shared film instead of allocating empty
+            // groups behind the band for hundreds of cuts.
+            let compact = overview.compact.contains(segment.id)
+            if !compact { place(.primarySegment(segment.id), at: box.origin) }
+            defer { if !compact { finishGroup() } }
+            if let reflow, scene.waveform != nil,
+               let peaks = reflow.peaks(for: segment, frame: box, viewport: bounds,
+                                        envelope: scene.currentEnvelope, scale: scale, expanded: !frames) {
+                if compact { compactPeaks.addPath(peaks) } else { fill(peaks, panel.sound) }
+            }
             if waveform != nil {
                 let clip = TimelineWaveformSlot(id: segment.id, x: left, width: max(right - left, 1), sourceOffset: 0)
                 slots.addPath(clip.mask(height: height, origin: left).cgPath)
             }
-            let selected = scene.primarySelection.contains(segment.id)
+            let selected = reflow == nil && scene.primarySelection.contains(segment.id)
             if selected { outline(box, radius: min(8, box.width / 4)) }
-            if overview.compact.contains(segment.id) { continue }
+            if compact { continue }
             rect(box, selected ? panel.focus : panel.base, 8)
             if frames {
                 film(index: i, frame: CGRect(x: left, y: y, width: box.width, height: filmHeight),
@@ -155,6 +192,7 @@ final class TimelineScaleProjection: TimelineFilmView {
             }
             if box.width >= 58 { badges(index: i, frame: box) }
         }
+        fill(compactPeaks, panel.sound)
         fill(cuts, panel.cut)
         waveform?.show(in: CGRect(x: 0, y: y, width: bounds.width, height: height), slots: slots,
                        origin: origin, width: width, expanded: !frames, color: panel.sound)
@@ -193,9 +231,14 @@ final class TimelineScaleProjection: TimelineFilmView {
                         let left = x(clip.timing.startTime)
                         let w = max(3, clip.timing.duration * scale)
                         let frame = CGRect(x: left, y: y + CGFloat(rowIndex) * track.rowHeight, width: w, height: h)
-                        let selected = scene.active.contains(clip.kind.selection(id: clip.id))
+                        let identity = clip.kind.selection(id: clip.id)
+                        let selected = reflow == nil && scene.active.contains(identity)
+                        place(identity, at: frame.origin)
+                        let marks = reflow == nil ? compactCues : CGMutablePath()
                         drawPost(clip, frame: frame, scale: scale, selected: selected,
-                                 inputs: scene.inputs, compactCues: compactCues)
+                                 inputs: scene.inputs, compactCues: marks)
+                        if reflow != nil { fill(marks, panel.dot) }
+                        finishGroup()
                     }
                 }
             case .zoom:
@@ -204,22 +247,36 @@ final class TimelineScaleProjection: TimelineFilmView {
                 for i in indices {
                     let z = scene.zoom[i]
                     let frame = CGRect(x: x(z.startTime), y: y, width: max(14, (z.endTime - z.startTime) * scale), height: h)
+                    place(.zoom(z.id), at: frame.origin)
+                    let lines = reflow == nil ? zoomLines : CGMutablePath()
                     focus(frame: frame, segment: z, profile: scene.profiles[z.id],
-                          selected: scene.active.contains(.zoom(z.id)), lines: zoomLines)
+                          selected: reflow == nil && scene.active.contains(.zoom(z.id)), lines: lines)
+                    if reflow != nil { strokeZoom(lines) }
+                    finishGroup()
                 }
             case .screenMotion, .cameraMotion:
                 let camera = track.kind == .cameraMotion
                 let clips = camera ? scene.camera : scene.screen
                 for (index, clip) in clips.enumerated() where clip.timing.endTime >= range.lowerBound && clip.timing.startTime <= range.upperBound {
-                    motion(frame: CGRect(x: x(clip.timing.startTime), y: y, width: max(7, clip.timing.duration * scale), height: h),
-                           selected: scene.active.contains(camera ? .cameraMotion(clip.id) : .screenMotion(clip.id)),
+                    let identity: EditorSelection = camera ? .cameraMotion(clip.id) : .screenMotion(clip.id)
+                    let lines = reflow == nil ? contours : CGMutablePath()
+                    let frame = CGRect(x: x(clip.timing.startTime), y: y, width: max(7, clip.timing.duration * scale), height: h)
+                    place(identity, at: frame.origin)
+                    motion(frame: frame, selected: reflow == nil && scene.active.contains(identity),
                            title: String(format: appLocalized(camera ? "运镜 %lld" : "3D %lld"), Int64(index + 1)),
-                           kind: camera ? .motion : .cube, contours: contours)
+                           kind: camera ? .motion : .cube, contours: lines)
+                    if reflow != nil { fill(lines, panel.curve) }
+                    finishGroup()
                 }
             }
         }
         fill(compactCues, panel.dot)
-        fill(zoomLines.copy(strokingWithWidth: 1.25, lineCap: .round, lineJoin: .round, miterLimit: 2), panel.zoomLine)
+        strokeZoom(zoomLines)
         fill(contours, panel.curve)
+    }
+
+    private func strokeZoom(_ path: CGPath) {
+        guard !path.isEmpty else { return }
+        fill(path.copy(strokingWithWidth: 1.25, lineCap: .round, lineJoin: .round, miterLimit: 2), panel.zoomLine)
     }
 }

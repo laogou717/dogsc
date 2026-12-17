@@ -33,7 +33,7 @@ extension EditorTimelineView {
         }
         guard beginTimelineGesture(.primaryMove(press.segment.id)) else { return false }
         if !alreadyLifting {
-            if draggedPrimarySegmentID == nil && interactionMotion.pickup == nil {
+            if draggedPrimarySegmentID == nil {
                 selectPrimarySegment(press.segment.id)
                 playbackController.pause(revealingPlayhead: false)
             }

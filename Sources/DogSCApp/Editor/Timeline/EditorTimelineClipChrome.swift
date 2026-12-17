@@ -61,7 +61,7 @@ extension View {
     /// clip, target seam, trim edges and time-to-pixel mapping stay synchronous.
     func timelineSlotOffset(x: CGFloat, y: CGFloat = 0, reordering: Bool) -> some View {
         animation(reordering && !RecorderMotion.reduces
-                  ? .timingCurve(0.20, 0.78, 0.25, 1, duration: 0.18) : nil) { layer in
+                  ? TimelineReflow.animation : nil) { layer in
             layer.offset(x: x)
         }
         .offset(y: y)

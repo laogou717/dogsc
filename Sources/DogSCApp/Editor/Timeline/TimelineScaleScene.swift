@@ -69,21 +69,21 @@ extension EditorTimelineView {
 /// decoding, document mutation or media requests on the scale gesture path.
 @MainActor
 struct TimelineScaleScene {
-    let layout: AgentTimelineLayout
-    let segments: [ResolvedRecordingSegment]
-    let markers: [TimeInterval]
+    var layout: AgentTimelineLayout
+    var segments: [ResolvedRecordingSegment]
+    var markers: [TimeInterval]
     let active: Set<EditorSelection>
     let primarySelection: Set<UUID>
     let bands: [TimelineSelectionBand]
-    let zoom: [TimelineZoomSegment]
-    let profiles: [UUID: TimelineZoomProfile]
-    let screen: [EditorMotionTimelineClip]
-    let camera: [EditorMotionTimelineClip]
+    var zoom: [TimelineZoomSegment]
+    var profiles: [UUID: TimelineZoomProfile]
+    var screen: [EditorMotionTimelineClip]
+    var camera: [EditorMotionTimelineClip]
     let waveform: WaveformEnvelopeRequest?
     let currentEnvelope: WaveformEnvelopeResult?
     let media: EditorMediaSession
     let inputs: [String: EditorMediaInput]
-    let label: (Int) -> (String, Color?)
+    var label: (Int) -> (String, Color?)
     let length: (Double) -> String
 }
 

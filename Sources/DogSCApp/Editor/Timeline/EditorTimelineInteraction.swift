@@ -1019,14 +1019,18 @@ struct EditorTimelineRulerPress {
 /// does not change the size, environment or content root of the timeline.
 @MainActor @Observable
 final class EditorTimelineGestureOwnership {
-    private(set) var activeIntent: EditorTimelineGestureIntent?
-
-    var primaryEdgeID: UUID? {
-        switch activeIntent {
-        case .primaryTrim(let id, _), .primaryRetime(let id): id
-        default: nil
+    private(set) var activeIntent: EditorTimelineGestureIntent? {
+        didSet {
+            let edge: UUID? = switch activeIntent {
+            case .primaryTrim(let id, _), .primaryRetime(let id): id
+            default: nil
+            }
+            if primaryEdgeID != edge { primaryEdgeID = edge }
         }
     }
+
+    // Only an actual trim should mount handles and re-evaluate filmstrips.
+    private(set) var primaryEdgeID: UUID?
 
     func begin(_ intent: EditorTimelineGestureIntent) -> Bool {
         if let activeIntent { return activeIntent == intent }

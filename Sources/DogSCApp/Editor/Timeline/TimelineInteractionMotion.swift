@@ -17,13 +17,14 @@ final class TimelineInteractionMotion {
     var overlayClip: TimelineOverlayClip?
     var effectFrame: CGRect?
     weak var surface: TimelineInteractionView?
+    var reordering: TimelineReorderProjection?
     private var remap: Task<Void, Never>?
     private var projection: (base: ProjectTimeline, durations: [UUID: TimeInterval], ids: Set<UUID>,
                              slot: Int, result: ProjectTimeline)?
 
     func previewReorder(_ draft: PrimarySegmentReorderDraft, timeline: ProjectTimeline,
                         durations: [UUID: TimeInterval], accept: @escaping (ProjectTimeline) -> Void) {
-        cancelRemap()
+        cancelWorker()
         let ids = draft.segmentIDs, slot = draft.destination
         remap = Task { [weak self] in
             guard !Task.isCancelled else { return }
@@ -52,6 +53,12 @@ final class TimelineInteractionMotion {
     }
 
     func cancelRemap() {
+        reordering?.end()
+        reordering = nil
+        cancelWorker()
+    }
+
+    private func cancelWorker() {
         projection = nil
         remap?.cancel()
         remap = nil
@@ -404,9 +411,10 @@ final class TimelineInteractionView: NSView {
         immediate { active?.dim.isHidden = true }
     }
 
-    /// The document now contains the committed geometry. Only the old pixels
-    /// are still in flight, and a new press can interrupt them immediately.
-    func land() {
+    /// On a main-track reorder, start settling the lifted pixels before
+    /// the inspector and the new mix are laid out. The next click can
+    /// interrupt the movement immediately.
+    func land(beforeReorder: Bool = false) {
         guard let item = active, !reduceMotion, let destination = item.destination else {
             cancel()
             return
@@ -421,8 +429,15 @@ final class TimelineInteractionView: NSView {
             item.chip.isHidden = true
             item.band.isHidden = true
             item.dim.isHidden = true
-            retire(item.root)
+            if beforeReorder {
+                animate(card, key: "shadowOpacity", from: card.shadowOpacity, to: 0, duration: 0.18)
+                card.shadowOpacity = 0
+            }
+            retire(item.root, handoff: beforeReorder)
         }
+        // Otherwise the first frame of the drop waits for the entire new
+        // workspace to commit. Only flush this one noninteractive layer move.
+        if beforeReorder { CATransaction.flush() }
     }
 
     /// Capture before editing. Release only the retained section toward the
@@ -487,8 +502,26 @@ final class TimelineInteractionView: NSView {
         }
     }
 
-    private func retire(_ root: CALayer, exit: Bool = false) {
+    private func retire(_ root: CALayer, exit: Bool = false, handoff: Bool = false) {
         retiring = root
+        if handoff {
+            // Keep the lifted card opaque until both the landing and the
+            // replacement row are ready, even on a slow first edit.
+            let deadline = ContinuousClock.now + .milliseconds(145)
+            removal = Task { [weak self, weak root] in
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard let self, let root, self.retiring === root else { return }
+                self.immediate {
+                    root.opacity = 0
+                    self.animate(root, key: "opacity", from: 1, to: 0, duration: 0.08)
+                }
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                guard self.retiring === root else { return }
+                root.removeFromSuperlayer()
+                self.retiring = nil
+            }
+            return
+        }
         root.opacity = 0
         let fade = CAKeyframeAnimation(keyPath: "opacity")
         fade.values = [1, 0.94, 0]
