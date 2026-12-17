@@ -115,7 +115,11 @@ private final class FirstUseTourAnchorView: NSView {
         lastRect = rect
         lastEnabled = enabled
         lastHighlight = highlight
-        FirstUseTourController.controller(for: kind).attach(self)
+        let controller = FirstUseTourController.controller(for: kind)
+        // A retired SwiftUI branch can leave the window after its replacement
+        // has attached. Never let its final, windowless layout reclaim the key.
+        if window == nil { controller.detach(self) }
+        else { controller.attach(self) }
     }
 }
 
@@ -302,7 +306,10 @@ final class FirstUseTourController {
             observe(nil)
             dismissPanels()
         }
-        if let target = view.target, targets[target]?.view === view { targets.removeValue(forKey: target) }
+        if let target = view.target, targets[target]?.view === view {
+            targets.removeValue(forKey: target)
+            requestUpdate()
+        }
     }
 
     private func observe(_ window: NSWindow?) {
@@ -373,8 +380,15 @@ final class FirstUseTourController {
         // An inspector can be folded by hand mid-tour, including when the
         // window becomes narrow. Never strand the user on a stale card.
         let fallback = step.target == "editor.inspector" ? targets["editor.inspector.button"]?.view : nil
-        guard let anchor = targets[step.target]?.view ?? fallback, anchor.window === owner,
-              anchor.bounds.width > 0, anchor.bounds.height > 0 else { return }
+        let primary = targets[step.target]?.view
+        guard let anchor = [primary, fallback].compactMap({ $0 }).first(where: {
+            $0.window === owner && !$0.bounds.isEmpty && !$0.isHiddenOrHasHiddenAncestor
+        }) else {
+            // A missing control must not leave a spotlight over a previous
+            // layout. Attaching the next live anchor requests a fresh update.
+            if cardPanel != nil { dismissPanels() }
+            return
+        }
         let target = owner.convertToScreen(anchor.convert(anchor.bounds, to: nil))
         let visibleArea = owner.frame.intersection(screen.visibleFrame)
         let desktop = kind == .editor && visibleArea.width > 386 && visibleArea.height > 370

@@ -24,7 +24,24 @@ final class WindowDissolve: NSObject {
     private var direction = Direction.enter
     private var link: CADisplayLink?
     private var fallback: DispatchWorkItem?
-    private var start: CFTimeInterval?
+    /// A cold project can delay a display callback after it was queued.
+    /// A timestamp from before layout would spend most of the animation on
+    /// the invisible first frame. Advance only for time actually on screen.
+    struct Progress {
+        private var last: CFTimeInterval?
+        private var elapsed: CFTimeInterval = 0
+
+        mutating func step(now: CFTimeInterval, interval: CFTimeInterval) -> CFTimeInterval {
+            let first = min(1.0 / 60, max(1.0 / 240, interval))
+            let delta = last.map { max(0, now - $0) } ?? first
+            // A long frame can slow the fade slightly, never skip its middle.
+            elapsed += min(1.0 / 40, delta)
+            last = now
+            return elapsed
+        }
+    }
+
+    private var progress = Progress()
     private var onFinish: (() -> Void)?
     private var observers = [CheckedContinuation<Void, Never>]()
     var running: Bool { link != nil }
@@ -60,13 +77,14 @@ final class WindowDissolve: NSObject {
             self.complete()
         }
         fallback = watchdog
-        DispatchQueue.main.asyncAfter(deadline: .now() + direction.duration + 0.16, execute: watchdog)
+        let tolerance = incoming ? 0.32 : 0.16
+        DispatchQueue.main.asyncAfter(deadline: .now() + direction.duration + tolerance, execute: watchdog)
     }
 
     @objc private func frame(_ clock: CADisplayLink) {
         guard link === clock else { return }
-        if start == nil { start = clock.targetTimestamp - min(clock.duration, 1 / 60) }
-        let fraction = (clock.targetTimestamp - (start ?? clock.targetTimestamp)) / direction.duration
+        let elapsed = progress.step(now: CACurrentMediaTime(), interval: clock.duration)
+        let fraction = elapsed / direction.duration
         guard fraction < 1 else { complete(); return }
         let alpha = direction.value(at: fraction)
         window?.alphaValue = direction == .enter ? from + (1 - from) * alpha : from * alpha
@@ -82,7 +100,7 @@ final class WindowDissolve: NSObject {
         link = nil
         fallback?.cancel()
         fallback = nil
-        start = nil
+        progress = Progress()
         onFinish = nil
         window = nil
         let pending = observers

@@ -153,14 +153,15 @@ struct EditorView: View {
                         ? min(max(CGFloat(activeTimelineHeight), 150), maximumHeight) : automaticHeight
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
-                            Group {
+                            // Keep one tour anchor while startup sizing or a live
+                            // resize swaps the media shelf for the narrow rail.
+                            ZStack(alignment: .leading) {
                                 if panels.hasBin {
                                     EditorLibraryPanel(editorStore: editorStore, mediaSession: mediaSession, command: performShelfCommand) {
                                         setBinVisible(false)
                                     }
                                     .equatable()
                                     .frame(width: panels.leading)
-                                    .firstUseTourTarget("editor.library", in: .editor, highlight: .rounded(0))
                                     .overlay(alignment: .trailing) { libraryResizeHandle }
                                     .transition(.opacity)
                                 } else {
@@ -168,11 +169,12 @@ struct EditorView: View {
                                         EditorLibraryPanel.remember(page)
                                         setBinVisible(true)
                                     }
-                                    .firstUseTourTarget("editor.library", in: .editor, highlight: .rounded(0))
                                     .transition(.opacity)
                                 }
                             }
+                            .frame(width: panels.leading)
                             .clipped()
+                            .firstUseTourTarget("editor.library", in: .editor, highlight: .rounded(0))
                             Rectangle().fill(EditorTheme.hairline).frame(width: 1)
                             GeometryReader { stage in
                                 editorStage(size: stage.size, layout: layout)

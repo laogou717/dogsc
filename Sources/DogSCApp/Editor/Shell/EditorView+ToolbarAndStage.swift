@@ -492,7 +492,7 @@ extension EditorView {
                         EditorPreviewQualityToggle(mode: $previewResolutionMode)
                     }
                 }
-                .frame(minWidth: width, minHeight: 34, alignment: .leading)
+                .frame(minWidth: width, idealWidth: width, minHeight: 34, alignment: .leading)
             }
             .scrollIndicators(.never)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
