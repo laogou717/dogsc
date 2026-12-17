@@ -722,7 +722,7 @@ struct EditorTimelineView: View {
     let onPreferredHeightChange: (CGFloat, Bool) -> Void
     let isLayoutTransitioning: Bool
     @Binding var visibleTracks: EditorTimelineTrackVisibility
-    let history: EditorHistoryAvailability?
+    let history: EditorHistoryAvailability
     var selectedPrimarySegmentIDs: Set<UUID> {
         get { editorStore.selectedPrimarySegmentIDs }
         nonmutating set { editorStore.selectedPrimarySegmentIDs = newValue }
@@ -916,7 +916,7 @@ struct EditorTimelineView: View {
         panelHeight: CGFloat = 320,
         layout: EditorWorkspaceLayout = EditorWorkspaceLayout(size: CGSize(width: 1510, height: 980)),
         visibleTracks: Binding<EditorTimelineTrackVisibility>,
-        history: EditorHistoryAvailability? = nil,
+        history: EditorHistoryAvailability = EditorHistoryAvailability(),
         clipClipboard: EditorClipClipboard = .shared,
         onError: @escaping (String) -> Void,
         isLayoutTransitioning: Bool = false,
@@ -1151,7 +1151,7 @@ struct EditorTimelineView: View {
         return EditorTimelineColumnLayout(labelWidth: timelineLabelWidth) { presentedLabelWidth in
         VStack(spacing: 0) {
             // Split/delete use selection, unlike the scroll document below.
-            EditorTimelineLaneContent { timelineControls() }
+            EditorViewScope { timelineControls() }
             EditorFadingHairline(opacity: 0.08)
                 .frame(height: timelineDividerHeight, alignment: .center)
             GeometryReader { geometry in
@@ -1187,7 +1187,7 @@ struct EditorTimelineView: View {
                 .frame(minHeight: geometry.size.height, alignment: .top)
                 .background { Color.clear.contentShape(Rectangle()).onTapGesture { clearTimelineSelection() } }
                 .overlay(alignment: .topLeading) {
-                    EditorTimelineLaneContent {
+                    EditorViewScope {
                         NativeTimelinePlayheadView(
                             playbackController: playbackController,
                             duration: duration,
@@ -1210,7 +1210,7 @@ struct EditorTimelineView: View {
                 }
                 .overlay(alignment: .topLeading) {
                     // Keep the button above the independently composited playhead.
-                    EditorTimelineLaneContent {
+                    EditorViewScope {
                         if hoveredCut != nil {
                             primaryCutTip(width: primaryInteractionWidth, duration: duration)
                                 .offset(x: presentedLabelWidth)
@@ -1218,7 +1218,7 @@ struct EditorTimelineView: View {
                     }
                 }
                 .overlay(alignment: .topLeading) {
-                    EditorTimelineLaneContent {
+                    EditorViewScope {
                         AgentTimelineSurface(
                             activity: editorStore.agentTimelineActivity,
                             scrollView: timelineScrollView,
@@ -1245,8 +1245,8 @@ struct EditorTimelineView: View {
             .frame(height: timelineViewportHeight)
             .background(EditorTheme.chrome(0.018))
             HStack(spacing: 0) {
-                EditorTimelineLaneContent { timelineOverviewReadout }.frame(width: presentedLabelWidth)
-                EditorTimelineLaneContent {
+                EditorViewScope { timelineOverviewReadout }.frame(width: presentedLabelWidth)
+                EditorViewScope {
                     NativeTimelineOverviewView(
                         scrollView: timelineScrollView,
                         playbackController: playbackController,
@@ -1331,7 +1331,7 @@ struct EditorTimelineView: View {
             }
         }
         .background {
-            EditorTimelineLaneContent {
+            EditorViewScope {
                 Color.clear.onChange(of: editorStore.interaction?.id) { _, id in
                     if let owned = timelineInteractionID, owned != id { cancelActiveTimelineGesture() }
                 }

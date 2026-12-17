@@ -405,7 +405,7 @@ extension EditorView {
                     .accessibilityIdentifier("editor.project.pencil")
                 }
                 .background(EditorTextInputRegionAnchor(region: titleInputRegion))
-                persistenceIndicator
+                EditorPersistenceIndicator(hostActions: hostActions, editorStore: editorStore)
                 EditorToolbarDivider()
                 Button {
                     // The window delegate applies the normal save/close barrier,
@@ -659,25 +659,6 @@ extension EditorView {
     static func transportTimestamp(_ time: TimeInterval) -> String {
         let centiseconds = max(Int((max(time, 0) * 100).rounded(.down)), 0)
         return String(format: "%02d:%02d.%02d", centiseconds / 6_000, (centiseconds / 100) % 60, centiseconds % 100)
-    }
-
-    @ViewBuilder
-    var persistenceIndicator: some View {
-        let state = EditorPersistenceBadgeState(
-            status: hostActions.persistenceStatus, hasDraft: editorStore.interaction != nil
-        )
-        if case let .failed(message) = hostActions.persistenceStatus {
-            Button {
-                hostActions.reportError(String(format: appLocalized("自动保存失败：%@"), message))
-            } label: {
-                EditorPersistenceBadge(state: state)
-            }
-            .buttonStyle(.editorToolbarPress)
-            .help("自动保存失败：\(message)；点击查看")
-            .accessibilityLabel("查看自动保存失败原因")
-        } else {
-            EditorPersistenceBadge(state: state)
-        }
     }
 
     private func beginTitleEditing() {

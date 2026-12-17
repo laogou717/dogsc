@@ -538,7 +538,7 @@ extension EditorTimelineView {
         return ZStack(alignment: .topLeading) {
             // Keep ordinary clicks out of the viewport computation. The set
             // of mounted clips only needs to change for offscreen selection.
-            EditorTimelineLaneContent {
+            EditorViewScope {
                 let focusedID = selectedPrimarySegmentID
                 let outside = focusedID.flatMap { id -> UUID? in
                     guard let position = index.positions[id] else { return nil }
@@ -567,7 +567,7 @@ extension EditorTimelineView {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            EditorTimelineLaneContent {
+            EditorViewScope {
                 overviewInteractions(overview, drawn: drawn, segments: segments, positions: index.positions,
                                      width: width, lane: lane)
             }

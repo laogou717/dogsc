@@ -22,9 +22,16 @@ final class EditorHistoryAvailability {
     var canRedo = false
 }
 
+/// Evaluate the closure in a child body. Reading the project title, history,
+/// or an individual track should invalidate the corresponding surface only.
+struct EditorViewScope<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
+}
+
 struct EditorView: View {
     let context: EditorSessionContext
-    @ObservedObject var hostActions: EditorHostActions
+    let hostActions: EditorHostActions
     /// `ExportSheet` observes `exporter` directly; observing it on the root
     /// `EditorView` would rebuild the entire studio 15×/s behind the sheet.
     let exporter: VideoExporter
@@ -118,7 +125,7 @@ struct EditorView: View {
 
     init(context: EditorSessionContext) {
         self.context = context
-        _hostActions = ObservedObject(wrappedValue: context.hostActions)
+        hostActions = context.hostActions
         self.exporter = context.exporter
         let store = EditorStore(sessionID: context.id, document: context.document, selection: .canvas)
         let playback = EditorPlaybackController()
@@ -279,27 +286,30 @@ struct EditorView: View {
             }
         }
         .background {
-            EditorWindowLifecycleBridge(
-                projectTitle: projectDisplayTitle,
-                onResignKey: {
-                    endSplitterDrag()
-                    // The crop ratio card is a key child of the editor. Its
-                    // number fields still belong to the same crop gesture.
-                    if isCropping, editorWindow?.childWindows?.contains(where: {
-                        $0.identifier?.rawValue == "editor.content-sized-popover"
-                    }) == true { return }
-                    resolveExternalAction(.windowDeactivation)
-                    windowDeactivationRevision &+= 1
-                },
-                onActivityChanged: { active in
-                    if !active, isCropping { resolveExternalAction(.windowDeactivation) }
-                    isEditorActive = active
-                    playbackController.setPreviewActive(active)
-                },
-                onScreenSizeChanged: { workspaceScreenSize = $0 },
-                onWindowResizingChanged: { isWindowResizing = $0 }
-            )
-            .frame(width: 0, height: 0)
+            EditorViewScope {
+                EditorWindowLifecycleBridge(
+                    projectTitle: projectDisplayTitle,
+                    onResignKey: {
+                        endSplitterDrag()
+                        // The crop ratio card is a key child of the editor. Its
+                        // number fields still belong to the same crop gesture.
+                        if isCropping, editorWindow?.childWindows?.contains(where: {
+                            $0.identifier?.rawValue == "editor.content-sized-popover"
+                        }) == true { return }
+                        resolveExternalAction(.windowDeactivation)
+                        windowDeactivationRevision &+= 1
+                    },
+                    onActivityChanged: { active in
+                        if !active, isCropping { resolveExternalAction(.windowDeactivation) }
+                        isEditorActive = active
+                        playbackController.setPreviewActive(active)
+                    },
+                    onScreenSizeChanged: { workspaceScreenSize = $0 },
+                    onWindowResizingChanged: { isWindowResizing = $0 }
+                )
+                .frame(width: 0, height: 0)
+                .onChange(of: editorStore.revision) { _, _ in refreshUndoAvailability() }
+            }
         }
         .overlay(alignment: .topTrailing) {
             VStack(spacing: 0) {
@@ -532,10 +542,6 @@ struct EditorView: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidOpenUndoGroup)) { note in
             guard (note.object as? UndoManager) === undoManager else { return }
             DispatchQueue.main.async { refreshUndoAvailability() }
-        }
-        .background {
-            Color.clear.frame(width: 0, height: 0)
-                .onChange(of: editorStore.revision) { _, _ in refreshUndoAvailability() }
         }
         .onDisappear { handleEditorDisappear() }
     }

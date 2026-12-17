@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import Observation
 import RecorderCore
 
 /// Versioned, immutable media inputs captured when one editor generation is
@@ -103,11 +104,11 @@ struct EditorWallpaperResolver: Sendable {
 
 /// Narrow observable bridge for state and commands owned by the application
 /// shell. Editor views observe this adapter, never the recording AppModel.
-@MainActor
-final class EditorHostActions: ObservableObject {
-    @Published private(set) var persistenceStatus: ProjectPersistenceStatus
-    @Published private(set) var errorMessage: String?
-    @Published private(set) var errorRevision: UInt64 = 0
+@MainActor @Observable
+final class EditorHostActions {
+    private(set) var persistenceStatus: ProjectPersistenceStatus
+    private(set) var errorMessage: String?
+    private(set) var errorRevision: UInt64 = 0
 
     private let openProjectAction: () -> Void
     /// EDT-054: copies a bin image into the project for use as a sticker.
@@ -123,7 +124,7 @@ final class EditorHostActions: ObservableObject {
     private let revealProjectAction: () -> Void
     private let exportSourceMediaAction: () -> Void
     private let renameProjectAction: (String) -> URL?
-    private var subscriptions = Set<AnyCancellable>()
+    @ObservationIgnored private var subscriptions = Set<AnyCancellable>()
 
     init(
         persistenceStatus: ProjectPersistenceStatus,

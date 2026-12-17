@@ -62,7 +62,7 @@ extension EditorTimelineView {
     }
 
     var recordingMarkerMenu: some View {
-        EditorTimelineLaneContent {
+        EditorViewScope {
             // Keep time reads out of the timeline's view hierarchy during playback.
             let _ = restingClock.time
             let target = markerTarget(at: playbackTime)

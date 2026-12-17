@@ -34,13 +34,6 @@ fileprivate struct EditorTimelineControlButtonStyle: ButtonStyle {
     }
 }
 
-/// A lane owns its observation scope. Avoid evaluating the whole document
-/// in the native scroll view when one lane needs a new selection highlight.
-struct EditorTimelineLaneContent<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-    var body: some View { content() }
-}
-
 extension EditorTimelineView {
     func timelineLaneSurface(
         isFocused: Bool
@@ -96,7 +89,7 @@ extension EditorTimelineView {
             } label: {
                 TimelineGlyph(kind: .undo, size: 16).frame(width: 28, height: 28)
             }
-            .disabled(history?.canUndo == false)
+            .disabled(!history.canUndo)
             .help(appLocalized("撤销（⌘Z）"))
             .accessibilityLabel(appLocalized("撤销"))
             .accessibilityIdentifier("editor.timeline.undo")
@@ -107,14 +100,14 @@ extension EditorTimelineView {
             } label: {
                 TimelineGlyph(kind: .redo, size: 16).frame(width: 28, height: 28)
             }
-            .disabled(history?.canRedo == false)
+            .disabled(!history.canRedo)
             .help(appLocalized("重做（⇧⌘Z）"))
             .accessibilityLabel(appLocalized("重做"))
             .accessibilityIdentifier("editor.timeline.redo")
 
             controlDivider
 
-            EditorTimelineLaneContent {
+            EditorViewScope {
                 // Read the resting clock in this small scope, never the playback clock
                 // in the track tree. Recheck at dispatch in case playback has moved.
                 let _ = restingClock.time
@@ -129,7 +122,7 @@ extension EditorTimelineView {
                 .accessibilityIdentifier("editor.timeline.split")
             }
 
-            EditorTimelineLaneContent {
+            EditorViewScope {
                 Button { duplicateTimelineClips() } label: {
                     TimelineGlyph(kind: .duplicate, size: 16).frame(width: 29, height: 29)
                 }
@@ -139,7 +132,7 @@ extension EditorTimelineView {
                 .accessibilityIdentifier("editor.timeline.duplicate")
             }
 
-            EditorTimelineLaneContent {
+            EditorViewScope {
                 Button {
                     _ = removeCurrentTimelineSelection()
                 } label: {
@@ -264,7 +257,7 @@ extension EditorTimelineView {
                 .accessibilityIdentifier("editor.timeline.hover-preview-toggle")
 
                 controlDivider
-                EditorTimelineLaneContent { zoomControls() }
+                EditorViewScope { zoomControls() }
                 Button { EditorMenuBridge.shared.shortcutCheatsheetRequest.send() } label: {
                     AppLineIcon(kind: .keyboard, size: 17)
                         .frame(width: 28, height: 28).contentShape(Rectangle())
@@ -470,13 +463,13 @@ extension EditorTimelineView {
                 TimelineInsertionStrip(preview: recordingDropPreview, width: width, height: primaryTimelineHeight,
                                        viewport: clampedTimelineVisibleDocumentRange(width: width),
                                        overlayMarker: mainTrackDropX) {
-                    EditorTimelineLaneContent { mainClipTimeline(width: width, duration: duration) }
+                    EditorViewScope { mainClipTimeline(width: width, duration: duration) }
                         .editorTimelineEdits()
                 }
                     .mainTrackHairlines()
                     .zIndex(primaryVisualTransferTarget == nil ? 0 : 10)
                 if showsCameraSyncTimeline {
-                    EditorTimelineLaneContent { cameraSyncTimeline(width: width, duration: duration) }
+                    EditorViewScope { cameraSyncTimeline(width: width, duration: duration) }
                         .editorTimelineEdits()
                         .transition(.timelineLane)
                 }
@@ -485,12 +478,12 @@ extension EditorTimelineView {
                         .transition(.timelineLane)
                 }
                 if showsZoomTimeline {
-                    EditorTimelineLaneContent { zoomTimeline(width: width, duration: duration) }
+                    EditorViewScope { zoomTimeline(width: width, duration: duration) }
                         .editorTimelineEdits()
                         .transition(.timelineLane)
                 }
                 if showsScreenMotionTimeline {
-                    EditorTimelineLaneContent {
+                    EditorViewScope {
                         motionTimeline(
                             track: .screen,
                             clips: screenMotionTimelineClips,
@@ -502,7 +495,7 @@ extension EditorTimelineView {
                     .transition(.timelineLane)
                 }
                 if showsCameraMotionTimeline {
-                    EditorTimelineLaneContent {
+                    EditorViewScope {
                         motionTimeline(
                             track: .camera,
                             clips: cameraMotionTimelineClips,
@@ -535,7 +528,7 @@ extension EditorTimelineView {
                     .zIndex(30)
             }
 
-            EditorTimelineLaneContent {
+            EditorViewScope {
                 NativeTimelineHoverGuideView(
                     location: timelineHoverLocation,
                     scrollView: timelineScrollView,
@@ -551,7 +544,7 @@ extension EditorTimelineView {
             .accessibilityHidden(true)
             .zIndex(10)
 
-            EditorTimelineLaneContent { magneticGuide(width: width, duration: duration) }
+            EditorViewScope { magneticGuide(width: width, duration: duration) }
 
             timelineToolOverlay(width: width, duration: duration)
 
@@ -610,7 +603,7 @@ extension EditorTimelineView {
             .frame(width: TimelineAxis.documentWidth(width), height: timelineRulerHeight)
             .frame(width: width)
             .accessibilityHidden(true)
-            EditorTimelineLaneContent {
+            EditorViewScope {
                 TimelineRulerSelection(bands: rulerSelection(), viewport: preparedRange,
                                        pointsPerSecond: width / max(duration, 0.001))
                     .frame(height: timelineRulerHeight)
