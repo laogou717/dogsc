@@ -9,6 +9,7 @@ struct EditorExportPreferencesButton: View {
     let playback: EditorPlaybackController
     let session: EditorExportPreferenceSession
     let suppressHint: Bool
+    var compact = false
 
     private var preparation: EditorExportPreparation { context.exporter.preparation }
 
@@ -23,7 +24,7 @@ struct EditorExportPreferencesButton: View {
             set: { if $0 { open() } else { session.cancel() } }
         )
         Button(action: open) {
-            ExportPreferenceIndicator(preparation: preparation, selected: session.isPresented)
+            ExportPreferenceIndicator(preparation: preparation, selected: session.isPresented, compact: compact)
         }
         .buttonStyle(EditorToolbarPressButtonStyle())
         .disabled(preparation.exporting)
@@ -64,46 +65,56 @@ private struct ExportPreferenceHelp: ViewModifier {
 private struct ExportPreferenceIndicator: View {
     let preparation: EditorExportPreparation
     let selected: Bool
+    let compact: Bool
     @AppStorage(EditorExportPreparation.preferenceKey) private var enabled = true
 
     var body: some View {
         let fraction = enabled ? (preparation.displayedCoverage?.fraction ?? 0) : 0
         let ready = enabled && preparation.coverage?.movieReady == true
-        // A playback budget may change several times during one scene. Keep
-        // the toolbar glyph stable while the progress ring tracks real hits.
-        let paused = enabled && !ready && preparation.pause == .resources
-        let symbol = ready ? "checkmark" : paused ? "pause.fill" : enabled ? "bolt.fill" : "bolt.slash"
-        ZStack {
-            Circle().strokeBorder(EditorTheme.chrome(0.12), lineWidth: 1.65)
-            Circle()
-                .inset(by: 0.825)
-                .trim(from: 0, to: fraction)
-                .stroke(EditorTheme.accent, style: StrokeStyle(lineWidth: 1.65, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .animation(SpringMotion.progress, value: fraction)
-            // Crossfade fixed glyphs. A content transition on a changing
-            // system image can rasterize the toolbar on every animation tick.
+        // Keep the width stable while background frames arrive. Render the
+        // fraction separately so the rest of the toolbar never relays out.
+        let paused = enabled && !ready && (preparation.pause == .resources || preparation.waitingForSpace)
+        return HStack(spacing: 6) {
             ZStack {
-                Image(systemName: "bolt.fill").opacity(symbol == "bolt.fill" ? 1 : 0)
-                Image(systemName: "pause.fill").opacity(symbol == "pause.fill" ? 1 : 0)
-                Image(systemName: "bolt.slash")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .opacity(!enabled ? 1 : 0)
-                Image(systemName: "checkmark")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(EditorTheme.accent)
-                    .opacity(ready ? 1 : 0)
+                Circle().strokeBorder(EditorTheme.chrome(0.14), lineWidth: 1.65)
+                Circle().inset(by: 0.825)
+                    .trim(from: 0, to: fraction)
+                    .stroke(EditorTheme.accent, style: StrokeStyle(lineWidth: 1.65, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(SpringMotion.progress, value: fraction)
+                if ready { AppLineIcon(kind: .check, size: 12).foregroundStyle(EditorTheme.focus) }
+                else if !enabled { AppLineIcon(kind: .lightningOff, size: 11) }
+                else if paused { AppLineIcon(kind: .pause, size: 11) }
+                else if fraction == 0 { AppLineIcon(kind: .lightning, size: 11) }
             }
-            .font(.system(size: 9.5, weight: .medium))
-            .foregroundStyle(EditorTheme.secondaryText)
-            .animation(SpringMotion.fade, value: symbol)
+            .frame(width: 18, height: 18)
+            .animation(SpringMotion.fade, value: ready)
             .accessibilityHidden(true)
+            if !compact {
+                Text(summary)
+                    .font(.appUI(size: 12.5, weight: .medium))
+                    .monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.86)
+                    .frame(width: 70, alignment: .leading)
+                    .accessibilityHidden(true)
+            }
         }
-        .frame(width: 19, height: 19)
-        .frame(width: 32, height: 32)
+        .foregroundStyle(selected ? EditorTheme.focus : EditorTheme.bodyText)
+        .padding(.horizontal, compact ? 7 : 6).frame(height: 32)
         .background(selected ? EditorTheme.selectionWash : .clear,
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle())
+    }
+
+    private var summary: String {
+        if preparation.exporting { return appLocalized("正在导出") }
+        if !enabled || preparation.unavailable { return appLocalized("导出偏好") }
+        if preparation.waitingForSpace { return appLocalized("空间不足") }
+        if preparation.coverage?.movieReady == true { return appLocalized("成片就绪") }
+        guard let coverage = preparation.coverage else {
+            return appLocalized(preparation.displayedCoverage != nil ? "检查缓存" : "导出偏好")
+        }
+        return String(format: appLocalized("画面 %d%%"), coverage.percent)
     }
 }
 
@@ -235,5 +246,42 @@ struct ExportPreferencesTip: View {
                 .shadow(color: Color.black.opacity(0.06), radius: 1)
         }
         .fixedSize()
+    }
+}
+
+/// Only this label observes the publisher. Encoding, cancelling and finishing
+/// need no invalidations of the timeline or top-level editor.
+struct DeliveryActionLabel: View {
+    @ObservedObject var exporter: VideoExporter
+
+    private var background: Bool { exporter.delivery.continuedInBackground }
+
+    private var icon: AppLineIcon.Kind {
+        guard background else { return .external }
+        if exporter.isExporting { return .export }
+        if exporter.failure != nil { return .warning }
+        return exporter.lastExportURL == nil ? .external : .check
+    }
+
+    private var label: String {
+        if background {
+            if exporter.isExporting {
+                if exporter.status.stage == .cancelling { return appLocalized("取消中") }
+                let percent = min(99, max(0, Int(exporter.exportProgress * 100)))
+                return "\(percent)%"
+            }
+            if exporter.failure != nil { return appLocalized("导出失败") }
+            if exporter.lastExportURL != nil { return appLocalized("已导出") }
+        }
+        return appLocalized("导出")
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            AppLineIcon(kind: icon, size: 15)
+            Text(label).monospacedDigit().fixedSize().frame(minWidth: 29)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(background && exporter.isExporting ? appLocalized("导出进度") + " " + label : label)
     }
 }

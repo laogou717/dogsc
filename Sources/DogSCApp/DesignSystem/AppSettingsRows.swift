@@ -164,6 +164,7 @@ struct AppSegmentedChoice<Option: Hashable>: View {
     let options: [Option]
     @Binding var selection: Option
     let label: (Option) -> String
+    var icon: ((Option) -> AppLineIcon.Kind)? = nil
     var note: ((Option) -> String?)? = nil
     /// Settings rows give each option the same minimum width; the export
     /// sheet stretches the track across its column.
@@ -180,6 +181,10 @@ struct AppSegmentedChoice<Option: Hashable>: View {
                     withAnimation(compact ? SpringMotion.panel : SpringMotion.snappy) { selection = option }
                 } label: {
                     HStack(spacing: 6) {
+                        if let icon {
+                            AppLineIcon(kind: icon(option), size: compact ? 13 : 15)
+                                .foregroundStyle(selected ? EditorTheme.focus : EditorTheme.secondaryText)
+                        }
                         Text(appLocalized(label(option)))
                             .font(.appUI(size: compact ? 12 : 13, weight: .medium))
                             .foregroundStyle(selected ? EditorTheme.primaryText : EditorTheme.secondaryText)
@@ -207,6 +212,7 @@ struct AppSegmentedChoice<Option: Hashable>: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .accessibilityLabel(appLocalized(label(option)))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }

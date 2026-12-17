@@ -107,8 +107,8 @@ struct EditorExportPreferencesPanel: View {
                 Text(appLocalized(draft.changed ? "应用" : "完成"))
                     .font(.appUI(size: 12.5, weight: .semibold))
                     .frame(minWidth: 68, minHeight: 30)
-                    .foregroundStyle(EditorTheme.onAccent)
-                    .background(EditorTheme.primaryText, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .foregroundStyle(EditorTheme.onAccentFill)
+                    .background(EditorTheme.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 7))
             .keyboardShortcut(.defaultAction)

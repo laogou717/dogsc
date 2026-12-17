@@ -536,7 +536,7 @@ struct RecordingSourcePicture: View {
     }
 }
 
-private struct EditorAssetMonitorContent: View {
+struct EditorAssetMonitorContent: View {
     let previewing: EditorAssetMonitor.Previewing
     @ObservedObject var playback: EditorAssetPreviewPlayback
     @State private var image: NSImage?
@@ -560,7 +560,9 @@ private struct EditorAssetMonitorContent: View {
                 // the black stage is the right thing to show until it does.
                 if let frame = playback.motionFrame { picture(frame) } else { Color.clear }
             case .audio:
-                EditorAssetAudioStage(samples: waveform, playback: playback)
+                if let error = playback.loadError {
+                    Text(error).foregroundStyle(.white).padding()
+                } else { EditorAssetAudioStage(samples: waveform, playback: playback) }
             }
         }
         .task(id: previewing.path) {
@@ -835,6 +837,12 @@ struct EditorAssetPreviewProgress: View {
         }
         .frame(height: EditorCanvasBarMetrics.progressHitHeight)
         .help(appLocalized("拖动定位"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(appLocalized("播放位置"))
+        .accessibilityValue(ExportStatus.durationText(playback.time))
+        .accessibilityAdjustableAction { direction in
+            playback.seek(to: playback.time + (direction == .increment ? 1 : -1))
+        }
     }
 
     private func tick(at x: CGFloat) -> some View {

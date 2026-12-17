@@ -47,18 +47,17 @@ struct EditorExportEstimate: Equatable, Sendable {
     }
 }
 
-/// What the sheet remembers about a running job, so reopening the sheet
-/// after 在后台继续 shows that job rather than a fresh suggestion.
-@MainActor
-enum ExportSheetSession {
-    static var activeOutputURL: URL?
-    static var activeOutputKind: ExportOutputKind = .video
-    static var activeDuration: TimeInterval = 0
-    static var activeVideoCodec: ExportVideoCodec = .h264
-    static var activeDimensions: CanvasDimensions?
-    static var activeFrameRate: OutputFrameRate = .fps60
-    static var activeQuality: ExportQuality = .high
-    static var continuedInBackground = false
+/// Each editor owns its delivery snapshot. Results survive hiding the
+/// sheet, even if the timeline was edited while writing the movie.
+struct ExportSheetSession {
+    var activeOutputURL: URL?
+    var activeOutputKind: ExportOutputKind = .video
+    var activeDuration: TimeInterval = 0
+    var activeVideoCodec: ExportVideoCodec = .h264
+    var activeDimensions: CanvasDimensions?
+    var activeFrameRate: OutputFrameRate = .fps60
+    var activeQuality: ExportQuality = .high
+    var continuedInBackground = false
 }
 
 struct ExportSheet: View {
@@ -86,6 +85,8 @@ struct ExportSheet: View {
     @State private var didPrepareOutput = false
     /// A job finished while the sheet was closed; keep its result on reopen.
     @State private var showsBackgroundResult = false
+    @State private var finishedURL: URL?
+    @StateObject private var resultMonitor = EditorAssetMonitor()
     @State private var showsResolutionNotice = false
 
     init(
@@ -135,14 +136,14 @@ struct ExportSheet: View {
                     case .done: doneColumn
                     }
                 }
-                .frame(width: 300, height: 420)
+                .frame(width: 316, height: 416)
             }
             .padding(.horizontal, 22)
             .padding(.top, 16)
             .padding(.bottom, 6)
             footer
         }
-        .frame(width: 760)
+        .frame(width: 796)
         .fixedSize(horizontal: false, vertical: true)
         .background(EditorTheme.panelSurface)
         .appControlFocusAppearance()
@@ -151,23 +152,33 @@ struct ExportSheet: View {
             guard !didPrepareOutput else { return }
             didPrepareOutput = true
             if exporter.isExporting {
-                selectedOutputKind = ExportSheetSession.activeOutputKind
-            } else if ExportSheetSession.continuedInBackground, exporter.failure != nil {
-                selectedOutputKind = ExportSheetSession.activeOutputKind
-            } else if ExportSheetSession.continuedInBackground,
+                selectedOutputKind = exporter.delivery.activeOutputKind
+            } else if exporter.delivery.continuedInBackground, exporter.failure != nil {
+                selectedOutputKind = exporter.delivery.activeOutputKind
+            } else if exporter.delivery.continuedInBackground,
                       let url = exporter.lastExportURL,
-                      url == ExportSheetSession.activeOutputURL {
+                      url == exporter.delivery.activeOutputURL {
                 showsBackgroundResult = true
-                selectedOutputKind = ExportSheetSession.activeOutputKind
+                selectedOutputKind = exporter.delivery.activeOutputKind
             } else {
                 exporter.resetResultForNewExportSelection()
             }
-            ExportSheetSession.continuedInBackground = false
+            exporter.delivery.continuedInBackground = false
             prepareSuggestedOutputURLIfNeeded()
         }
         .onDisappear {
             playbackController.endHoverPreview()
-            if exporter.isExporting { ExportSheetSession.continuedInBackground = true }
+            resultMonitor.returnToProgramme()
+            if exporter.isExporting || (finishedURL == nil && exporter.lastExportURL != nil) {
+                exporter.delivery.continuedInBackground = true
+            }
+            if let finishedURL, exporter.lastExportURL == finishedURL, !exporter.isExporting {
+                exporter.resetResultForNewExportSelection()
+            }
+        }
+        .onChange(of: phase) { _, phase in
+            if phase != .options { playbackController.endHoverPreview() }
+            if phase != .done { resultMonitor.returnToProgramme() }
         }
         .onChange(of: selectedOutputURL) { _, _ in
             resetExportCompletionIfNeeded()
@@ -185,7 +196,7 @@ struct ExportSheet: View {
         .onChange(of: selectedOutputKind) { _, _ in
             showsResolutionNotice = false
             guard !exporter.isExporting, !showsBackgroundResult else { return }
-            if exporter.failure == nil || selectedOutputKind != ExportSheetSession.activeOutputKind {
+            if exporter.failure == nil || selectedOutputKind != exporter.delivery.activeOutputKind {
                 exporter.resetResultForNewExportSelection()
             }
             refreshSuggestedOutputURL()
@@ -203,11 +214,13 @@ struct ExportSheet: View {
 
     private var header: some View {
         HStack(spacing: 10) {
+            AppLineIcon(kind: .external, size: 18).foregroundStyle(EditorTheme.focus)
             Text(appLocalized(exportScope.outputRange == nil || phase != .options ? "导出" : "导出选区"))
                 .font(.appUI(size: 17, weight: .semibold))
                 .foregroundStyle(EditorTheme.primaryText)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
+            EditorAppearanceToggleButton()
             Button { closeSheet() } label: { AppLineIcon(kind: .close, size: 16) }
                 .buttonStyle(.editorDismissIcon(size: 28))
                 .help(appLocalized(exporter.isExporting ? "关闭，导出在后台继续 (Esc)" : "关闭 (Esc)"))
@@ -250,7 +263,23 @@ struct ExportSheet: View {
                     .help(appLocalized("收起面板，导出在后台继续"))
             case .done:
                 Spacer(minLength: 10)
-                Button { finishAndClose() } label: { Text("完成") }
+                Button {
+                    showsBackgroundResult = false
+                    exporter.resetResultForNewExportSelection()
+                    refreshSuggestedOutputURL()
+                } label: {
+                    HStack(spacing: 5) {
+                        AppLineIcon(kind: .refresh, size: 14)
+                        Text(appLocalized("重新设置"))
+                    }
+                }
+                .buttonStyle(.appSheet(.normal, large: true))
+                Button { finishAndClose() } label: {
+                    HStack(spacing: 5) {
+                        AppLineIcon(kind: .check, size: 15)
+                        Text(appLocalized("完成"))
+                    }
+                }
                     .buttonStyle(.appSheet(.primary, large: true))
                     .keyboardShortcut(.defaultAction)
             }
@@ -290,13 +319,17 @@ struct ExportSheet: View {
     // MARK: - Preview
 
     private var previewDuration: TimeInterval {
-        if phase != .options, ExportSheetSession.activeDuration > 0 { return ExportSheetSession.activeDuration }
+        if phase != .options, exporter.delivery.activeDuration > 0 { return exporter.delivery.activeDuration }
         return exportScope.outputRange?.duration ?? mediaSession.outputDuration
     }
 
     private var previewColumn: some View {
         VStack(alignment: .leading, spacing: 0) {
-            exportPreview
+            if let url = completedExportURL {
+                ExportedFilePreview(url: url, monitor: resultMonitor)
+            } else {
+                exportPreview
+            }
             facts.padding(.top, 12).padding(.leading, 2)
             if phase == .options, let message = statusMessage {
                 exportNotice(message.text, isError: message.isError)
@@ -329,14 +362,21 @@ struct ExportSheet: View {
             )
             .allowsHitTesting(false)
             if selectedOutputKind == .audio {
-                Color(red: 20 / 255, green: 22 / 255, blue: 26 / 255).opacity(0.18)
+                Color.black.opacity(0.30)
+                HStack(spacing: 7) {
+                    AppLineIcon(kind: .waveform, size: 17)
+                    Text("AAC · M4A").font(.appUI(size: 13, weight: .medium))
+                }
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .foregroundStyle(.white).background(.black.opacity(0.62), in: Capsule())
+                .allowsHitTesting(false)
             }
             ExportPreviewScrubOverlay(
                 start: start,
                 duration: duration,
                 restingFraction: restingFraction,
                 runningFraction: runningFraction,
-                canHoverScrub: phase == .options || phase == .done,
+                canHoverScrub: phase == .options,
                 playbackController: playbackController
             )
         }
@@ -350,11 +390,13 @@ struct ExportSheet: View {
     }
 
     private var facts: some View {
-        let isVideo = selectedOutputKind == .video
+        let isVideo = (phase == .options ? selectedOutputKind : exporter.delivery.activeOutputKind) == .video
         return HStack(alignment: .top, spacing: 14) {
             fact("时长", Self.clockText(previewDuration))
-            resolutionFact(isVideo: isVideo)
-            fact("帧率", isVideo ? "\(outputFrameRate.rawValue)" : "—")
+            if isVideo {
+                resolutionFact(isVideo: true)
+                fact("帧率", "\(outputFrameRate.rawValue) fps")
+            }
             fact("编码", isVideo ? selectedVideoCodec.displayName : "AAC")
             fact("格式", isVideo ? "MP4" : "M4A")
         }
@@ -414,22 +456,22 @@ struct ExportSheet: View {
     }
 
     private var outputFrameRate: OutputFrameRate {
-        phase == .options ? editorStore.project.exportSettings.frameRate : ExportSheetSession.activeFrameRate
+        phase == .options ? editorStore.project.exportSettings.frameRate : exporter.delivery.activeFrameRate
     }
 
     private var selectedVideoCodec: ExportVideoCodec {
-        if phase != .options { return ExportSheetSession.activeVideoCodec }
+        if phase != .options { return exporter.delivery.activeVideoCodec }
         return editorStore.project.exportSettings.resolvedVideoCodec(
             for: requestedExportDimensions ?? CanvasDimensions(width: 1920, height: 1080)
         )
     }
 
     private var selectedQuality: ExportQuality {
-        phase == .options ? editorStore.project.exportSettings.quality : ExportSheetSession.activeQuality
+        phase == .options ? editorStore.project.exportSettings.quality : exporter.delivery.activeQuality
     }
 
     private var exportDimensions: CanvasDimensions? {
-        if phase != .options, let dimensions = ExportSheetSession.activeDimensions { return dimensions }
+        if phase != .options, let dimensions = exporter.delivery.activeDimensions { return dimensions }
         return requestedExportDimensions.map { editorStore.project.exportSettings.outputDimensions(for: $0) }
     }
 
@@ -447,7 +489,7 @@ struct ExportSheet: View {
 
     private var outputConfigurationSummary: String {
         let time = Self.clockText(previewDuration)
-        guard selectedOutputKind == .video else { return "M4A · \(time)" }
+        guard (phase == .options ? selectedOutputKind : exporter.delivery.activeOutputKind) == .video else { return "M4A · \(time)" }
         return "\(exportDimensionsText) · \(outputFrameRate.rawValue) fps · \(selectedVideoCodec.displayName) · \(appLocalized(selectedQuality.displayName)) · \(time) · MP4"
     }
 
@@ -455,12 +497,13 @@ struct ExportSheet: View {
 
     private var optionsColumn: some View {
         VStack(alignment: .leading, spacing: 14) {
-            option("导出") {
-                HStack(spacing: 8) {
-                    outputKindCard(.video, title: "视频", detail: "画面和混音 · MP4", icon: .camera)
-                    outputKindCard(.audio, title: "仅声音", detail: "剪辑后的混音 · M4A", icon: .waveform)
-                }
-            }
+            AppSegmentedChoice(
+                options: ExportOutputKind.allCases, selection: $selectedOutputKind,
+                label: { $0 == .video ? "视频" : "仅声音" },
+                icon: { $0 == .video ? .film : .waveform },
+                note: { $0 == .video ? "MP4" : "M4A" }, optionMinWidth: nil, fillsWidth: true
+            )
+            .accessibilityLabel(appLocalized("导出格式"))
             outputDetails
                 .appContentReveal(on: selectedOutputKind)
         }
@@ -567,37 +610,6 @@ struct ExportSheet: View {
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("editor.export.estimate")
         .help(appLocalized("按当前画质、分辨率、编码和帧率估算，实际大小随内容变化"))
-    }
-
-    private func outputKindCard(_ kind: ExportOutputKind, title: String, detail: String, icon: AppLineIcon.Kind) -> some View {
-        let selected = selectedOutputKind == kind
-        let shape = RoundedRectangle(cornerRadius: EditorInterfaceRadius.card, style: .continuous)
-        return Button {
-            selectedOutputKind = kind
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    AppLineIcon(kind: icon, size: 13)
-                    Text(appLocalized(title))
-                }
-                .font(.appUI(size: 13.5, weight: .medium))
-                .foregroundStyle(EditorTheme.primaryText)
-                Text(appLocalized(detail))
-                    .font(EditorTypography.controlLabel)
-                    .foregroundStyle(EditorTheme.tertiaryText)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, EditorInterfaceSpacing.tileInset).padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? EditorTheme.accent.opacity(0.12) : .clear, in: shape)
-            .overlay(shape.strokeBorder(selected ? EditorTheme.accent : EditorTheme.hairline,
-                                        lineWidth: selected ? 1.5 : 1))
-            .contentShape(shape)
-        }
-        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.card))
-        .appButtonKeyboardFocus(in: shape)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .animation(SpringMotion.standard, value: selected)
     }
 
     private var fileNameField: some View {
@@ -760,35 +772,20 @@ struct ExportSheet: View {
     private var runningColumn: some View {
         let progress = min(max(exporter.exportProgress, 0), 0.99)
         let percent = Int((progress * 100).rounded())
-        let isAudio = ExportSheetSession.activeOutputKind == .audio
+        let isAudio = exporter.delivery.activeOutputKind == .audio
         let duration = previewDuration
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 16) {
-                ZStack {
-                    Circle().stroke(EditorTheme.chrome(0.08), lineWidth: 5)
-                    Circle()
-                        .trim(from: 0, to: progress)
-                        .stroke(EditorTheme.accent, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .animation(SpringMotion.progress, value: progress)
-                    Text("\(percent)%")
-                        .font(.appUI(size: 17, weight: .semibold))
-                        .monospacedDigit()
-                        .contentTransition(.numericText())
-                        .animation(SpringMotion.snappy, value: percent)
-                }
-                .padding(2.5)
-                .frame(width: 76, height: 76)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(appLocalized(exporter.status.stage == .processing
-                                      ? (isAudio ? "正在导出声音" : "正在导出视频")
-                                      : exporter.status.title))
-                        .font(.appUI(size: 15, weight: .medium))
-                    Text(appLocalized("可以继续编辑，导出在后台进行"))
-                        .font(.appUI(size: 12.5))
-                        .foregroundStyle(EditorTheme.tertiaryText)
-                }
+            DeliveryProgressMark(fraction: progress, complete: false)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(appLocalized(exporter.status.stage == .processing
+                                  ? (isAudio ? "正在导出声音" : "正在导出视频")
+                                  : exporter.status.title))
+                    .font(.appUI(size: 17, weight: .semibold))
+                Text(appLocalized("可以继续编辑，导出在后台进行"))
+                    .font(.appUI(size: 12.5))
+                    .foregroundStyle(EditorTheme.secondaryText)
             }
+            Rectangle().fill(EditorTheme.hairline).frame(height: 0.5)
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
                 GridRow {
                     kvKey("已完成")
@@ -797,7 +794,7 @@ struct ExportSheet: View {
                 GridRow {
                     if !isAudio {
                         kvKey("编码规格")
-                        kvValue("\(ExportSheetSession.activeVideoCodec.displayName) · \(exportDimensionsText) · \(ExportSheetSession.activeFrameRate.rawValue) fps · \(appLocalized(ExportSheetSession.activeQuality.displayName))")
+                        kvValue("\(exporter.delivery.activeVideoCodec.displayName) · \(exportDimensionsText) · \(exporter.delivery.activeFrameRate.rawValue) fps · \(appLocalized(exporter.delivery.activeQuality.displayName))")
                     }
                 }
                 GridRow {
@@ -809,7 +806,7 @@ struct ExportSheet: View {
                 }
                 GridRow {
                     kvKey("文件")
-                    kvValue(ExportSheetSession.activeOutputURL?.lastPathComponent ?? "")
+                    kvValue(exporter.delivery.activeOutputURL?.lastPathComponent ?? "")
                 }
             }
             .font(.appUI(size: 13))
@@ -843,17 +840,12 @@ struct ExportSheet: View {
     private var doneColumn: some View {
         if let url = completedExportURL {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
-                    AppLineIcon(kind: .check, size: 16)
-                        .foregroundStyle(EditorTheme.success)
-                        .frame(width: 36, height: 36)
-                        .background(EditorTheme.success.opacity(0.14), in: Circle())
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("导出完成").font(.appUI(size: 15, weight: .medium))
-                        Text(String(format: appLocalized("用时 %@"), Self.spokenDuration(exporter.status.elapsed)))
-                            .font(.appUI(size: 12.5))
-                            .foregroundStyle(EditorTheme.tertiaryText)
-                    }
+                DeliveryProgressMark(fraction: 1, complete: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(appLocalized("导出完成")).font(.appUI(size: 17, weight: .semibold))
+                    Text(String(format: appLocalized("用时 %@"), Self.spokenDuration(exporter.status.elapsed)))
+                        .font(.appUI(size: 12.5))
+                        .foregroundStyle(EditorTheme.secondaryText)
                 }
                 HStack(spacing: 10) {
                     AppLineIcon(kind: url.pathExtension == ExportOutputKind.audio.fileExtension ? .waveform : .camera, size: 16)
@@ -873,10 +865,15 @@ struct ExportSheet: View {
                 }
                 .padding(.horizontal, 12).padding(.vertical, 10)
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(EditorTheme.chrome(0.075), lineWidth: 1))
+                    .strokeBorder(EditorTheme.hairline, lineWidth: 0.5))
+                .help(url.path)
+                .onDrag { NSItemProvider(object: url as NSURL) }
                 HStack(spacing: 8) {
-                    Button { NSWorkspace.shared.open(url) } label: {
-                        HStack(spacing: 6) { AppLineIcon(kind: .play, size: 13); Text("播放") }
+                    Button {
+                        resultMonitor.playback.pause()
+                        NSWorkspace.shared.open(url)
+                    } label: {
+                        HStack(spacing: 6) { AppLineIcon(kind: .external, size: 13); Text(appLocalized("打开文件")) }
                     }
                     .buttonStyle(.appSheet)
                     Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: {
@@ -904,8 +901,8 @@ struct ExportSheet: View {
         let folder = FileManager.default.displayName(atPath: url.deletingLastPathComponent().path)
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
         guard let size else { return folder }
-        let format = ExportSheetSession.activeOutputKind == .video
-            ? "MP4 (\(ExportSheetSession.activeVideoCodec.displayName))" : "M4A (AAC)"
+        let format = exporter.delivery.activeOutputKind == .video
+            ? "MP4 (\(exporter.delivery.activeVideoCodec.displayName))" : "M4A (AAC)"
         return "\(folder) · \(format) · \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))"
     }
 
@@ -927,8 +924,9 @@ struct ExportSheet: View {
 
     private func finishAndClose() {
         showsBackgroundResult = false
-        ExportSheetSession.continuedInBackground = false
-        exporter.resetResultForNewExportSelection()
+        exporter.delivery.continuedInBackground = false
+        // Keep the result visible until the native sheet has left the screen.
+        finishedURL = completedExportURL
         dismiss()
     }
 
@@ -944,9 +942,15 @@ struct ExportSheet: View {
         return String(format: appLocalized("%d 秒"), value)
     }
 
-    /// m:ss (h:mm:ss past an hour).
-    private static func clockText(_ time: TimeInterval) -> String {
-        ExportStatus.durationText(max(time.isFinite ? time.rounded(.down) : 0, 0))
+    /// Retain tenths on short clips, including subsecond selections.
+    static func clockText(_ time: TimeInterval) -> String {
+        let seconds = max(time.isFinite ? time : 0, 0)
+        if seconds > 0 && seconds < 60 {
+            let tenths = max(1, Int((seconds * 10).rounded()))
+            let base = ExportStatus.durationText(Double(tenths / 10))
+            return tenths % 10 == 0 ? base : base + ".\(tenths % 10)"
+        }
+        return ExportStatus.durationText(seconds.rounded(.down))
     }
 
     private var disabledExportReason: String? {
@@ -1098,14 +1102,11 @@ struct ExportSheet: View {
                 outputKind: selectedOutputKind,
                 outputRange: try exportScope.validatedRange(in: preparedMedia.plan.timelineMap)
             )
-            ExportSheetSession.activeOutputURL = outputURL
-            ExportSheetSession.activeOutputKind = selectedOutputKind
-            ExportSheetSession.activeDuration = exportScope.outputRange?.duration ?? mediaSession.outputDuration
-            ExportSheetSession.activeVideoCodec = selectedVideoCodec
-            ExportSheetSession.activeDimensions = exportDimensions
-            ExportSheetSession.activeFrameRate = project.exportSettings.frameRate
-            ExportSheetSession.activeQuality = project.exportSettings.quality
-            ExportSheetSession.continuedInBackground = false
+            exporter.delivery = ExportSheetSession(activeOutputURL: outputURL,
+                activeOutputKind: selectedOutputKind,
+                activeDuration: exportScope.outputRange?.duration ?? mediaSession.outputDuration,
+                activeVideoCodec: selectedVideoCodec, activeDimensions: exportDimensions,
+                activeFrameRate: project.exportSettings.frameRate, activeQuality: project.exportSettings.quality)
             showsBackgroundResult = false
             exporter.export(request: request)
         } catch {
@@ -1245,6 +1246,40 @@ struct ExportSheet: View {
 
 /// Isolates 60–120 Hz hover scrubbing so hovering over the export preview never
 /// rebuilds `ExportSheet` or the live Metal `CanvasPreview` underneath.
+/// Only a file that has been written gets a check.
+/// Progress stays below 100% through mixing and final file publication.
+private struct DeliveryProgressMark: View {
+    let fraction: Double
+    let complete: Bool
+
+    var body: some View {
+        HStack(spacing: 18) {
+            ZStack {
+                DogMark(size: 66)
+                if complete {
+                    AppLineIcon(kind: .check, size: 14)
+                        .foregroundStyle(EditorTheme.onAccentFill)
+                        .frame(width: 21, height: 21)
+                        .background(EditorTheme.accent, in: Circle())
+                        .padding(2.5).background(EditorTheme.panelSurface, in: Circle())
+                        .offset(x: 21, y: 19)
+                } else {
+                    Circle().strokeBorder(EditorTheme.hairline, lineWidth: 2)
+                    Circle().inset(by: 1).trim(from: 0, to: fraction)
+                        .stroke(EditorTheme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(SpringMotion.progress, value: fraction)
+                }
+            }
+            .frame(width: 78, height: 78)
+            Text("\(Int((fraction * 100).rounded()))%")
+                .font(.appUI(size: 25, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(EditorTheme.primaryText)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 private struct ExportPreviewScrubOverlay: View {
     let start: TimeInterval
     let duration: TimeInterval
@@ -1259,7 +1294,7 @@ private struct ExportPreviewScrubOverlay: View {
         GeometryReader { proxy in
             VStack {
                 HStack {
-                    Text(Self.clockText(fraction * duration))
+                    Text(ExportSheet.clockText(fraction * duration))
                         .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6).padding(.vertical, 1)
@@ -1289,11 +1324,6 @@ private struct ExportPreviewScrubOverlay: View {
                 }
             }
         }
-    }
-
-    private static func clockText(_ seconds: TimeInterval) -> String {
-        let total = max(Int(seconds.rounded(.down)), 0)
-        return String(format: "%02d:%02d", total / 60, total % 60)
     }
 }
 

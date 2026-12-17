@@ -434,20 +434,17 @@ extension EditorView {
                     playback: playbackController, session: exportPreferences,
                     suppressHint: isCropping || showsExportSheet || showsScenePresetPopover || isNamingStylePreset
                         || showsShortcutCheatsheet || pendingRecordingImport != nil || assetMonitor.previewing != nil
-                        || isEditingTitle || pendingStylePreset != nil || stylePresetNotice != nil || hostActions.errorMessage != nil)
+                        || isEditingTitle || pendingStylePreset != nil || stylePresetNotice != nil || hostActions.errorMessage != nil,
+                    compact: compact)
                     .disabled(isCropping)
                     .zIndex(1)
                 Button { presentExport(scope: .fullProject) } label: {
-                    HStack(spacing: 6) {
-                        AppLineIcon(kind: .external, size: 15)
-                        Text(appLocalized("导出")).fixedSize()
-                    }
+                    DeliveryActionLabel(exporter: context.exporter)
                 }
                 .buttonStyle(EditorPrimaryPillButtonStyle())
                 .background(EditorPopoverCompanion.Marker(companion: exportPreferences.companion))
                 .disabled(isCropping)
                 .help(appLocalized(isCropping ? "请先完成或取消裁切" : "导出成片（⌘E）"))
-                .accessibilityLabel("导出")
                 .firstUseTourTarget("editor.export", in: .editor, highlight: .rounded(8))
             }
             .padding(.leading, 78)

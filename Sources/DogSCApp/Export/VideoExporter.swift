@@ -85,6 +85,7 @@ struct LoadedVideoAsset {
 
 @MainActor
 final class VideoExporter: ObservableObject {
+    @Published var delivery = ExportSheetSession()
     @Published private(set) var isExporting = false
     @Published private(set) var exportProgress: Double = 0
     @Published private(set) var lastExportURL: URL?
@@ -216,6 +217,7 @@ final class VideoExporter: ObservableObject {
     /// the previous project's file as if the new project had just exported.
     func resetResultForNewEditorSession() {
         guard !isExporting else { return }
+        delivery = ExportSheetSession()
         exportProgress = 0
         lastExportURL = nil
         failure = nil
