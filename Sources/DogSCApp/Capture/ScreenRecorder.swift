@@ -140,17 +140,12 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             let pixelScale = max(CGFloat(filter.pointPixelScale), 1)
 
             if configuration.source == .area {
-                guard let area = configuration.area?.constrained(),
-                      area.width > 0.01,
-                      area.height > 0.01 else {
+                let grid = CaptureRegionGrid(
+                    bounds: CGRect(x: 0, y: 0, width: display.width, height: display.height), scale: pixelScale
+                )
+                guard let area = configuration.area, let rect = grid.sourceRect(area) else {
                     throw ScreenRecorderError.invalidArea
                 }
-                let rect = CGRect(
-                    x: Double(display.width) * area.x,
-                    y: Double(display.height) * area.y,
-                    width: Double(display.width) * area.width,
-                    height: Double(display.height) * area.height
-                ).integral
                 sourceRect = rect
                 sourceWidth = max(Int((rect.width * pixelScale).rounded()), 2)
                 sourceHeight = max(Int((rect.height * pixelScale).rounded()), 2)

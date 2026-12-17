@@ -19,10 +19,11 @@ struct RecorderFramingLabel: Equatable {
         case let .window(_, name, _, _):
             title = name
         case let .area(id, displayName, rect):
-            if let screen = setup.availableDisplays.first(where: { $0.id == id }) {
-                let width = Int((rect.width * Double(screen.width)).rounded())
-                let height = Int((rect.height * Double(screen.height)).rounded())
-                title = "\(width) × \(height)"
+            if let screen = setup.availableDisplays.first(where: { $0.id == id }),
+               let pixels = CaptureRegionGrid(
+                   bounds: CGRect(x: 0, y: 0, width: screen.width, height: screen.height), scale: 1
+               ).sourceRect(rect) {
+                title = "\(Int(pixels.width)) × \(Int(pixels.height))"
             } else {
                 title = displayName ?? appLocalized("区域")
             }

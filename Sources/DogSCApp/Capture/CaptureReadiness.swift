@@ -101,11 +101,13 @@ struct CaptureReadiness: Equatable, Sendable {
     /// is conservative; once a region is confirmed use its actual fraction.
     static func estimatedMinute(configuration: CaptureConfiguration, display: CaptureDisplay) -> Int64 {
         var source = display
-        if configuration.source == .area, let area = configuration.area?.constrained(),
-           area.width > 0.01, area.height > 0.01 {
+        if configuration.source == .area, let area = configuration.area,
+           let pixels = CaptureRegionGrid(
+               bounds: CGRect(x: 0, y: 0, width: display.width, height: display.height), scale: 1
+           ).sourceRect(area) {
             source = CaptureDisplay(id: display.id, name: display.name,
-                width: Int(ceil(Double(display.width) * area.width)),
-                height: Int(ceil(Double(display.height) * area.height)), refreshRate: display.refreshRate)
+                width: Int(pixels.width),
+                height: Int(pixels.height), refreshRate: display.refreshRate)
         }
         let size = configuration.captureResolutionLimit.applying(to: source.captureDimensions(for: configuration.captureCodec))
         return estimatedRecordingBytes(width: size.width, height: size.height,

@@ -767,9 +767,7 @@ final class WindowSelectionOverlayView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            card.layer?.backgroundColor = captureSelectionSurfaceNSColor.cgColor
-            card.layer?.borderColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.08).cgColor
-            card.layer?.shadowOpacity = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.38 : 0.16
+            hintContent.needsDisplay = true
             updateStartAppearance()
             needsLayout = true
             CATransaction.commit()
@@ -892,7 +890,8 @@ final class WindowSelectionOverlayView: NSView {
             maskPath.addRoundedRect(in: target.insetBy(dx: -1, dy: -1), cornerWidth: 9, cornerHeight: 9)
             borderPath = FramingGuides.brackets(
                 in: target.insetBy(dx: 2, dy: 2),
-                length: recordingHighlight ? 46 : selectionLocked ? 40 : 26, radius: 9
+                length: recordingHighlight ? 46 : 26, radius: 9,
+                closed: selectionLocked && !recordingHighlight
             )
         }
         let previousMask = dimmingLayer.presentation()?.path ?? dimmingLayer.path

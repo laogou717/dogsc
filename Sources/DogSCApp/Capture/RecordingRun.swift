@@ -75,6 +75,7 @@ struct RecordingPlan: Equatable, Sendable {
         case let .area(displayID, _, rect):
             guard displayID != nil,
                   rect == rect.constrained(),
+                  rect.width > 0, rect.height > 0,
                   rect.x.isFinite, rect.y.isFinite,
                   rect.width.isFinite, rect.height.isFinite else {
                 throw RecordingPlanError.invalidArea
@@ -224,30 +225,24 @@ func pointerCaptureFrame(
     for configuration: CaptureConfiguration,
     availableWindows: [CaptureWindowInfo]
 ) throws -> CGRect {
-    func screenFrame(_ displayID: UInt32?) throws -> CGRect {
-        guard let screen = AppKitCaptureDisplayResolver.resolveScreen(
-            requestedID: displayID
-        ) else {
-            if displayID != nil {
-                throw RecordingPlanError.displayUnavailable
-            }
+    func screen(_ displayID: UInt32?) throws -> NSScreen {
+        guard let screen = AppKitCaptureDisplayResolver.resolveScreen(requestedID: displayID) else {
+            if displayID != nil { throw RecordingPlanError.displayUnavailable }
             throw RecordingPlanError.invalidDisplay
         }
-        return screen.frame
+        return screen
     }
 
     switch configuration.source {
     case .display:
-        return try screenFrame(configuration.displayID)
+        return try screen(configuration.displayID).frame
     case .area:
-        let screen = try screenFrame(configuration.displayID)
-        guard let area = configuration.area?.constrained() else { return screen }
-        return CGRect(
-            x: screen.minX + area.x * screen.width,
-            y: screen.minY + (1 - area.y - area.height) * screen.height,
-            width: area.width * screen.width,
-            height: area.height * screen.height
-        )
+        let display = try screen(configuration.displayID)
+        let grid = CaptureRegionGrid(bounds: display.frame, scale: display.backingScaleFactor)
+        guard let area = configuration.area, let frame = grid.selection(area) else {
+            throw RecordingPlanError.invalidArea
+        }
+        return frame
     case .window:
         guard let windowID = configuration.windowID,
               availableWindows.contains(where: { $0.id == windowID }),

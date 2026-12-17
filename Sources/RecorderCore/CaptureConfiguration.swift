@@ -96,14 +96,17 @@ public struct NormalizedRect: Codable, Equatable, Sendable {
         self.height = height
     }
 
+    /// Clamp to the display without including more than the chosen area.
+    /// A fixed minimum fraction can expand a narrow crop on a large display.
+    /// Minimum capture size is measured in pixels at the selection boundary.
     public func constrained() -> NormalizedRect {
         let safeX = min(max(x, 0), 1)
         let safeY = min(max(y, 0), 1)
         return NormalizedRect(
             x: safeX,
             y: safeY,
-            width: min(max(width, 0.02), 1 - safeX),
-            height: min(max(height, 0.02), 1 - safeY)
+            width: min(max(width, 0), 1 - safeX),
+            height: min(max(height, 0), 1 - safeY)
         )
     }
 }
