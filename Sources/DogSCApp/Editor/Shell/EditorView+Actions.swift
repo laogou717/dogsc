@@ -271,6 +271,11 @@ extension EditorView {
             let exportModifiers = event.modifierFlags.intersection([
                 .command, .control, .option,
             ])
+            if isCropping, exportModifiers.isEmpty, (123...126).contains(event.keyCode),
+               (event.window?.firstResponder as? NSTextView)?.isEditable != true {
+                editorStore.cropSession.nudge(event.keyCode, large: event.modifierFlags.contains(.shift), in: editorStore)
+                return nil
+            }
             if event.keyCode == 7, // X
                exportModifiers == [.option],
                !event.isARepeat {
@@ -287,6 +292,11 @@ extension EditorView {
             if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSTextView,
                textView.isEditable {
                 return event
+            }
+            if isCropping {
+                guard exportModifiers.isEmpty else { return event }
+                editorStore.cropSession.togglePreview()
+                return nil
             }
             // Previewing a bin file borrows the monitor, and with it Space:
             // the key must drive the picture the viewer is looking at.
@@ -424,7 +434,6 @@ extension EditorView {
             visibleTimelineTracks: timelineTrackVisibilityBinding,
             isCropping: cropPresentation.inspectorMode == .cropInspector,
             cropDraft: cropDraftBinding,
-            cropSourceID: cropSourceID,
             showsCompositionGrid: $showsCompositionGrid,
             startCrop: { beginCrop() },
             contentWidth: contentWidth,

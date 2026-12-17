@@ -499,6 +499,10 @@ extension EditorTimelineView {
             guard event.window?.identifier?.rawValue
                     == "cn.laogou.dogsc.editor-window" else { return event }
 
+            // The crop monitor owns navigation until it commits or cancels.
+            // This AppKit monitor outlives SwiftUI's disabled timeline.
+            guard !editorStore.cropPresentation.isActive else { return event }
+
             timelineZoomInputCoalescer.flush()
             // Install the exact settled hit areas before the next edit.
             (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection(flush: true)

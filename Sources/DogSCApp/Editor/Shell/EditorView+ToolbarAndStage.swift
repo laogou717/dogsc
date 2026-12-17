@@ -13,7 +13,7 @@ extension EditorView {
             workspaceCanvas.crop = .full
         }
         let stageSourceSize = isCropping
-            ? mediaSession.cropDisplaySize(sourceID: cropSourceID, segmentID: EditorCropScope.shared.segmentID)
+            ? editorStore.cropSession.sourceSize
             : mediaSession.primarySourceDisplaySize
         let targetRatio = EditorWorkspaceGeometry.aspectRatio(canvas: workspaceCanvas, sourceSize: stageSourceSize)
         let aspectInput = EditorStageAspectInput(
@@ -163,10 +163,11 @@ extension EditorView {
                     } else {
                         NativeMonitorProgressView(
                             playbackController: playbackController,
-                            duration: transportDuration
+                            duration: isCropping ? editorStore.cropSession.duration : transportDuration,
+                            clipStart: isCropping ? editorStore.cropSession.start : nil
                         )
                         .padding(.horizontal, 2)
-                        .help(appLocalized("拖动定位"))
+                        .help(appLocalized(isCropping ? "在当前片段内定位" : "拖动定位"))
                     }
                 }
                 .frame(width: availableWidth, height: EditorCanvasBarMetrics.progressHitHeight)
@@ -455,7 +456,16 @@ extension EditorView {
     /// Keep framing at the top and playback below, even during a crop.
     @ViewBuilder
     private func monitorTools(width: CGFloat) -> some View {
-        if assetMonitor.isPreviewing && !isCropping {
+        if cropPresentation.toolbarMode == .cropControls {
+            ScrollView(.horizontal) {
+                EditorCropTransportControls(
+                    store: editorStore, draft: cropDraftBinding, width: width, onReset: resetCrop,
+                    onCancel: discardCrop, onConfirm: confirmCrop)
+            }
+            .scrollIndicators(.never)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .frame(width: width)
+        } else if assetMonitor.isPreviewing {
             Button { assetMonitor.returnToProgramme() } label: {
                 HStack(spacing: 5) {
                     AppLineIcon(kind: .arrowLeft, size: 15)
@@ -469,26 +479,24 @@ extension EditorView {
             ScrollView(.horizontal) {
                 HStack(spacing: 3) {
                     programmeBarLeading
-                    if !isCropping {
-                        Button {
-                            withAnimation(SpringMotion.fade) { showsCompositionGrid.toggle() }
-                        } label: {
-                            AppLineIcon(kind: .grid, size: 16)
-                                .foregroundStyle(showsCompositionGrid ? EditorTheme.focus : EditorTheme.bodyText)
-                                .frame(width: 29, height: 29)
-                                .background(showsCompositionGrid ? EditorTheme.selectionWash : .clear,
-                                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.editorToolbarPress)
-                        .help(appLocalized("构图参考线，仅预览"))
-                        .accessibilityLabel(appLocalized("构图参考线"))
-                        .accessibilityAddTraits(showsCompositionGrid ? .isSelected : [])
-                        .accessibilityIdentifier("editor.monitor.grid")
-                        Spacer(minLength: 5)
-                        EditorReviewTools(player: playbackController)
-                        EditorPreviewQualityToggle(mode: $previewResolutionMode)
+                    Button {
+                        withAnimation(SpringMotion.fade) { showsCompositionGrid.toggle() }
+                    } label: {
+                        AppLineIcon(kind: .grid, size: 16)
+                            .foregroundStyle(showsCompositionGrid ? EditorTheme.focus : EditorTheme.bodyText)
+                            .frame(width: 29, height: 29)
+                            .background(showsCompositionGrid ? EditorTheme.selectionWash : .clear,
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.editorToolbarPress)
+                    .help(appLocalized("构图参考线，仅预览"))
+                    .accessibilityLabel(appLocalized("构图参考线"))
+                    .accessibilityAddTraits(showsCompositionGrid ? .isSelected : [])
+                    .accessibilityIdentifier("editor.monitor.grid")
+                    Spacer(minLength: 5)
+                    EditorReviewTools(player: playbackController)
+                    EditorPreviewQualityToggle(mode: $previewResolutionMode)
                 }
                 .frame(minWidth: width, idealWidth: width, minHeight: 34, alignment: .leading)
             }
@@ -502,7 +510,22 @@ extension EditorView {
         let layout = EditorMonitorBarLayout(canvasWidth: canvasWidth, availableWidth: availableWidth)
         return ScrollView(.horizontal) {
             Group {
-                if let previewing = assetMonitor.previewing, !isCropping {
+                if isCropping {
+                    let session = editorStore.cropSession
+                    layout {
+                        transportTime(compact: availableWidth < (session.offersChoice ? 510 : 455),
+                                      clipStart: session.start, clipDuration: session.duration)
+                        EditorCropPreviewButton(session: session, compact: availableWidth < 400)
+                        HStack(spacing: 0) {
+                            if session.offersChoice {
+                                EditorCropScopeControl(store: editorStore)
+                                    .frame(width: availableWidth < 510 ? 145 : 172)
+                            } else {
+                                EditorCropFollowControl(session: session, compact: availableWidth < 360)
+                            }
+                        }
+                    }
+                } else if let previewing = assetMonitor.previewing {
                     layout {
                         EditorAssetPreviewBarLeading(previewing: previewing)
                         HStack(spacing: 0) {
@@ -532,18 +555,16 @@ extension EditorView {
     var programmeBarLeading: some View {
         HStack(spacing: 2) {
             previewControls
-            if !isCropping {
-                EditorActionMenu(title: "添加到画面", items: [
-                    .action("柔化或突出", systemImage: "camera.metering.spot") { addMosaicAtPlayhead() },
-                    .action("导入贴图…", systemImage: "photo.badge.plus") { addStickerAtPlayhead() },
-                    .action("粘贴图片", systemImage: "doc.on.clipboard", isEnabled: canPasteOverlayImage) { addPastedSticker() }
-                ]) {
-                    EditorMonitorBarButtonSurface(accessibilityTitle: "添加到画面", iconOnly: true) {
-                        AppLineIcon(kind: .plus, size: 16)
-                    }
+            EditorActionMenu(title: "添加到画面", items: [
+                .action("柔化或突出", systemImage: "camera.metering.spot") { addMosaicAtPlayhead() },
+                .action("导入贴图…", systemImage: "photo.badge.plus") { addStickerAtPlayhead() },
+                .action("粘贴图片", systemImage: "doc.on.clipboard", isEnabled: canPasteOverlayImage) { addPastedSticker() }
+            ]) {
+                EditorMonitorBarButtonSurface(accessibilityTitle: "添加到画面", iconOnly: true) {
+                    AppLineIcon(kind: .plus, size: 16)
                 }
-                .disabled(transportDuration <= 0)
             }
+            .disabled(transportDuration <= 0)
         }
     }
 
@@ -595,8 +616,8 @@ extension EditorView {
         mediaSession.displayDuration(for: editorStore.project.timeline.sourceSequence)
     }
 
-    func transportTime(compact: Bool) -> some View {
-        let total = transportDuration
+    func transportTime(compact: Bool, clipStart: TimeInterval = 0, clipDuration: TimeInterval? = nil) -> some View {
+        let total = clipDuration ?? transportDuration
         let duration = Self.transportTimestamp(total)
         return HStack(spacing: 4) {
             // Reserve enough digits for the whole programme without laying out the bar on each tick.
@@ -604,7 +625,7 @@ extension EditorView {
                 .hidden()
                 .fixedSize()
                 .frame(minWidth: 70, minHeight: 20)
-                .overlay { NativePlaybackTimeView(playbackController: playbackController, duration: total) }
+                .overlay { NativePlaybackTimeView(playbackController: playbackController, duration: total, start: clipStart) }
             if !compact {
                 Text("/ " + duration)
                     .foregroundStyle(EditorTheme.secondaryText)
@@ -687,33 +708,24 @@ extension EditorView {
 
     var previewControls: some View {
         HStack(spacing: 4) {
-            if cropPresentation.toolbarMode == .cropControls {
-                EditorCropTransportControls(
-                    canReset: cropDraftBinding.wrappedValue.clamped() != .full,
-                    onReset: resetCrop,
-                    onCancel: discardCrop,
-                    onConfirm: confirmCrop
-                )
-            } else {
-                EditorCanvasRatioSelector(canvas: Binding(
-                    get: { editorStore.project.canvas },
-                    set: { value in
-                        guard cropPresentation.permits(.changeCanvasAspectRatio) else { return }
-                        performEditorCommand {
-                            try editorStore.changeProgrammeAspect(value.aspectRatio, custom: value.customAspectRatio)
-                        }
-                    }))
-                    .accessibilityIdentifier("editor.canvas.aspect-ratio")
-
-                Button { beginCrop() } label: {
-                    EditorMonitorBarButtonSurface(accessibilityTitle: "裁切", iconOnly: true) {
-                        AppLineIcon(kind: .crop, size: 17)
+            EditorCanvasRatioSelector(canvas: Binding(
+                get: { editorStore.project.canvas },
+                set: { value in
+                    guard cropPresentation.permits(.changeCanvasAspectRatio) else { return }
+                    performEditorCommand {
+                        try editorStore.changeProgrammeAspect(value.aspectRatio, custom: value.customAspectRatio)
                     }
+                }))
+                .accessibilityIdentifier("editor.canvas.aspect-ratio")
+
+            Button { beginCrop() } label: {
+                EditorMonitorBarButtonSurface(accessibilityTitle: "裁切", iconOnly: true) {
+                    AppLineIcon(kind: .crop, size: 17)
                 }
-                .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
-                .accessibilityIdentifier("editor.crop.begin")
-                .help(appLocalized("拖动边角裁剪录制画面，按 Esc 取消"))
             }
+            .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
+            .accessibilityIdentifier("editor.crop.begin")
+            .help(appLocalized("拖动边角裁剪录制画面，按 Esc 取消"))
         }
     }
 
@@ -735,7 +747,7 @@ extension EditorView {
                 previewResolutionMode: $previewResolutionMode,
                 isCropping: cropPresentation.canvasMode == .cropEditor,
                 isSplitterResizing: isWorkspaceReflowing || isWindowResizing,
-                cropDraft: cropDraftBinding, cropSourceID: cropSourceID,
+                cropDraft: cropDraftBinding,
                 wallpaperURLResolver: context.wallpaperURL,
                 projectAssetURLResolver: context.projectAssetURL,
                 assetRootURL: hostActions.projectPackageURL(),

@@ -6,20 +6,11 @@ import SwiftUI
 /// interaction commits or cancels it as a whole.
 struct EditorCropInspector: View {
     @Binding var cropDraft: NormalizedCrop
-    let sourcePixelSize: CGSize
-    /// nil when the session has nothing to narrow to: a recording that
-    /// appears once is its own clip, so offering a choice would be noise.
-    var scope: Scope? = nil
-    @ObservedObject private var lock = EditorCropAspectLock.shared
-    @ObservedObject private var cropScope = EditorCropScope.shared
+    let store: EditorStore
+    var isQuickPanel = false
+    private var session: EditorCropSession { store.cropSession }
+    private var sourcePixelSize: CGSize { session.sourceSize }
     @State private var editOrigin: NormalizedCrop?
-
-    /// What the panel needs to name and move the session's scope. The owner
-    /// supplies the clip's label; the scope itself lives in `EditorCropScope`.
-    struct Scope {
-        let segmentLabel: String
-        let onChange: (Bool) -> Void
-    }
 
     enum Choice: Hashable, CaseIterable {
         case recording
@@ -35,21 +26,12 @@ struct EditorCropInspector: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let scope {
+            if session.offersChoice && !isQuickPanel {
                 EditorInspectorSection("范围", icon: .fit) {
-                    EditorSegmentedControl(
-                        options: Choice.allCases,
-                        title: { $0.title },
-                        optionHelp: { $0.help },
-                        selection: Binding(
-                            get: { cropScope.isSegmentOnly ? .segment : .recording },
-                            set: { scope.onChange($0 == .segment) }
-                        )
-                    )
-                    .accessibilityIdentifier("editor.crop.scope")
-                    Text(cropScope.isSegmentOnly
-                        ? String(format: appLocalized("仅 %@ 使用此裁切，其余片段跟随整份录制。"), scope.segmentLabel)
-                        : appLocalized("整份录制的每一处都使用此裁切。"))
+                    EditorCropScopeControl(store: store)
+                    Text(session.isSegmentOnly
+                        ? String(format: appLocalized("仅第 %lld 段使用此裁切。"), Int64(session.segmentNumber))
+                        : appLocalized("已单独裁切的其他片段保留各自的选区。"))
                         .font(.appUI(size: 11))
                         .foregroundStyle(EditorTheme.tertiaryText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -62,8 +44,8 @@ struct EditorCropInspector: View {
                     title: { $0.title },
                     optionHelp: { $0.help },
                     selection: Binding(
-                        get: { lock.aspect },
-                        set: { applyAspect($0) }
+                        get: { session.aspect },
+                        set: { session.choose($0, draft: $cropDraft) }
                     )
                 )
                 .accessibilityIdentifier("editor.crop.aspect")
@@ -74,53 +56,53 @@ struct EditorCropInspector: View {
                 marginRow("垂直", first: ("上", .top), second: ("下", .bottom), pixels: sourcePixelSize.height)
             }
 
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: EditorPropertyRowMetrics.gap) {
-                    Text(appLocalized("裁切后尺寸"))
-                        .foregroundStyle(EditorTheme.tertiaryText)
-                    Spacer(minLength: 0)
-                    Text(EditorCropGeometry.pixelSizeText(cropDraft, source: sourcePixelSize))
-                        .font(.appUI(size: 12, design: .monospaced))
-                        .foregroundStyle(EditorTheme.secondaryText)
-                        .contentTransition(.numericText())
-                }
-                .font(.appUI(size: 12))
-                .frame(height: 22)
-                .accessibilityElement(children: .combine)
-
-                Button {
-                    withAnimation(SpringMotion.standard) {
-                        lock.aspect = .free
-                        cropDraft = .full
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        AppLineIcon(kind: .refresh, size: 13)
-                        Text(appLocalized("还原"))
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.editorQuiet)
-                .disabled(cropDraft.clamped() == .full)
-                .help(appLocalized("还原为完整画面"))
-                .accessibilityIdentifier("editor.crop.reset")
-
-                Text(appLocalized("在画面上拖动边缘或四角，拖动框内可整体移动。"))
-                    .font(.appUI(size: 11))
-                    .foregroundStyle(EditorTheme.tertiaryText)
-                    .fixedSize(horizontal: false, vertical: true)
+            if session.offersChoice || isQuickPanel {
+                EditorCropFollowControl(session: session, compact: false)
+                    .disabled(!session.canFollow)
+                    .padding(.top, 10)
             }
-            .padding(.vertical, 12)
+            if !isQuickPanel { footer }
         }
-        .onAppear { lock.resolveInitialMatch(cropDraft, source: sourcePixelSize) }
     }
 
-    private func applyAspect(_ aspect: EditorCropAspect) {
-        lock.aspect = aspect
-        guard let ratio = aspect.normalizedRatio(source: sourcePixelSize) else { return }
-        withAnimation(SpringMotion.standard) {
-            cropDraft = EditorCropGeometry.fitted(ratio: ratio, around: cropDraft.clamped())
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: EditorPropertyRowMetrics.gap) {
+                Text(appLocalized("裁切后尺寸"))
+                    .foregroundStyle(EditorTheme.tertiaryText)
+                Spacer(minLength: 0)
+                Text(EditorCropGeometry.pixelSizeText(cropDraft, source: sourcePixelSize))
+                    .font(.appUI(size: 12, design: .monospaced))
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .contentTransition(.numericText())
+            }
+            .font(.appUI(size: 12))
+            .frame(height: 22)
+            .accessibilityElement(children: .combine)
+
+            Button {
+                withAnimation(SpringMotion.standard) {
+                    session.aspect = .free
+                    cropDraft = .full
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    AppLineIcon(kind: .refresh, size: 13)
+                    Text(appLocalized("还原"))
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.editorQuiet)
+            .disabled(cropDraft.clamped() == .full)
+            .help(appLocalized("还原为完整画面"))
+            .accessibilityIdentifier("editor.crop.inspector-reset")
+
+            Text(appLocalized("在画面上拖动边缘或四角，拖动框内可整体移动。"))
+                .font(.appUI(size: 11))
+                .foregroundStyle(EditorTheme.tertiaryText)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(.vertical, 12)
     }
 
     // MARK: Margins
@@ -159,7 +141,7 @@ struct EditorCropInspector: View {
         let value = Double(pixelValue(edge, pixels: pixels))
         return EditorPairedParameterValue(
             title: title,
-            accessibilityTitle: "\(title)侧裁切",
+            accessibilityTitle: appLocalized("裁切") + " · " + appLocalized(title),
             value: value,
             range: 0...Double(max(maximumPixelValue(edge, pixels: pixels), 0)),
             displayText: "\(Int(value))",
@@ -169,9 +151,9 @@ struct EditorCropInspector: View {
 
     private func setMargins(_ a: CropEdge, _ aValue: Int, _ b: CropEdge, _ bValue: Int, pixels: CGFloat) {
         // Typed margins are exact; a ratio lock would fight them.
-        if lock.aspect != .free { lock.aspect = .free }
+        if session.aspect != .free { session.aspect = .free }
         let dimension = max(Double(pixels), 1)
-        let minimum = min(max(24 / dimension, 0.001), 0.5)
+        let minimum = EditorCropGeometry.minimumFraction(for: pixels)
         let current = cropDraft.clamped()
         var edges: [CropEdge: Double] = [
             .left: current.left, .right: current.right,
@@ -209,7 +191,7 @@ struct EditorCropInspector: View {
         case .top: crop.bottom
         case .bottom: crop.top
         }
-        let minimum = min(max(24 / dimension, 0.001), 0.5)
-        return max(Int(floor((1 - opposite - minimum) * dimension)), 0)
+        let minimum = EditorCropGeometry.minimumFraction(for: pixels)
+        return max(Int(((1 - opposite - minimum) * dimension).rounded()), 0)
     }
 }

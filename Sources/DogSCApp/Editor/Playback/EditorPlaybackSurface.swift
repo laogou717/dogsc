@@ -9,15 +9,16 @@ import SwiftUI
 struct NativePlaybackTimeView: NSViewRepresentable {
     let playbackController: EditorPlaybackController
     let duration: TimeInterval
+    var start: TimeInterval = 0
 
     func makeNSView(context: Context) -> NativePlaybackTimeNSView {
         let view = NativePlaybackTimeNSView()
-        view.configure(playbackController, duration: duration)
+        view.configure(playbackController, duration: duration, start: start)
         return view
     }
 
     func updateNSView(_ view: NativePlaybackTimeNSView, context: Context) {
-        view.configure(playbackController, duration: duration)
+        view.configure(playbackController, duration: duration, start: start)
     }
 
     static func dismantleNSView(_ view: NativePlaybackTimeNSView, coordinator: Void) {
@@ -37,6 +38,7 @@ final class NativePlaybackTimeNSView: NSView {
     private var lineHeight: CGFloat { ceil(font.ascender - font.descender + font.leading) }
     private var pixelScale: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
     private var duration: TimeInterval = 0
+    private var start: TimeInterval = 0
     private var lastDisplayedCentiseconds: Int?
     private var currentText = "00:00.00"
 
@@ -122,8 +124,9 @@ final class NativePlaybackTimeNSView: NSView {
         }
     }
 
-    func configure(_ playbackController: EditorPlaybackController, duration: TimeInterval) {
-        guard self.playbackController !== playbackController || self.duration != duration else { return }
+    func configure(_ playbackController: EditorPlaybackController, duration: TimeInterval, start: TimeInterval = 0) {
+        guard self.playbackController !== playbackController || self.duration != duration || self.start != start else { return }
+        self.start = start
         self.duration = duration
         if self.playbackController !== playbackController {
             self.playbackController?.removeNativeTimelineObserver(self)
@@ -145,7 +148,7 @@ final class NativePlaybackTimeNSView: NSView {
         // exact final media time up while the duration label rounded down, so
         // the current time could visually read 13.58 / 13.57 at the endpoint
         // even though both clocks were already clamped to the same instant.
-        let total = EditorPlaybackClockPolicy.clampedTime(time, duration: duration)
+        let total = EditorPlaybackClockPolicy.clampedTime(time - start, duration: duration)
         let centiseconds = max(Int((total * 100).rounded(.down)), 0)
         // Consume every distinct time from the existing display-link sample.
         // A five-centisecond gate made the label step at an uneven ~20 Hz even
@@ -386,15 +389,16 @@ extension NativeTimelinePlayheadNSView: EditorPlaybackTimelineObserver {
 struct NativeMonitorProgressView: NSViewRepresentable {
     let playbackController: EditorPlaybackController
     let duration: TimeInterval
+    var clipStart: TimeInterval? = nil
 
     func makeNSView(context: Context) -> NativeMonitorProgressNSView {
         let view = NativeMonitorProgressNSView()
-        view.configure(playbackController: playbackController, duration: duration)
+        view.configure(playbackController: playbackController, duration: duration, clipStart: clipStart)
         return view
     }
 
     func updateNSView(_ view: NativeMonitorProgressNSView, context: Context) {
-        view.configure(playbackController: playbackController, duration: duration)
+        view.configure(playbackController: playbackController, duration: duration, clipStart: clipStart)
     }
 
     static func dismantleNSView(_ view: NativeMonitorProgressNSView, coordinator: Void) {
@@ -407,6 +411,7 @@ final class NativeMonitorProgressNSView: NSView {
     static let lineHeight: CGFloat = 3
     private weak var playbackController: EditorPlaybackController?
     private var duration: TimeInterval = 0
+    private var clipStart: TimeInterval?
     private var time: TimeInterval = 0
     private let trackLayer = CALayer()
     private let fillLayer = CALayer()
@@ -430,14 +435,15 @@ final class NativeMonitorProgressNSView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    func configure(playbackController: EditorPlaybackController, duration: TimeInterval) {
+    func configure(playbackController: EditorPlaybackController, duration: TimeInterval, clipStart: TimeInterval? = nil) {
         if self.playbackController !== playbackController {
             self.playbackController?.removeNativeTimelineObserver(self)
             playbackController.addNativeTimelineObserver(self)
         }
         self.playbackController = playbackController
         self.duration = max(duration, 0)
-        time = playbackController.outputTime
+        self.clipStart = clipStart
+        time = playbackController.outputTime - (clipStart ?? 0)
         updateLayers()
     }
 
@@ -531,8 +537,16 @@ final class NativeMonitorProgressNSView: NSView {
         let fraction = min(max((local.x - track.minX) / track.width, 0), 1)
         let target = duration * TimeInterval(fraction)
         time = target
-        playbackController?.updateScrubbing(to: target)
+        // The segment end belongs to the next cut. Keep even the last
+        // pixel of a crop scrub on the source whose handles are visible.
+        let position = Self.scrubTime(target, duration: duration, clipStart: clipStart)
+        playbackController?.updateScrubbing(to: position)
         updateLayers()
+    }
+
+    static func scrubTime(_ position: TimeInterval, duration: TimeInterval, clipStart: TimeInterval?) -> TimeInterval {
+        guard let clipStart else { return position }
+        return clipStart + min(max(position, 0), max(0, duration - min(1 / 600.0, duration / 2)))
     }
 
     override func resetCursorRects() {
@@ -546,7 +560,7 @@ final class NativeMonitorProgressNSView: NSView {
 
 extension NativeMonitorProgressNSView: EditorPlaybackTimelineObserver {
     func editorPlaybackTimelineDidUpdate(_ snapshot: EditorPlaybackTimelineSnapshot) {
-        time = snapshot.outputTime
+        time = snapshot.outputTime - (clipStart ?? 0)
         updateLayers()
     }
 }

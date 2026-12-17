@@ -28,7 +28,6 @@ struct EditorView: View {
     @ObservedObject var assetMonitor = EditorAssetMonitor.shared
     @Environment(\.undoManager) var undoManager
     @State var showsCompositionGrid = false
-    @State var cropSourceID: UUID?
     @State var pendingRecordingImport: RecordingImportBatch?
     @State var queuedRecordingImports: [([URL], TimeInterval?)] = []
     @State var recordingImportTask: Task<Void, Never>?
@@ -182,6 +181,7 @@ struct EditorView: View {
                             .background(EditorTheme.stage)
                             .onDrop(of: [EditorMediaDrag.mediaType, .fileURL], isTargeted: nil) { providers in
                                 defer { EditorMediaDrag.endLocalDrag() }
+                                guard !isCropping else { return false }
                                 return EditorMediaDrag.readAll(providers,
                                     onFailure: { hostActions.reportError(appLocalized("无法读取拖入的素材，请重新拖入。")) }) { items in
                                     let urls = items.compactMap { item -> URL? in
@@ -244,10 +244,16 @@ struct EditorView: View {
                 projectTitle: projectDisplayTitle,
                 onResignKey: {
                     endSplitterDrag()
+                    // The crop ratio card is a key child of the editor. Its
+                    // number fields still belong to the same crop gesture.
+                    if isCropping, editorWindow?.childWindows?.contains(where: {
+                        $0.identifier?.rawValue == "editor.content-sized-popover"
+                    }) == true { return }
                     resolveExternalAction(.windowDeactivation)
                     windowDeactivationRevision &+= 1
                 },
                 onActivityChanged: { active in
+                    if !active, isCropping { resolveExternalAction(.windowDeactivation) }
                     isEditorActive = active
                     playbackController.setPreviewActive(active)
                 },

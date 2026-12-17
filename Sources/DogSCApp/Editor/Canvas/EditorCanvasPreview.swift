@@ -130,7 +130,6 @@ struct CanvasPreview: View {
     /// 冻结，视图本身实时跟随新区域拉伸既有 drawable，松手后一次性按最终
     /// 尺寸重评估——避免每个拖动 tick 都全尺寸重渲染并抖动 drawable 池。
     let isSplitterResizing: Bool
-    let cropSourceID: UUID?
     @Binding var cropDraft: NormalizedCrop
     let wallpaperURLResolver: EditorSessionContext.WallpaperURLResolver
     let assetRootURL: URL?
@@ -218,7 +217,7 @@ struct CanvasPreview: View {
         isCropping: Bool,
         isSplitterResizing: Bool = false,
         showsEditingControls: Bool = true,
-        cropDraft: Binding<NormalizedCrop>, cropSourceID: UUID? = nil,
+        cropDraft: Binding<NormalizedCrop>,
         wallpaperURLResolver: @escaping EditorSessionContext.WallpaperURLResolver,
         projectAssetURLResolver: @escaping EditorSessionContext.ProjectAssetURLResolver,
         assetRootURL: URL? = nil,
@@ -236,7 +235,6 @@ struct CanvasPreview: View {
         self.isCropping = isCropping
         self.isSplitterResizing = isSplitterResizing
         self.showsEditingControls = showsEditingControls
-        self.cropSourceID = cropSourceID
         _cropDraft = cropDraft
         self.wallpaperURLResolver = wallpaperURLResolver
         self.projectAssetURLResolver = projectAssetURLResolver
@@ -257,7 +255,7 @@ struct CanvasPreview: View {
         mediaSession.sourceID(at: playbackController.hoverPreviewTime ?? playbackController.outputTime)
     }
     var sourcePixelSize: CGSize {
-        if isCropping { return mediaSession.cropDisplaySize(sourceID: cropSourceID, segmentID: EditorCropScope.shared.segmentID) }
+        if isCropping { return editorStore.cropSession.sourceSize }
         return currentRecordingSourceID.flatMap { mediaSession.sourceDisplaySize(for: $0) } ?? mediaSession.primarySourceDisplaySize
     }
 
@@ -403,7 +401,7 @@ struct CanvasPreview: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(EditorTheme.chrome(0.08), lineWidth: 0.5))
+                    .strokeBorder(isCropping ? Color.clear : EditorTheme.chrome(0.08), lineWidth: 0.5))
                 .overlay {
                     // Editing chrome belongs to the workspace, not the
                     // rendered monitor's pixel crop (especially in portrait).
@@ -423,9 +421,9 @@ struct CanvasPreview: View {
                     }
                 }
                 .overlay(alignment: .topLeading) {
-                    if showsEditingControls {
+                    if showsEditingControls && !isCropping {
                         RecordingSourceCanvasBadge(project: project, mediaSession: mediaSession,
-                            playback: playbackController, isCropping: isCropping,
+                            playback: playbackController,
                             rename: editorStore.renameRecordingSource).padding(10)
                     }
                 }
@@ -566,8 +564,10 @@ struct CanvasPreview: View {
                 .allowsHitTesting(false)
 
             if showsEditingControls && isCropping {
-                cropEditor(canvasSize: liveCanvasSize, sourceAspect: sourceAspectRatio)
-                    .transition(.identity)
+                if !editorStore.cropSession.isPreviewing {
+                    cropEditor(canvasSize: liveCanvasSize)
+                        .transition(.opacity)
+                }
             } else if showsEditingControls, let renderedFrame {
                 if !isSplitterResizing && isEditorActive {
                     canvasEditingOverlays(renderedFrame: renderedFrame,
@@ -585,8 +585,10 @@ struct CanvasPreview: View {
         renderedFrame: CanvasRenderedFrame?, effectPrewarmPlans: [FrameRenderPlan],
         playbackPlanCacheHandle: EditorCanvasPlaybackPlanCache.Handle?,
         playbackSource: PreviewPlaybackSource?) -> some View {
-        let sourceSize = aspectFittedSize(aspectRatio: sourceAspectRatio,
-            inside: CGSize(width: max(canvasSize.width - 36, 2), height: max(canvasSize.height - 36, 2)))
+        let sourceSize = isCropping ? cropSourceSize(for: canvasSize) : canvasSize
+        let viewport = EditorCropViewport(
+            box: isCropping && editorStore.cropSession.isPreviewing ? cropDraft : nil,
+            source: sourceSize)
         let cropFrame: SharedPreviewPlaybackFrame? = isCropping ? cropSourceFrameCache.frame(
             normalizedProject: cropSourceProject(), size: sourceSize, sourceAspect: sourceAspectRatio,
             time: playbackController.latestOutputTime
@@ -638,8 +640,16 @@ struct CanvasPreview: View {
                         completion: completion)
                 }
             )
-            .frame(width: isCropping ? sourceSize.width : canvasSize.width,
-                   height: isCropping ? sourceSize.height : canvasSize.height)
+            .frame(width: sourceSize.width, height: sourceSize.height)
+            .overlay {
+                if isCropping, let image = playbackController.cropStill(for: editorStore.cropSession.segmentID) {
+                    Image(nsImage: image).resizable().accessibilityHidden(true)
+                }
+            }
+            .scaleEffect(viewport.scale)
+            .offset(viewport.translation)
+            .frame(width: viewport.size.width, height: viewport.size.height)
+            .clipped()
             .frame(width: canvasSize.width, height: canvasSize.height)
         }
     }
@@ -1020,8 +1030,6 @@ struct CropHandleGlyph: View {
             case .left, .right:
                 path.move(to: CGPoint(x: c.x, y: c.y - bar)); path.addLine(to: CGPoint(x: c.x, y: c.y + bar))
             }
-            context.stroke(path, with: .color(EditorTheme.accent),
-                           style: StrokeStyle(lineWidth: 4.5, lineCap: .square, lineJoin: .miter))
             context.stroke(path, with: .color(.white),
                            style: StrokeStyle(lineWidth: 2.5, lineCap: .square, lineJoin: .miter))
         }

@@ -25,6 +25,8 @@ struct EditorShortcutReference: View {
             Entry(keys: "Q", action: "向前修剪，移除播放头前的部分"),
             Entry(keys: "W", action: "向后修剪，移除播放头后的部分"),
             Entry(keys: "A / B", action: "选择 / 切割工具"),
+            Entry(keys: "← ↑ ↓ →（裁切）", action: "按像素移动选区，按住 ⇧ 移动 10 像素"),
+            Entry(keys: "空格（裁切）", action: "预览选区，再按继续裁切"),
             Entry(keys: "⌘ 拖动", action: "临时关闭吸附"),
             Entry(keys: "⇧ / ⌘ 点击主片段", action: "连续选择 / 增减选择主片段"),
             Entry(keys: "⌥ 点击主片段", action: "在点击处直接切分"),

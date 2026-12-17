@@ -5,6 +5,7 @@ import SwiftUI
 struct EditorMonitorBarLayout: Layout {
     let canvasWidth: CGFloat
     let availableWidth: CGFloat
+    var height: CGFloat = EditorCanvasBarMetrics.height
     private let gap: CGFloat = 12
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -15,7 +16,7 @@ struct EditorMonitorBarLayout: Layout {
         let centeredWidth = 2 * max(leading, trailing) + middle
         let minimumWidth = leading + middle + trailing
         let width = max(minimumWidth, min(availableWidth, max(canvasWidth, centeredWidth)))
-        return CGSize(width: width, height: EditorCanvasBarMetrics.height)
+        return CGSize(width: width, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

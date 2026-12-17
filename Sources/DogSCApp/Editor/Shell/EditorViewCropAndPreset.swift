@@ -26,8 +26,12 @@ extension EditorView {
         let now = playbackController.latestOutputTime
         let time = EditorPlaybackClockPolicy.frameLookupTime(now, duration: map.outputDuration)
         let current = map.segment(atOutputTime: time)
-        let inserted = requestedSourceID == nil && current?.media?.imagePath == nil && current?.media?.motionPath == nil
-            ? current.flatMap { $0.media == nil ? nil : $0 } : nil
+        if requestedSourceID == nil, let media = current?.media,
+           media.imagePath != nil || media.motionPath != nil {
+            hostActions.reportError(appLocalized("请将播放头移到录屏或视频片段上再裁切。"))
+            return
+        }
+        let inserted = requestedSourceID == nil && current?.media != nil ? current : nil
         let candidates = map.segments.filter { $0.media == nil && (requestedSourceID == nil || $0.sourceID == requestedSourceID) }
         guard let target = inserted ?? candidates.first(where: { $0.id == current?.id }) ?? candidates.min(by: {
             min(abs($0.outputStart - now), abs($0.outputEnd - now)) < min(abs($1.outputStart - now), abs($1.outputEnd - now))
@@ -37,13 +41,11 @@ extension EditorView {
         }
         func enterCrop() {
             EditorAssetMonitor.shared.returnToProgramme()
-            cropSourceID = target.media == nil ? target.sourceID : nil
-            EditorCropAspectLock.shared.beginSession()
-            EditorCropScope.shared.begin(
-                segmentID: target.id,
-                occurrences: target.media == nil ? editorStore.project.segmentCount(forSourceID: target.sourceID) : 1,
-                isSegmentOnly: target.media != nil || editorStore.project.timeline.recordingSegment(id: target.id)?.crop != nil
-            )
+            let source = target.media == nil ? target.sourceID : nil
+            editorStore.cropSession.begin(
+                target: target, segments: map.segments, in: editorStore.project,
+                sourceSize: mediaSession.cropDisplaySize(sourceID: source, segmentID: target.id),
+                primarySize: mediaSession.primarySourceDisplaySize)
             editorStore.beginInteraction(tool: .crop, selection: .crop, commandScope: .project)
         }
 
@@ -73,8 +75,9 @@ extension EditorView {
         guard cropPresentation.permits(.confirmCrop) else { return }
         WindowAppearanceTransition.crossfade(editorWindow, waitsForPreviewFrame: true) {
             do {
+                editorStore.cropSession.finishFraming(in: editorStore)
                 _ = try editorStore.commitInteraction(
-                    actionName: EditorCropScope.shared.isSegmentOnly ? "裁切此片段" : "裁切屏幕")
+                    actionName: editorStore.cropSession.isSegmentOnly ? "裁切此片段" : "裁切屏幕")
             } catch {
                 editorStore.cancelInteraction()
                 hostActions.reportError(error.localizedDescription)
@@ -93,7 +96,8 @@ extension EditorView {
 
     func resetCrop() {
         guard cropPresentation.permits(.resetCrop) else { return }
-        EditorCropAspectLock.shared.aspect = .free
+        editorStore.cropSession.aspect = .free
+        editorStore.cropSession.isPreviewing = false
         withAnimation(SpringMotion.standard) {
             cropDraftBinding.wrappedValue = .full
         }
@@ -102,10 +106,10 @@ extension EditorView {
 
     var cropDraftBinding: Binding<NormalizedCrop> {
         Binding(
-            get: { EditorCropScope.shared.crop(in: editorStore, sourceID: cropSourceID) },
+            get: { editorStore.cropSession.crop(in: editorStore) },
             set: { crop in
                 guard cropPresentation.isActive else { return }
-                EditorCropScope.shared.update(crop, in: editorStore, sourceID: cropSourceID)
+                editorStore.cropSession.update(crop, in: editorStore)
             }
         )
     }

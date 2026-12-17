@@ -56,7 +56,6 @@ struct EditorInspectorView: View, Equatable {
     @Binding var cropDraft: NormalizedCrop
     @Binding var showsCompositionGrid: Bool
     private let startCrop: () -> Void
-    let cropSourceID: UUID?
     /// Parameter panel width. Tool navigation is owned by the workspace.
     let contentWidth: CGFloat
     let contentHeight: CGFloat
@@ -96,7 +95,6 @@ struct EditorInspectorView: View, Equatable {
                 && lhs.isCropping == rhs.isCropping
                 && lhs.cropDraft == rhs.cropDraft
                 && lhs.showsCompositionGrid == rhs.showsCompositionGrid
-                && lhs.cropSourceID == rhs.cropSourceID
                 && lhs.contentWidth == rhs.contentWidth
                 && lhs.contentHeight == rhs.contentHeight
                 && lhs.hasSceneMenu == rhs.hasSceneMenu
@@ -113,7 +111,6 @@ struct EditorInspectorView: View, Equatable {
         visibleTimelineTracks: Binding<EditorTimelineTrackVisibility>,
         isCropping: Bool,
         cropDraft: Binding<NormalizedCrop>,
-        cropSourceID: UUID? = nil,
         showsCompositionGrid: Binding<Bool> = .constant(false),
         startCrop: @escaping () -> Void = {},
         contentWidth: CGFloat = EditorInspectorSizing.defaultContentWidth,
@@ -136,7 +133,6 @@ struct EditorInspectorView: View, Equatable {
         _cropDraft = cropDraft
         _showsCompositionGrid = showsCompositionGrid
         self.startCrop = startCrop
-        self.cropSourceID = cropSourceID
         self.contentWidth = EditorInspectorSizing.clampedContentWidth(contentWidth)
         self.contentHeight = contentHeight
         self.hasSceneMenu = hasSceneMenu
@@ -178,7 +174,7 @@ struct EditorInspectorView: View, Equatable {
     var sourceInventory: MediaAssetInventory { inspectedInventories.source }
     var microphoneInventory: MediaAssetInventory { inspectedInventories.microphone }
     var sourcePixelSize: CGSize {
-        if isCropping { return mediaSession.cropDisplaySize(sourceID: cropSourceID, segmentID: EditorCropScope.shared.segmentID) }
+        if isCropping { return editorStore.cropSession.sourceSize }
         return inspectedRecordingSourceID.flatMap { mediaSession.sourceDisplaySize(for: $0) } ?? mediaSession.primarySourceDisplaySize
     }
     var timelineDuration: TimeInterval { mediaSession.outputDuration }
@@ -739,8 +735,8 @@ struct EditorInspectorView: View, Equatable {
 
     var inspectorHeader: (title: String, scope: String?) {
         if isCropping {
-            let name = cropSourceID.map { RecordingSourcePresentation.name($0, in: editorStore.project) }
-                ?? EditorCropScope.shared.segmentID.flatMap { editorStore.project.timeline.recordingSegment(id: $0)?.media?.name } ?? ""
+            let name = editorStore.cropSession.sourceID.map { RecordingSourcePresentation.name($0, in: editorStore.project) }
+                ?? editorStore.cropSession.segmentID.flatMap { editorStore.project.timeline.recordingSegment(id: $0)?.media?.name } ?? ""
             return (String(format: appLocalized("裁切 · %@"), name), nil)
         }
         if primarySelectionKeepsInspectorTask {
@@ -1404,19 +1400,7 @@ struct EditorInspectorView: View, Equatable {
     }
 
     var cropInspector: some View {
-        EditorCropInspector(cropDraft: $cropDraft, sourcePixelSize: sourcePixelSize, scope: cropScope)
-    }
-
-    private var cropScope: EditorCropInspector.Scope? {
-        let scope = EditorCropScope.shared
-        guard scope.offersChoice, let id = scope.segmentID,
-              let context = primarySegmentContext(id: id) else { return nil }
-        return EditorCropInspector.Scope(
-            segmentLabel: String(format: appLocalized("第 %lld 段"), Int64(context.index + 1)),
-            onChange: { [editorStore, cropSourceID] segmentOnly in
-                scope.setSegmentOnly(segmentOnly, in: editorStore, sourceID: cropSourceID)
-            }
-        )
+        EditorCropInspector(cropDraft: $cropDraft, store: editorStore)
     }
 
     // MARK: - Primary segment panel

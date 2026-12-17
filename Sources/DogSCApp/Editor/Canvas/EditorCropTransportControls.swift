@@ -1,52 +1,155 @@
+import RecorderCore
 import SwiftUI
 
-/// The canvas bar's left group while cropping: the mode name, then 还原 and
-/// 取消 as quiet text buttons and one primary 完成. Keyboard hints live in
-/// the tooltips, so the canvas itself stays clear.
+/// Crop tools occupy exactly the two existing monitor bars. Opening a ratio
+/// control still works when both side panels are tucked away.
 struct EditorCropTransportControls: View {
-    let canReset: Bool
+    let store: EditorStore
+    @Binding var draft: NormalizedCrop
+    let width: CGFloat
     let onReset: () -> Void
     let onCancel: () -> Void
     let onConfirm: () -> Void
+    @State private var options = false
+    private var session: EditorCropSession { store.cropSession }
 
     var body: some View {
-        HStack(spacing: 2) {
-            HStack(spacing: 6) {
-                AppLineIcon(kind: .crop, size: 16)
-                Text(appLocalized("裁切"))
-            }
-            .font(.appUI(size: 13, weight: .medium))
-            .foregroundStyle(EditorTheme.primaryText)
-            .padding(.horizontal, 9)
-            .frame(height: 30)
-            .accessibilityAddTraits(.isHeader)
+        EditorMonitorBarLayout(canvasWidth: width, availableWidth: width, height: EditorCanvasBarMetrics.tools) {
+            HStack(spacing: 4) {
+                Button { options.toggle() } label: {
+                    HStack(spacing: 6) {
+                        AppLineIcon(kind: .crop, size: 15)
+                        if width >= 450 {
+                            Text(appLocalized(session.aspect.title))
+                                .font(.appUI(size: 12, weight: .semibold))
+                        }
+                        AppLineIcon(kind: .chevronDown, size: 11)
+                            .rotationEffect(.degrees(options ? 180 : 0))
+                            .animation(SpringMotion.snappy, value: options)
+                    }
+                    .padding(.horizontal, 8).frame(height: 28)
+                    .foregroundStyle(EditorTheme.focus)
+                    .background(EditorTheme.selectionWash, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.editorToolbarPress)
+                .help(appLocalized("裁切比例与像素边距"))
+                .accessibilityLabel(appLocalized("裁切比例与像素边距"))
+                .accessibilityValue(appLocalized(session.aspect.title))
+                .accessibilityIdentifier("editor.crop.options")
+                .editorPopoverKeyboardEntry { options = true }
+                .editorContentSizedPopover(isPresented: $options, width: 336) {
+                    if options {
+                        EditorCropInspector(cropDraft: $draft, store: store, isQuickPanel: true)
+                            .padding(.horizontal, 16).padding(.bottom, 10)
+                    }
+                }
 
-            EditorToolbarDivider()
+                Button {
+                    withAnimation(SpringMotion.fade) { session.showsGrid.toggle() }
+                } label: {
+                    AppLineIcon(kind: .grid, size: 15)
+                        .foregroundStyle(session.showsGrid ? EditorTheme.focus : EditorTheme.secondaryText)
+                        .frame(width: 28, height: 28)
+                        .background(session.showsGrid ? EditorTheme.selectionWash : .clear, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.editorToolbarPress)
+                .disabled(session.isPreviewing)
+                .help(appLocalized("构图参考线，仅预览"))
+                .accessibilityLabel(appLocalized("构图参考线"))
+                .accessibilityAddTraits(session.showsGrid ? .isSelected : [])
+                .accessibilityIdentifier("editor.crop.grid")
 
-            Button { onReset() } label: { label("还原") }
-                .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
-                .disabled(!canReset)
+                Button(action: onReset) {
+                    AppLineIcon(kind: .refresh, size: 15).frame(width: 28, height: 28)
+                }
+                .buttonStyle(.editorToolbarPress)
+                .disabled(draft.clamped() == .full && session.aspect == .free)
                 .help(appLocalized("还原为完整画面"))
+                .accessibilityLabel(appLocalized("还原为完整画面"))
                 .accessibilityIdentifier("editor.crop.reset")
+            }
 
-            Button { onCancel() } label: { label("取消") }
-                .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
+            Text(EditorCropGeometry.pixelSizeText(draft, source: session.sourceSize))
+                .font(.appUI(size: 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(EditorTheme.secondaryText)
+                .accessibilityIdentifier("editor.crop.pixels")
+
+            HStack(spacing: 5) {
+                Button(action: onCancel) {
+                    Text(appLocalized("取消")).font(.appUI(size: 12, weight: .medium))
+                        .padding(.horizontal, 7).frame(height: 28)
+                }
+                .buttonStyle(.editorToolbarPress)
                 .help(appLocalized("取消裁切（Esc）"))
                 .accessibilityIdentifier("editor.crop.cancel")
 
-            Button { onConfirm() } label: {
-                Text(appLocalized("完成"))
+                Button(action: onConfirm) {
+                    HStack(spacing: 5) {
+                        AppLineIcon(kind: .check, size: 14)
+                        if width >= 435 { Text(appLocalized("完成")) }
+                    }
+                }
+                .buttonStyle(.editorPrimary(minHeight: 29))
+                .help(appLocalized("完成裁切（↩）"))
+                .accessibilityLabel(appLocalized("完成裁切（↩）"))
+                .accessibilityIdentifier("editor.crop.confirm")
             }
-            .buttonStyle(.editorPrimary(minHeight: 28))
-            .padding(.leading, 4)
-            .help(appLocalized("完成裁切（↩）"))
-            .accessibilityIdentifier("editor.crop.confirm")
         }
     }
+}
 
-    private func label(_ title: String) -> some View {
-        EditorMonitorBarButtonSurface(accessibilityTitle: title) {
-            Text(appLocalized(title))
+struct EditorCropPreviewButton: View {
+    let session: EditorCropSession
+    let compact: Bool
+
+    var body: some View {
+        let title = appLocalized(session.isPreviewing ? "继续裁切" : "预览选区")
+        Button { session.togglePreview() } label: {
+            HStack(spacing: 6) {
+                AppLineIcon(kind: session.isPreviewing ? .crop : .eye, size: 15)
+                if !compact { Text(title) }
+            }
+            .foregroundStyle(session.isPreviewing ? EditorTheme.focus : EditorTheme.primaryText)
+            .contentTransition(.opacity)
         }
+        .buttonStyle(.editorQuiet)
+        .help(title + "  " + appLocalized("空格"))
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("editor.crop.preview")
+    }
+}
+
+struct EditorCropFollowControl: View {
+    let session: EditorCropSession
+    let compact: Bool
+
+    var body: some View {
+        let title = appLocalized("画布跟随")
+        let value = Binding(get: { session.canFollow && session.followsCrop },
+                            set: { session.followsCrop = $0 })
+        HStack(spacing: 8) {
+            if !compact { Text(title).font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText) }
+            EditorToggle(isOn: value)
+                .accessibilityLabel(title)
+                .accessibilityIdentifier("editor.crop.follow")
+        }
+        .help(appLocalized("同时改变整个工程的画布比例"))
+    }
+}
+
+struct EditorCropScopeControl: View {
+    let store: EditorStore
+    var body: some View {
+        let session = store.cropSession
+        EditorSegmentedControl(
+            options: EditorCropInspector.Choice.allCases,
+            title: { $0.title },
+            optionHelp: { $0.help },
+            selection: Binding(
+                get: { session.isSegmentOnly ? .segment : .recording },
+                set: { session.setSegmentOnly($0 == .segment, in: store) }
+            )
+        )
+        .accessibilityIdentifier("editor.crop.scope")
     }
 }

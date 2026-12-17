@@ -3665,3 +3665,17 @@
 "应用时一并切换画布比例。" = "Also changes the project’s aspect ratio.";
 "保存当前场景" = "Save current scene";
 "准备 %d%%" = "Prep %d%%";
+
+"仅第 %lld 段使用此裁切。" = "Only clip %lld uses this crop.";
+"已单独裁切的其他片段保留各自的选区。" = "Other clips with their own crops keep them.";
+"裁切比例与像素边距" = "Crop ratio and pixel margins";
+"继续裁切" = "Edit Crop";
+"预览选区" = "Preview Crop";
+"画布跟随" = "Fit canvas";
+"同时改变整个工程的画布比例" = "Use this crop’s aspect ratio for the entire project";
+"在当前片段内定位" = "Scrub within the current clip";
+"请将播放头移到录屏或视频片段上再裁切。" = "Move the playhead to a recording or video clip to crop it.";
+"← ↑ ↓ →（裁切）" = "← ↑ ↓ → in Crop";
+"按像素移动选区，按住 ⇧ 移动 10 像素" = "Move the crop by one pixel, or ten with ⇧";
+"空格（裁切）" = "Space in Crop";
+"预览选区，再按继续裁切" = "Preview the crop, press again to edit";

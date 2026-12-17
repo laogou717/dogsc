@@ -65,53 +65,113 @@ enum EditorCropAspect: Hashable, CaseIterable, Sendable {
     }
 }
 
-/// Shared between the canvas handles and the inspector's ratio control.
-@MainActor
-final class EditorCropAspectLock: ObservableObject {
-    static let shared = EditorCropAspectLock()
-    @Published var aspect: EditorCropAspect = .free
-    /// Set when a crop session starts; the inspector, which knows the
-    /// source size, resolves it once to the preset the crop already matches.
-    private(set) var needsInitialMatch = false
-
-    func beginSession() {
-        aspect = .free
-        needsInitialMatch = true
-    }
-
-    func resolveInitialMatch(_ crop: NormalizedCrop, source: CGSize) {
-        guard needsInitialMatch, source.width > 0, source.height > 0 else { return }
-        needsInitialMatch = false
-        aspect = EditorCropAspect.matching(crop, source: source)
-    }
-}
-
-/// Who the running crop session is framing: the recording — the default, and
-/// every occurrence of it — or the one clip it opened on. Like the ratio lock
-/// this is tool state; the document stores only crops, on the recording or on
-/// that clip, so there is nothing session-shaped to undo.
-@MainActor
-final class EditorCropScope: ObservableObject {
-    static let shared = EditorCropScope()
-
-    /// The occurrence 仅这一段 would write to, nil outside a session.
+/// Tool state belongs to this document. Opening the inspector midway through a
+/// gesture must not rematch its ratio or disturb a different document.
+@MainActor @Observable
+final class EditorCropSession {
+    private(set) var sourceID: UUID?
     private(set) var segmentID: UUID?
-    /// How often the session's recording appears on the main track. With one
-    /// occurrence the two scopes are the same thing, so the choice is hidden.
+    private(set) var segmentNumber = 1
     private(set) var occurrences = 1
-    @Published private(set) var isSegmentOnly = false
+    private(set) var isSegmentOnly = false
+    private(set) var start: TimeInterval = 0
+    private(set) var duration: TimeInterval = 0
+    private(set) var sourceSize: CGSize = .zero
+    private var initialRatio: Double = 1
+    private var automaticallyFollows = false
+
+    var aspect: EditorCropAspect = .free
+    var showsGrid = true
+    var isPreviewing = false
+    var followsCrop = false
 
     var offersChoice: Bool { segmentID != nil && occurrences > 1 }
+    var canFollow: Bool { !offersChoice || !isSegmentOnly }
 
-    func begin(segmentID: UUID?, occurrences: Int, isSegmentOnly: Bool) {
-        self.segmentID = segmentID
-        self.occurrences = max(occurrences, 1)
-        self.isSegmentOnly = segmentID != nil && isSegmentOnly
+    func begin(target: ResolvedRecordingSegment, segments: [ResolvedRecordingSegment],
+               in project: RecorderProject, sourceSize: CGSize, primarySize: CGSize) {
+        self.sourceSize = sourceSize
+        sourceID = target.media == nil ? target.sourceID : nil
+        segmentID = target.id
+        segmentNumber = (segments.firstIndex(where: { $0.id == target.id }) ?? 0) + 1
+        start = target.outputStart
+        duration = target.outputDuration
+        occurrences = target.media == nil ? project.segmentCount(forSourceID: target.sourceID) : 1
+        isSegmentOnly = target.media != nil || target.crop != nil
+        let initialCrop = project.resolvedCrop(for: project.timeline.recordingSegment(id: target.id))
+        aspect = EditorCropAspect.matching(initialCrop, source: sourceSize)
+        showsGrid = true
+        isPreviewing = false
+        initialRatio = EditorWorkspaceGeometry.aspectRatio(canvas: project.canvas, sourceSize: primarySize)
+        automaticallyFollows = project.canvas.aspectRatio == .adaptive && sourceID == RecordingSource.primaryID
+        let sourceRatio = sourceSize.width / max(sourceSize.height, 1) * initialCrop.width / initialCrop.height
+        followsCrop = (automaticallyFollows && !isSegmentOnly)
+            || (occurrences == segments.count && target.crop == nil && abs(initialRatio - sourceRatio) < 0.003)
     }
+
+    func choose(_ option: EditorCropAspect, draft: Binding<NormalizedCrop>) {
+        aspect = option
+        guard let ratio = option.normalizedRatio(source: sourceSize) else { return }
+        withAnimation(SpringMotion.standard) {
+            draft.wrappedValue = EditorCropGeometry.fitted(ratio: ratio, around: draft.wrappedValue.clamped())
+        }
+    }
+
+    func togglePreview() {
+        withAnimation(SpringMotion.fade) { isPreviewing.toggle() }
+    }
+
+    func nudge(_ key: UInt16, large: Bool, in store: EditorStore) {
+        guard store.cropPresentation.isActive else { return }
+        let dx = (large ? 10.0 : 1.0) / max(1, sourceSize.width)
+        let dy = (large ? 10.0 : 1.0) / max(1, sourceSize.height)
+        var box = crop(in: store)
+        switch key {
+        case 123: box.x = max(0, box.x - dx)
+        case 124: box.x = min(1 - box.width, box.x + dx)
+        case 125: box.y = min(1 - box.height, box.y + dy)
+        case 126: box.y = max(0, box.y - dy)
+        default: return
+        }
+        guard box != crop(in: store) else { return }
+        update(box, in: store)
+    }
+
+    /// Add the canvas decision only at confirmation, to the same draft and
+    /// undo item as the crop. A free canvas already follows the main source.
+    func finishFraming(in store: EditorStore) {
+        guard store.cropPresentation.isActive, canFollow else { return }
+        let box = crop(in: store).clamped()
+        let natural = automaticallyFollows && !isSegmentOnly
+        guard followsCrop != natural else { return }
+        let width = followsCrop ? box.width * sourceSize.width : initialRatio
+        let height = followsCrop ? box.height * sourceSize.height : 1
+        let ratio = width / max(height, 0.001)
+        guard ratio.isFinite, ratio > 0 else { return }
+        let previous = store.project.canvas
+        let proposed = store.previewProject.canvas
+        let base = natural
+            ? EditorWorkspaceGeometry.aspectRatio(canvas: proposed, sourceSize: sourceSize)
+            : previous.resolvedFixedAspectRatio ?? initialRatio
+        guard abs(base - ratio) > 0.000001 else { return }
+        store.updateInteraction { project in
+            let fixed = CanvasAspectRatio.allCases.first { option in
+                guard option != .custom, option != .adaptive else { return false }
+                var probe = proposed
+                probe.aspectRatio = option
+                return abs((probe.resolvedFixedAspectRatio ?? 0) - ratio) < 0.000001
+            }
+            project.canvas.aspectRatio = fixed ?? .custom
+            if fixed == nil {
+                project.canvas.customAspectRatio = CanvasCustomAspectRatio(width: width, height: height)
+            }
+        }
+    }
+
 
     /// The rectangle the session is editing, read from whichever owner the
     /// current scope names.
-    func crop(in store: EditorStore, sourceID: UUID?) -> NormalizedCrop {
+    func crop(in store: EditorStore) -> NormalizedCrop {
         if isSegmentOnly, let segmentID,
            let segment = store.previewProject.timeline.recordingSegment(id: segmentID) {
             return store.previewProject.resolvedCrop(for: segment)
@@ -119,7 +179,7 @@ final class EditorCropScope: ObservableObject {
         return sourceID.flatMap { store.previewProject.source($0)?.crop } ?? .full
     }
 
-    func update(_ crop: NormalizedCrop, in store: EditorStore, sourceID: UUID?) {
+    func update(_ crop: NormalizedCrop, in store: EditorStore) {
         store.updateInteraction { project in
             if isSegmentOnly, let segmentID {
                 project.setSegmentCrop(crop, forSegmentID: segmentID)
@@ -134,9 +194,9 @@ final class EditorCropScope: ObservableObject {
     /// Changing the scope moves where the rectangle is written, not the
     /// rectangle itself: narrowing hands the recording back the crop it had
     /// when the session opened, widening drops the clip's own rectangle.
-    func setSegmentOnly(_ value: Bool, in store: EditorStore, sourceID: UUID?) {
-        guard let segmentID, isSegmentOnly != value else { return }
-        let draft = crop(in: store, sourceID: sourceID)
+    func setSegmentOnly(_ value: Bool, in store: EditorStore) {
+        guard offersChoice, let segmentID, isSegmentOnly != value else { return }
+        let draft = crop(in: store)
         let committed = sourceID.flatMap { store.project.source($0)?.crop } ?? .full
         isSegmentOnly = value
         store.updateInteraction { project in
@@ -263,9 +323,34 @@ enum EditorCropGeometry {
         }
     }
 
+    /// Keep the sum of the two displayed margins and the selected pixels
+    /// equal to the original dimension, including non-integral drag endpoints.
+    static func pixelSize(_ crop: NormalizedCrop, source: CGSize) -> CGSize {
+        let box = crop.clamped()
+        func extent(_ raw: CGFloat, _ leading: Double, _ trailing: Double) -> CGFloat {
+            let size = max(raw.rounded(), 1)
+            return max(1, size - (leading * size).rounded() - (trailing * size).rounded())
+        }
+        return CGSize(width: extent(source.width, box.left, box.right),
+                      height: extent(source.height, box.top, box.bottom))
+    }
+
     static func pixelSizeText(_ crop: NormalizedCrop, source: CGSize) -> String {
-        let crop = crop.clamped()
-        return "\(max(Int((crop.width * Double(source.width)).rounded()), 1)) × "
-            + "\(max(Int((crop.height * Double(source.height)).rounded()), 1))"
+        let size = pixelSize(crop, source: source)
+        return "\(Int(size.width)) × \(Int(size.height))"
+    }
+
+    static func minimumFraction(for pixels: CGFloat) -> Double {
+        let dimension = max(pixels.rounded(), 1)
+        return min(0.5, max(24, ceil(0.02 * dimension)) / dimension)
+    }
+
+    static func aligned(_ crop: NormalizedCrop, source: CGSize) -> NormalizedCrop {
+        let box = crop.clamped()
+        let width = max(1, source.width.rounded()), height = max(1, source.height.rounded())
+        let size = pixelSize(box, source: source)
+        return NormalizedCrop(x: (box.x * width).rounded() / width,
+                              y: (box.y * height).rounded() / height,
+                              width: size.width / width, height: size.height / height).clamped()
     }
 }
