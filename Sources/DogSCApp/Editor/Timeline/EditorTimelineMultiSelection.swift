@@ -15,6 +15,14 @@ final class TimelineMarqueeModel {
         let primary: UUID?
     }
 
+    static func rowSpan(from anchor: EditorSelection, through target: EditorSelection,
+                        targets: [Target]) -> Set<EditorSelection>? {
+        guard let row = targets.first(where: { $0.item == anchor })?.rect.minY else { return nil }
+        let order = targets.filter { $0.rect.minY == row }
+            .sorted { $0.rect.minX < $1.rect.minX }.compactMap(\.item)
+        return EditorRangeSelection.span(from: anchor, through: target, in: order)
+    }
+
     private(set) var rect: CGRect?
     @ObservationIgnored private(set) var isActive = false
     @ObservationIgnored private var start: CGPoint = .zero
@@ -73,9 +81,15 @@ private struct TimelineMarqueeLayer: View {
 /// Hit area made of a row's clips only, so empty space passes through.
 struct TimelineClipsShape: Shape {
     let ranges: [ClosedRange<CGFloat>]
+    var grip: CGRect?
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
+        if let grip, grip.width < TimelineTrimGrip.minimumInsideWidth {
+            let height = TimelineTrimGrip.outsideHeight(rect.height)
+            path.addRect(CGRect(x: grip.minX - TimelineTrimGrip.outsideWidth, y: rect.midY - height / 2,
+                                width: grip.width + 2 * TimelineTrimGrip.outsideWidth, height: height))
+        }
         for range in ranges {
             path.addRect(CGRect(x: range.lowerBound, y: rect.minY,
                                 width: max(range.upperBound - range.lowerBound, 3), height: rect.height))
@@ -110,23 +124,42 @@ extension EditorTimelineView {
     // Motion and zoom begin a preview edit on mouse-down. Remember the
     // pre-press selection so a click can still toggle the hit clip on mouse-up.
     func captureEffectPressSelection() {
-        effectPressSelection = NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty
-            ? nil : (itemsForExtendingSelection, selectedPrimarySegmentIDs)
+        effectGripClickTarget = nil
+        let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+        let items = itemsForExtendingSelection
+        if items.count == 1 { rangeAnchor = items.first }
+        effectPressSelection = modifiers.intersection([.shift, .command]).isEmpty
+            ? nil : (items, selectedPrimarySegmentIDs, modifiers)
     }
 
     func finishEffectClick(_ selection: EditorSelection) {
         if let press = effectPressSelection {
             selectedPrimarySegmentIDs = press.primary
-            toggleInMultiSelection(selection, startingWith: press.items)
+            toggleInMultiSelection(selection, modifiers: press.modifiers, startingWith: press.items)
         } else {
             activateTimelineSelection(selection, extendingWith: [])
         }
     }
 
-    /// ⇧/⌘-click: add the clip, or take it out if it is already selected.
-    func toggleInMultiSelection(_ selection: EditorSelection, startingWith base: Set<EditorSelection>? = nil) {
+    /// Only the clicked row has a linear order. Never select intervening
+    /// clips from an unrelated track just because their times overlap.
+    func toggleInMultiSelection(_ selection: EditorSelection, modifiers: NSEvent.ModifierFlags,
+                                startingWith base: Set<EditorSelection>? = nil) {
         var items = base ?? itemsForExtendingSelection
-        if items.contains(selection) {
+        if modifiers.contains(.shift) {
+            let start = rangeAnchor.flatMap { items.contains($0) ? $0 : nil }
+                ?? items.min { startTime(of: $0) < startTime(of: $1) }
+            if let start, let span = TimelineMarqueeModel.rowSpan(from: start, through: selection,
+                targets: marqueeTargets(width: timelineContentWidth, duration: timelineDuration)) {
+                rangeAnchor = start
+                if !modifiers.contains(.command) { selectedPrimarySegmentIDs = [] }
+                multiSelection = modifiers.contains(.command) ? items.union(span) : span
+                editorStore.selection = selection
+                return
+            }
+        }
+        rangeAnchor = selection
+        if modifiers.contains(.command), items.contains(selection) {
             items.remove(selection)
             multiSelection = items
             editorStore.selection = items.first
@@ -140,8 +173,8 @@ extension EditorTimelineView {
 
     // MARK: Marquee
 
-    static func isTimelinePointerDrag(_ translation: CGSize) -> Bool {
-        hypot(translation.width, translation.height) > 3
+    static func isTimelinePointerDrag(from start: CGPoint, to location: CGPoint) -> Bool {
+        hypot(location.x - start.x, location.y - start.y) > 3
     }
 
     func timelineMarqueeGesture(
@@ -151,25 +184,26 @@ extension EditorTimelineView {
     ) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(editorTimelineDocumentCoordinateSpace))
             .onChanged { value in
-                updateTimelineMarquee(value, width: width, duration: duration)
+                updateTimelineMarquee(from: value.startLocation, to: value.location,
+                                      width: width, duration: duration)
             }
             .onEnded { value in
-                finishTimelineBackgroundPress(value, width: width, duration: duration, onClick: onClick)
+                finishTimelineBackgroundPress(from: value.startLocation, to: value.location,
+                                              width: width, duration: duration, onClick: onClick)
             }
     }
 
-    func updateTimelineMarquee(_ value: DragGesture.Value, width: CGFloat, duration: TimeInterval) {
+    func updateTimelineMarquee(from start: CGPoint, to location: CGPoint, width: CGFloat, duration: TimeInterval) {
         if !marqueeModel.isActive {
-            guard Self.isTimelinePointerDrag(value.translation), beginTimelineGesture(.marquee) else { return }
+            guard Self.isTimelinePointerDrag(from: start, to: location), beginTimelineGesture(.marquee) else { return }
             let additive = !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty
             let baseItems = additive ? itemsForExtendingSelection : []
             playbackController.pause(revealingPlayhead: false)
             playbackController.endHoverPreview()
-            marqueeModel.begin(at: value.startLocation, baseItems: baseItems,
+            marqueeModel.begin(at: start, baseItems: baseItems,
                                basePrimary: additive ? selectedPrimarySegmentIDs : [],
                                targets: marqueeTargets(width: width, duration: duration))
         }
-        let location = value.location
         EditorDragFrameCoalescer.shared.submit {
             guard marqueeModel.isActive, let hit = marqueeModel.update(to: location) else { return }
             var instant = Transaction(animation: nil)
@@ -182,23 +216,24 @@ extension EditorTimelineView {
     }
 
     func finishTimelineBackgroundPress(
-        _ value: DragGesture.Value, width: CGFloat, duration: TimeInterval, onClick: ((CGPoint) -> Void)? = nil
+        from start: CGPoint, to location: CGPoint, width: CGFloat, duration: TimeInterval,
+        onClick: ((CGPoint) -> Void)? = nil
     ) {
         if marqueeModel.isActive {
             EditorDragFrameCoalescer.shared.flush()
-            if let hit = marqueeModel.update(to: value.location) {
+            if let hit = marqueeModel.update(to: location) {
                 multiSelection = hit.items
                 selectedPrimarySegmentIDs = hit.primary
             }
             finishTimelineMarquee()
             return
         }
-        guard gestureOwnership.activeIntent == nil, !Self.isTimelinePointerDrag(value.translation) else { return }
+        guard gestureOwnership.activeIntent == nil, !Self.isTimelinePointerDrag(from: start, to: location) else { return }
         if let onClick {
-            onClick(value.location)
+            onClick(location)
         } else if NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty, width > 0, duration > 0 {
             clearTimelineSelection()
-            seekTimeline(to: TimeInterval(value.location.x / width) * duration)
+            seekTimeline(to: TimeInterval(location.x / width) * duration)
         }
     }
 
@@ -212,6 +247,7 @@ extension EditorTimelineView {
         } else {
             editorStore.selection = multiSelection.min { startTime(of: $0) < startTime(of: $1) }
         }
+        rangeAnchor = editorStore.selection
         marqueeModel.end()
         endTimelineGesture(.marquee)
     }
@@ -243,7 +279,8 @@ extension EditorTimelineView {
             for (row, clips) in laneRows(lane).enumerated() {
                 for clip in clips {
                     targets.append(.init(rect: rect(clip.timing.startTime, clip.timing.endTime,
-                                                    top + clipRowInset + CGFloat(row) * (clipRowHeight + clipRowSpacing), clipRowHeight),
+                                                    top + rowInset(for: lane) + CGFloat(row) * rowPitch(for: lane),
+                                                    rowPitch(for: lane) - 2 * rowInset(for: lane)),
                                          item: clip.kind.selection(id: clip.id), primary: nil))
                 }
             }

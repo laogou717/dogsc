@@ -170,6 +170,13 @@ enum MediaAnalyzer {
     /// Produces normalized peak samples from the actual PCM stream. Silence is
     /// represented as zero; the UI must not manufacture a minimum green bar.
     static func waveform(_ url: URL?, sampleCount: Int = 160) async throws -> [Double] {
+        try await waveformWithRange(url, sampleCount: sampleCount).samples
+    }
+
+    /// Keep the peaks and their clock together. A video's audio track may
+    /// cover only part of the enclosing asset.
+    static func waveformWithRange(_ url: URL?, sampleCount: Int) async throws
+        -> (samples: [Double], range: MediaTimeRange) {
         let count = max(sampleCount, 1)
         guard let url, FileManager.default.fileExists(atPath: url.path) else {
             throw MediaAnalysisError.missingAudioTrack
@@ -192,11 +199,12 @@ enum MediaAnalyzer {
         let channels = max(Int(streamDescription.pointee.mChannelsPerFrame), 1)
         try Task.checkCancellation()
         let source = WaveformSource(asset: asset, track: track)
-        return try await MediaWaveformWork().run { cancellation in
+        let samples = try await MediaWaveformWork().run { cancellation in
             try readWaveform(asset: source.asset, track: source.track, timeRange: trackTimeRange,
                              sampleRate: sampleRate, channels: channels, count: count,
                              cancellation: cancellation)
         }
+        return (samples, trackTimeRange)
     }
 
     private static func readWaveform(asset: AVAsset, track: AVAssetTrack, timeRange: MediaTimeRange,

@@ -80,7 +80,7 @@ extension EditorTimelineView {
             let top = laneTop(lane)
             guard y >= top, y < top + laneHeight(lane) else { continue }
             let rows = laneRows(lane)
-            let row = min(max(Int((y - top - clipRowInset) / max(clipRowHeight + clipRowSpacing, 1)), 0), max(rows.count - 1, 0))
+            let row = min(max(Int((y - top) / max(rowPitch(for: lane), 1)), 0), max(rows.count - 1, 0))
             guard rows.indices.contains(row),
                   let clip = rows[row].last(where: { $0.timing.startTime < time && $0.timing.endTime > time })
             else { return false }
@@ -138,56 +138,46 @@ extension EditorTimelineView {
     @ViewBuilder
     func timelineCutToolOverlay(width: CGFloat, duration: TimeInterval) -> some View {
         if isCutToolActive {
-            EditorTimelineCutToolLayer(
-                rulerHeight: timelineRulerHeight,
-                height: timelineCanvasHeight,
-                onCut: { point in cutTimeline(atDocumentPoint: point, width: width, duration: duration) }
-            )
-            .frame(width: width, height: timelineCanvasHeight)
+            // The ruler owns its own clicks and playhead drags in both tools.
+            // Keep even the blade's hover and cursor region below it.
+            EditorTimelineCutToolLayer { point in
+                cutTimeline(atDocumentPoint: point, width: width, duration: duration)
+            }
+            .frame(width: width, height: max(0, timelineCanvasHeight - timelineRulerHeight))
+            .offset(y: timelineRulerHeight)
             .zIndex(35)
         }
     }
 }
 
-/// Owns pointer input while cutting; draws the cut guide under the pointer.
 private struct EditorTimelineCutToolLayer: View {
-    let rulerHeight: CGFloat
-    let height: CGFloat
     let onCut: (CGPoint) -> Void
-    @State private var hoverPoint: CGPoint?
+    @State private var hoverX: CGFloat?
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            Color.clear
-                .contentShape(Rectangle())
-                .padding(.top, rulerHeight)
-            if let hoverPoint {
-                Rectangle()
-                    .fill(EditorTheme.accent)
-                    .frame(width: 1, height: max(height - rulerHeight, 0))
-                    .offset(x: hoverPoint.x - 0.5, y: rulerHeight)
-                    .allowsHitTesting(false)
+        Color.clear
+            .contentShape(Rectangle())
+            .overlay(alignment: .leading) {
+                if let hoverX {
+                    Rectangle()
+                        .fill(EditorTheme.accent)
+                        .frame(width: 1)
+                        .offset(x: hoverX - 0.5)
+                        .allowsHitTesting(false)
+                }
             }
-        }
-        .onContinuousHover(coordinateSpace: .local) { phase in
-            switch phase {
-            case let .active(point):
-                hoverPoint = point.y >= rulerHeight ? point : nil
-                if hoverPoint != nil { EditorTimelineScissorsCursor.cursor.set() }
-                else { NSCursor.arrow.set() }
-            case .ended:
-                hoverPoint = nil
-                NSCursor.arrow.set()
+            .onContinuousHover { phase in
+                switch phase {
+                case let .active(point): hoverX = point.x
+                case .ended: hoverX = nil
+                }
             }
-        }
-        .gesture(
-            SpatialTapGesture(coordinateSpace: .local).onEnded { event in
-                guard event.location.y >= rulerHeight else { return }
-                onCut(event.location)
-            }
-        )
-        .editorCursor(EditorTimelineScissorsCursor.cursor)
-        .accessibilityHidden(true)
+            .gesture(
+                SpatialTapGesture(coordinateSpace: .named(editorTimelineDocumentCoordinateSpace))
+                    .onEnded { onCut($0.location) }
+            )
+            .editorCursor(EditorTimelineScissorsCursor.cursor)
+            .accessibilityHidden(true)
     }
 }
 
@@ -196,61 +186,26 @@ private struct EditorTimelineCutToolLayer: View {
 extension EditorTimelineView {
     /// Group header in the label column: chevron, name and count.
     func laneGroupLabel(_ group: TimelinePostLane) -> some View {
-        let collapsed = isLaneGroupCollapsed(group)
-        let title = group == .effects ? "柔化与突出" : "画面叠加"
-        let count = laneGroupClips(group).count
-        return Button {
-            toggleLaneGroup(group)
-        } label: {
-            EditorTimelineGroupLabel(
-                title: title,
-                icon: group == .effects ? .regionBlur : .overlayStack,
-                count: count,
-                isCollapsed: collapsed,
-                labelsCollapsed: timelineLabelsCollapsed
-            )
-        }
-        .buttonStyle(.plain)
-        .frame(height: laneHeight(.groupHeader(group)))
-        .help(appLocalized(collapsed ? "展开这一组" : "折叠这一组"))
-        .accessibilityLabel(appLocalized(title))
-        .accessibilityValue(appLocalized(collapsed ? "已折叠" : "已展开"))
-        .contextMenu {
-            if group == .effects { clearLaneMenu(.effects) }
-        }
+        let hue = EditorTimelineHue.forLane(.groupHeader(group))
+        return EditorTimelineLaneLabel(title: group.title, symbol: group == .layers ? .stack : hue.glyph,
+                                       tint: hue.solid, collapsed: timelineLabelsCollapsed,
+                                       count: laneGroupClips(group).count,
+                                       fold: { toggleLaneGroup(group) }, folded: true)
+            .frame(height: laneHeight(.groupHeader(group)))
+            .contentShape(Rectangle())
+            .contextMenu {
+                if group == .effects { clearLaneMenu(.effects) }
+            }
     }
 
-    /// Group header row on the canvas: empty when open; folded, each clip is
-    /// a light band, so overlaps read darker.
     func laneGroupTimeline(_ group: TimelinePostLane, width: CGFloat, duration: TimeInterval) -> some View {
-        let collapsed = isLaneGroupCollapsed(group)
-        let hue: EditorTimelineHue = group == .effects ? .region : .overlay
-        let height = laneHeight(.groupHeader(group))
-        let range = EditorTimelineViewportPresentation.bufferedTimeRange(
-            documentWidth: width, duration: duration,
-            visibleRange: clampedTimelineVisibleDocumentRange(width: width)
-        )
-        return ZStack(alignment: .topLeading) {
-            if collapsed {
-                ForEach(laneGroupClips(group).filter {
-                    $0.timing.endTime >= range.lowerBound && $0.timing.startTime <= range.upperBound
-                }) { clip in
-                    let x = CGFloat(clip.timing.startTime / max(duration, 0.001)) * width
-                    let w = max(CGFloat(clip.timing.duration / max(duration, 0.001)) * width, 3)
-                    Capsule()
-                        .fill(hue.occupancy)
-                        .frame(width: w, height: 6)
-                        .offset(x: x, y: height / 2 - 3)
-                }
-            }
+        let bands = laneGroupClips(group).map {
+            EditorOverviewMarker(start: $0.timing.startTime / max(duration, 0.001),
+                                 end: $0.timing.endTime / max(duration, 0.001),
+                                 hue: .forKind($0.kind, isEffect: $0.isEffect))
         }
-        .frame(width: width, height: height, alignment: .topLeading)
-        .contentShape(Rectangle())
-        .gesture(timelineMarqueeGesture(width: width, duration: duration) { _ in
-            clearTimelineSelection()
-            toggleLaneGroup(group)
-        })
-        .allowsHitTesting(collapsed)
+        return foldedTimeline(bands, width: width, height: laneHeight(.groupHeader(group)),
+                              duration: duration, key: group.rawValue)
     }
 
     /// Label column side of the "还有 N 层 · 展开" row (left empty).
@@ -269,79 +224,6 @@ extension EditorTimelineView {
         .accessibilityLabel(String(format: appLocalized("还有 %lld 层 · 展开"), Int64(hidden)))
     }
 
-    /// Rows inside 柔化与突出: one number per 32-pt row, on the name column,
-    /// matching 画面叠加's layer numbers.
-    func effectsRowNumbersLabel(_ lane: TimelineLane) -> some View {
-        let count = max(laneRows(lane).count, 1)
-        return VStack(spacing: 0) {
-            ForEach(1...count, id: \.self) { number in
-                Text("\(number)")
-                    .font(.appUI(size: 11.5, design: .monospaced))
-                    .foregroundStyle(EditorTheme.tertiaryText)
-                    .padding(.leading, timelineLabelsCollapsed
-                        ? EditorTimelineLabelMetrics.collapsedInset + 4
-                        : EditorTimelineLabelMetrics.nameColumn)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: 32 * trackScale)
-            }
-        }
-        .frame(height: laneHeight(lane), alignment: .top)
-    }
-
-    /// Sub-layer label inside a group: just its number, indented.
-    func overlayLayerNumberLabel(_ lane: TimelineLane) -> some View {
-        let number = (upperLanes.filter { if case .layer = $0 { true } else { false } }.firstIndex(of: lane) ?? 0) + 1
-        return Text("\(number)")
-            .font(.appUI(size: 11.5, design: .monospaced))
-            .foregroundStyle(EditorTheme.tertiaryText)
-            .padding(.leading, timelineLabelsCollapsed
-                ? EditorTimelineLabelMetrics.collapsedInset + 4
-                : EditorTimelineLabelMetrics.nameColumn)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .frame(height: laneHeight(lane))
-    }
-}
-
-/// Group header row: the same grammar as a lane header, with a chevron in
-/// the icon slot that turns when the group folds.
-private struct EditorTimelineGroupLabel: View {
-    let title: String
-    let icon: AppLineIcon.Kind
-    let count: Int
-    let isCollapsed: Bool
-    let labelsCollapsed: Bool
-    @State private var hovered = false
-
-    /// timeline-lanes.html: the group's own icon in the icon slot, the
-    /// name, then a small fold mark beside the count (never in the icon
-    /// slot). Folding turns the mark −90° over 200 ms.
-    var body: some View {
-        HStack(spacing: EditorTimelineLabelMetrics.spacing) {
-            AppLineIcon(kind: icon, size: EditorTimelineLabelMetrics.icon)
-                .foregroundStyle(hovered ? EditorTheme.secondaryText : EditorTheme.tertiaryText)
-                .frame(width: EditorTimelineLabelMetrics.icon, height: EditorTimelineLabelMetrics.icon)
-            if !labelsCollapsed {
-                Text(appLocalized(title))
-                    .font(.appUI(size: 12.5))
-                    .foregroundStyle(hovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                AppLineIcon(kind: .chevronDown, size: 10)
-                    .foregroundStyle(EditorTheme.tertiaryText)
-                    .rotationEffect(.degrees(isCollapsed ? -90 : 0))
-                    .animation(.timingCurve(0.2, 0, 0, 1, duration: 0.2), value: isCollapsed)
-                if count > 0 {
-                    EditorTimelineLabelCount(count: count)
-                }
-            }
-        }
-        .padding(.leading, labelsCollapsed ? EditorTimelineLabelMetrics.collapsedInset : EditorTimelineLabelMetrics.inset)
-        .padding(.trailing, labelsCollapsed ? 0 : EditorTimelineLabelMetrics.inset)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .onHover { hovered = $0 }
-    }
 }
 
 private struct EditorTimelineMoreLayersLabel: View {
@@ -366,19 +248,30 @@ extension EditorTimelineView {
     /// both trim edges; raising a handle inside its clip cannot outrank it.
     @ViewBuilder
     func primarySeams(width: CGFloat, duration: TimeInterval) -> some View {
-        if primaryTrimDraft == nil, primaryReorderDraft == nil, draggedPrimarySegmentID == nil {
+        if gestureOwnership.primaryEdgeID == nil, primaryReorderDraft == nil, draggedPrimarySegmentID == nil {
             let visible = EditorTimelineViewportPresentation.bufferedTimeRange(
                 documentWidth: width, duration: duration,
                 visibleRange: clampedTimelineVisibleDocumentRange(width: width)
             )
-            ForEach(primarySegmentJunctions.filter { visible.contains($0.outputTime) }) { junction in
-                RoundedRectangle(cornerRadius: 1, style: .continuous)
-                    .fill(EditorTheme.panelSurface)
-                    .frame(width: 2, height: primaryVideoHeight)
-                    .offset(x: CGFloat(junction.outputTime / max(duration, 0.001)) * width - 1)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            let height = primaryVideoHeight
+            let pointsPerSecond = width / max(duration, 0.001)
+            let origin = CGFloat(visible.lowerBound) * pointsPerSecond - 1
+            let span = CGFloat(visible.upperBound - visible.lowerBound) * pointsPerSecond + 2
+            let junctions = primarySegmentJunctions
+            // A single bounded vector path keeps hundreds of cuts out of
+            // SwiftUI layout. The interaction layer still owns each seam.
+            Path { path in
+                for junction in junctions where visible.contains(junction.outputTime) {
+                    let x = CGFloat(junction.outputTime) * pointsPerSecond - origin - 1
+                    path.addRoundedRect(in: CGRect(x: x, y: 0, width: 2, height: height),
+                                        cornerSize: CGSize(width: 1, height: 1), style: .continuous)
+                }
             }
+            .fill(EditorTheme.panelSurface)
+            .frame(width: span, height: height)
+            .offset(x: origin)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 
@@ -423,7 +316,7 @@ extension EditorTimelineView {
             hoveredSeamID = nil
             return
         }
-        let point = CGPoint(x: viewportPoint.x + (timelineScrollView?.documentVisibleRect.minX ?? 0),
+        let point = CGPoint(x: viewportPoint.x + (timelineScrollView?.timelineVisibleMediaRect.minX ?? 0),
                             y: viewportPoint.y)
         let width = max(timelineContentWidth, 1), duration = max(timelineDuration, 0.001)
         let junctions = primarySegmentJunctions
@@ -487,5 +380,79 @@ extension View {
             }
             .allowsHitTesting(false)
         }
+    }
+}
+
+// MARK: - Folded tracks
+
+extension EditorTimelineView {
+    static let motionGroupKey = "lens"
+
+    var hasEffectsLane: Bool { showsOverlayTimeline && postLaneClipCount(.effects) > 0 }
+
+    /// A single zoom row in a simple edit should never disappear because
+    /// another project had several motion tracks folded together.
+    var firstFoldableMotionTrack: EditorTimelineTrackVisibility? {
+        let tracks: [EditorTimelineTrackVisibility] = [.zoom, .screenMotion, .cameraMotion]
+        let enabled = tracks.filter { visibleTracks.contains($0) }
+        return enabled.count > 1 || hasEffectsLane ? enabled.first : nil
+    }
+
+    var motionGroupFolded: Bool {
+        collapsedTimelineGroupsRaw.contains(Self.motionGroupKey) && firstFoldableMotionTrack != nil
+    }
+
+    var foldedMotionLabel: some View {
+        let edits = editorStore.project.timeline
+        let count = (visibleTracks.contains(.zoom) ? edits.zoomClips.count : 0)
+            + (visibleTracks.contains(.screenMotion) ? edits.screenMotionClips.count : 0)
+            + (visibleTracks.contains(.cameraMotion) ? edits.cameraMotionClips.count : 0)
+            + (hasEffectsLane ? edits.mosaicClips.count : 0)
+        return EditorTimelineLaneLabel(title: "运镜与效果", symbol: .motion, tint: EditorTimelineHue.zoom.solid,
+                                       collapsed: timelineLabelsCollapsed, count: count,
+                                       fold: { toggleTrackGroup(key: Self.motionGroupKey) }, folded: true)
+            .frame(height: motionTimelineHeight)
+            .transition(.timelineLane)
+    }
+
+    func foldedMotionTimeline(width: CGFloat, duration: Double) -> some View {
+        let markers = derivedPresentationCache.overviewMarkers(for: editorStore,
+            segments: timelineMap?.segments ?? [], duration: duration)
+        let visible = visibleTracks
+        let bands = markers.filter {
+            switch $0.hue {
+            case .zoom: visible.contains(.zoom)
+            case .motion3D: visible.contains(.screenMotion)
+            case .cameraMotion: visible.contains(.cameraMotion)
+            case .region: !visible.intersection(.overlays).isEmpty
+            default: false
+            }
+        }
+        return foldedTimeline(bands, width: width, height: motionTimelineHeight,
+                              duration: duration, key: Self.motionGroupKey)
+    }
+
+    /// Bound the drawing surface to the viewport even at extreme magnification.
+    private func foldedTimeline(_ markers: [EditorOverviewMarker], width: CGFloat, height: CGFloat,
+                                duration: Double, key: String) -> some View {
+        let range = clampedTimelineVisibleDocumentRange(width: width)
+        let gap = recordingDropPreview.gap
+        return Canvas { context, _ in
+            for marker in markers {
+                let span = TimelineProjectedClip(start: marker.start * duration, end: marker.end * duration,
+                    scale: width / max(duration, 0.001), minimum: 3, gap: gap)
+                guard span.x <= range.upperBound, span.x + span.width >= range.lowerBound else { continue }
+                let rect = CGRect(x: span.x - range.lowerBound, y: height / 2 - 3,
+                                  width: span.width, height: 6)
+                context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(marker.hue.occupancy))
+            }
+        }
+        .frame(width: max(1, range.upperBound - range.lowerBound), height: height)
+        .offset(x: range.lowerBound)
+        .frame(width: width, height: height, alignment: .leading)
+        .contentShape(Rectangle())
+        .gesture(timelineMarqueeGesture(width: width, duration: duration) { _ in
+            toggleTrackGroup(key: key)
+        })
     }
 }

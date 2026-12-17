@@ -7,8 +7,7 @@ import os
 // dogsc-mcp: a stdio MCP server that forwards tool calls to the open DogSC
 // editor's local bridge (EDT-054). It holds no project state itself.
 
-let infoURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-    .appendingPathComponent("DogSC/agent-bridge.json")
+let editorArguments = Array(CommandLine.arguments.dropFirst())
 
 let outputQueue = DispatchQueue(label: "cn.laogou.dogsc-mcp.stdout")
 let rpcGroup = DispatchGroup()
@@ -36,19 +35,18 @@ func send(_ object: [String: Any]) {
 }
 
 func startBridgeCall(requestID: Any, method: String, params: [String: Any]) {
-    let notOpenMessage = "DogSC 编辑器当前未打开项目，请先在 DogSC 中打开要编辑的项目再重试。(DogSC is not running with an open project.)"
-    guard let data = try? Data(contentsOf: infoURL),
-          let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let port = info["port"] as? Int, (1...65535).contains(port),
-          let token = info["token"] as? String, !token.isEmpty,
-          let url = URL(string: "http://127.0.0.1:\(port)/rpc") else {
+    let notOpenMessage = editorArguments.isEmpty
+        ? "DogSC 编辑器当前未连接项目。请用户在目标版本中确认项目，勿自行启动其他版本。"
+        : "发起本次对话的 DogSC 编辑器连接已失效。请停止操作并告知用户，勿启动其他版本、切换连接或直接写工程文件。"
+    guard let info = AgentBridgeEndpoint.resolve(arguments: editorArguments),
+          let url = URL(string: "http://127.0.0.1:\(info.port)/rpc") else {
         sendToolResult(id: requestID, method: method, result: nil, error: notOpenMessage)
         return
     }
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.timeoutInterval = 900
-    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    request.setValue("Bearer \(info.token)", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.httpBody = try? JSONSerialization.data(withJSONObject: ["method": method, "params": params])
 
@@ -82,7 +80,7 @@ func sendToolResult(id: Any, method: String, result: Any?, error: String?) {
     if let error {
         text = error
     } else if let result, JSONSerialization.isValidJSONObject(result),
-              let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
+              let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys, .withoutEscapingSlashes]) {
         text = String(decoding: data, as: UTF8.self)
     } else {
         text = result.map { "\($0)" } ?? "ok"
@@ -96,6 +94,9 @@ func sendToolResult(id: Any, method: String, result: Any?, error: String?) {
 /// The editing guide (the dogsc-editor skill) travels with the server, so
 /// clients without a skills folder still learn units, tools and file rules.
 let instructions: String? = {
+    // The in-app CLIs already received this exact guide in their briefing.
+    // External integrations still need the complete standalone instructions.
+    guard editorArguments.first != "--editor-session" else { return nil }
     let executable = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
     let skill = executable.deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Resources/Agent/DogSC-Skill.md")
@@ -112,6 +113,11 @@ func previewImages(method: String, result: Any?) -> [[String: Any]] {
     let paths: [String]
     let format: UTType
     switch method {
+    case "canvas.review":
+        // Already a bounded (at most 1008 px) JPEG. Avoid a second lossy pass.
+        guard let path = (result as? [String: Any])?["path"] as? String,
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return [] }
+        return [["type": "image", "mimeType": "image/jpeg", "data": data.base64EncodedString()]]
     case "canvas.snapshot":
         guard let path = (result as? [String: Any])?["path"] as? String else { return [] }
         paths = [path]

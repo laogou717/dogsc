@@ -6,11 +6,31 @@ import RecorderCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct LibraryPageActiveKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+private struct BinMotionSizeKey: EnvironmentKey {
+    static let defaultValue = CGSize(width: 320, height: 180)
+}
+
+extension EnvironmentValues {
+    fileprivate var binMotionSize: CGSize {
+        get { self[BinMotionSizeKey.self] }
+        set { self[BinMotionSizeKey.self] = newValue }
+    }
+
+    var libraryPageActive: Bool {
+        get { self[LibraryPageActiveKey.self] }
+        set { self[LibraryPageActiveKey.self] = newValue }
+    }
+}
+
 /// The left library keeps each page's scroll position and draft after its first visit.
 struct EditorLibraryPanel: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         MainActor.assumeIsolated {
-            lhs.editorStore === rhs.editorStore
+            lhs.editorStore === rhs.editorStore && lhs.mediaSession === rhs.mediaSession
         }
     }
     enum Page: String, CaseIterable, Identifiable {
@@ -37,13 +57,22 @@ struct EditorLibraryPanel: View, Equatable {
     static let pageKey = "editor.libraryPanel.page"
     static func remember(_ page: Page) { UserDefaults.standard.set(page.rawValue, forKey: pageKey) }
 
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
+    var mediaSession: EditorMediaSession?
     let onCollapse: () -> Void
     @AppStorage(EditorLibraryPanel.pageKey) private var pageRaw = Page.media.rawValue
     @State private var isDropTargeted = false
+    @State private var openFolderID: UUID?
     @State private var visitedPages: Set<Page> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
+
+    private var motionSize: CGSize {
+        let project = editorStore.project
+        let source = project.canvas.resolvedFixedAspectRatio == nil
+            ? mediaSession?.canvasSourceSize(for: project) : nil
+        return MediaThumbnailCache.motionSize(canvas: project.canvas, source: source)
+    }
 
     private var page: Page {
         // "文本" was this page's earlier stored name.
@@ -57,17 +86,18 @@ struct EditorLibraryPanel: View, Equatable {
             ZStack {
                 pageLayer(.media) {
                     VStack(spacing: 0) {
-                        GeometryReader { viewport in
-                            EditorMediaLibrary(editorStore: editorStore,
-                                               projectAssets: editorStore.project.timeline.mediaAssets,
-                                               recordingSources: editorStore.project.sources,
-                                               recordingSequence: editorStore.project.timeline.sourceSequence,
-                                               mediaRevealID: editorStore.mediaRevealID,
-                                               minimumHeight: max(viewport.size.height - 24, 0),
-                                               isActive: page == .media,
-                                               onImport: importFiles)
-                                .equatable()
-                        }
+                        EditorMediaLibrary(editorStore: editorStore,
+                                           projectAssets: editorStore.projectBinAssets,
+                                           projectFolders: editorStore.project.timeline.mediaFolders,
+                                           openFolderID: $openFolderID,
+                                           recordingSources: editorStore.project.sources,
+                                           recordingSequence: editorStore.project.timeline.sourceSequence,
+                                           mediaRevealID: editorStore.mediaRevealID,
+                                           isActive: page == .media,
+                                           importDrop: importDrop,
+                                           onImport: importFiles)
+                        .equatable()
+                        .environment(\.binMotionSize, motionSize)
                         .overlay(alignment: .bottom) { EditorLibraryRemovalNotice() }
                         if !editorStore.project.sources.isEmpty || !editorStore.previewProject.timeline.mediaAssets.isEmpty || !AssetLibrary.shared.entries.isEmpty {
                             EditorMediaBottomBar(editorStore: editorStore)
@@ -108,14 +138,8 @@ struct EditorLibraryPanel: View, Equatable {
         .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
             let toChat = page == .ai
             if !toChat {
-                return EditorMediaDrag.readAll(providers,
-                    onFailure: { editorStore.reportError?(appLocalized("无法读取拖入的素材，请重新拖入。")) }) { items in
-                    let urls = items.compactMap { item -> URL? in
-                        if case let .file(url) = item { return url }
-                        return nil
-                    }
-                    importIntoBin(urls)
-                }
+                let destination = page == .media ? openFolderID : nil
+                return importDrop(providers, destination: destination)
             }
             for provider in providers {
                 if provider.canLoadObject(ofClass: URL.self) {
@@ -147,6 +171,7 @@ struct EditorLibraryPanel: View, Equatable {
                 if active || visitedPages.contains(item) {
                     content()
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .environment(\.libraryPageActive, active)
                         .transition(.identity)
                         .onAppear { visitedPages.insert(item) }
                 }
@@ -204,10 +229,22 @@ struct EditorLibraryPanel: View, Equatable {
         .padding(.leading, 6)
         .padding(.trailing, 6)
         .frame(height: 40)
+        .background { Color.clear.contentShape(Rectangle()).onTapGesture { editorStore.clearWorkspaceSelection() } }
     }
 
-    private func importIntoBin(_ urls: [URL]) {
-        let assets = editorStore.importMediaAssets(urls)
+    private func importDrop(_ providers: [NSItemProvider], destination: UUID?) -> Bool {
+        return EditorMediaDrag.readAll(providers,
+            onFailure: { editorStore.reportError?(appLocalized("无法读取拖入的素材，请重新拖入。")) }) { items in
+            let urls = items.compactMap { item -> URL? in
+                if case let .file(url) = item { return url }
+                return nil
+            }
+            importIntoBin(urls, destination: destination)
+        }
+    }
+
+    private func importIntoBin(_ urls: [URL], destination: UUID?) {
+        let assets = editorStore.importMediaAssets(urls, into: destination)
         pageRaw = Page.media.rawValue
         if let asset = assets.first {
             UserDefaults.standard.set("project", forKey: "editor.mediaLibrary.scope")
@@ -224,11 +261,12 @@ struct EditorLibraryPanel: View, Equatable {
             EditorMenuBridge.shared.importRecordingRequest.send()
             return
         }
+        let destination = openFolderID
         EditorImportFilePicker.choose(
             directory: ProjectFiles.package?.deletingLastPathComponent() ?? ProjectStore.savedProjectsFolder,
             extensions: EditorMediaLibrary.extensions
         ) { urls in
-            importIntoBin(urls)
+            importIntoBin(urls, destination: destination)
         }
     }
 }
@@ -275,18 +313,20 @@ struct EditorMediaLibrary: View, Equatable {
     /// `==`), never on every frame of a timeline or canvas drag.
     let editorStore: EditorStore
     let projectAssets: [MediaAsset]
+    let projectFolders: MediaFolderIndex
+    @Binding var openFolderID: UUID?
     let recordingSources: [RecordingSource]
     let recordingSequence: SourceSequence
     let mediaRevealID: UUID?
-    var minimumHeight: CGFloat = 0
     var isActive = true
+    let importDrop: ([NSItemProvider], UUID?) -> Bool
     let onImport: () -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.editorStore === rhs.editorStore
             && lhs.projectAssets == rhs.projectAssets && lhs.recordingSources == rhs.recordingSources
             && lhs.recordingSequence == rhs.recordingSequence && lhs.mediaRevealID == rhs.mediaRevealID
-            && lhs.minimumHeight == rhs.minimumHeight
+            && lhs.projectFolders == rhs.projectFolders
             && lhs.isActive == rhs.isActive
     }
     @AppStorage("editor.mediaLibrary.filter") private var filterRaw = ""
@@ -295,9 +335,13 @@ struct EditorMediaLibrary: View, Equatable {
     @AppStorage("editor.mediaLibrary.tileWidth") private var tileWidth = 120.0
     /// Measured width of the grid, so the tiles can shrink with the panel.
     @State private var gridWidth: CGFloat = 0
+    @State private var filterViewportWidth: CGFloat = 0
     /// Narrower than this a card has no room for a legible name.
     private static let minimumTileWidth: CGFloat = 64
-    @State private var mediaSelection = EditorMediaSelection()
+    @State private var backTarget = false
+    @State private var folderMotion = InspectorMotion()
+    @State private var editingFolderID: UUID?
+    private var mediaSelection: EditorMediaSelection { editorStore.mediaSelection }
     private var selection: Set<UUID> {
         get { mediaSelection.ids }
         nonmutating set { mediaSelection.ids = newValue }
@@ -311,6 +355,7 @@ struct EditorMediaLibrary: View, Equatable {
     @State private var marquee = EditorMediaMarquee()
     @State private var tapTracker = EditorMediaTapTracker()
     @FocusState private var focused: Bool
+    @FocusState private var searchFocused: Bool
     @ObservedObject private var audition = MediaAudition.shared
     @ObservedObject private var library = AssetLibrary.shared
     /// Written, never read for drawing: the monitor's own overlay observes it.
@@ -321,22 +366,42 @@ struct EditorMediaLibrary: View, Equatable {
         let scope: Scope
         let filter: String
         let list: Bool
+        let folder: UUID?
     }
     @Namespace private var selectionSpace
 
-    private var filter: MediaAssetKind? { MediaAssetKind(rawValue: filterRaw) }
+    @Namespace private var categorySelection
+    private var folderIndex: MediaFolderIndex {
+        scope == .project ? projectFolders : library.favoriteFolders
+    }
+    private var currentFolder: MediaFolderIndex.Folder? { folderIndex.folder(openFolderID) }
+    private var folderView: MediaFolderView {
+        MediaFolderView(index: folderIndex, current: currentFolder, filter: filterRaw, query: searchText)
+    }
+    private var resultsMode: ResultsMode {
+        .init(scope: scope, filter: filterRaw, list: showsList, folder: currentFolder?.id)
+    }
+    private var emptyProject: Bool { scope == .project && allAssets.isEmpty && recordingSources.isEmpty && projectFolders.folders.isEmpty }
+    private var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var scope: Scope { Scope(rawValue: scopeRaw) ?? .project }
     private var allAssets: [MediaAsset] { projectAssets }
 
     /// Library entries shown with the same tiles as project assets.
     private var recordings: [RecordingSource] {
         guard scope == .project, filterRaw.isEmpty || filterRaw == "recording" else { return [] }
-        return recordingSources.filter { query.isEmpty || RecordingSourcePresentation.name($0.id, in: editorStore.project).localizedCaseInsensitiveContains(query) }
+        let text = searchText
+        let view = folderView
+        return recordingSources.filter {
+            view.includes($0.id) && (text.isEmpty ||
+                RecordingSourcePresentation.name($0.id, in: editorStore.project).localizedCaseInsensitiveContains(text))
+        }
     }
 
     private var assets: [MediaAsset] {
-        presentationCache.assets(project: projectAssets, library: library.entries,
+        let view = folderView
+        let result = presentationCache.assets(project: projectAssets, library: library.entries,
             scope: scope.rawValue, filter: filterRaw, query: query)
+        return view.index.folders.isEmpty ? result : result.filter { view.includes($0.id) }
     }
 
     private var visibleRevealID: UUID? {
@@ -347,12 +412,83 @@ struct EditorMediaLibrary: View, Equatable {
     static let extensions = ["mov", "mp4", "m4v", "png", "jpg", "jpeg", "heic", "gif", "webp", "tiff",
                              "mp3", "m4a", "wav", "aiff", "aif", "aac", "caf", "flac", "html", "dmhtml", "dogscproject"]
 
+    private enum ScrollTarget { case top }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 9) {
+                scopeBar
+                mediaTypeFilters
+                HStack(spacing: 6) {
+                    searchField
+                    Button { createFolder(items: []) } label: {
+                        Image(systemName: "folder.badge.plus").font(.system(size: 14))
+                            .foregroundStyle(EditorTheme.secondaryText)
+                            .frame(width: 28, height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 7))
+                    .help(appLocalized("新建文件夹"))
+                    .accessibilityLabel(appLocalized("新建文件夹"))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, currentFolder == nil ? 10 : 9)
+            .background { Color.clear.contentShape(Rectangle()).onTapGesture { editorStore.clearWorkspaceSelection() } }
+
+            VStack(spacing: 0) {
+                if let folder = currentFolder {
+                    folderHeader(folder)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                        .background { Color.clear.contentShape(Rectangle()).onTapGesture { editorStore.clearWorkspaceSelection() } }
+                }
+                GeometryReader { viewport in
+                    results(height: viewport.size.height)
+                        .modifier(MediaFolderResultFeedback(motion: folderMotion))
+                }
+            }
+            .modifier(MediaFolderBackGesture(
+                folderID: isActive && editingFolderID == nil ? currentFolder?.id : nil,
+                motion: folderMotion, back: leaveFolder
+            ))
+        }
+    }
+
+    private func results(height: CGFloat) -> some View {
         ScrollViewReader { proxy in
-            ScrollView { content.padding(12) }
+            ScrollView {
+                content(minimumHeight: max(height - 12, 0))
+                    .padding(.bottom, 12)
+                    .id(ScrollTarget.top)
+            }
                 .scrollIndicators(.never)
+                .onChange(of: editingFolderID) { _, id in
+                    guard let id, currentFolder == nil else { return }
+                    proxy.scrollTo(id, anchor: .center)
+                }
+                .onChange(of: resultsMode) { previous, next in
+                    guard mediaRevealID == nil,
+                          previous.scope != next.scope || previous.filter != next.filter || previous.folder != next.folder else { return }
+                    proxy.scrollTo(ScrollTarget.top, anchor: .top)
+                }
+                .onChange(of: searchText) { _, _ in
+                    if mediaRevealID == nil { proxy.scrollTo(ScrollTarget.top, anchor: .top) }
+                }
                 .onChange(of: mediaRevealID, initial: true) { _, id in
-                    if id != nil, !query.isEmpty { query = "" }
+                    guard let id else { return }
+                    query = ""
+                    openFolderID = projectFolders.location(of: id)
+                }
+                .onChange(of: currentFolder?.id) { _, id in
+                    if id == nil, mediaRevealID == nil { openFolderID = nil }
+                    if editorStore.mediaRevealID == nil { clearMediaSelection() }
+                }
+                .onChange(of: folderIndex) { _, _ in
+                    if folderIndex.folder(editingFolderID) == nil { editingFolderID = nil }
+                    let visible = Set(recordings.map(\.id) + assets.map(\.id))
+                    selection.formIntersection(visible)
+                    marquee.end()
                 }
                 .task(id: visibleRevealID) {
                     guard let id = visibleRevealID else { return }
@@ -365,6 +501,7 @@ struct EditorMediaLibrary: View, Equatable {
                     editorStore.mediaRevealID = nil
                 }
                 .onChange(of: scopeRaw) { _, _ in
+                    openFolderID = mediaRevealID.flatMap { projectFolders.location(of: $0) }
                     if editorStore.mediaRevealID == nil { clearMediaSelection() }
                     if scope == .library, filterRaw == "recording" { filterRaw = "" }
                 }
@@ -376,29 +513,35 @@ struct EditorMediaLibrary: View, Equatable {
         }
     }
 
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            scopeBar
-            mediaTypeFilters
-            if scope == .project, allAssets.isEmpty && recordingSources.isEmpty {
-                emptyImport
+    private func content(minimumHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if emptyProject {
+                emptyImport.contextMenu { blankAreaMenu }
             } else {
-                searchField
-                // Keep the live grid, item IDs and hit frames intact. Only the
-                // result surface brightens, never each thumbnail or search edit.
-                let mode = ResultsMode(scope: scope, filter: filterRaw, list: showsList)
-                mediaItems
-                    .appContentReveal(on: mode)
+                // Move one live results surface. No retiring grid, duplicate
+                // thumbnail tasks or per-item animations during filter changes.
+                VStack(alignment: .leading, spacing: 0) { mediaItems }
+                    .keyframeAnimator(initialValue: 1.0, trigger: resultsMode) { grid, phase in
+                        grid.opacity(0.32 + 0.68 * phase).offset(y: 7 * (1 - phase))
+                    } keyframes: { _ in
+                        MoveKeyframe(reduceMotion ? 1.0 : 0.0)
+                        CubicKeyframe(1.0, duration: 0.19)
+                    }
                     .background(GeometryReader { geometry in
                         Color.clear.preference(key: EditorMediaContentTop.self,
                             value: geometry.frame(in: .named(selectionSpace)).minY)
                     })
             }
         }
+        // Padding belongs to the drag surface, never to a card's hit area.
+        .padding(.horizontal, MediaBinSpacing.edge)
+        .padding(.top, 4)
+        .padding(.bottom, 24)
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .topLeading)
         .background {
             Color.clear.contentShape(Rectangle())
                 .gesture(marqueeGesture)
+                .contextMenu { EditorDeferredMenuContent { blankAreaMenu } }
                 .simultaneousGesture(SpatialTapGesture(count: 2, coordinateSpace: .named(selectionSpace)).onEnded { tap in
                     if tap.location.y >= geometryBox.contentTop { onImport() }
                 })
@@ -432,7 +575,10 @@ struct EditorMediaLibrary: View, Equatable {
         }
         .onKeyPress(.escape) {
             guard isActive else { return .ignored }
-            clearMediaSelection(); return .handled
+            if editingFolderID != nil { editingFolderID = nil }
+            else if selection.isEmpty, currentFolder != nil { leaveFolder() }
+            else { clearMediaSelection() }
+            return .handled
         }
         // I and O mark the preview, as everywhere else in editing. Only while
         // the bin itself holds the keyboard, so they stay typable in search.
@@ -445,17 +591,35 @@ struct EditorMediaLibrary: View, Equatable {
             monitor.playback.markOutHere(); return .handled
         }
         .onChange(of: focused) { _, value in editorStore.mediaLibraryHasKeyboardFocus = value }
+        .onChange(of: selection.isEmpty) { _, empty in
+            if empty {
+                tapTracker.reset()
+                if !editorStore.mediaLibraryHasKeyboardFocus { focused = false }
+            }
+        }
         .onChange(of: isActive) { _, value in
-            if !value { focused = false; editorStore.mediaLibraryHasKeyboardFocus = false; marquee.end() }
+            if !value {
+                searchFocused = false
+                focused = false
+                editorStore.mediaLibraryHasKeyboardFocus = false
+                marquee.end()
+                audition.stop()
+                monitor.returnToProgramme()
+            }
         }
         .onDisappear { editorStore.mediaLibraryHasKeyboardFocus = false; marquee.end(); monitor.returnToProgramme() }
         .onAppear { library.reloadInBackground() }
     }
 
     @ViewBuilder private var mediaItems: some View {
-        if assets.isEmpty && recordings.isEmpty { emptyResult }
-        else if showsList {
-            LazyVStack(spacing: 10) {
+        let folders = folderView.visibleFolders
+        if !folders.isEmpty {
+            folderRows(folders).padding(.bottom, MediaBinSpacing.rows)
+        }
+        if assets.isEmpty && recordings.isEmpty {
+            if folders.isEmpty { emptyResult.allowsHitTesting(false) }
+        } else if showsList {
+            LazyVStack(spacing: MediaBinSpacing.list) {
                 recordingCards
                 ForEach(assets) { row($0).background(itemFrame($0.id)) }
             }
@@ -469,7 +633,7 @@ struct EditorMediaLibrary: View, Equatable {
                 : tileWidth
             LazyVGrid(columns: [GridItem(.adaptive(minimum: columnMinimum,
                                                   maximum: max(columnMinimum, tileWidth * 1.6)),
-                                         spacing: 8)], spacing: 10) {
+                                         spacing: MediaBinSpacing.columns)], spacing: MediaBinSpacing.rows) {
                 recordingCards
                 ForEach(assets) { tile($0).background(itemFrame($0.id)) }
                 if scope == .project, filterRaw == "recording" { addRecordingCard }
@@ -500,11 +664,11 @@ struct EditorMediaLibrary: View, Equatable {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(selectionSpace))
             .onChanged { drag in
                 let frames = geometryBox.itemFrames
-                guard drag.startLocation.y >= geometryBox.contentTop,
-                      !frames.values.contains(where: { $0.contains(drag.startLocation) }) else { return }
+                guard isActive, marquee.isActive || !frames.values.contains(where: { $0.contains(drag.startLocation) }) else { return }
                 guard marquee.isActive || hypot(drag.translation.width, drag.translation.height) > 3 else { return }
                 if !marquee.isActive {
                     let flags = NSEvent.modifierFlags
+                    monitor.returnToProgramme()
                     marquee.begin(at: drag.startLocation,
                         base: flags.contains(.shift) || flags.contains(.command) ? selection : [], frames: frames)
                     editorStore.mediaRevealID = nil
@@ -515,9 +679,10 @@ struct EditorMediaLibrary: View, Equatable {
             }
             .onEnded { drag in
                 defer { marquee.end() }
-                guard drag.startLocation.y >= geometryBox.contentTop else { return }
+                guard isActive else { return }
                 if !marquee.isActive, !geometryBox.itemFrames.values.contains(where: { $0.contains(drag.startLocation) }) {
-                    clearMediaSelection(); focused = true
+                    editorStore.clearWorkspaceSelection()
+                    focused = false
                 }
             }
     }
@@ -532,10 +697,14 @@ struct EditorMediaLibrary: View, Equatable {
                 knownDuration: durations[source.id],
                 selected: selection.contains(source.id),
                 isFocused: editorStore.mediaLibraryHasKeyboardFocus,
-                select: { selectMedia(source.id); previewRecording(source) },
+                select: {
+                    selectMedia(source.id)
+                    if selection == [source.id] { previewRecording(source) } else { monitor.returnToProgramme() }
+                },
                 favorite: library.isFavorite(RecordingSourcePresentation.url(source)?.path ?? ""),
                 toggleFavorite: { toggleRecordingFavorite(source) },
                 actionWidth: tileWidth - 8,
+                showsList: showsList,
                 insert: { insertRecording(source.id) })
                 .contextMenu { EditorDeferredMenuContent { recordingMenu(source) } }
                 .id(source.id)
@@ -546,6 +715,8 @@ struct EditorMediaLibrary: View, Equatable {
     @ViewBuilder
     private func recordingMenu(_ source: RecordingSource) -> some View {
         let targets = mediaSelection.targets(for: source.id)
+        organizeMenu(targets)
+        Divider()
         Button(appLocalized("插入到主轨")) { insertRecording(source.id) }
         Button(appLocalized(library.isFavorite(RecordingSourcePresentation.url(source)?.path ?? "") ? "取消收藏" : "收藏")) {
             toggleRecordingFavorite(source)
@@ -586,17 +757,19 @@ struct EditorMediaLibrary: View, Equatable {
                 mediaTypeChip("audio", "音频")
                 mediaTypeChip("animation", "动效")
             }
-            .animation(reduceMotion ? nil : SpringMotion.panel, value: scope)
-            .appSelectionIndicator(filterRaw) {
-                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(RecordingDesign.fill2)
-            }
+            .frame(minWidth: filterViewportWidth, alignment: .leading)
+            .background { Color.clear.contentShape(Rectangle()).onTapGesture { editorStore.clearWorkspaceSelection() } }
+            .animation(reduceMotion ? nil : AppPageMotion.animation, value: scope)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: filterRaw)
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { filterViewportWidth = $0 }
     }
     private func mediaTypeChip(_ raw: String, _ title: String) -> some View {
-        LibraryFilterChip(title: appLocalized(title), selected: filterRaw == raw) {
-            filterRaw = raw
+        LibraryFilterChip(title: appLocalized(title), selected: filterRaw == raw,
+                          selection: categorySelection) {
+            if filterRaw != raw { filterRaw = raw }
         }
     }
 
@@ -605,7 +778,7 @@ struct EditorMediaLibrary: View, Equatable {
     /// 本项目 / 素材库: a quiet two-way switch.
     private var scopeBar: some View {
         HStack(spacing: 2) {
-            scopeButton(.project, "本项目", count: allAssets.count)
+            scopeButton(.project, "本项目", count: allAssets.count + recordingSources.count)
             scopeButton(.library, "素材库", count: library.entries.count(where: \.favorite))
         }
         .appSelectionIndicator(scope) {
@@ -633,6 +806,13 @@ struct EditorMediaLibrary: View, Equatable {
         HStack(spacing: 6) {
             AppLineIcon(kind: .search, size: 12).foregroundStyle(EditorTheme.tertiaryText)
             TextField(appLocalized("搜索素材"), text: Binding(get: { query }, set: { query = $0; clearMediaSelection() })).textFieldStyle(.plain).font(.appUI(size: 13))
+                .focused($searchFocused)
+            if !filterRaw.isEmpty || !searchText.isEmpty || currentFolder != nil {
+                Text("\(assets.count + recordings.count)")
+                    .font(.appUI(size: 11).monospacedDigit())
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .fixedSize()
+            }
             if scope == .library {
                 Button { NSWorkspace.shared.activateFileViewerSelecting([library.folder]) } label: {
                     AppLineIcon(kind: .folder, size: 13).frame(width: 24, height: 24)
@@ -656,7 +836,9 @@ struct EditorMediaLibrary: View, Equatable {
     private var emptyResult: some View {
         let message: String = if !query.trimmingCharacters(in: .whitespaces).isEmpty {
             "没有找到相关素材"
-        } else if scope == .library {
+        } else if currentFolder != nil && filterRaw.isEmpty {
+            "文件夹为空，可从素材右键菜单移入"
+        } else if scope == .library && !library.entries.contains(where: \.favorite) {
             "点素材上的星标收藏，所有项目都能在这里找到它"
         } else {
             "这一类还没有素材"
@@ -678,7 +860,7 @@ struct EditorMediaLibrary: View, Equatable {
                 Text(appLocalized("导入素材"))
                     .font(.appUI(size: 14, weight: .semibold))
                     .foregroundStyle(EditorTheme.primaryText)
-                Text(appLocalized("点击选择，或把视频、图片、音频、Rive 文件拖到这里"))
+                Text(appLocalized("点击选择，或把视频、图片、音频、HTML 动效拖到这里"))
                     .font(.appUI(size: 12))
                     .foregroundStyle(EditorTheme.secondaryText)
                     .multilineTextAlignment(.center)
@@ -698,6 +880,192 @@ struct EditorMediaLibrary: View, Equatable {
         .buttonStyle(.plain)
     }
 
+    // MARK: Folder navigation and organization
+
+    private func navigate(to id: UUID?) {
+        query = ""
+        filterRaw = ""
+        showFolder(id)
+    }
+
+    private func leaveFolder() {
+        // Returning only widens the current search or category to the root.
+        showFolder(nil)
+    }
+
+    private func showFolder(_ id: UUID?) {
+        clearMediaSelection()
+        audition.stop()
+        openFolderID = id
+        focused = true
+    }
+
+    private func folderHeader(_ folder: MediaFolderIndex.Folder) -> some View {
+        HStack(spacing: 6) {
+            Button(action: leaveFolder) {
+                MediaFolderBackIndicator(motion: folderMotion)
+            }
+            .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 6))
+            .help(appLocalized("返回上一级"))
+            .accessibilityLabel(appLocalized("返回上一级"))
+            .onDrop(of: [EditorMediaDrag.mediaType, EditorMediaDrag.recordingType], isTargeted: $backTarget) {
+                receive($0, destination: nil)
+            }
+            HStack(spacing: 6) {
+                Image(systemName: "folder.fill").foregroundStyle(EditorTheme.accent)
+                if editingFolderID == folder.id {
+                    FolderNameField(folder: folder) { finishRename(folder, name: $0) }
+                } else {
+                    Text(folder.name).lineLimit(1).truncationMode(.middle)
+                        .font(.appUI(size: 13, weight: .semibold))
+                }
+                Spacer(minLength: 0)
+            }
+            .overlay {
+                if editingFolderID == nil {
+                    InspectorDragSpace(motion: folderMotion)
+                        .onTapGesture { editorStore.clearWorkspaceSelection() }
+                }
+            }
+            Menu { folderMenu(folder) } label: {
+                Image(systemName: "ellipsis").frame(width: 24, height: 24)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel(appLocalized("文件夹选项"))
+        }
+        .foregroundStyle(EditorTheme.primaryText)
+        .background(RoundedRectangle(cornerRadius: 6).fill(backTarget ? EditorTheme.selectionWash : .clear))
+        .transition(.opacity)
+    }
+
+    private func folderRows(_ folders: [MediaFolderIndex.Folder]) -> some View {
+        let columns = showsList ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 142), spacing: 12)]
+        let counts = folderIndex.counts
+        return LazyVGrid(columns: columns, spacing: 12) {
+            ForEach(folders) { folder in
+                MediaFolderTile(folder: folder, count: counts[folder.id, default: 0],
+                                acceptsFiles: scope == .project,
+                                editingFolderID: $editingFolderID,
+                                finishRename: { finishRename(folder, name: $0) },
+                                open: { navigate(to: folder.id) },
+                                drop: { receive($0, destination: folder.id) })
+                    .contextMenu { EditorDeferredMenuContent { folderMenu(folder) } }
+                    .id(folder.id)
+            }
+        }
+    }
+
+    @ViewBuilder private var blankAreaMenu: some View {
+        Button(appLocalized("新建文件夹")) { createFolder(items: []) }
+        if !selection.isEmpty { organizeMenu(selection) }
+        if let currentFolder {
+            Divider()
+            Button(appLocalized("返回上一级"), action: leaveFolder)
+            folderMenu(currentFolder)
+        }
+    }
+
+    @ViewBuilder private func folderMenu(_ folder: MediaFolderIndex.Folder) -> some View {
+        if currentFolder == nil {
+            Button(appLocalized("打开文件夹")) { navigate(to: folder.id) }
+            if !selection.isEmpty {
+                Button(appLocalized("将所选素材移到这里")) { move(selection, to: folder.id) }
+            }
+        }
+        Button(appLocalized("重命名文件夹")) { editingFolderID = folder.id }
+        Divider()
+        Button(appLocalized("解散文件夹并保留素材")) {
+            if editFolders("解散文件夹", { $0.dissolve(folder.id) }) { navigate(to: nil) }
+        }
+    }
+
+    @ViewBuilder private func organizeMenu(_ ids: Set<UUID>) -> some View {
+        let index = folderIndex
+        Button(String(format: appLocalized("用所选 %lld 项新建文件夹"), Int64(ids.count))) {
+            createFolder(items: ids)
+        }
+        if !index.folders.isEmpty {
+            Menu(appLocalized("移到文件夹")) {
+                ForEach(index.folders) { folder in
+                    Button(folder.name) { move(ids, to: folder.id) }
+                        .disabled(ids.allSatisfy { index.location(of: $0) == folder.id })
+                }
+            }
+            if ids.contains(where: { index.location(of: $0) != nil }) {
+                Button(appLocalized("移出文件夹")) { move(ids, to: nil) }
+            }
+        }
+    }
+
+    private func createFolder(items: Set<UUID>) {
+        var id: UUID?
+        guard editFolders("新建文件夹", { index in
+            id = index.create(appLocalized("未命名文件夹"), items: items, atStart: true)
+        }), let id else { return }
+        navigate(to: nil)
+        editingFolderID = id
+    }
+
+    private func finishRename(_ folder: MediaFolderIndex.Folder, name: String?) {
+        guard editingFolderID == folder.id else { return }
+        editingFolderID = nil
+        guard let name, folderIndex.folder(folder.id) != nil,
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name != folder.name else { return }
+        _ = editFolders("重命名文件夹") { $0.rename(folder.id, to: name) }
+    }
+
+    private func editFolders(_ action: String, _ change: (inout MediaFolderIndex) -> Void) -> Bool {
+        guard isActive else { return false }
+        do {
+            switch scope {
+            case .project:
+                var timeline = editorStore.project.timeline
+                change(&timeline.mediaFolders)
+                timeline.mediaFolders.retain(Set(timeline.mediaAssets.map(\.id) + editorStore.project.sources.map(\.id)))
+                try editorStore.replaceTimeline(with: timeline, actionName: action)
+            case .library:
+                var index = library.mediaFolders
+                change(&index)
+                index.retain(Set(library.entries.filter(\.favorite).map(\.id)))
+                try library.setMediaFolders(index)
+            }
+            return true
+        } catch {
+            editorStore.reportError?(appErrorDescription(error))
+            return false
+        }
+    }
+
+    private func move(_ ids: Set<UUID>, to destination: UUID?) {
+        guard !ids.isEmpty, editFolders("移动素材", { $0.move(ids, to: destination) }) else { return }
+        clearMediaSelection()
+        focused = true
+    }
+
+    /// Use the card's ordinary drag payload so drops on canvas and timeline
+    /// still place a single asset. Only a folder consumes the bin selection.
+    private func receive(_ providers: [NSItemProvider], destination: UUID?) -> Bool {
+        guard isActive else { return false }
+        if scope == .project, providers.contains(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) {
+            return importDrop(providers, destination)
+        }
+        defer { EditorMediaDrag.endLocalDrag() }
+        let origin = scope
+        let selected = selection
+        return EditorMediaDrag.read(providers) { item in
+            guard origin == scope, isActive else { return }
+            let id: UUID
+            switch (origin, item) {
+            case (.project, .asset(let value)), (.project, .recording(let value)): id = value
+            case (.library, .library(let path)):
+                guard let entry = library.entries.first(where: { $0.path == path && $0.favorite }) else { return }
+                id = entry.id
+            default: return
+            }
+            move(selected.contains(id) ? selected : [id], to: destination)
+        }
+    }
+
     // MARK: Items
 
     /// Absolute path of a tile (library entries are already absolute).
@@ -711,7 +1079,7 @@ struct EditorMediaLibrary: View, Equatable {
         scope == .library ? library.entries.first { $0.id == asset.id } : nil
     }
 
-    /// Copies a library item into this project's bin and places
+    /// Registers a library item in this project's bin and places
     /// it. Placing is a timeline edit, so the monitor goes back to the
     /// programme to show what just landed there — unless the viewer is
     /// pulling marked spans out of the file in the monitor, where the marks
@@ -760,7 +1128,9 @@ struct EditorMediaLibrary: View, Equatable {
     /// Single click selects and previews immediately (zero double-click timeout
     /// delay); a rapid second click on the same tile places it.
     private func handleMediaTap(_ asset: MediaAsset, missing: Bool) {
-        if tapTracker.registerTap(id: asset.id) {
+        let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+        if !selection.contains(asset.id) || !flags.intersection([.command, .shift, .control]).isEmpty { tapTracker.reset() }
+        if flags.intersection([.command, .shift, .control]).isEmpty, tapTracker.registerTap(id: asset.id) {
             if !missing { place(asset) }
         } else {
             tap(asset)
@@ -769,7 +1139,8 @@ struct EditorMediaLibrary: View, Equatable {
 
     private func tap(_ asset: MediaAsset) {
         selectMedia(asset.id)
-        if !isMissing(asset) { monitor.preview(asset, at: absolutePath(asset)) }
+        if selection == [asset.id], !isMissing(asset) { monitor.preview(asset, at: absolutePath(asset)) }
+        else { monitor.returnToProgramme() }
     }
 
     private func previewRecording(_ source: RecordingSource) {
@@ -779,14 +1150,13 @@ struct EditorMediaLibrary: View, Equatable {
 
     private func selectMedia(_ id: UUID) {
         focused = true
+        editorStore.mediaLibraryHasKeyboardFocus = true
         editorStore.mediaRevealID = nil
-        let flags = NSEvent.modifierFlags
+        let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
         if NSApp.currentEvent?.type == .rightMouseDown || NSApp.currentEvent?.type == .rightMouseUp || flags.contains(.control) {
             if !selection.contains(id) { selection = [id] }
-        } else if flags.contains(.command) || flags.contains(.shift) {
-            if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
         } else {
-            selection = [id]
+            mediaSelection.select(id, in: recordings.map(\.id) + assets.map(\.id), modifiers: flags)
         }
     }
 
@@ -799,7 +1169,7 @@ struct EditorMediaLibrary: View, Equatable {
                 EditorMediaThumbnail(selected: selected, isFocused: editorStore.mediaLibraryHasKeyboardFocus) {
                     ZStack {
                         MediaPreview(asset: asset,
-                                     isHovered: hovered && !missing)
+                                     isHovered: isActive && hovered && !missing)
                             .frame(maxWidth: .infinity)
                             .opacity(missing ? 0.35 : 1)
                         if missing {
@@ -861,7 +1231,7 @@ struct EditorMediaLibrary: View, Equatable {
         let favorite = library.isFavorite(absolutePath(asset))
         return EditorHoverStateContainer(animated: false) { hovered in
             HStack(spacing: 8) {
-                MediaPreview(asset: asset, isHovered: hovered && !missing)
+                MediaPreview(asset: asset, isHovered: isActive && hovered && !missing)
                     .frame(width: 52, height: 32)
                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                     .opacity(missing ? 0.35 : 1)
@@ -940,8 +1310,10 @@ struct EditorMediaLibrary: View, Equatable {
         }
         Divider()
         let targets = mediaSelection.targets(for: asset.id)
+        organizeMenu(targets)
+        Divider()
         let title = targets.count > 1 ? "移除所选素材"
-            : libraryEntry(asset).map { $0.ownedFiles.isEmpty ? "从素材库移除" : "移到废纸篓" } ?? "从素材箱移除"
+            : libraryEntry(asset).map { $0.kind == .video || $0.ownedFiles.isEmpty ? "从素材库移除" : "移到废纸篓" } ?? "从素材箱移除"
         Button(appLocalized(title), role: .destructive) {
             removeSelection(targets)
         }
@@ -976,24 +1348,13 @@ struct EditorMediaLibrary: View, Equatable {
         } else {
             let sourceIDs = Set(recordingSources.map(\.id)).intersection(selected)
             let assetIDs = Set(allAssets.map(\.id)).intersection(selected)
-            if sourceIDs.isEmpty { remove(assetIDs) }
-            else {
-                editorStore.removeProjectMedia(assets: assetIDs, recordings: sourceIDs) {
-                    selection.subtract(selected)
-                }
+            if let path = audition.playingPath, allAssets.contains(where: {
+                assetIDs.contains($0.id) && ProjectFiles.resolve($0.path) == path
+            }) { audition.stop() }
+            editorStore.removeProjectMedia(assets: assetIDs, recordings: sourceIDs) {
+                selection.subtract(selected)
             }
         }
-    }
-
-    /// Removing from the bin never touches the file or clips already placed.
-    private func remove(_ ids: Set<UUID>) {
-        guard !ids.isEmpty else { return }
-        monitor.returnToProgramme()
-        if let path = audition.playingPath, allAssets.contains(where: { ids.contains($0.id) && ProjectFiles.resolve($0.path) == path }) { audition.stop() }
-        withAnimation(.easeOut(duration: 0.18)) {
-            commitTimelineEdit(editorStore, action: "移除素材") { $0.mediaAssets.removeAll { ids.contains($0.id) } }
-        }
-        selection.subtract(ids)
     }
 
     /// Points the asset and every clip using its old path at the new file.
@@ -1089,6 +1450,7 @@ final class MediaAudition: ObservableObject {
     }
 
     func stop() {
+        guard player != nil || endObserver != nil || playingPath != nil else { return }
         player?.pause()
         player = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
@@ -1108,6 +1470,9 @@ private struct MediaPreview: View {
     @State private var skim: Double?
     @Environment(\.editorIsActive) private var editorIsActive
 
+    @Environment(\.binMotionSize) private var motionSize
+    private var previewKey: String { MediaThumbnailCache.key(for: asset, motionSize: motionSize) }
+
     init(asset: MediaAsset, isHovered: Bool) {
         var resolved = asset
         resolved.path = ProjectFiles.resolve(asset.path)
@@ -1116,8 +1481,7 @@ private struct MediaPreview: View {
     }
 
     var body: some View {
-        let resolvedStill = still ?? MediaThumbnailCache.shared.cachedThumbnail(for: asset)
-        let resolvedWaveform = waveform.isEmpty ? (MediaThumbnailCache.shared.cachedWaveform(for: asset) ?? []) : waveform
+        let resolvedStill = asset.kind == .audio ? nil : still ?? MediaThumbnailCache.shared.cachedThumbnail(for: asset, motionSize: motionSize)
         GeometryReader { proxy in
             ZStack {
                 background
@@ -1126,7 +1490,7 @@ private struct MediaPreview: View {
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .clipped()
                 } else if asset.kind == .audio {
-                    WaveformBars(samples: resolvedWaveform).padding(.horizontal, 8).padding(.vertical, 10)
+                    WaveformBars(samples: waveform.isEmpty ? (MediaThumbnailCache.shared.cachedWaveform(for: asset) ?? []) : waveform).padding(.horizontal, 8).padding(.vertical, 10)
                 }
                 if asset.kind == .video, let skim, isHovered {
                     Rectangle().fill(.white).frame(width: 1.5)
@@ -1138,29 +1502,38 @@ private struct MediaPreview: View {
             .onContinuousHover { phase in
                 guard asset.kind == .video else { return }
                 switch phase {
-                case let .active(point): skim = min(max(point.x / max(proxy.size.width, 1), 0), 1)
+                case let .active(point) where editorIsActive && isHovered:
+                    skim = min(max(point.x / max(proxy.size.width, 1), 0), 1)
+                case .active: break
                 case .ended: skim = nil; live = nil
                 }
             }
         }
-        .task(id: asset.path) {
+        .task(id: previewKey) {
             still = nil; live = nil; waveform = []
             let cache = MediaThumbnailCache.shared
             if asset.kind == .audio {
                 let values = await cache.waveform(for: asset)
                 if !Task.isCancelled { waveform = values }
             } else {
-                let result = await cache.thumbnail(for: asset)
+                let result = await cache.thumbnail(for: asset, motionSize: motionSize)
                 if !Task.isCancelled { still = result }
             }
+        }
+        .onChange(of: editorIsActive && isHovered) { _, active in
+            if !active { skim = nil; live = nil }
         }
         .task(id: skim.map { "\(asset.path)|\($0.isFinite ? Int($0 * 40) : 0)|\(editorIsActive)" }) {
             guard editorIsActive, asset.kind == .video, let skim else { return }
             let frame = await MediaThumbnailCache.shared.videoFrame(for: asset, fraction: skim)
             if !Task.isCancelled { live = frame }
         }
-        .task(id: isHovered && editorIsActive ? asset.path : nil) {
-            guard asset.kind == .animation, isHovered, editorIsActive else { live = nil; return }
+        .task(id: asset.kind == .animation && isHovered && editorIsActive ? previewKey : nil) {
+            guard asset.kind == .animation else { return }
+            live = nil
+            guard isHovered, editorIsActive else { return }
+            // Passing across a row or changing filters should not boot WebKit.
+            do { try await Task.sleep(for: .milliseconds(140)) } catch { return }
             await playMotion()
         }
     }
@@ -1184,7 +1557,7 @@ private struct MediaPreview: View {
             var scene = scene0
             scene.localTime = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
             if let image = await AnimationFrames.image(
-                for: scene, frameRate: 30, pixelSize: CGSize(width: 320, height: 200), projectURL: nil) {
+                for: scene, frameRate: 30, pixelSize: motionSize, projectURL: nil) {
                 let rendered = await Task.detached(priority: .userInitiated) {
                     MediaThumbnailCache.nsImage(from: image)
                 }.value
@@ -1271,8 +1644,26 @@ actor MediaThumbnailCache {
     private static let context = CIContext(options: [.cacheIntermediates: false])
     private static let videoDecodeGate = MediaThumbnailDecodeGate.shared
 
-    nonisolated func cachedThumbnail(for asset: MediaAsset) -> NSImage? {
-        images.object(forKey: ProjectFiles.resolve(asset.path) as NSString)?.image
+    /// WebKit lays the page out at the requested aspect before rasterizing it.
+    /// Fit that result in the tile instead of using the tile as a CSS viewport.
+    nonisolated static func motionSize(canvas: CanvasStyle, source: CGSize?) -> CGSize {
+        let crop = canvas.crop.clamped()
+        let adaptive = source.flatMap { size -> Double? in
+            guard size.width > 0, size.height > 0 else { return nil }
+            return size.width / size.height * crop.width / crop.height
+        }
+        let ratio = canvas.resolvedFixedAspectRatio ?? adaptive ?? 16.0 / 9
+        let width = min(320.0, 320 * ratio)
+        return CGSize(width: max(2, width.rounded()), height: max(2, (width / ratio).rounded()))
+    }
+
+    nonisolated static func key(for asset: MediaAsset, motionSize: CGSize) -> String {
+        let path = ProjectFiles.resolve(asset.path)
+        return asset.kind == .animation ? "\(path)\0\(Int(motionSize.width))x\(Int(motionSize.height))" : path
+    }
+
+    nonisolated func cachedThumbnail(for asset: MediaAsset, motionSize: CGSize = .init(width: 320, height: 180)) -> NSImage? {
+        images.object(forKey: Self.key(for: asset, motionSize: motionSize) as NSString)?.image
     }
 
     nonisolated func cachedRecordingThumbnail(for url: URL) -> NSImage? {
@@ -1316,14 +1707,49 @@ actor MediaThumbnailCache {
         return FrameAnimationScene(clip: clip, at: time)
     }
 
-    nonisolated static func nsImage(from image: CIImage) -> NSImage? {
-        guard let cg = context.createCGImage(image, from: image.extent) else { return nil }
+    nonisolated static func nsImage(from image: CIImage, motionPoster: Bool = false) -> NSImage? {
+        guard let frame = context.createCGImage(image, from: image.extent) else { return nil }
+        let cg = motionPoster ? posterDetail(frame) : frame
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 
-    func thumbnail(for asset: MediaAsset) async -> NSImage? {
+    /// An annotation can occupy one corner of an otherwise transparent page.
+    /// Inspect the small, already rendered still once, off the main thread.
+    /// Hover playback, the monitor and composition retain the original framing.
+    nonisolated static func posterDetail(_ frame: CGImage) -> CGImage {
+        let w = frame.width, h = frame.height
+        guard w <= 512, h <= 512, frame.bitsPerComponent == 8, frame.bitsPerPixel == 32,
+              let data = frame.dataProvider?.data, let bytes = CFDataGetBytePtr(data),
+              CFDataGetLength(data) >= frame.bytesPerRow * h else { return frame }
+        let alpha: Int
+        let little = frame.bitmapInfo.contains(.byteOrder32Little)
+        switch frame.alphaInfo {
+        case .first, .premultipliedFirst: alpha = little ? 3 : 0
+        case .last, .premultipliedLast: alpha = little ? 0 : 3
+        default: return frame
+        }
+        var left = w, top = h, right = -1, bottom = -1
+        for y in 0..<h {
+            let row = bytes + y * frame.bytesPerRow + alpha
+            for x in 0..<w where row[x * 4] > 3 {
+                left = min(left, x); top = min(top, y)
+                right = max(right, x); bottom = max(bottom, y)
+            }
+        }
+        let width = right - left + 1, height = bottom - top + 1
+        guard width >= 4, height >= 4, width * 2 <= w, height * 2 <= h else { return frame }
+        // Preserve a little breathing room and avoid magnifying tiny marks excessively.
+        let pad = CGFloat(max(4, max(width, height) / 8))
+        let content = CGRect(x: left, y: top, width: width, height: height)
+        let crop = content.insetBy(dx: -max(pad, (CGFloat(w) / 4 - content.width) / 2),
+                                   dy: -max(pad, (CGFloat(h) / 4 - content.height) / 2))
+            .integral.intersection(CGRect(x: 0, y: 0, width: w, height: h))
+        return frame.cropping(to: crop) ?? frame
+    }
+
+    func thumbnail(for asset: MediaAsset, motionSize: CGSize = .init(width: 320, height: 180)) async -> NSImage? {
         let url = ProjectFiles.url(asset.path)
-        let cacheKey = url.path as NSString
+        let cacheKey = Self.key(for: asset, motionSize: motionSize) as NSString
         let version = MediaFileRevision.key(url)
         if let cached = images.object(forKey: cacheKey), cached.version == version { return cached.image }
         var asset = asset
@@ -1346,9 +1772,9 @@ actor MediaThumbnailCache {
         case .animation:
             let scene = Self.motionScene(for: asset, at: 1)
             if let image = await AnimationFrames.image(
-                for: scene, frameRate: 30, pixelSize: CGSize(width: 320, height: 200), projectURL: nil) {
+                for: scene, frameRate: 30, pixelSize: motionSize, projectURL: nil) {
                 result = await Task.detached(priority: .utility) {
-                    Self.nsImage(from: image)
+                    Self.nsImage(from: image, motionPoster: true)
                 }.value
             }
         case .audio:
@@ -1409,22 +1835,25 @@ actor MediaThumbnailCache {
 
 extension EditorStore {
     func removeUnusedMedia() {
-        let used = project.timeline.usedMediaPaths
-        var timeline = project.timeline
-        timeline.mediaAssets.removeAll { !used.contains($0.path) }
-        do { try replaceTimeline(with: timeline, actionName: "移除未使用的素材") }
-        catch { reportError?(appErrorDescription(error)) }
+        removeBinAssets(keeping: project.usedBinAssetIDs, action: "移除未使用的素材")
     }
 
     func removeAllMedia() {
-        commitTimelineEdit(self, action: "移除素材") { $0.mediaAssets.removeAll() }
+        removeBinAssets(keeping: [], action: "移除素材")
+    }
+
+    private func removeBinAssets(keeping ids: Set<UUID>, action: String) {
+        let keep = ids.union(hiddenRecordingAssetIDs)
+        var timeline = project.timeline
+        timeline.mediaAssets.removeAll { !keep.contains($0.id) }
+        do { try replaceTimeline(with: timeline, actionName: action) }
+        catch { reportError?(appErrorDescription(error)) }
     }
 }
 
 /// Filter, tile size and view mode, pinned to the bottom of the media page.
 struct EditorMediaBottomBar: View {
     let editorStore: EditorStore
-    @AppStorage("editor.mediaLibrary.filter") private var filterRaw = ""
     @AppStorage("editor.mediaLibrary.list") private var showsList = false
     @AppStorage("editor.mediaLibrary.tileWidth") private var tileWidth = 120.0
 
@@ -1439,7 +1868,7 @@ struct EditorMediaBottomBar: View {
                 RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
                     .fill(EditorTheme.selectionWash)
             }
-            EditorActionMenu(title: "素材箱", items: [
+            EditorActionMenu(title: "素材箱", items: legacyRecordingMenu + [
                 .action("放大缩略图", isEnabled: !showsList && tileWidth < 200) { tileWidth = min(tileWidth + 30, 200) },
                 .action("缩小缩略图", isEnabled: !showsList && tileWidth > 80) { tileWidth = max(tileWidth - 30, 80) },
                 .separator,
@@ -1458,8 +1887,24 @@ struct EditorMediaBottomBar: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 40)
-        .background(EditorTheme.panelSurface)
+        .background { EditorTheme.panelSurface.onTapGesture { editorStore.clearWorkspaceSelection() } }
         .overlay(alignment: .top) { Rectangle().fill(EditorTheme.hairline).frame(height: 1) }
+    }
+
+    private var legacyRecordingMenu: [RecorderMenuItem] {
+        let legacy = editorStore.project.legacyRecordingAssetIDs
+        guard !legacy.isEmpty else { return [] }
+        let selection = editorStore.mediaSelection
+        return [
+            .action(String(format: appLocalized("显示旧录制附带的素材（%ld）"), legacy.count),
+                    isOn: selection.showsLegacyRecordingAssets) {
+                selection.showsLegacyRecordingAssets.toggle()
+                if !selection.showsLegacyRecordingAssets {
+                    selection.ids.subtract(legacy)
+                }
+            },
+            .separator
+        ]
     }
 
     private func openFolder(_ url: URL) {
@@ -1568,6 +2013,7 @@ private struct LibraryTabButton: View {
 private struct LibraryFilterChip: View {
     let title: String
     let selected: Bool
+    let selection: Namespace.ID
     let action: () -> Void
     @State private var hovered = false
 
@@ -1586,7 +2032,15 @@ private struct LibraryFilterChip: View {
                 .fixedSize()
         }
         .buttonStyle(.plain)
-        .appSelectionAnchor(selected)
+        .background {
+            if selected {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(RecordingDesign.fill2)
+                    .matchedGeometryEffect(id: "category", in: selection)
+                    .transition(.identity)
+                    .allowsHitTesting(false)
+            }
+        }
         .accessibilityAddTraits(selected ? .isSelected : [])
         .onHover { hovered = $0 }
         .animation(SpringMotion.micro, value: hovered)
@@ -1669,6 +2123,8 @@ private final class EditorMediaGeometryBox {
 private final class EditorMediaTapTracker {
     private var lastID: UUID?
     private var lastTime: TimeInterval = 0
+
+    func reset() { lastID = nil }
 
     func registerTap(id: UUID) -> Bool {
         let now = ProcessInfo.processInfo.systemUptime

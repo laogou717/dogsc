@@ -10,8 +10,9 @@ struct EditorTimelineFilmstrip: View {
     let sourceID: UUID
     let sourceStart: TimeInterval
     let sourceDuration: TimeInterval
-    let visibleRange: ClosedRange<CGFloat>
-    let priorityRange: ClosedRange<CGFloat>
+    // nil covers the entire clip at its current layout width.
+    let visibleRange: ClosedRange<CGFloat>?
+    let priorityRange: ClosedRange<CGFloat>?
     let isEnabled: Bool
     @Environment(\.editorIsActive) private var isEditorActive
     @State private var frameSource: SourceIdentity?
@@ -51,7 +52,7 @@ struct EditorTimelineFilmstrip: View {
 
     private var sourceIdentity: SourceIdentity? {
         guard let prepared = mediaSession.prepared, let input = prepared.request.screenInput(for: sourceID) else { return nil }
-        return SourceIdentity(input: input, timeOffset: prepared.plan.sourceTimeOffsets[sourceID] ?? 0)
+        return SourceIdentity(input: input, timeOffset: prepared.plan.sources[sourceID]?.videoRange.start ?? 0)
     }
 
     var body: some View {
@@ -109,9 +110,10 @@ struct EditorTimelineFilmstrip: View {
 
     private func visibleTiles(size: CGSize) -> [Tile] {
         guard size.width.isFinite, size.width > 0, size.height.isFinite, size.height > 0,
-              sourceStart.isFinite, sourceDuration.isFinite, sourceDuration > 0,
-              visibleRange.upperBound > 0, visibleRange.lowerBound < size.width
+              sourceStart.isFinite, sourceDuration.isFinite, sourceDuration > 0
         else { return [] }
+        let visibleRange = visibleRange ?? 0...size.width
+        guard visibleRange.upperBound > 0, visibleRange.lowerBound < size.width else { return [] }
         let sourceSize = mediaSession.sourceDisplaySize(for: sourceID) ?? CGSize(width: 1920, height: 1080)
         let aspect = sourceSize.width.isFinite && sourceSize.height.isFinite
             && sourceSize.width > 0 && sourceSize.height > 0
@@ -144,9 +146,9 @@ struct EditorTimelineFilmstrip: View {
     }
 
     private func makeRequest(tiles: [Tile], source: SourceIdentity?) -> Request {
-        let priority = tiles.filter {
-            $0.origin + $0.width > priorityRange.lowerBound && $0.origin < priorityRange.upperBound
-        }
+        let priority = priorityRange.map { range in
+            tiles.filter { $0.origin + $0.width > range.lowerBound && $0.origin < range.upperBound }
+        } ?? tiles
         let priorityIndices = Set(priority.map(\.index))
         let ordered = priority + tiles.filter { !priorityIndices.contains($0.index) }
         var seen: Set<Int64> = []

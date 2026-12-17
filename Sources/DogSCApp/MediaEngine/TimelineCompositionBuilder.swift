@@ -182,6 +182,15 @@ struct TimelineCameraComposition {
     let track: AVMutableCompositionTrack
 }
 
+extension InsertedMedia {
+    /// Playback and the timeline waveform must choose the same sound after
+    /// moving a video or HTML animation between tracks.
+    var ownAudioPath: String? {
+        guard hasEmbeddedAudio else { return nil }
+        return transferSound?.path ?? soundPath ?? path
+    }
+}
+
 enum TimelineCompositionBuilder {
     private static let logger = Logger(
         subsystem: "cn.laogou.dogsc",
@@ -238,13 +247,12 @@ enum TimelineCompositionBuilder {
     /// The sound of main-track inserted videos, placed like audio clips.
     static func insertedAudioClips(_ plan: TimelineMediaPlan) -> [AudioClip] {
         plan.slices.compactMap { slice in
-            guard let media = slice.media else { return nil }
-            guard media.hasEmbeddedAudio else { return nil }
+            guard let media = slice.media, let path = media.ownAudioPath else { return nil }
             // A live HTML motion's sound is its own file beside the stand-in.
             var clip = AudioClip(
                 id: slice.segmentID,
                 timing: OverlayTiming(startTime: slice.outputStart, duration: slice.duration),
-                sourcePath: media.transferSound?.path ?? media.soundPath ?? media.path,
+                sourcePath: path,
                 sourceStart: slice.sourceStart,
                 volume: media.transferSound?.volume ?? 1, fadeIn: media.transferSound?.fadeIn ?? 0,
                 fadeOut: media.transferSound?.fadeOut ?? 0, kind: .effect, playbackRate: slice.sourceTimeScale)
@@ -315,7 +323,7 @@ enum TimelineCompositionBuilder {
                         toDuration: CMTime(seconds: length, preferredTimescale: 48_000))
                 }
             } catch { return nil }
-            return TimelineExternalAudioTrack(track: track, clip: clip)
+            return TimelineExternalAudioTrack(track: track, clip: clip, sourceEnd: available.end.seconds)
         }
     }
 
@@ -338,7 +346,23 @@ enum TimelineCompositionBuilder {
         timePitchAlgorithm: AVAudioTimePitchAlgorithm = .spectral,
         masterGain: Float = 1
     ) -> AVAudioMix? {
-        var parameters: [AVAudioMixInputParameters] = externalAudio.map { $0.mixParameters(masterGain: masterGain, timePitchAlgorithm: timePitchAlgorithm) }
+        // AVAudioMix accepts one parameter object per physical track. Write
+        // each clip's independent envelope in chronological order on shared tracks.
+        var parameters: [AVAudioMixInputParameters] = []
+        var groups = Dictionary(grouping: externalAudio, by: { $0.track.trackID })
+        for item in externalAudio {
+            guard let clips = groups.removeValue(forKey: item.track.trackID) else { continue }
+            let input = AVMutableAudioMixInputParameters(track: item.track)
+            var previousEnd = 0.0
+            for part in clips.sorted(by: { $0.clip.timing.startTime < $1.clip.timing.startTime }) {
+                // Set the next gain during silence so a processing block that
+                // straddles the cut already has the new level at the first sample.
+                let lead = clips.count > 1 ? (previousEnd + part.clip.timing.startTime) / 2 : nil
+                part.applyMix(to: input, lead: lead, masterGain: masterGain, timePitchAlgorithm: timePitchAlgorithm)
+                previousEnd = part.clip.timing.endTime
+            }
+            parameters.append(input)
+        }
         if let systemTrack {
             let spans: [TimelineAudioEnvelope.Span] = primarySegmentRanges.map {
                 .init(start: $0.range.start.seconds, end: $0.range.end.seconds,
@@ -535,7 +559,7 @@ let performanceLog = Logger(subsystem: "cn.laogou.dogsc", category: "performance
 
 enum TimelinePreviewCompositionLoader {
     static func rebuild(request: EditorMediaRequest, reusing previous: EditorPreparedMediaPayload) throws -> EditorPreparedMediaPayload? {
-        guard let tracks = previous.sourceTracks else { return nil }
+        let tracks = previous.sourceTracks
         let referenced = referencedSourceIDs(request.sourceSequence)
         guard referenced.isSubset(of: Set(tracks.recordings.keys)) else { return nil }
         let plan = try mediaPlan(request: request, recordings: tracks.recordings)
@@ -603,10 +627,15 @@ enum TimelinePreviewCompositionLoader {
     }
 
     static func referencedSourceIDs(_ sequence: SourceSequence) -> Set<UUID> {
-        switch sequence {
-        case .fullRecording: return [RecordingSource.primaryID]
-        case let .edited(segments): return Set(segments.filter { $0.media == nil }.map(\.resolvedSourceID)).union([RecordingSource.primaryID])
+        // Geometry queries run while panels, splitters and the stage move.
+        // Avoid copying every large RecordingSegment into filtered arrays.
+        var ids: Set<UUID> = [RecordingSource.primaryID]
+        if case let .edited(segments) = sequence {
+            for index in segments.indices where segments[index].media == nil {
+                ids.insert(segments[index].resolvedSourceID)
+            }
         }
+        return ids
     }
 
     static func mediaPlan(request: EditorMediaRequest, recordings: [UUID: TimelineRecordingSourceTracks]) throws -> ProjectTimelineMediaPlan {
@@ -624,7 +653,9 @@ enum TimelinePreviewCompositionLoader {
 
     private static func payload(request: EditorMediaRequest, plan: ProjectTimelineMediaPlan,
                                 tracks: TimelinePreparedSourceTracks) throws -> EditorPreparedMediaPayload {
-        guard let primary = tracks.recordings[RecordingSource.primaryID] else { throw TimelinePreviewMediaError.missingPrimaryRecording }
+        guard tracks.recordings[RecordingSource.primaryID] != nil else {
+            throw TimelinePreviewMediaError.missingPrimaryRecording
+        }
         let composition = try TimelineCompositionBuilder.build(
             plan: plan,
             sources: tracks.recordings,
@@ -637,15 +668,8 @@ enum TimelinePreviewCompositionLoader {
             EditorMediaInventories(source: inventory(video: $0.screen, audio: $0.systemAudio),
                 camera: inventory(video: $0.camera, audio: nil), microphone: inventory(video: nil, audio: $0.microphone))
         }
-        var payload = EditorPreparedMediaPayload(composition: composition,
-            inventories: inventories[RecordingSource.primaryID] ?? .empty,
-            sourceDisplaySize: primary.screen.displaySize ?? CGSize(width: 1_920, height: 1_080),
-            cameraDisplaySize: CameraLetterboxAnalysis.croppedDisplaySize(primary.camera?.displaySize, crop: primary.cameraContentCrop),
-            cameraContentCrop: primary.cameraContentCrop,
-            cameraSource: primary.camera.map { EditorPreparedCameraSource(asset: $0.asset, track: $0.track,
-                timeRange: $0.timeRange, preferredTransform: $0.preferredTransform) }, sourceTracks: tracks)
-        payload.inventoriesBySource = inventories
-        return payload
+        return EditorPreparedMediaPayload(composition: composition, sourceTracks: tracks,
+                                          inventoriesBySource: inventories)
     }
 
     static func loadRecording(screenURL: URL?, cameraURL: URL?, microphoneURL: URL?,
@@ -791,18 +815,28 @@ enum TimelinePreviewCompositionLoader {
 struct TimelineExternalAudioTrack {
     let track: AVMutableCompositionTrack
     let clip: AudioClip
+    /// Full decode cost includes any leading silence, even for short cuts.
+    var sourceEnd: TimeInterval?
     /// Output ranges where someone speaks; ducking clips dip under them.
     var speech: [OverlayTiming] = []
 
-    func mixParameters(masterGain: Float = 1, timePitchAlgorithm: AVAudioTimePitchAlgorithm = .spectral) -> AVMutableAudioMixInputParameters {
-        let input = AVMutableAudioMixInputParameters(track: track)
+    func applyMix(to input: AVMutableAudioMixInputParameters, lead: Double?,
+                  masterGain: Float, timePitchAlgorithm: AVAudioTimePitchAlgorithm) {
         if abs(clip.playbackRate - 1) > 0.000_001 { input.audioTimePitchAlgorithm = timePitchAlgorithm }
         let volume = clip.isMuted ? 0 : Float(min(max(clip.volume, 0), 1)) * masterGain
         let start = clip.timing.startTime, end = clip.timing.endTime
         let fadeIn = min(max(clip.fadeIn, 0), clip.timing.duration / 2)
         let fadeOut = min(max(clip.fadeOut, 0), clip.timing.duration / 2)
         func t(_ s: TimeInterval) -> CMTime { CMTime(seconds: s, preferredTimescale: 48_000) }
-        input.setVolume(fadeIn > 0 ? 0 : volume, at: .zero)
+        // Separate setVolume events can interpolate through the preceding
+        // clip. Explicitly hold the level between fades and ducking ramps.
+        if lead == nil { input.setVolume(fadeIn > 0 ? 0 : volume, at: .zero) }
+        var plateau = fadeIn > 0 ? t(start) + t(fadeIn) : t(lead ?? start)
+        func hold(until limit: CMTime) {
+            guard lead != nil, limit > plateau else { return }
+            input.setVolumeRamp(fromStartVolume: volume, toEndVolume: volume,
+                                timeRange: CMTimeRange(start: plateau, end: limit))
+        }
         if fadeIn > 0 {
             input.setVolumeRamp(fromStartVolume: 0, toEndVolume: volume,
                                 timeRange: CMTimeRange(start: t(start), duration: t(fadeIn)))
@@ -817,15 +851,17 @@ struct TimelineExternalAudioTrack {
                 if let last = spans.last, a <= last.1 { spans[spans.count - 1].1 = max(last.1, b) } else { spans.append((a, b)) }
             }
             for (a, b) in spans {
+                hold(until: t(a))
+                plateau = t(b - ramp) + t(ramp)
                 input.setVolumeRamp(fromStartVolume: volume, toEndVolume: ducked, timeRange: CMTimeRange(start: t(a), duration: t(ramp)))
                 input.setVolumeRamp(fromStartVolume: ducked, toEndVolume: ducked, timeRange: CMTimeRange(start: t(a + ramp), duration: t(b - a - ramp * 2)))
                 input.setVolumeRamp(fromStartVolume: ducked, toEndVolume: volume, timeRange: CMTimeRange(start: t(b - ramp), duration: t(ramp)))
             }
         }
+        hold(until: t(end - fadeOut))
         if fadeOut > 0 {
             input.setVolumeRamp(fromStartVolume: volume, toEndVolume: 0,
                                 timeRange: CMTimeRange(start: t(end - fadeOut), duration: t(fadeOut)))
         }
-        return input
     }
 }

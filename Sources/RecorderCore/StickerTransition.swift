@@ -57,6 +57,7 @@ public struct StickerTransitionTrack: Equatable, Sendable {
     private static let endpointTolerance = 0.000_000_1
 
     private struct Entry: Equatable, Sendable {
+        let sourceIndex: Int
         let clip: StickerClip
         let enterDuration: TimeInterval
         let exitDuration: TimeInterval
@@ -71,7 +72,8 @@ public struct StickerTransitionTrack: Equatable, Sendable {
             (clip.exitAnimation ?? clip.animation.automaticExit) == .none ? 0 : exitDuration
         }
 
-        init(_ clip: StickerClip) {
+        init(_ clip: StickerClip, sourceIndex: Int) {
+            self.sourceIndex = sourceIndex
             self.clip = clip
             let enter = max(clip.enterDuration, 0)
             let exit = max(clip.exitDuration, 0)
@@ -108,8 +110,6 @@ public struct StickerTransitionTrack: Equatable, Sendable {
         let start: TimeInterval
         let end: TimeInterval
         let treatment: FrameStickerBackdropScene
-
-        func contains(_ time: TimeInterval) -> Bool { time >= start && time < end }
     }
 
     struct Sample {
@@ -119,18 +119,27 @@ public struct StickerTransitionTrack: Equatable, Sendable {
         let progress: Double
     }
 
-    private var entries: [Entry]
+    private let entries: [Entry]
     private var joins: [Join] = []
     private var backdropBridges: [BackdropBridge] = []
 
+    private let imageTimes: OverlayPlaybackIndex.Intervals
+    private let joinTimes: OverlayPlaybackIndex.Intervals
+    private let bridgeTimes: OverlayPlaybackIndex.Intervals
+    let hasOpeningSticker: Bool
+
     public init(_ clips: [StickerClip]) {
-        entries = clips.filter {
-            $0.timing.startTime.isFinite && $0.timing.duration.isFinite
-                && $0.timing.duration > 0
+        hasOpeningSticker = clips.contains {
+            $0.timing.startTime <= 0.000_1 && $0.timing.endTime > 0.000_1
+        }
+        var entries = clips.indices.filter {
+            let timing = clips[$0].timing
+            return timing.startTime.isFinite && timing.duration.isFinite && timing.duration > 0
         }.sorted {
-            $0.layerIndex == $1.layerIndex
-                ? $0.id.uuidString < $1.id.uuidString : $0.layerIndex < $1.layerIndex
-        }.map(Entry.init)
+            let a = clips[$0], b = clips[$1]
+            return a.layerIndex == b.layerIndex
+                ? a.id.uuidString < b.id.uuidString : a.layerIndex < b.layerIndex
+        }.map { Entry(clips[$0], sourceIndex: $0) }
         let endpoints = entries.indices.flatMap { index in
             [Endpoint(time: entries[index].clip.timing.startTime, index: index, isStart: true),
              Endpoint(time: entries[index].clip.timing.endTime, index: index, isStart: false)]
@@ -209,6 +218,49 @@ public struct StickerTransitionTrack: Equatable, Sendable {
                 }
             }
         }
+
+        self.entries = entries
+        // Either participant can draw across a cut. Index the entire handoff,
+        // retaining the exact visibility test in sample for endpoint tolerance.
+        let handoffs = joins
+        imageTimes = .init(entries, start: { entry in
+            let start = entry.clip.timing.startTime
+            return min(start, entry.entryJoin.map { handoffs[$0].start } ?? start)
+        }, end: { entry in
+            let end = entry.clip.timing.endTime
+            return max(end, entry.exitJoin.map { handoffs[$0].end } ?? end)
+        })
+        joinTimes = .init(handoffs, start: { $0.start }, end: { $0.end })
+        bridgeTimes = .init(backdropBridges, start: { $0.start }, end: { $0.end })
+    }
+
+    /// Indices into the same authored snapshot, not the sorted drawing order.
+    /// A joined entrance already shows both images at the cut.
+    public func initialFrameIndices(at time: TimeInterval, frameDuration: TimeInterval) -> [Int] {
+        imageTimes.indices(from: time, through: time).compactMap { index in
+            let entry = entries[index], timing = entry.clip.timing
+            guard entry.entryJoin == nil, timing.contains(time),
+                  time - timing.startTime <= frameDuration + 0.000_1 else { return nil }
+            return entry.sourceIndex
+        }
+    }
+
+    /// A handoff can draw either image beyond its own clip. Match the
+    /// half-open visibility windows used by sample(at:suppressesInitialEntry:).
+    public func imagePaths(overlapping range: MediaTimeRange) -> Set<String> {
+        func overlaps(_ start: TimeInterval, _ end: TimeInterval) -> Bool {
+            max(start, range.start) < min(end, range.end)
+        }
+        func overlapsJoin(_ index: Int?) -> Bool {
+            guard let index else { return false }
+            return overlaps(joins[index].start, joins[index].end)
+        }
+        return Set(entries.compactMap { entry in
+            let timing = entry.clip.timing
+            guard overlaps(timing.startTime, timing.endTime)
+                || overlapsJoin(entry.entryJoin) || overlapsJoin(entry.exitJoin) else { return nil }
+            return entry.clip.relativePath
+        })
     }
 
     public func hasJoinedEntry(_ id: UUID) -> Bool {
@@ -220,16 +272,18 @@ public struct StickerTransitionTrack: Equatable, Sendable {
         suppressesInitialEntry: Bool
     ) -> (stickers: [Sample], backdrop: FrameStickerBackdropScene) {
         var backdrop = FrameStickerBackdropScene()
-        for bridge in backdropBridges where bridge.contains(time) {
-            backdrop.merge(bridge.treatment)
+        for index in bridgeTimes.indices(from: time, through: time) {
+            backdrop.merge(backdropBridges[index].treatment)
         }
-        for join in joins where join.contains(time) {
+        for index in joinTimes.indices(from: time, through: time) {
+            let join = joins[index]
             backdrop.merge(join.outgoingBackdrop.interpolated(
                 to: join.incomingBackdrop,
                 progress: ElementMotionEvaluator.progress(join.progress(at: time), curve: join.curve)
             ))
         }
-        let stickers: [Sample] = entries.compactMap { entry in
+        let stickers: [Sample] = imageTimes.indices(from: time, through: time).compactMap { index in
+            let entry = entries[index]
             let clip = entry.clip
             let entryJoin = entry.entryJoin.map { joins[$0] }
             let exitJoin = entry.exitJoin.map { joins[$0] }

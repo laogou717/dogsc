@@ -140,18 +140,24 @@ final class ImageMediaFrameCache: @unchecked Sendable {
     }
 
     func frame(at url: URL, time: TimeInterval, revision: String? = nil) -> CIImage? {
+        sample(at: url, time: time, revision: revision)?.image
+    }
+
+    /// The pixel identity is a file revision and a decoded frame number.
+    /// Identical samples can span many display ticks, including on GIFs.
+    func sample(at url: URL, time: TimeInterval, revision: String? = nil) -> (image: CIImage, key: String)? {
         let slot = slot(for: url)
         slot.lock.lock()
         defer { slot.lock.unlock() }
         guard let sequence = sequence(for: url, in: slot, revision: revision) else { return nil }
         let index = sequence.frameIndex(at: time)
         let key = "\(sequence.fingerprint):\(index)" as NSString
-        if let image = frames.object(forKey: key) { return image }
+        if let image = frames.object(forKey: key) { return (image, key as String) }
         guard let cg = CGImageSourceCreateImageAtIndex(sequence.source, index,
             [kCGImageSourceShouldCacheImmediately: true, kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
         let image = CIImage(cgImage: cg).oriented(forExifOrientation: sequence.orientation)
         frames.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)
-        return image
+        return (image, key as String)
     }
 
     func cgImage(at url: URL, time: TimeInterval) -> CGImage? {

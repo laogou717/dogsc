@@ -35,6 +35,7 @@ struct RecordingSourceLibraryCard: View {
     var toggleFavorite: () -> Void = {}
     /// Width the hover actions may use, as for any other media card.
     var actionWidth: CGFloat = 0
+    var showsList = false
     let insert: () -> Void
     @State private var duration = 0.0
     @State private var isHovered = false
@@ -50,7 +51,7 @@ struct RecordingSourceLibraryCard: View {
         }
         return items
     }
-    var body: some View {
+    private var gridCard: some View {
         VStack(alignment: .leading, spacing: 4) {
             EditorMediaThumbnail(selected: selected, isFocused: isFocused) {
                 RecordingSourceThumbnail(url: url)
@@ -66,6 +67,36 @@ struct RecordingSourceLibraryCard: View {
                 if let color { RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 8, height: 8) }
                 Text(name).font(.appUI(size: 12)).lineLimit(1)
             }.foregroundStyle(EditorTheme.primaryText)
+        }
+    }
+
+    private var listRow: some View {
+        HStack(spacing: 8) {
+            RecordingSourceThumbnail(url: url)
+                .frame(width: 52, height: 32)
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    if let color { RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 8, height: 8) }
+                    if favorite { EditorSymbol("star.fill", size: 8).foregroundStyle(EditorTheme.amberAccent) }
+                    Text(name).font(.appUI(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                }.foregroundStyle(EditorTheme.primaryText)
+                HStack(spacing: 4) {
+                    Text(appLocalized("录制"))
+                    Text(RecordingSourcePresentation.duration(knownDuration ?? duration)).monospacedDigit()
+                }.font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
+            }
+            Spacer(minLength: 4)
+            if isHovered { EditorMediaCardActions(items: actions) }
+        }
+        .padding(.horizontal, 6).padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(selected ? EditorTheme.selectionWash : isHovered ? EditorTheme.chrome(0.04) : .clear))
+    }
+
+    var body: some View {
+        Group {
+            if showsList { listRow } else { gridCard }
         }
         .onHover { inside in
             withAnimation(.easeOut(duration: 0.12)) { isHovered = inside }
@@ -104,6 +135,27 @@ extension EditorStore {
         }
     }
 
+    func mediaRemovalDialog(assets: Set<UUID>, recordings: Set<UUID>) -> AppDialog? {
+        let usage = recordings.subtracting([RecordingSource.primaryID]).reduce(0) {
+            $0 + RecordingSourceEditing.usageCount($1, in: project.timeline)
+        }
+        let used = assets.isEmpty ? 0 : project.timeline.usedBinAssetIDs().intersection(assets).count
+        guard usage > 0 || used > 0 else { return nil }
+        if usage > 0 {
+            return AppDialog(
+                title: String(format: appLocalized("有 %ld 段录制在时间线上，确认移除？"), usage),
+                message: used > 0 ? "录制和对应片段会一起移除。其他素材只从素材箱移除，时间线上的片段会保留。⌘Z 可撤销。"
+                    : "录制及其时间线片段会一起移除，⌘Z 可撤销。", symbol: "trash",
+                actions: [.init(id: "cancel", title: "取消", role: .cancel),
+                          .init(id: "remove", title: "一起删除", role: .destructive)])
+        }
+        return AppDialog(
+            title: String(format: appLocalized("时间线正在使用其中 %ld 项素材"), used),
+            message: "只从素材箱移除，时间线上的片段和原文件都会保留。⌘Z 可撤销。", symbol: "film",
+            actions: [.init(id: "cancel", title: "取消", role: .cancel),
+                      .init(id: "remove", title: "仅从素材箱移除", role: .primary)])
+    }
+
     /// One bin selection produces one confirmation and one undoable edit.
     func removeProjectMedia(assets: Set<UUID> = [], recordings: Set<UUID>, completion: @escaping () -> Void = {}) {
         let ids = recordings.subtracting([RecordingSource.primaryID])
@@ -111,14 +163,18 @@ extension EditorStore {
         isRemovingProjectMedia = true
         Task { @MainActor in
             defer { isRemovingProjectMedia = false }
-            let usage = ids.reduce(0) { $0 + RecordingSourceEditing.usageCount($1, in: project.timeline) }
-            if usage > 0 {
-                let answer = await AppDialogPresenter.response(to: AppDialog(
-                    title: String(format: appLocalized("有 %ld 段在用，一起删除？"), usage),
-                    message: "录制及其时间线片段会一起移除，⌘Z 可撤销。", symbol: "trash",
-                    actions: [.init(id: "cancel", title: "取消", role: .cancel),
-                              .init(id: "remove", title: "一起删除", role: .destructive)]))
+            if let dialog = mediaRemovalDialog(assets: assets, recordings: ids) {
+                let answer = await AppDialogPresenter.response(to: dialog)
                 guard answer.actionID == "remove" else { return }
+            }
+            if ids.isEmpty {
+                do {
+                    var next = project.timeline
+                    next.mediaAssets.removeAll { assets.contains($0.id) }
+                    try replaceTimeline(with: next, actionName: "移除素材")
+                    completion()
+                } catch { reportError?(appErrorDescription(error)) }
+                return
             }
             do {
                 var updated = project
@@ -127,8 +183,8 @@ extension EditorStore {
                     updated = try RecordingSourceEditing.removing(source.id, from: updated, sourceDurations: durations)
                 }
                 updated.timeline.mediaAssets.removeAll { assets.contains($0.id) }
-                try replaceProject(with: updated, actionName: ids.isEmpty ? "移除素材" : "从项目移除录制")
-                if !ids.isEmpty { selection = .screen }
+                try replaceProject(with: updated, actionName: "从项目移除录制")
+                selection = .screen
                 completion()
             } catch { reportError?(appErrorDescription(error)) }
         }

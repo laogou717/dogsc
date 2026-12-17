@@ -220,6 +220,7 @@ final class EditorPlaybackFrameClock {
 @MainActor
 @Observable
 final class EditorPlaybackController {
+    var playbackPreparation: PlaybackPreparation?
     typealias TransportFactory = (_ item: AVPlayerItem, _ isMuted: Bool) -> any EditorPlaybackTransport
     typealias InitialFrameProvider = @MainActor (
         _ output: AVPlayerItemVideoOutput,
@@ -233,7 +234,11 @@ final class EditorPlaybackController {
     // EditorPlaybackPausedFrames / EditorPlaybackHoverPreview 扩展使用。
     var isPlaying = false {
         didSet {
-            if oldValue != isPlaying { notifyNativeTimelineObservers() }
+            if oldValue != isPlaying {
+                timelineLink?.invalidate()
+                timelineLink = isPlaying ? EditorTimelineClock.start(for: self) : nil
+                notifyNativeTimelineObservers()
+            }
             if !isPlaying { restingClock.publish(latestOutputTime) }
         }
     }
@@ -284,21 +289,24 @@ final class EditorPlaybackController {
     private(set) var cameraTimingRevision: UInt64 = 0 {
         didSet { startPendingCameraSyncAuditionIfReady() }
     }
-    /// Latest UI progress report from the independent playback engine. Native
-    /// chrome can lag a busy UI without holding back audio or video.
+    /// Native chrome follows the transport without invalidating the SwiftUI tree.
     @ObservationIgnored var latestOutputTime: TimeInterval = 0 {
         didSet {
             if !isPlaying, !scrubIsActive { restingClock.publish(latestOutputTime) }
             if abs(oldValue - latestOutputTime) > 0.000_001 {
+                // Both the display link and renderer publish the real player
+                // clock. The first forward tick hands the device to AVPlayer.
+                if outputWarmup.pending, isPlaying, !primarySeekIsPending, latestOutputTime > oldValue {
+                    outputWarmup.cancel()
+                }
                 notifyNativeTimelineObservers()
             }
         }
     }
     var outputTime: TimeInterval { latestOutputTime }
 
-    /// The canvas owns the editor's only display link. Native time labels and
-    /// timeline layers receive that sampled clock instead of creating three
-    /// more run-loop sources that wake the main thread independently.
+    /// One clock for native controls, independent of Metal drawable availability.
+    @ObservationIgnored private var timelineLink: CADisplayLink?
     private let nativeTimelineObservers = EditorPlaybackTimelineObserverHub()
 
     func addNativeTimelineObserver(_ observer: any EditorPlaybackTimelineObserver) {
@@ -332,6 +340,9 @@ final class EditorPlaybackController {
     private(set) var preparedMedia: EditorPreparedMedia?
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
+    @ObservationIgnored private var idlePreroll: Task<Void, Never>?
+    @ObservationIgnored private var pauseAlignment: UInt64?
+    @ObservationIgnored let outputWarmup = PreviewOutputWarmup()
     private var installedTimelineAudio: PreparedTimelineAudio?
     private var installedAudio = AudioStyle()
     private var installedAudioOverrides: [UUID: PrimarySegmentAudioOverrides] = [:]
@@ -527,7 +538,7 @@ final class EditorPlaybackController {
         let timelineAudio: PreparedTimelineAudio
         do {
             timelineAudio = try await PreparedTimelineAudio.prepare(bundle, normalized: normalizesAudioLoudness,
-                reusing: installedTimelineAudio, cache: audioSourceCache)
+                forPlayback: true, reusing: installedTimelineAudio, cache: audioSourceCache)
             try Task.checkCancellation()
             guard installToken == requestedInstall else { return }
         } catch {
@@ -663,6 +674,8 @@ final class EditorPlaybackController {
         lastCameraAvailability = cameraIsAvailable(at: safeTime)
         advanceDiscontinuity()
         installObservers(for: item)
+        scheduleIdlePreroll()
+        if !deferredPlaybackIntent { anticipatePlayback() }
         if deferredPlaybackIntent {
             deferredPlaybackIntent = false
             startPlaybackFromCurrentPosition()
@@ -687,6 +700,7 @@ final class EditorPlaybackController {
         guard let prepared = installedTimelineAudio else { return }
         primaryPlayer?.item?.audioMix = prepared.mix(audio: audio, overrides: primarySegmentAudioOverrides,
             externalClips: externalClips, speech: speech)
+        if !isPlaying { anticipatePlayback() }
     }
 
     /// Reviews a camera timing edit only after the rebuilt camera composition
@@ -735,6 +749,7 @@ final class EditorPlaybackController {
         case .ready:
             startPendingCameraSyncAuditionIfReady()
         case .failed, .empty:
+            outputWarmup.cancel()
             cancelCameraSyncAudition()
         case .preparing:
             break
@@ -898,8 +913,72 @@ final class EditorPlaybackController {
         startPlaybackFromCurrentPosition()
     }
 
+    /// Overlap hardware startup with file inspection on first open. The
+    /// prepared composition is checked again before holding the output.
+    func anticipateOpening(_ request: EditorMediaRequest, audio: AudioStyle, recordsSystemAudio: Bool) {
+        guard primaryPlayer == nil, isPreviewActive, !isPlaying, !outputWarmup.pending else { return }
+        let mic = request.microphone != nil || request.additionalSources.values.contains { $0.microphone != nil }
+        if (recordsSystemAudio && !audio.isSystemMuted && audio.systemVolume > 0)
+            || (mic && !audio.isMicrophoneMuted && audio.microphoneVolume > 0)
+            || request.audioClips.contains(where: { !$0.isMuted && $0.volume > 0 }) {
+            outputWarmup.begin()
+        }
+    }
+
+    func noteEditorInput() {
+        guard !isPlaying, isPreviewActive else { return }
+        if outputWarmup.pending { outputWarmup.noteEditorInput() }
+        else if outputWarmup.wantsInteractionWake { anticipatePlayback() }
+    }
+
+    func anticipatePlayback(afterPlayback: Bool = false) {
+        guard isPreviewActive, !isPlaying, !scrubIsActive, canPlay else { return }
+        guard outputTime < duration, let player = primaryPlayer as? AVPlayer,
+              !player.isMuted, player.volume > 0, let bundle = preparedMedia?.composition
+        else { outputWarmup.cancel(); return }
+        let audio = installedAudio
+        let system = bundle.systemAudioTrack != nil && !audio.isSystemMuted && audio.systemVolume > 0
+        let mic = bundle.microphoneAudioTrack != nil && !audio.isMicrophoneMuted && audio.microphoneVolume > 0
+        guard system || mic || bundle.externalAudioWithSegmentVolumes(
+            installedAudioOverrides, externalClips: installedExternalClips
+        ).contains(where: { !$0.clip.isMuted && $0.clip.volume > 0 })
+        else { outputWarmup.cancel(); return }
+        outputWarmup.begin(afterPlayback: afterPlayback)
+    }
+
+    /// Only prime the parked master after the last exact seek. Never queue a
+    /// seek, move the playhead or wait for an idle preparation on Space.
+    private func scheduleIdlePreroll() {
+        idlePreroll?.cancel()
+        guard isPreviewActive, !isPlaying, !scrubIsActive,
+              let player = primaryPlayer as? AVPlayer, outputTime < duration else { return }
+        let token = seekToken
+        idlePreroll = Task { @MainActor [weak self, weak player] in
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            guard !Task.isCancelled, let self, let player, self.primaryPlayer === player,
+                  self.isPreviewActive, !self.isPlaying, !self.primarySeekIsPending,
+                  self.seekToken == token, !self.scrubIsActive, self.hoverPreviewTime == nil,
+                  self.hoverSeekInFlightCount == 0, self.hoverSeekTask == nil,
+                  abs(player.currentTimeSeconds - self.outputTime) < 0.002 else { return }
+            _ = await player.prerollTransport(atRate: 1)
+            if !Task.isCancelled { self.idlePreroll = nil }
+        }
+    }
+
     private func startPlaybackFromCurrentPosition() {
         guard isPreviewActive, canPlay, let primaryPlayer else { return }
+        if pauseAlignment == seekToken, !scrubIsActive, hoverSeekTask == nil, hoverPreviewTime == nil {
+            // Reading AVPlayer.currentTime() while it flushes the audio queue
+            // can block the UI. Let the in-flight seek consume this intent.
+            primarySeekIsPending = true
+            isPlaying = true
+            return
+        }
+        if let idlePreroll {
+            idlePreroll.cancel()
+            self.idlePreroll = nil
+            (primaryPlayer as? AVPlayer)?.cancelPendingPrerolls()
+        }
         let target = EditorPlaybackClockPolicy.clampedTime(outputTime, duration: duration)
         let hadHoverPreview = hoverPreviewTime != nil || hoverSeekInFlightCount > 0 || hoverSeekTask != nil
         let hadPendingPrimarySeek = primarySeekIsPending
@@ -1020,7 +1099,10 @@ final class EditorPlaybackController {
         isPreviewActive = active
         if active {
             refreshPausedFrames(at: outputTime)
+            scheduleIdlePreroll()
+            anticipatePlayback()
         } else {
+            outputWarmup.cancel()
             deferredPlaybackIntent = false
             endHoverPreview()
             pause()
@@ -1046,6 +1128,11 @@ final class EditorPlaybackController {
         let previousReveal = allowsTimelineViewportReveal
         allowsTimelineViewportReveal = revealingPlayhead
         defer { allowsTimelineViewportReveal = previousReveal }
+        if pauseAlignment == seekToken, primarySeekIsPending {
+            isPlaying = false
+            primarySeekIsPending = false
+            return
+        }
         playbackStartToken &+= 1
         cameraSeekToken &+= 1
         cameraSeekIsPending = false
@@ -1054,9 +1141,10 @@ final class EditorPlaybackController {
             isPlaying = false
             return
         }
+        let wasAdvancing = !primarySeekIsPending && primaryPlayer.playbackClockIsAdvancing
         let sampled = EditorPlaybackClockPolicy.clampedTime(
-            primarySeekIsPending || !primaryPlayer.playbackClockIsAdvancing
-                ? outputTime : primaryPlayer.currentTimeSeconds,
+            !wasAdvancing
+                ? outputTime : max(outputTime, primaryPlayer.currentTimeSeconds),
             duration: duration
         )
         seekToken &+= 1
@@ -1073,6 +1161,36 @@ final class EditorPlaybackController {
         // Keep the live frame as the bridge; the exact paused pair replaces it
         // atomically as soon as decoding completes.
         refreshPausedFrames(at: sampled)
+        if wasAdvancing, isPreviewActive, sampled < duration, let player = primaryPlayer as? AVPlayer,
+           let composition = preparedMedia?.composition,
+           composition.microphoneAudioTrack != nil || composition.systemAudioTrack != nil || !composition.externalAudio.isEmpty {
+            alignPausedAudio(player, at: sampled)
+        } else {
+            scheduleIdlePreroll()
+        }
+    }
+
+    /// AVPlayer can report the paused time yet resume at the end of its
+    /// buffered audio (about 0.6 s ahead in a multitrack project). Re-anchor
+    /// the master without invalidating the paused camera or the display clock.
+    private func alignPausedAudio(_ player: AVPlayer, at time: TimeInterval) {
+        let token = seekToken
+        pauseAlignment = token
+        player.seek(to: CMTime(seconds: time, preferredTimescale: 60_000),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
+            Task { @MainActor in
+                guard let self, let player, self.primaryPlayer === player, self.isPreviewActive,
+                      self.pauseAlignment == token, self.seekToken == token else { return }
+                self.pauseAlignment = nil
+                if self.isPlaying, self.primarySeekIsPending {
+                    self.primarySeekIsPending = !finished
+                    self.startPlaybackFromCurrentPosition()
+                } else if finished {
+                    self.scheduleIdlePreroll()
+                    self.anticipatePlayback(afterPlayback: true)
+                }
+            }
+        }
     }
 
     func seek(
@@ -1129,6 +1247,8 @@ final class EditorPlaybackController {
                 self.synchronizeCamera(to: target, force: true)
                 if loadsPausedFrame {
                     self.refreshPausedFrames(at: target, seekToken: requestedSeek)
+                    self.scheduleIdlePreroll()
+                    self.anticipatePlayback()
                 } else {
                     // A throttled scrub seek is already decoded by AVPlayer.
                     // Publish only after it lands so the stationary surface
@@ -1150,7 +1270,7 @@ final class EditorPlaybackController {
               let player = primaryPlayer as? AVPlayer, let clock = player.currentItem?.timebase else { return nil }
         return PreviewPlaybackSource(clock: clock, cameraPlayer: cameraPlayer as? AVPlayer,
             generation: endpoints.generation, discontinuityID: discontinuityID,
-            metadata: preparedMedia.composition.previewMetadata,
+            metadata: preparedMedia.composition.previewMetadata, startTime: outputTime,
             cameraFrameRates: preparedMedia.payload.inventoriesBySource.mapValues { $0.camera.videoFrameRate ?? 30 })
     }
 
@@ -1398,6 +1518,12 @@ final class EditorPlaybackController {
     }
 
     private func teardownTransport(resetTime: Bool) {
+        // Install retires old decoders before publishing a new generation.
+        // A pending initial preparation is owned by the editor until close.
+        if resetTime { outputWarmup.cancel() }
+        pauseAlignment = nil
+        idlePreroll?.cancel()
+        idlePreroll = nil
         playbackStartToken &+= 1
         cancelScrubScheduling()
         scrubIsActive = false

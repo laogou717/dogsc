@@ -8,15 +8,16 @@ import SwiftUI
 /// string does not invalidate the inspector, wallpaper grid or timeline lanes.
 struct NativePlaybackTimeView: NSViewRepresentable {
     let playbackController: EditorPlaybackController
+    let duration: TimeInterval
 
     func makeNSView(context: Context) -> NativePlaybackTimeNSView {
         let view = NativePlaybackTimeNSView()
-        view.configure(playbackController)
+        view.configure(playbackController, duration: duration)
         return view
     }
 
     func updateNSView(_ view: NativePlaybackTimeNSView, context: Context) {
-        view.configure(playbackController)
+        view.configure(playbackController, duration: duration)
     }
 
     static func dismantleNSView(_ view: NativePlaybackTimeNSView, coordinator: Void) {
@@ -27,78 +28,110 @@ struct NativePlaybackTimeView: NSViewRepresentable {
 @MainActor
 final class NativePlaybackTimeNSView: NSView {
     private weak var playbackController: EditorPlaybackController?
-    /// A layer, not an NSTextField: a label's string change invalidates its
-    /// intrinsic size, which marked the window for a full layout pass on
-    /// every playback frame and redrew through the NSView display machinery
-    /// (measured as most of the remaining main-thread commit cost).
-    private let textLayer = CATextLayer()
-    // The monitor time code: 14 pt monospaced, so digits never shift.
+    // Redrawing a CATextLayer on every scrub tick can block on its backing
+    // store while the window server is busy. Only replace changed glyphs.
     private let font = NSFont.monospacedSystemFont(ofSize: 14, weight: .medium)
+    private lazy var advance = ("0" as NSString).size(withAttributes: [.font: font]).width
+    private var glyphs: [Character: CGImage] = [:]
+    private var cells: [CALayer] = []
+    private var lineHeight: CGFloat { ceil(font.ascender - font.descender + font.leading) }
+    private var pixelScale: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
+    private var duration: TimeInterval = 0
     private var lastDisplayedCentiseconds: Int?
     private var currentText = "00:00.00"
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        textLayer.font = font
-        textLayer.fontSize = font.pointSize
-        textLayer.alignmentMode = .right
-        textLayer.truncationMode = .none
-        textLayer.isWrapped = false
-        textLayer.string = currentText
-        textLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
-        textLayer.actions = ["contents": NSNull(), "string": NSNull(), "bounds": NSNull(), "position": NSNull()]
-        layer?.addSublayer(textLayer)
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         setAccessibilityValue(currentText)
-        updateTextColor()
     }
 
     required init?(coder: NSCoder) { nil }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: ceil(font.ascender - font.descender + font.leading))
+        NSSize(width: NSView.noIntrinsicMetric, height: lineHeight)
     }
 
     override func layout() {
         super.layout()
-        // Centre one text line in the transport slot, matching the vertically
-        // centred SwiftUI duration on the other side.
-        let lineHeight = min(ceil(font.ascender - font.descender + font.leading), bounds.height)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        textLayer.frame = CGRect(
-            x: 0,
-            y: floor((bounds.height - lineHeight) / 2),
-            width: bounds.width,
-            height: lineHeight
-        )
-        CATransaction.commit()
+        displayTime(layout: true)
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        textLayer.contentsScale = window?.backingScaleFactor ?? 2
+        glyphs.removeAll()
+        needsLayout = true
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateTextColor()
+        glyphs.removeAll()
+        needsLayout = true
     }
 
-    private func updateTextColor() {
+    private func makeGlyphs(scale: CGFloat) {
+        let width = Int(ceil(advance * scale)), height = Int(ceil(lineHeight * scale))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        context.scaleBy(x: scale, y: scale)
+        let template = CATextLayer()
+        template.frame = CGRect(x: 0, y: 0, width: CGFloat(width) / scale, height: lineHeight)
+        template.contentsScale = scale
+        template.font = font
+        template.fontSize = font.pointSize
+        template.alignmentMode = .center
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            textLayer.foregroundColor = NSColor.labelColor.cgColor
+            template.foregroundColor = NSColor.labelColor.cgColor
+        }
+        for character in "0123456789:." {
+            template.string = String(character)
+            context.clear(template.bounds)
+            template.render(in: context)
+            glyphs[character] = context.makeImage()
         }
     }
 
-    func configure(_ playbackController: EditorPlaybackController) {
+    private func displayTime(layout: Bool = false) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let count = currentText.utf8.count
+        if layout || cells.count != count || glyphs.isEmpty {
+            let scale = pixelScale
+            if glyphs.isEmpty { makeGlyphs(scale: scale) }
+            while cells.count > count { cells.removeLast().removeFromSuperlayer() }
+            while cells.count < count {
+                let cell = CALayer()
+                layer?.addSublayer(cell)
+                cells.append(cell)
+            }
+            for (i, cell) in cells.enumerated() {
+                cell.contentsScale = scale
+                let right = bounds.width - CGFloat(count - i - 1) * advance
+                cell.frame = CGRect(x: ((right * scale).rounded() - ceil(advance * scale)) / scale,
+                                    y: floor((bounds.height - lineHeight) / 2),
+                                    width: ceil(advance * scale) / scale, height: lineHeight)
+            }
+        }
+        for (i, character) in currentText.enumerated() {
+            let image = glyphs[character]
+            if (cells[i].contents as AnyObject?) !== image { cells[i].contents = image }
+        }
+    }
+
+    func configure(_ playbackController: EditorPlaybackController, duration: TimeInterval) {
+        guard self.playbackController !== playbackController || self.duration != duration else { return }
+        self.duration = duration
         if self.playbackController !== playbackController {
             self.playbackController?.removeNativeTimelineObserver(self)
+            self.playbackController = playbackController
             playbackController.addNativeTimelineObserver(self)
+        } else {
+            updateText(playbackController.outputTime)
         }
-        self.playbackController = playbackController
     }
 
     func invalidate() {
@@ -106,16 +139,13 @@ final class NativePlaybackTimeNSView: NSView {
         playbackController = nil
     }
 
-    private func updateText(_ snapshot: EditorPlaybackTimelineSnapshot) {
+    private func updateText(_ time: TimeInterval) {
         // Use the same clamped, floor-to-centisecond representation as the
         // ruler and duration label. `String(format: "%.2f")` rounded the
         // exact final media time up while the duration label rounded down, so
         // the current time could visually read 13.58 / 13.57 at the endpoint
         // even though both clocks were already clamped to the same instant.
-        let total = EditorPlaybackClockPolicy.clampedTime(
-            snapshot.outputTime,
-            duration: snapshot.duration
-        )
+        let total = EditorPlaybackClockPolicy.clampedTime(time, duration: duration)
         let centiseconds = max(Int((total * 100).rounded(.down)), 0)
         // Consume every distinct time from the existing display-link sample.
         // A five-centisecond gate made the label step at an uneven ~20 Hz even
@@ -126,10 +156,7 @@ final class NativePlaybackTimeNSView: NSView {
         let seconds = (centiseconds / 100) % 60
         let fraction = centiseconds % 100
         currentText = String(format: "%02d:%02d.%02d", minutes, seconds, fraction)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        textLayer.string = currentText
-        CATransaction.commit()
+        displayTime()
     }
 
     override func accessibilityValue() -> Any? { currentText }
@@ -139,14 +166,11 @@ final class NativePlaybackTimeNSView: NSView {
 
 extension NativePlaybackTimeNSView: EditorPlaybackTimelineObserver {
     func editorPlaybackTimelineDidUpdate(_ snapshot: EditorPlaybackTimelineSnapshot) {
-        updateText(snapshot)
+        updateText(snapshot.outputTime)
     }
 }
 
-enum NativeTimelinePlayheadPart {
-    case line
-    case knob
-
+enum TimelinePlayheadGeometry {
     static let knobSize = CGSize(width: 11, height: 17)
     static let knobCenterY: CGFloat = 12.5
 
@@ -157,15 +181,14 @@ enum NativeTimelinePlayheadPart {
     }
 }
 
-/// The line stays inside the scrolling canvas; the knob is drawn above the
-/// viewport so its center can reach the left endpoint without clipping it.
+/// A single viewport overlay lets the knob straddle the zero tick without
+/// clipping and keeps both parts on the same clock through edits and scrolls.
 struct NativeTimelinePlayheadView: NSViewRepresentable {
     let playbackController: EditorPlaybackController
     let duration: TimeInterval
-    let part: NativeTimelinePlayheadPart
-    var scrollView: NSScrollView? = nil
-    var leadingInset: CGFloat = 0
-    var documentWidth: CGFloat? = nil
+    let scrollView: NSScrollView?
+    let leadingInset: CGFloat
+    let documentWidth: CGFloat
     /// While the playhead is being dragged its knob grows, so the hand can
     /// feel what it is holding.
     var isEmphasized = false
@@ -182,7 +205,7 @@ struct NativeTimelinePlayheadView: NSViewRepresentable {
 
     private func configure(_ view: NativeTimelinePlayheadNSView) {
         view.configure(
-            playbackController, duration: duration, part: part,
+            playbackController, duration: duration,
             scrollView: scrollView, leadingInset: leadingInset,
             documentWidth: documentWidth
         )
@@ -201,11 +224,10 @@ final class NativeTimelinePlayheadNSView: NSView {
     private let lineRimLayer = CALayer()
     private let lineLayer = CALayer()
     private let knobLayer = CAShapeLayer()
-    private var part: NativeTimelinePlayheadPart = .line
     private weak var trackedScrollView: NSScrollView?
     private var scrollObservations: [NSObjectProtocol] = []
     private var leadingInset: CGFloat = 0
-    private var documentWidth: CGFloat?
+    private var documentWidth: CGFloat = 0
     private var isEmphasized = false
 
     func setEmphasized(_ emphasized: Bool) {
@@ -224,7 +246,7 @@ final class NativeTimelinePlayheadNSView: NSView {
         // A slim capsule handle reads as a grip on the time axis rather than
         // a dot; the paper rim separates it from clips passing underneath.
         knobLayer.lineWidth = 1.5
-        let knobBounds = CGRect(origin: .zero, size: NativeTimelinePlayheadPart.knobSize)
+        let knobBounds = CGRect(origin: .zero, size: TimelinePlayheadGeometry.knobSize)
         knobLayer.path = CGPath(
             roundedRect: knobBounds,
             cornerWidth: 5.5, cornerHeight: 5.5, transform: nil
@@ -270,15 +292,13 @@ final class NativeTimelinePlayheadNSView: NSView {
     func configure(
         _ playbackController: EditorPlaybackController,
         duration: TimeInterval,
-        part: NativeTimelinePlayheadPart,
         scrollView: NSScrollView?,
         leadingInset: CGFloat,
-        documentWidth: CGFloat?
+        documentWidth: CGFloat
     ) {
         let clampedDuration = max(duration, 0)
         let unchanged = self.playbackController === playbackController
             && self.duration == clampedDuration
-            && self.part == part
             && self.trackedScrollView === scrollView
             && self.leadingInset == leadingInset
             && self.documentWidth == documentWidth
@@ -289,7 +309,6 @@ final class NativeTimelinePlayheadNSView: NSView {
         }
         self.playbackController = playbackController
         self.duration = clampedDuration
-        self.part = part
         self.leadingInset = leadingInset
         self.documentWidth = documentWidth
         if trackedScrollView !== scrollView {
@@ -333,26 +352,17 @@ final class NativeTimelinePlayheadNSView: NSView {
         let fraction = min(max(time / max(duration, 0.001), 0), 1)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        switch part {
-        case .line:
-            let lineX = bounds.width * CGFloat(fraction)
-            lineRimLayer.isHidden = false
-            lineLayer.isHidden = false
-            knobLayer.isHidden = true
-            lineLayer.frame = CGRect(x: lineX - 0.75, y: 0, width: 1.5, height: bounds.height)
-            lineRimLayer.frame = CGRect(x: lineX - 1.75, y: 0, width: 3.5, height: bounds.height)
-        case .knob:
-            let contentWidth = max(documentWidth ?? trackedScrollView?.documentView?.bounds.width ?? 0, 0)
-            let lineX = contentWidth * CGFloat(fraction)
-            let visible = trackedScrollView?.documentVisibleRect
-            let knobX = leadingInset + lineX - (visible?.minX ?? 0)
-            let viewportWidth = visible?.width ?? max(bounds.width - leadingInset, 0)
-            lineRimLayer.isHidden = true
-            lineLayer.isHidden = true
-            // An offscreen playhead must disappear, never stick to a viewport edge.
-            knobLayer.isHidden = knobX < leadingInset || knobX > leadingInset + viewportWidth
-            knobLayer.position = CGPoint(x: knobX, y: bounds.height - NativeTimelinePlayheadPart.knobCenterY)
-        }
+        let visible = trackedScrollView?.timelineVisibleMediaRect
+        let offset = documentWidth * CGFloat(fraction) - (visible?.minX ?? 0)
+        let x = leadingInset + offset
+        let viewportWidth = visible?.width ?? max(bounds.width - leadingInset, 0)
+        let hidden = offset < 0 || offset > viewportWidth
+        lineRimLayer.isHidden = hidden
+        lineLayer.isHidden = hidden
+        knobLayer.isHidden = hidden
+        lineLayer.frame = CGRect(x: x - 0.75, y: 0, width: 1.5, height: bounds.height)
+        lineRimLayer.frame = CGRect(x: x - 1.75, y: 0, width: 3.5, height: bounds.height)
+        knobLayer.position = CGPoint(x: x, y: bounds.height - TimelinePlayheadGeometry.knobCenterY)
         CATransaction.commit()
     }
 
@@ -361,318 +371,9 @@ final class NativeTimelinePlayheadNSView: NSView {
 
 extension NativeTimelinePlayheadNSView: EditorPlaybackTimelineObserver {
     func editorPlaybackTimelineDidUpdate(_ snapshot: EditorPlaybackTimelineSnapshot) {
-        duration = max(snapshot.duration, 0)
+        // The transport can still be serving the previous composition.
+        // Only the ruler's layout pass owns the displayed duration.
         updateLayers(time: snapshot.outputTime)
-    }
-}
-
-/// A full-duration map that observes AppKit's clip view directly. Scrolling
-/// updates two CALayers without rebuilding clips, waveforms or motion lanes.
-/// Clicking or dragging the map also seeks and centres the detailed timeline,
-/// so high zoom never traps the user in a context-free viewport.
-struct NativeTimelineOverviewView: NSViewRepresentable {
-    let scrollView: NSScrollView?
-    let playbackController: EditorPlaybackController
-    let duration: TimeInterval
-    /// Width of the media axis (`[0, duration]`), excluding trailing drop padding.
-    var contentWidth: CGFloat? = nil
-    /// Where the effects are across the whole recording, in their lane colours.
-    var markers: [EditorOverviewMarker] = []
-
-    func makeNSView(context: Context) -> NativeTimelineOverviewNSView {
-        let view = NativeTimelineOverviewNSView()
-        view.configure(scrollView: scrollView, playbackController: playbackController, duration: duration, contentWidth: contentWidth, markers: markers)
-        return view
-    }
-
-    func updateNSView(_ view: NativeTimelineOverviewNSView, context: Context) {
-        view.configure(scrollView: scrollView, playbackController: playbackController, duration: duration, contentWidth: contentWidth, markers: markers)
-    }
-
-    static func dismantleNSView(_ view: NativeTimelineOverviewNSView, coordinator: Void) {
-        view.invalidate()
-    }
-}
-
-@MainActor
-final class NativeTimelineOverviewNSView: NSView {
-    private weak var trackedScrollView: NSScrollView?
-    private weak var playbackController: EditorPlaybackController?
-    private var duration: TimeInterval = 0
-    private var contentWidth: CGFloat?
-    private var lastDisplayedOutputTime: TimeInterval?
-    private var observationTokens: [NSObjectProtocol] = []
-    private let trackLayer = CALayer()
-    private let viewportLayer = CALayer()
-    private let playheadLayer = CALayer()
-    private var markers: [EditorOverviewMarker] = []
-    private var markerLayers: [CALayer] = []
-    private var hoverTrackingArea: NSTrackingArea?
-    private var isPointerInside = false
-    private var isPointerDown = false
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        trackLayer.borderWidth = 0
-        trackLayer.cornerRadius = 2
-        viewportLayer.borderWidth = 0
-        viewportLayer.cornerRadius = 2
-        // The same red as the detailed timeline's playhead.
-        playheadLayer.backgroundColor = EditorPlayheadColor.line.cgColor
-        playheadLayer.cornerRadius = 1
-        playheadLayer.shadowColor = NSColor.black.cgColor
-        playheadLayer.shadowOpacity = 0
-        playheadLayer.shadowRadius = 2
-        layer?.addSublayer(trackLayer)
-        layer?.addSublayer(viewportLayer)
-        layer?.addSublayer(playheadLayer)
-        updateInteractionAppearance(animated: false)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateInteractionAppearance(animated: false)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
-        let trackingArea = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(trackingArea)
-        hoverTrackingArea = trackingArea
-    }
-
-    func invalidate() {
-        observationTokens.forEach(NotificationCenter.default.removeObserver)
-        observationTokens.removeAll(keepingCapacity: false)
-        playbackController?.removeNativeTimelineObserver(self)
-        trackedScrollView = nil
-        playbackController = nil
-    }
-
-    func configure(
-        scrollView: NSScrollView?,
-        playbackController: EditorPlaybackController,
-        duration: TimeInterval,
-        contentWidth: CGFloat? = nil,
-        markers: [EditorOverviewMarker] = []
-    ) {
-        let clampedDuration = max(duration, 0)
-        let unchanged = trackedScrollView === scrollView
-            && self.playbackController === playbackController
-            && self.duration == clampedDuration
-            && self.contentWidth == contentWidth
-            && self.markers == markers
-        guard !unchanged else { return }
-        self.contentWidth = contentWidth
-        if markers != self.markers {
-            self.markers = markers
-            markerLayers.forEach { $0.removeFromSuperlayer() }
-            markerLayers = markers.map { marker in
-                let layer = CALayer()
-                layer.backgroundColor = marker.color.cgColor
-                layer.cornerRadius = 1
-                layer.actions = ["position": NSNull(), "bounds": NSNull()]
-                return layer
-            }
-            markerLayers.forEach { self.layer?.insertSublayer($0, above: trackLayer) }
-        }
-        if self.playbackController !== playbackController {
-            self.playbackController?.removeNativeTimelineObserver(self)
-            playbackController.addNativeTimelineObserver(self)
-        }
-        self.playbackController = playbackController
-        self.duration = clampedDuration
-        if trackedScrollView !== scrollView { observe(scrollView) }
-        updateLayers()
-    }
-
-    private func observe(_ scrollView: NSScrollView?) {
-        observationTokens.forEach(NotificationCenter.default.removeObserver)
-        observationTokens.removeAll(keepingCapacity: true)
-        trackedScrollView = scrollView
-        guard let scrollView else { return }
-
-        let clipView = scrollView.contentView
-        clipView.postsBoundsChangedNotifications = true
-        observationTokens.append(NotificationCenter.default.addObserver(
-            forName: NSView.boundsDidChangeNotification,
-            object: clipView,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateLayers() }
-        })
-        if let documentView = scrollView.documentView {
-            documentView.postsFrameChangedNotifications = true
-            observationTokens.append(NotificationCenter.default.addObserver(
-                forName: NSView.frameDidChangeNotification,
-                object: documentView,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updateLayers() }
-            })
-        }
-    }
-
-    override func layout() {
-        super.layout()
-        updateLayers()
-    }
-
-    private func updateLayers() {
-        // Share the detailed timeline's horizontal endpoints; a decorative
-        // inset would put the overview's zero marker on a different axis.
-        let track = CGRect(
-            x: 0,
-            y: max((bounds.height - 4) / 2, 0),
-            width: max(bounds.width, 1),
-            height: 4
-        )
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        trackLayer.frame = track
-        for (marker, layer) in zip(markers, markerLayers) {
-            let start = min(max(marker.start, 0), 1)
-            let end = min(max(marker.end, start), 1)
-            layer.frame = CGRect(
-                x: track.minX + track.width * CGFloat(start), y: track.minY,
-                width: max(track.width * CGFloat(end - start), 2), height: track.height
-            )
-        }
-        guard let scrollView = trackedScrollView else {
-            viewportLayer.frame = track
-            CATransaction.commit()
-            updatePlayhead()
-            return
-        }
-        let documentWidth = max(scrollView.documentView?.bounds.width ?? 1, 1)
-        let mediaWidth = max(contentWidth ?? documentWidth, 1)
-        let visible = scrollView.documentVisibleRect
-        let startFraction = min(max(visible.minX / mediaWidth, 0), 1)
-        let widthFraction = min(max(visible.width / mediaWidth, 0), 1)
-        let viewportWidth = max(track.width * widthFraction, 8)
-        let viewportX = min(track.minX + track.width * startFraction, track.maxX - viewportWidth)
-        viewportLayer.frame = CGRect(
-            x: max(viewportX, track.minX), y: track.minY,
-            width: min(viewportWidth, track.width), height: track.height
-        )
-        CATransaction.commit()
-        updatePlayhead()
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isPointerInside = true
-        updateInteractionAppearance(animated: true)
-        window?.invalidateCursorRects(for: self)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isPointerInside = false
-        updateInteractionAppearance(animated: true)
-        window?.invalidateCursorRects(for: self)
-    }
-
-    private func updatePlayhead(time: TimeInterval? = nil, isPlaying: Bool = false) {
-        let track = trackLayer.frame
-        let time = time ?? playbackController?.outputTime ?? 0
-        if isPlaying,
-           let lastDisplayedOutputTime,
-           abs(time - lastDisplayedOutputTime) < (1.0 / 30.0 - 0.000_1) {
-            return
-        }
-        lastDisplayedOutputTime = time
-        let fraction = min(max(time / max(duration, 0.001), 0), 1)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        playheadLayer.frame = CGRect(
-            x: track.minX + track.width * CGFloat(fraction) - 0.75,
-            y: max(track.minY - 2, 0), width: 1.5, height: track.height + 4
-        )
-        CATransaction.commit()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        isPointerDown = true
-        updateInteractionAppearance(animated: true)
-        window?.invalidateCursorRects(for: self)
-        playbackController?.beginScrubbing()
-        updateScrubbing(with: event)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        updateScrubbing(with: event)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        updateScrubbing(with: event)
-        playbackController?.endScrubbing()
-        isPointerDown = false
-        updateInteractionAppearance(animated: true)
-        window?.invalidateCursorRects(for: self)
-    }
-
-    private func updateInteractionAppearance(animated: Bool) {
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(animated ? 0.16 : 0)
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let chrome = NSColor.labelColor
-            trackLayer.backgroundColor = chrome.withAlphaComponent(
-                isPointerInside ? 0.065 : 0.035
-            ).cgColor
-            trackLayer.borderColor = chrome.withAlphaComponent(0.06).cgColor
-            viewportLayer.backgroundColor = chrome.withAlphaComponent(
-                isPointerDown ? 0.24 : isPointerInside ? 0.17 : 0.09
-            ).cgColor
-            viewportLayer.borderColor = chrome.withAlphaComponent(
-                isPointerDown ? 0.82 : isPointerInside ? 0.64 : 0.48
-            ).cgColor
-        }
-        CATransaction.commit()
-    }
-
-    private func updateScrubbing(with event: NSEvent) {
-        let local = convert(event.locationInWindow, from: nil)
-        let track = trackLayer.frame
-        guard track.width > 0 else { return }
-        let fraction = min(max((local.x - track.minX) / track.width, 0), 1)
-        playbackController?.updateScrubbing(to: duration * TimeInterval(fraction))
-
-        guard let scrollView = trackedScrollView else { return }
-        let documentWidth = max(scrollView.documentView?.bounds.width ?? 1, 1)
-        let mediaWidth = max(contentWidth ?? documentWidth, 1)
-        let viewportWidth = max(scrollView.contentView.bounds.width, 1)
-        let maximumOffset = max(documentWidth - viewportWidth, 0)
-        let targetOffset = min(
-            max(mediaWidth * fraction - viewportWidth / 2, 0),
-            maximumOffset
-        )
-        scrollView.contentView.scroll(
-            to: NSPoint(x: targetOffset, y: scrollView.documentVisibleRect.origin.y)
-        )
-        scrollView.reflectScrolledClipView(scrollView.contentView)
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: isPointerDown ? .closedHand : .openHand)
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        bounds.contains(point) ? self : nil
-    }
-}
-
-extension NativeTimelineOverviewNSView: EditorPlaybackTimelineObserver {
-    func editorPlaybackTimelineDidUpdate(_ snapshot: EditorPlaybackTimelineSnapshot) {
-        duration = max(snapshot.duration, 0)
-        updatePlayhead(time: snapshot.outputTime, isPlaying: snapshot.isPlaying)
     }
 }
 
@@ -842,7 +543,6 @@ final class NativeMonitorProgressNSView: NSView {
 
 extension NativeMonitorProgressNSView: EditorPlaybackTimelineObserver {
     func editorPlaybackTimelineDidUpdate(_ snapshot: EditorPlaybackTimelineSnapshot) {
-        duration = max(snapshot.duration, 0)
         time = snapshot.outputTime
         updateLayers()
     }
@@ -855,10 +555,4 @@ enum EditorPlayheadColor {
             ? NSColor(calibratedRed: 0.855, green: 0.478, blue: 0.322, alpha: 1)
             : NSColor(calibratedRed: 0.769, green: 0.388, blue: 0.247, alpha: 1)
     }
-}
-
-struct EditorOverviewMarker: Equatable {
-    let start: Double
-    let end: Double
-    let color: NSColor
 }

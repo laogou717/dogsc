@@ -4,7 +4,7 @@ import SwiftUI
 /// slots. Different title lengths never move icons, actions or row boundaries.
 struct EditorTimelineLaneLabel: View {
     let title: String
-    let symbol: String
+    let symbol: TimelineGlyph.Kind
     var tint: Color = EditorTheme.chrome(0.48)
     var onHide: (() -> Void)?
     var horizontalInset: CGFloat = EditorTimelineLabelMetrics.inset
@@ -14,19 +14,19 @@ struct EditorTimelineLaneLabel: View {
     var count: Int? = nil
     /// The main track reads as the primary row.
     var emphasized = false
+    var fold: (() -> Void)?
+    var folded = false
     @State private var isHovered = false
 
     var body: some View {
-        // Mockup `.th`: a plain tertiary glyph, the name, and the count. The
-        // lane hue lives on the clips, not the header.
         HStack(spacing: EditorTimelineLabelMetrics.spacing) {
-            EditorSymbol(symbol, size: EditorTimelineLabelMetrics.icon)
-                .foregroundStyle(emphasized ? EditorTheme.secondaryText : EditorTheme.tertiaryText)
+            TimelineGlyph(kind: symbol, size: EditorTimelineLabelMetrics.icon)
+                .foregroundStyle(tint)
                 .frame(width: EditorTimelineLabelMetrics.icon, height: EditorTimelineLabelMetrics.icon)
                 .accessibilityHidden(true)
             if !collapsed {
                 Text(appLocalized(title))
-                    .font(.appUI(size: 12.5, weight: emphasized ? .medium : .regular))
+                    .font(.appUI(size: 12, weight: emphasized ? .semibold : .medium))
                     .foregroundStyle(emphasized || isHovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -39,22 +39,39 @@ struct EditorTimelineLaneLabel: View {
             }
         }
         .padding(.leading, collapsed ? EditorTimelineLabelMetrics.collapsedInset : horizontalInset)
-        .padding(.trailing, collapsed ? 0 : horizontalInset)
+        .padding(.trailing, collapsed ? 0 : 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .clipped()
+        .overlay(alignment: .leading) {
+            if let fold {
+                Button(action: fold) {
+                    TimelineGlyph(kind: .down, size: 10)
+                        .rotationEffect(.degrees(folded ? -90 : 0))
+                        .foregroundStyle(isHovered ? EditorTheme.primaryText : EditorTheme.tertiaryText)
+                        .padding(.leading, 4)
+                        .frame(width: folded ? nil : (collapsed ? 52 : horizontalInset),
+                               height: 24, alignment: .leading)
+                        .frame(maxWidth: folded ? .infinity : nil, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(appLocalized(folded ? "展开这一组" : "折叠这一组"))
+                .accessibilityLabel(appLocalized(folded ? "展开这一组" : "折叠这一组"))
+            }
+        }
         // The hide action takes the count's place only under the pointer,
         // so it never takes width from the name.
         .overlay(alignment: .trailing) {
             if let onHide, !collapsed {
                 Button(action: onHide) {
-                    AppLineIcon(kind: .eyeOff, size: 13)
+                    TimelineGlyph(kind: .eyeOff, size: 13)
                         .foregroundStyle(EditorTheme.tertiaryText)
                         .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
                 .opacity(isHovered ? 1 : 0)
-                .padding(.trailing, horizontalInset - 5)
+                .padding(.trailing, 7)
                 .help(String(format: appLocalized("隐藏“%@”轨道；效果仍然生效"), appLocalized(title)))
                 .accessibilityLabel(String(format: appLocalized("隐藏“%@”轨道"), appLocalized(title)))
             }
@@ -67,7 +84,7 @@ struct EditorTimelineLaneLabel: View {
 /// One geometry for every row in the label column, so icons, chevrons,
 /// names and counts sit on the same verticals whatever the row kind.
 enum EditorTimelineLabelMetrics {
-    static let inset: CGFloat = 12
+    static let inset: CGFloat = 18
     static let icon: CGFloat = 15
     static let spacing: CGFloat = 8
     /// Where names start: sub-rows (layer numbers) indent to this column.
@@ -92,14 +109,39 @@ struct EditorTimelineLabelCount: View {
 
 extension EditorTimelineView {
     func timelineRowGrid(labelWidth: CGFloat) -> some View {
-        // Row lines are drawn by the rows themselves (timelineRowDivider), so
-        // they move with a lane that is being shown or hidden instead of
-        // jumping to their final place while the lanes are still animating.
+        // Draw fine row guides in the viewport rather than building a
+        // document-sized bitmap when zoomed into a long recording.
+        var guides: [CGFloat] = []
+        var top = timelineRulerHeight
+        func append(_ height: CGFloat) {
+            guides.append(top + height / 2)
+            top += height
+        }
+        func post(_ lanes: [TimelineLane]) {
+            for lane in lanes {
+                let count = lane.holdsClips ? max(1, laneRows(lane).count) : 1
+                let pitch = rowPitch(for: lane)
+                for _ in 0..<count { append(pitch) }
+            }
+        }
+        post(upperLanes)
+        top += primaryTimelineHeight
+        if showsCameraSyncTimeline { append(cameraSyncTimelineHeight) }
+        if showsZoomTimeline || motionGroupFolded { append(zoomTimelineHeight) }
+        if showsScreenMotionTimeline { append(motionTimelineHeight) }
+        if showsCameraMotionTimeline { append(motionTimelineHeight) }
+        post(lowerLanes)
         return Canvas { context, size in
             context.fill(
                 Path(CGRect(x: 0, y: 0, width: labelWidth, height: size.height)),
                 with: .color(EditorTheme.chromeBar)
             )
+            var lines = Path()
+            for y in guides {
+                lines.move(to: CGPoint(x: labelWidth, y: y))
+                lines.addLine(to: CGPoint(x: size.width, y: y))
+            }
+            context.stroke(lines, with: .color(EditorTheme.chrome(0.055)), lineWidth: 0.5)
             var labelDivider = Path()
             labelDivider.move(to: CGPoint(x: labelWidth - 0.5, y: 0))
             labelDivider.addLine(to: CGPoint(x: labelWidth - 0.5, y: size.height))

@@ -34,34 +34,14 @@ fileprivate struct EditorTimelineControlButtonStyle: ButtonStyle {
     }
 }
 
+/// A lane owns its observation scope. Avoid evaluating the whole document
+/// in the native scroll view when one lane needs a new selection highlight.
+struct EditorTimelineLaneContent<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
+}
+
 extension EditorTimelineView {
-    enum TimelineLaneFocus: Equatable {
-        case primary
-        case cameraSync
-        case zoom
-        case screenMotion
-        case cameraMotion
-        case overlays
-    }
-
-    var focusedTimelineLane: TimelineLaneFocus? {
-        if selectedCameraSyncAnchorID != nil { return .cameraSync }
-        switch editorStore.selection {
-        case .primarySegment:
-            return .primary
-        case .zoomTrack, .zoom:
-            return .zoom
-        case .screenMotionTrack, .screenMotion:
-            return .screenMotion
-        case .cameraMotion:
-            return .cameraMotion
-        case .mosaic, .sticker:
-            return .overlays
-        default:
-            return nil
-        }
-    }
-
     func timelineLaneSurface(
         isFocused: Bool
     ) -> some View {
@@ -84,6 +64,91 @@ extension EditorTimelineView {
         isOn ? EditorTheme.accent : EditorTheme.secondaryText
     }
 
+    private var controlDivider: some View {
+        Rectangle().fill(EditorTheme.chrome(0.10)).frame(width: 1, height: 15)
+            .padding(.horizontal, layout.compactTimelineControls ? 2 : 7)
+    }
+
+    private var timelineAddMenu: some View {
+        EditorActionMenu(title: "添加到时间线", items: [
+            .action("在播放头添加字幕", systemImage: "captions.bubble") { editorStore.addSubtitleAtPlayhead() },
+            .action("在播放头插入黑场", systemImage: "rectangle.fill", isEnabled: !sourceDurations.isEmpty) {
+                insertBlackAtPlayhead()
+            },
+            .action("在播放头位置添加定格画面", systemImage: "pause.rectangle", isEnabled: canFreezeAtPlayhead) {
+                freezeAtPlayhead()
+            }
+        ]) {
+            HStack(spacing: 5) {
+                TimelineGlyph(kind: .plus)
+                if !layout.iconOnlyTimelineControls { Text(appLocalized("添加")).lineLimit(1).fixedSize() }
+                TimelineGlyph(kind: .down, size: 12)
+            }
+            .font(.appUI(size: 12.5, weight: .medium))
+            .foregroundStyle(EditorTheme.secondaryText)
+            .padding(.horizontal, 6)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .disabled(timelineDuration <= 0)
+        .accessibilityIdentifier("editor.timeline.add")
+    }
+
+    private var timelineEditButtons: some View {
+        timelineCapsule {
+            Button {
+                editorStore.prepareForUserUndoOrRedo()
+                undoManager?.undo()
+            } label: {
+                TimelineGlyph(kind: .undo, size: 16).frame(width: 28, height: 28)
+            }
+            .disabled(!canUndo)
+            .help(appLocalized("撤销（⌘Z）"))
+            .accessibilityLabel(appLocalized("撤销"))
+            .accessibilityIdentifier("editor.timeline.undo")
+
+            Button {
+                editorStore.prepareForUserUndoOrRedo()
+                undoManager?.redo()
+            } label: {
+                TimelineGlyph(kind: .redo, size: 16).frame(width: 28, height: 28)
+            }
+            .disabled(!canRedo)
+            .help(appLocalized("重做（⇧⌘Z）"))
+            .accessibilityLabel(appLocalized("重做"))
+            .accessibilityIdentifier("editor.timeline.redo")
+
+            EditorTimelineLaneContent {
+                // Read the resting clock in this small scope, never the playback clock
+                // in the track tree. Recheck at dispatch in case playback has moved.
+                let _ = restingClock.time
+                Button {
+                    if canSplitCurrentTimelineSelectionAtPlayhead { splitCurrentTimelineSelectionAtPlayhead() }
+                } label: {
+                    TimelineGlyph(kind: .split, size: 16).frame(width: 28, height: 28)
+                }
+                .disabled(!canSplitCurrentTimelineSelectionAtPlayhead)
+                .help(appLocalized(currentTimelineSplitHelp))
+                .accessibilityLabel(appLocalized(currentTimelineSplitAccessibilityLabel))
+                .accessibilityIdentifier("editor.timeline.split")
+            }
+
+            EditorTimelineLaneContent {
+                Button {
+                    _ = removeCurrentTimelineSelection()
+                } label: {
+                    TimelineGlyph(kind: .trash, size: 16).frame(width: 28, height: 28)
+                }
+                .disabled(!canRemoveCurrentTimelineSelection)
+                .help(currentTimelineDeleteHelp)
+                .accessibilityLabel(appLocalized(currentTimelineDeleteAccessibilityLabel))
+                .accessibilityIdentifier("editor.timeline.primary.delete")
+            }
+        }
+        .buttonStyle(EditorTimelineControlButtonStyle())
+        .foregroundStyle(EditorTheme.secondaryText)
+    }
+
     func timelineControls() -> some View {
         let maximumTimelineZoom = EditorTimelineZoomPolicy.maximum
         let zoomSliderPosition = Binding<Double>(
@@ -93,68 +158,20 @@ extension EditorTimelineView {
             },
             set: { position in
                 let clampedPosition = min(max(position, 0), 1)
-                timelineZoomInputCoalescer.enqueue(
-                    targetZoom: pow(maximumTimelineZoom, clampedPosition),
-                    pointerViewportX: nil
-                ) { targetZoom, pointerViewportX in
-                    zoomTimeline(
-                        to: targetZoom,
-                        pointerViewportX: pointerViewportX
-                    )
-                }
+                // EditorSlider already coalesces drags and flushes on release.
+                // A second display link adds a refresh of latency to each step.
+                zoomTimeline(to: pow(maximumTimelineZoom, clampedPosition), pointerViewportX: nil)
             }
         )
 
         return HStack(spacing: 4) {
-                timelineToolPicker
-
-                timelineCapsule {
-                    Button {
-                        editorStore.prepareForUserUndoOrRedo()
-                        undoManager?.undo()
-                    } label: {
-                        AppLineIcon(kind: .undo, size: 16)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(EditorTimelineControlButtonStyle())
-                    .foregroundStyle(EditorTheme.secondaryText)
-                    .help(appLocalized("撤销（⌘Z）"))
-                    .accessibilityLabel(appLocalized("撤销"))
-                    .accessibilityIdentifier("editor.timeline.undo")
-
-                    Button {
-                        _ = removeCurrentTimelineSelection()
-                    } label: {
-                        AppLineIcon(kind: .trash, size: 16)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(EditorTimelineControlButtonStyle())
-                    .foregroundStyle(EditorTheme.secondaryText)
-                    .disabled(!canRemoveCurrentTimelineSelection)
-                    .help(currentTimelineDeleteHelp)
-                    .accessibilityLabel(appLocalized(currentTimelineDeleteAccessibilityLabel))
-                    .accessibilityIdentifier("editor.timeline.primary.delete")
-
-                    Button {
-                        freezeAtPlayhead()
-                    } label: {
-                        AppLineIcon(kind: .freezeFrame, size: 16)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(EditorTimelineControlButtonStyle())
-                    .foregroundStyle(EditorTheme.secondaryText)
-                    .disabled(!canFreezeAtPlayhead)
-                    .help(appLocalized("在播放头位置添加定格画面"))
-                    .accessibilityLabel(appLocalized("定格"))
-                    .accessibilityIdentifier("editor.timeline.freeze")
-
-                    recordingMarkerMenu
-                }
-
-                Spacer(minLength: 12)
+            timelineToolPicker
+            controlDivider
+            timelineEditButtons
+            controlDivider
+            timelineAddMenu
+            recordingMarkerMenu
+            Spacer(minLength: 8)
 
             HStack(spacing: 4) {
                 timelineDisplayModePicker
@@ -183,6 +200,7 @@ extension EditorTimelineView {
                 .accessibilityValue(appLocalized(isHoverPreviewEnabled ? "开关状态 · 开启" : "开关状态 · 关闭"))
                 .accessibilityIdentifier("editor.timeline.hover-preview-toggle")
 
+                controlDivider
                 timelineBarButton("适应", icon: .fit, isOn: false) {
                     timelineZoomInputCoalescer.cancel()
                     zoomTimeline(to: 1, pointerViewportX: nil)
@@ -194,7 +212,7 @@ extension EditorTimelineView {
 
                 timelineCapsule {
                     Button { enqueueTimelineZoom(scaleBy: 1 / 1.5) } label: {
-                        AppLineIcon(kind: .minus, size: 14).frame(width: 28, height: 28)
+                        TimelineGlyph(kind: .minus, size: 14).frame(width: 28, height: 28)
                     }
                     .buttonStyle(EditorTimelineControlButtonStyle())
                     .foregroundStyle(EditorTheme.secondaryText)
@@ -204,14 +222,14 @@ extension EditorTimelineView {
                         : appLocalized("缩小时间线，显示更多内容"))
                     .accessibilityLabel("缩小时间线")
                     EditorSlider(value: zoomSliderPosition, range: 0...1, showsFloatingValue: false, onEditingChanged: { editing in
-                        if !editing { timelineZoomInputCoalescer.flush() }
+                        if editing { timelineZoomInputCoalescer.cancel() }
                     })
                         .frame(width: layout.compactTimelineControls ? 64 : 96)
                         .help("向左显示更多内容，向右放大查看细节")
                         .accessibilityLabel("时间线缩放")
                         .accessibilityValue("\(Int((timelineZoom * 100).rounded()))%")
                     Button { enqueueTimelineZoom(scaleBy: 1.5) } label: {
-                        AppLineIcon(kind: .plus, size: 14).frame(width: 28, height: 28)
+                        TimelineGlyph(kind: .plus, size: 14).frame(width: 28, height: 28)
                     }
                     .buttonStyle(EditorTimelineControlButtonStyle())
                     .foregroundStyle(EditorTheme.secondaryText)
@@ -223,8 +241,9 @@ extension EditorTimelineView {
                 }
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, layout.compactTimelineControls ? 10 : 18)
         .frame(height: timelineControlsHeight)
+        .background { Color.clear.contentShape(Rectangle()).onTapGesture { clearTimelineSelection() } }
     }
 
 
@@ -234,13 +253,13 @@ extension EditorTimelineView {
     /// engaged toggle is told by its accent ink alone.
     private func timelineBarButton(
         _ title: String,
-        icon: AppLineIcon.Kind,
+        icon: TimelineGlyph.Kind,
         isOn: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                AppLineIcon(kind: icon, size: 16)
+                TimelineGlyph(kind: icon, size: 16)
                 if !layout.iconOnlyTimelineControls {
                     Text(appLocalized(title)).lineLimit(1).fixedSize()
                 }
@@ -257,7 +276,7 @@ extension EditorTimelineView {
 
     /// Mockup `.seg`: a 2pt well (fill) with a raised thumb for the choice.
     private func timelineSegment<Option: Equatable>(
-        _ options: [(title: String, icon: AppLineIcon.Kind, value: Option, help: String, id: String)],
+        _ options: [(title: String, icon: TimelineGlyph.Kind, value: Option, help: String, id: String)],
         selection: Option,
         namespaceID: String,
         select: @escaping (Option) -> Void
@@ -271,12 +290,12 @@ extension EditorTimelineView {
                     select(option.value)
                 } label: {
                     HStack(spacing: 6) {
-                        AppLineIcon(kind: option.icon, size: 16)
+                        TimelineGlyph(kind: option.icon, size: 16)
                         if !layout.iconOnlyTimelineControls {
                             Text(appLocalized(option.title)).lineLimit(1).fixedSize()
                         }
                     }
-                    .font(.appUI(size: 13, weight: .medium))
+                    .font(.appUI(size: 12.5, weight: .medium))
                     .foregroundStyle(selected ? EditorTheme.primaryText : EditorTheme.secondaryText)
                     .padding(.horizontal, layout.iconOnlyTimelineControls ? 6 : 10)
                     .frame(minWidth: 28)
@@ -313,9 +332,9 @@ extension EditorTimelineView {
     private var timelineToolPicker: some View {
         timelineSegment(
             [
-                (title: "选择", icon: .select, value: EditorTimelineTool.select,
+                (title: "选择", icon: .pointer, value: EditorTimelineTool.select,
                  help: "选择（A）：点选、拖动移动、拖两端修剪", id: "editor.timeline.tool.select"),
-                (title: "切割", icon: .scissors, value: EditorTimelineTool.cut,
+                (title: "切割", icon: .cut, value: EditorTimelineTool.cut,
                  help: "切割（B）：点哪切哪，可以连续切；按 A 或 Esc 回到选择", id: "editor.timeline.tool.cut"),
             ],
             selection: timelineTool,
@@ -329,9 +348,9 @@ extension EditorTimelineView {
     private var timelineDisplayModePicker: some View {
         timelineSegment(
             [
-                (title: "画面", icon: .image, value: false,
+                (title: "画面", icon: .picture, value: false,
                  help: "片段显示画面缩略图与波形", id: "editor.timeline.display.film"),
-                (title: "波形", icon: .waveform, value: true,
+                (title: "波形", icon: .wave, value: true,
                  help: "片段显示放大的音频波形", id: "editor.timeline.display.waveform"),
             ],
             selection: usesWaveformClips,
@@ -353,22 +372,25 @@ extension EditorTimelineView {
             ForEach(upperLanes, id: \.self) { lane in postLaneLabel(lane) }
                 .transaction { $0.animation = nil }
             VStack(spacing: 0) {
-                timelineLabel("主轨道", symbol: "film.fill", tint: EditorConsole.Track.primary.stroke,
-                    height: primaryTimelineHeight, emphasized: true)
+                timelineLabel("主轨道", symbol: .video, tint: EditorTimelineHue.primary.solid,
+                    height: primaryTimelineHeight, count: primaryDisplaySegments.count, emphasized: true)
             }
             .mainTrackHairlines()
             if showsCameraSyncTimeline {
                 timelineLabel(
                     "摄像同步",
-                    symbol: "waveform.path.ecg",
+                    symbol: .wave,
                     tint: EditorConsole.Track.cameraSync.stroke,
                     height: cameraSyncTimelineHeight)
                 .transition(.timelineLane)
             }
+            if motionGroupFolded {
+                foldedMotionLabel
+            }
             if showsZoomTimeline {
                 optionalTimelineLabel(
                     "缩放",
-                    tint: EditorConsole.Track.zoom.stroke,
+                    tint: EditorTimelineHue.zoom.solid,
                     height: zoomTimelineHeight,
                     track: .zoom
                 )
@@ -376,7 +398,7 @@ extension EditorTimelineView {
             if showsScreenMotionTimeline {
                 optionalTimelineLabel(
                     "3D 运镜",
-                    tint: EditorConsole.Track.screenMotion.stroke,
+                    tint: EditorTimelineHue.motion3D.solid,
                     height: motionTimelineHeight,
                     track: .screenMotion
                 )
@@ -384,7 +406,7 @@ extension EditorTimelineView {
             if showsCameraMotionTimeline {
                 optionalTimelineLabel(
                     "摄像运动",
-                    tint: EditorConsole.Track.cameraMotion.stroke,
+                    tint: EditorTimelineHue.cameraMotion.solid,
                     height: motionTimelineHeight,
                     track: .cameraMotion
                 )
@@ -397,7 +419,7 @@ extension EditorTimelineView {
 
     func timelineLabel(
         _ title: String,
-        symbol: String,
+        symbol: TimelineGlyph.Kind,
         tint: Color,
         height: CGFloat,
         count: Int? = nil,
@@ -412,9 +434,6 @@ extension EditorTimelineView {
     }
 
     func timelineCanvas(width: CGFloat, duration: TimeInterval) -> some View {
-        let isAppendingAtEnd = timelineMediaDragActive
-            && (mainTrackDropX.map { $0 >= max(width - EditorTimelineGeometry.endAppendHitZoneWidth, 0) } ?? false)
-        let endAppendReserve = isAppendingAtEnd ? EditorTimelineGeometry.endAppendReserveWidth(for: width) : 0
         let cutX = snappedCutX(width: width, duration: duration)
         return ZStack(alignment: .topLeading) {
             Color.clear
@@ -429,47 +448,49 @@ extension EditorTimelineView {
                         .editorTimelineEdits()
                 }
                 .transaction { $0.animation = nil }
-                mainClipTimeline(width: width, duration: duration)
-                    .editorTimelineEdits()
-                    .offset(x: -endAppendReserve)
-                    .animation(.spring(response: 0.24, dampingFraction: 0.86), value: isAppendingAtEnd)
-                    .overlay(alignment: .topLeading) {
-                        mainTrackDropMarker(
-                            width: width,
-                            isAppendingAtEnd: isAppendingAtEnd,
-                            endAppendReserve: endAppendReserve,
-                            duration: duration
-                        )
-                    }
+                TimelineInsertionStrip(preview: recordingDropPreview, width: width, height: primaryTimelineHeight,
+                                       viewport: clampedTimelineVisibleDocumentRange(width: width),
+                                       overlayMarker: mainTrackDropX) {
+                    EditorTimelineLaneContent { mainClipTimeline(width: width, duration: duration) }
+                        .editorTimelineEdits()
+                }
                     .mainTrackHairlines()
                     .zIndex(primaryVisualTransferTarget == nil ? 0 : 10)
                 if showsCameraSyncTimeline {
-                    cameraSyncTimeline(width: width, duration: duration)
+                    EditorTimelineLaneContent { cameraSyncTimeline(width: width, duration: duration) }
                         .editorTimelineEdits()
                         .transition(.timelineLane)
                 }
+                if motionGroupFolded {
+                    foldedMotionTimeline(width: width, duration: duration)
+                        .transition(.timelineLane)
+                }
                 if showsZoomTimeline {
-                    zoomTimeline(width: width, duration: duration)
+                    EditorTimelineLaneContent { zoomTimeline(width: width, duration: duration) }
                         .editorTimelineEdits()
                         .transition(.timelineLane)
                 }
                 if showsScreenMotionTimeline {
-                    motionTimeline(
-                        track: .screen,
-                        clips: screenMotionTimelineClips,
-                        width: width,
-                        duration: duration
-                    )
+                    EditorTimelineLaneContent {
+                        motionTimeline(
+                            track: .screen,
+                            clips: screenMotionTimelineClips,
+                            width: width,
+                            duration: duration
+                        )
+                    }
                     .editorTimelineEdits()
                     .transition(.timelineLane)
                 }
                 if showsCameraMotionTimeline {
-                    motionTimeline(
-                        track: .camera,
-                        clips: cameraMotionTimelineClips,
-                        width: width,
-                        duration: duration
-                    )
+                    EditorTimelineLaneContent {
+                        motionTimeline(
+                            track: .camera,
+                            clips: cameraMotionTimelineClips,
+                            width: width,
+                            duration: duration
+                        )
+                    }
                     .editorTimelineEdits()
                     .transition(.timelineLane)
                 }
@@ -483,17 +504,6 @@ extension EditorTimelineView {
             timelineMarqueeOverlay().zIndex(25)
             primaryVisualTransferHint().zIndex(50)
 
-            NativeTimelinePlayheadView(
-                playbackController: playbackController,
-                duration: duration,
-                part: .line
-            )
-            .frame(width: width, height: timelineCanvasHeight)
-            .allowsHitTesting(false)
-            // The playhead is the authoritative current time. Keep it above
-            // the passive hover guide when both occupy the same x position.
-            .zIndex(20)
-
             // CUT-003/CUT-004: the action itself lives in the dedicated lane;
             // only its non-interactive guide enters the primary clip.
             if let cutX {
@@ -502,26 +512,27 @@ extension EditorTimelineView {
                     .frame(width: 1, height: primaryTimelineHeight)
                     .offset(x: cutX - 0.5, y: primaryLaneTop)
                     .allowsHitTesting(false)
-                    // Holding Option expresses a concrete edit target, so it
-                    // outranks both the current-time and hover indicators.
+                    // Keep the edit target above the passive hover guide.
                     .zIndex(30)
             }
 
-            NativeTimelineHoverGuideView(
-                location: timelineHoverLocation,
-                scrollView: timelineScrollView,
-                duration: duration,
-                canvasHeight: timelineCanvasHeight,
-                badgeY: isRestoreCutMode ? 2 : timelineRulerHeight - 22,
-                isEnabled: gestureOwnership.activeIntent == nil
-                    && draggedPrimarySegmentID == nil && isHoverPreviewEnabled
-            )
+            EditorTimelineLaneContent {
+                NativeTimelineHoverGuideView(
+                    location: timelineHoverLocation,
+                    scrollView: timelineScrollView,
+                    duration: duration,
+                    canvasHeight: timelineCanvasHeight,
+                    badgeY: isRestoreCutMode ? 2 : timelineRulerHeight - 22,
+                    isEnabled: gestureOwnership.activeIntent == nil
+                        && draggedPrimarySegmentID == nil && isHoverPreviewEnabled
+                )
+            }
             .frame(width: width, height: timelineDocumentHeight)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .zIndex(10)
 
-            magneticGuide(width: width, duration: duration)
+            EditorTimelineLaneContent { magneticGuide(width: width, duration: duration) }
 
             primarySeamMergeTip(width: width, duration: duration)
                 .zIndex(32)
@@ -531,16 +542,19 @@ extension EditorTimelineView {
         }
         .frame(width: width, height: timelineDocumentHeight, alignment: .topLeading)
         .coordinateSpace(name: editorTimelineDocumentCoordinateSpace)
+        .padding(.horizontal, TimelineAxis.inset)
         .onDrop(of: EditorMediaDrag.types, delegate: TimelineMediaDropDelegate(
             inspect: { item in recordingDropPreview.begin(item: item,
                 project: editorStore.project, durations: sourceDurations) },
-            update: updateMediaDrop, exit: clearMediaDrop,
-            prepare: { point, isRecording in prepareMediaDrop(at: point, width: width, duration: duration, isRecording: isRecording) },
+            update: { point, isRecording in
+                updateMediaDrop(at: TimelineAxis.mediaPoint(point), isRecording: isRecording, width: width, duration: duration)
+            }, exit: clearMediaDrop,
+            prepare: { point, isRecording in prepareMediaDrop(at: TimelineAxis.mediaPoint(point), width: width, duration: duration, isRecording: isRecording) },
             failed: { onError(appLocalized("无法读取拖入的素材，请重新拖入。")) }
         ))
         .onDisappear { clearMediaDrop() }
         .contentShape(Rectangle())
-        .contextMenu { timelineContextMenu() }
+        .contextMenu { EditorDeferredMenuContent { timelineContextMenu() } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("时间线")
         .accessibilityValue(String(format: appLocalized("播放头位于 %@"), timelineTimestamp(playbackTime)))
@@ -571,9 +585,17 @@ extension EditorTimelineView {
             visibleRange: visibleRange
         )
         return ZStack(alignment: .topLeading) {
-            Color.clear
-                .contentShape(Rectangle())
-                .gesture(timelineRulerGesture(width: width, duration: duration))
+            NativeTimelineRulerInput { phase, point in
+                handleRulerPointer(phase, at: TimelineAxis.mediaPoint(point), width: width, duration: duration)
+            }
+            .frame(width: TimelineAxis.documentWidth(width), height: timelineRulerHeight)
+            .frame(width: width)
+            .accessibilityHidden(true)
+            EditorTimelineLaneContent {
+                TimelineRulerSelection(bands: rulerSelection(), viewport: preparedRange,
+                                       pointsPerSecond: width / max(duration, 0.001))
+                    .frame(height: timelineRulerHeight)
+            }
             // The ruler is a small, viewport-bounded drawing. Rendering it in
             // the current display pass avoids the blank asynchronous frame
             // that used to appear while its size changed during zoom.
@@ -585,7 +607,7 @@ extension EditorTimelineView {
             .frame(width: max(preparedRange.upperBound - preparedRange.lowerBound, 1), height: timelineRulerHeight)
             .offset(x: preparedRange.lowerBound)
             .allowsHitTesting(false)
-            if primaryTrimDraft == nil && primaryReorderDraft == nil && isRestoreCutMode {
+            if isRestoreCutMode && gestureOwnership.primaryEdgeID == nil && primaryReorderDraft == nil {
                 let junctions = primarySegmentJunctions
                 let visibleJunctionIndices = EditorTimelineViewportPresentation
                     .visiblePointIndices(
@@ -614,7 +636,7 @@ extension EditorTimelineView {
                 }
             }
             if let cutX {
-                AppLineIcon(kind: .scissors, size: 16)
+                TimelineGlyph(kind: .cut, size: 16)
                     .font(.appUI(size: 10, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 18, height: 18)
@@ -636,7 +658,7 @@ extension EditorTimelineView {
     func clampedTimelineVisibleDocumentRange(width: CGFloat) -> ClosedRange<CGFloat> {
         EditorTimelineViewportPresentation.visibleDocumentRange(
             documentWidth: width,
-            nativeVisibleRect: timelineScrollView?.documentVisibleRect,
+            nativeVisibleRect: timelineScrollView?.timelineVisibleMediaRect,
             fallback: timelineVisibleDocumentRange
         )
     }
@@ -666,7 +688,7 @@ extension EditorTimelineView {
     }
 
     func updateTimelineVisibleDocumentRange(from scrollView: NSScrollView) {
-        let visible = scrollView.documentVisibleRect
+        let visible = scrollView.timelineVisibleMediaRect
         let width = max(timelineContentWidth, 1)
         let lower = min(max(visible.minX, 0), width)
         let upper = min(max(visible.maxX, lower), width)
@@ -697,54 +719,46 @@ extension EditorTimelineView {
         }
     }
 
-    func timelineRulerGesture(width: CGFloat, duration: TimeInterval) -> some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .named(editorTimelineDocumentCoordinateSpace))
-            .onChanged { value in
-                if rulerPress == nil {
-                    let progress = min(max(playbackController.outputTime / max(duration, 0.001), 0), 1)
-                    // Use the live scroll bounds for pointer input. The drawing
-                    // range can still be on its initial bucket during attachment.
-                    let visibleRange = timelineScrollView.flatMap { scroll -> ClosedRange<CGFloat>? in
-                        let bounds = scroll.contentView.bounds
-                        return bounds.width > 1 ? bounds.minX...bounds.maxX : nil
-                    } ?? (0...width)
-                    rulerPress = EditorTimelineRulerPress(
-                        start: value.startLocation,
-                        playheadX: CGFloat(progress) * width,
-                        visibleRange: visibleRange
-                    )
-                }
-                if case let .playhead(offset) = rulerPress {
-                    guard gestureOwnership.activeIntent == .scrub || Self.isTimelinePointerDrag(value.translation),
-                          beginTimelineGesture(.scrub) else { return }
-                    // Playhead scrubbing only updates native CALayer geometry and
-                    // coalesces AVFoundation seeks internally via EditorScrubSeekCoalescer;
-                    // bypassing the display-link coalescer keeps the playhead locked 1:1 to the pointer.
-                    playbackController.updateScrubbing(to: rulerTime(atX: value.location.x + offset,
-                                                                   width: width, duration: duration))
-                } else {
-                    updateTimelineMarquee(value, width: width, duration: duration)
-                }
+    private func handleRulerPointer(
+        _ phase: NSEvent.EventType, at point: CGPoint, width: CGFloat, duration: TimeInterval
+    ) {
+        if phase == .leftMouseDown {
+            let progress = min(max(playbackController.outputTime / max(duration, 0.001), 0), 1)
+            // The drawing range can still be on its initial bucket during attachment.
+            let visibleRange = timelineScrollView.flatMap { scroll -> ClosedRange<CGFloat>? in
+                let bounds = scroll.timelineVisibleMediaRect
+                return bounds.width > 1 ? bounds.minX...bounds.maxX : nil
+            } ?? (0...width)
+            rulerPress = EditorTimelineRulerPress(start: point, playheadX: CGFloat(progress) * width,
+                                                visibleRange: visibleRange)
+            return
+        }
+
+        // A structural edit, Escape or deactivation can retire this press.
+        guard let press = rulerPress else { return }
+        let ended = phase == .leftMouseUp
+        defer { if ended { rulerPress = nil } }
+        if let offset = press.playheadOffset {
+            guard gestureOwnership.activeIntent == .scrub || Self.isTimelinePointerDrag(from: press.start, to: point),
+                  beginTimelineGesture(.scrub) else { return }
+            // The native playhead follows every movement. The transport coalesces the seeks.
+            playbackController.updateScrubbing(to: rulerTime(atX: point.x + offset, width: width, duration: duration))
+            if ended {
+                playbackController.endScrubbing()
+                endTimelineGesture(.scrub)
             }
-            .onEnded { value in
-                guard let press = rulerPress else { return }
-                defer { rulerPress = nil }
-                switch press {
-                case let .playhead(offset):
-                    EditorDragFrameCoalescer.shared.flush()
-                    guard gestureOwnership.activeIntent == .scrub else { return }
-                    playbackController.updateScrubbing(to: rulerTime(atX: value.location.x + offset,
-                                                                   width: width, duration: duration))
-                    playbackController.endScrubbing()
-                    endTimelineGesture(.scrub)
-                case .background:
-                    finishTimelineBackgroundPress(value, width: width, duration: duration) { point in
-                        guard beginTimelineGesture(.scrub) else { return }
-                        playbackController.seek(to: rulerTime(atX: point.x, width: width, duration: duration), pausing: true)
-                        endTimelineGesture(.scrub)
-                    }
+        } else if ended {
+            finishTimelineBackgroundPress(from: press.start, to: point, width: width, duration: duration) { location in
+                guard beginTimelineGesture(.scrub) else { return }
+                if NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty {
+                    clearTimelineSelection()
                 }
+                playbackController.seek(to: rulerTime(atX: location.x, width: width, duration: duration), pausing: true)
+                endTimelineGesture(.scrub)
             }
+        } else {
+            updateTimelineMarquee(from: press.start, to: point, width: width, duration: duration)
+        }
     }
 
     private func rulerTime(atX x: CGFloat, width: CGFloat, duration: TimeInterval) -> TimeInterval {

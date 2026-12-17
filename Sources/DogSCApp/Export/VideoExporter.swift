@@ -88,7 +88,8 @@ final class VideoExporter: ObservableObject {
     @Published private(set) var isExporting = false
     @Published private(set) var exportProgress: Double = 0
     @Published private(set) var lastExportURL: URL?
-    @Published private(set) var errorMessage: String?
+    @Published private(set) var failure: ExportFailure?
+    var errorMessage: String? { failure?.message }
     @Published private(set) var status = ExportStatus()
     private var statusTask: Task<Void, Never>?
     private var jobID: UUID?
@@ -96,12 +97,22 @@ final class VideoExporter: ObservableObject {
     private var estimator = ExportTimeEstimator()
     private var exportTask: Task<Void, Never>?
 
+    let preparation: EditorExportPreparation
+
+    init(vault: PreparedVideoVault? = .application) {
+        preparation = EditorExportPreparation(vault: vault)
+    }
+
+    nonisolated static func cursorSources() -> [CursorAssetID: CursorRenderSource] {
+        CursorAssetLibrary.renderSourcesByAssetID.filter { $0.key != .automatic }
+    }
+
     func export(request: EditorExportRequest) {
         guard !isExporting else { return }
         isExporting = true
         exportProgress = 0
         lastExportURL = nil
-        errorMessage = nil
+        failure = nil
         let currentJobID = UUID()
         jobID = currentJobID
         startedUptime = ProcessInfo.processInfo.systemUptime
@@ -114,13 +125,8 @@ final class VideoExporter: ObservableObject {
                 self.refreshStatus()
             }
         }
-        let cursorSources: [CursorAssetID: CursorRenderSource] = Dictionary(
-            uniqueKeysWithValues: CursorAssetLibrary.renderAssets.compactMap { asset in
-                guard asset.id != .automatic,
-                      let source = asset.renderSource() else { return nil }
-                return (asset.id, source)
-            }
-        )
+        let cache = preparation.beginExport()
+        let cursorSources = Self.cursorSources()
         let progressRelay = ExportProgressRelay { [weak self] progress in
             guard let self, self.jobID == currentJobID, self.isExporting else { return }
             self.exportProgress = max(self.exportProgress, progress)
@@ -131,7 +137,11 @@ final class VideoExporter: ObservableObject {
             // Balance the activity on success, failure, and cancellation.
             let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated,
                 reason: "正在导出录屏作品")
+            var preparedCoverage: PreparedVideoCoverage?
+            let fullVideo = request.outputKind == .video && request.outputRange == nil
             defer {
+                preparation.endExport(delivered: lastExportURL != nil && fullVideo,
+                                      preparedCoverage: preparedCoverage)
                 progressRelay.invalidate()
                 ProcessInfo.processInfo.endActivity(activity)
             }
@@ -142,6 +152,7 @@ final class VideoExporter: ObservableObject {
                 try await Self.performExport(
                     request: request,
                     cursorSources: cursorSources,
+                    cache: cache,
                     progressHandler: { progress in
                         progressRelay.submit(progress)
                     },
@@ -152,12 +163,22 @@ final class VideoExporter: ObservableObject {
                         }
                     }
                 )
+                if fullVideo, let cache,
+                   let schedule = try? OutputFrameSchedule(duration: request.mediaPlan.outputDuration,
+                                                            frameRate: request.project.exportSettings.frameRate),
+                   schedule.frameCount > 0 {
+                    preparedCoverage = await cache.coverage(total: schedule.frameCount)
+                }
                 progressRelay.invalidate()
                 exportProgress = 1
                 lastExportURL = request.outputURL
                 AppPreferences.playExportCompletionSound()
             } catch {
-                errorMessage = Task.isCancelled ? nil : error.localizedDescription
+                if !Task.isCancelled {
+                    failure = ExportFailure(error: error, settings: request.project.exportSettings,
+                                            kind: request.outputKind, range: request.outputRange,
+                                            stage: status.stage, progress: exportProgress)
+                }
             }
             progressRelay.invalidate()
             refreshStatus()
@@ -197,7 +218,7 @@ final class VideoExporter: ObservableObject {
         guard !isExporting else { return }
         exportProgress = 0
         lastExportURL = nil
-        errorMessage = nil
+        failure = nil
         status = ExportStatus()
     }
 
@@ -205,12 +226,7 @@ final class VideoExporter: ObservableObject {
         resetResultForNewEditorSession()
     }
 
-    nonisolated static func performExport(
-        request: EditorExportRequest,
-        cursorSources: [CursorAssetID: CursorRenderSource],
-        progressHandler: (@Sendable (Double) -> Void)?,
-        stageHandler: @escaping @Sendable (ExportStage) -> Void
-    ) async throws {
+    nonisolated static func loadInputs(_ request: EditorExportRequest) async throws -> ExportRenderInputs {
         // The request builder checked these versions on the main thread. Check
         // again here before opening worker-owned AVAssets so a replacement in
         // the scheduling gap cannot produce a mixed-generation export.
@@ -244,23 +260,14 @@ final class VideoExporter: ObservableObject {
         guard let displayedSourceSize = sourceTracks[RecordingSource.primaryID]?.screen.displaySize else {
             throw VideoExporterError.missingAssetReference(.screenRecording)
         }
-        let crop = project.canvas.crop.clamped()
-        let sourceAspectRatio = Double(displayedSourceSize.width / max(displayedSourceSize.height, 1))
-            * crop.width / crop.height
         let nativeSize = EditorRecordingCanvasGeometry.sourceSize(project: project,
             sizes: sourceTracks.compactMapValues { $0.screen.displaySize })
-        let requestedSize = outputSize(for: project.canvas, resolution: project.exportSettings.resolution,
-            sourceAspectRatio: sourceAspectRatio, sourcePixelSize: nativeSize)
-        let outputDimensions = project.exportSettings.outputDimensions(
-            for: CanvasDimensions(width: Int(requestedSize.width), height: Int(requestedSize.height))
-        )
+        let requestedSize = requestedDimensions(for: project, primary: displayedSourceSize, native: nativeSize)
+        let outputDimensions = project.exportSettings.outputDimensions(for: requestedSize)
         let canvasSize = CGSize(width: outputDimensions.width, height: outputDimensions.height)
 
         let wallpaperImage: CIImage?
-        if request.outputKind == .video, requiredMedia.backgroundImage {
-            guard let wallpaperURL else {
-                throw VideoExporterError.missingAssetReference(.wallpaper)
-            }
+        if let wallpaperURL, requiredMedia.backgroundImage {
             try validateRequiredFile(at: wallpaperURL, role: .wallpaper)
             guard let image = CIImage(
                 contentsOf: wallpaperURL,
@@ -277,10 +284,7 @@ final class VideoExporter: ObservableObject {
             wallpaperImage = nil
         }
         let wallpaperVideo: LoadedVideoAsset?
-        if request.outputKind == .video, requiredMedia.backgroundVideo {
-            guard let wallpaperURL else {
-                throw VideoExporterError.missingAssetReference(.wallpaper)
-            }
+        if let wallpaperURL, requiredMedia.backgroundVideo {
             wallpaperVideo = try await loadRequiredVideo(
                 at: wallpaperURL,
                 role: .wallpaper
@@ -335,6 +339,24 @@ final class VideoExporter: ObservableObject {
             insertedVideo: insertedVideo,
             externalAudioTracks: externalAudioTracks,
             includeCameraComposition: false)
+        return ExportRenderInputs(request: request, media: compositionBundle, canvasSize: canvasSize,
+            wallpaperImage: wallpaperImage, wallpaperVideo: wallpaperVideo,
+            sceneWallpaperImages: sceneWallpaperImages, sceneWallpaperVideos: sceneWallpaperVideos)
+    }
+
+    /// Returns the number of video frames reused without decoding or encoding.
+    @discardableResult
+    nonisolated static func performExport(
+        request: EditorExportRequest,
+        cursorSources: [CursorAssetID: CursorRenderSource],
+        cache: PreparedVideoCache? = nil,
+        progressHandler: (@Sendable (Double) -> Void)?,
+        stageHandler: @escaping @Sendable (ExportStage) -> Void
+    ) async throws -> Int {
+        let inputs = try await loadInputs(request)
+        let compositionBundle = inputs.media
+        let project = request.project
+        var reusedFrames = 0
         let finalOutputURL = request.outputURL
         // Write to a sibling temporary file and promote it atomically only
         // after the writer completes, so an export failure or cancellation
@@ -346,28 +368,10 @@ final class VideoExporter: ObservableObject {
         try Task.checkCancellation()
         switch request.outputKind {
         case .video:
-            let preparedAudio = try await RenderedExportAudio.prepare(media: compositionBundle,
-                project: project, outputRange: request.outputRange,
-                normalizesLoudness: request.normalizesAudioLoudness)
-            let pipeline = try await DirectExportPipeline(
-                media: compositionBundle,
-                wallpaperImage: wallpaperImage,
-                wallpaperVideo: wallpaperVideo,
-                sceneWallpaperImages: sceneWallpaperImages,
-                sceneWallpaperVideos: sceneWallpaperVideos,
-                imageURLs: request.assets.stickers.mapValues(\.url),
-                outputURL: temporaryOutputURL,
-                canvasSize: canvasSize,
-                project: project,
-                cursorSources: cursorSources,
-                frameRate: project.exportSettings.frameRate,
-                outputRange: request.outputRange,
-                preparedAudio: preparedAudio,
-                stageHandler: stageHandler,
-                progressHandler: progressHandler
-            )
             stageHandler(.processing)
-            try await pipeline.run()
+            try Task.checkCancellation()
+            reusedFrames = try await inputs.exportVideo(to: temporaryOutputURL, cursors: cursorSources,
+                                                        cache: cache, stage: stageHandler, progress: progressHandler)
         case .audio:
             let pipeline = try AudioOnlyExportPipeline(
                 media: compositionBundle,
@@ -390,6 +394,7 @@ final class VideoExporter: ObservableObject {
         } catch {
             throw VideoExporterError.exportFailed(String(format: appLocalized("写入最终文件失败：%@"), error.localizedDescription))
         }
+        return reusedFrames
     }
 
     /// `naturalSize` is encoded-pixel geometry. The editor and exporter must
@@ -516,23 +521,15 @@ final class VideoExporter: ObservableObject {
     }
 
 
-    nonisolated private static func outputSize(
-        for style: CanvasStyle,
-        resolution: CanvasResolution,
-        sourceAspectRatio: Double? = nil,
-        sourcePixelSize: CGSize? = nil
-    ) -> CGSize {
-        let dimensions = style.pixelDimensions(
-            resolution: resolution,
-            sourceAspectRatio: sourceAspectRatio,
-            sourcePixelSize: sourcePixelSize.map {
-                CanvasDimensions(
-                    width: max(Int($0.width.rounded()), 2),
-                    height: max(Int($0.height.rounded()), 2)
-                )
-            }
-        )
-        return CGSize(width: dimensions.width, height: dimensions.height)
+    /// The options sheet, cached-picture lookup and encoder use one pixel grid.
+    nonisolated static func requestedDimensions(for project: RecorderProject, primary: CGSize,
+                                               native: CGSize) -> CanvasDimensions {
+        let crop = project.canvas.crop.clamped()
+        return project.canvas.pixelDimensions(
+            resolution: project.exportSettings.resolution,
+            sourceAspectRatio: Double(primary.width / max(primary.height, 1)) * crop.width / crop.height,
+            sourcePixelSize: CanvasDimensions(width: max(Int(native.width.rounded()), 2),
+                                              height: max(Int(native.height.rounded()), 2)))
     }
 
 }

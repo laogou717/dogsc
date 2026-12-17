@@ -195,26 +195,19 @@ final class AntigravitySession {
         }
 
         // Only the command's serial output queue owns pending bytes and parser.
-        private var pending = Data()
+        private let stdoutLines = AgentCLICommand.LineBuffer()
         private var decoder = AntigravityCLI.StreamDecoder()
 
         func decode(_ bytes: Data, atEnd: Bool = false) -> [AntigravityCLI.StreamUpdate] {
-            pending.append(bytes)
-            if atEnd && !pending.isEmpty { pending.append(0x0A) }
+            var lines = stdoutLines.append(bytes)
+            if atEnd, let trailing = stdoutLines.flush() { lines.append(trailing) }
             var updates: [AntigravityCLI.StreamUpdate] = []
-            var cursor = pending.startIndex
-            while let newline = pending[cursor...].firstIndex(of: 0x0A) {
-                let line = pending[cursor..<newline]
-                cursor = pending.index(after: newline)
-                guard !line.isEmpty else { continue }
+            for line in lines where !line.isEmpty {
                 if let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
                     updates.append(decoder.consume(event))
                 } else {
                     appendDetail(String(decoding: line, as: UTF8.self))
                 }
-            }
-            if cursor > pending.startIndex {
-                pending = cursor == pending.endIndex ? Data() : Data(pending[cursor...])
             }
             return updates
         }

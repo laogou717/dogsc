@@ -170,9 +170,8 @@ enum AntigravityCLI {
                 update.status = (result["status"] as? String)?.uppercased() ?? "ERROR"
                 update.usage = result["usage"] as? [String: Int]
                 if let response = result["response"] as? String {
-                    let text = response.trimmingCharacters(in: .whitespacesAndNewlines)
                     let emitted = steps.keys.sorted().compactMap { steps[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    if !text.isEmpty, emitted.last != text, emitted.joined(separator: "\n\n") != text {
+                    if let text = AgentCLIReply.additionalText(response, after: emitted) {
                         update.texts.append(.init(key: "result", value: text))
                     }
                 }

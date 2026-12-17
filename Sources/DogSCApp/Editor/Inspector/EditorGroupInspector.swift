@@ -5,7 +5,7 @@ import SwiftUI
 /// ("3 个柔化"); only the properties they share are shown, a value that
 /// differs reads "—", and one change applies to all of them.
 struct EditorGroupInspector: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let items: Set<EditorSelection>
 
     static func title(for items: Set<EditorSelection>, timeline: ProjectTimeline) -> String {

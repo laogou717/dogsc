@@ -79,6 +79,7 @@ final class AssetLibrary: ObservableObject {
     @Published private(set) var entries: [Entry] = [] {
         didSet {
             favoriteKeys = nil
+            cachedFavoriteFolders = nil
             favoriteQueries.removeAll(keepingCapacity: true)
             entryIndexByFileKey = nil
         }
@@ -145,6 +146,30 @@ final class AssetLibrary: ObservableObject {
         return url
     }
 
+    // Favorites keep their grouping beside the existing array index, so
+    // legacy readers and the independent catalog scan keep the same format.
+    @Published private(set) var mediaFolders = MediaFolderIndex() {
+        didSet { cachedFavoriteFolders = nil }
+    }
+    private var cachedFavoriteFolders: MediaFolderIndex?
+
+    /// Ignore removed favorites in the UI without erasing their membership on undo.
+    var favoriteFolders: MediaFolderIndex {
+        if let cachedFavoriteFolders { return cachedFavoriteFolders }
+        var index = mediaFolders
+        if !index.folders.isEmpty { index.retain(Set(entries.filter(\.favorite).map(\.id))) }
+        cachedFavoriteFolders = index
+        return index
+    }
+    private var groupsURL: URL { folder.appendingPathComponent(".dogsc-folders.json") }
+
+    func setMediaFolders(_ index: MediaFolderIndex) throws {
+        guard purpose == .favorites, index != mediaFolders else { return }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode(index).write(to: groupsURL, options: .atomic)
+        mediaFolders = index
+    }
+
     private var indexURL: URL { folder.appendingPathComponent(".dogsc-library.json") }
 
     nonisolated static func fileKey(_ path: String) -> String {
@@ -165,6 +190,10 @@ final class AssetLibrary: ObservableObject {
         backgroundReloadTask = nil
         favoriteKeys = nil
         favoriteQueries.removeAll(keepingCapacity: true)
+        if purpose == .favorites {
+            let index = (try? JSONDecoder().decode(MediaFolderIndex.self, from: Data(contentsOf: groupsURL))) ?? MediaFolderIndex()
+            if index != mediaFolders { mediaFolders = index }
+        }
         let result = Self.scanEntries(folder: folder, indexURL: indexURL, purpose: purpose)
         if result.loaded != entries { entries = result.loaded }
         if result.needsSave { save() }
@@ -318,9 +347,8 @@ final class AssetLibrary: ObservableObject {
         return origin
     }
 
-    /// Favouriting takes a copy unless the file already lives in the library,
-    /// so the motion survives the project that produced it. Unfavouriting a
-    /// copy takes it away again.
+    /// A favorite lives independently of the originating project. Other
+    /// projects can reference a video in this catalog directly.
     func toggleFavorite(path: String, kind: MediaAssetKind, name: String) throws {
         let path = favoriteLookupPath(path)
         if let index = entries.firstIndex(where: { $0.references(path) || $0.origin == path }) {
@@ -341,7 +369,7 @@ final class AssetLibrary: ObservableObject {
         save()
     }
 
-    /// A placed favorite has a project-owned copy, including relative HTML dependencies.
+    /// Explicit project copies also collect relative HTML dependencies.
     func keepCopy(of source: URL, kind: MediaAssetKind, name: String, remote: RemoteSource? = nil) throws -> Entry {
         let path = source.standardizedFileURL.path
         if let remote, let existing = entries.first(where: {
@@ -497,22 +525,27 @@ final class AssetLibrary: ObservableObject {
 
     func remove(_ id: UUID) { remove([id]) }
 
-    /// Takes entries out of the library. A file the library owns — AI-made,
-    /// or copied in when it was favourited — goes to the Trash so the folder
-    /// does not fill up with orphans; a file of the user's own elsewhere is
-    /// never touched. One call is one removal, and one removal can be undone.
+    /// Other projects can link to favorite videos even while closed. Keep
+    /// those files and their origin mappings so starring again reuses them.
     func remove(_ ids: Set<UUID>) {
         let removed = entries.filter { ids.contains($0.id) }
         guard !removed.isEmpty else { return }
         var trashed: [String: URL] = [:]
         for entry in removed {
+            if purpose == .favorites, entry.kind == .video { continue }
             for owned in entry.ownedFiles {
                 var restored: NSURL?
                 try? FileManager.default.trashItem(at: owned, resultingItemURL: &restored)
                 if let url = restored as URL? { trashed[owned.path] = url }
             }
         }
-        entries.removeAll { ids.contains($0.id) }
+        entries = entries.compactMap { entry in
+            guard ids.contains(entry.id) else { return entry }
+            guard purpose == .favorites, entry.kind == .video else { return nil }
+            var retained = entry
+            retained.favorite = false
+            return retained
+        }
         lastRemoval = Removal(entries: removed, trashed: trashed)
         save()
     }
@@ -528,7 +561,13 @@ final class AssetLibrary: ObservableObject {
                                                      withIntermediateDirectories: true)
             try? FileManager.default.moveItem(at: trashed, to: target)
         }
-        entries.append(contentsOf: removal.entries.filter { entry in !entries.contains { $0.id == entry.id } })
+        for entry in removal.entries {
+            if let i = entries.firstIndex(where: { $0.id == entry.id }) {
+                entries[i].favorite = entry.favorite
+            } else {
+                entries.append(entry)
+            }
+        }
         save()
     }
 

@@ -570,7 +570,7 @@ extension EditorTimelineView {
               let scrollView = timelineScrollView, window === scrollView.window else { return nil }
         let point = scrollView.convert(windowPoint, from: nil)
         guard scrollView.visibleRect.contains(point), scrollView.bounds.contains(point) else { return nil }
-        let contentX = point.x - scrollView.bounds.minX + scrollView.documentVisibleRect.minX
+        let contentX = point.x - scrollView.bounds.minX + scrollView.timelineVisibleMediaRect.minX
         return EditorTimelineMath.clampedTime(
             atX: Double(contentX), width: Double(max(timelineContentWidth, 1)), duration: timelineDuration)
     }

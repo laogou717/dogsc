@@ -67,6 +67,7 @@ enum EditorInspectorRouting {
 
 struct EditorPlaybackInstallIdentity: Equatable {
     let lifecycle: EditorMediaSessionLifecycle
+    let packageURL: URL?
     let cameraTimingRevision: UInt64
     let normalizesAudioLoudness: Bool
 }

@@ -32,6 +32,12 @@ enum AppTypography {
         return .custom("AlibabaPuHuiTi_3_\(face)", fixedSize: size)
     }
 
+    static func mediumLabel(size: CGFloat) -> NSFont {
+        let fallback = NSFont.systemFont(ofSize: size, weight: .medium)
+        guard registered else { return fallback }
+        return NSFont(name: "AlibabaPuHuiTi_3_65_Medium", size: size) ?? fallback
+    }
+
     static func regularTextWidth(_ text: String, size: CGFloat) -> CGFloat {
         let systemFont = NSFont.systemFont(ofSize: size)
         let font = registered

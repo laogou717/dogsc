@@ -1229,7 +1229,7 @@ struct CursorClickEffectPreviewGlyph: View {
 
 /// 点击颜色选择器：包含跟随光标主题色快捷选项、高频预设色板与自定义拾色器。
 struct CursorClickColorPicker: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let selectedColor: HexColor?
     let defaultColor: HexColor
     let onError: (String) -> Void

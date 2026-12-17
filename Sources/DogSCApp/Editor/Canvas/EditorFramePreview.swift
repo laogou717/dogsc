@@ -139,12 +139,16 @@ struct EditorFramePreview: View {
 /// Raster work stays off the main actor while sliders and splitters are moving.
 private actor EditorFramePreviewRasterizer {
     static let shared = EditorFramePreviewRasterizer()
-    private let context = CIContext(options: [.cacheIntermediates: false])
+    // The first access to shared comes from a SwiftUI task. Defer Metal
+    // setup until image() runs on this actor, off the UI thread.
+    private lazy var context = CIContext(options: [.cacheIntermediates: false])
 
     func image(scene: FrameScene, resources: SharedFrameRenderResources) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
         let extent = CGRect(x: 0, y: 0, width: scene.canvasSize.width, height: scene.canvasSize.height)
         let transparent = CIImage(color: .clear).cropped(to: extent)
         let image = SharedFrameRenderer.render(scene: scene, resources: resources, over: transparent)
+        guard !Task.isCancelled else { return nil }
         return context.createCGImage(image, from: extent, format: .RGBA8,
             colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
     }

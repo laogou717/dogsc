@@ -67,22 +67,14 @@ extension View {
     func editorClipDragFeedback(_ dragged: Bool, radius: CGFloat = 6) -> some View {
         background {
             if dragged {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(EditorTheme.panelRaised)
-                    .background {
-                        RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .fill(.black.opacity(0.16))
-                            .offset(y: 2)
-                    }
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
+                let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+                shape.fill(.black.opacity(0.09)).offset(y: 2)
+                shape.fill(.black.opacity(0.045)).offset(y: 4)
+                shape.fill(.black.opacity(0.025)).offset(y: 6)
             }
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(.white.opacity(dragged ? 0.32 : 0), lineWidth: 0.75)
-                .animation(SpringMotion.snappy, value: dragged)
-                .allowsHitTesting(false)
+        .animation(RecorderMotion.reduces ? nil : .spring(response: 0.20, dampingFraction: 0.86)) { layer in
+            layer.offset(y: dragged && !RecorderMotion.reduces ? -2 : 0)
         }
     }
 

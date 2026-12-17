@@ -28,7 +28,7 @@ extension EditorTimelineView {
 
     @ViewBuilder func recordingMarkerRuler(width: CGFloat, duration: TimeInterval,
                                            visibleRange: ClosedRange<TimeInterval>) -> some View {
-        if !isRestoreCutMode && primaryTrimDraft == nil && primaryReorderDraft == nil {
+        if !isRestoreCutMode && gestureOwnership.primaryEdgeID == nil && primaryReorderDraft == nil {
             let markers = recordingMarkers
             let indices = EditorTimelineViewportPresentation.visiblePointIndices(
                 in: markers, timeRange: visibleRange, time: \.outputTime)
@@ -61,7 +61,7 @@ extension EditorTimelineView {
         guard let scrollView = timelineScrollView else { return }
         let viewport = scrollView.documentVisibleRect
         let width = max(scrollView.documentView?.bounds.width ?? timelineContentWidth, viewport.width)
-        let x = CGFloat(item.outputTime / max(timelineDuration, 0.001)) * timelineContentWidth
+        let x = TimelineAxis.inset + CGFloat(item.outputTime / max(timelineDuration, 0.001)) * timelineContentWidth
         guard x < viewport.minX + 24 || x > viewport.maxX - 24 else { return }
         scrollView.contentView.scroll(to: NSPoint(x: min(max(x - viewport.width * 0.4, 0), max(width - viewport.width, 0)),
                                                   y: viewport.minY))

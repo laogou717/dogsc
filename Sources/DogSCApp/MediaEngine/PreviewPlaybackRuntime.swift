@@ -13,7 +13,9 @@ struct PreviewPlaybackSource: @unchecked Sendable {
     let generation: UInt64
     let discontinuityID: UInt64
     let metadata: PreviewSourceMetadata
+    var startTime: TimeInterval = 0
     var cameraFrameRates: [UUID: Double] = [:]
+    var preparation: PlaybackPreparation?
 
     func tick(target: CFTimeInterval) -> EditorPlaybackRenderTick? {
         let rate = CMTimebaseGetEffectiveRate(clock)
@@ -28,6 +30,9 @@ struct PreviewPlaybackSource: @unchecked Sendable {
             playerTime: CMTimebaseGetTime(clock).seconds, rate: rate,
             displayTime: displayTime, duration: metadata.plan.outputDuration,
             maximumLead: 0.1 * max(rate, 1)) else { return nil }
+        // During audio preroll the timebase may point into the previous
+        // scene. Keep the exact paused image until the requested cut.
+        guard time >= startTime else { return nil }
         let frame = metadata.frame(at: time)
         return EditorPlaybackRenderTick(mediaGeneration: generation, discontinuityID: discontinuityID,
             outputTime: time, itemTime: CMTime(seconds: time, preferredTimescale: 60_000),
@@ -68,6 +73,7 @@ struct PreviewEngineInput: @unchecked Sendable {
     var liveDrag: MotionElementEditor.LiveDrag?
     var assetRootURL: URL? = nil
     var motionStarts: [PreviewMotionStart] = []
+    var overlayIndex: OverlayPlaybackIndex? = nil
     var isPointerPreview = false
 }
 
@@ -178,4 +184,6 @@ struct PreviewFrameReadiness: Equatable, Sendable {
 struct PreviewMotionStart: Equatable, Sendable {
     let time: TimeInterval
     var segmentID: UUID? = nil
+    var overlayID: UUID? = nil
+    var localEnd: TimeInterval? = nil
 }

@@ -37,6 +37,14 @@ enum SystemTranscriber {
         var errorDescription: String? { message }
     }
 
+    /// A speculative shortcut must never trigger a language asset download.
+    static func canPrepareLocally(_ identifier: String) async -> Bool {
+        guard #available(macOS 26, *),
+              let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: identifier))
+        else { return false }
+        return await SpeechTranscriber.installedLocales.contains(locale)
+    }
+
     static func transcribe(url: URL, localeIdentifier: String?) async throws -> Transcript {
         guard #available(macOS 26, *) else {
             throw TranscriberError(message: "System transcription needs macOS 26 or later.")
@@ -114,8 +122,8 @@ enum SystemTranscriber {
 /// from its loudness (10 ms frames against the recording's own noise floor).
 /// Used to put subtitle edges on real speech onsets/offsets.
 ///
-/// Automatic subtitle generation keeps recognizer ranges. Energy is used
-/// only for an explicitly requested, bounded trim of existing cue edges.
+/// The raw recognizer ranges stay available for editing. Automatic captions
+/// can move inward when the measured voice supports a tighter boundary.
 struct SpeechActivity: Sendable {
     /// Loudness per 10 ms frame (dBFS) and the speech threshold, for
     /// finding the exact moment a line's voice begins.

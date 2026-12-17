@@ -56,8 +56,11 @@ extension EditorPreparedMedia {
         let track = slice.media.flatMap { composition.insertedSources[$0.path] }
             ?? (slice.media == nil ? composition.recordingSources[slice.sourceID]?.screen : nil)
         guard let track else { return nil }
+        let offset = slice.media == nil
+            ? plan.sources[slice.sourceID]?.videoRange.start ?? 0
+            : track.timeRange.start.seconds
         return EditorRecordingFrameInput(asset: ImmutablePreviewAsset(track.asset),
-            assetTime: sourceTime + (slice.media == nil ? plan.sourceTimeOffsets[slice.sourceID] ?? 0 : track.timeRange.start.seconds), cacheKey: track.asset.url.path)
+            assetTime: sourceTime + offset, cacheKey: track.asset.url.path)
     }
 
     func cameraFrameInput(at outputTime: TimeInterval) -> EditorRecordingFrameInput? {
@@ -162,11 +165,12 @@ extension TimelineCompositionBundle {
 /// stays anchored to the primary recording. Export, its size label and full
 /// quality preview all consume this same pixel envelope.
 enum EditorRecordingCanvasGeometry {
-    static func sourceSize(project: RecorderProject, sizes: [UUID: CGSize]) -> CGSize {
+    static func sourceSize(project: RecorderProject, sizes: [UUID: CGSize],
+                           recordingIDs: Set<UUID>? = nil) -> CGSize {
         let primary = sizes[RecordingSource.primaryID] ?? CGSize(width: 1920, height: 1080)
         let crop = project.canvas.crop.clamped()
         let primaryEdge = max(primary.width * crop.width, primary.height * crop.height)
-        let used = TimelinePreviewCompositionLoader.referencedSourceIDs(project.timeline.sourceSequence)
+        let used = recordingIDs ?? TimelinePreviewCompositionLoader.referencedSourceIDs(project.timeline.sourceSequence)
         let largest = sizes.filter { used.contains($0.key) }.map { id, size in
             let crop = project.source(id)?.crop.clamped() ?? .full
             return max(size.width * crop.width, size.height * crop.height)
@@ -192,8 +196,12 @@ enum EditorRecordingCanvasGeometry {
 
 extension EditorMediaSession {
     func canvasSourceSize(for project: RecorderProject) -> CGSize {
-        EditorRecordingCanvasGeometry.sourceSize(project: project,
-            sizes: prepared?.recordingGeometry.mapValues(\.screenSize) ?? [:])
+        // The canvas does not need the per-camera letterbox analysis.
+        let sizes = prepared?.composition.recordingSources.mapValues {
+            $0.screen.displaySize ?? CGSize(width: 1920, height: 1080)
+        } ?? [:]
+        return EditorRecordingCanvasGeometry.sourceSize(project: project, sizes: sizes,
+            recordingIDs: canvasRecordingIDs(for: project.timeline.sourceSequence))
     }
     var hasSystemAudio: Bool { prepared?.payload.inventoriesBySource.values.contains { $0.source.hasAudio } == true }
     var hasMicrophoneAudio: Bool { prepared?.payload.inventoriesBySource.values.contains { $0.microphone.hasAudio } == true }

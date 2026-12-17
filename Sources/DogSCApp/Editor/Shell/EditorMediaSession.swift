@@ -10,7 +10,7 @@ import RecorderCore
 /// remains the same. Editor media preparation keys use this value instead of
 /// a path alone so replacing a recording in place cannot reuse stale assets.
 struct EditorMediaFileVersion: Codable, Equatable, Hashable, Sendable {
-    let standardizedPath: String
+    private(set) var standardizedPath: String
     let fileSystemNumber: UInt64?
     let fileNumber: UInt64?
     let fileSize: UInt64?
@@ -26,6 +26,15 @@ struct EditorMediaFileVersion: Codable, Equatable, Hashable, Sendable {
         fileNumber = (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
         fileSize = (attributes?[.size] as? NSNumber)?.uint64Value
         modificationDate = attributes?[.modificationDate] as? Date
+    }
+
+    /// Compare a moved package without re-reading a now unrelated old path.
+    /// Preserve volume, file number, byte length and modification time.
+    func rebased(from package: String, to destination: String) -> Self {
+        guard standardizedPath.hasPrefix(package + "/") else { return self }
+        var result = self
+        result.standardizedPath = destination + standardizedPath.dropFirst(package.count)
+        return result
     }
 }
 
@@ -251,6 +260,7 @@ private actor EditorMediaThumbnailDecoder {
 /// are evaluated downstream and must not reopen assets or rebuild players.
 struct EditorMediaRequest: Equatable, Sendable {
     let editorSessionID: EditorSessionID
+    var packageURL: URL?
     let source: EditorMediaInput?
     let camera: EditorMediaInput?
     let microphone: EditorMediaInput?
@@ -300,6 +310,7 @@ struct EditorMediaRequest: Equatable, Sendable {
             lhs.pointerEvents == rhs.pointerEvents
         }
         return lhs.editorSessionID == rhs.editorSessionID
+            && lhs.packageURL == rhs.packageURL
             && lhs.source == rhs.source
             && lhs.camera == rhs.camera
             && lhs.microphone == rhs.microphone
@@ -309,6 +320,32 @@ struct EditorMediaRequest: Equatable, Sendable {
             && lhs.audioClips.count == rhs.audioClips.count
             && zip(lhs.audioClips, rhs.audioClips).allSatisfy { $0.matchesCompositionStructure(of: $1) }
             && lhs.additionalSources == rhs.additionalSources
+    }
+
+    /// A title edit replaces the immutable context. Keep the live player
+    /// only if every input is still the very same file at its new location.
+    func onlyMovesPackage(from old: Self) -> Bool {
+        guard let before = old.packageURL, let after = packageURL, before != after,
+              editorSessionID == old.editorSessionID, source != nil,
+              sourceSequence.matchesStructure(of: old.sourceSequence),
+              mediaManifest == old.mediaManifest, audioClips == old.audioClips, speech == old.speech,
+              pointerEvents == old.pointerEvents, additionalSources.count == old.additionalSources.count
+        else { return false }
+        let oldPath = before.standardizedFileURL.resolvingSymlinksInPath().path
+        let newPath = after.standardizedFileURL.resolvingSymlinksInPath().path
+        func same(_ a: EditorMediaInput?, _ b: EditorMediaInput?) -> Bool {
+            if a == b { return true }
+            guard let a, let b, a.version.fileNumber != nil, a.version.fileSystemNumber != nil,
+                  a.version.modificationDate != nil else { return false }
+            return a.version.rebased(from: oldPath, to: newPath) == b.version
+        }
+        return same(old.source, source) && same(old.camera, camera) && same(old.microphone, microphone)
+            && additionalSources.allSatisfy { id, next in
+                guard let last = old.additionalSources[id] else { return false }
+                return last.manifest == next.manifest && last.cameraContentCrop == next.cameraContentCrop
+                    && same(last.screen, next.screen) && same(last.camera, next.camera)
+                    && same(last.microphone, next.microphone) && same(last.pointer, next.pointer)
+            }
     }
 
     func matchesPreparationManifests(_ project: RecorderProject) -> Bool {
@@ -395,42 +432,9 @@ struct EditorMediaInventories: Equatable, Sendable {
 /// monotonically increasing generation.
 struct EditorPreparedMediaPayload {
     let composition: TimelineCompositionBundle
-    let inventories: EditorMediaInventories
-    let sourceDisplaySize: CGSize
-    let cameraDisplaySize: CGSize?
-    let cameraContentCrop: NormalizedCrop?
-    /// Original camera track retained for cheap metadata-only timing rebuilds.
-    /// It is never decoded here and does not reopen the source file.
-    let cameraSource: EditorPreparedCameraSource?
-    let sourceTracks: TimelinePreparedSourceTracks?
-    var inventoriesBySource: [UUID: EditorMediaInventories] = [:]
-
-    init(
-        composition: TimelineCompositionBundle,
-        inventories: EditorMediaInventories,
-        sourceDisplaySize: CGSize,
-        cameraDisplaySize: CGSize?,
-        cameraContentCrop: NormalizedCrop?,
-        cameraSource: EditorPreparedCameraSource?,
-        sourceTracks: TimelinePreparedSourceTracks? = nil
-    ) {
-        self.composition = composition
-        self.inventories = inventories
-        self.sourceDisplaySize = sourceDisplaySize
-        self.cameraDisplaySize = cameraDisplaySize
-        self.cameraContentCrop = cameraContentCrop
-        self.cameraSource = cameraSource
-        self.sourceTracks = sourceTracks
-    }
-}
-
-struct EditorPreparedCameraSource {
-    /// Camera timing may be rebuilt after the initial loader has returned.
-    /// Retain the source asset alongside its original track.
-    let asset: AVURLAsset
-    let track: AVAssetTrack
-    let timeRange: CMTimeRange
-    let preferredTransform: CGAffineTransform
+    /// Retain all original tracks for re-edits and camera-only retiming.
+    let sourceTracks: TimelinePreparedSourceTracks
+    let inventoriesBySource: [UUID: EditorMediaInventories]
 }
 
 struct EditorPreparedMedia {
@@ -440,15 +444,10 @@ struct EditorPreparedMedia {
 
     var composition: TimelineCompositionBundle { payload.composition }
     var plan: ProjectTimelineMediaPlan { composition.plan }
-    @available(*, deprecated, message: "Use payload.inventoriesBySource with an explicit recording source ID.")
-    var inventories: EditorMediaInventories { payload.inventories }
-    var primarySourceDisplaySize: CGSize { payload.sourceDisplaySize }
-    @available(*, deprecated, message: "Use recordingGeometry by source ID; primarySourceDisplaySize is only for the global canvas.")
-    var sourceDisplaySize: CGSize { payload.sourceDisplaySize }
-    @available(*, deprecated, message: "Use recordingGeometry by source ID.")
-    var cameraDisplaySize: CGSize? { payload.cameraDisplaySize }
-    @available(*, deprecated, message: "Use composition.frameMetadata(at:) for the active recording's camera crop.")
-    var cameraContentCrop: NormalizedCrop? { payload.cameraContentCrop }
+    var primarySourceDisplaySize: CGSize {
+        composition.recordingSources[RecordingSource.primaryID]?.screen.displaySize
+            ?? CGSize(width: 1920, height: 1080)
+    }
     var outputDuration: TimeInterval { plan.outputDuration }
 }
 
@@ -488,6 +487,18 @@ final class EditorMediaSession {
     /// `install` already early-returns when the generation matches, so keeping
     /// this value is enough to avoid tearing down the playing transport.
     @ObservationIgnored private var lastReadyMedia: EditorPreparedMedia?
+
+    // The same timeline is queried by canvas layout, inspector previews and
+    // export sizing. Only keep the source membership. Crops and dimensions
+    // are resolved afresh even when the underlying sequence is unchanged.
+    @ObservationIgnored private var canvasSources: (sequence: SourceSequence, ids: Set<UUID>)?
+
+    func canvasRecordingIDs(for sequence: SourceSequence) -> Set<UUID> {
+        if let cached = canvasSources, cached.sequence == sequence { return cached.ids }
+        let ids = TimelinePreviewCompositionLoader.referencedSourceIDs(sequence)
+        canvasSources = (sequence, ids)
+        return ids
+    }
 
     @ObservationIgnored private let preparation: Preparation
     @ObservationIgnored private var thumbnailDecoders: [String: EditorMediaThumbnailDecoder] = [:]
@@ -543,19 +554,7 @@ final class EditorMediaSession {
         return lastReadyMedia
     }
 
-    @available(*, deprecated, message: "Use inventories(for:) or source-aware aggregate availability.")
-    var inventories: EditorMediaInventories { prepared?.inventories ?? .empty }
-
     var primarySourceDisplaySize: CGSize { prepared?.primarySourceDisplaySize ?? CGSize(width: 1920, height: 1080) }
-
-    @available(*, deprecated, message: "Use sourceDisplaySize(for:); use primarySourceDisplaySize only for the global canvas.")
-    var sourceDisplaySize: CGSize { primarySourceDisplaySize }
-
-    @available(*, deprecated, message: "Use cameraDisplaySize(for:) with the active source ID.")
-    var cameraDisplaySize: CGSize? { prepared?.cameraDisplaySize }
-
-    @available(*, deprecated, message: "Use the active frame's source-scoped camera crop.")
-    var cameraContentCrop: NormalizedCrop? { prepared?.cameraContentCrop }
 
     var mediaPlan: ProjectTimelineMediaPlan? {
         prepared?.plan
@@ -567,6 +566,17 @@ final class EditorMediaSession {
 
     var outputDuration: TimeInterval {
         prepared?.outputDuration ?? 0
+    }
+
+    /// Use the same edit as the ruler while AVFoundation is still serving the
+    /// previous composition. Keep the prepared duration for actual decoding.
+    func displayDuration(for sequence: SourceSequence) -> TimeInterval {
+        guard let prepared else { return 0 }
+        guard !prepared.request.sourceSequence.matchesStructure(of: sequence) else {
+            return prepared.outputDuration
+        }
+        return (try? TimelineMap(sourceSequence: sequence, sourceDurations: sourceDurations))?.outputDuration
+            ?? prepared.outputDuration
     }
 
     var errorMessage: String? {
@@ -607,7 +617,7 @@ final class EditorMediaSession {
             cache = FilmstripCache(input: input)
             filmstripCaches[sourceID] = cache
         }
-        let assetTime = sourceTime + (prepared.plan.sourceTimeOffsets[sourceID] ?? 0)
+        let assetTime = sourceTime + (prepared.plan.sources[sourceID]?.videoRange.start ?? 0)
         do {
             let image = try await cache.decoder.image(source: cache.asset, generation: 0, at: assetTime,
                 maximumSize: CGSize(width: 220, height: 140), tolerance: tolerance)
@@ -623,11 +633,45 @@ final class EditorMediaSession {
         } catch { return nil }
     }
 
+    /// Reuse the timeline's low-resolution frames in the export overview.
+    /// Never substitute a source recording for an inserted piece of media.
+    func cachedFilmstripImage(atOutputTime time: TimeInterval, tolerance: TimeInterval) -> CGImage? {
+        guard let prepared, let slice = prepared.plan.primary.slice(atOutputTime: time),
+              slice.media == nil, let position = slice.sourceTime(atOutputTime: time),
+              let cache = filmstripCaches[slice.sourceID],
+              cache.input == prepared.request.screenInput(for: slice.sourceID) else { return nil }
+        let offset = prepared.plan.sources[slice.sourceID]?.videoRange.start ?? 0
+        let key = (position + offset) * 600
+        let start = (slice.sourceStart + offset) * 600
+        let end = start + slice.duration * slice.sourceTimeScale * 600
+        var best = tolerance * slice.sourceTimeScale * 600
+        var result: CGImage?
+        for (timestamp, image) in cache.frames {
+            let sample = Double(timestamp)
+            guard sample >= start, sample < end, abs(sample - key) <= best else { continue }
+            best = abs(sample - key)
+            result = image
+        }
+        return result
+    }
+
+    func overviewThumbnail(atOutputTime time: TimeInterval) async -> CGImage? {
+        guard let slice = prepared?.plan.primary.slice(atOutputTime: time),
+              let position = slice.sourceTime(atOutputTime: time) else { return nil }
+        if slice.media != nil {
+            return await thumbnail(atOutputTime: time, maximumSize: CGSize(width: 160, height: 100))
+        }
+        // The timeline can reuse this thumbnail when scrolled to the same cut.
+        let margin = min(time - slice.outputStart, slice.outputEnd - time) * slice.sourceTimeScale
+        return await filmstripThumbnail(sourceID: slice.sourceID, atSourceTime: position,
+                                        tolerance: min(0.25, max(0, margin - 1.0 / 30)))
+    }
+
     func filmstripCachedFrames(sourceID: UUID, sourceStart: TimeInterval, sourceDuration: TimeInterval) -> [Int64: CGImage] {
         guard sourceStart.isFinite, sourceDuration.isFinite, sourceDuration > 0,
               let prepared, let cache = filmstripCaches[sourceID],
               cache.input == prepared.request.screenInput(for: sourceID) else { return [:] }
-        let offset = prepared.plan.sourceTimeOffsets[sourceID] ?? 0
+        let offset = prepared.plan.sources[sourceID]?.videoRange.start ?? 0
         let offsetValue = CMTime(seconds: offset, preferredTimescale: 600).value
         return Dictionary(uniqueKeysWithValues: cache.frames.compactMap { assetTime, image in
             let sourceTime = assetTime - offsetValue
@@ -645,6 +689,14 @@ final class EditorMediaSession {
             case .empty, .failed:
                 break
             }
+        }
+
+        if let ready = prepared, request.onlyMovesPackage(from: ready.request) {
+            let rebound = EditorPreparedMedia(generation: ready.generation, request: request, payload: ready.payload)
+            currentRequest = request
+            lastReadyMedia = rebound
+            state = .ready(rebound)
+            return
         }
 
         generation &+= 1
@@ -714,10 +766,10 @@ final class EditorMediaSession {
         latestCameraTimingRequest = request
         guard let ready = lastReadyMedia,
               request.editorSessionID == ready.request.editorSessionID,
-              ready.request.sourceSequence.withoutSceneStyles == request.sourceSequence.withoutSceneStyles,
+              ready.request.sourceSequence.matchesStructure(of: request.sourceSequence),
               ready.request.cameraReferences.mapValues(\.relativePath) == request.cameraReferences.mapValues(\.relativePath),
-              ready.request.cameraReferences != request.cameraReferences,
-              let tracks = ready.payload.sourceTracks else { return }
+              ready.request.cameraReferences != request.cameraReferences else { return }
+        let tracks = ready.payload.sourceTracks
         cameraTimingGeneration &+= 1
         let requestedGeneration = cameraTimingGeneration
         do {
@@ -737,11 +789,8 @@ final class EditorMediaSession {
             composition.externalAudio = old.externalAudio
             composition.recordingSources = old.recordingSources
             composition.insertedSources = old.insertedSources
-            var payload = EditorPreparedMediaPayload(composition: composition,
-                inventories: ready.payload.inventories, sourceDisplaySize: ready.primarySourceDisplaySize,
-                cameraDisplaySize: ready.payload.cameraDisplaySize, cameraContentCrop: ready.payload.cameraContentCrop,
-                cameraSource: ready.payload.cameraSource, sourceTracks: tracks)
-            payload.inventoriesBySource = ready.payload.inventoriesBySource
+            let payload = EditorPreparedMediaPayload(composition: composition, sourceTracks: tracks,
+                                                    inventoriesBySource: ready.payload.inventoriesBySource)
             let updated = EditorPreparedMedia(generation: ready.generation, request: updatedRequest, payload: payload)
             lastReadyMedia = updated
             state = .ready(updated)

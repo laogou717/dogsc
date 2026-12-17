@@ -24,9 +24,25 @@ enum FirstUseTourKind: String, CaseIterable {
                 .init("editor.inspector", "全片设置", "右侧列出整段视频的每一项设置和当前的值，点一项进去调整。选中时间线上的东西，这里会直接显示它。", "slider.horizontal.3", side: .left),
                 .init("editor.canvasbar", "画布与播放", "画布下方依次是比例、裁切、添加到画面，中间是播放，右侧是时间和预览质量。", "play.rectangle", side: .above),
                 .init("editor.timeline", "在时间线上剪辑", "移动播放指针定位内容，拖动片段边缘调整长度。吸附和预览可以在时间线上方开关。", "film", side: .above),
-                .init("editor.export", "完成后导出", "从这里选择导出格式和画质，生成成片。项目会继续保留，方便回来修改。", "square.and.arrow.up")
+                .init(ExportPreferencesIntroduction.target, "提前准备导出", "在这里选好画质和编码，管理后台预渲染。外圈显示准备进度，常用设置可以存为新项目默认。", "bolt.circle"),
+                .init("editor.export", "完成后导出", "导出时会沿用项目设置。确认文件名和保存位置就能导出，无需等待预渲染完成。", "square.and.arrow.up")
             ]
         }
+    }
+}
+
+/// A single feature reminder for people who finished the editor tour before
+/// this control existed. Never reset the user's other onboarding choices.
+enum ExportPreferencesIntroduction {
+    static let target = "editor.export.preferences"
+    static let seenKey = "onboarding.editor.exportPreferences.v1.seen"
+
+    static func needsHint(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: "onboarding.tour.editor.completed") && !defaults.bool(forKey: seenKey)
+    }
+
+    static func markSeen(in defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: seenKey)
     }
 }
 
@@ -531,6 +547,7 @@ final class FirstUseTourController {
     private func finish() {
         completed = true
         isSuspended = false
+        if kind == .editor { ExportPreferencesIntroduction.markSeen() }
         UserDefaults.standard.set(true, forKey: preferenceKey)
         let restoresKey = cardPanel?.isKeyWindow == true
         dismissPanels()

@@ -8,7 +8,7 @@ struct EditorExportEstimate: Equatable, Sendable {
 
     static func make(
         mediaPlan: ProjectTimelineMediaPlan,
-        sourceDisplaySize: CGSize,
+        requestedDimensions: CanvasDimensions?,
         project: RecorderProject,
         outputKind: ExportOutputKind,
         includesAudio: Bool,
@@ -24,25 +24,9 @@ struct EditorExportEstimate: Equatable, Sendable {
             guard includesAudio else { return nil }
             totalBitsPerSecond = ExportEncodingPolicy.audioBitrate
         case .video:
-            guard sourceDisplaySize.width.isFinite,
-                  sourceDisplaySize.height.isFinite,
-                  sourceDisplaySize.width > 0,
-                  sourceDisplaySize.height > 0 else { return nil }
-            let sourceAspectRatio = Double(
-                sourceDisplaySize.width / sourceDisplaySize.height
-            )
-            let crop = project.canvas.crop.clamped()
-            let croppedSourceAspectRatio = sourceAspectRatio * crop.width / crop.height
+            guard let requested = requestedDimensions else { return nil }
             var settings = project.exportSettings
             if let videoCodecOverride { settings.videoCodec = videoCodecOverride }
-            let requested = project.canvas.pixelDimensions(
-                resolution: settings.resolution,
-                sourceAspectRatio: croppedSourceAspectRatio,
-                sourcePixelSize: CanvasDimensions(
-                    width: max(Int(sourceDisplaySize.width.rounded()), 2),
-                    height: max(Int(sourceDisplaySize.height.rounded()), 2)
-                )
-            )
             let dimensions = settings.outputDimensions(for: requested)
             totalBitsPerSecond = ExportEncodingPolicy.videoBitrate(
                 width: dimensions.width,
@@ -83,11 +67,12 @@ struct ExportSheet: View {
     let projectDisplayName: String
     let exportScope: EditorExportScope
     @ObservedObject var exporter: VideoExporter
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let mediaSession: EditorMediaSession
     let playbackController: EditorPlaybackController
     @Environment(\.dismiss) private var dismiss
-    @State private var requestErrorMessage: String?
+    @State private var requestFailure: ExportFailure?
+    @State private var copiedDiagnostics = false
     @State private var selectedOutputURL: URL?
     @State private var customOutputBaseName: String?
     @State private var outputDirectoryURL: URL?
@@ -167,6 +152,8 @@ struct ExportSheet: View {
             didPrepareOutput = true
             if exporter.isExporting {
                 selectedOutputKind = ExportSheetSession.activeOutputKind
+            } else if ExportSheetSession.continuedInBackground, exporter.failure != nil {
+                selectedOutputKind = ExportSheetSession.activeOutputKind
             } else if ExportSheetSession.continuedInBackground,
                       let url = exporter.lastExportURL,
                       url == ExportSheetSession.activeOutputURL {
@@ -198,7 +185,9 @@ struct ExportSheet: View {
         .onChange(of: selectedOutputKind) { _, _ in
             showsResolutionNotice = false
             guard !exporter.isExporting, !showsBackgroundResult else { return }
-            exporter.resetResultForNewExportSelection()
+            if exporter.failure == nil || selectedOutputKind != ExportSheetSession.activeOutputKind {
+                exporter.resetResultForNewExportSelection()
+            }
             refreshSuggestedOutputURL()
         }
         .onReceive(NotificationCenter.default.publisher(for: .appLanguageDidChange)) { _ in
@@ -233,6 +222,8 @@ struct ExportSheet: View {
             case .options:
                 if let range = exportScope.outputRange {
                     rangeTag(range)
+                } else if selectedOutputKind == .video {
+                    ExportPreparationSummary(preparation: exporter.preparation)
                 }
                 Spacer(minLength: 10)
                 Button { dismiss() } label: { Text("取消") }
@@ -289,26 +280,11 @@ struct ExportSheet: View {
         .accessibilityValue("\(rangeSegmentsText) · \(Self.clockText(range.duration))")
     }
 
-    /// "第 3–5 段": the primary segments the range covers, counted along the
-    /// timeline. Falls back to the selection count when the map is not ready.
     private var rangeSegmentsText: String {
-        guard let range = exportScope.outputRange else { return "" }
-        let durations = mediaSession.sourceDurations
-        if let map = try? EditorPrimaryTimelinePresentation.timelineMap(
-            sourceDurations: durations, project: editorStore.project
-        ) {
-            let epsilon = 1.0 / 120.0
-            let covered = map.segments.indices.filter {
-                map.segments[$0].outputStart >= range.start - epsilon
-                    && map.segments[$0].outputEnd <= range.end + epsilon
-            }
-            if let first = covered.first, let last = covered.last {
-                return first == last
-                    ? String(format: appLocalized("第 %d 段"), first + 1)
-                    : String(format: appLocalized("第 %d–%d 段"), first + 1, last + 1)
-            }
-        }
-        return String(format: appLocalized("%d 个主片段"), exportScope.selectedSegmentCount)
+        guard case let .timelineRange(_, first, ids) = exportScope else { return "" }
+        return ids.count == 1
+            ? String(format: appLocalized("第 %d 段"), first + 1)
+            : String(format: appLocalized("第 %d–%d 段"), first + 1, first + ids.count)
     }
 
     // MARK: - Preview
@@ -322,6 +298,10 @@ struct ExportSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             exportPreview
             facts.padding(.top, 12).padding(.leading, 2)
+            if phase == .options, let message = statusMessage {
+                exportNotice(message.text, isError: message.isError)
+                    .padding(.top, 16)
+            }
         }
     }
 
@@ -343,7 +323,9 @@ struct ExportSheet: View {
                 cropDraft: .constant(editorStore.project.canvas.crop),
                 wallpaperURLResolver: wallpaperURLResolver,
                 projectAssetURLResolver: projectAssetURLResolver,
-                onCanvasFocused: {}, onError: { requestErrorMessage = $0 }
+                onCanvasFocused: {}, onError: { text in
+                    if requestFailure?.diagnostics == nil { requestFailure = ExportFailure(text) }
+                }
             )
             .allowsHitTesting(false)
             if selectedOutputKind == .audio {
@@ -454,12 +436,8 @@ struct ExportSheet: View {
     private var requestedExportDimensions: CanvasDimensions? {
         let source = mediaSession.canvasSourceSize(for: editorStore.project)
         guard source.width > 0, source.height > 0 else { return nil }
-        let canvas = editorStore.project.canvas
-        let crop = canvas.crop.clamped()
-        return canvas.pixelDimensions(
-            resolution: editorStore.project.exportSettings.resolution,
-            sourceAspectRatio: Double(source.width / source.height) * crop.width / crop.height,
-            sourcePixelSize: CanvasDimensions(width: max(Int(source.width.rounded()), 2), height: max(Int(source.height.rounded()), 2)))
+        return VideoExporter.requestedDimensions(for: editorStore.project,
+            primary: mediaSession.prepared?.primarySourceDisplaySize ?? source, native: source)
     }
 
     private var exportDimensionsText: String {
@@ -535,12 +513,6 @@ struct ExportSheet: View {
                     fileNameField
                     placeRow
                 }
-            }
-            if let message = statusMessage {
-                Text(message.text)
-                    .font(.appUI(size: 12))
-                    .foregroundStyle(message.isError ? EditorTheme.destructiveText : EditorTheme.tertiaryText)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -731,8 +703,53 @@ struct ExportSheet: View {
         return FileManager.default.displayName(atPath: folder.path)
     }
 
+    /// Always visible below the preview. Long paths scroll inside the notice
+    /// without moving the footer, hiding the first line or resizing the sheet.
+    private func exportNotice(_ text: String, isError: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if isError {
+                HStack(spacing: 6) {
+                    AppLineIcon(kind: .warning, size: 14)
+                        .foregroundStyle(EditorTheme.destructiveText)
+                        .accessibilityHidden(true)
+                    Text(appLocalized("导出遇到问题"))
+                        .font(.appUI(size: 13, weight: .semibold))
+                    Spacer(minLength: 4)
+                    if let diagnostics = (exporter.failure ?? requestFailure)?.diagnostics {
+                        Button(appLocalized(copiedDiagnostics ? "已复制" : "复制诊断")) {
+                            NSPasteboard.general.clearContents()
+                            copiedDiagnostics = NSPasteboard.general.setString(diagnostics, forType: .string)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.appUI(size: 12, weight: .medium))
+                        .help(appLocalized("复制版本、导出设置和错误码，不包含文件名或路径"))
+                    }
+                }
+            }
+            let message = Text(text)
+                .font(.appUI(size: 12))
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ViewThatFits(in: .vertical) {
+                message
+                ScrollView { message }
+            }
+            .frame(maxHeight: 66, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .foregroundStyle(EditorTheme.primaryText)
+        .background(EditorTheme.panelRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .id(text)
+        .onAppear {
+            copiedDiagnostics = false
+            if isError { AccessibilityNotification.Announcement(text).post() }
+        }
+    }
+
     private var statusMessage: (text: String, isError: Bool)? {
-        if let message = exporter.errorMessage ?? requestErrorMessage { return (message, true) }
+        if let failure = exporter.failure ?? requestFailure { return (failure.message, true) }
         if mediaSession.prepared == nil, let message = mediaSession.errorMessage { return (message, true) }
         if let disabledExportReason { return (appLocalized(disabledExportReason), false) }
         return nil
@@ -894,7 +911,7 @@ struct ExportSheet: View {
 
     private var completedExportURL: URL? {
         guard !exporter.isExporting, !isEditingOutputName,
-              exporter.errorMessage == nil, requestErrorMessage == nil else { return nil }
+              exporter.errorMessage == nil, requestFailure == nil else { return nil }
         return exporter.lastExportURL
     }
 
@@ -968,7 +985,7 @@ struct ExportSheet: View {
         return mediaSession.prepared.flatMap {
             EditorExportEstimate.make(
                 mediaPlan: $0.plan,
-                sourceDisplaySize: mediaSession.canvasSourceSize(for: editorStore.project),
+                requestedDimensions: requestedExportDimensions,
                 project: editorStore.project,
                 outputKind: selectedOutputKind,
                 includesAudio: preparedMixHasAudio,
@@ -984,7 +1001,7 @@ struct ExportSheet: View {
               let prepared = mediaSession.prepared,
               let reference = EditorExportEstimate.make(
                 mediaPlan: prepared.plan,
-                sourceDisplaySize: mediaSession.canvasSourceSize(for: editorStore.project),
+                requestedDimensions: requested,
                 project: editorStore.project, outputKind: .video, includesAudio: preparedMixHasAudio,
                 outputRange: exportScope.outputRange, videoCodecOverride: .h264
               ), reference.byteCount > estimate.byteCount else { return nil }
@@ -1045,48 +1062,41 @@ struct ExportSheet: View {
                 with: settings,
                 actionName: actionName
             )
-            requestErrorMessage = nil
+            requestFailure = nil
         } catch {
-            requestErrorMessage = error.localizedDescription
+            requestFailure = ExportFailure(error.localizedDescription)
         }
     }
 
     private func startExport() {
         guard commitOutputNameEditing() else { return }
-        requestErrorMessage = nil
+        requestFailure = nil
+        copiedDiagnostics = false
+        exporter.resetResultForNewExportSelection()
         _ = editorStore.prepareForExternalAction(.export)
         guard let preparedMedia = mediaSession.prepared else {
-            requestErrorMessage = mediaSession.errorMessage ?? appLocalized("导出素材尚未准备完成。")
+            requestFailure = ExportFailure(mediaSession.errorMessage ?? appLocalized("导出素材尚未准备完成。"))
             return
         }
         do {
             let project = editorStore.project
             guard let outputURL = selectedOutputURL else {
-                requestErrorMessage = appLocalized("请先选择导出保存位置。")
+                requestFailure = ExportFailure(appLocalized("请先选择导出保存位置。"))
                 return
             }
+            let resources = EditorExportResources(project: project, wallpaperURL: wallpaperURLResolver,
+                                                   projectURL: projectAssetURLResolver)
             let request = try EditorExportRequestBuilder.make(
                 editorSessionID: editorStore.sessionID,
                 mediaGeneration: preparedMedia.generation,
                 project: project,
                 preparedMedia: preparedMedia,
-                wallpaperURL: wallpaperURLResolver(project.canvas.backgroundSource),
-                sceneWallpaperURLs: Dictionary(uniqueKeysWithValues: project.sceneBackgroundSources.compactMap { source in
-                    guard let key = source.sceneResourceKey, let url = wallpaperURLResolver(source) else { return nil }
-                    return (key, url)
-                }),
-                stickerURLs: Dictionary(
-                    uniqueKeysWithValues: Set(
-                        project.timeline.stickerClips.map(\.relativePath)
-                    ).compactMap { relativePath in
-                        projectAssetURLResolver(relativePath).map {
-                            (relativePath, $0)
-                        }
-                    }
-                ),
+                wallpaperURL: resources.wallpaper,
+                sceneWallpaperURLs: resources.scenes,
+                stickerURLs: resources.stickers,
                 outputURL: outputURL,
                 outputKind: selectedOutputKind,
-                outputRange: exportScope.outputRange
+                outputRange: try exportScope.validatedRange(in: preparedMedia.plan.timelineMap)
             )
             ExportSheetSession.activeOutputURL = outputURL
             ExportSheetSession.activeOutputKind = selectedOutputKind
@@ -1099,7 +1109,8 @@ struct ExportSheet: View {
             showsBackgroundResult = false
             exporter.export(request: request)
         } catch {
-            requestErrorMessage = error.localizedDescription
+            requestFailure = ExportFailure(error: error, settings: editorStore.project.exportSettings,
+                                           kind: selectedOutputKind, range: exportScope.outputRange)
         }
     }
 
@@ -1132,10 +1143,10 @@ struct ExportSheet: View {
                     directoryURL: directory
                 )
             }
-            requestErrorMessage = nil
+            requestFailure = nil
         } catch {
             selectedOutputURL = nil
-            requestErrorMessage = error.localizedDescription
+            requestFailure = ExportFailure(error.localizedDescription)
         }
     }
 

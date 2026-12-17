@@ -64,6 +64,13 @@ extension EditorView {
         }
     }
 
+    private func clearStageSelection() {
+        guard !isCropping else { return }
+        if editorStore.cameraSyncSelection != nil { playbackController.cancelCameraSyncAudition() }
+        editorStore.clearWorkspaceSelection()
+        playbackController.endHoverPreview()
+    }
+
     func editorStageContent(
         size: CGSize,
         inset: CGFloat,
@@ -80,14 +87,7 @@ extension EditorView {
             EditorTheme.stage
             Color.clear
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    guard !isCropping else { return }
-                    // Clicking the field around the picture puts the
-                    // programme back, as clicking the timeline does.
-                    assetMonitor.returnToProgramme()
-                    selectedPrimarySegmentIDs.removeAll()
-                    editorStore.selection = nil
-                }
+                .onTapGesture(perform: clearStageSelection)
             if showsQuickPrompt {
                 VStack {
                     EditorQuickPrompt(
@@ -159,7 +159,7 @@ extension EditorView {
                     } else {
                         NativeMonitorProgressView(
                             playbackController: playbackController,
-                            duration: mediaSession.outputDuration
+                            duration: transportDuration
                         )
                         .padding(.horizontal, 2)
                         .help(appLocalized("拖动定位"))
@@ -172,11 +172,6 @@ extension EditorView {
             }
             .frame(width: size.width, height: size.height)
         }
-    }
-
-    /// The colour identity of the current inspector tab.
-    var inspectorPalette: EditorConsolePalette {
-        EditorConsole.palette(for: selectedInspector)
     }
 
     func refreshUndoAvailability() {
@@ -202,7 +197,20 @@ extension EditorView {
         if !isWorkspaceReflowing { isWorkspaceReflowing = true }
     }
 
+    /// A divider can lose its mouse-up when the editor resigns key. Settle
+    /// the last visible size once, whichever callback arrives first.
     func endSplitterDrag() {
+        guard libraryResizeOrigin != nil || inspectorResizeOrigin != nil || timelineResizeOrigin != nil else { return }
+        EditorDragFrameCoalescer.shared.flush()
+        if let libraryResizeDraft { libraryPanelWidth = libraryResizeDraft }
+        if let inspectorResizeDraft { inspectorWidth = inspectorResizeDraft }
+        if let timelineHeightDraft { userTimelineHeight = timelineHeightDraft }
+        libraryResizeDraft = nil
+        inspectorResizeDraft = nil
+        timelineHeightDraft = nil
+        libraryResizeOrigin = nil
+        inspectorResizeOrigin = nil
+        timelineResizeOrigin = nil
         workspaceReflowTask?.cancel()
         workspaceReflowTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(80))
@@ -235,15 +243,7 @@ extension EditorView {
                             instantly { libraryResizeDraft = nextWidth }
                         }
                     }
-                    .onEnded { _ in
-                        EditorDragFrameCoalescer.shared.flush()
-                        if let draft = libraryResizeDraft {
-                            libraryPanelWidth = draft
-                            libraryResizeDraft = nil
-                        }
-                        libraryResizeOrigin = nil
-                        endSplitterDrag()
-                    }
+                    .onEnded { _ in endSplitterDrag() }
             )
             .simultaneousGesture(TapGesture(count: 2).onEnded {
                 instantly {
@@ -273,15 +273,7 @@ extension EditorView {
                             instantly { inspectorResizeDraft = nextWidth }
                         }
                     }
-                    .onEnded { _ in
-                        EditorDragFrameCoalescer.shared.flush()
-                        if let draft = inspectorResizeDraft {
-                            inspectorWidth = draft
-                            inspectorResizeDraft = nil
-                        }
-                        inspectorResizeOrigin = nil
-                        endSplitterDrag()
-                    }
+                    .onEnded { _ in endSplitterDrag() }
             )
             .simultaneousGesture(TapGesture(count: 2).onEnded {
                 instantly {
@@ -317,7 +309,6 @@ extension EditorView {
             }
         }
         .frame(width: resolvedInspectorWidth)
-        .environment(\.consolePalette, inspectorPalette)
         .background(EditorTheme.panelSurface)
         .clipped()
     }
@@ -387,6 +378,13 @@ extension EditorView {
                 .accessibilityLabel("删除当前项目")
                 .accessibilityIdentifier("editor.project.delete")
                 EditorToolbarDivider()
+                EditorExportPreferencesButton(context: context, store: editorStore, media: mediaSession,
+                    playback: playbackController, session: exportPreferences,
+                    suppressHint: isCropping || showsExportSheet || showsScenePresetPopover || isNamingStylePreset
+                        || showsShortcutCheatsheet || pendingRecordingImport != nil || assetMonitor.previewing != nil
+                        || isEditingTitle || pendingStylePreset != nil || stylePresetNotice != nil || hostActions.errorMessage != nil)
+                    .disabled(isCropping)
+                    .zIndex(1)
                 Button { presentExport(scope: .fullProject) } label: {
                     HStack(spacing: 6) {
                         AppLineIcon(kind: .share, size: 14)
@@ -394,6 +392,7 @@ extension EditorView {
                     }
                 }
                 .buttonStyle(EditorPrimaryPillButtonStyle())
+                .background(EditorPopoverCompanion.Marker(companion: exportPreferences.companion))
                 .disabled(isCropping)
                 .help(appLocalized(isCropping ? "请先完成或取消裁切" : "导出成片（⌘E）"))
                 .accessibilityLabel("导出")
@@ -441,6 +440,7 @@ extension EditorView {
                 }
             }
             .frame(minWidth: availableWidth)
+            .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: clearStageSelection) }
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .frame(width: availableWidth, height: EditorCanvasBarMetrics.height)
@@ -463,7 +463,7 @@ extension EditorView {
                         }
                     }
                 }
-                .disabled(mediaSession.outputDuration <= 0)
+                .disabled(transportDuration <= 0)
             }
         }
     }
@@ -474,7 +474,7 @@ extension EditorView {
     }
 
     func stepTransport(byFrames frames: Int) {
-        let duration = max(mediaSession.outputDuration, 0)
+        let duration = max(transportDuration, 0)
         let target = min(max(playbackController.outputTime + Double(frames) * transportFrameDuration, 0), duration)
         playbackController.seek(to: target, pausing: true)
     }
@@ -497,6 +497,7 @@ extension EditorView {
                     .background(EditorTheme.platinumAccent, in: Circle())
             }
             .buttonStyle(EditorMonitorPlayButtonStyle())
+            .onHover { inside in if inside { playbackController.anticipatePlayback() } }
             .disabled(!playbackController.canPlay)
             .help(appLocalized(playbackController.isPlaying ? "暂停（空格）" : "播放（空格）"))
             .accessibilityLabel(appLocalized(playbackController.isPlaying ? "暂停" : "播放"))
@@ -511,15 +512,20 @@ extension EditorView {
         }
     }
 
+    var transportDuration: TimeInterval {
+        mediaSession.displayDuration(for: editorStore.project.timeline.sourceSequence)
+    }
+
     var transportTime: some View {
-        let duration = Self.transportTimestamp(mediaSession.outputDuration)
+        let total = transportDuration
+        let duration = Self.transportTimestamp(total)
         return HStack(spacing: 4) {
             // Reserve enough digits for the whole programme without laying out the bar on each tick.
             Text(duration)
                 .hidden()
                 .fixedSize()
                 .frame(minWidth: 70, minHeight: 20)
-                .overlay { NativePlaybackTimeView(playbackController: playbackController) }
+                .overlay { NativePlaybackTimeView(playbackController: playbackController, duration: total) }
             Text("/ " + duration)
                 .foregroundStyle(EditorTheme.tertiaryText)
                 .fixedSize()
@@ -803,22 +809,48 @@ extension EditorView {
         .accessibilityValue(appLocalized(showsProgress ? "处理中" : "需要注意"))
     }
 
+    /// Pass actual layout inputs across the workspace boundary. The bindings
+    /// and callbacks read live @State locations throughout this session.
+    private struct TimelineInputs: Equatable {
+        let session: EditorSessionID
+        let store: ObjectIdentifier
+        let media: ObjectIdentifier
+        let playback: ObjectIdentifier
+        let cameraSync: Bool
+        let deactivation: UInt64
+        let height: CGFloat
+        let layout: EditorWorkspaceLayout
+        let tracks: EditorTimelineTrackVisibility
+        let canUndo: Bool
+        let canRedo: Bool
+        let resizing: Bool
+    }
+
     func timeline(panelHeight: CGFloat, layout: EditorWorkspaceLayout) -> some View {
-        EditorTimelineView(
-            context: context,
-            editorStore: editorStore,
-            mediaSession: mediaSession,
-            playbackController: playbackController,
-            isCameraSyncEditing: isCameraSyncEditing && selectedInspector == .camera,
-            windowDeactivationRevision: windowDeactivationRevision,
-            panelHeight: panelHeight,
-            layout: layout,
-            visibleTracks: timelineTrackVisibilityBinding,
-            selectedPrimarySegmentIDs: $selectedPrimarySegmentIDs,
-            onError: hostActions.reportError,
-            isLayoutTransitioning: isWorkspaceReflowing || isWindowResizing,
-            onPreferredHeightChange: updatePreferredTimelineHeight
+        let inputs = TimelineInputs(
+            session: context.id, store: ObjectIdentifier(editorStore), media: ObjectIdentifier(mediaSession),
+            playback: ObjectIdentifier(playbackController), cameraSync: isCameraSyncEditing && selectedInspector == .camera,
+            deactivation: windowDeactivationRevision, height: panelHeight, layout: layout,
+            tracks: timelineTrackVisibility, canUndo: canUndo, canRedo: canRedo, resizing: isWorkspaceReflowing || isWindowResizing
         )
+        return EditorTimelineCell(key: inputs) {
+            EditorTimelineView(
+                context: context,
+                editorStore: editorStore,
+                mediaSession: mediaSession,
+                playbackController: playbackController,
+                isCameraSyncEditing: inputs.cameraSync,
+                windowDeactivationRevision: inputs.deactivation,
+                panelHeight: panelHeight,
+                layout: layout,
+                visibleTracks: timelineTrackVisibilityBinding,
+                canUndo: inputs.canUndo, canRedo: inputs.canRedo,
+                onError: hostActions.reportError,
+                isLayoutTransitioning: inputs.resizing,
+                onPreferredHeightChange: updatePreferredTimelineHeight
+            )
+        }
+        .equatable()
         .disabled(isCropping)
     }
 
@@ -840,15 +872,7 @@ extension EditorView {
                             instantly { timelineHeightDraft = nextHeight }
                         }
                     }
-                    .onEnded { _ in
-                        EditorDragFrameCoalescer.shared.flush()
-                        if let draft = timelineHeightDraft {
-                            userTimelineHeight = draft
-                            timelineHeightDraft = nil
-                        }
-                        timelineResizeOrigin = nil
-                        endSplitterDrag()
-                    }
+                    .onEnded { _ in endSplitterDrag() }
             )
             .simultaneousGesture(TapGesture(count: 2).onEnded {
                 performWorkspaceReflow {

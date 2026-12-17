@@ -32,6 +32,7 @@ private enum EditorInspectorSelectionKind: Hashable {
 }
 
 private enum EditorInspectorScrollContext: Hashable {
+    case overview
     case crop
     case selection(EditorInspectorSelectionKind)
     case tab(InspectorTab)
@@ -41,7 +42,7 @@ private enum EditorInspectorScrollContext: Hashable {
 /// Owns inspector navigation, controls, and interactive undo grouping. The
 /// parent editor coordinates crop completion and provides system-facing work.
 struct EditorInspectorView: View, Equatable {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
     let mediaSession: EditorMediaSession
     let playbackController: EditorPlaybackController
@@ -57,8 +58,6 @@ struct EditorInspectorView: View, Equatable {
     /// Parameter panel width. Tool navigation is owned by the workspace.
     let contentWidth: CGFloat
     let contentHeight: CGFloat
-    /// Direction of the last tool change on the rail, so pages arrive from it.
-    var tabMovesDown = true
     let onChooseWallpaper: () async -> BackgroundSource?
     let onError: (String) -> Void
 
@@ -77,7 +76,10 @@ struct EditorInspectorView: View, Equatable {
     @State private var scrollPositions = AppScrollPositionMemory<EditorInspectorScrollContext>()
     /// The page "forward" returns to after going back to 全片设置.
     @State private var forwardPage: EditorSettingsPage?
-    @State private var swipeProgress: CGFloat?
+    @State private var forwardClip: (id: UUID, page: EditorSettingsPage)?
+    @State private var rowLocations = InspectorRowLocations()
+    @State private var timelineIndex = EditorTimelineDerivedPresentationCache()
+    @State private var inspectorMotion = InspectorMotion()
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         MainActor.assumeIsolated {
@@ -93,7 +95,6 @@ struct EditorInspectorView: View, Equatable {
                 && lhs.cropSourceID == rhs.cropSourceID
                 && lhs.contentWidth == rhs.contentWidth
                 && lhs.contentHeight == rhs.contentHeight
-                && lhs.tabMovesDown == rhs.tabMovesDown
         }
     }
 
@@ -110,11 +111,10 @@ struct EditorInspectorView: View, Equatable {
         cropSourceID: UUID? = nil,
         contentWidth: CGFloat = EditorInspectorSizing.defaultContentWidth,
         contentHeight: CGFloat = .infinity,
-        tabMovesDown: Bool = true,
         onChooseWallpaper: @escaping () async -> BackgroundSource?,
         onError: @escaping (String) -> Void
     ) {
-        _editorStore = ObservedObject(wrappedValue: editorStore)
+        self.editorStore = editorStore
         _timelinePreview = ObservedObject(wrappedValue: editorStore.timelinePreview)
         self.mediaSession = mediaSession
         self.playbackController = playbackController
@@ -129,7 +129,6 @@ struct EditorInspectorView: View, Equatable {
         self.cropSourceID = cropSourceID
         self.contentWidth = EditorInspectorSizing.clampedContentWidth(contentWidth)
         self.contentHeight = contentHeight
-        self.tabMovesDown = tabMovesDown
         self.onChooseWallpaper = onChooseWallpaper
         self.onError = onError
     }
@@ -138,10 +137,12 @@ struct EditorInspectorView: View, Equatable {
 
     private var inspectorTimelineMap: TimelineMap? {
         let sequence = editorStore.project.timeline.sourceSequence
-        if let prepared = mediaSession.prepared, prepared.request.sourceSequence.matchesStructure(of: sequence) {
+        // Segment controls also read appearance overrides. Structural parity
+        // alone cannot authorize reusing the prepared styles after a scene edit.
+        if let prepared = mediaSession.prepared, prepared.request.sourceSequence == sequence {
             return prepared.plan.timelineMap
         }
-        return try? TimelineMap(sourceSequence: sequence, sourceDurations: mediaSession.sourceDurations)
+        return timelineIndex.timelineMap(sourceSequence: sequence, sourceDurations: mediaSession.sourceDurations)
     }
 
     var playheadSourcePosition: RecordingSourcePosition? {
@@ -251,9 +252,7 @@ struct EditorInspectorView: View, Equatable {
         }
     }
 
-    /// The clip the timeline has to mark. Only while the clip is edited
-    /// *through* an appearance page: once it is the selection, the timeline's
-    /// own selection ring already says which clip the controls are on.
+    /// The hint for edits routed through the playhead is local to this panel.
     var sceneEditingMarkerTarget: UUID? {
         guard let id = sceneScopeContextSegmentID else { return nil }
         if case let .primarySegment(selected) = editorStore.selection, selected == id { return nil }
@@ -272,16 +271,17 @@ struct EditorInspectorView: View, Equatable {
 
     var body: some View {
         inspector
+        .environment(\.consolePalette, EditorConsole.palette(for: selectedInspector))
         .onChange(of: sceneEditingCandidateID, initial: true) { _, id in
-            if editorStore.interaction == nil { editorStore.sceneEditingSegmentID = id }
+            if editorStore.interaction == nil, editorStore.sceneEditingSegmentID != id {
+                editorStore.sceneEditingSegmentID = id
+            }
         }
         .onChange(of: editorStore.interaction == nil) { _, finished in
-            if finished { editorStore.sceneEditingSegmentID = sceneEditingCandidateID }
+            if finished, editorStore.sceneEditingSegmentID != sceneEditingCandidateID {
+                editorStore.sceneEditingSegmentID = sceneEditingCandidateID
+            }
         }
-        .onChange(of: sceneEditingMarkerTarget, initial: true) { _, id in
-            editorStore.sceneEditingMarkerSegmentID = id
-        }
-        .onDisappear { editorStore.sceneEditingMarkerSegmentID = nil }
         .onChange(of: editorStore.selection) { previous, selection in
             // Selecting a whole-video object on the canvas or timeline (the
             // camera bubble, the zoom track…) opens its settings page.
@@ -294,13 +294,14 @@ struct EditorInspectorView: View, Equatable {
             default: nil
             }
             if let page, settingsPage != page {
-                withAnimation(SpringMotion.panel) { settingsPage = page }
+                rowLocations.tapped = nil
+                settingsPage = page
             }
             // Entering a clip shows what that clip has, not whichever page the
             // programme was left on. Hopping between clips keeps the page, so
             // tuning the same setting clip by clip stays one click each.
             if case .primarySegment = selection, settingsPage != nil {
-                if case .primarySegment = previous {} else { closeSettingsPage() }
+                if case .primarySegment = previous {} else { settingsPage = nil }
             }
             switch selection {
             case .screenMotionTrack, .screenMotion:
@@ -359,18 +360,58 @@ struct EditorInspectorView: View, Equatable {
     }
 
     var inspector: some View {
+        EditorInspectorNavigation(
+            page: stackLevel == .settings ? settingsPage : nil,
+            forward: forwardDestination,
+            canGoBack: stackLevel != .overview && !isCropping,
+            keepOverview: !returnsToSegment && (stackLevel == .overview || stackLevel == .settings),
+            segmentID: navigationSegmentID,
+            motion: inspectorMotion, locations: rowLocations,
+            onBack: goBack, onForward: goForward
+        ) { page in
+            navigationSurface(page)
+        }
+        .frame(width: contentWidth)
+        .background {
+            Button("", action: goBack).keyboardShortcut("[", modifiers: .command).hidden()
+            Button("", action: goForward).keyboardShortcut("]", modifiers: .command).hidden()
+        }
+    }
+
+    private var navigationSegmentID: UUID? {
+        guard !isCropping, !isGroupSelection, case let .primarySegment(id) = editorStore.selection else { return nil }
+        return id
+    }
+
+    private var returnsToSegment: Bool { navigationSegmentID != nil }
+
+    /// Previewing the destination of a gesture must not write to the editor.
+    /// The interactive surface keeps the real bindings, including undo and
+    /// scope. Only an inactive surface needs a projected navigation state.
+    private func navigationSurface(_ page: EditorSettingsPage?) -> some View {
+        var layer = self
+        if page != settingsPage, stackLevel != .object || returnsToSegment {
+            layer._settingsPage = .constant(page)
+        }
+        if let page, page.tab != selectedInspector {
+            layer._selectedInspector = .constant(page.tab)
+        }
+        return layer.inspectorSurface
+    }
+
+    private var inspectorSurface: some View {
         VStack(spacing: 0) {
             inspectorStackHeader
-            AppPageSwap(id: stackPageID, from: stackLevel == .overview || returnsToSegment ? .leading : .trailing) {
-                AppKeyboardFocusScrollView(
-                    savedPosition: scrollPositions.position(for: inspectorScrollContext)
-                ) {
+                .background(InspectorDragSpace(motion: inspectorMotion))
+            GeometryReader { viewport in
+                AppKeyboardFocusScrollView(savedPosition: scrollPositions.position(for: inspectorScrollContext)) {
                     VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
                         if let id = sceneScopeContextSegmentID { sceneScopeContext(id) }
                         else if let id = segmentCropScopeID { segmentCropScopeNote(id) }
                         if stackLevel == .overview {
                             EditorSettingsOverview(
-                                rows: overviewRows,
+                                rows: overviewRows, locations: rowLocations,
+                                isOverview: true, compact: viewport.size.height < 470,
                                 separateGlobalSettings: sceneScopeContextSegmentID != nil,
                                 open: openSettingsPage
                             )
@@ -378,15 +419,19 @@ struct EditorInspectorView: View, Equatable {
                             EditorGroupInspector(editorStore: editorStore, items: editorStore.groupSelection)
                         } else {
                             inspectorContent
+                                .id(inspectorScrollContext)
                         }
                     }
                     .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
                     .padding(.top, 4)
                     .padding(.bottom, 24)
+                    .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .topLeading)
+                    .background(InspectorDragSpace(motion: inspectorMotion))
                     .coordinateSpace(name: EditorConsole.scrollSpace)
                 }
                 .scrollIndicators(.hidden)
             }
+            .modifier(InspectorControlsReveal(motion: inspectorMotion, enabled: stackLevel == .settings))
             if showsBackgroundFooter {
                 backgroundBlurSection
                     .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
@@ -394,29 +439,6 @@ struct EditorInspectorView: View, Equatable {
                     .padding(.bottom, 16)
             }
         }
-        .frame(width: contentWidth)
-        .background(Color.clear)
-        .background(EditorInspectorNavigationGestures(
-            canGoBack: stackLevel != .overview && !isCropping,
-            canGoForward: stackLevel == .overview && forwardPage != nil,
-            onBack: goBack, onForward: goForward, progress: $swipeProgress))
-        .overlay { EditorInspectorSwipeIndicator(progress: swipeProgress) }
-        .background {
-            // ⌘[ goes back one level, ⌘] returns to the page it left. Both are
-            // commands of the panel, not of whichever crumb is on screen.
-            Button("", action: goBack).keyboardShortcut("[", modifiers: .command).hidden()
-            Button("", action: goForward).keyboardShortcut("]", modifiers: .command).hidden()
-        }
-    }
-
-    /// One identity per visible page: changing it swaps the page.
-    private var stackPageID: String {
-        "\(stackLevel)|\(settingsPage?.rawValue ?? "")|\(inspectorScrollContext)|\(isGroupSelection)"
-    }
-
-    private var returnsToSegment: Bool {
-        if case .primarySegment = editorStore.selection { return settingsPage == nil }
-        return false
     }
 
     /// The same scope stays on the same baseline while opening a setting.
@@ -458,6 +480,7 @@ struct EditorInspectorView: View, Equatable {
                     .accessibilityLabel(appLocalized(back.help ?? back.title))
                     .help(appLocalized(back.help ?? back.title))
                     .padding(.leading, -6)
+                    .modifier(InspectorBackPosition(motion: inspectorMotion))
                     .transition(.opacity)
                 }
                 Text(appLocalized(stackTitle))
@@ -466,6 +489,7 @@ struct EditorInspectorView: View, Equatable {
                     .foregroundStyle(EditorTheme.primaryText)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
+                    .modifier(InspectorMovingTitle(motion: inspectorMotion, enabled: stackLevel == .settings))
                 Spacer(minLength: 0)
                 if let scope = headerScope {
                     Text(scope)
@@ -608,11 +632,9 @@ struct EditorInspectorView: View, Equatable {
     }
 
     func openSettingsPage(_ page: EditorSettingsPage) {
-        withAnimation(SpringMotion.panel) {
-            settingsPage = page
-            if page == .motion { motionInspectorMode = .zoom }
-            selectedInspector = page.tab
-        }
+        settingsPage = page
+        if page == .motion { motionInspectorMode = .zoom }
+        selectedInspector = page.tab
     }
 
     func goToOverview() {
@@ -620,15 +642,16 @@ struct EditorInspectorView: View, Equatable {
         if stackLevel != .overview {
             forwardPage = settingsPage ?? EditorSettingsPage.page(for: selectedInspector, frame: selectedFrameInspectorTab)
         }
-        withAnimation(SpringMotion.panel) {
-            settingsPage = nil
-            if editorStore.selection != .canvas { editorStore.selection = .canvas }
-        }
+        settingsPage = nil
+        if editorStore.selection != .canvas { editorStore.selection = .canvas }
     }
 
     /// Leaves a clip's settings page without leaving the clip.
     func closeSettingsPage() {
-        withAnimation(SpringMotion.panel) { settingsPage = nil }
+        if case let .primarySegment(id) = editorStore.selection, let settingsPage {
+            forwardClip = (id, settingsPage)
+        }
+        settingsPage = nil
     }
 
     /// Back: a clip's page returns to that clip, everything else to 全片设置.
@@ -641,10 +664,17 @@ struct EditorInspectorView: View, Equatable {
         goToOverview()
     }
 
-    /// Forward: from 全片设置 to the page that was last left.
+    private var forwardDestination: EditorSettingsPage? {
+        if stackLevel == .overview { return forwardPage }
+        guard returnsToSegment, settingsPage == nil,
+              case let .primarySegment(id) = editorStore.selection,
+              let forwardClip, forwardClip.id == id else { return nil }
+        return forwardClip.page
+    }
+
     func goForward() {
-        guard stackLevel == .overview, let page = forwardPage else { return }
-        forwardPage = nil
+        guard let page = forwardDestination else { return }
+        if returnsToSegment { forwardClip = nil } else { forwardPage = nil }
         openSettingsPage(page)
     }
 
@@ -719,6 +749,7 @@ struct EditorInspectorView: View, Equatable {
     }
 
     private var inspectorScrollContext: EditorInspectorScrollContext {
+        if stackLevel == .overview { return .overview }
         if isCropping { return .crop }
         if primarySelectionKeepsInspectorTask {
             return .tab(selectedInspector)
@@ -1355,21 +1386,28 @@ struct EditorInspectorView: View, Equatable {
     /// Scope text only needs an interval. Avoid computing every cut and gap
     /// in the project just to label the two endpoints.
     func sceneScopeSegment(_ id: UUID) -> ResolvedRecordingSegment? {
-        inspectorTimelineMap?.segments.first { $0.id == id }
+        guard let map = inspectorTimelineMap,
+              let index = timelineIndex.primaryIndex(for: map.segments).positions[id] else { return nil }
+        return map.segments[index]
+    }
+
+    func spreadCounts(for id: UUID) -> (recording: Int, programme: Int) {
+        guard let map = inspectorTimelineMap else { return (0, 0) }
+        let index = timelineIndex.primaryIndex(for: map.segments)
+        guard let i = index.positions[id], map.segments[i].media == nil else { return (0, 0) }
+        return (index.recordingCounts[map.segments[i].sourceID, default: 0], index.ordinals.count)
     }
 
     func primarySegmentContext(id: UUID) -> PrimarySegmentPanelContext? {
-        guard let map = try? TimelineMap(sourceSequence: editorStore.project.timeline.sourceSequence,
-            sourceDurations: mediaSession.sourceDurations),
-              let index = map.segments.firstIndex(where: { $0.id == id }) else { return nil }
-        let junctions = EditorPrimaryTimelinePresentation.segmentJunctions(from: map)
+        guard let map = inspectorTimelineMap,
+              let index = timelineIndex.primaryIndex(for: map.segments).positions[id] else { return nil }
         let frameRate = max(editorStore.project.captureFrameRate(for: map.segments[index].sourceID).rawValue, 1)
         return PrimarySegmentPanelContext(
             segment: map.segments[index],
             index: index,
             total: map.segments.count,
-            junctionBefore: junctions.first { $0.nextSegmentID == id },
-            junctionAfter: junctions.first { $0.previousSegmentID == id },
+            junctionBefore: EditorPrimaryTimelinePresentation.junction(before: index, in: map),
+            junctionAfter: EditorPrimaryTimelinePresentation.junction(before: index + 1, in: map),
             leadingGap: EditorPrimaryTimelinePresentation.leadingGap(from: map),
             trailingGap: EditorPrimaryTimelinePresentation.trailingGap(from: map),
             sourceDurations: map.sourceDurations,
@@ -1383,7 +1421,9 @@ struct EditorInspectorView: View, Equatable {
     /// 页面最底下、用一条分隔线断开。
     @ViewBuilder
     func primarySegmentInspector(id: UUID) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        // The source, crop, embedded sound and edit sections can extend
+        // several screens below the fold. Materialize them as they approach.
+        LazyVStack(alignment: .leading, spacing: 14) {
             if let context = primarySegmentContext(id: id) {
                 primarySegmentSection(context)
                 if showsPrimarySegmentDetails {
@@ -1391,7 +1431,7 @@ struct EditorInspectorView: View, Equatable {
                     // 只作用于这一段，作用范围由面板顶部的范围区块说明。
                     EditorInspectorSection("这一段的外观") {
                         EditorSettingsOverview(
-                            rows: segmentOverviewRows(context.segment),
+                            rows: segmentOverviewRows(context.segment), locations: rowLocations,
                             open: openSettingsPage
                         )
                     }

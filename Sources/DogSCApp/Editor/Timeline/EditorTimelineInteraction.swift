@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Observation
 import QuartzCore
 import RecorderCore
 
@@ -38,9 +39,11 @@ struct PrimarySegmentReorderDraft: Equatable {
     let segmentIDs: Set<UUID>
     let originalSegments: [ResolvedRecordingSegment]
     let originalIndex: Int
-    /// Overlay/subtitle clips whose pre-drag owning segment is in `segmentIDs`,
-    /// mapped to that owning segment's ID so they float 1:1 with the dragged
-    /// clip instead of teleporting ahead to the open destination slot.
+    // Fixed drag geometry. Only the order changes at a midpoint.
+    let movingSegments: [ResolvedRecordingSegment]
+    private let stationary: [ResolvedRecordingSegment]
+    private let originalSlot: Int
+    /// Highlights follow their owner. Positions come from the same remap as the drop.
     let attachedOverlayOwners: [UUID: UUID]
     private(set) var destination: Int
     private(set) var segments: [ResolvedRecordingSegment]
@@ -57,61 +60,67 @@ struct PrimarySegmentReorderDraft: Equatable {
         segmentIDs = movingIDs
         originalSegments = segments
         originalIndex = index
-        destination = segments.prefix { !movingIDs.contains($0.id) }.count
+        movingSegments = segments.filter { movingIDs.contains($0.id) }
+        stationary = segments.filter { !movingIDs.contains($0.id) }
+        originalSlot = segments.prefix { !movingIDs.contains($0.id) }.count
+        destination = originalSlot
         self.segments = segments
         var owners: [UUID: UUID] = [:]
-        if !overlayRanges.isEmpty {
-            let eps: TimeInterval = 1e-6
-            for item in overlayRanges {
-                var bestSegmentID: UUID?
-                var bestOverlap: TimeInterval = 0
-                for seg in segments {
-                    if seg.outputStart >= item.end { break }
-                    if seg.outputEnd <= item.start { continue }
-                    let overlap = min(item.end, seg.outputEnd) - max(item.start, seg.outputStart)
-                    if overlap > bestOverlap + eps {
-                        bestOverlap = overlap
-                        bestSegmentID = seg.id
-                    }
-                }
-                if let bestSegmentID, movingIDs.contains(bestSegmentID) {
-                    owners[item.id] = bestSegmentID
-                }
-            }
+        for item in overlayRanges {
+            guard let i = ProjectTimelineEditing.maximumOverlapIndex(in: segments, start: item.start, end: item.end),
+                  movingIDs.contains(segments[i].id) else { continue }
+            owners[item.id] = segments[i].id
         }
         attachedOverlayOwners = owners
     }
 
     var original: ResolvedRecordingSegment { originalSegments[originalIndex] }
-    var movingSegments: [ResolvedRecordingSegment] { originalSegments.filter { segmentIDs.contains($0.id) } }
     var insertionTime: TimeInterval { segments[destination].outputStart }
 
-    mutating func update(translation: TimeInterval) {
+    /// The insertion slot can jump at a neighbour's midpoint. Compensate
+    /// for that jump so the exact spot pressed stays under the pointer,
+    /// including when a disjoint selection becomes a contiguous group.
+    var floatingOffset: TimeInterval {
+        guard let grabbed = segments.first(where: { $0.id == segmentID }) else { return 0 }
+        return original.outputStart - grabbed.outputStart
+    }
+
+    /// Stationary clips keep their source pixels in the pre-drag envelope.
+    /// Moving a single item only shifts the intervening range by its length.
+    func waveformSourceOffset(at index: Int) -> TimeInterval {
+        guard segmentIDs.count == 1 else { return 0 }
+        if index >= originalIndex && index < destination { return original.outputDuration }
+        if index <= originalIndex && index > destination { return -original.outputDuration }
+        return 0
+    }
+
+    var movingDuration: TimeInterval {
+        movingSegments.reduce(0) { $0 + $1.outputDuration }
+    }
+
+    @discardableResult
+    mutating func update(translation: TimeInterval) -> Bool {
         guard translation.isFinite,
               let leading = movingSegments.first,
-              let trailing = movingSegments.last else { return }
-        let originalSlot = originalSegments.prefix { !segmentIDs.contains($0.id) }.count
-        var order = originalSegments.filter { !segmentIDs.contains($0.id) }
+              let trailing = movingSegments.last else { return false }
         // Use the moving block's leading edge when dragging left and trailing
         // edge when dragging right against fixed pre-drag midpoints. A long
         // clip crossing a short clip swaps as soon as its leading edge passes
         // halfway through the short clip, with zero oscillation.
-        let next: Int
-        if translation < 0 {
-            let leadingEdge = leading.outputStart + translation
-            next = order.prefix(originalSlot).filter {
-                $0.outputStart + $0.outputDuration / 2 < leadingEdge
-            }.count
-        } else if translation > 0 {
-            let trailingEdge = trailing.outputEnd + translation
-            let passedRight = order.dropFirst(originalSlot).filter {
-                $0.outputStart + $0.outputDuration / 2 < trailingEdge
-            }.count
-            next = originalSlot + passedRight
-        } else {
-            next = originalSlot
+        let edge = (translation < 0 ? leading.outputStart : trailing.outputEnd) + translation
+        var next = translation < 0 ? 0 : originalSlot
+        var high = translation > 0 ? stationary.count : originalSlot
+        while next < high {
+            let mid = (next + high) / 2
+            let segment = stationary[mid]
+            if segment.outputStart + segment.outputDuration / 2 < edge { next = mid + 1 }
+            else { high = mid }
         }
+        // Noncontiguous selections can become a block even in their initial slot.
+        guard next != destination || !segments[next..<(next + movingSegments.count)]
+            .allSatisfy({ segmentIDs.contains($0.id) }) else { return false }
         destination = next
+        var order = stationary
         order.insert(contentsOf: movingSegments, at: next)
         var start: TimeInterval = 0
         segments = order.map { segment in
@@ -122,23 +131,7 @@ struct PrimarySegmentReorderDraft: Equatable {
             start += placed.outputDuration
             return placed
         }
-    }
-
-    func floatingTranslation(for id: UUID, translation: CGFloat, laneWidth: CGFloat,
-                             duration: TimeInterval) -> CGFloat {
-        guard segmentIDs.contains(id), let old = originalSegments.first(where: { $0.id == id }),
-              let placed = segments.first(where: { $0.id == id }) else { return 0 }
-        return translation + CGFloat((old.outputStart - placed.outputStart) / max(duration, 0.001)) * laneWidth
-    }
-
-    func attachedOverlayTranslation(
-        for clipID: UUID,
-        translation: CGFloat,
-        laneWidth: CGFloat,
-        duration: TimeInterval
-    ) -> CGFloat {
-        guard let ownerID = attachedOverlayOwners[clipID] else { return 0 }
-        return floatingTranslation(for: ownerID, translation: translation, laneWidth: laneWidth, duration: duration)
+        return true
     }
 }
 
@@ -147,12 +140,14 @@ struct PrimarySegmentReorderDraft: Equatable {
 /// share this session rather than competing hit-test layers.
 struct PrimarySegmentPointerSession {
     let id = UUID()
+    var pressedID: UUID? = nil
     let segment: ResolvedRecordingSegment
     let edge: RecordingSegmentTrimEdge?
     let modifiers: NSEvent.ModifierFlags
     let junction: EditorTimelineSegmentJunction?
     let laneWidth: CGFloat
     let duration: TimeInterval
+    var startX: CGFloat = 0
     var isDragging = false
 }
 
@@ -246,35 +241,40 @@ enum EditorPrimaryTimelinePresentation {
 
     static func segmentJunctions(from map: TimelineMap) -> [EditorTimelineSegmentJunction] {
         guard map.segments.count > 1 else { return [] }
-        return zip(map.segments, map.segments.dropFirst()).compactMap { previous, next in
-            guard previous.sourceID == next.sourceID else { return nil }
-            // A reversed/reordered seam is a real edit boundary but cannot be
-            // merged or filled with a forward source interval.
-            guard next.sourceStart >= previous.sourceEnd - 1.0 / 120_000.0 else {
-                return nil
-            }
-            // A seam beside an inserted video is a plain cut: nothing of the
-            // recording can be restored or merged there.
-            if previous.media != nil || next.media != nil {
-                // Only two pieces of the same inserted video with identical
-                // media settings and crop can be rejoined.
-                guard previous.media == next.media,
-                      previous.crop == next.crop,
-                      abs(next.sourceStart - previous.sourceEnd) <= 1.0 / 120_000.0 else { return nil }
-                return EditorTimelineSegmentJunction(
-                    previousSegmentID: previous.id,
-                    nextSegmentID: next.id,
-                    outputTime: previous.outputEnd,
-                    removedDuration: 0
-                )
-            }
+        return map.segments.indices.dropFirst().compactMap { junction(before: $0, in: map) }
+    }
+
+    /// The inspector needs only the two boundaries touching its selected clip.
+    static func junction(before index: Int, in map: TimelineMap) -> EditorTimelineSegmentJunction? {
+        guard index > 0, index < map.segments.count else { return nil }
+        let previous = map.segments[index - 1], next = map.segments[index]
+        guard previous.sourceID == next.sourceID else { return nil }
+        // A reversed/reordered seam is a real edit boundary but cannot be
+        // merged or filled with a forward source interval.
+        guard next.sourceStart >= previous.sourceEnd - 1.0 / 120_000.0 else {
+            return nil
+        }
+        // A seam beside an inserted video is a plain cut: nothing of the
+        // recording can be restored or merged there.
+        if previous.media != nil || next.media != nil {
+            // Only two pieces of the same inserted video with identical
+            // media settings and crop can be rejoined.
+            guard previous.media == next.media,
+                  previous.crop == next.crop,
+                  abs(next.sourceStart - previous.sourceEnd) <= 1.0 / 120_000.0 else { return nil }
             return EditorTimelineSegmentJunction(
                 previousSegmentID: previous.id,
                 nextSegmentID: next.id,
                 outputTime: previous.outputEnd,
-                removedDuration: max(next.sourceStart - previous.sourceEnd, 0)
+                removedDuration: 0
             )
         }
+        return EditorTimelineSegmentJunction(
+            previousSegmentID: previous.id,
+            nextSegmentID: next.id,
+            outputTime: previous.outputEnd,
+            removedDuration: max(next.sourceStart - previous.sourceEnd, 0)
+        )
     }
 
     static func timelineMap(
@@ -581,15 +581,11 @@ final class EditorTimelineZoomInputCoalescer: NSObject {
         pointerViewportX: CGFloat?,
         apply: @escaping Apply
     ) {
-        pendingTargetZoom = EditorTimelineZoomPolicy.clamped((pendingTargetZoom ?? currentZoom) * factor)
-        latestPointerViewportX = pointerViewportX
-        pendingApply = apply
-        scheduleFlush()
+        enqueue(targetZoom: (pendingTargetZoom ?? currentZoom) * factor,
+                pointerViewportX: pointerViewportX, apply: apply)
     }
 
-    /// Slider drags provide an absolute target rather than a wheel delta, but
-    /// they can still emit several changes before one display frame. Share the
-    /// same publication gate so every zoom input has one rendering cadence.
+    /// Keep just the last absolute target and anchor for the next display tick.
     func enqueue(
         targetZoom: Double,
         pointerViewportX: CGFloat?,
@@ -632,9 +628,6 @@ final class EditorTimelineZoomInputCoalescer: NSObject {
         flush()
     }
 
-    /// Mouse-up must not leave the last fraction of a drag waiting behind the
-    /// display gate. Applying it synchronously also keeps the slider thumb and
-    /// the final document scale identical when the interaction ends.
     func flush() {
         // Reuse the native link during a continuous gesture; do not allocate
         // and tear down a display source for every single zoom frame.
@@ -768,6 +761,7 @@ struct EditorOverlayPointerPress {
     let selection: EditorSelection?
     let modifiers: NSEvent.ModifierFlags
     var didDrag = false
+    var grip: TimelineOverlayClip? = nil
 }
 
 struct EditorOverlayTimelineDrag: Equatable {
@@ -829,15 +823,36 @@ enum EditorTimelineSelectionPresentation {
         }
     }
 
-    static func reconcilingPrimarySelection(
+    static func reconcilingSelection(
         _ selection: EditorSelection?,
-        sourceSequence: SourceSequence
+        in timeline: ProjectTimeline
     ) -> EditorSelection? {
-        guard let id = primarySegmentID(from: selection) else { return selection }
-        // A removed timeline segment has lost its own editing context. Fall
-        // back to the neutral canvas instead of activating screen transforms;
-        // temporal selection must never imply spatial manipulation.
-        return primarySegmentIDs(in: sourceSequence).contains(id) ? selection : .canvas
+        // Resolve by identity, never by time or row index. After a delete a
+        // different cue may already occupy exactly the same spot.
+        switch selection {
+        case let .primarySegment(id):
+            return primarySegmentIDs(in: timeline.sourceSequence).contains(id) ? selection : .canvas
+        case let .screenMotion(id):
+            return timeline.screenMotionClips.contains { $0.id == id } ? selection : .screenMotionTrack
+        case let .cameraMotion(id):
+            return timeline.cameraMotionClips.contains { $0.id == id } ? selection : .camera
+        case let .zoom(id):
+            return timeline.zoomClips.contains { $0.id == id } ? selection : .zoomTrack
+        case let .mosaic(id):
+            return timeline.mosaicClips.contains { $0.id == id } ? selection : .canvas
+        case let .sticker(id):
+            return timeline.stickerClips.contains { $0.id == id } ? selection : .canvas
+        case let .animation(id):
+            return timeline.animationClips.contains { $0.id == id } ? selection : .canvas
+        case let .audioClip(id):
+            return timeline.audioClips.contains { $0.id == id } ? selection : .canvas
+        case let .subtitle(id):
+            return timeline.subtitleCues.contains { $0.id == id } ? selection : .canvas
+        case let .videoClip(id):
+            return timeline.videoClips.contains { $0.id == id } ? selection : .canvas
+        default:
+            return selection
+        }
     }
 }
 
@@ -986,35 +1001,43 @@ enum EditorTimelineGestureIntent: Equatable {
     }
 }
 
-enum EditorTimelineRulerPress {
-    case background
-    case playhead(offset: CGFloat)
+struct EditorTimelineRulerPress {
+    let start: CGPoint
+    let playheadOffset: CGFloat?
 
     init(start: CGPoint, playheadX: CGFloat, visibleRange: ClosedRange<CGFloat>) {
-        if visibleRange.contains(playheadX),
-           NativeTimelinePlayheadPart.knobHitArea(centerX: playheadX).contains(start) {
-            self = .playhead(offset: playheadX - start.x)
-        } else {
-            self = .background
-        }
+        self.start = start
+        let hitsKnob = visibleRange.contains(playheadX)
+            && TimelinePlayheadGeometry.knobHitArea(centerX: playheadX).contains(start)
+        playheadOffset = hitsKnob ? playheadX - start.x : nil
     }
 }
 
-struct EditorTimelineGestureOwnership: Equatable {
+/// Observe the gesture only in the layers that react to it. A new press
+/// does not change the size, environment or content root of the timeline.
+@MainActor @Observable
+final class EditorTimelineGestureOwnership {
     private(set) var activeIntent: EditorTimelineGestureIntent?
 
-    mutating func begin(_ intent: EditorTimelineGestureIntent) -> Bool {
+    var primaryEdgeID: UUID? {
+        switch activeIntent {
+        case .primaryTrim(let id, _), .primaryRetime(let id): id
+        default: nil
+        }
+    }
+
+    func begin(_ intent: EditorTimelineGestureIntent) -> Bool {
         if let activeIntent { return activeIntent == intent }
         activeIntent = intent
         return true
     }
 
-    mutating func end(_ intent: EditorTimelineGestureIntent) {
+    func end(_ intent: EditorTimelineGestureIntent) {
         guard activeIntent == intent else { return }
         activeIntent = nil
     }
 
-    mutating func cancel() {
+    func cancel() {
         activeIntent = nil
     }
 }

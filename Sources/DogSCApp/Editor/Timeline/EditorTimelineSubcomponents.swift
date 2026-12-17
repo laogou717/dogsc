@@ -36,15 +36,18 @@ struct EditorRulerTicks: View, Equatable {
                     if tick.isMajor {
                         majorPath.move(to: CGPoint(x: x, y: size.height - 12))
                         majorPath.addLine(to: CGPoint(x: x, y: size.height - 2))
-                        let labelX = min(max(x + 4, 0), max(size.width - 42, 0))
                         if layer.majorStep == labelStep {
-                            context.draw(
-                                Text(Self.label(tick.time))
-                                    .font(.appUI(size: 10, weight: .medium)).monospacedDigit()
-                                    .foregroundStyle(EditorTheme.tertiaryText),
-                                at: CGPoint(x: labelX, y: 10),
-                                anchor: .topLeading
-                            )
+                            let label = context.resolve(Text(Self.label(tick.time))
+                                .font(.appUI(size: 10.5, weight: .medium)).monospacedDigit()
+                                .foregroundStyle(EditorTheme.tertiaryText))
+                            let clearance = TimelinePlayheadGeometry.knobSize.width / 2 + 4
+                            var labelX = x + (tick.time == 0 ? clearance : 4)
+                            let end = width - preparedRange.lowerBound
+                            if end - labelX < 80 {
+                                let measured = label.measure(in: CGSize(width: 120, height: size.height))
+                                labelX = min(labelX, end - clearance - measured.width)
+                            }
+                            context.draw(label, at: CGPoint(x: max(0, labelX), y: 6), anchor: .topLeading)
                         }
                     } else {
                         minorPath.move(to: CGPoint(x: x, y: size.height - 7))
@@ -91,25 +94,27 @@ struct InsertedFilmstripLayout {
 /// name, in the video colour so it reads apart from the recording.
 struct InsertedMediaFilmstrip: View {
     let media: InsertedMedia
+    let input: EditorMediaInput?
     let sourceStart: TimeInterval
     let sourceDuration: TimeInterval
-    let visibleRange: ClosedRange<CGFloat>
-    let priorityRange: ClosedRange<CGFloat>
+    let visibleRange: ClosedRange<CGFloat>?
+    let priorityRange: ClosedRange<CGFloat>?
     let isEnabled: Bool
     @Environment(\.editorIsActive) private var editorIsActive
 
     var body: some View {
-        let path = ProjectFiles.resolve(media.motionPath ?? media.imagePath ?? media.path)
-        return GeometryReader { proxy in
-            let layout = InsertedFilmstripLayout(size: proxy.size, viewport: visibleRange)
+        GeometryReader { proxy in
+            let full = 0...max(0, proxy.size.width)
+            let layout = InsertedFilmstripLayout(size: proxy.size, viewport: visibleRange ?? full)
+            let priorityRange = self.priorityRange ?? full
             let tile = layout.tile
             ZStack(alignment: .topLeading) {
-                EditorConsole.Track.video.soft
+                EditorTimelineHue.primary.clipFill(.idle)
                 ForEach(layout.visible, id: \.self) { index in
                     let origin = CGFloat(index) * tile
                     let fraction = (Double(index) + 0.5) / Double(layout.count)
                     InsertedMediaFrame(
-                        media: media, path: path,
+                        media: media, input: input,
                         time: media.stillRole != nil ? 0 : sourceStart + sourceDuration * fraction,
                         isEnabled: isEnabled && editorIsActive,
                         prioritized: origin + tile > priorityRange.lowerBound && origin < priorityRange.upperBound
@@ -121,52 +126,40 @@ struct InsertedMediaFilmstrip: View {
             }
             .frame(width: proxy.size.width, alignment: .leading)
             .clipped()
-            .overlay(EditorConsole.Track.video.fill.opacity(0.18))
-            .overlay(alignment: .topLeading) {
-                HStack(spacing: 4) {
-                    if media.stillRole == .freeze {
-                        AppLineIcon(kind: .freezeFrame, size: 11)
-                    } else {
-                        EditorSymbol(media.motionPath == nil ? "film" : "sparkles", size: 9).font(.system(size: 9, weight: .semibold))
-                    }
-                    Text(media.name).font(.appUI(size: 10, weight: .semibold)).lineLimit(1)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 6)
-                .frame(height: 18)
-                .background(Capsule().fill(EditorConsole.Track.video.stroke.opacity(0.9)))
-                .padding(4)
-            }
+
         }
     }
 }
 
-private struct InsertedMediaFrame: View {
+struct InsertedMediaFrame: View {
     let media: InsertedMedia
-    let path: String
+    let input: EditorMediaInput?
     let time: TimeInterval
     let isEnabled: Bool
     let prioritized: Bool
     @State private var image: NSImage?
-    @State private var source: String?
+    @State private var source: EditorMediaFileVersion?
 
     private struct Request: Equatable {
         let enabled: Bool
-        let path: String
+        let version: EditorMediaFileVersion?
         let tick: Int
         let properties: [String: AnimationPropertyValue]
         let edits: [String: MotionElementEdit]
     }
 
     var body: some View {
-        let request = Request(enabled: isEnabled, path: path, tick: Int(time * 10),
+        let request = Request(enabled: isEnabled, version: input?.version, tick: Int(time * 10),
                               properties: media.properties, edits: media.elementEdits)
         return ZStack {
-            EditorConsole.Track.video.soft
-            if source == path, let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fill) }
+            EditorTimelineHue.primary.clipFill(.idle)
+            if let input, source == input.version, let image {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+            }
         }
         .task(id: request) {
-            guard isEnabled else { return }
+            guard isEnabled, let input else { return }
+            let path = input.url.path
             if !prioritized { try? await Task.sleep(for: .milliseconds(80)) }
             guard !Task.isCancelled else { return }
             let cache = InsertedMediaFrameCache.shared
@@ -178,7 +171,7 @@ private struct InsertedMediaFrame: View {
             } else {
                 result = await cache.frame(path: path, time: time)
             }
-            if !Task.isCancelled { source = path; image = result }
+            if !Task.isCancelled { source = input.version; image = result }
         }
     }
 }
@@ -197,9 +190,6 @@ actor InsertedMediaFrameCache {
         frames.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)
         return image
     }
-    /// One context for every motion thumbnail. Building a CIContext per frame
-    /// stood up a whole GPU pipeline 48 times over for a single clip.
-    @MainActor private static let motionContext = CIContext(options: [.cacheIntermediates: false])
 
     func imageFrame(path: String, time: TimeInterval) -> NSImage? {
         let url = ProjectFiles.url(path)
@@ -221,19 +211,14 @@ actor InsertedMediaFrameCache {
             + String(describing: edits.sorted { $0.key < $1.key })
         let key = "motion:\(MediaFileRevision.key(url))|\(Int(time * 10))|\(parameters)" as NSString
         if let cached = frames.object(forKey: key) { return cached }
-        guard !Task.isCancelled,
-              let rendered = await Self.renderMotion(path: url.path, properties: properties, edits: edits, time: time),
+        // Only the WebKit snapshot runs on MainActor. Bake and store the
+        // thumbnail on this actor using the same context as still images.
+        guard !Task.isCancelled, let ci = await HTMLMotion.image(path: url.path, properties: properties, time: time,
+            pixelSize: CGSize(width: 256, height: 144), edits: edits), !Task.isCancelled else { return nil }
+        let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: ci.extent)
+        guard let rendered = imageContext.createCGImage(ci.composited(over: black), from: ci.extent),
               !Task.isCancelled else { return nil }
         return store(rendered, key: key)
-    }
-
-    @MainActor
-    private static func renderMotion(path: String, properties: [String: AnimationPropertyValue],
-                                     edits: [String: MotionElementEdit], time: TimeInterval) async -> CGImage? {
-        guard let ci = await HTMLMotion.image(path: path, properties: properties, time: time,
-                                              pixelSize: CGSize(width: 256, height: 144), edits: edits) else { return nil }
-        let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: ci.extent)
-        return motionContext.createCGImage(ci.composited(over: black), from: ci.extent)
     }
 
     func frame(path: String, time: TimeInterval) async -> NSImage? {
@@ -271,28 +256,6 @@ extension EditorTimelineView {
         return magneticTime(raw, width: width, duration: duration)
     }
 
-    @ViewBuilder
-    func mainTrackDropMarker(
-        width: CGFloat,
-        isAppendingAtEnd: Bool = false,
-        endAppendReserve: CGFloat = 0,
-        duration: TimeInterval
-    ) -> some View {
-        if let x = mainTrackDropX {
-            let time = mainTrackDropTime(atX: x, width: width, duration: duration)
-            let markerX = CGFloat(time / max(duration, 0.001)) * width
-            EditorMainTrackDropMarkerOverlay(
-                dropPreview: recordingDropPreview,
-                markerX: markerX,
-                width: width,
-                isAppendingAtEnd: isAppendingAtEnd,
-                endAppendReserve: endAppendReserve,
-                duration: duration,
-                primaryTimelineHeight: primaryTimelineHeight
-            )
-        }
-    }
-
     /// EDT-067: a 2 s black card on the main track at the playhead.
     func insertBlackAtPlayhead() {
         let source = sourceDurations
@@ -303,94 +266,5 @@ extension EditorTimelineView {
             do { try await editorStore.insertBlackOnMainTrack(at: time, sourceDurations: source) }
             catch { onError(error.localizedDescription) }
         }
-    }
-
-    /// Videos, images and HTML motions go into the main track; audio, and
-    /// anything else dropped there, goes on a layer of its own. The drop point
-    /// and the marked span are all this has to say — the placement interface
-    /// knows what to do with them.
-    func insertAssetOnMainTrack(_ id: UUID, atX x: CGFloat, width: CGFloat, duration: TimeInterval,
-                                sourceRange: ClosedRange<TimeInterval>? = nil) {
-        let time = mainTrackDropTime(atX: x, width: width, duration: duration)
-        editorStore.placeMediaAssetAt(id, time, lane: .mainTrack, sourceRange: sourceRange)
-    }
-}
-
-/// Observes `EditorRecordingDropPreview` locally so inspecting dragged recordings
-/// only redraws the drop marker instead of the full timeline tree.
-private struct EditorMainTrackDropMarkerOverlay: View {
-    let dropPreview: EditorRecordingDropPreview
-    let markerX: CGFloat
-    let width: CGFloat
-    let isAppendingAtEnd: Bool
-    let endAppendReserve: CGFloat
-    let duration: TimeInterval
-    let primaryTimelineHeight: CGFloat
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            if isAppendingAtEnd, endAppendReserve > 24 {
-                let slotWidth = max(endAppendReserve - 10, 64)
-                let slotX = width - endAppendReserve + 6
-                let seamX = width - endAppendReserve
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(RecordingDesign.accentSoft)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(RecordingDesign.accent, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                    }
-                    .overlay {
-                        HStack(spacing: 4) {
-                            AppLineIcon(kind: .plus, size: 12)
-                            Text(dropPreview.item?.label ?? appLocalized("添加到末尾"))
-                                .font(.appUI(size: 11, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(RecordingDesign.accent)
-                        .padding(.horizontal, 8)
-                    }
-                    .frame(width: slotWidth, height: max(primaryTimelineHeight - 10, 24))
-                    .offset(x: slotX, y: 5)
-                Rectangle()
-                    .fill(RecordingDesign.accent)
-                    .frame(width: 2, height: max(primaryTimelineHeight - 4, 0))
-                    .offset(x: seamX - 1, y: 2)
-                Circle()
-                    .fill(RecordingDesign.accent)
-                    .frame(width: 8, height: 8)
-                    .offset(x: seamX - 4, y: -2)
-            } else if let item = dropPreview.item {
-                let ghostWidth = min(max(CGFloat((item.duration ?? duration / 5) / max(duration, 0.001)) * width, 100), 300)
-                let ghostX = min(markerX, max(width - ghostWidth, 0))
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(RecordingDesign.accentSoft)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(RecordingDesign.accent, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                    }
-                    .overlay {
-                        Text(item.label).font(.appUI(size: 12, weight: .medium)).lineLimit(1)
-                            .foregroundStyle(RecordingDesign.accent).padding(.horizontal, 8)
-                    }
-                    .frame(width: ghostWidth, height: max(primaryTimelineHeight - 12, 0))
-                    .offset(x: ghostX, y: 6)
-                Rectangle().fill(RecordingDesign.accent).frame(width: 2, height: max(primaryTimelineHeight - 4, 0))
-                    .offset(x: markerX - 1, y: 2)
-                Circle().fill(RecordingDesign.accent).frame(width: 8, height: 8).offset(x: markerX - 4, y: -2)
-            } else {
-                Rectangle()
-                    .fill(EditorTheme.accent)
-                    .frame(width: 2, height: primaryTimelineHeight)
-                    .offset(x: markerX - 1)
-                Text(appLocalized("插入到这里"))
-                    .font(.appUI(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
-                    .frame(height: 18)
-                    .background(Capsule().fill(EditorTheme.accent))
-                    .offset(x: min(markerX + 4, max(width - 74, 0)), y: 4)
-            }
-        }
-        .allowsHitTesting(false)
     }
 }

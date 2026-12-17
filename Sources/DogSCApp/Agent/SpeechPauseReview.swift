@@ -126,10 +126,17 @@ extension SpeechEditAnalysis {
                 "overlappingWords": overlapping]
     }
 
-    /// Map retained actionable pause candidates into the new clock, including
-    /// those inside kept sentences. Filtering out sub-250 ms syllable micro-gaps
-    /// keeps post-cut review focused on noticeable dead air across all sources.
-    func remainingPauseReview(after cuts: [Span], frameRate: Int) -> [String: Any] {
+    /// A pause on the new clock and the original intervals it came from.
+    struct RetainedPause {
+        let start: Double
+        var end: Double
+        var originals: [Span]
+        var briefActivity: Bool
+    }
+
+    /// A cut in the middle of one pause still leaves the sum of both
+    /// margins audible. Also combine margins from two different pauses.
+    func retainedPauses(after cuts: [Span]) -> [RetainedPause] {
         let cuts = cuts.sorted { $0.start < $1.start }
         var retained: [(range: Span, removedBefore: Double)] = []
         var previousEnd = 0.0, removed = 0.0
@@ -141,15 +148,12 @@ extension SpeechEditAnalysis {
             previousEnd = cut.end
         }
         if previousEnd < duration { retained.append((Span(start: previousEnd, end: duration), removed)) }
-        struct Candidate {
-            let start: Double
-            var end: Double
-            var originals: [Span]
-            var briefActivity: Bool
-        }
-        var candidates: [Candidate] = []
+        var candidates: [RetainedPause] = []
+        var cursor = 0
         for group in acoustics.pauseGroups {
-            for kept in retained {
+            while cursor < retained.count, retained[cursor].range.end <= group.start { cursor += 1 }
+            for kept in retained[cursor...] {
+                if kept.range.start >= group.end { break }
                 let a = max(group.start, kept.range.start), b = min(group.end, kept.range.end)
                 guard b > a else { continue }
                 let start = a - kept.removedBefore, end = b - kept.removedBefore
@@ -158,12 +162,103 @@ extension SpeechEditAnalysis {
                     candidates[candidates.count - 1].originals.append(.init(start: a, end: b))
                     candidates[candidates.count - 1].briefActivity = last.briefActivity || group.briefActivitySeconds > 0.000_01
                 } else {
-                    candidates.append(Candidate(start: start, end: end, originals: [.init(start: a, end: b)],
+                    candidates.append(RetainedPause(start: start, end: end, originals: [.init(start: a, end: b)],
                         briefActivity: group.briefActivitySeconds > 0.000_01))
                 }
             }
         }
-        let visible = candidates.filter { $0.end - $0.start >= 0.25 }
+        return candidates
+    }
+
+    /// Apply pacing only inside narration windows selected after reviewing the
+    /// visuals. Work on the retained clock so two margins at a splice share
+    /// one allowance. Return original seconds for the same ripple transaction.
+    func tighteningPauses(in windows: [Span], after cuts: [Span], preserving explicit: [Span],
+                          frameRate: Int) -> Resolution {
+        let margin = Self.defaultPauseKeep(frameRate: frameRate) / 2
+        let edges = Set(cuts.flatMap { [$0.start, $0.end] })
+        let words = subtitleAlignment.words
+        var ranges: [Span] = []
+        var evidence: [[String: Any]] = []
+        var cursor = 0
+        for pause in retainedPauses(after: cuts) {
+            guard let first = pause.originals.first, let last = pause.originals.last,
+                  windows.contains(where: { $0.start <= first.start && $0.end >= last.end }),
+                  !explicit.contains(where: { $0.start < last.end && $0.end > first.start }) else { continue }
+            let atStart = first.start == 0 || edges.contains(first.start)
+            let atEnd = last.end >= duration - acoustics.activity.frameDuration || edges.contains(last.end)
+            let join = atStart || atEnd || pause.originals.count > 1
+            let length = pause.end - pause.start
+            guard length >= 0.25 - 0.000_01 || (join && length * Double(frameRate) > 4.01) else { continue }
+
+            // A softly spoken word can be below the local energy threshold.
+            // Check only retained pieces: a rejected take between them is gone.
+            while cursor < words.count && words[cursor].end <= first.start { cursor += 1 }
+            var protected: [Int] = []
+            var left = first.start, right = last.end
+            var innerStart = last.end, innerEnd = first.start
+            for piece in pause.originals {
+                let indices = words.indices[cursor...].prefix { transcript.words[$0].start < piece.end }
+                for i in indices where Self.isSpoken(words[i].text) {
+                    let word = words[i]
+                    let a = max(piece.start, word.start), b = min(piece.end, word.end)
+                    guard b > a else { continue }
+                    // Threshold crossing can be earlier than the end of a
+                    // fading syllable. Don't discard most of a short word
+                    // just because its first few samples were louder.
+                    let middle = (word.start + word.end) / 2
+                    let shortWord = word.end - word.start <= 0.25 && a <= middle && middle < b
+                    guard shortWord || isGenuineSpokenPauseOverlap(wordIndex: i, pauseStart: piece.start,
+                                                                    pauseEnd: piece.end) else { continue }
+                    protected.append(i)
+                    if a <= first.start + 0.12 {
+                        left = max(left, b)
+                    } else if b >= last.end - 0.12 {
+                        right = min(right, a)
+                    } else {
+                        innerStart = min(innerStart, a)
+                        innerEnd = max(innerEnd, b)
+                    }
+                }
+            }
+            func trim(from left: Double, to right: Double, minimum: Double) -> Bool {
+                let available = pause.originals.reduce(0.0) {
+                    $0 + max(0, min(right, $1.end) - max(left, $1.start))
+                }
+                guard available >= minimum - 0.000_01 else { return false }
+                let cutStart = left + (atStart && left == first.start ? 0 : margin)
+                let cutEnd = right - (atEnd && right == last.end ? 0 : margin)
+                for piece in pause.originals {
+                    // A margin on an existing cut would leave a tiny clip.
+                    let a = max(piece.start, cutStart)
+                    let b = min(piece.end, cutEnd)
+                    guard b - a > 1.0 / 120_000 else { continue }
+                    ranges.append(.init(start: a, end: b))
+                    evidence.append(["start": a, "end": b, "evidence": join ? "join_margin" : "narration_pause"])
+                }
+                return true
+            }
+            if innerStart < innerEnd {
+                // Leave the entire quiet utterance for take review, including
+                // all space between its words. Only trim clearly separate
+                // waits outside it, within the approved narration window.
+                _ = trim(from: left, to: min(innerStart, right), minimum: 0.60)
+                _ = trim(from: max(innerEnd, left), to: right, minimum: 0.60)
+                evidence.append(["start": first.start, "end": last.end, "protectedWords": protected,
+                                 "evidence": "review_soft_speech"])
+            } else if !protected.isEmpty {
+                let trimmed = trim(from: left, to: right, minimum: 0.25)
+                evidence.append(["start": first.start, "end": last.end, "protectedWords": protected,
+                                 "evidence": trimmed ? "preserve_soft_edge" : "review_soft_speech"])
+            } else {
+                _ = trim(from: left, to: right, minimum: 0)
+            }
+        }
+        return Resolution(ranges: ranges, evidence: evidence)
+    }
+
+    func remainingPauseReview(after cuts: [Span], frameRate: Int) -> [String: Any] {
+        let visible = retainedPauses(after: cuts).filter { $0.end - $0.start >= 0.25 }
         let rows = visible.map { candidate -> [String: Any] in
             let first = candidate.originals.first!, last = candidate.originals.last!
             let span = candidate.end - candidate.start

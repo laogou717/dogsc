@@ -2,41 +2,86 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
+/// Evaluating a clip builds filmstrip, hover, menu and accessibility views.
+/// Keep the builder lazy: a change elsewhere in the lane should compare only
+/// its value inputs. The clip's own observed dependencies remain live.
+struct EditorTimelineCell<Key: Equatable & Sendable, Content: View>: View, Equatable {
+    nonisolated let key: Key
+    @ViewBuilder let content: () -> Content
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key }
+    var body: some View { content() }
+}
+
+private struct PrimaryLaneLayout: Equatable {
+    let count: Int
+    let height: CGFloat
+    let duration: TimeInterval
+    let waveform: Bool
+    let showsWaveforms: Bool
+    let enablesFrames: Bool
+}
+
+private struct PrimaryCellKey: Equatable {
+    // A slot change elsewhere must not recreate the mounted filmstrips.
+    // Keep the actual gesture and label inputs in the key, including timing.
+    let segment: ResolvedRecordingSegment
+    var id: UUID { segment.id }
+    let ordinal: Int?
+    let picture: EditorMediaInput?
+    let layout: PrimaryLaneLayout
+    /// A fully visible clip fills its proposed width. Only the clipped edges
+    /// of long segments require explicit local coordinates.
+    let hitRange: ClosedRange<CGFloat>?
+    let priorityRange: ClosedRange<CGFloat>?
+    let index: Int
+    let editing: Bool
+    let moving: Bool
+    let showsName: Bool
+    let showsDuration: Bool
+    let presetPreview: Bool
+    let showsHandles: Bool
+}
+
+private struct PrimaryCellPlacement: Identifiable {
+    let key: PrimaryCellKey
+    let frame: CGRect
+    var id: UUID { key.id }
+}
+
 extension EditorTimelineView {
     func primarySegmentLabel(
         segment: ResolvedRecordingSegment,
+        picture: EditorMediaInput?,
         height: CGFloat,
-        width: CGFloat,
+        showsHandles: Bool,
         emphasis: EditorTimelineClipEmphasis,
-        filmstripVisibleRange: ClosedRange<CGFloat>,
-        filmstripPriorityRange: ClosedRange<CGFloat>
+        usesWaveformClips: Bool, showsClipWaveforms: Bool, enablesFrames: Bool,
+        filmstripVisibleRange: ClosedRange<CGFloat>?,
+        filmstripPriorityRange: ClosedRange<CGFloat>?
     ) -> some View {
         let contentHeight = max(height - EditorTimelineClipGeometry.contentInset * 2, 1)
         let bandHeight = showsClipWaveforms
             ? contentHeight * EditorTimelineClipGeometry.waveformBandFraction : 0
         return ZStack {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(EditorConsole.Track.primary.primaryTimelineSurface(emphasis))
+                .fill(EditorTimelineHue.primary.clipFill(emphasis))
             VStack(spacing: 0) {
                 // Keep the filmstrip's identity and decoded frames across
                 // mode changes. The audio band never covers the picture.
                 Group {
                     if let media = segment.media {
                         // An inserted video shows its own frames, tinted as video.
-                        InsertedMediaFilmstrip(media: media, sourceStart: segment.sourceStart,
+                        InsertedMediaFilmstrip(media: media, input: picture, sourceStart: segment.sourceStart,
                                                sourceDuration: segment.sourceDuration,
                                                visibleRange: filmstripVisibleRange,
                                                priorityRange: filmstripPriorityRange,
-                                               isEnabled: !usesWaveformClips && !playbackController.isPlaying
-                                                   && editorStore.interaction == nil
-                                                   && gestureOwnership.activeIntent == nil)
+                                               isEnabled: enablesFrames)
                     } else {
                         EditorTimelineFilmstrip(mediaSession: mediaSession, sourceID: segment.sourceID,
                             sourceStart: segment.sourceStart, sourceDuration: segment.sourceDuration,
                             visibleRange: filmstripVisibleRange,
                             priorityRange: filmstripPriorityRange,
-                            isEnabled: !usesWaveformClips && !playbackController.isPlaying
-                                && editorStore.interaction == nil && gestureOwnership.activeIntent == nil)
+                            isEnabled: enablesFrames)
                     }
                 }
                 .frame(height: max(contentHeight - bandHeight, 1))
@@ -60,7 +105,7 @@ extension EditorTimelineView {
                 // Waveform view of a silent recording: say so instead of
                 // leaving an empty box that looks unfinished.
                 HStack(spacing: 5) {
-                    AppLineIcon(kind: .waveform, size: 12)
+                    TimelineGlyph(kind: .wave, size: 12)
                     Text("没有声音")
                         .font(.appUI(size: 12, weight: .medium))
                 }
@@ -71,18 +116,22 @@ extension EditorTimelineView {
             }
         }
             .animation(EditorSwapTiming.crossfade, value: usesWaveformClips)
-            .overlay(alignment: .top) {
-                if segment.media == nil, let color = RecordingSourcePresentation.color(segment.sourceID, in: editorStore.previewProject) {
-                    Rectangle().fill(color).frame(height: 3).allowsHitTesting(false)
-                }
-            }
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .padding(EditorTimelineClipGeometry.contentInset)
-            // Mockup: the main track is the one picture lane; selection is
-            // the accent frame and end handles, hover only brightens.
-            .brightness(emphasis == .hovered ? 0.03 : 0)
             .overlay {
-                EditorTimelineClipSelectionChrome(cornerRadius: 8, emphasis: emphasis, width: width)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(emphasis == .hovered ? 0.065 : 0))
+                    .animation(.easeOut(duration: 0.12), value: emphasis)
+                EditorTimelineClipSelectionChrome(cornerRadius: 8, emphasis: emphasis, showsHandles: showsHandles,
+                                                  primary: true)
+            }
+            .background {
+                // Thin layers give the raised edge depth without filtering a
+                // filmstrip which can be many thousands of pixels wide.
+                if emphasis == .selected || emphasis == .editing {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(EditorTheme.chrome(0.08)).offset(y: 1.5)
+                }
             }
     }
 
@@ -95,23 +144,29 @@ extension EditorTimelineView {
     func primarySegmentNameChip(index: Int, segment: ResolvedRecordingSegment,
                                 segmentsCount: Int, sourceOrdinal: Int?) -> some View {
         let project = editorStore.previewProject
-        let color = RecordingSourcePresentation.color(segment.sourceID, in: project)
-        let title = color == nil
+        let color = segment.media == nil ? RecordingSourcePresentation.color(segment.sourceID, in: project) : nil
+        let title = segment.media?.name ?? (color == nil
             ? (segmentsCount == 1 ? appLocalized("屏幕录制") : String(format: appLocalized("第 %lld 段"), Int64(index + 1)))
             : String(format: appLocalized("%@ · 第 %ld 段"),
                      RecordingSourcePresentation.name(segment.sourceID, in: project),
-                     Int64(sourceOrdinal ?? (index + 1)))
+                     Int64(sourceOrdinal ?? (index + 1))))
         return HStack(spacing: 5) {
+            if segment.media?.stillRole == .freeze {
+                AppLineIcon(kind: .freezeFrame, size: 11)
+            } else {
+                TimelineGlyph(kind: segment.media?.motionPath != nil ? .spark :
+                              (segment.media?.imagePath != nil ? .picture : .video), size: 12)
+            }
             if let color {
                 RoundedRectangle(cornerRadius: 2.5).fill(color).frame(width: 7, height: 7)
                     .overlay { RoundedRectangle(cornerRadius: 2.5).strokeBorder(.white.opacity(0.55), lineWidth: 1) }
             }
             Text(title).lineLimit(1)
         }
-        .font(.appUI(size: color == nil ? 11.5 : 11, weight: .medium)).foregroundStyle(.white)
-        .padding(.horizontal, 6).frame(height: color == nil ? 18 : 17)
-        .background(Color.black.opacity(color == nil ? 0.28 : 0.32), in: RoundedRectangle(cornerRadius: 5))
-        .padding(.leading, color == nil ? 7 : 6).padding(.top, 6)
+        .font(.appUI(size: 11, weight: .medium)).foregroundStyle(.white)
+        .padding(.horizontal, 6).frame(height: 19)
+        .background(Color.black.opacity(0.53), in: RoundedRectangle(cornerRadius: 5))
+        .padding(.leading, 6).padding(.top, 6)
         .opacity(usesWaveformClips ? 0 : 1).allowsHitTesting(false).accessibilityHidden(true)
     }
 
@@ -119,11 +174,11 @@ extension EditorTimelineView {
     /// heavy "0:04.69" pill sitting on the picture.
     private func primaryDurationBadge(_ duration: TimeInterval) -> some View {
         Text(timelineClipLength(duration))
-            .font(.appUI(size: 10, weight: .semibold)).monospacedDigit()
+            .font(.appUI(size: 11, weight: .semibold)).monospacedDigit()
             .lineLimit(1)
             .foregroundStyle(usesWaveformClips ? EditorTheme.secondaryText : .white)
-            .padding(.horizontal, 5).padding(.vertical, 1.5)
-            .background(usesWaveformClips ? EditorTheme.panelRaised : .black.opacity(0.64), in: Capsule())
+            .padding(.horizontal, 5).frame(height: 19)
+            .background(usesWaveformClips ? EditorTheme.panelRaised : .black.opacity(0.56), in: RoundedRectangle(cornerRadius: 5))
             .animation(EditorSwapTiming.crossfade, value: usesWaveformClips)
             .accessibilityHidden(true)
     }
@@ -137,46 +192,60 @@ extension EditorTimelineView {
 
 
 
-    func primarySegmentView(
-        index: Int,
-        segment: ResolvedRecordingSegment,
-        segmentsCount: Int,
-        sourceOrdinal: Int?,
-        startX: CGFloat,
-        segmentWidth: CGFloat,
-        isSelected: Bool,
-        emphasis: EditorTimelineClipEmphasis,
-        laneWidth: CGFloat,
-        duration: TimeInterval,
-        filmstripDocumentRange: ClosedRange<CGFloat>
-    ) -> some View {
-        let isMoving = primaryReorderDraft?.segmentIDs.contains(segment.id) == true || draggedPrimarySegmentID == segment.id
-        let floatingOffset = primaryFloatingTranslation(for: segment.id, width: laneWidth, duration: duration)
-        let filmstripOrigin = startX + EditorTimelineClipGeometry.contentInset + floatingOffset
-        let filmstripVisibleRange = (filmstripDocumentRange.lowerBound - filmstripOrigin)...(filmstripDocumentRange.upperBound - filmstripOrigin)
-        let viewport = clampedTimelineVisibleDocumentRange(width: laneWidth)
-        let filmstripPriorityRange = (viewport.lowerBound - filmstripOrigin)...(viewport.upperBound - filmstripOrigin)
-        let hitRange = EditorTimelineClipGeometry.interactionRange(
-            segmentOriginX: startX + floatingOffset,
-            segmentWidth: segmentWidth,
-            documentRange: filmstripDocumentRange
+    private func primarySegmentView(key: PrimaryCellKey) -> some View {
+        let segment = key.segment
+        let segmentsCount = key.layout.count
+        let sourceOrdinal = key.ordinal
+        let duration = key.layout.duration
+        let primaryVideoHeight = key.layout.height
+        let index = key.index, isMoving = key.moving
+        let isSelected = editorStore.primaryHighlights[segment.id]
+        let emphasis = EditorTimelineClipEmphasis.resolve(
+            isEditing: key.editing, isSelected: isSelected, isHovered: primaryHover[segment.id]
         )
-        let hitWidth = hitRange.upperBound - hitRange.lowerBound
+        let hitStart = key.hitRange?.lowerBound ?? 0
+        let inset = EditorTimelineClipGeometry.contentInset
+        let filmstripVisibleRange = key.hitRange.map { ($0.lowerBound - inset)...($0.upperBound - inset) }
+        let filmstripPriorityRange = key.priorityRange.map { ($0.lowerBound - inset)...($0.upperBound - inset) }
+        let hitWidth = key.hitRange.map { $0.upperBound - $0.lowerBound }
         return ZStack(alignment: .topLeading) {
             primarySegmentLabel(
                 segment: segment,
+                picture: key.picture,
                 height: primaryVideoHeight,
-                width: segmentWidth,
-                emphasis: emphasis,
+                showsHandles: key.showsHandles,
+                emphasis: key.editing && !key.moving ? .idle : emphasis,
+                usesWaveformClips: key.layout.waveform, showsClipWaveforms: key.layout.showsWaveforms,
+                enablesFrames: key.layout.enablesFrames,
                 filmstripVisibleRange: filmstripVisibleRange,
                 filmstripPriorityRange: filmstripPriorityRange
             )
-            .frame(width: segmentWidth, height: primaryVideoHeight)
+            .frame(height: primaryVideoHeight)
             .allowsHitTesting(false)
 
-            if segment.media == nil, segmentWidth > 72 {
+            let labelInset = max(0, key.priorityRange?.lowerBound ?? 0)
+            if key.showsName {
                 primarySegmentNameChip(index: index, segment: segment,
                                        segmentsCount: segmentsCount, sourceOrdinal: sourceOrdinal)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .clipped()
+                    .padding(.leading, labelInset)
+                    .padding(.trailing, 64)
+            }
+
+            if key.showsDuration {
+                Group {
+                    if key.presetPreview {
+                        Text("待应用").font(.appUI(size: 10, weight: .medium))
+                            .foregroundStyle(EditorTheme.accent).padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(EditorTheme.panelRaised, in: RoundedRectangle(cornerRadius: 4))
+                    } else {
+                        primaryDurationBadge(segment.outputDuration)
+                    }
+                }
+                .padding(.trailing, 6).padding(.top, 6)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .allowsHitTesting(false)
             }
 
             // One fixed hit surface owns the press through release. The former
@@ -185,7 +254,7 @@ extension EditorTimelineView {
             Color.clear
                 .frame(width: hitWidth, height: primaryVideoHeight, alignment: .topLeading)
                 .contentShape(Rectangle())
-                .gesture(primarySegmentPointerGesture(segment: segment, laneWidth: laneWidth, duration: duration))
+                .gesture(primarySegmentPointerGesture(segment: segment, duration: duration))
                 .contextMenu {
                     EditorDeferredMenuContent { primarySegmentContextMenu(segment: segment) }
                 }
@@ -193,8 +262,9 @@ extension EditorTimelineView {
                     switch phase {
                     case let .active(point):
                         hoveredPrimarySegmentID = segment.id
-                        let localX = point.x + hitRange.lowerBound
+                        let localX = point.x + hitStart
                         if primaryPointerSession == nil, !isOptionHeld, !isCutToolActive {
+                            let segmentWidth = max(CGFloat(segment.outputDuration / max(duration, 0.001)) * primaryInteractionWidth, 1)
                             let edge = primaryTrimEdge(at: localX, segmentWidth: segmentWidth)
                             let target: NSCursor = edge == nil ? .arrow : .resizeLeftRight
                             if NSCursor.current != target { target.set() }
@@ -205,18 +275,12 @@ extension EditorTimelineView {
                            NSCursor.current != .arrow { NSCursor.arrow.set() }
                     }
                 }
-                .offset(x: hitRange.lowerBound)
+                .offset(x: hitStart)
 
         }
-        .frame(width: segmentWidth, height: primaryVideoHeight, alignment: .topLeading)
-        .contentShape(.interaction, Path(CGRect(
-            x: hitRange.lowerBound, y: 0,
-            width: hitWidth, height: primaryVideoHeight
-        )))
+        .frame(height: primaryVideoHeight, alignment: .topLeading)
         .editorClipDragFeedback(isMoving, radius: 8)
-        .offset(x: startX + floatingOffset, y: draggedPrimarySegmentID == segment.id ? primaryVisualTransferOffsetY : 0)
         .transition(.identity)
-        .zIndex(isMoving ? 10 : isSelected ? 3 : emphasis == .hovered ? 1 : 0)
         .help(segment.sourceID == RecordingSource.primaryID || segment.media != nil
             ? "主片段 \(index + 1) · \(timelineTimestamp(segment.outputDuration)) · ⇧ 连选 · ⌘ 增减选择 · ⌥ 单击切分"
             : "\(RecordingSourcePresentation.name(segment.sourceID, in: editorStore.project)) · \(timelineTimestamp(segment.sourceStart)) – \(timelineTimestamp(segment.sourceEnd))")
@@ -237,37 +301,29 @@ extension EditorTimelineView {
         .accessibilityIdentifier("editor.timeline.primary.segment.\(segment.id.uuidString)")
     }
 
-    /// Each clip's place within its own recording, counted once for the lane.
-    func primarySourceOrdinals(_ segments: [ResolvedRecordingSegment]) -> [UUID: Int] {
-        var ordinals: [UUID: Int] = [:]
-        var seen: [UUID: Int] = [:]
-        for segment in segments where segment.media == nil {
-            let next = (seen[segment.sourceID] ?? 0) + 1
-            seen[segment.sourceID] = next
-            ordinals[segment.id] = next
-        }
-        return ordinals
-    }
-
     func mainClipTimeline(width: CGFloat, duration: TimeInterval) -> some View {
         let segments = primaryDisplaySegments
-        let ordinals = primarySourceOrdinals(segments)
+        let started = EditorUpdateDiagnostics.shared?.start()
+        defer { EditorUpdateDiagnostics.shared?.record(.primaryViewport, since: started) }
+        let index = derivedPresentationCache.primaryIndex(for: segments)
+        let ordinals = index.ordinals
         // Splitting selects the new right-hand piece. Keep that target alive
         // even while the native viewport is attaching or changing bounds.
-        let retainedIDs = Set([selectedPrimarySegmentID, draggedPrimarySegmentID,
-                           primaryTrimDraft?.segmentID, primaryRetimeDraft?.segmentID]
+        let trimmedID = gestureOwnership.primaryEdgeID
+        let retainedIDs = Set([offscreenPrimaryID, draggedPrimarySegmentID, trimmedID]
             .compactMap { $0 }).union(primaryReorderDraft?.segmentIDs ?? [])
         let retainedSegmentIndices = retainedIDs.compactMap { id in
-            segments.firstIndex(where: { $0.id == id })
+            index.positions[id]
         }
+        let viewport = clampedTimelineVisibleDocumentRange(width: width)
         let visibleTimeRange = EditorTimelineViewportPresentation.bufferedTimeRange(
             documentWidth: width,
             duration: duration,
-            visibleRange: clampedTimelineVisibleDocumentRange(width: width)
+            visibleRange: viewport
         )
         let filmstripDocumentRange = EditorTimelineViewportPresentation.bufferedDocumentRange(
             documentWidth: width,
-            visibleRange: clampedTimelineVisibleDocumentRange(width: width)
+            visibleRange: viewport
         )
         let visibleSegmentIndices = EditorTimelineViewportPresentation.visibleIntervalIndices(
             in: segments,
@@ -279,62 +335,100 @@ extension EditorTimelineView {
         // Keep the view (and its hover/filmstrip state) with the clip when a
         // split, removal or reorder changes its slot in the timeline.
         let visibleSegments = visibleSegmentIndices.map { (index: $0, clip: segments[$0]) }
-        return ZStack(alignment: .topLeading) {
-            timelineLaneSurface(
-                isFocused: focusedTimelineLane == .primary
+        let primaryVideoHeight = self.primaryVideoHeight
+        let lane = PrimaryLaneLayout(count: segments.count,
+            height: primaryVideoHeight, duration: duration,
+            waveform: usesWaveformClips, showsWaveforms: showsClipWaveforms,
+            // A press no longer changes the frame request of every visible
+            // clip. Existing cached tiles and in-flight loads stay in place.
+            enablesFrames: !usesWaveformClips && !playbackController.isPlaying)
+        let previewIDs = editorStore.scenePresetPreviewSegmentIDs
+        let movingIDs = primaryReorderDraft?.segmentIDs
+        let compensation = primaryPickedUp ? 0 : (primaryReorderDraft?.floatingOffset ?? 0) * width / max(duration, 0.001)
+        let draggedID = draggedPrimarySegmentID
+        let inputs = timelineFiles?.inputs
+        let cells = visibleSegments.map { item in
+            let id = item.clip.id
+            let reordered = movingIDs?.contains(id) == true
+            let trimming = trimmedID == id
+            let offset = CGSize(width: reordered ? compensation : primaryLiftOffset(for: id),
+                height: draggedID == id ? primaryVisualTransferOffsetY : 0)
+            // A moving viewport should invalidate only newly exposed clips
+            // and the clipped edges of long ones. Keep both ranges clip-local.
+            let startX = CGFloat(item.clip.outputStart / max(duration, 0.001)) * width
+            let segmentWidth = max(CGFloat(item.clip.outputDuration / max(duration, 0.001)) * width, 1)
+            func clippedRange(_ range: ClosedRange<CGFloat>) -> ClosedRange<CGFloat>? {
+                let local = EditorTimelineClipGeometry.interactionRange(
+                    segmentOriginX: startX + offset.width, segmentWidth: segmentWidth, documentRange: range
+                )
+                if local.lowerBound == 0 && local.upperBound == segmentWidth { return nil }
+                return local.upperBound == local.lowerBound ? 0...0 : local
+            }
+            let key = PrimaryCellKey(
+                segment: item.clip, ordinal: ordinals[id], picture: item.clip.media.flatMap { inputs?[$0.timelinePicturePath] },
+                layout: lane, hitRange: clippedRange(filmstripDocumentRange),
+                priorityRange: clippedRange(viewport),
+                index: item.index, editing: reordered || trimming,
+                moving: reordered || draggedID == id,
+                showsName: !trimming && segmentWidth - max(0, viewport.lowerBound - startX - offset.width) >= 116,
+                showsDuration: !trimming && segmentWidth >= 58,
+                presetPreview: previewIDs?.contains(id) == true && segmentWidth > 80,
+                showsHandles: segmentWidth >= TimelineTrimGrip.minimumInsideWidth
             )
+            return PrimaryCellPlacement(key: key, frame: CGRect(x: startX + offset.width, y: offset.height,
+                                                                width: segmentWidth, height: primaryVideoHeight))
+        }
+        return ZStack(alignment: .topLeading) {
+            // Keep ordinary clicks out of the viewport computation. The set
+            // of mounted clips only needs to change for offscreen selection.
+            EditorTimelineLaneContent {
+                let focusedID = selectedPrimarySegmentID
+                let outside = focusedID.flatMap { id -> UUID? in
+                    guard let position = index.positions[id] else { return nil }
+                    let segment = segments[position]
+                    return segment.outputEnd < visibleTimeRange.lowerBound
+                        || segment.outputStart > visibleTimeRange.upperBound ? id : nil
+                }
+                timelineLaneSurface(isFocused: selectedCameraSyncAnchorID == nil && focusedID != nil)
+                    .onChange(of: outside, initial: true) { _, id in
+                        if offscreenPrimaryID != id { offscreenPrimaryID = id }
+                    }
+            }
             if let draft = primaryReorderDraft, primaryVisualTransferTarget == nil {
                 let scale = width / max(duration, 0.001)
-                let slot = draft.movingSegments.reduce(0) { $0 + $1.outputDuration }
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(EditorTheme.accent.opacity(0.09))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(EditorTheme.accent.opacity(0.65), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                    }
-                    .frame(width: max(1, slot * scale), height: primaryVideoHeight)
-                    .offset(x: draft.insertionTime * scale)
+                TimelineReorderSlot(x: draft.insertionTime * scale,
+                                    width: max(1, draft.movingDuration * scale), height: primaryVideoHeight)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            ForEach(visibleSegments, id: \.clip.id) { item in
-                let index = item.index
-                let segment = item.clip
-                let startX = CGFloat(segment.outputStart / max(duration, 0.001)) * width
-                let segmentWidth = max(
-                    CGFloat(segment.outputDuration / max(duration, 0.001)) * width,
-                    1
-                )
-                let isSelected = editorStore.scenePresetPreviewSegmentIDs?.contains(segment.id) ?? selectedPrimarySegmentIDs.contains(segment.id)
-                let isHovered = hoveredPrimarySegmentID == segment.id
-                let isEditing = primaryReorderDraft?.segmentIDs.contains(segment.id) == true
-                    || primaryTrimDraft?.segmentID == segment.id
-                    || primaryRetimeDraft?.segmentID == segment.id
-                let emphasis = EditorTimelineClipEmphasis.resolve(
-                    isEditing: isEditing,
-                    isSelected: isSelected,
-                    isHovered: isHovered
-                )
-
-                primarySegmentView(
-                    index: index,
-                    segment: segment,
-                    segmentsCount: segments.count,
-                    sourceOrdinal: ordinals[segment.id],
-                    startX: startX,
-                    segmentWidth: segmentWidth,
-                    isSelected: isSelected,
-                    emphasis: emphasis,
-                    laneWidth: width,
-                    duration: duration,
-                    filmstripDocumentRange: filmstripDocumentRange
-                )
+            ForEach(cells) { cell in
+                let hit = cell.key.hitRange ?? 0...cell.frame.width
+                EditorTimelineCell(key: cell.key) {
+                    primarySegmentView(key: cell.key)
+                }
+                .equatable()
+                .frame(width: cell.frame.width, height: cell.frame.height, alignment: .topLeading)
+                .contentShape(.interaction, Path(CGRect(x: hit.lowerBound, y: 0,
+                    width: hit.upperBound - hit.lowerBound, height: cell.frame.height)))
+                .opacity(primaryPickedUp && cell.key.moving ? 0.24 : 1)
+                .timelineSlotOffset(x: cell.frame.minX, y: cell.frame.minY,
+                                    reordering: movingIDs != nil && !cell.key.moving)
+                .modifier(TimelinePrimaryTravel(translation: $primarySegmentDragTranslation,
+                    follows: !primaryPickedUp && movingIDs?.contains(cell.id) == true))
+                .modifier(PrimaryCellOrder(id: cell.id, selected: editorStore.primaryHighlights,
+                                           hovered: primaryHover, moving: cell.key.moving))
             }
 
             if showsClipWaveforms {
                 clipAudioWaveformOverlay(width: width, duration: duration)
                     .allowsHitTesting(false)
                     .zIndex(15)
+                if !primaryPickedUp {
+                    floatingPrimaryWaveform(width: width, duration: duration)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .zIndex(22)
+                }
             }
 
             if let cue = primarySeamCue {
@@ -351,29 +445,52 @@ extension EditorTimelineView {
             primarySeams(width: width, duration: duration)
                 .allowsHitTesting(false)
 
-            ForEach(visibleSegments, id: \.clip.id) { item in
-                let segment = item.clip
-                let segmentWidth = CGFloat(segment.outputDuration / max(duration, 0.001)) * width
-                if editorStore.scenePresetPreviewSegmentIDs?.contains(segment.id) == true, segmentWidth > 80 {
-                    Text("待应用").font(.appUI(size: 10, weight: .medium))
-                        .foregroundStyle(EditorTheme.accent).padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(EditorTheme.panelRaised, in: RoundedRectangle(cornerRadius: 4))
-                        .offset(x: CGFloat(segment.outputStart / max(duration, 0.001)) * width + segmentWidth - 48, y: 8)
-                        .zIndex(31).allowsHitTesting(false)
-                } else if segmentWidth > 64 {
-                    primaryDurationBadge(segment.outputDuration)
-                        .frame(width: 56, alignment: .trailing)
-                        .offset(x: CGFloat(segment.outputStart / max(duration, 0.001)) * width
-                            + segmentWidth - 64
-                            + primaryFloatingTranslation(for: segment.id, width: width, duration: duration),
-                            y: 8 + (draggedPrimarySegmentID == segment.id ? primaryVisualTransferOffsetY : 0))
-                        .zIndex(30)
-                        .allowsHitTesting(false)
-                }
-            }
-
         }
         .padding(.vertical, 6)
         .frame(width: width, height: primaryTimelineHeight, alignment: .leading)
+    }
+}
+
+/// Layer order belongs on the siblings in the lane, outside their
+/// Equatable content. Only the two clips gaining/losing focus are updated.
+private struct PrimaryCellOrder: ViewModifier {
+    let id: UUID
+    let selected: EditorClipMembership
+    let hovered: EditorClipMembership
+    let moving: Bool
+
+    func body(content: Content) -> some View {
+        content.zIndex(moving ? 20 : selected[id] ? 3 : hovered[id] ? 1 : 0)
+    }
+}
+
+/// Observe the high-frequency mouse translation only on the floating
+/// layers. The main viewport updates once per slot crossing.
+struct TimelinePrimaryTravel: ViewModifier {
+    @Binding var translation: CGFloat
+    let follows: Bool
+
+    func body(content: Content) -> some View {
+        content.offset(x: follows ? translation : 0)
+    }
+}
+
+private struct TimelineReorderSlot: View {
+    let x: CGFloat
+    let width: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(EditorTheme.accent.opacity(0.105))
+            .overlay(alignment: .leading) {
+                Capsule().fill(EditorTheme.accent).frame(width: 2.5)
+                    .overlay(alignment: .top) {
+                        Circle().fill(EditorTheme.accent).frame(width: 7, height: 7).offset(y: -3)
+                    }
+            }
+            .frame(width: width, height: height)
+            .offset(x: x)
+            .transaction { $0.animation = nil }
     }
 }

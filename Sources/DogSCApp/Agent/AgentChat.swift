@@ -119,7 +119,7 @@ final class AgentChatModel: ObservableObject {
         private static let readOnlyMethods: Set<String> = [
             "project.summary", "media.list", "timeline.get", "timeline.inspect",
             "pointer.events", "subtitles.get", "settings.get", "app.help",
-            "audio.transcribe", "audio.analyzeEdits", "canvas.snapshot", "html.preview",
+            "audio.transcribe", "audio.analyzeEdits", "audio.previewCuts", "canvas.snapshot", "canvas.review", "html.preview",
         ]
     }
 
@@ -294,6 +294,7 @@ final class AgentChatModel: ObservableObject {
     struct QueuedMessage: Equatable {
         let text: String
         let attachments: [Attachment]
+        var prepareSpeech = false
     }
     @Published private(set) var queued: [QueuedMessage] = []
     private var turnID: UUID?
@@ -958,21 +959,23 @@ final class AgentChatModel: ObservableObject {
 
     // MARK: Conversation
 
-    func send(_ text: String, includePendingAttachments: Bool = true) {
+    func send(_ text: String, includePendingAttachments: Bool = true, prepareSpeech: Bool = false) {
         var request = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = includePendingAttachments ? pendingAttachments : []
         guard !isStopping, !request.isEmpty || !attachments.isEmpty, let provider else { return }
         if request.isEmpty { request = appLocalized("参考附件") }
         if includePendingAttachments { pendingAttachments = [] }
         if isRunning {
-            queued.append(QueuedMessage(text: request, attachments: attachments))
+            queued.append(QueuedMessage(text: request, attachments: attachments, prepareSpeech: prepareSpeech))
             return
         }
-        startTurn(request, attachments: attachments, provider: provider)
+        startTurn(request, attachments: attachments, provider: provider, prepareSpeech: prepareSpeech)
     }
 
-    private func startTurn(_ request: String, attachments: [Attachment], provider: Provider) {
-        let history = messages.compactMap { message -> Message? in
+    /// The visible transcript keeps every step. For the next model turn,
+    /// consecutive reads of the same kind only need one title and a count.
+    static func promptHistory(_ source: ArraySlice<Message>) -> [Message] {
+        let recent = source.reversed().lazy.compactMap { message -> Message? in
             switch message.role {
             case .user:
                 var text = message.text
@@ -984,7 +987,9 @@ final class AgentChatModel: ObservableObject {
             case .assistant:
                 return message
             case .steps:
-                let titles = (message.steps ?? []).map(\.title).joined(separator: "; ")
+                let titles = AgentStepGroup.collect(message.steps ?? []).map { group in
+                    group.isRepeatedRead ? "\(group.title) ×\(group.steps.count)" : group.title
+                }.joined(separator: " · ")
                 return titles.isEmpty ? nil : Message(role: .assistant, text: "[Done in DogSC: \(titles)]")
             case .result where message.reverted == true:
                 return Message(role: .assistant, text: "[User reverted the previous turn's edits.]")
@@ -993,7 +998,12 @@ final class AgentChatModel: ObservableObject {
             default:
                 return nil
             }
-        }.reduced()
+        }.prefix(84)
+        return Array(recent.reversed()).reduced()
+    }
+
+    private func startTurn(_ request: String, attachments: [Attachment], provider: Provider, prepareSpeech: Bool = false) {
+        let history = Self.promptHistory(messages[...])
         messages.append(Message(role: .user, text: request, attachments: attachments.isEmpty ? nil : attachments))
         isRunning = true
         turnStartedAt = Date()
@@ -1025,7 +1035,18 @@ final class AgentChatModel: ObservableObject {
             guard let self, self.acceptsOutput(from: turn) else { return }
             if provider == .gemini { self.antigravitySession?.noteProgress() }
             self.appendStep(step)
-            self.activity = Activity(kind: .thinking, title: appLocalized("正在思考"))
+            if AgentBridgeServer.shared.timelineActivity.active.isEmpty {
+                self.activity = Activity(kind: .thinking, title: appLocalized("正在思考"))
+            }
+        }
+        AgentBridgeServer.shared.timelineActivity.onEvent = { [weak self] work in
+            guard let self, work.turn == turn, self.acceptsOutput(from: turn) else { return }
+            if provider == .gemini { self.antigravitySession?.noteProgress() }
+            if let current = AgentBridgeServer.shared.timelineActivity.active.last {
+                self.setLiveActivity(Activity(kind: .tool, title: Self.toolTitle(current.method), detail: current.detail))
+            } else if self.activity?.kind == .tool {
+                self.setLiveActivity(Activity(kind: .thinking, title: appLocalized("正在思考")))
+            }
         }
         AgentBridgeServer.shared.progressHandler = { [weak self] title, progress, detail in
             guard let self, self.acceptsOutput(from: turn) else { return }
@@ -1033,13 +1054,21 @@ final class AgentChatModel: ObservableObject {
             self.activity = Activity(kind: .rendering, title: title, progress: progress, detail: detail)
         }
         let command = provider.executable
+        let endpoint = AgentBridgeServer.shared.endpoint
         Task {
             let executable = await AgentCLI.resolvedPath(for: command)
             guard acceptsOutput(from: turn) else { return }
+            guard let endpoint, endpoint.session == AgentBridgeServer.shared.endpoint?.session else {
+                finish(reply: nil, error: appLocalized("项目还没有准备好，请稍后再试。"))
+                return
+            }
+            if prepareSpeech, executable != nil {
+                AgentBridgeServer.shared.prepareSpeechForShortcut(turn: turn)
+            }
             switch provider {
-            case .codex: runCodex(executable: executable, request: request, attachments: attachments, history: history)
-            case .claude: runClaude(executable: executable, request: request, attachments: attachments, history: history)
-            case .gemini: runAntigravity(executable: executable, request: request, attachments: attachments, history: history)
+            case .codex: runCodex(endpoint: endpoint, executable: executable, request: request, attachments: attachments, history: history)
+            case .claude: runClaude(endpoint: endpoint, executable: executable, request: request, attachments: attachments, history: history)
+            case .gemini: runAntigravity(endpoint: endpoint, executable: executable, request: request, attachments: attachments, history: history)
             }
         }
     }
@@ -1127,8 +1156,9 @@ final class AgentChatModel: ObservableObject {
         guard !queued.isEmpty, !isRunning, let provider else { return }
         let text = queued.map(\.text).joined(separator: "\n")
         let attachments = queued.flatMap(\.attachments)
+        let prepareSpeech = queued.count == 1 && queued[0].prepareSpeech
         queued = []
-        startTurn(text, attachments: attachments, provider: provider)
+        startTurn(text, attachments: attachments, provider: provider, prepareSpeech: prepareSpeech)
     }
 
     nonisolated private func postActivity(_ update: Activity, turn: UUID?) {
@@ -1144,7 +1174,13 @@ final class AgentChatModel: ObservableObject {
     func setLiveActivity(_ update: Activity) {
         guard isRunning, !isStopping else { return }
         if activity?.kind == .rendering, update.kind != .rendering { return }
-        if activity == update { return }
+        // A CLI can start thinking about the next step while a bridge call
+        // is still running. Keep the measured range visible until it ends.
+        if update.kind == .thinking, !AgentBridgeServer.shared.timelineActivity.active.isEmpty { return }
+        if activity == update {
+            pendingLiveActivity = nil
+            return
+        }
 
         let now = CFAbsoluteTimeGetCurrent()
         let samePhase = activity?.kind == update.kind && activity?.title == update.title
@@ -1178,7 +1214,7 @@ final class AgentChatModel: ObservableObject {
     /// whatever the assistant has said so far.
     private func appendStep(_ step: Step) {
         if let id = turnStepsMessage, let index = messages.lastIndex(where: { $0.id == id }), index == messages.count - 1 {
-            messages[index].steps = (messages[index].steps ?? []) + [step]
+            messages[index].steps?.append(step)
         } else {
             let message = Message(role: .steps, text: "", steps: [step], turn: turnID)
             turnStepsMessage = message.id
@@ -1223,6 +1259,7 @@ final class AgentChatModel: ObservableObject {
             AgentBridgeServer.shared.recordDiagnostics("turn.finished", turn: turnID, fields: [
                 "status": stopped ? "cancelled" : (error == nil ? "succeeded" : "failed"),
                 "durationMS": elapsed * 1_000,
+                "timing": AgentBridgeServer.shared.turnTiming?.summary() ?? [:],
                 "error": error as Any? ?? NSNull(),
                 "detail": detail as Any? ?? NSNull(),
                 "messages": messages[first...].map {
@@ -1245,6 +1282,7 @@ final class AgentChatModel: ObservableObject {
         process = nil
         AgentBridgeServer.shared.activityHandler = nil
         AgentBridgeServer.shared.stepHandler = nil
+        AgentBridgeServer.shared.timelineActivity.onEvent = nil
         AgentBridgeServer.shared.progressHandler = nil
         interruptRequested = false
         if continues {
@@ -1257,14 +1295,17 @@ final class AgentChatModel: ObservableObject {
 
     /// What the model is doing, from the tool it called.
     nonisolated static func toolTitle(_ raw: String) -> String {
-        let name = raw.replacingOccurrences(of: "mcp__dogsc__", with: "").replacingOccurrences(of: "dogsc.", with: "")
+        let name = (Self.toolNames[raw] ?? raw).replacingOccurrences(of: "mcp__dogsc__", with: "").replacingOccurrences(of: "dogsc.", with: "")
             .replacingOccurrences(of: "dogsc__", with: "")
         switch name {
         case "project_summary": return appLocalized("正在读取项目信息")
         case "canvas_snapshot": return appLocalized("正在看当前画面")
+        case "canvas_review": return appLocalized("正在对照原片画面")
         case "subtitles_get": return appLocalized("正在读取字幕")
+        case "audio.prepare": return appLocalized("正在准备口播音频")
         case "audio_transcribe": return appLocalized("正在转写音频")
         case "audio_analyze_edits": return appLocalized("正在分析语音与停顿")
+        case "audio_preview_cuts": return appLocalized("正在预览剪辑后的口播")
         case "subtitles_set", "subtitles_set_from_words", "subtitles_update_text": return appLocalized("正在写入字幕")
         case "subtitles_align_to_speech": return appLocalized("正在对齐字幕")
         case "html_create": return appLocalized("正在制作动效")
@@ -1292,6 +1333,8 @@ final class AgentChatModel: ObservableObject {
         default: return appLocalized("正在处理")
         }
     }
+
+    nonisolated private static let toolNames = Dictionary(uniqueKeysWithValues: AgentToolCatalog.all.map { ($0.method, $0.name) })
 
     static func elapsedText(_ seconds: TimeInterval) -> String {
         let s = Int(seconds.rounded())
@@ -1349,6 +1392,7 @@ final class AgentChatModel: ObservableObject {
     private static func staticSystemBriefing(workspace: URL) -> String {
         """
         你是 DogSC（丝滑录屏）内置的剪辑助手。请在用户需求范围内调用 DogSC MCP 工具完成操作，并用用户的语言简短汇报你检查或修改的内容。
+        只操作发起本次对话的编辑器。若 DogSC 连接失效，停止并告知用户，不自行打开应用、改用其他连接或直接修改工程文件。
         本次对话的临时工作目录为：\(workspace.path)（用于存放临时脚本、转写或预览文件）。
 
         \(skillText)
@@ -1376,7 +1420,7 @@ final class AgentChatModel: ObservableObject {
 
     // MARK: Codex
 
-    private func runCodex(executable: String?, request: String, attachments: [Attachment], history: [Message]) {
+    private func runCodex(endpoint: AgentBridgeEndpoint, executable: String?, request: String, attachments: [Attachment], history: [Message]) {
         let runningTurn = turnID
         guard let executable else {
             finish(reply: nil, error: appLocalized("没有找到 Codex，请先安装。"))
@@ -1394,6 +1438,7 @@ final class AgentChatModel: ObservableObject {
             "--search", "exec", "--json", "--skip-git-repo-check", "--ignore-user-config", "--ephemeral",
             "--cd", workspace.path, "--sandbox", "workspace-write",
             "-c", "mcp_servers.dogsc.command=\(Self.tomlQuoted(Self.mcpPath))",
+            "-c", "mcp_servers.dogsc.args=[\(endpoint.arguments.map(Self.tomlQuoted).joined(separator: ","))]",
             "-c", "mcp_servers.dogsc.default_tools_approval_mode=\"approve\"",
             "-c", "mcp_servers.dogsc.tool_timeout_sec=900",
             "--output-last-message", replyURL.path,
@@ -1417,7 +1462,8 @@ final class AgentChatModel: ObservableObject {
 
         final class Stream: @unchecked Sendable {
             var log = ""
-            var lastMessage: String?
+            var reply = AgentCLIReply()
+            var reportedFirstEvent = false
             func appendLog(_ line: String) {
                 log = String((log + line + "\n").suffix(32_000))
             }
@@ -1430,6 +1476,11 @@ final class AgentChatModel: ObservableObject {
                       let type = event["type"] as? String else {
                     stream.appendLog(String(decoding: line, as: UTF8.self))
                     continue
+                }
+                if !stream.reportedFirstEvent {
+                    stream.reportedFirstEvent = true
+                    let now = ProcessInfo.processInfo.systemUptime
+                    DispatchQueue.main.async { AgentBridgeServer.shared.receivedCLIEvent(turn: runningTurn, at: now) }
                 }
                 if type == "item.started" || type == "item.updated", let item = event["item"] as? [String: Any] {
                     let kind = item["type"] as? String ?? ""
@@ -1447,40 +1498,33 @@ final class AgentChatModel: ObservableObject {
                    let text = item["text"] as? String {
                     self?.postActivity(Activity(kind: .thinking, title: appLocalized("正在思考"), thought: String(text.suffix(400))), turn: runningTurn)
                 }
-                if type == "item.completed", let item = event["item"] as? [String: Any],
-                   item["type"] as? String == "agent_message", let text = item["text"] as? String {
+                if let text = stream.reply.consumeCodex(event) {
                     texts.append(text)
-                    stream.lastMessage = text
                 } else if type == "error", let message = event["message"] as? String {
                     stream.appendLog("ERROR: \(message)")
-                } else if type == "turn.failed", let error = event["error"] as? [String: Any],
-                          let message = error["message"] as? String {
+                } else if type == "turn.failed", let message = stream.reply.error {
                     stream.appendLog("ERROR: \(message)")
                 }
             }
             guard !texts.isEmpty else { return }
             DispatchQueue.main.async {
                 guard self?.acceptsOutput(from: runningTurn) == true else { return }
-                for text in texts where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    self?.messages.append(Message(role: .assistant, text: text.trimmingCharacters(in: .whitespacesAndNewlines)))
+                for text in texts {
+                    self?.messages.append(Message(role: .assistant, text: text))
                 }
             }
         }
         let complete: @Sendable (Process) -> Void = { finished in
             let log = stream.log
-            let streamed = stream.lastMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let status = finished.terminationStatus
+            let file = try? String(contentsOf: replyURL, encoding: .utf8)
+            try? FileManager.default.removeItem(at: replyURL)
+            let completion = stream.reply.completion(status: finished.terminationStatus, lastMessageFile: file)
             let reason = finished.terminationReason
             DispatchQueue.main.async {
-                let reply = (try? String(contentsOf: replyURL, encoding: .utf8))?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                try? FileManager.default.removeItem(at: replyURL)
                 if reason == .uncaughtSignal {
                     self.finish(reply: nil, error: appLocalized("已停止。"), turn: runningTurn)
-                } else if status == 0, let reply, !reply.isEmpty {
-                    self.finish(reply: reply == streamed ? nil : reply, turn: runningTurn)
-                } else if status == 0, streamed != nil {
-                    self.finish(reply: nil, turn: runningTurn)
+                } else if completion.succeeded {
+                    self.finish(reply: completion.additionalText, turn: runningTurn)
                 } else if let problem = Self.codexProblem(in: log, model: model) {
                     self.finish(reply: nil, error: problem.message, action: problem.action, detail: Self.tail(log), turn: runningTurn)
                 } else {
@@ -1489,6 +1533,7 @@ final class AgentChatModel: ObservableObject {
             }
         }
         do {
+            AgentBridgeServer.shared.dispatchedPrompt(prompt)
             try AgentCLICommand.startLines(
                 task,
                 standardInputData: Data(prompt.utf8),
@@ -1505,7 +1550,7 @@ final class AgentChatModel: ObservableObject {
 
     // MARK: Claude Code
 
-    private func runClaude(executable: String?, request: String, attachments: [Attachment], history: [Message]) {
+    private func runClaude(endpoint: AgentBridgeEndpoint, executable: String?, request: String, attachments: [Attachment], history: [Message]) {
         let runningTurn = turnID
         guard let executable else {
             finish(reply: nil, error: appLocalized("没有找到 Claude Code，请先安装。"))
@@ -1518,8 +1563,13 @@ final class AgentChatModel: ObservableObject {
         // Turn-scoped MCP config prevents overlapping cleanup races.
         let suffix = runningTurn?.uuidString.prefix(8) ?? "turn"
         let config = workspace.appendingPathComponent(".dogsc-mcp-\(suffix).json")
-        let configJSON: [String: Any] = ["mcpServers": ["dogsc": ["type": "stdio", "command": Self.mcpPath, "args": [] as [String]]]]
-        if let data = try? JSONSerialization.data(withJSONObject: configJSON) { try? data.write(to: config, options: .atomic) }
+        let configJSON: [String: Any] = ["mcpServers": ["dogsc": ["type": "stdio", "command": Self.mcpPath, "args": endpoint.arguments]]]
+        do {
+            try JSONSerialization.data(withJSONObject: configJSON).write(to: config, options: .atomic)
+        } catch {
+            finish(reply: nil, error: error.localizedDescription, turn: runningTurn)
+            return
+        }
         // Keep `--append-system-prompt` strictly static for Anthropic prompt caching;
         // put dynamic conversation history in the user prompt via stdin.
         let system = Self.staticSystemBriefing(workspace: workspace)
@@ -1548,9 +1598,8 @@ final class AgentChatModel: ObservableObject {
 
         final class Stream: @unchecked Sendable {
             var log = ""
-            var result: String?
-            var resultIsError = false
-            var lastText: String?
+            var reply = AgentCLIReply()
+            var reportedFirstEvent = false
             var thinking = ""
             var writing = ""
             func appendLog(_ line: String) {
@@ -1566,6 +1615,11 @@ final class AgentChatModel: ObservableObject {
                       let type = event["type"] as? String else {
                     stream.appendLog(String(decoding: line, as: UTF8.self))
                     continue
+                }
+                if !stream.reportedFirstEvent {
+                    stream.reportedFirstEvent = true
+                    let now = ProcessInfo.processInfo.systemUptime
+                    DispatchQueue.main.async { AgentBridgeServer.shared.receivedCLIEvent(turn: runningTurn, at: now) }
                 }
                 switch type {
                 case "stream_event":
@@ -1584,46 +1638,35 @@ final class AgentChatModel: ObservableObject {
                     } else if inner["type"] as? String == "message_start" {
                         stream.thinking = ""; stream.writing = ""
                     }
-                case "assistant":
-                    let content = (event["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
-                    for part in content where part["type"] as? String == "text" {
-                        if let text = part["text"] as? String,
-                           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            texts.append(text)
-                            stream.lastText = text
-                        }
-                    }
-                case "result":
-                    stream.result = event["result"] as? String
-                    stream.resultIsError = (event["is_error"] as? Bool) ?? false
-                    if stream.resultIsError { stream.appendLog("ERROR: \(stream.result ?? "")") }
+                case "assistant", "result":
+                    texts.append(contentsOf: stream.reply.consumeClaude(event))
+                    if let error = stream.reply.error { stream.appendLog("ERROR: \(error)") }
                 default:
                     break
                 }
             }
+            guard live != nil || !texts.isEmpty else { return }
             if !texts.isEmpty { stream.writing = "" }
             DispatchQueue.main.async {
                 guard self?.acceptsOutput(from: runningTurn) == true else { return }
                 if let live { self?.setLiveActivity(live) }
                 for text in texts {
-                    self?.messages.append(Message(role: .assistant, text: text.trimmingCharacters(in: .whitespacesAndNewlines)))
+                    self?.messages.append(Message(role: .assistant, text: text))
                 }
                 if !texts.isEmpty { self?.setLiveActivity(Activity(kind: .thinking, title: appLocalized("正在思考"))) }
             }
         }
         let complete: @Sendable (Process) -> Void = { finished in
-            let log = stream.log, result = stream.result, isError = stream.resultIsError
-            let streamed = stream.lastText?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let status = finished.terminationStatus
+            let log = stream.log
+            let completion = stream.reply.completion(status: finished.terminationStatus)
             let reason = finished.terminationReason
+            try? FileManager.default.removeItem(at: config)
             DispatchQueue.main.async {
-                try? FileManager.default.removeItem(at: config)
-                let reply = result?.trimmingCharacters(in: .whitespacesAndNewlines)
                 if reason == .uncaughtSignal {
                     self.finish(reply: nil, error: appLocalized("已停止。"), turn: runningTurn)
-                } else if status == 0, !isError {
-                    self.finish(reply: reply == streamed ? nil : reply, turn: runningTurn)
-                } else if let problem = Self.claudeProblem(in: log + (reply ?? "")) {
+                } else if completion.succeeded {
+                    self.finish(reply: completion.additionalText, turn: runningTurn)
+                } else if let problem = Self.claudeProblem(in: log) {
                     self.finish(reply: nil, error: problem.message, action: problem.action, detail: Self.tail(log), turn: runningTurn)
                 } else {
                     self.finish(reply: nil, error: appLocalized("Claude Code 没有完成这次请求。"), detail: Self.tail(log), turn: runningTurn)
@@ -1631,6 +1674,7 @@ final class AgentChatModel: ObservableObject {
             }
         }
         do {
+            AgentBridgeServer.shared.dispatchedPrompt(prompt, system: system)
             try AgentCLICommand.startLines(
                 task,
                 standardInputData: Data(prompt.utf8),
@@ -1647,7 +1691,7 @@ final class AgentChatModel: ObservableObject {
 
     // MARK: Antigravity CLI
 
-    private func runAntigravity(executable: String?, request: String, attachments: [Attachment], history: [Message]) {
+    private func runAntigravity(endpoint: AgentBridgeEndpoint, executable: String?, request: String, attachments: [Attachment], history: [Message]) {
         let runningTurn = turnID
         guard let executable else {
             finish(reply: nil, error: appLocalized("没有找到 Antigravity CLI，请先安装 agy。")); return
@@ -1663,7 +1707,7 @@ final class AgentChatModel: ObservableObject {
             var settings = (try? Data(contentsOf: config))
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
             var servers = settings["mcpServers"] as? [String: Any] ?? [:]
-            servers["dogsc"] = ["command": Self.mcpPath, "args": [] as [String], "timeoutSeconds": 900] as [String: Any]
+            servers["dogsc"] = ["command": Self.mcpPath, "args": endpoint.arguments, "timeoutSeconds": 900] as [String: Any]
             settings["mcpServers"] = servers
             try JSONSerialization.data(withJSONObject: settings).write(to: config, options: .atomic)
         } catch {
@@ -1673,7 +1717,7 @@ final class AgentChatModel: ObservableObject {
         let selectedModel = selectedCLIModel
         let model = selectedModel?.resolvedSlug(forEffort: cliEffort) ?? ""
         let effortFlag = (selectedModel?.variantSlugs.isEmpty ?? true) ? cliEffort : ""
-        let key = [workspace.path, thread, model, effortFlag].joined(separator: "\n")
+        let key = ([workspace.path, thread, model, effortFlag] + endpoint.arguments).joined(separator: "\n")
         var checkpoint = AntigravityCheckpoint.load(thread: thread, workspace: workspace)
         if let message = checkpoint?.messageID, !messages.contains(where: { $0.id == message }) {
             checkpoint = nil
@@ -1682,17 +1726,7 @@ final class AgentChatModel: ObservableObject {
         let digest = AgentOperationLog.digest(Data(staticBriefing.utf8))
         var context = history
         if let message = checkpoint?.messageID, let index = messages.firstIndex(where: { $0.id == message }) {
-            context = messages.dropFirst(index + 1).dropLast().compactMap { message in
-                switch message.role {
-                case .user, .assistant: return message
-                case .steps:
-                    let titles = (message.steps ?? []).map(\.title).joined(separator: "; ")
-                    return titles.isEmpty ? nil : Message(role: .assistant, text: "[Done in DogSC: \(titles)]")
-                case .result where message.reverted == true:
-                    return Message(role: .assistant, text: "[User reverted the previous turn's edits.]")
-                default: return nil
-                }
-            }
+            context = Self.promptHistory(messages.dropFirst(index + 1).dropLast())
         }
         let needsBriefing = checkpoint == nil || checkpoint?.briefingDigest != digest
         var prompt = needsBriefing ? staticBriefing + "\n\n" + Self.historyBlock(context) : ""
@@ -1707,9 +1741,12 @@ final class AgentChatModel: ObservableObject {
         if let id = checkpoint?.conversationID { arguments += ["--conversation", id] }
         do {
             let session: AntigravitySession
+            let reused: Bool
             if let existing = antigravitySession, existing.key == key, existing.canSend, checkpoint != nil {
                 session = existing
+                reused = true
             } else {
+                reused = false
                 antigravitySession?.cancel()
                 session = try AntigravitySession(key: key, executable: executable, arguments: arguments, workspace: workspace)
                 antigravitySession = session
@@ -1736,6 +1773,7 @@ final class AgentChatModel: ObservableObject {
                 }
             }
 
+            AgentBridgeServer.shared.dispatchedPrompt(prompt, reused: reused)
             try session.send(prompt, onSilence: { [weak self] silence in
                 guard let self, self.acceptsOutput(from: runningTurn) else { return }
                 switch silence {
@@ -1754,6 +1792,7 @@ final class AgentChatModel: ObservableObject {
                 }
             }, update: { [weak self] update in
                 guard let self, self.turnID == runningTurn else { return }
+                AgentBridgeServer.shared.receivedCLIEvent(turn: runningTurn)
                 if update.status == "SUCCESS", self.acceptsOutput(from: runningTurn) { succeeded = true }
                 if let id = update.conversationID, id != nativeID {
                     nativeID = id

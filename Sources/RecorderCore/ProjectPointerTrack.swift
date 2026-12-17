@@ -169,6 +169,25 @@ public struct ProjectPointerTrack: Equatable, Sendable {
         }
     }
 
+    private func firstActivity(after time: TimeInterval) -> Int {
+        var lo = 0, hi = cursorActivityTimes.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cursorActivityTimes[mid] <= time { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    /// A negative result is only a hint to evaluate the cursor normally.
+    /// Hidden motion can still drive an automatic zoom or camera.
+    public func hidesCursor(throughout range: MediaTimeRange, style: CursorStyle) -> Bool {
+        if style.assetID == .hidden { return true }
+        guard style.hideWhenIdle else { return false }
+        let next = firstActivity(after: range.start)
+        return next > 0 && range.start - cursorActivityTimes[next - 1] > style.idleDelay
+            && (next == cursorActivityTimes.count || cursorActivityTimes[next] >= range.end)
+    }
+
     public func evaluation(
         at outputTime: TimeInterval,
         motion: MotionStyle = MotionStyle(),
@@ -183,11 +202,7 @@ public struct ProjectPointerTrack: Equatable, Sendable {
         segmentStyle.hideWhenIdle = false
         var current = segment.track.evaluation(at: outputTime, motion: motion, style: segmentStyle)
         if style.hideWhenIdle {
-            var lo = 0, hi = cursorActivityTimes.count
-            while lo < hi {
-                let mid = (lo + hi) / 2
-                if cursorActivityTimes[mid] <= outputTime { lo = mid + 1 } else { hi = mid }
-            }
+            let lo = firstActivity(after: outputTime)
             if lo > 0, outputTime - cursorActivityTimes[lo - 1] > style.idleDelay {
                 current.cursor = nil
             }

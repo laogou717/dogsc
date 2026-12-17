@@ -143,7 +143,7 @@ struct AppDialogCard: View {
                 TextField(appLocalized(dialog.inputPlaceholder), text: $input.text)
                     .textFieldStyle(.plain).font(.appUI(size: 14))
                     .padding(.horizontal, 14).frame(height: 40)
-                    .background(EditorTheme.chrome(inputFocused ? 0.09 : 0.06), in: Capsule())
+                    .background(EditorTheme.chrome(inputFocused ? 0.09 : 0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .focused($inputFocused)
                     .onSubmit { choose(dialog.defaultActionID) }
                     .accessibilityIdentifier("app.dialog.input")

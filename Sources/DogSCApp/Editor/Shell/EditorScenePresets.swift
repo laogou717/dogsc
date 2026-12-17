@@ -104,7 +104,19 @@ extension EditorView {
                 showsScenePresetPopover = false
                 beginSavingScenePreset()
             }
-            Text(appLocalized(defaultStylePresetID == nil ? "新录制沿用上次外观" : "星标预设会用于新录制"))
+            if let preset = savedStylePresets.first(where: { $0.id == defaultStylePresetID }),
+               preset.includesCrop, preset.canvas.crop != .full {
+                Toggle(appLocalized("新录制也使用星标预设的裁剪"), isOn: Binding(
+                    get: { usesDefaultPresetCrop },
+                    set: { value in
+                        usesDefaultPresetCrop = value
+                        EditorStylePresetStore.usesDefaultCrop = value
+                    }))
+                    .toggleStyle(.checkbox)
+                    .font(.appUI(size: 12))
+                    .padding(.horizontal, 8).padding(.top, 6)
+            }
+            Text(appLocalized(defaultStylePresetID == nil ? "新录制使用默认外观" : "星标预设会用于新录制"))
                 .font(EditorTypography.helper).foregroundStyle(EditorTheme.popoverSecondaryText)
                 .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 2)
         }
@@ -151,6 +163,7 @@ extension EditorView {
     private func setDefaultScenePreset(_ id: UUID?) {
         defaultStylePresetID = id
         EditorStylePresetStore.defaultPresetID = id
+        usesDefaultPresetCrop = EditorStylePresetStore.usesDefaultCrop
     }
 
     func requestScenePresetApplication(_ preset: EditorStylePreset) {
@@ -162,7 +175,7 @@ extension EditorView {
         var selected = Set(editorStore.groupSelection.compactMap { selection -> UUID? in
             if case let .primarySegment(id) = selection { return id }; return nil
         })
-        selected.formUnion(selectedPrimarySegmentIDs)
+        selected.formUnion(editorStore.selectedPrimarySegmentIDs)
         if case let .primarySegment(id) = editorStore.selection { selected.insert(id) }
         selected.formIntersection(segments.map(\.id))
         if selected.isEmpty, let id = scenePresetCurrentSegment?.id { selected.insert(id) }
@@ -256,32 +269,8 @@ extension EditorView {
                 guard editorStore.project == baseline else {
                     throw ProjectCommandError.staleState(domain: "场景配置")
                 }
-                var result = baseline
-                var authored = segments.map { segment in
-                    RecordingSegment(id: segment.id, sourceStart: segment.sourceStart,
-                        sourceDuration: segment.sourceDuration, playbackRate: segment.playbackRate,
-                        media: segment.media, sourceID: segment.sourceID, sceneStyle: segment.sceneStyle,
-                        crop: segment.crop)
-                }
-                for index in authored.indices where segmentIDs.contains(authored[index].id) {
-                    let segment = authored[index]
-                    let local = baseline.sceneProject(forSegmentID: segment.id)
-                    let applied = preset.applying(to: local, backgroundOverride: background)
-                    authored[index].sceneStyle = SegmentSceneStyle(project: applied, presetID: preset.id, presetName: preset.name)
-                    if authored[index].media != nil { authored[index].media?.usesFrameStyle = true }
-                    // A v2 preset still carries a crop, and the crop's owner is
-                    // the recording, so it lands on the source itself — unless
-                    // this clip was deliberately framed on its own, in which
-                    // case a preset must not quietly widen it back.
-                    if preset.includesCrop, segment.media == nil {
-                        if segment.crop != nil {
-                            authored[index].crop = applied.canvas.crop.clamped()
-                        } else {
-                            result.setCrop(applied.canvas.crop, for: segment.resolvedSourceID)
-                        }
-                    }
-                }
-                result.timeline.sourceSequence = .edited(authored)
+                let result = preset.applying(to: baseline, segments: segments, selected: segmentIDs,
+                                             backgroundOverride: background)
                 try editorStore.replaceProject(with: result, actionName: String(format: appLocalized("应用场景预设“%@”"), preset.name))
                 stylePresetAppliedNotice = String(format: appLocalized("已将「%@」应用到 %lld 个片段"), preset.name, Int64(segmentIDs.count))
                 stylePresetAppliedRevision = editorStore.revision

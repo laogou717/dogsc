@@ -74,6 +74,53 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
         return result
     }
 
+    /// One output canvas for the programme. Per-occurrence styling cannot
+    /// change its ratio, even when the programme has only a single clip.
+    func applying(to baseline: RecorderProject, segments: [ResolvedRecordingSegment],
+                  selected ids: Set<UUID>, backgroundOverride: BackgroundSource? = nil) -> RecorderProject {
+        guard !ids.isEmpty else { return baseline }
+        // Use authored values, including implicit source IDs and unrounded
+        // edit boundaries. The map is only needed to materialize an uncut take.
+        let clips: [RecordingSegment]
+        switch baseline.timeline.sourceSequence {
+        case let .edited(authored):
+            clips = authored
+        case .fullRecording:
+            guard segments.count == 1, let take = segments.first else { return baseline }
+            clips = [RecordingSegment(id: take.id, sourceStart: take.sourceStart, sourceDuration: take.sourceDuration)]
+        }
+        guard ids.isSubset(of: Set(clips.map(\.id))) else { return baseline }
+        var result = baseline
+        result.canvas.aspectRatio = canvas.aspectRatio
+        result.canvas.customAspectRatio = canvas.customAspectRatio
+
+        let unselectedSources = Set(clips.lazy.filter { $0.media == nil && !ids.contains($0.id) }.map(\.resolvedSourceID))
+        let crop = canvas.crop.clamped()
+        var updatedSources = Set<UUID>()
+        let authored = clips.map { original -> RecordingSegment in
+            guard ids.contains(original.id) else { return original }
+            var clip = original
+            let local = baseline.sceneProject(forSegmentID: clip.id)
+            let applied = applying(to: local, backgroundOverride: backgroundOverride)
+            clip.sceneStyle = SegmentSceneStyle(project: applied, presetID: id, presetName: name)
+            clip.media?.usesFrameStyle = true
+            guard includesCrop, clip.media?.imagePath == nil, clip.media?.motionPath == nil else { return clip }
+            // Shared recording crops must not change unselected siblings.
+            // Inserted videos and individually framed clips own their crop.
+            if clip.media != nil || unselectedSources.contains(clip.resolvedSourceID) {
+                if local.canvas.crop != crop || clip.crop != nil { clip.crop = crop }
+            } else {
+                if updatedSources.insert(clip.resolvedSourceID).inserted {
+                    result.setCrop(crop, for: clip.resolvedSourceID)
+                }
+                if clip.crop != nil { clip.crop = crop }
+            }
+            return clip
+        }
+        result.timeline.sourceSequence = .edited(authored)
+        return result
+    }
+
     func matchesConfiguration(of project: RecorderProject, zoomCreationScale: Double? = nil) -> Bool {
         let current = EditorStylePreset(name: name, project: project, zoomCreationScale: zoomCreationScale)
         return canvas == current.canvas && camera == current.camera
@@ -100,8 +147,8 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
 enum EditorStylePresetStore {
     // Keep the existing key so the user's presets survive the coverage upgrade.
     private static let key = "editor-style-presets-v1"
-    private static let lastUsedKey = "editor-last-used-style-v1"
     private static let defaultIDKey = "editor-scene-preset.default-id"
+    private static let cropIDKey = "editor-scene-preset.use-crop-id"
     private static var defaults: UserDefaults {
         UserDefaults(suiteName: "cn.laogou.dogsc") ?? .standard
     }
@@ -119,28 +166,34 @@ enum EditorStylePresetStore {
 
     static var defaultPresetID: UUID? {
         get { defaults.string(forKey: defaultIDKey).flatMap(UUID.init(uuidString:)) }
-        set { defaults.set(newValue?.uuidString, forKey: defaultIDKey) }
-    }
-
-    /// Implicit "last used" inheritance remains source-safe. Crop travels only
-    /// through an explicitly chosen scene preset, including an explicit default.
-    static func rememberLastUsedStyle(from project: RecorderProject) {
-        var snapshot = EditorStylePreset(name: "上次使用", project: project)
-        snapshot.formatVersion = 1
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        defaults.set(data, forKey: lastUsedKey)
-    }
-
-    static func applyingLastUsedStyle(to project: RecorderProject) -> RecorderProject {
-        if let selected = load().first(where: { $0.id == defaultPresetID }) {
-            return selected.applying(
-                to: project,
-                backgroundOverride: selected.backgroundAsset?.availableSource
-            )
+        set {
+            if newValue != defaultPresetID { defaults.removeObject(forKey: cropIDKey) }
+            defaults.set(newValue?.uuidString, forKey: defaultIDKey)
         }
-        guard let data = defaults.data(forKey: lastUsedKey),
-              let snapshot = try? JSONDecoder().decode(EditorStylePreset.self, from: data)
-        else { return project }
-        return snapshot.applying(to: project)
+    }
+
+    static var usesDefaultCrop: Bool {
+        get {
+            guard let id = defaultPresetID else { return false }
+            return defaults.string(forKey: cropIDKey) == id.uuidString
+        }
+        set { defaults.set(newValue ? defaultPresetID?.uuidString : nil, forKey: cropIDKey) }
+    }
+
+    /// Never derive a new recording from the document that just closed.
+    static func newRecording(capture: CaptureConfiguration) -> RecorderProject {
+        let selected = defaultPresetID.flatMap { id in load().first { $0.id == id } }
+        return newRecording(capture: capture, preset: selected, useCrop: usesDefaultCrop,
+                            desktop: selected?.hasAvailableBackground == true ? nil : SystemWallpaperLibrary.currentBackgroundSource())
+    }
+
+    static func newRecording(capture: CaptureConfiguration, preset: EditorStylePreset?,
+                             useCrop: Bool, desktop: BackgroundSource?) -> RecorderProject {
+        var fresh = RecorderProject(capture: capture, exportSettings: RecordingDefaults().exportSettings)
+        if let desktop { fresh.canvas.backgroundSource = desktop }
+        guard let preset else { return fresh }
+        var result = preset.applying(to: fresh, backgroundOverride: preset.backgroundAsset?.availableSource)
+        if !useCrop { result.canvas.crop = .full }
+        return result
     }
 }

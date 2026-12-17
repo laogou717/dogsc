@@ -356,7 +356,27 @@ public struct PrimarySegmentAudioOverrides: Codable, Equatable, Sendable {
 
 /// The single persisted owner of every time-varying project edit.
 public struct ProjectTimeline: Codable, Equatable, Sendable {
-    public var sourceSequence: SourceSequence
+    public var sourceSequence: SourceSequence {
+        didSet { segmentOutputEnds = Self.outputEnds(for: sourceSequence) }
+    }
+
+    // Derived only. Build once per sequence edit, never during a display tick.
+    // Accumulate in the same order as TimelineMap to preserve exact cut times.
+    private(set) var segmentOutputEnds: [TimeInterval]
+
+    private static func outputEnds(for sequence: SourceSequence) -> [TimeInterval] {
+        guard case let .edited(segments) = sequence else { return [] }
+        var ends: [TimeInterval] = []
+        ends.reserveCapacity(segments.count)
+        var end: TimeInterval = 0
+        for index in segments.indices {
+            let duration = segments[index].outputDuration
+            end += duration
+            guard duration >= 0, end.isFinite else { return [] }
+            ends.append(end)
+        }
+        return ends
+    }
     public var primarySegmentAudioOverrides: [UUID: PrimarySegmentAudioOverrides]
     public var zoomClips: [ZoomAnimationClip]
     public var screenMotionClips: [ScreenMotionClip]
@@ -415,6 +435,7 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
     }
     /// Project media bin (EDT-054); files are referenced, not copied.
     public var mediaAssets: [MediaAsset]
+    public var mediaFolders = MediaFolderIndex()
 
     public init(
         sourceSequence: SourceSequence = .fullRecording,
@@ -432,6 +453,7 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
         mediaAssets: [MediaAsset] = []
     ) {
         self.sourceSequence = sourceSequence
+        segmentOutputEnds = Self.outputEnds(for: sourceSequence)
         self.primarySegmentAudioOverrides = primarySegmentAudioOverrides
         self.zoomClips = zoomClips
         self.screenMotionClips = screenMotionClips
@@ -461,7 +483,7 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
         case videoClips
         case subtitleCues
         case subtitleStyle
-        case mediaAssets
+        case mediaAssets, mediaFolders
     }
 
     public init(from decoder: any Decoder) throws {
@@ -470,6 +492,7 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
             SourceSequence.self,
             forKey: .sourceSequence
         ) ?? .fullRecording
+        segmentOutputEnds = Self.outputEnds(for: sourceSequence)
         primarySegmentAudioOverrides = try container.decodeIfPresent(
             [UUID: PrimarySegmentAudioOverrides].self,
             forKey: .primarySegmentAudioOverrides
@@ -504,6 +527,7 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
         subtitleCues = try container.decodeIfPresent([SubtitleCue].self, forKey: .subtitleCues) ?? []
         subtitleCuesAreSorted = Self.areSortedNonOverlapping(subtitleCues)
         subtitleStyle = try container.decodeIfPresent(SubtitleStyle.self, forKey: .subtitleStyle) ?? SubtitleStyle()
+        mediaFolders = try container.decodeIfPresent(MediaFolderIndex.self, forKey: .mediaFolders) ?? MediaFolderIndex()
         mediaAssets = try container.decodeIfPresent([MediaAsset].self, forKey: .mediaAssets) ?? []
     }
 }

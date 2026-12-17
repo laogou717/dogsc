@@ -1,6 +1,54 @@
 import Foundation
 import RecorderCore
 
+/// The expensive inputs are immutable, copy-on-write snapshots. A seek,
+/// selection change or overlay edit must not rebuild every scene span. Keep
+/// the prepared primary plan separate from the current draft sequence because
+/// media preparation can finish after an edit.
+@MainActor
+final class EditorCanvasAspectCache {
+    private struct Key: Equatable {
+        let primary: TimelineMediaPlan
+        let sequence: SourceSequence
+        let geometry: [UUID: EditorRecordingGeometry]
+        let hasPrimary: Bool
+        let additional: [RecordingSource]
+        let crop: NormalizedCrop
+        let frame: ScreenFrameStyle
+    }
+    private var key: Key?
+    private var value: RecordingAspectTransitions?
+    private(set) var generation: UInt64 = 0
+
+    func transitions(for project: RecorderProject, primary: TimelineMediaPlan?,
+                     geometry: [UUID: EditorRecordingGeometry]) -> RecordingAspectTransitions? {
+        guard let primary else { return nil }
+        let next = Key(primary: primary, sequence: project.timeline.sourceSequence, geometry: geometry,
+                       hasPrimary: project.media != nil, additional: project.additionalSources,
+                       crop: project.canvas.crop, frame: project.canvas.screenFrame)
+        if key == next { return value }
+        key = next
+        generation &+= 1
+        let sources = project.sources
+        let styles = project.segmentSceneStyles
+        let crops = project.segmentCrops
+        guard sources.count > 1 || !styles.isEmpty || !crops.isEmpty else {
+            value = nil
+            return nil
+        }
+        value = RecordingAspectTransitions(
+            primary: primary,
+            sourceAspectRatios: geometry.mapValues { Double($0.screenSize.width / max($0.screenSize.height, 1)) },
+            crops: Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0.crop) }),
+            frameStyles: Dictionary(uniqueKeysWithValues: sources.map {
+                ($0.id, $0.screenAppearance?.screenFrame ?? project.canvas.screenFrame)
+            }),
+            segmentStyles: styles, segmentCrops: crops
+        )
+        return value
+    }
+}
+
 /// Keeps the indexed playback tracks coherent with one exact project
 /// snapshot without publishing another SwiftUI state change. The previous
 /// `onChange` chain rendered once with the new project plus stale tracks, then
@@ -13,6 +61,7 @@ struct EditorCanvasPlaybackTracks {
     let screenMotion: ScreenMotionTrack
     let cameraMotion: CameraMotionTrack
     let stickers: StickerTransitionTrack
+    let overlays: OverlayPlaybackIndex
 }
 
 @MainActor
@@ -26,6 +75,7 @@ final class EditorCanvasPlaybackTrackCache {
     private var screenMotionTrack: ScreenMotionTrack
     private var cameraMotionTrack: CameraMotionTrack
     private var stickerTrack: StickerTransitionTrack
+    private var overlays: OverlayPlaybackIndex
 
     init(project: RecorderProject) {
         zoomClips = project.zoomAnimations
@@ -36,6 +86,7 @@ final class EditorCanvasPlaybackTrackCache {
         screenMotionTrack = ScreenMotionTrack(screenClips)
         cameraMotionTrack = CameraMotionTrack(cameraClips)
         stickerTrack = StickerTransitionTrack(stickerClips)
+        overlays = OverlayPlaybackIndex(project.timeline)
     }
 
     func tracks(for project: RecorderProject, outputDuration: TimeInterval) -> EditorCanvasPlaybackTracks {
@@ -56,11 +107,12 @@ final class EditorCanvasPlaybackTrackCache {
             stickerClips = project.timeline.stickerClips
             stickerTrack = StickerTransitionTrack(stickerClips)
         }
+        if !overlays.matches(project.timeline) { overlays = OverlayPlaybackIndex(project.timeline) }
         return EditorCanvasPlaybackTracks(
             zoom: zoomTrack,
             screenMotion: screenMotionTrack,
             cameraMotion: cameraMotionTrack,
-            stickers: stickerTrack
+            stickers: stickerTrack, overlays: overlays
         )
     }
 }

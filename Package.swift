@@ -33,6 +33,7 @@ let package = Package(
             name: "RecorderCore",
             path: "Sources/RecorderCore"
         ),
+        .target(name: "MotionPixels"),
         .target(
             name: "DogSCAgentProtocol",
             path: "Sources/DogSCAgentProtocol"
@@ -42,6 +43,7 @@ let package = Package(
             dependencies: [
                 "RecorderCore",
                 "DogSCAgentProtocol",
+                "MotionPixels",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             path: "Sources/DogSCApp",

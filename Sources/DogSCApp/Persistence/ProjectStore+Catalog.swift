@@ -10,6 +10,8 @@ struct RecoveryManifestInfo: Equatable, Sendable {
 
 private struct RecoveryManifest: Codable, Sendable {
     var state: String
+    var canRecover: Bool { Self.recoverableStates.contains(state) }
+    static let recoverableStates: Set<String> = ["recording", "paused", "failed"]
     var updatedAt: String
     var screenFile: String
     var targetFrameRate: Int
@@ -157,7 +159,7 @@ extension ProjectStore {
             screenFile: screenRelativePath,
             targetFrameRate: frameRate.rawValue,
             containerMode: "fragmented-mp4",
-            fragmentIntervalSeconds: 2,
+            fragmentIntervalSeconds: RecordingSession.movieFragmentIntervalSeconds,
             screenFileSize: screenFileSize,
             receivedFrames: measurement?.receivedFrames,
             deliveredFrames: measurement?.deliveredFrames,
@@ -218,6 +220,23 @@ extension ProjectStore {
         try updated.write(to: session.recoveryManifestURL, options: .atomic)
     }
 
+    /// Keep the original measurements and diagnostics. A new file at the
+    /// same path must pass its own decode check before leaving recovery.
+    static func markRecovered(session: RecordingSession, verified: EditorMediaFileVersion) throws {
+        let data = try Data(contentsOf: session.recoveryManifestURL)
+        var manifest = try JSONDecoder().decode(RecoveryManifest.self, from: data)
+        guard manifest.canRecover,
+              let url = resolve(relativePath: manifest.screenFile, session: session),
+              verified == EditorMediaFileVersion(url: url) else {
+            throw RecordingRecoveryError.unreadableRecording
+        }
+        manifest.state = "recovered"
+        manifest.updatedAt = ISO8601DateFormatter().string(from: Date())
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try encoder.encode(manifest).write(to: session.recoveryManifestURL, options: .atomic)
+    }
+
     static func recoveryManifest(at packageURL: URL) -> RecoveryManifestInfo? {
         let session = RecordingSession(packageURL: packageURL)
         guard let data = try? Data(contentsOf: session.recoveryManifestURL),
@@ -256,8 +275,7 @@ extension ProjectStore {
 
     static func isRecoverableProject(at packageURL: URL) -> Bool {
         guard let manifest = recoveryManifest(at: packageURL) else { return false }
-        let recoverableStates: Set<String> = ["recording", "paused", "failed"]
-        return recoverableStates.contains(manifest.state) && manifest.fileSize > 1_024
+        return RecoveryManifest.recoverableStates.contains(manifest.state) && manifest.fileSize > 1_024
     }
 
     static func recoverableProjectURLs(

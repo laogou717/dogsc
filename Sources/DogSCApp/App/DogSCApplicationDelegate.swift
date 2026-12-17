@@ -50,6 +50,7 @@ final class DogSCApplicationDelegate: NSObject,
     )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        PreparedVideoDirectory.reclaimInterruptedWork()
         AppFilePanel.monitorDevelopmentBuild()
         AppPreferences.applyAppearancePreferenceToOpenWindows()
         NSApplication.shared.setActivationPolicy(.regular)
@@ -106,6 +107,8 @@ final class DogSCApplicationDelegate: NSObject,
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        // Also collect packages removed or replaced in Finder while away.
+        Task.detached(priority: .background) { try? PreparedVideoVault.application?.maintain() }
         AppLanguageSettings.shared.refreshFromPreferences()
         model?.resumeRequiredPermissionOnboardingAfterActivation()
         refreshMainMenuBindings()
@@ -171,6 +174,7 @@ final class DogSCApplicationDelegate: NSObject,
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        PreparedVideoDirectory.removeOnTermination()
         AgentChatModel.shared.closeIdleSessionsForTermination()
         recordingMarkerHotKey?.invalidate()
         recordingMarkerHotKey = nil

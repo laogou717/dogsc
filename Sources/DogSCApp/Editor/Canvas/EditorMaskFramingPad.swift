@@ -7,7 +7,7 @@ import SwiftUI
 /// mask shape: drag to pan 1:1 with the subject (respecting horizontal mirror),
 /// two-finger pinch to zoom inside the mask, double-click to reset.
 struct EditorMaskFramingPad: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let previewImage: NSImage?
     let sourceAspectRatio: Double
     let maskAspectRatio: Double

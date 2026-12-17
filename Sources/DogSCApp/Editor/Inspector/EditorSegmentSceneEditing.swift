@@ -74,18 +74,6 @@ enum EditorSceneStyleSpread: Equatable {
 }
 
 extension EditorStore {
-    /// How many occurrences each spread would rewrite, for the action's label.
-    func sceneStyleSpreadCount(_ spread: EditorSceneStyleSpread, forSegmentID id: UUID) -> Int {
-        guard case let .edited(segments) = project.timeline.sourceSequence,
-              let segment = segments.first(where: { $0.id == id }), segment.media == nil else { return 0 }
-        switch spread {
-        case .recording:
-            return segments.count { $0.media == nil && $0.resolvedSourceID == segment.resolvedSourceID }
-        case .programme:
-            return segments.count { $0.media == nil }
-        }
-    }
-
     /// A clip edited on its own is a dead end once a recording is cut into
     /// eight of them: there was no way to say "the rest look like this one".
     /// Both spreads are one undo step, and neither touches crop or sound.

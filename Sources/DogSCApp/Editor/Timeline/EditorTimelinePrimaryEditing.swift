@@ -49,6 +49,14 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
     @ViewBuilder
     func primarySegmentContextMenu(segment: ResolvedRecordingSegment) -> some View {
         clipClipboardMenu(for: .primarySegment(segment.id))
+        Button {
+            playbackController.pause(revealingPlayhead: false)
+            placePrimaryVisualOnOverlay(segment.id, at: segment.outputStart, target: .newLayer, copy: true)
+        } label: {
+            EditorSymbolLabel("复制到画面叠加", systemImage: "rectangle.on.rectangle")
+        }
+        .disabled(visualTransferTask != nil)
+        .help(appLocalized("保留主轨片段，在相同时间创建静音副本"))
         videoAudioMenu(for: .primarySegment(segment.id))
         Divider()
         Button {
@@ -141,7 +149,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
 
         Button(role: .destructive) {
             selectPrimarySegment(segment.id)
-            removePrimarySegment(id: segment.id)
+            removeTimelineTarget(.primarySegment(segment.id))
         } label: {
             EditorSymbolLabel("删除主片段", systemImage: "trash")
         }
@@ -351,157 +359,106 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
         }
     }
 
-    /// AUD-003/AUD-004: waveform pixels belong to each retained video clip.
-    /// Rendering one clipped overlay per segment keeps cut gaps and segment
-    /// borders visible, and uses the same output-to-source media map as
-    /// preview/export instead of inventing a second audio timeline lane.
-    func clipAudioWaveformOverlay(
-        width: CGFloat,
-        duration: TimeInterval
-    ) -> some View {
-        let visibleWindow = EditorTimelineWaveformPresentation.visibleWindow(
-            documentWidth: width,
-            outputDuration: duration,
-            visibleRange: clampedTimelineVisibleDocumentRange(width: width)
+    /// Keep one sampling window and one cache across stationary and moving
+    /// states. Only the positions of its visible clip slices need to animate.
+    func clipAudioWaveformOverlay(width: CGFloat, duration: TimeInterval) -> some View {
+        let visible = clampedTimelineVisibleDocumentRange(width: width)
+        let window = EditorTimelineWaveformPresentation.visibleWindow(
+            documentWidth: width, outputDuration: duration, visibleRange: visible
         )
-        let isLiftingPrimary = primaryVisualTransferTarget != nil && draggedPrimarySegmentID != nil
-        let floatingSegmentIDs: Set<UUID> = {
-            if let draft = primaryReorderDraft { return draft.segmentIDs }
-            if isLiftingPrimary, let id = draggedPrimarySegmentID { return [id] }
-            return []
+        let flying = primaryReorderDraft?.segmentIDs ?? Set([draggedPrimarySegmentID].compactMap { $0 })
+        let scale = width / max(duration, 0.001)
+        // Reuse the original audio samples when neighbours slide. If their
+        // source pixels would be outside the buffered window, request the
+        // exact new sequence instead (also used for disjoint group moves).
+        let reuse: PrimarySegmentReorderDraft? = {
+            guard let draft = primaryReorderDraft, primaryPickedUp, !RecorderMotion.reduces,
+                  draft.segmentIDs.count == 1 else { return nil }
+            let delta = draft.original.outputDuration * scale
+            if draft.destination < draft.originalIndex, window.documentOriginX > 0,
+               visible.lowerBound - delta < window.documentOriginX { return nil }
+            let right = window.documentOriginX + window.width
+            if draft.destination > draft.originalIndex, right < width, visible.upperBound + delta > right { return nil }
+            return draft
         }()
-        return ZStack(alignment: .leading) {
-            // Keep one structurally stable base waveform view across idle,
-            // reorder, and vertical-lift states so SwiftUI never tears down
-            // WaveformEnvelopeModel's cached envelope and flashes blank.
-            clipWaveforms(
-                width: visibleWindow.width,
-                outputStart: visibleWindow.outputStart,
-                outputDuration: visibleWindow.outputDuration
-            )
-            .mask {
-                clipWaveformMask(
-                    width: width,
-                    duration: duration,
-                    visibleWindow: visibleWindow,
-                    including: { !floatingSegmentIDs.contains($0.id) },
-                    excludingFloatingSegment: primaryReorderDraft != nil
-                )
-            }
-            .offset(x: visibleWindow.documentOriginX)
-
-            if !floatingSegmentIDs.isEmpty {
-                ForEach(primaryDisplaySegments.filter { floatingSegmentIDs.contains($0.id) }, id: \.id) { floating in
-                    let floatingWidth = max(CGFloat(floating.outputDuration / max(duration, 0.001)) * width, 1)
-                    let floatingOrigin = CGFloat(floating.outputStart / max(duration, 0.001)) * width
-                        + primaryFloatingTranslation(for: floating.id, width: width, duration: duration)
-                    let drawStart = max(floatingOrigin, visibleWindow.documentOriginX)
-                    let drawEnd = min(floatingOrigin + floatingWidth,
-                        visibleWindow.documentOriginX + visibleWindow.width)
-                    let verticalOffset: CGFloat = (isLiftingPrimary && floating.id == draggedPrimarySegmentID)
-                        ? primaryVisualTransferOffsetY : 0
-                    if drawEnd > drawStart {
-                        let drawWidth = drawEnd - drawStart
-                        let sourceFraction = Double((drawStart - floatingOrigin) / floatingWidth)
-                        clipWaveforms(width: drawWidth,
-                            outputStart: floating.outputStart + floating.outputDuration * sourceFraction,
-                            outputDuration: floating.outputDuration * Double(drawWidth / floatingWidth))
-                            .mask {
-                                RoundedRectangle(cornerRadius: 4)
-                                    .padding(.leading, drawStart <= floatingOrigin ? min(5, floatingWidth * 0.22) : 0)
-                                    .padding(.trailing, drawEnd >= floatingOrigin + floatingWidth ? min(5, floatingWidth * 0.22) : 0)
-                                    .padding(.top, 3).padding(.bottom, 2)
-                            }
-                            .offset(x: drawStart, y: verticalOffset)
-                    }
-                }
-            }
+        let slots = primaryDisplaySegments.enumerated().compactMap { index, segment -> TimelineWaveformSlot? in
+            guard !flying.contains(segment.id) else { return nil }
+            let x = segment.outputStart * scale - window.documentOriginX
+            let start = max(x, 0)
+            let end = min(x + max(segment.outputDuration * scale, 1), window.width)
+            guard end > start else { return nil }
+            return TimelineWaveformSlot(id: segment.id, x: start, width: max(1, end - start),
+                                        sourceOffset: (reuse?.waveformSourceOffset(at: index) ?? 0) * scale)
         }
-        .frame(width: width, height: waveformContentHeight, alignment: .leading)
-        // The waveform is a non-interactive visual preview inside the primary
-        // clips. Exposing its container and two canvases creates three dead
-        // VoiceOver stops between the clip and its animation tracks.
-        .accessibilityHidden(true)
+        return clipWaveforms(width: window.width, outputStart: window.outputStart,
+                             outputDuration: window.outputDuration, slots: slots, sourceSegments: reuse?.originalSegments)
+            .offset(x: window.documentOriginX)
+            .frame(width: width, height: waveformContentHeight, alignment: .leading)
+            .accessibilityHidden(true)
     }
 
-    func clipWaveformMask(
-        width: CGFloat,
-        duration: TimeInterval,
-        visibleWindow: EditorTimelineWaveformPresentation.VisibleWindow,
-        including: @escaping (ResolvedRecordingSegment) -> Bool,
-        excludingFloatingSegment: Bool = false
-    ) -> some View {
-        Canvas { context, size in
-            var retainedSegments = Path()
-            let safeDuration = max(duration, 0.001)
-            let windowStart = visibleWindow.documentOriginX
-            let windowEnd = windowStart + visibleWindow.width
-            for segment in primaryDisplaySegments where including(segment) {
-                let segmentStart = CGFloat(segment.outputStart / safeDuration) * width
-                let segmentEnd = segmentStart
-                    + max(CGFloat(segment.outputDuration / safeDuration) * width, 1)
-                guard segmentEnd >= windowStart, segmentStart <= windowEnd else {
-                    continue
-                }
-                let localStart = max(segmentStart - windowStart, 0)
-                let localEnd = min(segmentEnd - windowStart, size.width)
-                // Keep the trim boundary and the compact title badge visually
-                // clear. The waveform previously painted over both, making a
-                // highly zoomed edit paradoxically harder to read at the exact
-                // frame edge the user was trying to trim.
-                let localWidth = max(localEnd - localStart, 1)
-                let edgeInset = min(CGFloat(5), localWidth * 0.22)
-                let waveformTopInset: CGFloat = 3
-                retainedSegments.addRoundedRect(
-                    in: CGRect(
-                        x: localStart + edgeInset,
-                        y: waveformTopInset,
-                        width: max(localWidth - edgeInset * 2, 1),
-                        height: max(size.height - waveformTopInset - 2, 1)
-                    ),
-                    cornerSize: CGSize(width: 4, height: 4)
-                )
+    /// Render one compact waveform for the entire moving block. Its sound
+    /// follows the same grabbed point as the picture even across a reorder.
+    @ViewBuilder
+    func floatingPrimaryWaveform(width: CGFloat, duration: TimeInterval) -> some View {
+        if let id = draggedPrimarySegmentID,
+           let moving = primaryDisplaySegments.first(where: { $0.id == id }) {
+            let draft = primaryReorderDraft
+            let scale = width / max(duration, 0.001)
+            let start = draft?.insertionTime ?? moving.outputStart
+            let seconds = draft?.movingDuration ?? moving.outputDuration
+            let origin = (start + (draft?.floatingOffset ?? 0)) * scale + primaryLiftOffset(for: id)
+            let view = clampedTimelineVisibleDocumentRange(width: width)
+            let buffer = draft == nil ? 0 : view.upperBound - view.lowerBound
+            let left = max(origin, view.lowerBound - buffer)
+            let right = min(origin + seconds * scale, view.upperBound + buffer)
+            if right > left, scale > 0 {
+                clipWaveforms(width: right - left,
+                    outputStart: start + (left - origin) / scale, outputDuration: (right - left) / scale)
+                    .mask {
+                        RoundedRectangle(cornerRadius: 4)
+                            .padding(.horizontal, min(5, (right - left) * 0.22))
+                            .padding(.top, 3).padding(.bottom, 2)
+                    }
+                    .offset(x: left, y: primaryVisualTransferOffsetY - (RecorderMotion.reduces ? 0 : 2))
+                    .modifier(TimelinePrimaryTravel(translation: $primarySegmentDragTranslation, follows: draft != nil))
             }
-            if excludingFloatingSegment, let draft = primaryReorderDraft {
-                for floating in draft.movingSegments {
-                    let start = CGFloat(floating.outputStart / safeDuration) * width
-                        + primarySegmentDragTranslation - windowStart
-                    let span = CGFloat(floating.outputDuration / safeDuration) * width
-                    context.clip(to: Path(CGRect(x: start, y: 0, width: span, height: size.height)), options: .inverse)
-                }
-            }
-            context.fill(retainedSegments, with: .color(.white))
         }
     }
 
     func clipWaveforms(
         width: CGFloat,
         outputStart: TimeInterval,
-        outputDuration: TimeInterval
+        outputDuration: TimeInterval,
+        slots: [TimelineWaveformSlot]? = nil,
+        sourceSegments: [ResolvedRecordingSegment]? = nil
     ) -> some View {
-        let plan = waveformMediaPlan
+        let segments = sourceSegments ?? primaryDisplaySegments
+        let plan = waveformMediaPlan(for: segments)
         return EditorTimelineMergedWaveform(
             system: showsSystemWaveform ? systemWaveforms : [:],
             microphone: showsMicrophoneWaveform ? microphoneWaveforms : [:],
             systemPlan: plan?.systemAudio,
             microphonePlan: plan?.microphone,
-            systemGains: waveformGainRanges(for: .system),
-            microphoneGains: waveformGainRanges(for: .microphone),
+            systemGains: waveformGainRanges(for: .system, segments: segments),
+            microphoneGains: waveformGainRanges(for: .microphone, segments: segments),
             inserted: insertedClipWaveforms(plan: plan?.primary),
             width: width, height: waveformContentHeight,
             outputStart: outputStart, outputDuration: outputDuration,
-            expanded: usesWaveformClips)
+            expanded: usesWaveformClips, slots: slots,
+            reordering: primaryReorderDraft != nil && !RecorderMotion.reduces)
     }
 
-    var waveformMediaPlan: ProjectTimelineMediaPlan? {
+    private func waveformMediaPlan(for segments: [ResolvedRecordingSegment]) -> ProjectTimelineMediaPlan? {
         // A committed edit updates clip geometry immediately, while the media
         // session intentionally retains its previous plan until AVFoundation
         // is ready. Always map cached PCM through the displayed sequence,
         // including the first frame after the gesture draft is cleared.
         guard let prepared = mediaSession.prepared else { return nil }
         return derivedPresentationCache.waveformPlan(
+            for: editorStore,
             generation: prepared.generation,
-            segments: primaryDisplaySegments
+            segments: segments
         ) {
             var sources = prepared.plan.sources
             for id in sources.keys {
@@ -515,38 +472,24 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
 
     /// Inserted clips' own sound, drawn like the recording's: the same
     /// primary plan maps output time to file time (as preview/export do).
-    func insertedClipWaveforms(plan: TimelineMediaPlan?) -> [EditorTimelineInsertedWaveform] {
-        guard let plan, !insertedWaveforms.isEmpty else { return [] }
-        let overrides = editorStore.previewProject.timeline.primarySegmentAudioOverrides
-        let gains = plan.slices.filter { $0.media != nil }.map { slice in
-            let value = overrides[slice.segmentID]
-            let gain = value?.videoAudio?.detachedGroup != nil || value?.isSystemMuted == true ? 0 : (value?.systemVolume ?? 1)
-            return EditorTimelineWaveformGainRange(startTime: slice.outputStart,
-                endTime: slice.outputStart + slice.duration, gain: gain)
-        }
-        return insertedWaveforms.sorted { $0.key < $1.key }.map {
-            EditorTimelineInsertedWaveform(audioPath: $0.key, data: $0.value, plan: plan, gains: gains)
-        }
-    }
-
-    /// Distinct sound files of the clips inserted on the main track.
-    var insertedAudioPaths: [String] {
-        guard case let .edited(segments) = editorStore.project.timeline.sourceSequence else { return [] }
-        return Array(Set(segments.compactMap { $0.media?.ownAudioPath })).sorted()
+    func insertedClipWaveforms(plan: TimelineMediaPlan?) -> [WaveformEnvelopeChannel] {
+        guard let plan, let inputs = timelineFiles?.insertedAudio else { return [] }
+        return WaveformEnvelopeChannel.mainTrack(plan: plan, project: editorStore.previewProject,
+                                                inputs: inputs, waveforms: insertedWaveforms)
     }
 
     func loadInsertedWaveforms() async {
-        let paths = insertedAudioPaths
-        let loaded = await EditorTimelineInsertedWaveformLoader.load(paths: paths, cached: insertedWaveforms)
-        guard !Task.isCancelled, insertedAudioPaths == paths else { return }
+        let inputs = timelineFiles?.insertedAudio ?? [:]
+        let loaded = await EditorTimelineInsertedWaveformLoader.load(inputs: inputs, cached: insertedWaveforms)
+        guard !Task.isCancelled, (timelineFiles?.insertedAudio ?? [:]) == inputs else { return }
         insertedWaveforms = loaded
     }
 
     func waveformGainRanges(
-        for lane: EditorTimelineWaveformLane
+        for lane: EditorTimelineWaveformLane, segments: [ResolvedRecordingSegment]
     ) -> [EditorTimelineWaveformGainRange] {
         let project = editorStore.previewProject
-        return primaryDisplaySegments.compactMap { segment in
+        return segments.compactMap { segment in
             let overrides = project.timeline.primarySegmentAudioOverrides[segment.id]
                 ?? PrimarySegmentAudioOverrides()
             let gain: Double
@@ -563,7 +506,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
             return EditorTimelineWaveformGainRange(
                 startTime: segment.outputStart,
                 endTime: segment.outputEnd,
-                gain: overrides.videoAudio?.detachedGroup == nil ? gain : 0
+                gain: overrides.videoAudio == nil ? gain : 0
             )
         }
     }
@@ -573,7 +516,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
         guard let prepared = mediaSession.prepared else { return [:] }
         return prepared.payload.inventoriesBySource.reduce(into: [:]) { result, entry in
                 let id = entry.key
-                let inventory = prepared.payload.inventoriesBySource[id] ?? .empty
+                let inventory = entry.value
                 result[id] = EditorAudioWaveformSourceKey(source: prepared.request.screenInput(for: id),
                     sourceRange: inventory.source.audioTimeRange,
                     microphone: id == RecordingSource.primaryID ? prepared.request.microphone : prepared.request.additionalSources[id]?.microphone,
@@ -608,7 +551,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
               let point = hoveredTimelineCutPoint,
               point.y >= primaryLaneTop,
               point.y <= primaryLaneTop + primaryTimelineHeight else { return nil }
-        let x = point.x + (timelineScrollView?.documentVisibleRect.origin.x ?? 0)
+        let x = point.x + (timelineScrollView?.timelineVisibleMediaRect.origin.x ?? 0)
         return EditorPrimaryTimelinePresentation.snappedCutX(
             pointerX: x,
             width: width,
@@ -619,17 +562,30 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
     }
 
     var displayedEffectTimeline: ProjectTimeline {
-        primaryReorderPreviewTimeline ?? editorStore.previewProject.timeline
+        if let primaryReorderPreviewTimeline { return primaryReorderPreviewTimeline }
+        return liftedEffectID == nil ? editorStore.previewProject.timeline : editorStore.project.timeline
     }
 
     var primaryDisplaySegments: [ResolvedRecordingSegment] {
         if let primaryReorderDraft { return primaryReorderDraft.segments }
-        guard let timelineMap else { return [] }
-        return EditorPrimaryTimelinePresentation.displaySegments(
-            from: timelineMap,
-            trimDraft: primaryTrimDraft,
-            retimeDraft: primaryRetimeDraft
-        )
+        // The pressed edge, not the whole composition, moves during trimming.
+        return timelineMap?.segments ?? []
+    }
+
+    func primaryFrame(_ segment: ResolvedRecordingSegment, scale: CGFloat) -> CGRect {
+        CGRect(x: segment.outputStart * scale, y: primaryLaneTop + 6,
+               width: max(1, segment.outputDuration * scale), height: primaryVideoHeight)
+    }
+
+    private func primaryOutsideGrip(at point: CGPoint, laneWidth: CGFloat, duration: TimeInterval)
+        -> (segment: ResolvedRecordingSegment, edge: RecordingSegmentTrimEdge)? {
+        guard let selected = selectedPrimarySegmentID, selectedPrimarySegmentIDs.count <= 1,
+              !NSEvent.modifierFlags.contains(.option),
+              let segment = primaryDisplaySegments.first(where: { $0.id == selected }) else { return nil }
+        let scale = laneWidth / max(duration, 0.001)
+        let rect = primaryFrame(segment, scale: scale)
+        guard let leading = TimelineTrimGrip.leadingEdge(at: point, in: rect, primary: true) else { return nil }
+        return (segment, leading ? .left : .right)
     }
 
     func primaryTrimEdge(at localX: CGFloat, segmentWidth: CGFloat) -> RecordingSegmentTrimEdge? {
@@ -640,29 +596,38 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
         return nil
     }
 
+    // A clip's controls can outlive many zoom ticks. Use the displayed width
+    // at mouse-down, then keep that scale fixed for this particular press.
+    var primaryInteractionWidth: CGFloat {
+        max((timelineScrollView?.documentView as? NativeTimelineDocument)?.mediaWidth ?? timelineContentWidth, 1)
+    }
+
     func primarySegmentPointerGesture(segment: ResolvedRecordingSegment,
-                                      laneWidth: CGFloat, duration: TimeInterval) -> some Gesture {
+                                      duration: TimeInterval) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(editorTimelineDocumentCoordinateSpace))
             .onChanged { value in
                 if primaryPointerSession == nil {
                     guard gestureOwnership.activeIntent == nil else { return }
+                    let laneWidth = primaryInteractionWidth
                     let originX = CGFloat(segment.outputStart / max(duration, 0.001)) * laneWidth
                     let segmentWidth = CGFloat(segment.outputDuration / max(duration, 0.001)) * laneWidth
-                    let edge = primaryTrimEdge(at: value.startLocation.x - originX, segmentWidth: segmentWidth)
-                    let junction = primarySegmentJunctions.first {
+                    let grip = primaryOutsideGrip(at: value.startLocation, laneWidth: laneWidth, duration: duration)
+                    let edge = grip?.edge ?? primaryTrimEdge(at: value.startLocation.x - originX, segmentWidth: segmentWidth)
+                    let junction = grip == nil ? primarySegmentJunctions.first {
                         let bordersPressedEdge = (edge == .left && $0.nextSegmentID == segment.id)
                             || (edge == .right && $0.previousSegmentID == segment.id)
                         return bordersPressedEdge
                             && abs(CGFloat($0.outputTime / max(duration, 0.001)) * laneWidth - value.startLocation.x) <= 4
-                    }
+                    } : nil
                     primaryPointerSession = PrimarySegmentPointerSession(
-                        segment: segment,
+                        pressedID: segment.id,
+                        segment: grip?.segment ?? segment,
                         edge: edge,
                         modifiers: NSEvent.modifierFlags, junction: junction,
-                        laneWidth: laneWidth, duration: duration
+                        laneWidth: laneWidth, duration: duration, startX: value.startLocation.x
                     )
                 }
-                guard var press = primaryPointerSession, press.segment.id == segment.id,
+                guard var press = primaryPointerSession, (press.pressedID ?? press.segment.id) == segment.id,
                       !press.modifiers.contains(.option) else { return }
                 if !press.isDragging {
                     guard hypot(value.translation.width, value.translation.height) >= 3 else { return }
@@ -670,36 +635,37 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
                     primaryPointerSession = press
                     hoveredSeamID = nil
                 }
-                EditorDragFrameCoalescer.shared.submit {
-                    guard primaryPointerSession?.id == press.id else { return }
-                    if updatePrimaryVisualTransfer(press, location: value.location, translation: value.translation) { return }
-                    updatePrimaryPointerDrag(press, translation: value.translation.width, documentX: value.location.x)
-                }
+                if updatePrimaryVisualTransfer(press, location: value.location, translation: value.translation) { return }
+                updatePrimaryPointerDrag(press, translation: value.translation.width)
             }
             .onEnded { value in
                 EditorDragFrameCoalescer.shared.flush()
-                guard let press = primaryPointerSession, press.segment.id == segment.id else { return }
+                guard let press = primaryPointerSession, (press.pressedID ?? press.segment.id) == segment.id else { return }
                 defer { primaryPointerSession = nil; NSCursor.arrow.set() }
                 if press.isDragging {
+                    let segment = press.segment
                     if updatePrimaryVisualTransfer(press, location: value.location, translation: value.translation),
                        let target = primaryVisualTransferTarget {
                         let time = primaryVisualTransferTime
-                        endPrimarySegmentDrag(); mediaDropLane = nil
+                        interactionMotion.surface?.cancel()
+                        endPrimarySegmentDrag()
+                        mediaDropLane = nil
                         endTimelineGesture(.primaryMove(segment.id))
-                        moveVisualToOverlay(segment.id, at: time, target: target)
+                        placePrimaryVisualOnOverlay(segment.id, at: time, target: target, copy: false)
                         return
                     }
-                    updatePrimaryPointerDrag(press, translation: value.translation.width, documentX: value.location.x)
+                    updatePrimaryPointerDrag(press, translation: value.translation.width)
                     if let edge = press.edge {
                         let intent = gestureOwnership.activeIntent
                         guard intent == .primaryTrim(segment.id, edge) || intent == .primaryRetime(segment.id) else { return }
+                        EditorDragFrameCoalescer.shared.flush()
                         playbackController.endScrubbing()
+                        settlePrimaryTrim(press, edge: edge)
                         if intent == .primaryRetime(segment.id) { commitPrimaryRetimeDraft() }
                         else { commitPrimaryTrimDraft() }
                         if let intent { endTimelineGesture(intent) }
                     } else {
-                        finishPrimarySegmentDrag(segmentID: segment.id, translation: value.translation.width,
-                            documentX: value.location.x, laneWidth: press.laneWidth, duration: press.duration)
+                        finishPrimarySegmentDrag(segmentID: segment.id)
                         endTimelineGesture(.primaryMove(segment.id))
                     }
                 } else if press.modifiers.contains(.option) {
@@ -718,14 +684,14 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
     }
 
     private func updatePrimaryPointerDrag(_ press: PrimarySegmentPointerSession,
-                                         translation: CGFloat, documentX: CGFloat) {
+                                         translation: CGFloat) {
         if let edge = press.edge {
             updatePrimaryTrim(segment: press.segment, edge: edge, translation: translation,
                               laneWidth: press.laneWidth, duration: press.duration,
                               isRetime: edge == .right && press.modifiers.contains(.control))
         } else {
             guard beginTimelineGesture(.primaryMove(press.segment.id)) else { return }
-            if draggedPrimarySegmentID == nil {
+            if draggedPrimarySegmentID == nil && interactionMotion.pickup == nil {
                 if !selectedPrimarySegmentIDs.contains(press.segment.id) {
                     selectPrimarySegment(press.segment.id, extendingWith: press.modifiers)
                 } else {
@@ -734,7 +700,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
                 playbackController.pause(revealingPlayhead: false)
             }
             updatePrimarySegmentDrag(segmentID: press.segment.id, translation: translation,
-                documentX: documentX, laneWidth: press.laneWidth, duration: press.duration)
+                laneWidth: press.laneWidth, duration: press.duration)
         }
     }
 
@@ -767,10 +733,8 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
             )
             guard primaryRetimeDraft != retimeDraft else { return }
             primaryRetimeDraft = retimeDraft
-            playbackController.beginScrubbing()
-            playbackController.updateScrubbing(
-                to: segment.outputStart + proposedDuration
-            )
+            previewPrimaryEdge(segment, edge: .right, time: segment.outputStart + proposedDuration,
+                               scale: laneWidth / duration, seek: segment.outputStart + proposedDuration)
             return
         }
         let origin: PrimarySegmentTrimDraft
@@ -817,13 +781,23 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
         )
         guard primaryTrimDraft != draft else { return }
         primaryTrimDraft = draft
-        playbackController.beginScrubbing()
-        playbackController.updateScrubbing(
-            to: EditorPrimaryTimelinePresentation.trimPreviewTime(
-                for: draft,
-                frameDuration: timelineFrameDuration
-            )
-        )
+        previewPrimaryEdge(segment, edge: edge, time: outputTime, scale: laneWidth / duration,
+                           seek: EditorPrimaryTimelinePresentation.trimPreviewTime(
+                               for: draft, frameDuration: timelineFrameDuration))
+    }
+
+    private func previewPrimaryEdge(_ segment: ResolvedRecordingSegment, edge: RecordingSegmentTrimEdge,
+                                    time: TimeInterval, scale: CGFloat, seek: TimeInterval) {
+        let length = edge == .left ? segment.outputEnd - time : time - segment.outputStart
+        interactionMotion.surface?.resize(id: segment.id, frame: primaryFrame(segment, scale: scale),
+            hue: .primary, leading: edge == .left, edge: time * scale,
+            length: length, delta: length - segment.outputDuration)
+        let pressID = primaryPointerSession?.id
+        EditorDragFrameCoalescer.shared.submit {
+            guard let pressID, primaryPointerSession?.id == pressID else { return }
+            playbackController.beginScrubbing()
+            playbackController.updateScrubbing(to: seek)
+        }
     }
 
     var minimumPrimarySegmentDuration: TimeInterval {
@@ -881,17 +855,18 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
     ) {
         let additive = !modifiers.intersection([.shift, .command]).isEmpty
         if additive { multiSelection = itemsForExtendingSelection }
-        if modifiers.contains(.shift),
-           let anchorID = selectedPrimarySegmentID,
-           let segments = timelineMap?.segments,
-           let anchorIndex = segments.firstIndex(where: { $0.id == anchorID }),
-           let targetIndex = segments.firstIndex(where: { $0.id == id }) {
-            let lower = min(anchorIndex, targetIndex)
-            let upper = max(anchorIndex, targetIndex)
-            selectedPrimarySegmentIDs.formUnion(segments[lower...upper].map(\.id))
+        let anchor: UUID? = if case let .primarySegment(start) = rangeAnchor, selectedPrimarySegmentIDs.contains(start) {
+            start
+        } else { selectedPrimarySegmentID }
+        if modifiers.contains(.shift), let anchor, let segments = timelineMap?.segments,
+           let span = EditorRangeSelection.span(from: anchor, through: id, in: segments.map(\.id)) {
+            rangeAnchor = .primarySegment(anchor)
+            if modifiers.contains(.command) { selectedPrimarySegmentIDs.formUnion(span) }
+            else { multiSelection = []; selectedPrimarySegmentIDs = span }
             editorStore.selection = .primarySegment(id)
             return
         }
+        rangeAnchor = .primarySegment(id)
         if additive {
             if modifiers.contains(.command), selectedPrimarySegmentIDs.contains(id) {
                 selectedPrimarySegmentIDs.remove(id)
@@ -916,12 +891,10 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
     }
 
     func prepareEmptyTimelineClick() {
-        switch editorStore.selection {
-        case .primarySegment, .zoom, .screenMotion, .cameraMotion, .mosaic, .sticker:
-            emptyClickClearsSelection = true
-        default:
-            emptyClickClearsSelection = !selectedPrimarySegmentIDs.isEmpty || selectedCameraSyncAnchorID != nil
-        }
+        // The first click on a creation lane only deselects. A deliberate
+        // drag can still draw a range, or a second click can insert a clip.
+        emptyClickClearsSelection = editorStore.hasSelectedClips || pressHadMediaSelection
+            || !editorStore.mediaSelection.ids.isEmpty
         clearTimelineSelection()
     }
 
@@ -932,10 +905,9 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
         hoveredZoomID = nil
         hoveredMotionClip = nil
         hoveredOverlaySelection = nil
-        selectedCameraSyncAnchorID = nil
-        selectedPrimarySegmentIDs.removeAll()
-        multiSelection = []
-        editorStore.selection = nil
+        if selectedCameraSyncAnchorID != nil { dismissCameraSyncSelection() }
+        rangeAnchor = nil
+        editorStore.clearWorkspaceSelection()
         playbackController.endHoverPreview()
     }
 
@@ -1047,11 +1019,10 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
     func updatePrimarySegmentDrag(
         segmentID: UUID,
         translation: CGFloat,
-        documentX: CGFloat,
         laneWidth: CGFloat,
         duration: TimeInterval
     ) {
-        if draggedPrimarySegmentID == nil {
+        if draggedPrimarySegmentID == nil && interactionMotion.pickup == nil {
             guard let map = timelineMap,
                   let draft = PrimarySegmentReorderDraft(
                     segmentID: segmentID,
@@ -1061,53 +1032,66 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
                   )
             else { return }
             timelineSnap.reset()
-            primaryReorderDraft = draft
-            draggedPrimarySegmentID = segmentID
+            interactionMotion.pickup = draft
         }
-        guard draggedPrimarySegmentID == segmentID, var draft = primaryReorderDraft else { return }
+        guard var draft = interactionMotion.pickup, draft.segmentID == segmentID else { return }
         let segment = draft.original
         let rawDelta = Double(translation / max(laneWidth, 1)) * duration
         let delta = magneticDelta(rawDelta, start: segment.outputStart,
             end: segment.outputEnd, mode: .move, width: laneWidth, duration: duration)
-        primarySegmentDragTranslation = CGFloat(delta / max(duration, 0.001)) * laneWidth
-        primarySegmentDragDocumentX = documentX + primarySegmentDragTranslation - translation
-        draft.update(translation: delta)
-        if draft.segments != primaryReorderDraft?.segments {
-            primaryReorderDraft = draft
-            // Reuse the same pure remapping as the commit, only when crossing
-            // a slot. Do not rebuild playback media or create undo steps while
-            // the pointer is still moving.
-            primaryReorderPreviewTimeline = try? ProjectTimelineEditing.movePrimarySegments(
-                in: editorStore.previewProject.timeline, segmentIDs: draft.segmentIDs,
-                toIndex: draft.destination, sourceDurations: sourceDurations)
+        let changed = draft.update(translation: delta)
+        let scale = laneWidth / max(duration, 0.001)
+        let pickedUp = draft.segmentIDs.count == 1 && interactionMotion.surface?.move(
+            id: segmentID, frame: primaryFrame(segment, scale: scale), hue: .primary,
+            offset: CGSize(width: translation, height: 0),
+            target: CGPoint(x: draft.insertionTime * scale, y: primaryLaneTop + 6),
+            caption: "#\(draft.destination + 1)   \(timelineTimestamp(draft.insertionTime))",
+            cursor: (primaryPointerSession?.startX ?? 0) + translation,
+            shadeOrigin: primaryReorderDraft == nil) == true
+        // Keep the pointer responsive while the new slot is being resolved.
+        // Publish the lane order and its dependent tracks in one layout pass.
+        if changed { interactionMotion.pickup = draft }
+        if !pickedUp {
+            primarySegmentDragTranslation = delta * scale
+            if draggedPrimarySegmentID == nil { draggedPrimarySegmentID = segmentID }
+            if changed || primaryReorderDraft == nil { primaryReorderDraft = draft }
+        }
+        guard changed else { return }
+        let revision = editorStore.timelineRevision
+        interactionMotion.previewReorder(draft, timeline: editorStore.project.timeline, durations: sourceDurations) { result in
+            guard editorStore.timelineRevision == revision,
+                  gestureOwnership.activeIntent == .primaryMove(segmentID),
+                  interactionMotion.pickup?.destination == draft.destination else { return }
+            if pickedUp {
+                draggedPrimarySegmentID = segmentID
+                primaryPickedUp = true
+                primaryReorderDraft = draft
+                interactionMotion.surface?.revealSlot()
+            }
+            primaryReorderPreviewTimeline = result
         }
     }
 
-    func primaryFloatingTranslation(for id: UUID, width: CGFloat, duration: TimeInterval) -> CGFloat {
-        if primaryVisualTransferTarget != nil, draggedPrimarySegmentID == id { return primarySegmentDragTranslation }
-        return primaryReorderDraft?.floatingTranslation(for: id, translation: primarySegmentDragTranslation,
-            laneWidth: width, duration: duration) ?? 0
+    // A cross-track transfer also moves vertically. Horizontal travel uses
+    // a local binding below the viewport, shared by the picture and sound.
+    func primaryLiftOffset(for id: UUID) -> CGFloat {
+        !primaryPickedUp && primaryVisualTransferTarget != nil && draggedPrimarySegmentID == id
+            ? primarySegmentDragTranslation : 0
     }
 
-    func finishPrimarySegmentDrag(
-        segmentID: UUID,
-        translation: CGFloat,
-        documentX: CGFloat,
-        laneWidth: CGFloat,
-        duration: TimeInterval
-    ) {
-        defer { endPrimarySegmentDrag() }
-        guard draggedPrimarySegmentID == segmentID, laneWidth > 0, duration > 0 else { return }
-        updatePrimarySegmentDrag(segmentID: segmentID, translation: translation,
-            documentX: documentX, laneWidth: laneWidth, duration: duration)
-        guard let draft = primaryReorderDraft,
+    private func finishPrimarySegmentDrag(segmentID: UUID) {
+        defer {
+            interactionMotion.surface?.land()
+            endPrimarySegmentDrag()
+        }
+        guard let draft = interactionMotion.pickup, draft.segmentID == segmentID,
               timelineMap?.segments == draft.originalSegments else { return }
-        // Commit the exact order already displayed; never pick another target
-        // from neighbour positions which have moved in the meantime.
+        // The latest pointer result is authoritative even if the projection
+        // worker has not returned. Never re-hit-test moving neighbours.
         guard draft.segments.map(\.id) != draft.originalSegments.map(\.id) else { return }
         do {
-            let timeline = try ProjectTimelineEditing.movePrimarySegments(in: editorStore.project.timeline,
-                segmentIDs: draft.segmentIDs, toIndex: draft.destination, sourceDurations: sourceDurations)
+            let timeline = try interactionMotion.resolveReorder(draft, timeline: editorStore.project.timeline,
+                                                               durations: sourceDurations)
             try editorStore.replaceTimeline(with: timeline, actionName: "调整主片段顺序")
             selectedPrimarySegmentIDs = draft.segmentIDs
             editorStore.selection = .primarySegment(segmentID)
@@ -1153,6 +1137,22 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
             seekTimeline(to: min(playbackTime, updatedMap?.outputDuration ?? playbackTime))
         } else {
             editorStore.selection = .screen
+        }
+    }
+
+    private func settlePrimaryTrim(_ press: PrimarySegmentPointerSession, edge: RecordingSegmentTrimEdge) {
+        guard let surface = interactionMotion.surface else { return }
+        let scale = press.laneWidth / max(press.duration, 0.001)
+        let frame = primaryFrame(press.segment, scale: scale)
+        if let trim = primaryTrimDraft {
+            let x = trim.proposedOutputTime * scale
+            let seam = edge == .left ? max(frame.minX, x) : frame.maxX
+            surface.ripple(from: seam, by: edge == .left ? frame.minX - x : x - frame.maxX, frame: frame)
+        } else if let retime = primaryRetimeDraft {
+            let length = retime.original.sourceDuration / retime.proposedRate
+            surface.ripple(from: frame.maxX, by: length * scale - frame.width, frame: frame)
+        } else {
+            surface.cancel()
         }
     }
 

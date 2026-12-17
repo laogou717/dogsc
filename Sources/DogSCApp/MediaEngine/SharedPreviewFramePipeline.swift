@@ -41,6 +41,8 @@ struct PreviewRenderJob: @unchecked Sendable {
     /// 用于“内容已回到合成帧”的落地回调，覆盖层据此安全退出。
     let includesCamera: Bool
     let includesScreen: Bool
+    var playbackLoad: PreviewFrameLoad?
+    var preparedPicture: PlaybackPreparation.Picture?
 }
 
 struct PreviewVisualSignature: Equatable {
@@ -52,11 +54,13 @@ struct PreviewVisualSignature: Equatable {
     /// Same decoded frame has a stable identity in ImageMediaFrameCache.
     /// Static images stay idle; GIF changes bypass the stand-in video's cadence.
     var insertedImageFrame: CIImage? = nil
+    var stickerSamples: [UUID: String] = [:]
     var suppressCamera: Bool = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         guard lhs.contentRevision == rhs.contentRevision,
               lhs.insertedImageFrame === rhs.insertedImageFrame,
+              lhs.stickerSamples == rhs.stickerSamples,
               lhs.suppressCamera == rhs.suppressCamera,
               lhs.backingScale == rhs.backingScale,
               lhs.destinationPixelSize == rhs.destinationPixelSize,
@@ -75,21 +79,27 @@ struct PreviewVisualSignature: Equatable {
         return scenesMatchVisually(
             lhs.plan.scene,
             rhs.plan.scene,
-            ignoreCamera: lhs.suppressCamera
+            samples: lhs.stickerSamples, ignoreCamera: lhs.suppressCamera
         )
     }
 
     private static func scenesMatchVisually(
         _ lhs: FrameScene,
         _ rhs: FrameScene,
-        ignoreCamera: Bool
+        samples: [UUID: String], ignoreCamera: Bool
     ) -> Bool {
         guard lhs.canvasSize == rhs.canvasSize,
               lhs.color == rhs.color,
               lhs.background == rhs.background,
               lhs.screen == rhs.screen,
               ignoreCamera || lhs.camera == rhs.camera,
-              lhs.stickers == rhs.stickers,
+              lhs.stickers.elementsEqual(rhs.stickers, by: { left, right in
+                  // The sample keys already matched. Only the media clock may
+                  // now differ. Keep all animated geometry and alpha fields.
+                  var previous = left
+                  if samples[left.id] != nil { previous.sourceTime = right.sourceTime }
+                  return previous == right
+              }),
               lhs.stickerBackdrop == rhs.stickerBackdrop,
               animationsMatch(lhs.animations, rhs.animations),
               lhs.subtitle == rhs.subtitle,
@@ -126,6 +136,71 @@ struct PreviewVisualSignature: Equatable {
     }
 
 
+}
+
+/// Owned by a single preview render queue. Keep only the preceding frame's
+/// visible layers, never footage or completed composites. Moving layers use
+/// the ordinary graph until they repeat, so a transition cannot allocate
+/// a new persistent GPU intermediate for every sample.
+struct PreviewStickerLayerCache {
+    private struct Entry {
+        let source: CIImage
+        let geometry: FrameStickerScene
+        let canvas: CGRect
+        var image: CIImage
+        var persistent: Bool
+    }
+    private var previous: [UUID: Entry] = [:]
+    let byteBudget: Int
+
+    init(byteBudget: Int = 48 * 1_024 * 1_024) { self.byteBudget = byteBudget }
+
+    mutating func reset() { previous.removeAll() }
+
+    mutating func layers(for scene: FrameScene, resources: SharedFrameRenderResources) -> [UUID: CIImage] {
+        guard !scene.stickers.isEmpty else { reset(); return [:] }
+        let canvas = CGRect(x: 0, y: 0, width: max(scene.canvasSize.width, 2), height: max(scene.canvasSize.height, 2))
+        var next: [UUID: Entry] = [:]
+        var result: [UUID: CIImage] = [:]
+        var remaining = CGFloat(byteBudget)
+        var retainedSources = Set<ObjectIdentifier>()
+        for sticker in scene.stickers {
+            guard let source = resources.timedStickers[sticker.id] ?? resources.stickers[sticker.relativePath] else { continue }
+            var geometry = sticker
+            // Same decoded image identity covers a hold within a GIF as well.
+            geometry.sourceTime = 0
+            var entry: Entry
+            let repeated: Bool
+            if let old = previous[sticker.id], old.geometry == geometry,
+               old.source === source, old.canvas == canvas {
+                entry = old
+                repeated = true
+            } else {
+                guard let layer = SharedFrameOverlayRenderer.stickerLayer(source: source, scene: sticker,
+                    canvasRect: canvas) else { continue }
+                entry = Entry(source: source, geometry: geometry, canvas: canvas, image: layer, persistent: false)
+                repeated = false
+            }
+            // Charge decoded RGBA and half-float intermediates. Oversized
+            // layers still render at authored quality without being retained.
+            let area = entry.image.extent.intersection(canvas).integral
+            let id = ObjectIdentifier(source)
+            let sourceCost = retainedSources.contains(id) ? 0 : source.extent.width * source.extent.height * 4
+            let cost = area.width * area.height * 8 + sourceCost
+            if !area.isEmpty, cost > 0, cost <= remaining, next.count < 24 {
+                if repeated && !entry.persistent {
+                    entry.image = entry.image.cropped(to: area).insertingIntermediate(cache: true)
+                    entry.persistent = true
+                }
+                remaining -= cost
+                retainedSources.insert(id)
+                next[sticker.id] = entry
+            }
+            result[sticker.id] = entry.image
+        }
+        previous = next
+        return result
+    }
 }
 
 /// Keeps the editor's time-invariant background as one stable Core Image

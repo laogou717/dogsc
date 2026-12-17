@@ -293,6 +293,7 @@ struct AppSettingsView: View {
                     .accessibilityLabel(appLocalized("导出完成提示音"))
             }
         }
+        ExportCacheSettings()
         fileLocationErrorText
     }
 

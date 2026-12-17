@@ -3,13 +3,26 @@ import RecorderCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct ZoomCellKey: Equatable {
+    let segment: TimelineZoomSegment
+    let profile: TimelineZoomProfile?
+    let index: Int
+    let placement: TimelineProjectedClip
+    let labelWindow: ClosedRange<CGFloat>?
+    let height: CGFloat
+    let selected: Bool
+    let emphasis: EditorTimelineClipEmphasis
+    let moving: Bool
+}
+
 extension EditorTimelineView {
-func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
+    func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
         let segments = timelineZoomSegments
+        let viewport = clampedTimelineVisibleDocumentRange(width: width)
         let visibleTimeRange = EditorTimelineViewportPresentation.bufferedTimeRange(
             documentWidth: width,
             duration: duration,
-            visibleRange: clampedTimelineVisibleDocumentRange(width: width)
+            visibleRange: viewport
         )
         let visibleSegmentIndices = EditorTimelineViewportPresentation.visibleIntervalIndices(
             in: segments,
@@ -22,78 +35,81 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
             ].compactMap { $0 }
         )
         let visibleSegments = visibleSegmentIndices.map { (index: $0, clip: segments[$0]) }
+        let focused = selectedZoomID
+        let group = multiSelection
+        let hovered = hoveredZoomID
+        let drag = zoomTrackDrag
+        let zoomBarHeight = self.zoomBarHeight
         return ZStack(alignment: .leading) {
             timelineLaneSurface(
-                isFocused: focusedTimelineLane == .zoom
+                isFocused: selectedCameraSyncAnchorID == nil && editorStore.timelineFocus.zoom != nil
             )
             ForEach(visibleSegments, id: \.clip.id) { item in
                 let index = item.index
                 let segment = item.clip
-                let startX = CGFloat(segment.startTime / max(duration, 0.001)) * width
-                let segmentWidth = max(
-                    CGFloat((segment.endTime - segment.startTime) / max(duration, 0.001)) * width,
-                    14
-                )
-                let originTitle = appLocalized(segment.target == .overlayVideo ? "叠加视频" : (segment.origin == .manual ? "手动" : "自动"))
-                let accessibilityValue = String(
-                    format: appLocalized("%@ 至 %@，%@ 倍，%@"),
-                    timelineTimestamp(segment.startTime), timelineTimestamp(segment.endTime),
-                    EditorSliderValueFormat.compact(segment.scale, digits: 1), originTitle
-                )
-                let accessibilityTraits: AccessibilityTraits = selectedZoomID == segment.id
-                    ? [.isButton, .isSelected] : .isButton
-                let isSelected = selectedZoomID == segment.id || multiSelection.contains(.zoom(segment.id))
-                let isHovered = hoveredZoomID == segment.id
+                let placement = TimelineProjectedClip(start: segment.startTime, end: segment.endTime,
+                    scale: width / max(duration, 0.001), minimum: 14, gap: recordingDropPreview.gap)
+                let segmentWidth = placement.width
+                let isSelected = focused == segment.id || group.contains(.zoom(segment.id))
+                let isHovered = hovered == segment.id
                 let emphasis = EditorTimelineClipEmphasis.resolve(
-                    isEditing: isZoomClipEditing(segment.id),
-                    isSelected: isSelected,
-                    isHovered: isHovered
+                    isEditing: isZoomClipEditing(segment.id), isSelected: isSelected, isHovered: isHovered
                 )
-                let hue = EditorTimelineHue.zoom
-                ZStack(alignment: .leading) {
-                    // Mockup: "1.6×", "1.4× · 自动" in the deep hue.
-                    if segmentWidth > 44 {
-                        Text((segment.target == .recording && segment.origin == .manual) || segmentWidth <= 86
-                             ? EditorSliderValueFormat.compact(segment.scale, unit: "×", digits: 1)
-                             : EditorSliderValueFormat.compact(segment.scale, unit: "×", digits: 1) + " · " + originTitle)
-                            .font(.appUI(size: 12, weight: .medium))
-                            .foregroundStyle(hue.clipInk)
-                            .lineLimit(1)
-                            .padding(.horizontal, 8)
+                let key = ZoomCellKey(segment: segment, profile: derivedPresentationCache.zoomProfiles[segment.id], index: index,
+                    placement: placement, labelWindow: placement.labelWindow(in: viewport), height: zoomBarHeight,
+                    selected: isSelected, emphasis: emphasis, moving: drag == .move(segment.id))
+                EditorTimelineCell(key: key) {
+                    let originTitle = appLocalized(segment.target == .overlayVideo ? "叠加视频" : (segment.origin == .manual ? "手动" : "自动"))
+                    let accessibilityValue = String(
+                        format: appLocalized("%@ 至 %@，%@ 倍，%@"),
+                        timelineTimestamp(segment.startTime), timelineTimestamp(segment.endTime),
+                        EditorSliderValueFormat.compact(segment.scale, digits: 1), originTitle
+                    )
+                    let hue = EditorTimelineHue.zoom
+                    ZStack(alignment: .leading) {
+                        if let profile = key.profile {
+                            let value = EditorSliderValueFormat.compact(segment.scale, unit: "×", digits: 2)
+                            let labelWidth = key.labelWindow.map { $0.upperBound - $0.lowerBound } ?? segmentWidth
+                            let label = segment.target == .overlayVideo && labelWidth > 152 ? value + " · " + originTitle : value
+                            TimelineZoomMark(profile: profile, label: label, width: labelWidth,
+                                             leading: key.labelWindow?.lowerBound ?? 0, emphasis: emphasis)
+                        }
                     }
-                }
-                .frame(width: segmentWidth, height: zoomBarHeight, alignment: .leading)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .editorTimelineHueClip(hue, emphasis: emphasis, width: segmentWidth)
-                .frame(width: segmentWidth, height: zoomBarHeight)
-                .editorClipDragFeedback(zoomTrackDrag == .move(segment.id))
-                .offset(x: startX)
-                .transition(.identity)
-                .zIndex(emphasis == .editing ? 4 : isSelected ? 3 : isHovered ? 1 : 0)
-                .contentShape(Rectangle())
-                .contextMenu {
-                    clipClipboardMenu(for: .zoom(segment.id))
-                    Divider()
-                    Button(role: .destructive) {
-                        removeZoomAnimation(id: segment.id)
-                    } label: {
-                        EditorSymbolLabel("删除缩放动画", systemImage: "trash")
+                    .frame(width: segmentWidth, height: zoomBarHeight, alignment: .leading)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .editorTimelineHueClip(hue, emphasis: emphasis, width: segmentWidth)
+                    .frame(width: segmentWidth, height: zoomBarHeight)
+                    .editorClipDragFeedback(key.moving && liftedEffectID != segment.id)
+                    .opacity(key.moving && liftedEffectID == segment.id ? 0.23 : 1)
+                    .projectingSplit(placement)
+                    .transition(.identity)
+                    .contentShape(Rectangle())
+                    .contextMenu {
+                        EditorDeferredMenuContent { clipClipboardMenu(for: .zoom(segment.id)) }
+                        Divider()
+                        Button(role: .destructive) {
+                            removeTimelineTarget(.zoom(segment.id))
+                        } label: {
+                            EditorSymbolLabel("删除缩放动画", systemImage: "trash")
+                        }
                     }
-                }
-                .onHover { hovering in
-                    hoveredZoomID = hovering ? segment.id : (hoveredZoomID == segment.id ? nil : hoveredZoomID)
-                }
-                .accessibilityElement(children: .ignore)
-                .help("单击选中；拖动移动；拖两端调整保持时间；右键可删除")
-                .accessibilityLabel(String(format: appLocalized("缩放动画 %d"), index + 1))
-                .accessibilityValue(accessibilityValue)
-                .accessibilityAddTraits(accessibilityTraits)
-                .accessibilityAction {
-                    activateTimelineSelection(.zoom(segment.id))
-                }
-                .accessibilityIdentifier(
-                    "editor.timeline.zoom.\(segment.id.uuidString)"
-                )
+                    .onHover { hovering in
+                        hoveredZoomID = hovering ? segment.id : (hoveredZoomID == segment.id ? nil : hoveredZoomID)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .help("单击选中；拖动移动；拖两端调整保持时间；右键可删除")
+                    .accessibilityLabel(String(format: appLocalized("缩放动画 %d"), index + 1))
+                    .accessibilityValue(accessibilityValue)
+                    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityAction {
+                        activateTimelineSelection(.zoom(segment.id))
+                    }
+                    .accessibilityIdentifier(
+                        "editor.timeline.zoom.\(segment.id.uuidString)"
+                    )
+                }.equatable()
+                    .timelineSlotOffset(x: placement.x, reordering: primaryReorderDraft != nil)
+                    .zIndex(emphasis == .editing ? 4 : isSelected ? 3 : isHovered ? 1 : 0)
             }
 
             // 悬浮空白处显示创建起点：拖动形成区间，单击添加 3 秒片段
@@ -112,12 +128,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
                 let end = max(dragStart, dragEnd)
                 let startX = CGFloat(start / max(duration, 0.001)) * width
                 let rangeWidth = max(CGFloat((end - start) / max(duration, 0.001)) * width, 4)
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(EditorTimelineHue.zoom.solid.opacity(0.14))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(EditorTimelineHue.zoom.solid, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                    )
+                TimelineRangePreview(hue: .zoom)
                     .frame(width: rangeWidth, height: zoomBarHeight)
                     .offset(x: startX)
                     .allowsHitTesting(false)
@@ -155,7 +166,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
             barHeight: Double(zoomBarHeight),
             segmentsAreOrdered: true
         )
-        guard zone == .empty else { return nil }
+        guard zone == .empty, zoomGrip(at: location, width: width, duration: duration) == nil else { return nil }
         let time = EditorTimelineMath.clampedTime(
             atX: Double(location.x),
             width: Double(width),
@@ -187,72 +198,83 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
         }
     }
 
+    private func updateZoomPointer(_ value: DragGesture.Value, width: CGFloat, duration: TimeInterval) {
+        switch zoomTrackDrag {
+        case .create:
+            guard gestureOwnership.activeIntent == .zoomCreate else { return }
+            manualZoomDragEnd = magneticTime(EditorTimelineMath.clampedTime(
+                atX: Double(value.location.x), width: Double(width), duration: duration
+            ), width: width, duration: duration)
+            if EditorTimelineRangeCreationPolicy.shouldCommit(
+                horizontalTranslation: value.translation.width
+            ) {
+                playbackController.pause()
+            }
+        case let .move(id):
+            guard gestureOwnership.activeIntent == .zoomMove(id),
+                  let origin = zoomGestureOrigin else { return }
+            let rawDelta = TimeInterval(value.translation.width / max(width, 1)) * duration
+            let delta = magneticDelta(rawDelta, start: origin.startTime, end: origin.endTime,
+                mode: .move, width: width, duration: duration)
+            let moved = EditorTimelineMath.moving(
+                animation: origin,
+                to: origin.startTime + delta,
+                among: editorStore.previewProject.zoomAnimations,
+                duration: duration,
+                defaultExit: editorStore.project.motion.defaultZoomTransitionDuration
+            )
+            timelineSnap.validate(edges: [moved.startTime, moved.endTime])
+            presentEffectDrag(value, selection: .zoom(id), id: id, mode: .move,
+                original: origin.startTime...origin.endTime, result: moved.startTime...moved.endTime,
+                width: width, duration: duration, hue: .zoom) {
+                previewZoomAnimation(moved)
+            }
+        case let .resize(id, leading):
+            guard gestureOwnership.activeIntent == .zoomResize(id, leading: leading),
+                  let origin = zoomGestureOrigin else { return }
+            let rawDelta = TimeInterval(value.translation.width / max(width, 1)) * duration
+            let delta = magneticDelta(rawDelta, start: origin.startTime, end: origin.endTime,
+                mode: leading ? .leading : .trailing, width: width, duration: duration)
+            let resized: ZoomAnimationClip
+            if leading {
+                resized = EditorTimelineMath.resizing(
+                    animation: origin,
+                    proposedStart: origin.startTime + delta,
+                    among: editorStore.previewProject.zoomAnimations,
+                    duration: duration,
+                    defaultExit: editorStore.project.motion.defaultZoomTransitionDuration
+                )
+            } else {
+                resized = EditorTimelineMath.resizing(
+                    animation: origin,
+                    proposedEnd: origin.endTime + delta,
+                    among: editorStore.previewProject.zoomAnimations,
+                    duration: duration,
+                    defaultExit: editorStore.project.motion.defaultZoomTransitionDuration
+                )
+            }
+            timelineSnap.validate(edges: [leading ? resized.startTime : resized.endTime])
+            presentEffectDrag(value, selection: .zoom(id), id: id, mode: leading ? .leading : .trailing,
+                original: origin.startTime...origin.endTime, result: resized.startTime...resized.endTime,
+                width: width, duration: duration, hue: .zoom) {
+                previewZoomAnimation(resized)
+            }
+        case nil:
+            break
+        }
+    }
+
     func zoomTrackGesture(width: CGFloat, duration: TimeInterval) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
-                EditorDragFrameCoalescer.shared.submit {
                 if zoomTrackDrag == nil {
                     beginZoomTrackDrag(at: value.startLocation, width: width, duration: duration)
                 }
-                switch zoomTrackDrag {
-                case .create:
-                    guard gestureOwnership.activeIntent == .zoomCreate else { return }
-                    manualZoomDragEnd = magneticTime(EditorTimelineMath.clampedTime(
-                        atX: Double(value.location.x), width: Double(width), duration: duration
-                    ), width: width, duration: duration)
-                    if EditorTimelineRangeCreationPolicy.shouldCommit(
-                        horizontalTranslation: value.translation.width
-                    ) {
-                        playbackController.pause()
-                    }
-                case let .move(id):
-                    guard gestureOwnership.activeIntent == .zoomMove(id),
-                          let origin = zoomGestureOrigin else { return }
-                    let rawDelta = TimeInterval(value.translation.width / max(width, 1)) * duration
-                    let delta = magneticDelta(rawDelta, start: origin.startTime, end: origin.endTime,
-                        mode: .move, width: width, duration: duration)
-                    let moved = EditorTimelineMath.moving(
-                        animation: origin,
-                        to: origin.startTime + delta,
-                        among: editorStore.previewProject.zoomAnimations,
-                        duration: duration,
-                        defaultExit: editorStore.project.motion.defaultZoomTransitionDuration
-                    )
-                    timelineSnap.validate(edges: [moved.startTime, moved.endTime])
-                    previewZoomAnimation(moved)
-                case let .resize(id, leading):
-                    guard gestureOwnership.activeIntent == .zoomResize(id, leading: leading),
-                          let origin = zoomGestureOrigin else { return }
-                    let rawDelta = TimeInterval(value.translation.width / max(width, 1)) * duration
-                    let delta = magneticDelta(rawDelta, start: origin.startTime, end: origin.endTime,
-                        mode: leading ? .leading : .trailing, width: width, duration: duration)
-                    let resized: ZoomAnimationClip
-                    if leading {
-                        resized = EditorTimelineMath.resizing(
-                            animation: origin,
-                            proposedStart: origin.startTime + delta,
-                            among: editorStore.previewProject.zoomAnimations,
-                            duration: duration,
-                            defaultExit: editorStore.project.motion.defaultZoomTransitionDuration
-                        )
-                    } else {
-                        resized = EditorTimelineMath.resizing(
-                            animation: origin,
-                            proposedEnd: origin.endTime + delta,
-                            among: editorStore.previewProject.zoomAnimations,
-                            duration: duration,
-                            defaultExit: editorStore.project.motion.defaultZoomTransitionDuration
-                        )
-                    }
-                    timelineSnap.validate(edges: [leading ? resized.startTime : resized.endTime])
-                    previewZoomAnimation(resized)
-                case nil:
-                    break
-                }
+                updateZoomPointer(value, width: width, duration: duration)
             }
-}
             .onEnded { value in
-                EditorDragFrameCoalescer.shared.flush()
+                updateZoomPointer(value, width: width, duration: duration)
+                endEffectDrag(value)
                 let drag = zoomTrackDrag
                 let origin = zoomGestureOrigin
                 let createStart = manualZoomDragStart
@@ -261,7 +283,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
                 zoomGestureOrigin = nil
                 manualZoomDragStart = nil
                 manualZoomDragEnd = nil
-                defer { effectPressSelection = nil }
+                defer { effectPressSelection = nil; effectGripClickTarget = nil }
                 switch drag {
                 case .create:
                     guard gestureOwnership.activeIntent == .zoomCreate else { return }
@@ -299,7 +321,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
                         splitZoomAnimation(id: origin.id, at: splitTime)
                     } else if abs(value.translation.width) < 3 {
                         editorStore.cancelInteraction()
-                        finishEffectClick(.zoom(id))
+                        finishEffectClick(effectGripClickTarget ?? .zoom(id))
                     } else {
                         commitZoomInteraction()
                     }
@@ -307,9 +329,9 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
                 case let .resize(id, leading):
                     let intent = EditorTimelineGestureIntent.zoomResize(id, leading: leading)
                     guard gestureOwnership.activeIntent == intent else { return }
-                    if effectPressSelection != nil, abs(value.translation.width) < 3 {
+                    if abs(value.translation.width) < 3 {
                         editorStore.cancelInteraction()
-                        finishEffectClick(.zoom(id))
+                        finishEffectClick(effectGripClickTarget ?? .zoom(id))
                     } else {
                         commitZoomInteraction()
                     }
@@ -344,7 +366,9 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
             barHeight: Double(zoomBarHeight),
             segmentsAreOrdered: true
         )
-        switch zone {
+        let target = effectDragTarget(hit: zone, grip: zoomGrip(at: point, width: width, duration: duration),
+                                      selection: EditorSelection.zoom)
+        switch target {
         case .empty:
             prepareEmptyTimelineClick()
             guard beginTimelineGesture(.zoomCreate) else { return }
@@ -400,7 +424,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
 
     func previewZoomAnimation(_ animation: ZoomAnimationClip) {
         guard editorStore.previewProject.timeline.zoomClips.first(where: { $0.id == animation.id }) != animation else { return }
-        editorStore.updateTimelineInteraction { project in
+        editorStore.updateTimelineInteraction(updatesTimeline: liftedEffectID == nil) { project in
             guard let index = project.zoomAnimations.firstIndex(where: { $0.id == animation.id }) else {
                 return
             }
@@ -464,11 +488,11 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
             }
 
             if event.type == .leftMouseDown {
-                if let scroll = timelineScrollView, event.window === scroll.window,
-                   scroll.visibleRect.contains(scroll.convert(event.locationInWindow, from: nil)) {
+                if isTimelinePress(event) {
                     // Clicking a clip ends text/bin editing before shortcuts run.
+                    pressHadMediaSelection = !editorStore.mediaSelection.ids.isEmpty
                     event.window?.makeFirstResponder(nil)
-                    editorStore.mediaLibraryHasKeyboardFocus = false
+                    editorStore.claimTimelineKeyboardFocus()
                     // Any click on the timeline means the viewer is back to
                     // the programme, not to the asset they were inspecting.
                     EditorAssetMonitor.shared.returnToProgramme()
@@ -783,7 +807,10 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
         }
         do {
             try editorStore.replaceTimeline(with: timeline, actionName: "分割")
-            if let selected { editorStore.selection = selected }
+            if let selected {
+                editorStore.selection = selected
+                showSplit(at: time, selection: selected)
+            }
         } catch {
             onError(error.localizedDescription)
         }
@@ -962,6 +989,9 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
     }
 
     func removeTimelineTarget(_ target: EditorTimelineDeleteTarget) {
+        let revision = editorStore.timelineRevision
+        showRemoval(target)
+        defer { if revision == editorStore.timelineRevision { interactionMotion.surface?.cancel() } }
         withTransaction(Transaction(animation: nil)) {
             switch target {
             case let .primarySegment(id):
@@ -1001,6 +1031,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
             guard event.window?.identifier?.rawValue == "cn.laogou.dogsc.editor-window",
                   let scrollView = timelineScrollView,
                   event.window === scrollView.window else { return event }
+            playbackController.noteEditorInput()
             let point = scrollView.convert(event.locationInWindow, from: nil)
             let bounds = scrollView.bounds
             guard scrollView.visibleRect.contains(point), point.x >= bounds.minX, point.x <= bounds.maxX,
@@ -1080,6 +1111,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
                   == "cn.laogou.dogsc.editor-window",
               let scrollView = timelineScrollView,
               event.window === scrollView.window else { return }
+        playbackController.noteEditorInput()
         let point = scrollView.convert(event.locationInWindow, from: nil)
         let bounds = scrollView.bounds
         guard scrollView.visibleRect.contains(point), point.x >= bounds.minX, point.x <= bounds.maxX,
@@ -1100,7 +1132,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
             return
         }
         guard !playbackController.isPlaying else { return }
-        let contentX = viewportX + scrollView.documentVisibleRect.origin.x
+        let contentX = viewportX + scrollView.timelineVisibleMediaRect.origin.x
         let time = EditorTimelineMath.clampedTime(
             atX: Double(contentX),
             width: Double(max(timelineContentWidth, 1)),
@@ -1143,38 +1175,44 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
         hoveredTimelineCutPoint = nil
     }
 
+    private func isTimelinePress(_ event: NSEvent) -> Bool {
+        guard let scroll = timelineScrollView, let window = scroll.window, event.window === window else { return false }
+        let point = scroll.convert(event.locationInWindow, from: nil)
+        return scroll.bounds.intersection(scroll.visibleRect).contains(point)
+    }
+
     /// EDT-016/020: SwiftUI may omit `onEnded` when a view disappears during a
     /// ripple edit or loses its window. Tie every timeline gesture to AppKit's
     /// real mouse lifecycle so a stale move/resize cannot own the next click.
     func installPrimarySegmentDragCompletionMonitors() {
-        guard primarySegmentDragLocalMonitor == nil else { return }
+        guard dragMonitors.local == nil else { return }
         removePrimarySegmentDragGlobalCompletionMonitor()
 
-        primarySegmentDragLocalMonitor = NSEvent.addLocalMonitorForEvents(
+        dragMonitors.local = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .leftMouseUp, .keyDown]
         ) { event in
             switch event.type {
             case .leftMouseUp:
-                // SwiftUI normally ends first. The deferred recovery only
-                // acts when that callback was lost with a removed/rebuilt view.
-                DispatchQueue.main.async {
-                    recoverAbandonedTimelineGesture()
-                    removePrimarySegmentDragGlobalCompletionMonitor()
-                }
+                scheduleTimelineReleaseCleanup()
             case .leftMouseDown:
+                dragMonitors.pressID &+= 1
                 // A new physical press proves any still-active semantic drag
                 // belongs to an older session. Clear it before SwiftUI routes
                 // this same event to the newly pressed clip.
                 recoverAbandonedTimelineGesture()
-                // A global mouse-up monitor is only needed between this press
-                // and its release, in case the drag leaves the editor window.
-                // Keeping it installed for the editor's entire lifetime made
-                // every mouse-up in every other app wake our main actor.
-                installPrimarySegmentDragGlobalCompletionMonitorIfNeeded()
+                // Only a press in the tracks can start a timeline gesture.
+                // Preserve outside-window release recovery for that press.
+                if isTimelinePress(event) {
+                    interactionMotion.surface?.cancel()
+                    installPrimarySegmentDragGlobalCompletionMonitorIfNeeded()
+                } else {
+                    removePrimarySegmentDragGlobalCompletionMonitor()
+                }
             case .rightMouseDown:
                 recoverAbandonedTimelineGesture()
                 removePrimarySegmentDragGlobalCompletionMonitor()
             case .keyDown where event.keyCode == 53: // Escape
+                interactionMotion.surface?.cancel()
                 recoverAbandonedTimelineGesture()
                 removePrimarySegmentDragGlobalCompletionMonitor()
             default:
@@ -1185,38 +1223,48 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
     }
 
     func installPrimarySegmentDragGlobalCompletionMonitorIfNeeded() {
-        guard primarySegmentDragGlobalMonitor == nil else { return }
-        primarySegmentDragGlobalMonitor = NSEvent.addGlobalMonitorForEvents(
+        guard dragMonitors.global == nil else { return }
+        dragMonitors.global = NSEvent.addGlobalMonitorForEvents(
             matching: .leftMouseUp
         ) { _ in
-            DispatchQueue.main.async {
-                recoverAbandonedTimelineGesture()
-                removePrimarySegmentDragGlobalCompletionMonitor()
-            }
+            scheduleTimelineReleaseCleanup()
+        }
+    }
+
+    private func scheduleTimelineReleaseCleanup() {
+        // Let the control handle mouseUp first. Under load a second press
+        // can arrive before this block runs, and owns its own drag and monitor.
+        let pressID = dragMonitors.pressID
+        DispatchQueue.main.async {
+            guard dragMonitors.pressID == pressID else { return }
+            recoverAbandonedTimelineGesture()
+            removePrimarySegmentDragGlobalCompletionMonitor()
         }
     }
 
     func removePrimarySegmentDragGlobalCompletionMonitor() {
-        guard let primarySegmentDragGlobalMonitor else { return }
-        NSEvent.removeMonitor(primarySegmentDragGlobalMonitor)
-        self.primarySegmentDragGlobalMonitor = nil
+        guard let monitor = dragMonitors.global else { return }
+        NSEvent.removeMonitor(monitor)
+        dragMonitors.global = nil
     }
 
     func removePrimarySegmentDragCompletionMonitors() {
-        if let primarySegmentDragLocalMonitor {
-            NSEvent.removeMonitor(primarySegmentDragLocalMonitor)
-            self.primarySegmentDragLocalMonitor = nil
+        if let monitor = dragMonitors.local {
+            NSEvent.removeMonitor(monitor)
+            dragMonitors.local = nil
         }
         removePrimarySegmentDragGlobalCompletionMonitor()
     }
 
     func endPrimarySegmentDrag() {
+        interactionMotion.pickup = nil
+        interactionMotion.cancelRemap()
+        primaryPickedUp = false
         primaryVisualTransferTarget = nil
         primaryVisualTransferOffsetY = 0
         timelineSnap.reset()
         draggedPrimarySegmentID = nil
         primarySegmentDragTranslation = 0
-        primarySegmentDragDocumentX = nil
         primaryReorderDraft = nil
         primaryReorderPreviewTimeline = nil
     }
@@ -1269,7 +1317,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
     /// the same wheel event. Waiting for a later SwiftUI layout pass exposed
     /// one frame at the new width with the old offset, so a continuous wheel
     /// gesture visibly alternated between two positions.
-    func zoomTimeline(to requestedZoom: Double, pointerViewportX: CGFloat?) {
+    func zoomTimeline(to requestedZoom: Double, pointerViewportX: CGFloat?, leadingFraction: CGFloat? = nil) {
         let newZoom = EditorTimelineZoomPolicy.clamped(requestedZoom)
         guard newZoom != timelineZoom else { return }
         guard let scrollView = timelineScrollView else {
@@ -1277,18 +1325,13 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
             scheduleTimelineZoomPersistence()
             return
         }
-        let viewportWidth = max(scrollView.contentView.bounds.width, 1)
-        let currentWidth = max(
-            scrollView.documentView?.bounds.width ?? timelineContentWidth,
-            viewportWidth
-        )
-        // GeometryReader defines the document as viewport × zoom. Deriving the
-        // target from the previous native width as well made a second owner:
-        // rounding/layout lag accumulated during a drag, then SwiftUI snapped
-        // the document back to its canonical width on a later pass.
+        let viewportWidth = TimelineAxis.mediaWidth(scrollView.contentView.bounds.width)
+        let currentWidth = max((scrollView.documentView as? NativeTimelineDocument)?.mediaWidth
+                               ?? timelineContentWidth, viewportWidth)
+        // The same media span drives fit, zoom, ruler, playhead and overview.
         let targetContentWidth = viewportWidth * CGFloat(newZoom)
         let currentOffset = scrollView.documentVisibleRect.origin.x
-        let resolvedViewportX = pointerViewportX
+        let resolvedViewportX = pointerViewportX.map { min(max($0 - TimelineAxis.inset, 0), viewportWidth) }
             ?? fallbackTimelineZoomViewportX(
                 contentWidth: currentWidth,
                 viewportWidth: viewportWidth,
@@ -1300,21 +1343,20 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
             contentWidth: currentWidth,
             targetContentWidth: targetContentWidth
         )
-        let targetOffset = anchor.scrollOffset(viewportWidth: viewportWidth)
-        let targetVisibleRange: ClosedRange<CGFloat> = targetOffset...min(
-            targetOffset + viewportWidth,
-            targetContentWidth
+        let targetOffset = leadingFraction.map {
+            min(max($0 * targetContentWidth, 0), max(targetContentWidth - viewportWidth, 0))
+        } ?? anchor.scrollOffset(viewportWidth: viewportWidth)
+        let targetVisibleRange = max(0, targetOffset - TimelineAxis.inset)...min(
+            targetOffset + viewportWidth + TimelineAxis.inset, targetContentWidth
         )
 
+        // Publish the matching viewport on the same coalesced display tick.
+        // Each lane lays out only its buffered items at the new time scale.
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             timelineZoom = newZoom
             timelineContentWidth = targetContentWidth
-            // Virtualized clips, waveforms and ruler must move to the same
-            // viewport in the same state publication. Waiting for the native
-            // bounds notification exposed one frame of the old range at the
-            // new scale, which looked like a flash at high zoom.
             timelineVisibleDocumentRange = targetVisibleRange
         }
         scheduleTimelineZoomPersistence()
@@ -1322,13 +1364,8 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0
             context.allowsImplicitAnimation = false
-            if let documentView = scrollView.documentView {
-                documentView.setFrameSize(
-                    NSSize(
-                        width: targetContentWidth,
-                        height: documentView.frame.height
-                    )
-                )
+            if let view = scrollView.documentView {
+                view.setFrameSize(NSSize(width: TimelineAxis.documentWidth(targetContentWidth), height: view.frame.height))
             }
             let currentY = scrollView.documentVisibleRect.origin.y
             scrollView.contentView.scroll(to: NSPoint(x: targetOffset, y: currentY))
@@ -1393,6 +1430,7 @@ func zoomTimeline(width: CGFloat, duration: TimeInterval) -> some View {
             return
         }
         selectedZoomID = pair.1.id
+        showSplit(at: time, selection: .zoom(pair.1.id))
         seekTimeline(to: time)
     }
 

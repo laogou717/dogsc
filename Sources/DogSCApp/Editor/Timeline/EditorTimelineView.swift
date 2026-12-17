@@ -339,8 +339,12 @@ enum EditorTimelineViewportPresentation {
         // Before the native scroll view resolves, 0...1 is only a sentinel.
         // Prepare a realistic first viewport instead of briefly materializing
         // either the complete document or a one-point strip.
+        // Subtracting two fractional scroll positions makes a constant width
+        // drift by a few ulps. That can push opposite edges across waveform
+        // sample boundaries on alternate ticks, rebuilding the entire lane.
+        // Stabilize only the bucket stride. Hit testing still uses native bounds.
         let viewportWidth = measuredViewportWidth > 1
-            ? measuredViewportWidth
+            ? (measuredViewportWidth * 64).rounded() / 64
             : min(safeWidth, 1_200)
         let bucketWidth = max(viewportWidth / 2, minimumGuardBand)
         let windowBucket = max(Int(floor(lower / bucketWidth)) - 1, 0)
@@ -516,10 +520,16 @@ struct EditorTimelineWaveformPresentation {
     ) -> Double {
         guard !samples.isEmpty,
               sourceID == nil || slice.sourceID == sourceID,
-              let sourceTime = slice.sourceTime(atOutputTime: outputTime),
-              sourceTime >= sourceRange.start,
-              sourceTime < sourceRange.end else { return 0 }
-        let progress = (sourceTime - sourceRange.start) / sourceRange.duration
+              let sourceTime = slice.sourceTime(atOutputTime: outputTime) else { return 0 }
+        // Recording slices use asset timestamps. Inserted audio is placed at
+        // available.start + sourceStart, so its slice is already track-relative.
+        let position = slice.media == nil ? sourceTime - sourceRange.start : sourceTime
+        return peak(samples: samples, duration: sourceRange.duration, atTrackTime: position)
+    }
+
+    static func peak(samples: [Double], duration: TimeInterval, atTrackTime position: TimeInterval) -> Double {
+        guard !samples.isEmpty, position >= 0, position < duration else { return 0 }
+        let progress = position / duration
         let index = min(max(Int(progress * Double(samples.count)), 0), samples.count - 1)
         return samples[index]
     }
@@ -608,7 +618,8 @@ enum EditorTimelineWaveformLoader {
     static func load(
         input: EditorMediaInput?,
         sourceRange: MediaTimeRange?,
-        cached: EditorTimelineWaveformData?
+        cached: EditorTimelineWaveformData?,
+        cache: EditorTimelineWaveformCache = .shared
     ) async -> EditorTimelineWaveformData? {
         guard let input, let sourceRange else { return nil }
         if let cached,
@@ -618,7 +629,7 @@ enum EditorTimelineWaveformLoader {
         }
         // 高密度采样支持超高缩放（120x）下每帧拥有 4~8 个采样点，细节更丰富。
         let sampleCount = min(max(Int(sourceRange.duration * 240), 1024), 36_000)
-        if let samples = await EditorTimelineWaveformCache.shared.samples(
+        if let samples = await cache.samples(
             for: input,
             sourceRange: sourceRange,
             sampleCount: sampleCount
@@ -633,8 +644,10 @@ enum EditorTimelineWaveformLoader {
             input.url,
             sampleCount: sampleCount
         ) else { return nil }
-        guard !Task.isCancelled else { return nil }
-        await EditorTimelineWaveformCache.shared.store(
+        // A relink or atomic file replacement can race a long PCM decode.
+        // Never save the replacement's peaks under the previous identity.
+        guard !Task.isCancelled, EditorMediaFileVersion(url: input.url) == input.version else { return nil }
+        await cache.store(
             samples,
             for: input,
             sourceRange: sourceRange,
@@ -683,7 +696,7 @@ struct EditorTimelineCreateIndicator: View {
 
 struct EditorTimelineView: View {
     let context: EditorSessionContext
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @ObservedObject private var timelinePreviewChannel: EditorPreviewChannel
     let mediaSession: EditorMediaSession
     let playbackController: EditorPlaybackController
@@ -698,11 +711,17 @@ struct EditorTimelineView: View {
     let onPreferredHeightChange: (CGFloat, Bool) -> Void
     let isLayoutTransitioning: Bool
     @Binding var visibleTracks: EditorTimelineTrackVisibility
-    @Binding var selectedPrimarySegmentIDs: Set<UUID>
+    let canUndo: Bool
+    let canRedo: Bool
+    var selectedPrimarySegmentIDs: Set<UUID> {
+        get { editorStore.selectedPrimarySegmentIDs }
+        nonmutating set { editorStore.selectedPrimarySegmentIDs = newValue }
+    }
     let clipClipboard: EditorClipClipboard
     let onError: (String) -> Void
 
     @Environment(\.undoManager) var undoManager
+    @Environment(\.editorIsActive) var editorIsActive
     @State private var lastHeightReportLayout: EditorWorkspaceLayout?
     @State var derivedPresentationCache: EditorTimelineDerivedPresentationCache
     @State var timelineZoom: Double
@@ -724,7 +743,17 @@ struct EditorTimelineView: View {
     @State var scrollWheelMonitor: Any?
     @State var hoverTrackingMonitor: Any?
     @State var hoverPreviewGate = EditorTimelineHoverPreviewGate()
-    @State var hoveredPrimarySegmentID: UUID?
+    @State var offscreenPrimaryID: UUID?
+    @State var primaryHover = EditorClipMembership()
+    @State private var primaryHoverID: UUID?
+    var hoveredPrimarySegmentID: UUID? {
+        get { primaryHoverID }
+        nonmutating set {
+            guard newValue != primaryHoverID else { return }
+            primaryHoverID = newValue
+            primaryHover.replace(with: newValue.map { [$0] } ?? [])
+        }
+    }
     @State var draggedPrimarySegmentID: UUID?
     @State var primarySegmentDragTranslation: CGFloat = 0
     @State var primaryVisualTransferTarget: EditorDropLane?
@@ -733,12 +762,28 @@ struct EditorTimelineView: View {
     @State var visualTransferTask: Task<Void, Never>?
     @State var primaryReorderDraft: PrimarySegmentReorderDraft?
     @State var primaryReorderPreviewTimeline: ProjectTimeline?
-    @State var primarySegmentDragDocumentX: CGFloat?
-    @State var primarySegmentDragLocalMonitor: Any?
-    @State var primarySegmentDragGlobalMonitor: Any?
-    @State var primaryPointerSession: PrimarySegmentPointerSession?
-    @State var primaryTrimDraft: PrimarySegmentTrimDraft?
-    @State var primaryRetimeDraft: PrimarySegmentRetimeDraft?
+    // Monitor tokens are lifetime management, never timeline presentation.
+    // Publishing them invalidates every lane on button down and again on up.
+    final class DragMonitors {
+        var local: Any?
+        var global: Any?
+        var pressID: UInt64 = 0
+    }
+    @State var dragMonitors = DragMonitors()
+    var primaryPointerSession: PrimarySegmentPointerSession? {
+        get { interactionMotion.primaryPointerSession }
+        nonmutating set { interactionMotion.primaryPointerSession = newValue }
+    }
+    @State var interactionMotion = TimelineInteractionMotion()
+    @State var primaryPickedUp = false
+    var primaryTrimDraft: PrimarySegmentTrimDraft? {
+        get { interactionMotion.trim }
+        nonmutating set { interactionMotion.trim = newValue }
+    }
+    var primaryRetimeDraft: PrimarySegmentRetimeDraft? {
+        get { interactionMotion.retime }
+        nonmutating set { interactionMotion.retime = newValue }
+    }
     @State var isRestoreCutMode = false
     /// 选择 (A) / 切割 (B).
     @State var timelineTool: EditorTimelineTool = .select
@@ -763,13 +808,18 @@ struct EditorTimelineView: View {
     @State var hoveredZoomID: UUID?
     @State var zoomGestureOrigin: ZoomAnimationClip?
     @State var zoomTrackDrag: ZoomTrackDrag?
+    @State var liftedEffectID: UUID?
     @State var hoveredMotionClip: EditorMotionTimelineClip?
     @State var motionGestureOrigin: EditorMotionTimelineGestureOrigin?
     @State var motionTrackDrag: MotionTrackDrag?
     @State var motionCreateDrag: MotionCreateDragState?
     @State var hoveredOverlaySelection: EditorSelection?
-    @State var overlayPointerPress: EditorOverlayPointerPress?
+    var overlayPointerPress: EditorOverlayPointerPress? {
+        get { interactionMotion.overlayPointerPress }
+        nonmutating set { interactionMotion.overlayPointerPress = newValue }
+    }
     @State var overlayTimelineDrag: EditorOverlayTimelineDrag?
+    @State var overlayUsesSurface = false
     @State var overlayCreateStart: TimeInterval?
     @State var overlayCreateRange: ClosedRange<TimeInterval>?
     @State var subtitleCreateRange: ClosedRange<TimeInterval>?
@@ -785,8 +835,13 @@ struct EditorTimelineView: View {
     @State var recordingDropPreview = EditorRecordingDropPreview()
     /// EDT-055: clips selected together (besides primary segments, which keep
     /// their own set). The inspector follows `editorStore.selection`.
-    @State var multiSelection: Set<EditorSelection> = []
-    @State var effectPressSelection: (items: Set<EditorSelection>, primary: Set<UUID>)?
+    var multiSelection: Set<EditorSelection> {
+        get { editorStore.timelineGroupDraft }
+        nonmutating set { editorStore.timelineGroupDraft = newValue }
+    }
+    @State var rangeAnchor: EditorSelection?
+    @State var effectGripClickTarget: EditorSelection?
+    @State var effectPressSelection: (items: Set<EditorSelection>, primary: Set<UUID>, modifiers: NSEvent.ModifierFlags)?
     @State var marqueeModel = TimelineMarqueeModel()
     @State var rulerPress: EditorTimelineRulerPress?
     /// Start timings of the other selected clips while a group is dragged.
@@ -795,6 +850,7 @@ struct EditorTimelineView: View {
     @AppStorage("editor.timeline.hiddenPostLanes") var hiddenPostLanesRaw = ""
     @State var timelineInteractionID: UUID?
     @State var emptyClickClearsSelection = false
+    @State var pressHadMediaSelection = false
     @State var primarySeamCue: TimelineSeamCue?
     @State var timelineSnap = EditorTimelineMagneticSnap()
     @State var gestureOwnership = EditorTimelineGestureOwnership()
@@ -803,9 +859,29 @@ struct EditorTimelineView: View {
     @State var clipPasteTask: Task<Void, Never>?
     @State var systemWaveforms: [UUID: EditorTimelineWaveformData] = [:]
     @State var microphoneWaveforms: [UUID: EditorTimelineWaveformData] = [:]
-    /// Sound of clips inserted on the main track, by `InsertedMedia.ownAudioPath`.
+    @State private var resolvedFiles: EditorTimelineMediaFiles?
+    private var mediaScope: EditorTimelineMediaFiles.Scope {
+        .init(session: editorStore.sessionID, packageURL: context.projectIdentity.packageURL)
+    }
+    var timelineFiles: EditorTimelineMediaFiles? {
+        resolvedFiles?.scope == mediaScope ? resolvedFiles : nil
+    }
+    private var mediaRequest: EditorTimelineMediaFiles.Request? {
+        editorIsActive ? .init(scope: mediaScope, revision: editorStore.timelineRevision) : nil
+    }
+
+    private func refreshTimelineFiles() async {
+        guard let request = mediaRequest,
+              let files = await EditorTimelineMediaFiles.resolve(editorStore.project.timeline, in: request.scope),
+              !Task.isCancelled, request == mediaRequest, files != resolvedFiles else { return }
+        resolvedFiles = files
+    }
+    /// Inserted or reattached sound on the main track, keyed by authored path.
     @State var insertedWaveforms: [String: EditorTimelineWaveformData] = [:]
-    @State var selectedCameraSyncAnchorID: UUID?
+    var selectedCameraSyncAnchorID: UUID? {
+        get { editorStore.cameraSyncSelection }
+        nonmutating set { editorStore.cameraSyncSelection = newValue }
+    }
     @State var cameraSyncAnchorDrag: CameraSyncAnchorDrag?
 
     init(
@@ -818,7 +894,8 @@ struct EditorTimelineView: View {
         panelHeight: CGFloat = 320,
         layout: EditorWorkspaceLayout = EditorWorkspaceLayout(size: CGSize(width: 1510, height: 980)),
         visibleTracks: Binding<EditorTimelineTrackVisibility>,
-        selectedPrimarySegmentIDs: Binding<Set<UUID>>,
+        canUndo: Bool = true,
+        canRedo: Bool = true,
         clipClipboard: EditorClipClipboard = .shared,
         onError: @escaping (String) -> Void,
         isLayoutTransitioning: Bool = false,
@@ -827,7 +904,7 @@ struct EditorTimelineView: View {
         self.context = context
         self.isLayoutTransitioning = isLayoutTransitioning
         _usesWaveformClips = State(initialValue: UserDefaults.standard.bool(forKey: "cn.laogou.dogsc.editor.waveform-clips"))
-        _editorStore = ObservedObject(wrappedValue: editorStore)
+        self.editorStore = editorStore
         _timelinePreviewChannel = ObservedObject(wrappedValue: editorStore.timelinePreview.timelineChannel)
         self.mediaSession = mediaSession
         self.playbackController = playbackController
@@ -838,7 +915,8 @@ struct EditorTimelineView: View {
         self.layout = layout
         self.onPreferredHeightChange = onPreferredHeightChange
         _visibleTracks = visibleTracks
-        _selectedPrimarySegmentIDs = selectedPrimarySegmentIDs
+        self.canUndo = canUndo
+        self.canRedo = canRedo
         self.clipClipboard = clipClipboard
         self.onError = onError
         _timelineZoom = State(
@@ -909,7 +987,7 @@ struct EditorTimelineView: View {
 
     var selectedZoomID: UUID? {
         get {
-            guard case let .zoom(id) = editorStore.selection else { return nil }
+            guard case let .zoom(id) = editorStore.timelineFocus.zoom else { return nil }
             return id
         }
         nonmutating set {
@@ -918,17 +996,16 @@ struct EditorTimelineView: View {
     }
 
     var selectedPrimarySegmentID: UUID? {
-        EditorTimelineSelectionPresentation.primarySegmentID(from: editorStore.selection)
+        editorStore.timelineFocus.primaryID
     }
 
     var selectedScreenMotionID: UUID? {
-        guard case let .screenMotion(id) = editorStore.selection else { return nil }
+        guard case let .screenMotion(id) = editorStore.timelineFocus.screenMotion else { return nil }
         return id
     }
 
     var selectedCameraMotionID: UUID? {
-        guard case let .cameraMotion(id) = editorStore.selection else { return nil }
-        return id
+        editorStore.timelineFocus.cameraMotionID
     }
 
     /// One activation path for mouse, keyboard and accessibility. Timed clips
@@ -936,13 +1013,19 @@ struct EditorTimelineView: View {
     /// interval, so an intentional frame inside the clip is never disturbed.
     func activateTimelineSelection(_ selection: EditorSelection,
                                    extendingWith modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags) {
+        // A pending mouse-up can outlive the clip hit on mouse-down.
+        guard EditorTimelineSelectionPresentation.reconcilingSelection(
+            selection, in: editorStore.project.timeline
+        ) == selection else { return }
+        editorStore.claimTimelineKeyboardFocus()
         primaryTrimDraft = nil
         primaryRetimeDraft = nil
         // Use the modifiers from the press, before any selection/drag edit.
         if modifiers.contains(.shift) || modifiers.contains(.command), Self.isGroupSelectable(selection) {
-            toggleInMultiSelection(selection)
+            toggleInMultiSelection(selection, modifiers: modifiers)
             return
         }
+        rangeAnchor = selection
         multiSelection = []
         selectedPrimarySegmentIDs = []
         editorStore.selection = selection
@@ -955,27 +1038,16 @@ struct EditorTimelineView: View {
         playbackController.seek(to: revealTime, pausing: true)
     }
 
-    var showsScreenMotionTimeline: Bool {
-        visibleTracks.contains(.screenMotion)
-    }
-
-    var showsCameraMotionTimeline: Bool {
-        visibleTracks.contains(.cameraMotion)
-    }
-
-    var showsZoomTimeline: Bool { visibleTracks.contains(.zoom) }
+    var showsScreenMotionTimeline: Bool { visibleTracks.contains(.screenMotion) && !motionGroupFolded }
+    var showsCameraMotionTimeline: Bool { visibleTracks.contains(.cameraMotion) && !motionGroupFolded }
+    var showsZoomTimeline: Bool { visibleTracks.contains(.zoom) && !motionGroupFolded }
 
     var showsOverlayTimeline: Bool {
         !visibleTracks.intersection(.overlays).isEmpty
     }
 
-    var showsSystemWaveform: Bool {
-        mediaSession.prepared?.payload.inventoriesBySource.values.contains { $0.source.hasAudio } == true
-    }
-
-    var showsMicrophoneWaveform: Bool {
-        mediaSession.prepared?.payload.inventoriesBySource.values.contains { $0.microphone.hasAudio } == true
-    }
+    var showsSystemWaveform: Bool { mediaSession.hasSystemAudio }
+    var showsMicrophoneWaveform: Bool { mediaSession.hasMicrophoneAudio }
 
     var showsClipWaveforms: Bool {
         showsSystemWaveform || showsMicrophoneWaveform || !insertedWaveforms.isEmpty
@@ -1014,19 +1086,46 @@ struct EditorTimelineView: View {
         Int((cameraSyncAdjustmentStep * 1_000).rounded())
     }
 
+    private func handleTimelineSelection(_ selection: EditorSelection?) {
+        if selectedCameraSyncAnchorID != nil {
+            dismissCameraSyncSelection()
+        }
+        // Selecting something outside the group (e.g. on the canvas)
+        // ends the group selection.
+        let modifiers = NSEvent.modifierFlags
+        if !multiSelection.isEmpty, !marqueeModel.isActive,
+           !modifiers.contains(.shift), !modifiers.contains(.command) {
+            let kept: Bool = switch selection {
+            case let .primarySegment(id)?: selectedPrimarySegmentIDs.contains(id)
+            case let item?: multiSelection.contains(item)
+            case nil: false
+            }
+            if !kept { multiSelection = [] }
+        }
+        guard case let .primarySegment(id) = selection,
+              primaryTrimDraft?.segmentID == id
+                || primaryRetimeDraft?.segmentID == id else {
+            if primaryTrimDraft != nil { primaryTrimDraft = nil }
+            if primaryRetimeDraft != nil { primaryRetimeDraft = nil }
+            return
+        }
+    }
+
     var body: some View {
         let duration = max(timelineDuration, 0.001)
         return EditorTimelineColumnLayout(labelWidth: timelineLabelWidth) { presentedLabelWidth in
         VStack(spacing: 0) {
-            timelineControls()
+            // Split/delete use selection, unlike the scroll document below.
+            EditorTimelineLaneContent { timelineControls() }
             EditorFadingHairline(opacity: 0.08)
                 .frame(height: timelineDividerHeight, alignment: .center)
             GeometryReader { geometry in
                 let viewportWidth = max(geometry.size.width - presentedLabelWidth, 1)
-                let contentWidth = viewportWidth * CGFloat(timelineZoom)
+                let contentWidth = TimelineAxis.mediaWidth(viewportWidth) * CGFloat(timelineZoom)
                 // Freeze timeline canvas width during animated window zoom /
                 // workspace reflow so 50+ subtitles and clips don't re-layout
-                // on every intermediate animation tick.
+                // on every intermediate animation tick. Pointer input uses that
+                // same displayed width and stays live throughout the reflow.
                 let renderedContentWidth = (isLayoutTransitioning && timelineContentWidth > 1)
                     ? timelineContentWidth : contentWidth
 
@@ -1037,8 +1136,9 @@ struct EditorTimelineView: View {
 
                     NativeEditorTimelineScrollView(
                         playbackController: playbackController,
-                        documentWidth: renderedContentWidth,
+                        documentWidth: TimelineAxis.documentWidth(renderedContentWidth),
                         mediaContentWidth: renderedContentWidth,
+                        duration: duration,
                         documentHeight: timelineDocumentHeight,
                         onResolve: { resolved in
                             guard timelineScrollView !== resolved else { return }
@@ -1049,7 +1149,6 @@ struct EditorTimelineView: View {
                             width: renderedContentWidth,
                             duration: duration
                         )
-                        .allowsHitTesting(!isLayoutTransitioning)
                     )
                     .onContinuousHover(coordinateSpace: .local) { phase in
                         if case .ended = phase {
@@ -1058,20 +1157,45 @@ struct EditorTimelineView: View {
                     }
                 }
                 .frame(height: timelineDocumentHeight, alignment: .top)
-                .background { timelineRowGrid(labelWidth: presentedLabelWidth) }
+                .background { timelineRowGrid(labelWidth: presentedLabelWidth).allowsHitTesting(false) }
+                .frame(minHeight: geometry.size.height, alignment: .top)
                 .background { Color.clear.contentShape(Rectangle()).onTapGesture { clearTimelineSelection() } }
                 .overlay(alignment: .topLeading) {
-                    NativeTimelinePlayheadView(
-                        playbackController: playbackController,
-                        duration: duration,
-                        part: .knob,
-                        scrollView: timelineScrollView,
-                        leadingInset: presentedLabelWidth,
-                        documentWidth: renderedContentWidth,
-                        isEmphasized: gestureOwnership.activeIntent == .scrub
-                    )
+                    EditorTimelineLaneContent {
+                        NativeTimelinePlayheadView(
+                            playbackController: playbackController,
+                            duration: duration,
+                            scrollView: timelineScrollView,
+                            leadingInset: presentedLabelWidth,
+                            documentWidth: renderedContentWidth,
+                            isEmphasized: gestureOwnership.activeIntent == .scrub
+                        )
+                    }
                     .frame(height: timelineCanvasHeight)
                     .allowsHitTesting(false)
+                }
+                .overlay(alignment: .topLeading) {
+                    TimelineInteractionSurface(motion: interactionMotion, scroll: timelineScrollView, rulerHeight: timelineRulerHeight)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: timelineCanvasHeight)
+                        .padding(.leading, presentedLabelWidth)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .overlay(alignment: .topLeading) {
+                    EditorTimelineLaneContent {
+                        AgentTimelineSurface(
+                            activity: editorStore.agentTimelineActivity,
+                            scrollView: timelineScrollView,
+                            suspended: !editorIsActive || gestureOwnership.activeIntent != nil
+                                || timelineMediaDragActive || draggedPrimarySegmentID != nil
+                        ) { agentTimelineLayout(duration: duration, width: renderedContentWidth) }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: timelineCanvasHeight)
+                    .padding(.leading, presentedLabelWidth)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
                 }
                 .onAppear { timelineContentWidth = contentWidth }
@@ -1086,28 +1210,25 @@ struct EditorTimelineView: View {
                 }
             }
             .frame(height: timelineViewportHeight)
+            .background(EditorTheme.chrome(0.018))
             HStack(spacing: 0) {
-                Color.clear.frame(width: presentedLabelWidth)
-                // A neutral navigator, only while zoomed in. At full view the
-                // whole timeline is already visible, so the bar (and its old
-                // coloured effect markers) was just noise along the bottom.
+                timelineOverviewReadout.frame(width: presentedLabelWidth)
                 NativeTimelineOverviewView(
                     scrollView: timelineScrollView,
                     playbackController: playbackController,
                     duration: duration,
-                    contentWidth: timelineContentWidth > 1 ? timelineContentWidth : nil
+                    contentWidth: timelineContentWidth > 1 ? timelineContentWidth : nil,
+                    markers: derivedPresentationCache.overviewMarkers(for: editorStore, segments: timelineMap?.segments ?? [],
+                                                                     duration: duration),
+                    resize: resizeTimelineOverview
                 )
-                .opacity(timelineZoom > 1.01 ? 1 : 0)
-                .allowsHitTesting(timelineZoom > 1.01)
-                .animation(.easeOut(duration: 0.2), value: timelineZoom > 1.01)
-                .accessibilityHidden(timelineZoom <= 1.01)
                 .accessibilityLabel("时间线总览")
-                .accessibilityValue(
-                    String(format: appLocalized("当前缩放 %@ 倍；拖动可定位"), String(format: "%.1f", timelineZoom))
-                )
-                .help("拖动总览快速定位播放头和当前可视范围")
+                .accessibilityValue(String(format: appLocalized("当前缩放 %@ 倍"), String(format: "%.1f", timelineZoom)))
+                .help(appLocalized("拖动中间平移，拖动两端缩放，双击全览，按住 ⌥ 拖动定位播放头"))
             }
             .frame(height: timelineOverviewHeight)
+            .overlay(alignment: .top) { Rectangle().fill(EditorTheme.chrome(0.065)).frame(height: 0.5) }
+            .background { Color.clear.contentShape(Rectangle()).onTapGesture { clearTimelineSelection() } }
 
         }
         }
@@ -1133,31 +1254,25 @@ struct EditorTimelineView: View {
             recoverAbandonedTimelineGesture()
             // 媒体重建会置换传输层与输出端点，悬浮预览的所指时刻随之失效。
             playbackController.endHoverPreview()
-            let reconciledSelection = EditorTimelineSelectionPresentation.reconcilingPrimarySelection(
-                editorStore.selection,
-                sourceSequence: editorStore.project.timeline.sourceSequence
+            let reconciledSelection = EditorTimelineSelectionPresentation.reconcilingSelection(
+                editorStore.selection, in: editorStore.project.timeline
             )
             if reconciledSelection != editorStore.selection {
                 editorStore.selection = reconciledSelection
             }
-            switch editorStore.selection {
-            case let .screenMotion(id)
-                where !editorStore.project.timeline.screenMotionClips.contains(where: { $0.id == id }):
-                editorStore.selection = .screenMotionTrack
-            case let .cameraMotion(id)
-                where !editorStore.project.timeline.cameraMotionClips.contains(where: { $0.id == id }):
-                editorStore.selection = .camera
-            case let .zoom(id)
-                where !editorStore.project.zoomAnimations.contains(where: { $0.id == id }):
-                editorStore.selection = .zoomTrack
-            case let .mosaic(id)
-                where !editorStore.project.timeline.mosaicClips.contains(where: { $0.id == id }):
-                editorStore.selection = .canvas
-            case let .sticker(id)
-                where !editorStore.project.timeline.stickerClips.contains(where: { $0.id == id }):
-                editorStore.selection = .canvas
-            default:
-                break
+            let timeline = editorStore.project.timeline
+            if let rangeAnchor,
+               EditorTimelineSelectionPresentation.reconcilingSelection(rangeAnchor, in: timeline) != rangeAnchor {
+                self.rangeAnchor = nil
+            }
+            if let hoveredOverlaySelection,
+               EditorTimelineSelectionPresentation.reconcilingSelection(hoveredOverlaySelection, in: timeline) != hoveredOverlaySelection {
+                self.hoveredOverlaySelection = nil
+            }
+            if let hoveredPrimarySegmentID,
+               EditorTimelineSelectionPresentation.reconcilingSelection(.primarySegment(hoveredPrimarySegmentID), in: timeline)
+                != .primarySegment(hoveredPrimarySegmentID) {
+                self.hoveredPrimarySegmentID = nil
             }
             if let hoveredZoomID,
                !editorStore.project.zoomAnimations.contains(where: { $0.id == hoveredZoomID }) {
@@ -1178,32 +1293,15 @@ struct EditorTimelineView: View {
                 if !stillExists { self.hoveredMotionClip = nil }
             }
         }
-        .onChange(of: editorStore.interaction?.id) { _, id in
-            if let owned = timelineInteractionID, owned != id { cancelActiveTimelineGesture() }
-        }
-        .onChange(of: editorStore.selection) { _, selection in
-            if selectedCameraSyncAnchorID != nil {
-                dismissCameraSyncSelection()
-            }
-            // Selecting something outside the group (e.g. on the canvas)
-            // ends the group selection.
-            let modifiers = NSEvent.modifierFlags
-            if !multiSelection.isEmpty, !marqueeModel.isActive,
-               !modifiers.contains(.shift), !modifiers.contains(.command) {
-                let kept: Bool = switch selection {
-                case let .primarySegment(id)?: selectedPrimarySegmentIDs.contains(id)
-                case let item?: multiSelection.contains(item)
-                case nil: false
+        .background {
+            EditorTimelineLaneContent {
+                Color.clear.onChange(of: editorStore.interaction?.id) { _, id in
+                    if let owned = timelineInteractionID, owned != id { cancelActiveTimelineGesture() }
                 }
-                if !kept { multiSelection = [] }
             }
-            guard case let .primarySegment(id) = selection,
-                  primaryTrimDraft?.segmentID == id
-                    || primaryRetimeDraft?.segmentID == id else {
-                primaryTrimDraft = nil
-                primaryRetimeDraft = nil
-                return
-            }
+        }
+        .background {
+            EditorSelectionObserver(store: editorStore, changed: handleTimelineSelection)
         }
         // The inspector's multi-select page ("3 个柔化") reads the group.
         // Defer publishing onto `editorStore.groupSelection` until marquee ends
@@ -1211,6 +1309,12 @@ struct EditorTimelineView: View {
         .onChange(of: multiSelection, initial: true) { _, group in
             guard !marqueeModel.isActive else { return }
             if editorStore.groupSelection != group { editorStore.groupSelection = group }
+        }
+        .onChange(of: selectedCameraSyncAnchorID) { old, new in
+            if old != nil, new == nil {
+                cameraSyncAnchorDrag = nil
+                playbackController.cancelCameraSyncAudition()
+            }
         }
         .onChange(of: cameraSyncAnchors) { _, anchors in
             guard let selectedCameraSyncAnchorID,
@@ -1265,7 +1369,10 @@ struct EditorTimelineView: View {
         .task(id: audioWaveformSourceKey) {
             await loadAudioWaveforms()
         }
-        .task(id: insertedAudioPaths) {
+        .task(id: mediaRequest) {
+            await refreshTimelineFiles()
+        }
+        .task(id: timelineFiles?.insertedAudio) {
             await loadInsertedWaveforms()
         }
         .task(id: usesWaveformClips) {
@@ -1277,6 +1384,8 @@ struct EditorTimelineView: View {
             visualTransferTask?.cancel()
             clipPasteTask?.cancel()
             editorStore.groupSelection = []
+            multiSelection = []
+            selectedCameraSyncAnchorID = nil
             UserDefaults.standard.set(usesWaveformClips, forKey: "cn.laogou.dogsc.editor.waveform-clips")
             persistTimelineZoomImmediately()
             cancelActiveTimelineGesture()

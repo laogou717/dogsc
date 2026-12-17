@@ -202,7 +202,7 @@ struct MotionElementPlacement: Equatable {
 /// centre lines), drag from empty space on a full-screen motion is a
 /// marquee, arrows nudge, Delete hides, Esc clears.
 struct MotionElementEditingLayer: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @ObservedObject var editor: MotionElementEditor
     let placement: MotionElementPlacement
     let canvasSize: CGSize
@@ -375,12 +375,12 @@ struct MotionElementEditingLayer: View {
                 if let box = marquee {
                     marquee = nil
                     let hits = Set(elements.filter { box.intersects(self.box($0)) }.map(\.id))
-                    editor.selected = NSEvent.modifierFlags.contains(.shift) ? editor.selected.union(hits) : hits
+                    editor.selected = !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty ? editor.selected.union(hits) : hits
                     return
                 }
                 guard let id = pressed else {
                     // A click on empty space: the clip itself, no element.
-                    if !NSEvent.modifierFlags.contains(.shift) { editor.selected = [] }
+                    if NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty { editor.selected = [] }
                     return
                 }
                 if drag == nil {
@@ -389,8 +389,8 @@ struct MotionElementEditingLayer: View {
                         editor.textEditingElementID = id
                         return
                     }
-                    // ⇧-click on an element that was already selected takes it out.
-                    if NSEvent.modifierFlags.contains(.shift), pressedSelected, editor.selected.count > 1 {
+                    // ⇧/⌘-click on an element that was already selected takes it out.
+                    if !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty, pressedSelected, editor.selected.count > 1 {
                         editor.selected.remove(id)
                     }
                     return
@@ -424,7 +424,7 @@ struct MotionElementEditingLayer: View {
         pressed = hit(point)
         guard let id = pressed else { return }
         pressedSelected = editor.selected.contains(id)
-        if NSEvent.modifierFlags.contains(.shift) {
+        if !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty {
             editor.selected.insert(id)
         } else if !pressedSelected {
             editor.selected = [id]
@@ -513,11 +513,12 @@ struct MotionElementEditingLayer: View {
 /// name (click selects, a hidden one can be shown again), the text of the
 /// selected element, and restore.
 struct MotionElementInspector: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @ObservedObject var editor: MotionElementEditor
     let target: MotionElementTarget
     @State private var rowHovered: String?
     @State private var dropRow: String?
+    @State private var selectionAnchor: String?
 
     private var edits: [String: MotionElementEdit] { editorStore.project.timeline.motionElementEdits(target) }
 
@@ -583,9 +584,18 @@ struct MotionElementInspector: View {
     private func elementRow(_ row: Row) -> some View {
         let selected = editor.selected.contains(row.id)
         return Button {
-            if NSEvent.modifierFlags.contains(.shift) {
+            let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+            if flags.contains(.shift),
+               let start = selectionAnchor.flatMap({ editor.selected.contains($0) ? $0 : nil })
+                   ?? rows.first(where: { editor.selected.contains($0.id) })?.id,
+               let span = EditorRangeSelection.span(from: start, through: row.id, in: rows.map(\.id)) {
+                selectionAnchor = start
+                editor.selected = flags.contains(.command) ? editor.selected.union(span) : span
+            } else if flags.contains(.command) {
                 if selected { editor.selected.remove(row.id) } else { editor.selected.insert(row.id) }
+                selectionAnchor = selected ? nil : row.id
             } else {
+                selectionAnchor = row.id
                 editor.selected = [row.id]
             }
         } label: {
@@ -677,7 +687,7 @@ enum MotionElementImages {
 /// Everything about one element: its text and text colour, its fill, its
 /// picture (drop a file or choose one) and its size.
 private struct MotionElementDetail: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let target: MotionElementTarget
     let element: MotionElement
     let edit: MotionElementEdit
@@ -875,7 +885,7 @@ private struct MotionElementSlider: View {
 
 /// Several elements selected: one size for all of them.
 private struct MotionElementGroupSize: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let target: MotionElementTarget
     let ids: Set<String>
 

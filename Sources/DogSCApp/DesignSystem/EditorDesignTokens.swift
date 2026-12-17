@@ -185,10 +185,8 @@ enum EditorInterfaceHeight {
 
 // MARK: - Product Motion
 
-/// The editor has four motions. Everything else is instant: drags, hover
-/// follow, the playhead, timeline zoom and canvas resizing never animate.
-/// The legacy names below all resolve to one of the four so every call site
-/// shares the same feel.
+/// Shared defaults for editor feedback. Direct manipulation tracks input
+/// without waiting for a presentation animation to settle.
 public enum SpringMotion {
     static var reducesMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -206,38 +204,24 @@ public enum SpringMotion {
     public static var standard: Animation? {
         reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.14)
     }
-    /// Panels and popovers arriving.
-    public static var emphasis: Animation? {
-        reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.16)
-    }
     /// Continuous export progress is visual only and follows the latest sample.
     static var progress: Animation? { reducesMotion ? nil : .linear(duration: 0.16) }
     /// Inspector navigation. Keep geometry monotonic during quick reversals.
     public static var panel: Animation? {
         reducesMotion ? nil : .timingCurve(0.22, 0.72, 0.12, 1, duration: 0.175)
     }
-    /// The canvas changing shape (ratio, orientation): one decelerating
-    /// 220 ms curve with no overshoot. The stage samples `canvasMorphCurve`
-    /// itself, frame by frame; SwiftUI chrome that moves with it (the
-    /// orientation thumb, the preset list) uses `canvasMorph` so both land
-    /// together.
+    /// The workspace samples this curve directly when changing aspect ratio.
     static let canvasMorphDuration: TimeInterval = 0.22
     static let canvasMorphCurve = UnitCurve.bezier(
         startControlPoint: UnitPoint(x: 0.2, y: 0),
         endControlPoint: UnitPoint(x: 0, y: 1)
     )
-    public static var canvasMorph: Animation? {
-        reducesMotion ? nil : .timingCurve(0.2, 0, 0, 1, duration: canvasMorphDuration)
-    }
     /// Content and notices fading in.
     public static var fade: Animation? {
         reducesMotion ? nil : .easeOut(duration: 0.10)
     }
 
     public static var interactive: Animation? { snappy }
-    public static var fluid: Animation? { standard }
-    public static var crossfade: Animation? { fade }
-    public static var gentle: Animation? { emphasis }
     public static var settle: Animation? { standard }
     public static var hover: Animation { micro }
     public static var lift: Animation? { standard }

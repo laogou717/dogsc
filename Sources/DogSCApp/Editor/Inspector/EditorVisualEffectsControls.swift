@@ -48,7 +48,7 @@ private enum ScreenFrameAppearance: Hashable, CaseIterable {
 }
 
 struct EditorScreenFramePicker: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     var target: ScreenAppearanceTarget = .recording(RecordingSource.primaryID)
     var screenImage: NSImage? = nil
     let onError: (String) -> Void
@@ -289,7 +289,7 @@ enum ScreenFrameEditorCommand {
 
 private struct ScreenFrameMetadataField: View {
 
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let target: ScreenAppearanceTarget
     let kind: ScreenFrameMetadataKind
     let onError: (String) -> Void

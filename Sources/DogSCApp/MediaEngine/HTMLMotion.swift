@@ -197,10 +197,38 @@ final class ExportHTMLMotionSession {
 
     func frame(path: String, properties: [String: AnimationPropertyValue], time: Double,
                pixelSize: CGSize, edits: [String: MotionElementEdit]) async -> CIImage? {
+        guard let bitmap = await snapshot(path: path, properties: properties, time: time,
+                                          pixelSize: pixelSize, edits: edits) else { return nil }
+        return HTMLMotionRenderer.fitted(bitmap, to: pixelSize)
+    }
+
+    private let surfaces = MotionPreviewSurfaces()
+
+    func layer(path: String, properties: [String: AnimationPropertyValue], time: Double,
+               pixelSize: CGSize, edits: [String: MotionElementEdit],
+               checkOpacity: Bool, didCapture: () -> Void = {}) async -> (image: CIImage, opaque: Bool, buffer: CVPixelBuffer?)? {
+        guard let bitmap = await snapshot(path: path, properties: properties, time: time,
+                                          pixelSize: pixelSize, edits: edits) else { return nil }
+        didCapture()
+        // Upload the immutable bitmap outside WebKit and the submission queue.
+        // Reuse that same read for the full alpha check, including the edges.
+        let upload = await Task.detached(priority: .userInitiated) { [surfaces] in
+            surfaces.upload(bitmap, checkOpacity: checkOpacity)
+        }.value
+        guard !closed, !Task.isCancelled,
+              let image = HTMLMotionRenderer.fitted(upload?.image ?? CIImage(cgImage: bitmap),
+                                                     to: pixelSize) else { return nil }
+        return (image, upload?.opaque == true, upload?.buffer)
+    }
+
+    private func snapshot(path: String, properties: [String: AnimationPropertyValue], time: Double,
+                          pixelSize: CGSize, edits: [String: MotionElementEdit]) async -> CGImage? {
         guard !closed, !Task.isCancelled else { return nil }
         let renderer = self.renderer ?? HTMLMotionRenderer(tracksFileModifications: false, maxCachedPages: 4)
         self.renderer = renderer
-        return await renderer.frame(path: path, properties: properties, time: time, pixelSize: pixelSize, edits: edits)
+        return await renderer.snapshot(path: path, properties: properties, time: time,
+                                       pixelSize: pixelSize, edits: edits, preview: false,
+                                       allowNativeCanvas: true)
     }
 
     func close() {
@@ -213,7 +241,7 @@ final class ExportHTMLMotionSession {
 /// One off-screen web view per file (kept warm), driven by explicit seeks.
 @MainActor
 final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
-    static let shared = HTMLMotionRenderer(maxCachedPages: 8)
+    static let shared = HTMLMotionRenderer(maxCachedPages: 8, orderedWindows: false)
 
     private final class Page {
         let web: WKWebView
@@ -240,13 +268,18 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
 
     private let tracksFileModifications: Bool
     private let maxCachedPages: Int
+    private let idleSurfaceSource: HTMLMotionRenderer?
+    private let orderedWindows: Bool
     private var waitingForSpace: [CheckedContinuation<Void, Never>] = []
     private var generation: UInt64 = 0
     var cachedPageCount: Int { pages.count }
     private var pages: [String: Page] = [:]
     private var pageAccessOrder: [String] = []
 
-    init(tracksFileModifications: Bool = true, maxCachedPages: Int = 1) {
+    init(tracksFileModifications: Bool = true, maxCachedPages: Int = 1,
+         idleSurfaceSource: HTMLMotionRenderer? = nil, orderedWindows: Bool = true) {
+        self.orderedWindows = orderedWindows
+        self.idleSurfaceSource = idleSurfaceSource
         self.tracksFileModifications = tracksFileModifications
         self.maxCachedPages = max(1, maxCachedPages)
         super.init()
@@ -318,6 +351,20 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
 
     func frame(path: String, properties: [String: AnimationPropertyValue], time: Double, pixelSize: CGSize,
                edits: [String: MotionElementEdit] = [:]) async -> CIImage? {
+        guard let bitmap = await snapshot(path: path, properties: properties, time: time, pixelSize: pixelSize,
+                                          edits: edits, preview: false) else { return nil }
+        return Self.fitted(bitmap, to: pixelSize)
+    }
+
+    func snapshot(path: String, properties: [String: AnimationPropertyValue], time: Double, pixelSize: CGSize,
+                  edits: [String: MotionElementEdit], preview: Bool, allowNativeCanvas: Bool = false) async -> CGImage? {
+        await capture(path: path, properties: properties, time: time, pixelSize: pixelSize,
+                      edits: edits, preview: preview, allowBands: false, allowNativeCanvas: allowNativeCanvas)?.bitmap
+    }
+
+    func capture(path: String, properties: [String: AnimationPropertyValue], time: Double, pixelSize: CGSize,
+                 edits: [String: MotionElementEdit], preview: Bool, allowBands: Bool,
+                 reference: HTMLMotionReference? = nil, allowNativeCanvas: Bool = false) async -> HTMLMotionCapture? {
         guard let page = await page(for: path, viewport: Self.viewport(for: pixelSize)) else { return nil }
         // One frame at a time per page: seek and snapshot must not interleave.
         await acquire(page)
@@ -336,30 +383,133 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         }
         merged.merge(properties) { _, user in user }
         await prepare(page, merged: merged, edits: edits)
-        do { _ = try await page.web.callAsyncJavaScript("""
+        let nativeWidth: CGFloat
+        let bandEligible = preview && allowBands && pixelSize.width * pixelSize.height >= 1_920 * 1_080
+            && pixelSize.width.rounded() == pixelSize.width && pixelSize.height.rounded() == pixelSize.height
+            && pixelSize.width * page.viewport.height == pixelSize.height * page.viewport.width
+        // Only bypass WebKit upscaling for a 1:1 raster filling the exact viewport.
+        // No preview tiling, cached frame or partial redraw is used for export.
+        let canUseCanvas = allowNativeCanvas && pixelSize.width > page.viewport.width
+            && pixelSize.width * page.viewport.height == pixelSize.height * page.viewport.width
+        let viewport = CGRect(origin: .zero, size: page.viewport)
+        var region = viewport
+        var layout: HTMLMotionLayout?
+        var base: HTMLMotionReference?
+        do {
+            let value = try await page.web.callAsyncJavaScript("""
             const ms = t * 1000;
             if (window.dogsc && typeof window.dogsc.seek === 'function') { await window.dogsc.seek(t); }
             for (const a of document.getAnimations()) { a.pause(); a.currentTime = ms; }
             document.body && document.body.offsetHeight;
-            return 1;
-            """, arguments: ["t": max(time, 0)], contentWorld: .page)
+            if (!(preview || nativeCanvas) || !document.body) return 0;
+            // Only a single, full-viewport bitmap is safe to resample on
+            // the GPU. Text, DOM, CSS effects and mixed pages stay native.
+            const body = document.body, canvas = body.querySelector(':scope > canvas');
+            if (!canvas && checkBand) {
+                // Measure after the seek, in this same IPC. Unknown paint,
+                // effects or a complex tree always use the full viewport.
+                try {
+                    \(HTMLMotionLayout.measurePreviewPaint)
+                } catch { return 0; }
+            }
+            if (!canvas || canvas.width < 2 || canvas.height < 2) return 0;
+            for (const n of body.childNodes) {
+                if (n === canvas || n.nodeType === 8 || n.nodeType === 3 && !n.textContent.trim()) continue;
+                if (n.nodeName !== 'SCRIPT' && n.nodeName !== 'STYLE') return 0;
+            }
+            const r = canvas.getBoundingClientRect();
+            if (r.left !== 0 || r.top !== 0 || r.width !== innerWidth || r.height !== innerHeight) return 0;
+            if (nativeCanvas && (canvas.width !== innerWidth || canvas.height !== innerHeight ||
+                body.shadowRoot || document.documentElement.childElementCount !== 2 ||
+                document.getAnimations().length || document.querySelector('iframe,video,svg'))) return 0;
+            for (const node of [canvas, body, document.documentElement]) {
+                const s = getComputedStyle(node);
+                if (nativeCanvas && (s.opacity !== '1' || s.mixBlendMode !== 'normal' ||
+                    s.outlineStyle !== 'none' || s.translate !== 'none' || s.rotate !== 'none' ||
+                    s.scale !== 'none' || s.backdropFilter !== 'none' || s.visibility !== 'visible' ||
+                    s.backgroundColor !== 'rgba(0, 0, 0, 0)' || s.overflow === 'scroll')) return 0;
+                if (s.filter !== 'none' || s.transform !== 'none' || s.backgroundImage !== 'none' ||
+                    s.boxShadow !== 'none' || s.clipPath !== 'none' || s.maskImage !== 'none' ||
+                    s.borderWidth !== '0px' || s.padding !== '0px' || s.borderRadius !== '0px' ||
+                    s.imageRendering !== 'auto' || getComputedStyle(node,'::before').content !== 'none' ||
+                    getComputedStyle(node,'::after').content !== 'none') return 0;
+            }
+            return Math.max(canvas.width, Math.ceil(canvas.height * innerWidth / innerHeight));
+            """, arguments: ["t": max(time, 0), "preview": preview, "nativeCanvas": canUseCanvas, "checkBand": bandEligible], contentWorld: .page)
+            let requestedWidth = CGFloat((value as? NSNumber)?.doubleValue ?? 0)
+            nativeWidth = preview || (canUseCanvas && requestedWidth == viewport.width) ? requestedWidth : 0
+            if bandEligible, let bounds = value as? [NSNumber] {
+                if bounds.isEmpty { return HTMLMotionCapture(bitmap: nil) }
+                if bounds.count == 2 {
+                    let band = CGRect(x: 0, y: bounds[0].doubleValue, width: viewport.width,
+                                      height: bounds[1].doubleValue - bounds[0].doubleValue)
+                    region = HTMLMotionLayout.alignedRegion(band, viewport: page.viewport, output: pixelSize) ?? viewport
+                }
+            } else if bandEligible, pixelSize.width * pixelSize.height <= 16 * 1_024 * 1_024,
+                      let current = HTMLMotionLayout(value, modified: page.modified),
+                      !current.hasVectors || pixelSize.width >= 2 * viewport.width {
+                layout = current
+                if let reference, reference.image.extent.size == pixelSize,
+                   let dirty = current.changes(from: reference.layout, viewport: page.viewport) {
+                    if dirty.isEmpty { return HTMLMotionCapture(bitmap: nil, reference: reference) }
+                    if let partial = HTMLMotionLayout.alignedRegion(dirty, viewport: page.viewport, output: pixelSize) {
+                        region = partial
+                        base = reference
+                    }
+                }
+            }
         } catch { return nil }
         let config = WKSnapshotConfiguration()
-        config.rect = CGRect(origin: .zero, size: page.viewport)
+        config.rect = region
         // snapshotWidth is in points; WebKit renders at the screen's scale,
         // so ask for exactly the pixels needed (vector text stays sharp).
         let backing = page.window.backingScaleFactor
-        config.snapshotWidth = NSNumber(value: Double(max(pixelSize.width, 2) / max(backing, 1)))
+        // Upscaling a 1920px canvas to a 3K/5K NSImage would add a large
+        // per-frame WebKit readback with no extra source detail. Keep its
+        // original pixels; the existing CI transform maps them into the
+        // exact requested rectangle. Mixed and vector pages stay at output resolution.
+        let width = nativeWidth >= 2 ? min(nativeWidth, pixelSize.width) : pixelSize.width
+        config.snapshotWidth = NSNumber(value: Double(max(width, 2) / max(backing, 1)))
         config.afterScreenUpdates = true
-        guard let image = try? await page.web.takeSnapshot(configuration: config) else { return nil }
-        // NSImage.cgImage may redraw/color-convert the entire snapshot rather
-        // than return its backing pixels. Profiling found that conversion
-        // consuming most of the main thread during HTML playback. Transfer
-        // this one-use image exclusively to a worker; WebKit stays on main.
+        if region != viewport {
+            let scale = pixelSize.width / viewport.width
+            let pixels = region.applying(CGAffineTransform(scaleX: scale, y: scale))
+            config.snapshotWidth = NSNumber(value: Double(pixels.width.rounded() / max(backing, 1)))
+            if let bitmap = await readPixels(page, config), bitmap.width == Int(pixels.width.rounded()),
+               bitmap.height == Int(pixels.height.rounded()) {
+                return HTMLMotionCapture(bitmap: bitmap, originY: Int((pixelSize.height - pixels.maxY).rounded()),
+                                         originX: Int(pixels.minX.rounded()), layout: layout, reference: base)
+            }
+            // A scale change while painting must not shift the replacement.
+            config.rect = viewport
+            config.snapshotWidth = NSNumber(value: Double(width / max(backing, 1)))
+        }
+        if !preview && width < pixelSize.width {
+            if let bitmap = await readPixels(page, config),
+               bitmap.width == Int(viewport.width), bitmap.height == Int(viewport.height) {
+                return HTMLMotionCapture(bitmap: bitmap)
+            }
+            // Backing scale changed or WebKit rounded one axis. Retry at full resolution.
+            guard !Task.isCancelled else { return nil }
+            config.snapshotWidth = NSNumber(value: Double(pixelSize.width / max(page.window.backingScaleFactor, 1)))
+        }
+        guard let bitmap = await readPixels(page, config) else { return nil }
+        return HTMLMotionCapture(bitmap: bitmap, layout: layout)
+    }
+
+    private func readPixels(_ page: Page, _ config: WKSnapshotConfiguration) async -> CGImage? {
+        guard !Task.isCancelled, let image = try? await page.web.takeSnapshot(configuration: config) else { return nil }
+        // Transfer the one-use NSImage to a worker. WebKit stays on main.
         let pixels = HTMLMotionSnapshotPixels(image: image)
-        guard let ci = await Task.detached(priority: .userInitiated, operation: {
-            pixels.image()
-        }).value, !Task.isCancelled else { return nil }
+        let bitmap = await Task.detached(priority: .userInitiated) { pixels.image() }.value
+        return Task.isCancelled ? nil : bitmap
+    }
+
+    nonisolated static func fitted(_ bitmap: CGImage, to pixelSize: CGSize) -> CIImage? {
+        fitted(CIImage(cgImage: bitmap), to: pixelSize)
+    }
+
+    nonisolated static func fitted(_ ci: CIImage, to pixelSize: CGSize) -> CIImage? {
         // WebKit rounds the viewport and snapshot to whole pixels independently.
         // Map that raster to the requested rectangle, including its last row.
         let target = CGRect(origin: .zero, size: pixelSize)
@@ -666,6 +816,44 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         if !waitingForSpace.isEmpty { waitingForSpace.removeFirst().resume() }
     }
 
+    /// Starting a WebKit content process registers installed fonts on the
+    /// main thread. Transfer an idle thumbnail surface to the preview instead.
+    /// Never transfer a live frame, navigation, waiter or editor state.
+    private func takeIdleSurface(viewport: CGSize) -> (WKWebView, NSWindow)? {
+        guard waitingForSpace.isEmpty, let key = pageAccessOrder.first(where: { key in
+            guard let page = pages[key] else { return false }
+            return page.loaded && !page.busy && page.reservations == 0 && !page.web.isLoading
+        }), let page = pages.removeValue(forKey: key) else { return nil }
+        pageAccessOrder.removeAll { $0 == key }
+        page.retired = true
+        page.web.navigationDelegate = nil
+        if page.window.isVisible { page.window.orderOut(nil) }
+        configureViewport(page, size: viewport)
+        return (page.web, page.window)
+    }
+
+    private func makeSurface(viewport: CGSize) -> (WKWebView, NSWindow) {
+        let config = WKWebViewConfiguration()
+        config.userContentController.addUserScript(WKUserScript(source: "window.__dogscTimelineControlled = true;",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.suppressesIncrementalRendering = true
+        let web = WKWebView(frame: CGRect(origin: .zero, size: viewport), configuration: config)
+        web.setValue(false, forKey: "drawsBackground")
+        // Attach each web view to a window so WebKit uses the right backing
+        // scale. A preview snapshot does not require an on-screen surface.
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -10_000, y: -10_000), size: viewport),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.ignoresMouseEvents = true
+        window.isReleasedWhenClosed = false
+        window.contentView = web
+        // A preview is explicitly sought and captured, never displayed by
+        // AppKit. Keep the Retina backing window but leave it unordered.
+        if orderedWindows { window.orderBack(nil) }
+        return (web, window)
+    }
+
     private func page(for path: String, viewport: CGSize) async -> Page? {
         let revision = generation
         let url = URL(fileURLWithPath: path)
@@ -705,32 +893,19 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
             notifySpaceAvailable()
             return nil
         }
-        let config = WKWebViewConfiguration()
-        config.userContentController.addUserScript(WKUserScript(source: "window.__dogscTimelineControlled = true;",
-            injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        config.suppressesIncrementalRendering = true
-        let web = WKWebView(frame: CGRect(origin: .zero, size: viewport), configuration: config)
-        web.setValue(false, forKey: "drawsBackground")
+        let (web, window) = idleSurfaceSource?.takeIdleSurface(viewport: viewport)
+            ?? makeSurface(viewport: viewport)
         web.navigationDelegate = self
-        // WebKit only paints views that are in a window; this one is far
-        // off screen, transparent and never shown.
-        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -10_000, y: -10_000), size: viewport),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.ignoresMouseEvents = true
-        window.isReleasedWhenClosed = false
-        window.contentView = web
-        window.orderBack(nil)
         let page = Page(web: web, window: window, viewport: viewport, modified: modified)
         page.reservations = 1
         pages[path] = page
         touchPage(path)
         web.loadHTMLString(html, baseURL: url.deletingLastPathComponent())
         // Never wait forever: a page that fails or stalls renders nothing.
-        Task { @MainActor [weak self, weak web] in
+        Task { @MainActor [weak self, weak page] in
             try? await Task.sleep(for: .seconds(8))
-            if let web { self?.markLoaded(web) }
+            guard let page, !page.retired, !page.loaded else { return }
+            self?.navigationFailed(page.web)
         }
         await withCheckedContinuation { page.waiters.append($0) }
         return page.loaded ? page : nil
@@ -745,11 +920,22 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        Task { @MainActor in self.markLoaded(webView) }
+        Task { @MainActor in self.navigationFailed(webView) }
     }
 
     nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        Task { @MainActor in self.markLoaded(webView) }
+        Task { @MainActor in self.navigationFailed(webView) }
+    }
+
+    private func navigationFailed(_ webView: WKWebView) {
+        // A failed replacement navigation must never snapshot the previous
+        // document. Non-preview sessions keep their existing timeout policy.
+        guard idleSurfaceSource != nil else { markLoaded(webView); return }
+        guard let (path, page) = pages.first(where: { $0.value.web === webView }), !page.loaded else { return }
+        pages.removeValue(forKey: path)
+        pageAccessOrder.removeAll { $0 == path }
+        retire(page)
+        notifySpaceAvailable()
     }
 
     private func markLoaded(_ webView: WKWebView) {
@@ -792,7 +978,7 @@ private final class HTMLMotionSnapshotPixels: @unchecked Sendable {
 
     init(image: NSImage) { snapshot = image }
 
-    func image() -> CIImage? {
+    func image() -> CGImage? {
         autoreleasepool {
             // A bitmap representation already has a CGImage. Avoid asking
             // NSImage to redraw it into an ambient window/HDR context.
@@ -800,10 +986,10 @@ private final class HTMLMotionSnapshotPixels: @unchecked Sendable {
             if representations.count == 1,
                let bitmap = representations.first as? NSBitmapImageRep,
                let image = bitmap.cgImage {
-                return CIImage(cgImage: image)
+                return image
             }
             guard let image = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-            return CIImage(cgImage: image)
+            return image
         }
     }
 }

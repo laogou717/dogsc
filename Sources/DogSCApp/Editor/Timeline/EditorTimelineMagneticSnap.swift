@@ -82,9 +82,8 @@ final class EditorTimelineMagneticSnap {
 extension EditorTimelineView {
     private var snapExcludedIDs: Set<UUID> {
         var ids: Set<UUID> = []
-        if let draggedPrimarySegmentID { ids.insert(draggedPrimarySegmentID) }
         switch gestureOwnership.activeIntent {
-        case let .primaryTrim(id, _), let .primaryRetime(id), let .zoomMove(id),
+        case let .primaryMove(id), let .primaryTrim(id, _), let .primaryRetime(id), let .zoomMove(id),
              let .zoomResize(id, _), let .motion(_, id, _), let .overlay(_, id, _):
             ids.insert(id)
         default: break

@@ -357,6 +357,9 @@ enum AppPreferences {
     static let editorTimelineSnappingEnabledKey = "editorTimelineSnappingEnabled"
     /// Defaults for newly created recordings. Existing media keeps its authored timing.
     static let exportDefaultResolutionKey = "export.defaultResolution"
+    static let exportDefaultFrameRateKey = "export.defaultFrameRate"
+    static let exportDefaultCodecKey = "export.defaultCodec"
+    static let exportDefaultQualityKey = "export.defaultQuality"
     static let recordingFrameRateKey = "recording.frameRate"
     static let compactWindowRecordingKey = "recording.compactHEVCWindow"
     static let recordingCameraPreviewVisibleKey = "recording.cameraPreviewVisible"
@@ -666,6 +669,9 @@ struct RecordingDefaults {
     let hidesDock: Bool
     let showsCameraPreview: Bool
     let exportResolution: CanvasResolution?
+    private let exportFrameRate: OutputFrameRate?
+    private let exportCodec: ExportVideoCodec?
+    private let exportQuality: ExportQuality?
 
     init(_ defaults: UserDefaults = .standard) {
         hidesDesktopFiles = defaults.bool(forKey: AppPreferences.recordingHidesDesktopIconsKey)
@@ -673,11 +679,31 @@ struct RecordingDefaults {
         showsCameraPreview = defaults.object(forKey: AppPreferences.recordingCameraPreviewVisibleKey) as? Bool ?? true
         exportResolution = defaults.string(forKey: AppPreferences.exportDefaultResolutionKey)
             .flatMap(CanvasResolution.init(rawValue:))
+        let fps = defaults.integer(forKey: AppPreferences.exportDefaultFrameRateKey)
+        exportFrameRate = OutputFrameRate.exportProductChoices.first { $0.rawValue == fps }
+        exportCodec = defaults.string(forKey: AppPreferences.exportDefaultCodecKey)
+            .flatMap(ExportVideoCodec.init(rawValue:))
+        exportQuality = defaults.string(forKey: AppPreferences.exportDefaultQualityKey)
+            .flatMap(ExportQuality.init(rawValue:))
     }
 
     func applying(to settings: ExportSettings) -> ExportSettings {
         var next = settings
         if let exportResolution { next.resolution = exportResolution }
+        if let exportFrameRate { next.frameRate = exportFrameRate }
+        if let exportCodec { next.videoCodec = exportCodec }
+        if let exportQuality { next.quality = exportQuality }
         return next
+    }
+
+    /// A project-only adjustment must not become the baseline for the next take.
+    var exportSettings: ExportSettings { applying(to: ExportSettings()) }
+
+    static func rememberExport(_ settings: ExportSettings, in defaults: UserDefaults = .standard) {
+        guard OutputFrameRate.exportProductChoices.contains(settings.frameRate) else { return }
+        defaults.set(settings.resolution.rawValue, forKey: AppPreferences.exportDefaultResolutionKey)
+        defaults.set(settings.frameRate.rawValue, forKey: AppPreferences.exportDefaultFrameRateKey)
+        defaults.set((settings.videoCodec ?? .h264).rawValue, forKey: AppPreferences.exportDefaultCodecKey)
+        defaults.set(settings.quality.rawValue, forKey: AppPreferences.exportDefaultQualityKey)
     }
 }

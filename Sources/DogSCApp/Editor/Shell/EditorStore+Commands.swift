@@ -223,21 +223,24 @@ extension EditorStore {
             startTime: safeStart,
             duration: min(wanted, outputDuration - safeStart)
         )
-        var clip = AnimationClip(
-            timing: timing,
-            sourcePath: sourcePath,
-            position: position, width: width ?? (isHTML ? 1 : 0.5),
-            layerIndex: project.timeline.visualLayer(for: timing)
-        )
-        // The marked in point is where the motion starts playing from.
-        clip.soundtrack = try HTMLMotion.placementSound(at: sourcePath, override: sound)
-        clip.cameraSlot = HTMLMotion.cameraSlot(at: sourcePath)
-        clip.timeOffset = max(sourceRange?.lowerBound ?? 0, 0)
+        let clip = try Self.makeAnimationClip(path: sourcePath, timing: timing,
+            layer: project.timeline.visualLayer(for: timing), sourceStart: sourceRange?.lowerBound ?? 0,
+            position: position, width: width ?? (isHTML ? 1 : 0.5), sound: sound)
         var timeline = project.timeline
         timeline.animationClips.append(clip)
         try replaceTimeline(with: timeline, actionName: actionName)
         selection = .animation(clip.id)
         return clip.id
+    }
+
+    static func makeAnimationClip(path: String, timing: OverlayTiming, layer: Int, sourceStart: TimeInterval,
+                                  position: NormalizedPoint = .init(x: 0.5, y: 0.5),
+                                  width: Double = 1, sound: URL? = nil) throws -> AnimationClip {
+        var clip = AnimationClip(timing: timing, sourcePath: path, position: position, width: width, layerIndex: layer)
+        clip.soundtrack = try HTMLMotion.placementSound(at: path, override: sound)
+        clip.cameraSlot = HTMLMotion.cameraSlot(at: path)
+        clip.timeOffset = max(sourceStart, 0)
+        return clip
     }
 
     static func animationStart(_ time: TimeInterval, outputDuration: TimeInterval) -> TimeInterval {
@@ -268,8 +271,11 @@ extension EditorStore {
         default:
             return
         }
-        guard timeline != project.timeline else { return }
-        try replaceTimeline(with: timeline, actionName: actionName)
+        if timeline != project.timeline {
+            try replaceTimeline(with: timeline, actionName: actionName)
+        }
+        // A second deferred delete may find the clip already gone. Clear
+        // only that stale selection, without making another undo entry.
         if EditorTimelineDeleteTarget(selection: selection) == target { selection = .canvas }
     }
 

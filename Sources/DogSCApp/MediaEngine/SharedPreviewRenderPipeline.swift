@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import CoreMedia
 import Metal
 import QuartzCore
 import RecorderCore
@@ -16,7 +17,8 @@ extension SharedPreviewEngine {
         renderCompletion: @escaping @Sendable (Bool) -> Void
     ) -> Bool {
         let timing = job.diagnostics
-        let renderStarted = timing == nil ? 0 : CACurrentMediaTime()
+        let load = job.playbackLoad
+        let renderStarted = timing == nil && load == nil ? 0 : CACurrentMediaTime()
         var didSubmit = false
         defer {
             if let timing, !didSubmit { timing.owner.failed(timing) }
@@ -60,10 +62,15 @@ extension SharedPreviewEngine {
               let commandQueue = self.queueCommandQueue else {
             return false
         }
-        guard let rendered = SharedPreviewFramePipeline.render(
-                  plan: job.plan,
-                  resources: job.resources
-              ) else {
+        let rendered: CIImage
+        let renderSize: CompositionSize
+        if let picture = job.preparedPicture {
+            rendered = CIImage(cvPixelBuffer: picture.buffer)
+            renderSize = CompositionSize(width: rendered.extent.width, height: rendered.extent.height)
+        } else if let image = SharedPreviewFramePipeline.render(plan: job.plan, resources: job.resources) {
+            rendered = image
+            renderSize = job.canvasSize
+        } else {
             return false
         }
         // Track visibility changes resize the monitor while a previous paused
@@ -86,7 +93,7 @@ extension SharedPreviewEngine {
             width: max(job.destinationPixelSize.width, 2),
             height: max(job.destinationPixelSize.height, 2)
         )
-        let scaled = Self.previewDestinationImage(rendered, canvasSize: job.canvasSize,
+        let scaled = Self.previewDestinationImage(rendered, canvasSize: renderSize,
                                                   bounds: displayBounds)
         let graphFinished = timing == nil ? 0 : CACurrentMediaTime()
         // Resolve and validate before encoding. The Swift texture-provider
@@ -98,6 +105,10 @@ extension SharedPreviewEngine {
               drawable.texture.width == expectedTextureWidth,
               drawable.texture.height == expectedTextureHeight else {
             return false
+        }
+        if let load {
+            let shared = job.preparedPicture != nil
+            drawable.addPresentedHandler { load.presented(at: $0.presentedTime, shared: shared) }
         }
         if let observer = onDrawablePresented {
             let time = job.plan.scene.time
@@ -116,6 +127,10 @@ extension SharedPreviewEngine {
         // into one client buffer increases latency and peak memory.
         // A queue-backed context returns after work is queued,
         // so the subsequent presentation buffer is ordered after all CI work.
+        // A change can arrive while Core Image constructs a complex graph.
+        // Recheck just before encoding so a superseded scrub costs no GPU pass.
+        guard (!job.isPausedFrame || job.generation == renderGeneration),
+              job.presentationEpochID == presentationEpochID else { return true }
         let renderTask: CIRenderTask
         do {
             renderTask = try context.startTask(toRender: scaled, from: displayBounds,
@@ -145,15 +160,23 @@ extension SharedPreviewEngine {
                 graphMS: (graphFinished - renderStarted) * 1_000,
                 drawableWaitMS: (drawableAcquired - graphFinished) * 1_000,
                 encodeMS: (encodedAt - drawableAcquired) * 1_000)
+            let clock = playbackSource?.clock
             drawable.addPresentedHandler { drawable in
-                timing.owner.presented(timing, at: drawable.presentedTime)
+                let at = drawable.presentedTime
+                let mediaTime = clock.map { CMSyncConvertTime(CMTime(seconds: at, preferredTimescale: 1_000_000_000),
+                    from: CMClockGetHostTimeClock(), to: $0).seconds }
+                timing.owner.presented(timing, at: at, mediaTime: mediaTime)
             }
-            timing.owner.collectRenderInfo(renderTask, for: timing)
+            timing.owner.collectRenderInfo(renderTask, for: timing, slow: encodedAt - drawableAcquired >= 0.04)
         }
         // A Metal display-link drawable already carries its deadline. The
         // platform forbids timed-present variants for these drawables.
         commandBuffer.present(drawable)
         commandBuffer.addCompletedHandler { completed in
+            if let load {
+                let now = CACurrentMediaTime()
+                load.rendered(at: now, cost: completed.status == .completed ? now - renderStarted : .infinity)
+            }
             if completed.status != .completed, let timing { timing.owner.failed(timing) }
             // Used only to hand editing overlays back to composited content.
             // Actual display diagnostics come from addPresentedHandler above.

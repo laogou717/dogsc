@@ -14,24 +14,45 @@ final class PreparedTimelineAudio {
     let normalized: Bool
     let sources: [AudioSourceKey: Source]
     private let bundle: TimelineCompositionBundle
+    private let mixBundle: TimelineCompositionBundle
     private let peaks: [CMPersistentTrackID: Float]
 
     private init(bundle: TimelineCompositionBundle, composition: AVMutableComposition,
-                 normalized: Bool, sources: [AudioSourceKey: Source], peaks: [CMPersistentTrackID: Float]) {
+                 normalized: Bool, sources: [AudioSourceKey: Source], peaks: [CMPersistentTrackID: Float],
+                 lanes: [[CMPersistentTrackID]]) {
+        let layout = PreviewAudioLayout.compact(composition, bundle: bundle, lanes: lanes)
         self.bundle = bundle
-        self.composition = composition
+        self.mixBundle = layout?.mixBundle ?? bundle
+        self.composition = layout?.composition ?? composition
         self.normalized = normalized
         self.sources = sources
         self.peaks = peaks
     }
 
     static func prepare(_ bundle: TimelineCompositionBundle, normalized: Bool,
-                        reusing previous: PreparedTimelineAudio? = nil, cache: AudioSourceCache = .shared,
+                        forPlayback: Bool = false, reusing previous: PreparedTimelineAudio? = nil, cache: AudioSourceCache = .shared,
                         isolation: isolated (any Actor)? = #isolation) async throws -> PreparedTimelineAudio {
-        guard normalized else {
-            return PreparedTimelineAudio(bundle: bundle, composition: bundle.primaryComposition,
-                normalized: false, sources: [:], peaks: [:])
+        let lanes = forPlayback ? PreviewAudioLayout.sharedLanes(bundle, normalized: normalized) : []
+        if normalized || !lanes.isEmpty {
+            do {
+                return try await prepareSources(bundle, normalized: normalized, lanes: lanes,
+                    reusing: previous, cache: cache)
+            } catch {
+                try Task.checkCancellation()
+                // Decoding for quicker raw playback is optional. A cache or
+                // conversion failure must not prevent opening the project.
+                if normalized { throw error }
+            }
         }
+        return PreparedTimelineAudio(bundle: bundle, composition: bundle.primaryComposition,
+            normalized: false, sources: [:], peaks: [:], lanes: [])
+    }
+
+    private static func prepareSources(_ bundle: TimelineCompositionBundle, normalized: Bool,
+                                       lanes: [[CMPersistentTrackID]], reusing previous: PreparedTimelineAudio?,
+                                       cache: AudioSourceCache, isolation: isolated (any Actor)? = #isolation) async throws -> PreparedTimelineAudio {
+        let shared = Set(lanes.joined())
+        let tracks = bundle.mixedAudioTracks.filter { normalized || shared.contains($0.trackID) }
         let composition = bundle.primaryComposition.mutableCopy() as! AVMutableComposition
         var sources: [AudioSourceKey: Source] = [:]
         var peaks: [CMPersistentTrackID: Float] = [:]
@@ -45,7 +66,7 @@ final class PreparedTimelineAudio {
         var trackKeys: [[AudioSourceKey?]] = []
         var missing: [AudioSourceKey] = []
         var seen = Set<AudioSourceKey>()
-        for original in bundle.mixedAudioTracks {
+        for original in tracks {
             var keys: [AudioSourceKey?] = []
             for segment in original.segments {
                 if segment.isEmpty { keys.append(nil); continue }
@@ -58,7 +79,7 @@ final class PreparedTimelineAudio {
                 }?.key : nil
                 let boosts = original.trackID == microphoneID || detachedVoiceTracks.contains(original.trackID)
                     || (original.trackID == systemID && recordingID.map { !voiceSourceIDs.contains($0) } == true)
-                let key = AudioSourceKey(file: version, trackID: segment.sourceTrackID, boostsLoudness: boosts)
+                let key = AudioSourceKey(file: version, trackID: segment.sourceTrackID, boostsLoudness: normalized && boosts)
                 keys.append(key)
                 if seen.insert(key).inserted {
                     if let existing = previous?.sources[key] { sources[key] = existing }
@@ -85,7 +106,7 @@ final class PreparedTimelineAudio {
                 if next < missing.count { enqueue(missing[next]); next += 1 }
             }
         }
-        for (original, keys) in zip(bundle.mixedAudioTracks, trackKeys) {
+        for (original, keys) in zip(tracks, trackKeys) {
             try Task.checkCancellation()
             if let copy = composition.track(withTrackID: original.trackID) { composition.removeTrack(copy) }
             guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: original.trackID)
@@ -104,8 +125,8 @@ final class PreparedTimelineAudio {
                 }
             }
         }
-        return PreparedTimelineAudio(bundle: bundle, composition: composition, normalized: true,
-            sources: sources, peaks: peaks)
+        return PreparedTimelineAudio(bundle: bundle, composition: composition, normalized: normalized,
+            sources: sources, peaks: peaks, lanes: lanes)
     }
 
     func tracks(includeExternalAudio: Bool = true) -> [AVCompositionTrack] {
@@ -158,7 +179,7 @@ final class PreparedTimelineAudio {
             // it changes only native volume coefficients, never PCM files.
             if maximum > AudioSourceProcessor.ceiling { masterGain = AudioSourceProcessor.ceiling / maximum }
         }
-        return bundle.resolvedAudioMix(audio: audio, overrides: overrides, externalClips: externalClips,
+        return mixBundle.resolvedAudioMix(audio: audio, overrides: overrides, externalClips: externalClips,
             speech: speech, includeExternalAudio: includeExternalAudio, timePitchAlgorithm: .spectral,
             masterGain: masterGain)
     }

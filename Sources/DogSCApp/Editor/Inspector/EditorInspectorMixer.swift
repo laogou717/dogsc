@@ -16,7 +16,7 @@ struct EditorParameterGroup<Content: View>: View {
 /// One audio channel: icon and name, a volume rail with an editable value,
 /// and a mute toggle. Same row grammar as every other parameter.
 struct EditorMixerStrip: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let title: String
     let icon: AppLineIcon.Kind
     let detail: String

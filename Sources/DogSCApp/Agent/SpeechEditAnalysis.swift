@@ -18,6 +18,13 @@ struct SpeechEditAnalysis: Sendable {
         let start: Double
         let end: Double
         let audible: Bool
+        /// Original recording seconds skipped before this clip, if known.
+        /// It may include another take, so this is not measured silence.
+        var skippedBefore: Double? = nil
+        /// Inserted movies use the primary recording's timeline source ID.
+        /// Keep their speech evidence separate without changing that ID.
+        var insertedSourceID: UUID? = nil
+        var speechSourceID: UUID { insertedSourceID ?? sourceID }
     }
 
     struct Boundary: Sendable {
@@ -61,6 +68,7 @@ struct SpeechEditAnalysis: Sendable {
     let acoustics: SpeechAcousticEvidence
     let subtitleAlignment: SpeechSubtitleAlignment
     let repetitions: SpeechRepeatEvidence
+    let takeComparison: SpeechTakeComparison
     let utterances: SpeechUtteranceEvidence
 
     static func analyze(url: URL, language: String, duration: Double, regions: [Region]) async throws -> Self {
@@ -163,7 +171,10 @@ struct SpeechEditAnalysis: Sendable {
         self.repetitions = try SpeechRepeatEvidence(words: words)
         self.utterances = SpeechUtteranceEvidence(words: words, regions: regions)
         self.subtitleAlignment = try SpeechSubtitleAlignment(transcript: transcript,
-            acoustics: SpeechAcousticEvidence(subtitleActivity: activity), regions: regions)
+            acoustics: SpeechAcousticEvidence(subtitleActivity: activity), regions: regions,
+            sourceAcoustics: acoustics)
+        self.takeComparison = try SpeechTakeComparison(units: units, words: words,
+            wording: subtitleAlignment.captionWording, regions: regions)
     }
 
     private static func tokenCut(activity: SpeechActivity, start: Double, end: Double) -> Double? {
@@ -233,7 +244,7 @@ struct SpeechEditAnalysis: Sendable {
             "acoustic": acoustics.description(from: from, to: to, includeWaveform: includeWaveform,
                                               includeIntervals: fineWindow),
             "basis": "Raw recognizer text and independent local 10 ms energy. Low energy can include weak speech; a unit, punctuation, or existing edit does not prove sentence completeness. Timing suggestions are optional, not applied automatically.",
-            "next": "timeline_cut accepts wordRanges [{from,to,start?,end?}], pauseGroups [{id,keep}], pauses [{id,keep}], and exact ranges [{start,end}]. keep is total retained gap seconds across both sides (default \(defaultKeep) s ≈ 2–4 frames; 0 removes the whole interval). Query <=30 s windows for sub-180 ms micro-intervals."
+            "next": "timeline_cut accepts wordRanges [{from,to,start?,end?}], pauseGroups [{id,keep}], pauses [{id,keep}], and exact ranges [{start,end}]. keep is total retained gap seconds across both sides (default \(defaultKeep) s ≈ 2 frames; 0 removes the whole interval). Query <=30 s windows for sub-180 ms micro-intervals."
         ]
         let contextRegions = Set(visible.compactMap { unit in
             regions.firstIndex { words[unit.from].start >= $0.start && words[unit.from].start < $0.end }
@@ -287,20 +298,19 @@ struct SpeechEditAnalysis: Sendable {
 
     /// Inspect the resulting program as well as the original one. Caption
     /// cleanup cannot conceal an audible repeated phrase in this raw evidence.
-    private func joinDescription(from: Double, to: Double, frameRate: Int) -> [[String: Any]] {
+    func joinDescription(from: Double, to: Double, frameRate: Int, compact: Bool = false) -> [[String: Any]] {
         let words = transcript.words
         var result: [[String: Any]] = []
         for (index, region) in regions.enumerated() where index > 0 {
             let previous = regions[index - 1]
             let time = region.start
-            guard time >= from, time <= to else { continue }
+            guard time >= from, compact ? time < to : time <= to else { continue }
             let leftQuiet = acoustics.intervals(from: max(previous.start, time - 1), to: time)
                 .last { $0.region == index - 1 && $0.start < time && abs($0.end - time) <= acoustics.activity.frameDuration * 1.1 }
             let rightQuiet = acoustics.intervals(from: time, to: min(region.end, time + 1))
                 .first { $0.region == index && $0.end > time && abs($0.start - time) <= acoustics.activity.frameDuration * 1.1 }
             let near = words.indices.filter { words[$0].end > time - 1 && words[$0].start < time + 1 }
-            var row: [String: Any] = ["time": Self.round(time), "rightSegmentId": region.segmentID.uuidString,
-                "leftSegmentId": previous.segmentID.uuidString, "rightSourceId": region.sourceID.uuidString]
+            var row: [String: Any] = ["time": Self.round(time)]
             let leftSeconds = leftQuiet.map { time - max($0.start, previous.start) } ?? 0
             let rightSeconds = rightQuiet.map { min($0.end, region.end) - time } ?? 0
             row["leftQuietTail"] = Self.round(leftSeconds)
@@ -314,13 +324,21 @@ struct SpeechEditAnalysis: Sendable {
                     "quietFrames": ((group.quietSeconds * Double(frameRate)) * 10).rounded() / 10,
                     "briefActivitySeconds": Self.round(group.briefActivitySeconds)]
             }
+            row["crossingWords"] = near.filter { words[$0].start < time && words[$0].end > time }
+            if compact {
+                if !previous.audible || !region.audible { row["incompleteAudio"] = true }
+                result.append(row)
+                continue
+            }
+            row["rightSegmentId"] = region.segmentID.uuidString
+            row["leftSegmentId"] = previous.segmentID.uuidString
+            row["rightSourceId"] = region.sourceID.uuidString
             row["leftAcoustic"] = previous.audible
                 ? acoustics.edgeEvidence(at: time, from: previous.start, to: previous.end) : ["measured": false]
             row["rightAcoustic"] = region.audible
                 ? acoustics.edgeEvidence(at: time, from: region.start, to: region.end) : ["measured": false]
             let context = utterances.description(words: words, from: max(0, time - 0.25), to: min(duration, time + 0.25))
             row["contextIds"] = context.compactMap { $0["id"] as? Int }
-            row["crossingWords"] = near.filter { words[$0].start < time && words[$0].end > time }
             row["words"] = near.map { ["i": $0, "s": Self.round(words[$0].start), "e": Self.round(words[$0].end), "t": words[$0].text] as [String: Any] }
             result.append(row)
         }
@@ -328,12 +346,11 @@ struct SpeechEditAnalysis: Sendable {
     }
 
     static func defaultPauseKeep(frameRate: Int) -> Double {
-        min(0.10, max(0.06, 3.0 / Double(max(frameRate, 1))))
+        min(0.08, 2.0 / Double(max(frameRate, 1)))
     }
 
-    /// Resolve the agent's decision without imposing an acoustic veto. Word
-    /// ranges use recognizer times unless the caller supplies precise start/end
-    /// overrides. Evidence never silently expands a requested deletion.
+    /// Resolve the requested times before checking the merged plan for
+    /// clipped words. Never silently expand a requested deletion.
     func resolve(wordRanges rawWords: [[String: Any]], pauses rawPauses: [[String: Any]],
                  pauseGroups rawPauseGroups: [[String: Any]] = [], frameRate: Int = 60) throws -> Resolution {
         let words = transcript.words
@@ -413,7 +430,8 @@ struct SpeechEditAnalysis: Sendable {
     static func isSpoken(_ text: String) -> Bool { text.contains { $0.isLetter || $0.isNumber } }
 
     private static func index(_ value: Any?, count: Int) -> Int? {
-        guard let n = value as? NSNumber, n.doubleValue.isFinite, n.doubleValue >= 0,
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              n.doubleValue.isFinite, n.doubleValue >= 0,
               n.doubleValue < Double(count), n.doubleValue.rounded() == n.doubleValue else { return nil }
         return n.intValue
     }
@@ -434,5 +452,5 @@ struct SpeechEditAnalysis: Sendable {
         return result
     }
 
-    private static func round(_ time: Double) -> Double { (time * 1000).rounded() / 1000 }
+    static func round(_ time: Double) -> Double { (time * 1000).rounded() / 1000 }
 }

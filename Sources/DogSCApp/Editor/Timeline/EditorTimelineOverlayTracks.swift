@@ -1,4 +1,3 @@
-import AVFoundation
 import RecorderCore
 import SwiftUI
 
@@ -50,20 +49,17 @@ extension EditorTimelineView {
     /// by every lane, label and height lookup in a render (previously each
     /// lookup rebuilt and re-sorted every clip, hundreds of times per frame).
     var overlayTimelineClips: [TimelineOverlayClip] {
-        derivedPresentationCache.overlayClips(
-            revision: primaryReorderPreviewTimeline == nil ? editorStore.previewRevision : nil,
-            key: {
-                let timeline = primaryReorderPreviewTimeline ?? editorStore.interactionBaseProject.timeline
-                return .init(mosaics: timeline.mosaicClips, stickers: timeline.stickerClips, animations: timeline.animationClips,
-                             animationAssets: timeline.mediaAssets.filter { $0.kind == .animation },
-                             audio: timeline.audioClips, subtitles: timeline.subtitleCues, videos: timeline.videoClips,
-                             recordingNames: Dictionary(uniqueKeysWithValues: editorStore.interactionBaseProject.additionalSources.map { ($0.id, $0.name) }))
-            },
-            build: { buildOverlayTimelineClips(from: primaryReorderPreviewTimeline ?? editorStore.interactionBaseProject.timeline) }
-        )
+        derivedPresentationCache.overlayClips(for: editorStore, reordering: primaryReorderPreviewTimeline)
     }
 
-    private func buildOverlayTimelineClips(from timeline: ProjectTimeline) -> [TimelineOverlayClip] {
+    func laneRows(_ lane: TimelineLane) -> [EditorTimelineOverlayRow] {
+        derivedPresentationCache.laneRows(lane, for: editorStore, reordering: primaryReorderPreviewTimeline)
+    }
+}
+
+extension EditorTimelineDerivedPresentationCache {
+    func buildOverlayTimelineClips(from timeline: ProjectTimeline, in base: RecorderProject) -> [TimelineOverlayClip] {
+        let names = Dictionary(timeline.mediaAssets.map { ($0.path, $0.displayName) }, uniquingKeysWith: { first, _ in first })
         let mosaics = timeline.mosaicClips.map {
             TimelineOverlayClip(
                 id: $0.id,
@@ -83,11 +79,14 @@ extension EditorTimelineView {
             TimelineOverlayClip(
                 id: sticker.id,
                 timing: sticker.timing,
-                title: orderedStickers.count > 1
+                title: names[sticker.relativePath] ?? (orderedStickers.count > 1
                     ? String(format: appLocalized("贴图 · 层 %lld"), Int64(rank + 1))
-                    : appLocalized("贴图"),
+                    : appLocalized("贴图")),
                 kind: .sticker,
                 layerIndex: sticker.layerIndex,
+                sourcePath: sticker.relativePath,
+                sourceStart: sticker.sourceStart,
+                playbackRate: sticker.playbackRate,
                 layer: sticker.layerIndex
             )
         }
@@ -106,11 +105,13 @@ extension EditorTimelineView {
             TimelineOverlayClip(
                 id: $0.id,
                 timing: $0.timing,
-                title: appLocalized($0.videoOrigin.map { $0.microphone ? "麦克风" : "视频原声" } ?? ($0.kind == .music ? "音乐" : "音效")),
+                title: $0.videoOrigin.map { appLocalized($0.microphone ? "麦克风" : "视频原声") }
+                    ?? names[$0.sourcePath] ?? appLocalized($0.kind == .music ? "音乐" : "音效"),
                 kind: .audio,
                 layerIndex: 20_000,
                 sourcePath: $0.sourcePath,
                 sourceStart: $0.sourceStart,
+                playbackRate: $0.playbackRate,
                 isEffect: $0.kind == .effect,
                 audioLane: $0.lane
             )
@@ -128,10 +129,13 @@ extension EditorTimelineView {
             TimelineOverlayClip(
                 id: $0.id,
                 timing: $0.timing,
-                title: $0.isFreezeFrame ? appLocalized("定格") : ($0.recordingSourceID.map { RecordingSourcePresentation.name($0, in: editorStore.interactionBaseProject) }
-                    ?? URL(fileURLWithPath: $0.sourcePath).deletingPathExtension().lastPathComponent),
+                title: $0.isFreezeFrame ? appLocalized("定格") : ($0.recordingSourceID.map { RecordingSourcePresentation.name($0, in: base) }
+                    ?? names[$0.sourcePath] ?? URL(fileURLWithPath: $0.sourcePath).deletingPathExtension().lastPathComponent),
                 kind: .video,
                 layerIndex: -2,
+                sourcePath: $0.sourcePath,
+                sourceStart: $0.sourceStart,
+                playbackRate: $0.playbackRate,
                 layer: $0.layerIndex
             )
         }
@@ -146,17 +150,8 @@ extension EditorTimelineView {
         }
     }
 
-    /// Greedy interval packing gives every simultaneously visible overlay its
-    /// own row while allowing non-overlapping clips to reuse space. No clip is
-    /// hidden behind another merely because their authored times coincide.
-    /// Greedy interval packing within one lane: simultaneous clips get their
-    /// own row, non-overlapping clips share one.
-    func laneRows(_ lane: TimelineLane) -> [[TimelineOverlayClip]] {
-        let clips = overlayTimelineClips
-        return derivedPresentationCache.laneRows(lane) { packLaneRows(lane, clips: clips) }
-    }
-
-    private func packLaneRows(_ lane: TimelineLane, clips: [TimelineOverlayClip]) -> [[TimelineOverlayClip]] {
+    /// Simultaneous clips get their own row, non-overlapping clips share one.
+    func packLaneRows(_ lane: TimelineLane, clips: [TimelineOverlayClip]) -> [[TimelineOverlayClip]] {
         var rows: [[TimelineOverlayClip]] = []
         var rowEnds: [TimeInterval] = []
         for clip in clips where lane.contains(clip) {
@@ -172,24 +167,17 @@ extension EditorTimelineView {
         }
         return rows
     }
+}
 
-    /// Mockup rows: 24 pt clips 4 pt apart with 4 pt above and below, so a
-    /// one-row lane is 32 pt. A group header is 26 pt, the "more" row 24 pt.
-    /// All scale with the panel (`trackScale`).
+extension EditorTimelineView {
     func baseLaneHeight(_ lane: TimelineLane) -> CGFloat {
-        switch lane {
-        // One 8-pt grid: every row (group headers included) is 32, clips sit
-        // 4 in from each edge (timeline-lanes.html).
-        case .groupHeader: 32
-        case .moreLayers: 32
-        default: CGFloat(max(laneRows(lane).count, 1) * 32)
-        }
+        let count = lane.holdsClips ? max(laneRows(lane).count, 1) : 1
+        return CGFloat(count) * TimelineRowMetrics.pitch(for: lane)
     }
 
     func laneHeight(_ lane: TimelineLane) -> CGFloat { baseLaneHeight(lane) * trackScale }
-    var clipRowHeight: CGFloat { 24 * trackScale }
-    var clipRowSpacing: CGFloat { 8 * trackScale }
-    var clipRowInset: CGFloat { 4 * trackScale }
+    func rowPitch(for lane: TimelineLane) -> CGFloat { TimelineRowMetrics.pitch(for: lane) * trackScale }
+    func rowInset(for lane: TimelineLane) -> CGFloat { TimelineRowMetrics.inset(for: rowPitch(for: lane)) }
 
     // MARK: Groups (画面叠加 / 柔化与突出)
 
@@ -206,12 +194,16 @@ extension EditorTimelineView {
     }
 
     func toggleLaneGroup(_ group: TimelinePostLane) {
+        toggleTrackGroup(key: group.rawValue)
+    }
+
+    func toggleTrackGroup(key: String) {
         cancelActiveTimelineGesture()
         var groups = collapsedLaneGroups
-        if groups.contains(group.rawValue) { groups.remove(group.rawValue) } else { groups.insert(group.rawValue) }
+        if !groups.insert(key).inserted { groups.remove(key) }
         withAnimation(.timingCurve(0.2, 0, 0, 1, duration: 0.24)) {
             collapsedTimelineGroupsRaw = groups.sorted().joined(separator: ",")
-            if group == .layers { showsAllOverlayLayers = false }
+            if key == TimelinePostLane.layers.rawValue { showsAllOverlayLayers = false }
         }
     }
 
@@ -221,6 +213,7 @@ extension EditorTimelineView {
             switch group {
             case .layers: clip.kind == .video || clip.kind == .sticker || clip.kind == .animation
             case .effects: clip.kind == .mosaic
+            case .audio: clip.kind == .audio
             default: false
             }
         }
@@ -255,15 +248,15 @@ extension EditorTimelineView {
 
     var audioLanes: [Int] { laneSummary.audioLanes }
 
-    /// Above the recording: subtitles, then the 画面叠加 group (picture
-    /// layers front to back, at most three unless expanded).
+    /// Keep captions next to the recording. An expanded group shares its
+    /// disclosure with its first row; a folded one occupies a single band.
     var upperLanes: [TimelineLane] {
         var lanes: [TimelineLane] = []
-        if !isPostLaneHidden(.subtitles) && postLaneClipCount(.subtitles) > 0 { lanes.append(.subtitles) }
         let layers = visualLayers.isEmpty && timelineMediaDragActive ? [0] : visualLayers
         if (!isPostLaneHidden(.layers) || timelineMediaDragActive), !layers.isEmpty {
-            lanes.append(.groupHeader(.layers))
-            if !isLaneGroupCollapsed(.layers) || timelineMediaDragActive {
+            if isLaneGroupCollapsed(.layers) && !timelineMediaDragActive {
+                lanes.append(.groupHeader(.layers))
+            } else {
                 let limit = Self.maximumVisibleOverlayLayers
                 if layers.count > limit, !showsAllOverlayLayers {
                     lanes += layers.prefix(limit).map(TimelineLane.layer)
@@ -273,17 +266,20 @@ extension EditorTimelineView {
                 }
             }
         }
+        if !isPostLaneHidden(.subtitles) && postLaneClipCount(.subtitles) > 0 { lanes.append(.subtitles) }
         return lanes
     }
 
     /// Below the lens lanes: the 柔化与突出 group, then audio rows.
     var lowerLanes: [TimelineLane] {
         var lanes: [TimelineLane] = []
-        if !isPostLaneHidden(.effects) && postLaneClipCount(.effects) > 0 {
-            lanes.append(.groupHeader(.effects))
-            if !isLaneGroupCollapsed(.effects) { lanes.append(.effects) }
+        if hasEffectsLane && !motionGroupFolded {
+            lanes.append(isLaneGroupCollapsed(.effects) ? .groupHeader(.effects) : .effects)
         }
-        if !isPostLaneHidden(.audio) { lanes += audioLanes.map(TimelineLane.audio) }
+        if !isPostLaneHidden(.audio), !audioLanes.isEmpty {
+            if isLaneGroupCollapsed(.audio) && !timelineMediaDragActive { lanes.append(.groupHeader(.audio)) }
+            else { lanes += audioLanes.map(TimelineLane.audio) }
+        }
         return lanes
     }
 
@@ -299,7 +295,7 @@ extension EditorTimelineView {
         switch lane {
         case .subtitles: return "字幕"
         case .effects: return "柔化与突出"
-        case let .groupHeader(group): return group == .effects ? "柔化与突出" : "画面叠加"
+        case let .groupHeader(group): return group.title
         case .moreLayers: return "画面叠加"
         case .layer:
             var singleKind: EditorOverlayTimelineKind?
@@ -308,7 +304,7 @@ extension EditorTimelineView {
                 singleKind = clip.kind
             }
             switch singleKind {
-            case .video: return "视频"
+            case .video: return "画中画"
             case .sticker: return "图片"
             case .animation: return "动效"
             default: return "画面"
@@ -325,36 +321,16 @@ extension EditorTimelineView {
         }
     }
 
-    /// A lane takes the colour of what is on it (mixed picture layers stay neutral teal).
-    func lanePalette(_ lane: TimelineLane) -> EditorConsolePalette {
-        var firstKind: EditorOverlayTimelineKind?
-        var firstIsEffect = false
-        for clip in overlayTimelineClips where lane.contains(clip) {
-            if let kind = firstKind {
-                if kind != clip.kind || firstIsEffect != clip.isEffect {
-                    return EditorConsole.Track.overlay
-                }
-            } else {
-                firstKind = clip.kind
-                firstIsEffect = clip.isEffect
-            }
+    func laneHue(_ lane: TimelineLane) -> EditorTimelineHue {
+        let rows = laneRows(lane)
+        guard let first = rows.first?.first else { return .forLane(lane) }
+        let hue = EditorTimelineHue.forKind(first.kind, isEffect: first.isEffect)
+        if case .layer = lane {
+            for row in rows where row.contains(where: { $0.kind != first.kind }) { return .overlay }
+        } else if case .audio = lane {
+            for row in rows where row.contains(where: { $0.isEffect != first.isEffect }) { return .audio }
         }
-        guard let firstKind else { return EditorConsole.Track.overlay }
-        return EditorConsole.palette(for: firstKind, isEffect: firstIsEffect)
-    }
-
-    func laneSymbol(_ lane: TimelineLane) -> String {
-        switch laneTitle(lane) {
-        case "视频": "film"
-        case "图片": "photo"
-        case "动效": "sparkles"
-        case "字幕": "captions.bubble.fill"
-        case "柔化与突出": "scope"
-        case "音乐": "music.note"
-        case "音效": "speaker.wave.2"
-        case "音频": "waveform"
-        default: "square.3.layers.3d"
-        }
+        return hue
     }
 
     /// Document y of a lane's top edge.
@@ -410,9 +386,9 @@ extension EditorTimelineView {
     /// Row centre of a clip inside its lane, in document coordinates.
     func clipCenterY(_ clip: TimelineOverlayClip) -> CGFloat? {
         guard let lane = lane(of: clip),
-              let row = laneRows(lane).firstIndex(where: { $0.contains { $0.id == clip.id && $0.kind == clip.kind } })
+              let row = laneRows(lane).firstIndex(where: { $0.includes(clip.kind.selection(id: clip.id)) })
         else { return nil }
-        return laneTop(lane) + clipRowInset + CGFloat(row) * (clipRowHeight + clipRowSpacing) + clipRowHeight / 2
+        return laneTop(lane) + (CGFloat(row) + 0.5) * rowPitch(for: lane)
     }
 
     /// Swaps a whole layer with the next one above (+1) or below (-1).
@@ -546,6 +522,7 @@ extension EditorTimelineView {
         do {
             try editorStore.replaceTimeline(with: timeline, actionName: original.style == .spotlight ? "分割突出" : "分割柔化")
             editorStore.selection = .mosaic(right.id)
+            showSplit(at: time, selection: .mosaic(right.id))
         } catch {
             onError(error.localizedDescription)
         }
@@ -571,6 +548,7 @@ extension EditorTimelineView {
         do {
             try editorStore.replaceTimeline(with: timeline, actionName: "分割贴图")
             editorStore.selection = .sticker(right.id)
+            showSplit(at: time, selection: .sticker(right.id))
         } catch {
             onError(error.localizedDescription)
         }
@@ -580,7 +558,7 @@ extension EditorTimelineView {
         let rows = laneRows(lane)
         let createRange = lane == .subtitles ? subtitleCreateRange : lane == .effects ? overlayCreateRange : nil
         return ZStack(alignment: .topLeading) {
-            timelineLaneSurface(isFocused: rows.contains { $0.contains { editorStore.selection == $0.kind.selection(id: $0.id) } })
+            timelineLaneSurface(isFocused: rows.contains { $0.includes(editorStore.timelineFocus.overlay) })
             switch lane {
             case .effects:
                 Color.clear
@@ -601,9 +579,12 @@ extension EditorTimelineView {
                 EmptyView()
             }
 
-            VStack(spacing: clipRowSpacing) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, clips in
-                    overlayClipRow(clips: clips, width: width, duration: duration,
+            let clipRowInset = rowInset(for: lane)
+            let clipRowHeight = rowPitch(for: lane) - 2 * clipRowInset
+            VStack(spacing: 2 * clipRowInset) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, clips in
+                    overlayClipRow(clips: clips, width: width, duration: duration, clipRowHeight: clipRowHeight,
+                                   rowTop: laneTop(lane) + clipRowInset + CGFloat(index) * rowPitch(for: lane),
                                    createsOnEmptyDrag: lane == .effects,
                                    drawsMarqueeOnEmptyDrag: lane.group == .audio)
                 }
@@ -629,10 +610,7 @@ extension EditorTimelineView {
                 .frame(height: laneHeight(lane))
             }
             if let range = createRange, range.upperBound - range.lowerBound > 0.01 {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(EditorTimelineHue.forLane(lane).solid.opacity(0.14))
-                    .overlay(RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(EditorTimelineHue.forLane(lane).solid, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])))
+                TimelineRangePreview(hue: .forLane(lane))
                     .frame(width: max(CGFloat((range.upperBound - range.lowerBound) / duration) * width, 3), height: clipRowHeight)
                     .offset(x: CGFloat(range.lowerBound / duration) * width, y: clipRowInset)
                     .allowsHitTesting(false)
@@ -661,9 +639,12 @@ extension EditorTimelineView {
             if mediaDropLane == lane || overlayDragTarget == .layer(layerNumber(lane) ?? .min)
                 || overlayDragTarget == .audio(audioNumber(lane) ?? .min) {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hue.solid.opacity(0.12))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(hue.solid, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])))
+                    .fill(hue.solid.opacity(0.08))
                     .padding(1)
+                if mediaDropLane == lane {
+                    TimelineLaneDropIndicator(preview: recordingDropPreview, lane: lane,
+                                              viewport: clampedTimelineVisibleDocumentRange(width: timelineContentWidth))
+                }
             }
             if overlayDragTarget == .newLayer, lane == layers.first {
                 insertionLine(hue.solid, label: "新建轨道").frame(maxHeight: .infinity, alignment: .top)
@@ -821,7 +802,7 @@ extension EditorTimelineView {
     /// selection, hover and drag re-diff the whole document. The row gesture,
     /// hover and menu still read the complete `clips` array.
     private func viewportClips(
-        _ clips: [TimelineOverlayClip],
+        _ clips: EditorTimelineOverlayRow,
         width: CGFloat,
         duration: TimeInterval
     ) -> [TimelineOverlayClip] {
@@ -831,15 +812,29 @@ extension EditorTimelineView {
             visibleRange: clampedTimelineVisibleDocumentRange(width: width)
         )
         let dragged = overlayTimelineDrag?.id
-        let selected = editorStore.selection
-        let live = editorStore.timelinePreview.project(for: editorStore.interaction?.id)?.timeline
+        let selected = editorStore.timelineFocus.overlay
+        // A picked-up card has its own viewport layer. The preview clock may
+        // still sample this edit without displacing the original underneath.
+        let live = overlayUsesSurface ? nil : editorStore.timelinePreview.project(for: editorStore.interaction?.id)?.timeline
         let ripple: (ids: Set<UUID>, delta: Double)? = {
             guard let drag = overlayTimelineDrag, !drag.rippleFollowerIDs.isEmpty,
                   let hold = live?.videoClips.first(where: { $0.id == drag.id }) else { return nil }
             return (drag.rippleFollowerIDs, hold.timing.duration - drag.original.duration)
         }()
-        return clips.compactMap { source in
-            var clip = source
+        // Retain live edits even if the original position is offscreen.
+        // A reorder already has an index of its projected times. Only an
+        // unprojected freeze-frame ripple can move arbitrary hidden followers.
+        let candidates: [Int]
+        if ripple != nil {
+            candidates = Array(clips.indices)
+        } else {
+            var targets = Array(overlayGroupOriginals.keys)
+            if let selected { targets.append(selected) }
+            if let drag = overlayTimelineDrag { targets.append(drag.kind.selection(id: drag.id)) }
+            candidates = clips.candidates(in: range, retaining: targets)
+        }
+        return candidates.compactMap { index in
+            var clip = clips[index]
             if let ripple, ripple.ids.contains(clip.id) {
                 clip.timing.startTime += ripple.delta
             }
@@ -848,27 +843,50 @@ extension EditorTimelineView {
                let timing = persistedOverlayTiming(kind: clip.kind, id: clip.id, timeline: live) {
                 clip.timing = timing
                 if clip.kind == .subtitle, let cue = live.subtitleCues.first(where: { $0.id == clip.id }) { clip.title = cue.text }
-                if let drag = overlayTimelineDrag, drag.id == clip.id, drag.mode == .leading {
+                if clip.kind == .audio, let audio = live.audioClips.first(where: { $0.id == clip.id }) {
+                    clip.sourceStart = audio.sourceStart
+                    clip.playbackRate = audio.playbackRate
+                } else if let drag = overlayTimelineDrag, drag.id == clip.id, drag.mode == .leading {
                     clip.sourceStart = max(0, drag.sourceStart
                         + (timing.startTime - drag.original.startTime) * drag.playbackRate)
                 }
             }
-            let isFollowingPrimary = primaryVisualTransferTarget == nil
-                && primaryReorderDraft?.attachedOverlayOwners[clip.id] != nil
             guard (clip.timing.endTime >= range.lowerBound && clip.timing.startTime <= range.upperBound)
-                || clip.id == dragged || selection == selected || isFollowingPrimary else { return nil }
+                || clip.id == dragged || selection == selected else { return nil }
             return clip
         }
     }
 
     private func overlayClipRow(
-        clips: [TimelineOverlayClip],
+        clips: EditorTimelineOverlayRow,
         width: CGFloat,
         duration: TimeInterval,
+        clipRowHeight: CGFloat,
+        rowTop: CGFloat,
         createsOnEmptyDrag: Bool,
         drawsMarqueeOnEmptyDrag: Bool
     ) -> some View {
+        let started = EditorUpdateDiagnostics.shared?.start()
+        defer { EditorUpdateDiagnostics.shared?.record(.overlayViewport, since: started) }
         let visibleClips = viewportClips(clips, width: width, duration: duration)
+        let viewport = clampedTimelineVisibleDocumentRange(width: width)
+        let scale = width / max(duration, 0.001)
+        let files = timelineFiles?.inputs
+        let gap = recordingDropPreview.gap
+        let allowsImages = editorIsActive && !playbackController.isPlaying
+        let focused = editorStore.timelineFocus.overlay
+        let selected = multiSelection
+        let hovered = hoveredOverlaySelection
+        let drag = overlayTimelineDrag
+        let reorder = primaryReorderDraft
+        let following = primaryVisualTransferTarget == nil
+        let grip: TimelineOverlayClip? = selected.count <= 1 ? visibleClips.first(where: {
+            $0.kind.selection(id: $0.id) == focused && $0.timing.duration / max(duration, 0.001) * width < TimelineTrimGrip.minimumInsideWidth
+        }) : nil
+        let gripRect = grip.map {
+            CGRect(x: $0.timing.startTime / max(duration, 0.001) * width, y: rowTop,
+                   width: max($0.timing.duration / max(duration, 0.001) * width, 3), height: clipRowHeight)
+        }
         return ZStack(alignment: .topLeading) {
             // Match the zoom lane's layout contract: the lane itself owns the
             // complete 0...duration coordinate space.  Offset clip views are
@@ -879,86 +897,58 @@ extension EditorTimelineView {
                 .allowsHitTesting(false)
 
             ForEach(visibleClips) { clip in
-                let x = CGFloat(clip.timing.startTime / max(duration, 0.001)) * width
-                let clipWidth = max(
-                    CGFloat(clip.timing.duration / max(duration, 0.001)) * width,
-                    3
-                )
+                let placement = TimelineProjectedClip(start: clip.timing.startTime, end: clip.timing.endTime,
+                    scale: scale, minimum: 3, gap: gap,
+                    splitAtCut: clip.kind == .video)
+                let x = placement.x
+                let clipWidth = placement.width
                 let selection = clip.kind.selection(id: clip.id)
-                let isSelected = editorStore.selection == selection || multiSelection.contains(selection)
-                let isHovered = hoveredOverlaySelection == selection
-                let emphasis = EditorTimelineClipEmphasis.resolve(
-                    isEditing: overlayTimelineDrag?.id == clip.id
-                        && overlayTimelineDrag?.kind == clip.kind,
+                let isSelected = focused == selection || selected.contains(selection)
+                let isHovered = hovered == selection
+                let isHeld = drag?.id == clip.id && drag?.kind == clip.kind
+                let onSurface = isHeld && overlayUsesSurface
+                let emphasis: EditorTimelineClipEmphasis = onSurface ? .idle : .resolve(
+                    isEditing: isHeld,
                     isSelected: isSelected,
                     isHovered: isHovered
                 )
-                let hue = EditorTimelineHue.forKind(clip.kind)
-                let isFollowingPrimary = primaryVisualTransferTarget == nil
-                    && primaryReorderDraft?.attachedOverlayOwners[clip.id] != nil
-                let primaryFollowOffsetX: CGFloat = isFollowingPrimary
-                    ? (primaryReorderDraft?.attachedOverlayTranslation(
-                        for: clip.id,
-                        translation: primarySegmentDragTranslation,
-                        laneWidth: width,
-                        duration: duration
-                    ) ?? 0)
-                    : 0
-                let isOverlayMoving = overlayTimelineDrag?.id == clip.id && overlayTimelineDrag?.kind == clip.kind
-                    && overlayTimelineDrag?.mode == .move
-                Color.clear
-                    .overlay {
-                        if clip.kind == .audio, let path = clip.sourcePath, clipWidth >= 24 {
-                            TimelineAudioClipWaveform(path: path, sourceStart: clip.sourceStart, duration: clip.timing.duration, ink: hue.clipInk)
-                                .equatable()
-                                .padding(.horizontal, 4).padding(.vertical, 4)
-                                .opacity(0.35)
-                                .allowsHitTesting(false)
+                let hue = EditorTimelineHue.forKind(clip.kind, isEffect: clip.isEffect)
+                let isFollowingPrimary = following
+                    && reorder?.attachedOverlayOwners[clip.id] != nil
+                let isOverlayMoving = isHeld && drag?.mode == .move
+                // Resizing the outer frame reflows Text at its native size.
+                // Rebuild the content only when a detail actually appears or
+                // disappears, not for every new x coordinate in a zoom gesture.
+                let key = OverlayCellKey(clip, placement: placement, scale: scale, viewport: viewport,
+                                         selected: isSelected, emphasis: emphasis,
+                                         moving: (isOverlayMoving && !onSurface) || isFollowingPrimary,
+                                         files: files, allowsImages: allowsImages)
+                EditorTimelineCell(key: key) {
+                    Color.clear
+                        .overlay(alignment: .leading) {
+                            OverlayCellLabel(key: key, hue: hue)
+                                .frame(width: key.visibleWidth)
+                                .offset(x: key.leading)
                         }
-                    }
-                    .overlay(alignment: .leading) {
-                        // Mockup `.ck`: 12pt medium text in the deep hue,
-                        // with the kind glyph when there is room.
-                        if clipWidth >= 40 {
-                            HStack(spacing: 6) {
-                                if clipWidth >= 96, clip.kind != .subtitle {
-                                    EditorSymbol(clip.kind.symbol, size: 12)
-                                        .opacity(0.8)
-                                }
-                                Text(clip.title)
-                                    .font(.appUI(size: 12, weight: .medium))
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(hue.clipInk)
-                            .padding(.horizontal, 8)
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .editorTimelineHueClip(hue, emphasis: emphasis, width: clipWidth)
-                    .contentShape(Rectangle())
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .editorTimelineHueClip(hue, emphasis: key.emphasis, showsHandles: key.showsHandles)
+                        .contentShape(Rectangle())
+                        .editorClipDragFeedback(key.moving)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(String(format: appLocalized("%@片段"), clip.title))
+                        .accessibilityValue(String(format: appLocalized("开始 %.2f 秒，时长 %.2f 秒"),
+                                                   clip.timing.startTime, clip.timing.duration))
+                        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                        .accessibilityAction { activateTimelineSelection(selection) }
+                }
+                .equatable()
                 .frame(width: clipWidth, height: clipRowHeight)
-                .editorClipDragFeedback(isOverlayMoving || isFollowingPrimary)
-                .offset(
-                    x: x + primaryFollowOffsetX,
-                    y: isOverlayMoving && clip.kind.changesLaneByDrag ? overlayDragOffsetY : 0
-                )
+                .projectingSplit(placement)
+                .opacity(onSurface && (isOverlayMoving || clip.kind == .subtitle) ? 0.23 : 1)
+                .timelineSlotOffset(x: x, y: isOverlayMoving && clip.kind.changesLaneByDrag ? overlayDragOffsetY : 0,
+                                    reordering: reorder != nil)
                 .transition(.identity)
                 .zIndex(isFollowingPrimary ? 5 : emphasis == .editing ? 4 : isSelected ? 3 : isHovered ? 1 : 0)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(String(format: appLocalized("%@片段"), clip.title))
-                .accessibilityValue(
-                    String(
-                        format: appLocalized("开始 %.2f 秒，时长 %.2f 秒"),
-                        clip.timing.startTime,
-                        clip.timing.duration
-                    )
-                )
-                .accessibilityAddTraits(
-                    isSelected ? [.isButton, .isSelected] : .isButton
-                )
-                .accessibilityAction {
-                    activateTimelineSelection(selection)
-                }
             }
         }
         .frame(width: width, height: clipRowHeight, alignment: .leading)
@@ -978,13 +968,15 @@ extension EditorTimelineView {
             }
         }
         .contextMenu {
-            if let clip = visibleClips.first(where: { $0.kind.selection(id: $0.id) == hoveredOverlaySelection }) {
-                clipArrangeMenu(clip)
-                Divider()
-                clipClipboardMenu(for: clip.kind.selection(id: clip.id))
-                videoAudioMenu(for: clip.kind.selection(id: clip.id))
-            } else {
-                timelineContextMenu()
+            EditorDeferredMenuContent {
+                if let clip = visibleClips.first(where: { $0.kind.selection(id: $0.id) == hoveredOverlaySelection }) {
+                    clipArrangeMenu(clip)
+                    Divider()
+                    clipClipboardMenu(for: clip.kind.selection(id: clip.id))
+                    videoAudioMenu(for: clip.kind.selection(id: clip.id))
+                } else {
+                    timelineContextMenu()
+                }
             }
         }
         .help(appLocalized("拖动中部移动；拖动两端调整时长"))
@@ -994,13 +986,14 @@ extension EditorTimelineView {
             : AnyShape(TimelineClipsShape(ranges: visibleClips.map {
                 CGFloat($0.timing.startTime / max(duration, 0.001)) * width
                     ... CGFloat($0.timing.endTime / max(duration, 0.001)) * width
-            })))
+            }, grip: gripRect)))
         // The lane owns the gesture. A clip must never be both the moving
         // visual and the coordinate system that interprets that movement.
         .gesture(overlayTrackGesture(
-            clips: clips,
+            clips: clips.clips,
             timelineWidth: width,
             duration: duration,
+            rowTop: rowTop, rowHeight: clipRowHeight, grip: grip, gripRect: gripRect,
             drawsMarqueeOnEmptyDrag: drawsMarqueeOnEmptyDrag
         ))
     }
@@ -1009,6 +1002,8 @@ extension EditorTimelineView {
         clips: [TimelineOverlayClip],
         timelineWidth: CGFloat,
         duration: TimeInterval,
+        rowTop: CGFloat = 0, rowHeight: CGFloat = 0,
+        grip: TimelineOverlayClip? = nil, gripRect: CGRect? = nil,
         drawsMarqueeOnEmptyDrag: Bool = false
     ) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(editorTimelineDocumentCoordinateSpace))
@@ -1016,12 +1011,16 @@ extension EditorTimelineView {
                 if overlayPointerPress == nil {
                     let hit = overlayClip(at: value.startLocation.x, clips: clips,
                                           timelineWidth: timelineWidth, duration: duration)
+                    let onGrip = gripRect.flatMap { TimelineTrimGrip.leadingEdge(at: value.startLocation, in: $0) } != nil
+                    let selected = hit ?? (onGrip ? grip : nil)
                     overlayPointerPress = EditorOverlayPointerPress(
-                        selection: hit.map { $0.kind.selection(id: $0.id) }, modifiers: NSEvent.modifierFlags)
+                        selection: selected.map { $0.kind.selection(id: $0.id) }, modifiers: NSEvent.modifierFlags,
+                        grip: onGrip ? grip : nil)
                 }
                 guard var press = overlayPointerPress else { return }
                 if drawsMarqueeOnEmptyDrag, press.selection == nil {
-                    updateTimelineMarquee(value, width: timelineWidth, duration: duration)
+                    updateTimelineMarquee(from: value.startLocation, to: value.location,
+                                          width: timelineWidth, duration: duration)
                     return
                 }
                 if press.selection != nil, !press.didDrag {
@@ -1029,96 +1028,40 @@ extension EditorTimelineView {
                     press.didDrag = true
                     overlayPointerPress = press
                 }
-                EditorDragFrameCoalescer.shared.submit {
-                    guard overlayPointerPress?.id == press.id else { return }
-                    if overlayTimelineDrag == nil, overlayCreateRange == nil {
-                        beginOverlayTimelineDrag(
-                            at: value.startLocation.x,
-                            clips: clips,
-                            timelineWidth: timelineWidth,
-                            duration: duration
-                        )
-                    }
-                    if gestureOwnership.activeIntent == .overlayCreate {
-                        let start = overlayCreateStart ?? EditorTimelineMath.clampedTime(atX: Double(value.startLocation.x),
-                            width: Double(timelineWidth), duration: duration)
-                        let end = magneticTime(EditorTimelineMath.clampedTime(atX: Double(value.location.x),
-                            width: Double(timelineWidth), duration: duration), width: timelineWidth, duration: duration)
-                        overlayCreateRange = min(start, end)...max(start, end)
-                        return
-                    }
-                    guard let drag = overlayTimelineDrag else { return }
-                    let intent = EditorTimelineGestureIntent.overlay(
-                        drag.kind,
-                        drag.id,
-                        drag.mode
+                if overlayTimelineDrag == nil, overlayCreateRange == nil {
+                    beginOverlayTimelineDrag(
+                        at: value.startLocation.x,
+                        clips: clips,
+                        timelineWidth: timelineWidth,
+                        duration: duration
                     )
-                    guard gestureOwnership.activeIntent == intent else { return }
-                    let rawDelta = TimeInterval(value.translation.width / max(timelineWidth, 1)) * duration
-                    let delta = magneticDelta(rawDelta, start: drag.original.startTime,
-                        end: drag.original.endTime, mode: drag.mode, width: timelineWidth, duration: duration,
-                        followingEndOffsets: drag.followingEndOffsets)
-                    var timing = adjustedOverlayTiming(
-                        original: drag.original,
-                        mode: drag.mode,
-                        delta: delta,
-                        timelineDuration: drag.isFreezeFrame && drag.mode == .trailing ? max(duration, drag.original.endTime + delta) : duration,
-                        minimumLeadingStartTime: drag.minimumLeadingStartTime,
-                        maximumTrailingEndTime: drag.maximumTrailingEndTime
-                    )
-                    if drag.kind == .subtitle, let constraints = drag.subtitleConstraints {
-                        if drag.mode == .move, !overlayGroupOriginals.isEmpty {
-                            let moved = constraints.resolvedGroupDelta(wanted: timing.startTime - drag.original.startTime)
-                            timing.startTime = drag.original.startTime + moved
-                        } else {
-                            timing = constraints.resolvedSingle(timing, original: drag.original, mode: drag.mode)
-                        }
-                    } else if drag.kind == .subtitle, drag.mode == .move, !overlayGroupOriginals.isEmpty {
-                        let originals = [drag.kind.selection(id: drag.id): drag.original].merging(overlayGroupOriginals) { a, _ in a }
-                        let moved = EditorSubtitleTrackPlacement.groupDelta(
-                            wanted: timing.startTime - drag.original.startTime, originals: Array(originals.values),
-                            subtitles: originals.compactMap { selection, timing in
-                                if case .subtitle = selection { return timing }
-                                return nil
-                            },
-                            others: editorStore.project.timeline.subtitleCues
-                                .filter { originals[.subtitle($0.id)] == nil }.map(\.timing), duration: duration)
-                        timing.startTime = drag.original.startTime + moved
-                    } else if drag.kind == .subtitle {
-                        timing = EditorSubtitleTrackPlacement.resolve(
-                            timing, original: drag.original, mode: drag.mode,
-                            others: editorStore.project.timeline.subtitleCues
-                                .filter { $0.id != drag.id }.map(\.timing),
-                            duration: duration
-                        )
-                    }
-                    timelineSnap.validate(edges: drag.mode.movingEdges(start: timing.startTime, end: timing.endTime,
-                        followingEndOffsets: drag.followingEndOffsets))
-                    updateOverlayTimingDraft(drag: drag, timing: timing)
-                    if drag.mode == .move, drag.kind.changesLaneByDrag,
-                       let clip = overlayTimelineClips.first(where: { $0.id == drag.id && $0.kind == drag.kind }),
-                       let origin = overlayDragOriginY ?? clipCenterY(clip) {
-                        overlayDragOffsetY = value.translation.height
-                        let target = abs(value.translation.height) > 8
-                            ? laneDropTarget(for: clip, atY: origin + value.translation.height) : nil
-                        overlayDragTarget = target.flatMap { target in
-                            if case let .layer(n) = target, lane(of: clip) == .layer(n) { return nil }
-                            if case let .audio(n) = target, lane(of: clip) == .audio(n) { return nil }
-                            return target
-                        }
-                        if overlayDragTarget == .mainTrack {
-                            let time = min(max(drag.original.startTime + delta, 0), duration)
-                            mainTrackDropX = CGFloat(time / max(duration, 0.001)) * timelineWidth
-                        } else { mainTrackDropX = nil }
-                    }
                 }
+                if gestureOwnership.activeIntent == .overlayCreate {
+                    let start = overlayCreateStart ?? EditorTimelineMath.clampedTime(atX: Double(value.startLocation.x),
+                        width: Double(timelineWidth), duration: duration)
+                    let end = magneticTime(EditorTimelineMath.clampedTime(atX: Double(value.location.x),
+                        width: Double(timelineWidth), duration: duration), width: timelineWidth, duration: duration)
+                    overlayCreateRange = min(start, end)...max(start, end)
+                    return
+                }
+                updateOverlayPointer(value, width: timelineWidth, duration: duration,
+                                     rowTop: rowTop, rowHeight: rowHeight)
             }
             .onEnded { value in
                 EditorDragFrameCoalescer.shared.flush()
                 let press = overlayPointerPress
-                defer { overlayPointerPress = nil; overlayGroupOriginals = [:]; overlayDragOriginY = nil; mainTrackDropX = nil }
+                defer {
+                    overlayPointerPress = nil
+                    overlayGroupOriginals = [:]
+                    overlayDragOriginY = nil
+                    mainTrackDropX = nil
+                    overlayUsesSurface = false
+                    interactionMotion.overlayTiming = nil
+                    interactionMotion.overlayClip = nil
+                }
                 if drawsMarqueeOnEmptyDrag, let press, press.selection == nil {
-                    finishTimelineBackgroundPress(value, width: timelineWidth, duration: duration)
+                    finishTimelineBackgroundPress(from: value.startLocation, to: value.location,
+                                                  width: timelineWidth, duration: duration)
                     return
                 }
                 if let press, let selection = press.selection, !press.didDrag {
@@ -1151,23 +1094,28 @@ extension EditorTimelineView {
                     drag.id,
                     drag.mode
                 )
-                var laneTarget = overlayDragTarget
-                if drag.mode == .move, let origin = overlayDragOriginY,
-                   let clip = overlayTimelineClips.first(where: { $0.id == drag.id && $0.kind == drag.kind }) {
-                    laneTarget = abs(value.translation.height) > 8
-                        ? laneDropTarget(for: clip, atY: origin + value.translation.height) : nil
+                guard gestureOwnership.activeIntent == intent, editorStore.interaction?.id == timelineInteractionID else {
+                    cancelActiveTimelineGesture()
+                    return
                 }
+                // Mouse-up can carry a newer position than the last display tick.
+                updateOverlayPointer(value, width: timelineWidth, duration: duration,
+                                     rowTop: rowTop, rowHeight: rowHeight)
+                EditorDragFrameCoalescer.shared.flush()
+                let laneTarget = overlayDragTarget
                 if laneTarget == .mainTrack {
                     let released = drag.original.startTime + Double(value.translation.width / max(timelineWidth, 1)) * duration
                     let time = magneticTime(min(max(released, 0), duration), width: timelineWidth, duration: duration)
                     overlayTimelineDrag = nil; overlayDragTarget = nil; overlayDragOffsetY = 0; mainTrackDropX = nil
+                    interactionMotion.surface?.cancel()
                     editorStore.cancelInteraction()
                     endTimelineGesture(intent)
                     moveVisualToMain(drag.id, at: time)
                     return
                 }
-                // Land exactly where released: no spring on the clip, its old
-                // lane closing or the labels beside it.
+                // Keep the document exact and let only the pickup settle.
+                if laneTarget == nil { interactionMotion.surface?.land() }
+                else { interactionMotion.surface?.cancel() }
                 var instant = Transaction(animation: nil)
                 instant.disablesAnimations = true
                 withTransaction(instant) {
@@ -1183,6 +1131,93 @@ extension EditorTimelineView {
                     endTimelineGesture(intent)
                 }
             }
+    }
+
+    private func updateOverlayPointer(_ value: DragGesture.Value, width timelineWidth: CGFloat,
+                                      duration: TimeInterval, rowTop: CGFloat, rowHeight: CGFloat) {
+        guard let drag = overlayTimelineDrag else { return }
+        let intent = EditorTimelineGestureIntent.overlay(
+            drag.kind,
+            drag.id,
+            drag.mode
+        )
+        guard gestureOwnership.activeIntent == intent else { return }
+        let rawDelta = TimeInterval(value.translation.width / max(timelineWidth, 1)) * duration
+        let delta = magneticDelta(rawDelta, start: drag.original.startTime,
+            end: drag.original.endTime, mode: drag.mode, width: timelineWidth, duration: duration,
+            followingEndOffsets: drag.followingEndOffsets)
+        var timing = adjustedOverlayTiming(
+            original: drag.original,
+            mode: drag.mode,
+            delta: delta,
+            timelineDuration: drag.isFreezeFrame && drag.mode == .trailing ? max(duration, drag.original.endTime + delta) : duration,
+            minimumLeadingStartTime: drag.minimumLeadingStartTime,
+            maximumTrailingEndTime: drag.maximumTrailingEndTime
+        )
+        if drag.kind == .subtitle, let constraints = drag.subtitleConstraints {
+            if drag.mode == .move, !overlayGroupOriginals.isEmpty {
+                let moved = constraints.resolvedGroupDelta(wanted: timing.startTime - drag.original.startTime)
+                timing.startTime = drag.original.startTime + moved
+            } else {
+                timing = constraints.resolvedSingle(timing, original: drag.original, mode: drag.mode)
+            }
+        } else if drag.kind == .subtitle, drag.mode == .move, !overlayGroupOriginals.isEmpty {
+            let originals = [drag.kind.selection(id: drag.id): drag.original].merging(overlayGroupOriginals) { a, _ in a }
+            let moved = EditorSubtitleTrackPlacement.groupDelta(
+                wanted: timing.startTime - drag.original.startTime, originals: Array(originals.values),
+                subtitles: originals.compactMap { selection, timing in
+                    if case .subtitle = selection { return timing }
+                    return nil
+                },
+                others: editorStore.project.timeline.subtitleCues
+                    .filter { originals[.subtitle($0.id)] == nil }.map(\.timing), duration: duration)
+            timing.startTime = drag.original.startTime + moved
+        } else if drag.kind == .subtitle {
+            timing = EditorSubtitleTrackPlacement.resolve(
+                timing, original: drag.original, mode: drag.mode,
+                others: editorStore.project.timeline.subtitleCues
+                    .filter { $0.id != drag.id }.map(\.timing),
+                duration: duration
+            )
+        }
+        timelineSnap.validate(edges: drag.mode.movingEdges(start: timing.startTime, end: timing.endTime,
+            followingEndOffsets: drag.followingEndOffsets))
+        let clip = interactionMotion.overlayClip
+        let vertical = drag.mode == .move && drag.kind.changesLaneByDrag ? value.translation.height : 0
+        var presented = false
+        if let clip, overlayGroupOriginals.isEmpty, !(drag.isFreezeFrame && drag.mode == .trailing),
+           rowHeight > 0, let surface = interactionMotion.surface {
+            let scale = timelineWidth / max(duration, 0.001)
+            let frame = CGRect(x: drag.original.startTime * scale, y: rowTop,
+                               width: max(drag.mode == .move ? 3 : 0, drag.original.duration * scale), height: rowHeight)
+            presented = surface.present(id: drag.id, frame: frame,
+                hue: .forKind(drag.kind, isEffect: clip.isEffect), mode: drag.mode,
+                start: timing.startTime * scale, end: timing.endTime * scale, scale: scale,
+                yOffset: vertical, cursor: value.location.x, caption: timelineTimestamp(timing.startTime),
+                subtitle: clip.kind == .subtitle ? clip.title : nil)
+        }
+        if overlayUsesSurface != presented { overlayUsesSurface = presented }
+        if !presented && overlayDragOffsetY != vertical { overlayDragOffsetY = vertical }
+        if drag.mode == .move, drag.kind.changesLaneByDrag, let clip, let origin = overlayDragOriginY {
+            let target = abs(vertical) > 8 ? laneDropTarget(for: clip, atY: origin + vertical) : nil
+            let next = target.flatMap { target -> EditorDropLane? in
+                if case let .layer(n) = target, lane(of: clip) == .layer(n) { return nil }
+                if case let .audio(n) = target, lane(of: clip) == .audio(n) { return nil }
+                return target
+            }
+            if overlayDragTarget != next { overlayDragTarget = next }
+            if next == .mainTrack {
+                let time = min(max(drag.original.startTime + delta, 0), duration)
+                mainTrackDropX = CGFloat(time / max(duration, 0.001)) * timelineWidth
+            } else if mainTrackDropX != nil { mainTrackDropX = nil }
+        }
+        guard interactionMotion.overlayTiming != timing else { return }
+        interactionMotion.overlayTiming = timing
+        let owner = timelineInteractionID
+        EditorDragFrameCoalescer.shared.submit {
+            guard let owner, editorStore.interaction?.id == owner, overlayTimelineDrag?.id == drag.id else { return }
+            updateOverlayTimingDraft(drag: drag, timing: timing)
+        }
     }
 
     private func overlayClip(at x: CGFloat, clips: [TimelineOverlayClip],
@@ -1202,7 +1237,7 @@ extension EditorTimelineView {
         at x: CGFloat, clips: [TimelineOverlayClip], timelineWidth: CGFloat, duration: TimeInterval
     ) {
         guard gestureOwnership.activeIntent == nil else { return }
-        guard let clip = overlayClip(at: x, clips: clips, timelineWidth: timelineWidth, duration: duration) else {
+        guard let clip = overlayPointerPress?.grip ?? overlayClip(at: x, clips: clips, timelineWidth: timelineWidth, duration: duration) else {
             prepareEmptyTimelineClick()
             guard beginTimelineGesture(.overlayCreate) else { return }
             let start = EditorTimelineMath.clampedTime(atX: Double(x), width: Double(timelineWidth), duration: duration)
@@ -1222,7 +1257,9 @@ extension EditorTimelineView {
         let localX = x - startX
         let edgeWidth = min(max(clipWidth * 0.14, 5), 8)
         let mode: EditorMotionTimelineEditMode
-        if clipWidth >= edgeWidth * 2 + 12, localX <= edgeWidth {
+        if overlayPointerPress?.grip?.id == clip.id {
+            mode = localX < 0 ? .leading : .trailing
+        } else if clipWidth >= edgeWidth * 2 + 12, localX <= edgeWidth {
             mode = .leading
         } else if clipWidth >= edgeWidth * 2 + 12,
                   localX >= clipWidth - edgeWidth {
@@ -1241,7 +1278,7 @@ extension EditorTimelineView {
         let selection = clip.kind.selection(id: clip.id)
         if !multiSelection.contains(selection) {
             let modifiers = overlayPointerPress?.modifiers ?? []
-            if modifiers.contains(.shift) || modifiers.contains(.command) { toggleInMultiSelection(selection) }
+            if modifiers.contains(.shift) || modifiers.contains(.command) { toggleInMultiSelection(selection, modifiers: modifiers) }
             else { multiSelection = [] }
         }
         overlayGroupOriginals = mode == .move && multiSelection.contains(selection)
@@ -1302,6 +1339,7 @@ extension EditorTimelineView {
             }
         default: break
         }
+        interactionMotion.overlayClip = clip
         overlayTimelineDrag = drag
     }
 
@@ -1366,7 +1404,11 @@ extension EditorTimelineView {
         let groupDelta = timing.startTime - drag.original.startTime
         let groupOriginals = overlayGroupOriginals
         let outputDuration = timelineDuration
-        editorStore.updateTimelineInteraction { project in
+        let affectsCanvas = drag.kind != .audio || groupOriginals.keys.contains { item in
+            if case .audioClip = item { return false }
+            return true
+        }
+        editorStore.updateTimelineInteraction(affectsCanvas: affectsCanvas, updatesTimeline: !overlayUsesSurface) { project in
             // The rest of a group selection moves by the same amount.
             for (item, original) in groupOriginals {
                 var moved = original
@@ -1439,7 +1481,111 @@ extension EditorTimelineView {
     }
 }
 
-struct TimelineOverlayClip: Identifiable {
+private struct OverlayCellKey: Equatable {
+    let clip: TimelineOverlayClip
+    let selected: Bool
+    let emphasis: EditorTimelineClipEmphasis
+    let moving: Bool
+    let showsHandles: Bool
+    let showsTitle: Bool
+    let compact: Bool
+    let showsSymbol: Bool
+    let source: EditorMediaInput?
+    let loadsImage: Bool
+    let leading: CGFloat
+    let visibleWidth: CGFloat?
+
+    init(_ original: TimelineOverlayClip, placement: TimelineProjectedClip, scale: CGFloat,
+         viewport: ClosedRange<CGFloat>, selected: Bool, emphasis: EditorTimelineClipEmphasis,
+         moving: Bool, files: [String: EditorMediaInput]?, allowsImages: Bool) {
+        self.selected = selected
+        self.emphasis = emphasis
+        self.moving = moving
+        showsHandles = placement.width >= TimelineTrimGrip.minimumInsideWidth
+
+        // A label follows the visible portion of a long clip. Limit waveform
+        // drawing to those same pixels without stretching the source audio.
+        let window = placement.labelWindow(in: viewport)
+        leading = window?.lowerBound ?? 0
+        visibleWidth = window.map { $0.upperBound - $0.lowerBound }
+        let width = visibleWidth ?? placement.width
+        var displayed = original
+        let audio = original.kind == .audio
+        if audio, scale > 0, placement.split == nil, placement.width > 3 {
+            displayed.sourceStart += leading / scale * original.playbackRate
+            // Avoid changing an otherwise identical cache key on every zoom.
+            if window != nil || abs(placement.width - original.timing.duration * scale) > 0.001 {
+                displayed.timing.duration = width / scale
+            }
+        }
+        clip = displayed
+        showsTitle = width >= (audio ? 82 : 42)
+        compact = width >= 16
+        showsSymbol = width >= 96 && original.kind != .subtitle
+        source = (audio ? width >= 14 : width >= 112) ? original.sourcePath.flatMap { files?[$0] } : nil
+        loadsImage = allowsImages && (original.kind == .video || original.kind == .sticker) && source != nil
+    }
+}
+
+/// Keep text, short cues and pictures at their natural proportions throughout a zoom.
+private struct OverlayCellLabel: View {
+    let key: OverlayCellKey
+    let hue: EditorTimelineHue
+
+    var body: some View {
+        let clip = key.clip
+        let audio = clip.kind == .audio
+        Color.clear
+            .overlay {
+                if audio, let input = key.source {
+                    TimelineAudioClipWaveform(input: input, clip: clip, ink: hue.clipInk)
+                        .equatable().padding(.horizontal, 3).padding(.vertical, 3)
+                        .opacity(key.showsTitle ? 0.66 : 0.8)
+                }
+            }
+            .overlay(alignment: key.showsTitle ? .leading : .center) {
+                if key.showsTitle {
+                    HStack(spacing: 5) {
+                        if !audio, let input = key.source {
+                            let path = input.url.path
+                            InsertedMediaFrame(media: .init(path: path, fileDuration: clip.timing.duration,
+                                name: clip.title, imagePath: clip.kind == .sticker ? path : nil),
+                                input: input, time: clip.sourceStart, isEnabled: key.loadsImage, prioritized: false)
+                                .frame(width: 38)
+                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        } else if key.showsSymbol {
+                            TimelineGlyph(kind: hue.glyph, size: 13)
+                        }
+                        Text(clip.title)
+                            .font(.appUI(size: 12, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(hue.clipInk)
+                    .padding(.horizontal, audio ? 5 : 0)
+                    .padding(.vertical, audio ? 1 : 0)
+                    .background {
+                        if audio {
+                            RoundedRectangle(cornerRadius: 4).fill(hue.clipFill(key.emphasis).opacity(0.98))
+                        }
+                    }
+                    .padding(.leading, key.source != nil && !audio ? 1 : 7)
+                    .padding(.trailing, 7)
+                } else if key.compact && (!audio || key.source == nil) {
+                    if clip.kind == .subtitle {
+                        Text(String(clip.title.prefix(1))).font(.appUI(size: 11, weight: .medium))
+                            .foregroundStyle(hue.clipInk).lineLimit(1)
+                    } else {
+                        TimelineGlyph(kind: hue.glyph, size: 12).foregroundStyle(hue.clipInk)
+                    }
+                } else if !audio || key.source == nil {
+                    Capsule().fill(hue.solid.opacity(0.52)).frame(width: 1.75, height: 10)
+                }
+            }
+            .allowsHitTesting(false)
+    }
+}
+
+struct TimelineOverlayClip: Identifiable, Equatable {
     let id: UUID
     var timing: OverlayTiming
     var title: String
@@ -1447,6 +1593,7 @@ struct TimelineOverlayClip: Identifiable {
     let layerIndex: Int
     var sourcePath: String? = nil
     var sourceStart: TimeInterval = 0
+    var playbackRate: Double = 1
     var isEffect = false
     /// Shared visual stacking layer (pictures, motion graphics, videos).
     var layer = 0
@@ -1529,29 +1676,49 @@ enum TimelineLane: Hashable {
 
 /// The audio file's own waveform for the part this clip plays.
 struct TimelineAudioClipWaveform: View, Equatable {
-    let path: String
+    let input: EditorMediaInput
     let sourceStart: TimeInterval
-    let duration: TimeInterval
-    var ink: Color = EditorConsole.Track.music.softInk
-    @State private var data: (samples: [Double], length: Double)?
+    let sourceDuration: TimeInterval
+    let ink: Color
+    @State private var data: EditorTimelineWaveformData?
+
+    init(input: EditorMediaInput, clip: TimelineOverlayClip, ink: Color) {
+        self.input = input
+        self.sourceStart = clip.sourceStart
+        self.sourceDuration = clip.timing.duration * clip.playbackRate
+        self.ink = ink
+    }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.path == rhs.path
+        lhs.input == rhs.input
             && lhs.sourceStart == rhs.sourceStart
-            && lhs.duration == rhs.duration
+            && lhs.sourceDuration == rhs.sourceDuration
             && lhs.ink == rhs.ink
+    }
+
+    // sourceStart is relative to the audio track's start, just as in
+    // TimelineCompositionBuilder. Leave silence after the end of a short file.
+    nonisolated func sampleWindow(in data: EditorTimelineWaveformData) -> (indices: Range<Int>, fraction: Double)? {
+        let length = data.sourceRange.duration
+        guard data.version == input.version, !data.samples.isEmpty,
+              sourceDuration.isFinite, sourceDuration > 0,
+              sourceStart >= 0, sourceStart < length else { return nil }
+        let end = min(sourceStart + sourceDuration, length)
+        let count = Double(data.samples.count)
+        let lower = Int((sourceStart / length * count).rounded(.down))
+        let upper = Int((end / length * count).rounded(.up))
+        guard lower < upper else { return nil }
+        return (lower..<upper, min(1, (length - sourceStart) / sourceDuration))
     }
 
     var body: some View {
         Canvas(rendersAsynchronously: true) { context, size in
-            guard let data, data.length > 0, !data.samples.isEmpty else { return }
-            let count = data.samples.count
-            let startIdx = max(Int(Double(count) * sourceStart / data.length), 0)
-            let endIdx = min(Int(Double(count) * (sourceStart + duration) / data.length), count)
-            let span = endIdx - startIdx
-            guard span > 0 else { return }
-            let bars = min(span, max(Int(size.width / 3), 1), 1200)
-            let step = size.width / CGFloat(bars)
+            guard let data, let window = sampleWindow(in: data) else { return }
+            let startIdx = window.indices.lowerBound, endIdx = window.indices.upperBound
+            let span = window.indices.count
+            let width = size.width * window.fraction
+            let bars = min(span, max(Int(width / 3), 1), 1200)
+            let step = width / CGFloat(bars)
             let barWidth = max(step - 1, 1)
             var path = Path()
             for bar in 0..<bars {
@@ -1575,29 +1742,37 @@ struct TimelineAudioClipWaveform: View, Equatable {
             }
             context.fill(path, with: .color(ink))
         }
-        .task(id: path) { data = await TimelineAudioWaveformCache.shared.waveform(for: path) }
+        .task(id: input.version) {
+            let result = await TimelineAudioWaveformCache.shared.waveform(for: input)
+            guard !Task.isCancelled else { return }
+            data = result
+        }
     }
 }
 /// Each audio file is decoded once for the timeline, however often its clip
 /// views are rebuilt (scrolling, zooming, re-rendering).
 actor TimelineAudioWaveformCache {
     static let shared = TimelineAudioWaveformCache()
-    private var entries: [String: (samples: [Double], length: Double)] = [:]
-    private var loading: [String: Task<(samples: [Double], length: Double), Never>] = [:]
+    private var entries: [EditorMediaFileVersion: EditorTimelineWaveformData] = [:]
+    private var loading: [EditorMediaFileVersion: Task<EditorTimelineWaveformData?, Never>] = [:]
+    private var insertionOrder: [EditorMediaFileVersion] = []
 
-    func waveform(for path: String) async -> (samples: [Double], length: Double) {
-        if let cached = entries[path] { return cached }
-        if let task = loading[path] { return await task.value }
-        let task = Task.detached(priority: .utility) { () -> (samples: [Double], length: Double) in
-            let url = ProjectFiles.url(path)
-            let samples = (try? await MediaAnalyzer.waveform(url, sampleCount: 1200)) ?? []
-            let length = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
-            return (samples, length)
+    func waveform(for input: EditorMediaInput) async -> EditorTimelineWaveformData? {
+        let key = input.version
+        if let cached = entries[key] { return cached }
+        if let task = loading[key] { return await task.value }
+        let task = Task(priority: .utility) { () -> EditorTimelineWaveformData? in
+            guard let audio = try? await MediaAnalyzer.waveformWithRange(input.url, sampleCount: 1200),
+                  !audio.samples.isEmpty, EditorMediaFileVersion(url: input.url) == key else { return nil }
+            return EditorTimelineWaveformData(version: key, sourceRange: audio.range, samples: audio.samples)
         }
-        loading[path] = task
+        loading[key] = task
         let value = await task.value
-        loading[path] = nil
-        entries[path] = value
+        loading[key] = nil
+        guard let value else { return nil }
+        if insertionOrder.count >= 64 { entries.removeValue(forKey: insertionOrder.removeFirst()) }
+        insertionOrder.append(key)
+        entries[key] = value
         return value
     }
 }
@@ -1825,4 +2000,21 @@ enum EditorSubtitleTrackPlacement {
             return OverlayTiming(startTime: best, duration: length)
         }
     }
+}
+
+
+/// Document pitch includes both gutters. Every pointer action, AI mark,
+/// and layer uses this same geometry at the current panel density.
+enum TimelineRowMetrics {
+    static func pitch(for lane: TimelineLane) -> CGFloat {
+        switch lane {
+        case .subtitles: 38
+        case .layer: 34
+        case .audio: 40
+        case .effects: 30
+        case .groupHeader, .moreLayers: 28
+        }
+    }
+
+    static func inset(for pitch: CGFloat) -> CGFloat { min(5, pitch / 8) }
 }

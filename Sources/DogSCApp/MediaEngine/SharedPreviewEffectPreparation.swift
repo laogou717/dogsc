@@ -11,6 +11,7 @@ struct PreviewEffectPrewarmSignature: Hashable {
     let branches: [Bool]
     let mosaicStyles: [String]
     let stickerBranches: [[Bool]]
+    let animationBranches: [[Bool]]
 
     init(plan: FrameRenderPlan, resources: SharedFrameRenderResources, size: CGSize) {
         let scene = plan.scene
@@ -40,6 +41,39 @@ struct PreviewEffectPrewarmSignature: Hashable {
              $0.backdropBlur > 0, $0.opacity < 1, abs($0.rotationRadians) > 0.001,
              resources.stickers[$0.relativePath] != nil, $0.opacity > 0 && $0.scale > 0]
         }
+        animationBranches = scene.animations.map {
+            [$0.opacity < 1, $0.movingMatte != nil, $0.hostsCamera]
+        }
+    }
+}
+
+/// The presentation drawable belongs to the GPU until it completes. Idle
+/// preparation must never pin a drawable, layer or presentation callbacks.
+/// Only the latest scheduled snapshot is retained by the render queue.
+final class PreviewEffectPreparation: @unchecked Sendable {
+    let generation: UInt64
+    let presentationEpochID: UInt64
+    let effectPrewarmPlans: [FrameRenderPlan]
+    let resources: SharedFrameRenderResources
+    let destinationPixelSize: CGSize
+    let colorProfile: CoreImageFrameColorProfile
+    let colorContract: FrameColorContract?
+
+    init(_ job: PreviewRenderJob) {
+        generation = job.generation
+        presentationEpochID = job.presentationEpochID
+        effectPrewarmPlans = job.effectPrewarmPlans
+        // Prewarm plans describe a different instant and may move a sticker.
+        var inputs = job.resources
+        inputs.preparedStickers.removeAll()
+        // Do not pin the current page or carry an opacity certificate into
+        // a future transition. Preparation never presents these images.
+        inputs.animations.removeAll()
+        inputs.opaqueAnimations.removeAll()
+        resources = inputs
+        destinationPixelSize = job.destinationPixelSize
+        colorProfile = job.colorProfile
+        colorContract = job.colorContract
     }
 }
 
@@ -51,13 +85,24 @@ extension SharedPreviewEngine {
     nonisolated func scheduleEffectPreparation(
         for job: PreviewRenderJob,
         context: CIContext,
-        device: MTLDevice,
-        index: Int = 0
+        device: MTLDevice
     ) {
-        guard job.isPausedFrame, index < job.effectPrewarmPlans.count else { return }
-        renderQueue.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            guard let self,
-                  job.generation == self.renderGeneration,
+        pendingEffectPreparation = nil
+        guard job.isPausedFrame, !job.effectPrewarmPlans.isEmpty else { return }
+        let snapshot = PreviewEffectPreparation(job)
+        pendingEffectPreparation = snapshot
+        scheduleNextEffect(snapshot, context: context, device: device, index: 0)
+    }
+
+    private func scheduleNextEffect(_ job: PreviewEffectPreparation, context: CIContext, device: MTLDevice, index: Int) {
+        guard index < job.effectPrewarmPlans.count else {
+            pendingEffectPreparation = nil
+            return
+        }
+        renderQueue.asyncAfter(deadline: .now() + 0.12) { [weak self, weak job] in
+            guard let self, let job, self.pendingEffectPreparation === job else { return }
+            self.pendingEffectPreparation = nil
+            guard job.generation == self.renderGeneration,
                   job.presentationEpochID == self.presentationEpochID,
                   self.queueColorContract == job.colorContract else { return }
             let plan = job.effectPrewarmPlans[index]
@@ -77,18 +122,28 @@ extension SharedPreviewEngine {
                     self.queuePreparedEffectSignatures.insert(signature)
                 }
             }
-            self.scheduleEffectPreparation(for: job, context: context, device: device, index: index + 1)
+            self.pendingEffectPreparation = job
+            self.scheduleNextEffect(job, context: context, device: device, index: index + 1)
         }
     }
 
     nonisolated private static func prepareEffect(
         plan: FrameRenderPlan,
-        job: PreviewRenderJob,
+        job: PreviewEffectPreparation,
         context: CIContext,
         device: MTLDevice,
         isCurrent: () -> Bool
     ) -> Bool {
-        guard let rendered = SharedPreviewFramePipeline.render(plan: plan, resources: job.resources),
+        var resources = job.resources
+        if !plan.scene.animations.isEmpty {
+            // Only the texture type and compositing branches matter to the
+            // compiler. Reuse a tiny sRGB sample instead of asking WebKit
+            // for a future frame or allocating a full-size placeholder.
+            for animation in plan.scene.animations {
+                resources.animations[animation.id] = previewMotionSample
+            }
+        }
+        guard let rendered = SharedPreviewFramePipeline.render(plan: plan, resources: resources),
               isCurrent() else { return false }
         let width = max(Int(job.destinationPixelSize.width.rounded()), 2)
         let height = max(Int(job.destinationPixelSize.height.rounded()), 2)
@@ -109,6 +164,13 @@ extension SharedPreviewEngine {
             return false // Visible rendering remains the fallback and retries.
         }
     }
+
+    private static let previewMotionSample: CIImage? = {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        return CIImage(bitmapData: Data(repeating: 0, count: 32 * 18 * 4),
+                       bytesPerRow: 32 * 4, size: CGSize(width: 32, height: 18),
+                       format: .BGRA8, colorSpace: space)
+    }()
 
     nonisolated static func previewDestinationImage(
         _ image: CIImage, canvasSize: CompositionSize, bounds: CGRect

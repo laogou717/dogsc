@@ -7,7 +7,7 @@ import SwiftUI
 /// takes and how far it goes, the middle node to set how far, and the last
 /// node to set how long the pull-out takes. The dot follows the playhead.
 struct EditorZoomEnvelope: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let animation: ZoomAnimationClip
     let track: ZoomAnimationTrack
     let scale: Binding<Double>

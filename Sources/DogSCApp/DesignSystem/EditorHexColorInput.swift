@@ -224,7 +224,7 @@ struct EditorHexColorInput: View {
 /// Gives every editor color well the same direct-preview and single-command
 /// lifecycle as the transactional sliders.
 struct EditorTransactionalColorInput: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let title: String
     let value: Binding<HexColor>
     let commandScope: EditorInteractionCommandScope

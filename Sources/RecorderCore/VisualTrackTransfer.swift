@@ -194,12 +194,44 @@ public enum VisualTrackTransfer {
         let timing = OverlayTiming(startTime: min(max(requestedTime, 0), max(remaining - segment.outputDuration, 0)),
                                    duration: segment.outputDuration)
         detachedAudio?.place(in: &timeline, movingBy: timing.startTime - segment.outputStart, outputDuration: remaining)
-        let targetLayer = layer ?? timeline.visualLayer(for: timing)
+        return try placingOnOverlay(id: id, segment: segment, timing: timing, layer: layer, in: timeline,
+                                    overrides: overrides, sourceDurations: sourceDurations, newVideoCameraMode: newVideoCameraMode,
+                                    videoSourceEnd: videoSourceEnd, recording: recording, copying: false)
+    }
 
+    /// A copy stays at the same output time and never ripples the programme.
+    /// It starts muted to avoid doubling the same recording at playback.
+    public static func copyToOverlay(_ id: UUID, copyID: UUID, in original: ProjectTimeline,
+                                     sourceDurations: [UUID: TimeInterval],
+                                     newVideoCameraMode: VideoCameraMode = .pictureInPicture,
+                                     videoSourceEnd: TimeInterval? = nil,
+                                     recording: RecordingOverlayInfo? = nil) throws -> ProjectTimeline {
+        let map = try TimelineMap(sourceSequence: original.sourceSequence, sourceDurations: sourceDurations)
+        guard let segment = map.segments.first(where: { $0.id == id }),
+              segment.media != nil || recording != nil,
+              !map.segments.contains(where: { $0.id == copyID }),
+              TransferableVisualClip.find(copyID, in: original) == nil else {
+            throw VisualTrackTransferError.unsupportedClip
+        }
+        let timing = OverlayTiming(startTime: segment.outputStart, duration: segment.outputDuration)
+        var overrides = original.primarySegmentAudioOverrides[id]
+        // Reattachment ownership stays with the video whose sound was detached.
+        if overrides?.videoAudio?.detachedGroup != nil { overrides?.videoAudio = nil }
+        return try placingOnOverlay(id: copyID, segment: segment, timing: timing, layer: nil, in: original,
+                                    overrides: overrides, sourceDurations: sourceDurations, newVideoCameraMode: newVideoCameraMode,
+                                    videoSourceEnd: videoSourceEnd, recording: recording, copying: true)
+    }
+
+    private static func placingOnOverlay(id: UUID, segment: ResolvedRecordingSegment, timing: OverlayTiming,
+                                         layer: Int?, in source: ProjectTimeline, overrides: PrimarySegmentAudioOverrides?,
+                                         sourceDurations: [UUID: TimeInterval], newVideoCameraMode: VideoCameraMode,
+                                         videoSourceEnd: TimeInterval?, recording: RecordingOverlayInfo?, copying: Bool) throws -> ProjectTimeline {
+        var timeline = source
+        let targetLayer = layer ?? timeline.visualLayer(for: timing)
         guard let media = segment.media else {
-            let info = recording!
+            guard let info = recording else { throw VisualTrackTransferError.unsupportedClip }
             var volume = overrides?.systemVolume ?? 1
-            if overrides?.isSystemMuted == true { volume = 0 }
+            if copying || overrides?.isSystemMuted == true { volume = 0 }
             var clip = VideoClip(
                 id: id,
                 timing: timing,
@@ -223,7 +255,7 @@ public enum VisualTrackTransfer {
         let style = MainTrackVisualStyle(usesFrameStyle: media.usesFrameStyle,
             screenAppearance: media.screenAppearance, sceneStyle: segment.sceneStyle)
         var volume = overrides?.systemVolume ?? media.transferSound?.volume ?? 1
-        if overrides?.isSystemMuted == true { volume = 0 }
+        if copying || overrides?.isSystemMuted == true { volume = 0 }
         let stickerOrigin: StickerClip?
         if case let .sticker(saved) = media.overlayOrigin { stickerOrigin = saved }
         else if let path = media.imagePath {
@@ -243,6 +275,7 @@ public enum VisualTrackTransfer {
                 clip.soundtrack = VisualClipSound(path: soundPath, volume: volume,
                     fadeIn: media.transferSound?.fadeIn ?? 0, fadeOut: media.transferSound?.fadeOut ?? 0)
             }
+            if copying { clip.soundtrack?.volume = 0 }
             timeline.animationClips.append(clip)
         } else if var clip = stickerOrigin {
             if let path = media.imagePath { clip.relativePath = path }

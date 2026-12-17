@@ -302,6 +302,15 @@ public struct CameraMotionTrack: Equatable, Sendable {
         return clips[previousIndex].timing.returnDuration > 0.000_1 ? resolvedBase : inherited
     }
 
+    public func clips(influencing window: Range<TimeInterval>) -> [CameraMotionClip] {
+        guard usesIndexedEvaluation else { return clips }
+        return TimelineTrackOrdering.influencing(
+            clips, from: lastStartedClipIndex(at: window.lowerBound),
+            through: lastStartedClipIndex(at: window.upperBound + ZoomInterpolator.adjacencyTolerance),
+            in: window, timing: \.timing
+        )
+    }
+
     private func lastStartedClipIndex(at time: TimeInterval) -> Int? {
         var lower = clips.startIndex
         var upper = clips.endIndex

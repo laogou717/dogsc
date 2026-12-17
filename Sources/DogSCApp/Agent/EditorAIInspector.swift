@@ -379,11 +379,11 @@ private struct AgentConversationView: View {
     @State private var followLatestUpdate = EditorMainAction()
     @State private var scrollFollow = AIConversationFollowState()
 
-    private let suggestions: [(icon: AppLineIcon.Kind, text: String, prompt: String?)] = [
-        (.list, "生成中英双语字幕", nil),
-        (.sparkle, "在开头做一个标题动画", nil),
-        (.speaker, "加一段轻柔的背景音乐", nil),
-        (.scissors, "智能剪辑", "帮我智能剪辑这个项目。"),
+    private let suggestions: [(icon: AppLineIcon.Kind, text: String, prompt: String?, prepareSpeech: Bool)] = [
+        (.list, "生成中英双语字幕", nil, true),
+        (.sparkle, "在开头做一个标题动画", nil, false),
+        (.speaker, "加一段轻柔的背景音乐", nil, false),
+        (.scissors, "智能剪辑", "帮我智能剪辑这个项目。", true),
     ]
 
     private var threadResetKey: String {
@@ -588,7 +588,7 @@ private struct AgentConversationView: View {
             }
             VStack(spacing: 6) {
                 ForEach(suggestions, id: \.text) { item in
-                    Button { chat.send(appLocalized(item.prompt ?? item.text)) } label: {
+                    Button { chat.send(appLocalized(item.prompt ?? item.text), prepareSpeech: item.prepareSpeech) } label: {
                         HStack(spacing: 10) {
                             AppLineIcon(kind: item.icon, size: 15).foregroundStyle(EditorTheme.secondaryText)
                             Text(appLocalized(item.text))
@@ -619,6 +619,7 @@ private struct AgentComposerView: View {
     @ObservedObject var chat: AgentChatModel
     @Binding var showsModelSettings: Bool
     @State private var draft = ""
+    @Environment(\.libraryPageActive) private var pageActive
     @FocusState private var composerFocused: Bool
 
     private var canSend: Bool {
@@ -632,6 +633,7 @@ private struct AgentComposerView: View {
         }
         .animation(SpringMotion.panel, value: chat.queued)
         .onChange(of: chat.currentThreadID) { _, _ in draft = "" }
+        .onChange(of: pageActive) { _, active in if !active { composerFocused = false } }
         .onDisappear { composerFocused = false }
     }
 
@@ -668,7 +670,7 @@ private struct AgentComposerView: View {
                 .lineLimit(2...8)
                 .focused($composerFocused)
                 .onSubmit(submit)
-                .background(AgentComposerInputBridge(isFocused: composerFocused, onSubmit: submit,
+                .background(AgentComposerInputBridge(isFocused: pageActive && composerFocused, onSubmit: submit,
                     onPaste: { chat.pasteAttachments() }))
                 .onPasteCommand(of: [.image, .fileURL]) { _ in chat.pasteAttachments() }
                 .padding(.horizontal, 6).padding(.top, 4)
@@ -1107,7 +1109,7 @@ private struct AIStepGroupRow: View {
                 } label: {
                     HStack(spacing: 8) {
                         AppLineIcon(kind: .eye, size: 14).foregroundStyle(EditorTheme.secondaryText)
-                        Text(group.steps[0].title).font(.appUI(size: 13))
+                        Text(group.title).font(.appUI(size: 13))
                             .foregroundStyle(EditorTheme.primaryText)
                         Spacer(minLength: 4)
                         Text(String(format: appLocalized("%lld 次"), Int64(group.steps.count)))

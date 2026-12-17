@@ -22,7 +22,7 @@ struct SpeechUtteranceEvidence: Sendable {
             if i + 1 < words.count,
                let left = regions.first(where: { words[i].start >= $0.start && words[i].start < $0.end }),
                let right = regions.first(where: { words[i + 1].start >= $0.start && words[i + 1].start < $0.end }) {
-                sourceChange = left.sourceID != right.sourceID || left.audible != right.audible
+                sourceChange = left.speechSourceID != right.speechSourceID || left.audible != right.audible
             } else { sourceChange = false }
             // Bound unpunctuated recognizer runs without labelling the split
             // as a sentence boundary or restricting the agent's edit range.

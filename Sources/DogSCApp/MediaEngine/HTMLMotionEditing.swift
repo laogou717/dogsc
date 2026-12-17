@@ -51,6 +51,7 @@ enum HTMLMotionEditing {
         let path: String
         let assetID: UUID
         let unchanged: Bool
+        var affectedClipIDs: Set<UUID> = []
     }
 
     private static func validated(_ html: String) throws -> String {
@@ -224,7 +225,9 @@ enum HTMLMotionEditing {
         func followsScore(_ path: String?) -> Bool {
             oldScore != newScore && path.map { ProjectFiles.url($0).standardizedFileURL } == oldSoundPath.map { ProjectFiles.url($0).standardizedFileURL }
         }
+        var affectedClipIDs = Set<UUID>()
         for index in next.animationClips.indices where ProjectFiles.url(next.animationClips[index].sourcePath).standardizedFileURL == url {
+            affectedClipIDs.insert(next.animationClips[index].id)
             if next.animationClips[index].cameraSlot == oldSlot { next.animationClips[index].cameraSlot = slot }
             if followsScore(next.animationClips[index].soundtrack?.path) {
                 var sound = next.animationClips[index].soundtrack
@@ -237,6 +240,7 @@ enum HTMLMotionEditing {
         }
         if case var .edited(values) = next.sourceSequence {
             for index in values.indices where values[index].media?.motionPath.map({ ProjectFiles.url($0).standardizedFileURL == url }) == true {
+                affectedClipIDs.insert(values[index].id)
                 if values[index].media?.cameraSlot == oldSlot { values[index].media?.cameraSlot = slot }
                 if followsScore(values[index].media?.transferSound?.path ?? values[index].media?.soundPath) {
                     values[index].media?.soundPath = newSoundPath
@@ -262,6 +266,6 @@ enum HTMLMotionEditing {
             throw error
         }
         removeOnFailure = false
-        return Update(path: revised.path, assetID: assetID, unchanged: false)
+        return Update(path: revised.path, assetID: assetID, unchanged: false, affectedClipIDs: affectedClipIDs)
     }
 }

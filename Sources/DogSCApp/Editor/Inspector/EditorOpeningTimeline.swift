@@ -5,7 +5,7 @@ import SwiftUI
 /// total duration, later rows adjust the common stagger, and any right grip
 /// adjusts duration. Artwork can resize; the input coordinate system cannot.
 struct EditorOpeningTimeline: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let sequence: OpeningSequence
     let elements: [OpeningSequenceElement]
     let stagger: Binding<Double>

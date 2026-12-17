@@ -15,6 +15,7 @@ actor VideoOverlayDecoder {
         let trackRange: CMTimeRange
         var current: (time: Double, image: CIImage)?
         var next: CMSampleBuffer?
+        var opaque: Bool?
         init(path: String, reader: AVAssetReader, output: AVAssetReaderTrackOutput, transform: CGAffineTransform, trackRange: CMTimeRange) {
             self.path = path
             self.reader = reader
@@ -97,6 +98,27 @@ actor VideoOverlayDecoder {
         return advance(reader, to: time)
     }
 
+    /// Only the preview can skip a covered background. A BGRA output buffer
+    /// alone says nothing about whether the source had transparency.
+    func previewFrame(clip id: UUID, path: String, at time: Double, scope: Scope) async -> (CIImage, Bool)? {
+        guard let image = await frame(clip: id, path: path, at: time, scope: scope) else { return nil }
+        guard let reader = readers[id], reader.current?.image === image else { return (image, false) }
+        if let opaque = reader.opaque { return (image, opaque) }
+        let opaque: Bool
+        if reader.transform == .identity,
+           let (formats, traits) = try? await reader.output.track.load(.formatDescriptions, .mediaCharacteristics),
+           !traits.contains(.containsAlphaChannel), !formats.isEmpty {
+            opaque = formats.allSatisfy {
+                let codec = CMFormatDescriptionGetMediaSubType($0)
+                return codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC
+            }
+        } else {
+            opaque = false
+        }
+        reader.opaque = opaque
+        return (image, opaque)
+    }
+
     private func advance(_ reader: Reader, to time: Double) -> CIImage? {
         while !Task.isCancelled {
             enum Step { case keepGoing, finished(CIImage?) }
@@ -151,5 +173,33 @@ private extension CIImage {
         guard transform != .identity else { return self }
         let rotated = transformed(by: transform)
         return rotated.transformed(by: CGAffineTransform(translationX: -rotated.extent.minX, y: -rotated.extent.minY))
+    }
+}
+
+
+/// Keep decode starts bounded across the visible stack. Queued entries hold
+/// IDs only, so a seek always picks up fresh times and never replays a backlog.
+/// Round robin also gives a slow layer a slot during continuous playback.
+struct PreviewVideoSlots {
+    static let limit = 3
+    private var waiting: [UUID] = []
+
+    mutating func retain(_ live: Set<UUID>) {
+        waiting.removeAll { !live.contains($0) }
+    }
+
+    mutating func admit(_ needed: [UUID], running: Int) -> Set<UUID> {
+        if needed.isEmpty {
+            waiting.removeAll(keepingCapacity: true)
+            return []
+        }
+        let required = Set(needed)
+        retain(required)
+        var queued = Set(waiting)
+        for id in needed where queued.insert(id).inserted { waiting.append(id) }
+        let count = min(waiting.count, max(Self.limit - running, 0))
+        let result = Set(waiting.prefix(count))
+        waiting.removeFirst(count)
+        return result
     }
 }

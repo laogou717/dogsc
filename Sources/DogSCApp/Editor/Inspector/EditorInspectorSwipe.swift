@@ -1,56 +1,124 @@
 import AppKit
 import SwiftUI
 
-/// EDT-070: back / forward for the inspector's page stack, like a browser.
-/// A two-finger horizontal swipe over the inspector (trackpad), the mouse's
-/// back / forward buttons and ⌘[ / ⌘] all move between 全片设置 and the page
-/// that was open. Only events inside the inspector count, so horizontal
-/// scrolling on the timeline is never taken.
-///
-/// The swipe follows the fingers: an arrow grows at the edge it points to,
-/// fills in once the gesture has gone far enough, and the page turns only
-/// when the fingers lift. Lifting early, or swiping back, cancels.
+enum InspectorSwipeDirection: Equatable { case back, forward }
+enum InspectorSwipeEvent: Equatable {
+    case progress(InspectorSwipeDirection, CGFloat)
+    case ended(InspectorSwipeDirection, Bool)
+}
+
+/// Horizontal direction is locked once, even when the user pulls back past
+/// the start. Keep the original side until lift so a reversal means cancel.
+struct InspectorSwipe {
+    static let commitFraction: CGFloat = 0.48
+    private var direction: InspectorSwipeDirection?
+    private var rejected = false
+    private var lastTime: TimeInterval?
+    private var velocity: CGFloat = 0
+    private var distance: CGFloat = 0
+    private var progress: CGFloat = 0
+
+    var tracking: Bool { direction != nil }
+
+    mutating func update(x: CGFloat, y: CGFloat, width: CGFloat, time: TimeInterval,
+                         back: Bool = true, forward: Bool = true) -> InspectorSwipeEvent? {
+        guard !rejected else { return nil }
+        if direction == nil {
+            guard abs(x) + abs(y) >= 9 else { return nil }
+            guard abs(x) > abs(y) * 1.5, x > 0 ? back : forward else {
+                rejected = true
+                return nil
+            }
+            direction = x > 0 ? .back : .forward
+        }
+        guard let direction else { return nil }
+        let travel = max(0, direction == .back ? x : -x)
+        if let lastTime, time > lastTime {
+            velocity = (travel - distance) / CGFloat(max(time - lastTime, 0.005))
+        }
+        lastTime = time
+        distance = travel
+        progress = min(1, travel / max(1, width * 0.91))
+        return .progress(direction, progress)
+    }
+
+    mutating func end(at time: TimeInterval, cancelled: Bool = false) -> InspectorSwipeEvent? {
+        defer { self = .init() }
+        guard let direction else { return nil }
+        let speed = time - (lastTime ?? 0) < 0.105 ? velocity : 0
+        let commit = !cancelled && speed > -460 && (progress >= Self.commitFraction || (distance >= 32 && speed > 550))
+        return .ended(direction, commit)
+    }
+}
+
+/// AppKit gives precise wheel phases and lets ordinary vertical scrolling
+/// continue undisturbed. Mouse drags use the same state machine in empty space.
 struct EditorInspectorNavigationGestures: NSViewRepresentable {
+    let motion: InspectorMotion
     let canGoBack: Bool
     let canGoForward: Bool
+    let canEscape: Bool
     let onBack: () -> Void
     let onForward: () -> Void
-    /// -1…1 while swiping (negative: back), nil when idle.
-    @Binding var progress: CGFloat?
+    let onSwipe: (InspectorSwipeEvent) -> Void
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView()
-        update(view)
+        updateNSView(view, context: context)
         return view
     }
 
-    func updateNSView(_ view: MonitorView, context: Context) { update(view) }
-
-    private func update(_ view: MonitorView) {
-        view.canGoBack = canGoBack
-        view.canGoForward = canGoForward
-        view.onBack = onBack
-        view.onForward = onForward
-        let binding = $progress
-        view.onProgress = { binding.wrappedValue = $0 }
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.configuration = self
+        motion.monitor = view
     }
 
-    static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stop() }
-
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
+        view.configuration = nil
+        view.stop()
+    }
 
     final class MonitorView: NSView {
-        var canGoBack = false
-        var canGoForward = false
-        var onBack: () -> Void = {}
-        var onForward: () -> Void = {}
-        var onProgress: (CGFloat?) -> Void = { _ in }
+        var configuration: EditorInspectorNavigationGestures?
         private var monitor: Any?
-        /// Accumulated travel of the current two-finger gesture.
         private var travel: CGFloat = 0
         private var vertical: CGFloat = 0
-        /// Set once the gesture reads as horizontal; it then owns the events.
-        private var tracking = false
-        private var decided = false
+        private var swipe = InspectorSwipe()
+        private var lastTick: CFTimeInterval?
+        private var displayLink: CADisplayLink?
+        private var tick: ((CFTimeInterval) -> Void)?
+
+        // One clock per active transition, including reversals. No timer is
+        // running while the inspector is at rest or tracking the user's hand.
+        func startTransition(_ update: @escaping (CFTimeInterval) -> Void) {
+            cancelTransition()
+            guard let screen = window?.screen ?? NSScreen.main else {
+                update(.infinity)
+                return
+            }
+            tick = update
+            let link = screen.displayLink(target: self, selector: #selector(advanceTransition(_:)))
+            displayLink = link
+            let rate = Float(max(1, screen.maximumFramesPerSecond))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, rate), maximum: rate, preferred: rate)
+            link.add(to: .main, forMode: .common)
+        }
+
+        func cancelTransition() {
+            displayLink?.invalidate()
+            displayLink = nil
+            tick = nil
+            lastTick = nil
+        }
+
+        @objc private func advanceTransition(_ link: CADisplayLink) {
+            guard link === displayLink else { return }
+            if let diagnostics = EditorUpdateDiagnostics.shared {
+                diagnostics.record(.inspectorInterval, since: lastTick)
+                lastTick = diagnostics.start()
+            }
+            tick?(link.targetTimestamp)
+        }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -58,113 +126,55 @@ struct EditorInspectorNavigationGestures: NSViewRepresentable {
             super.viewDidMoveToWindow()
             stop()
             guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .otherMouseUp]) { [weak self] event in
-                guard let self else { return event }
-                // A gesture that started here keeps its events to the end
-                // even if the pointer drifts out.
-                guard self.tracking || self.contains(event) else { return event }
-                return self.handle(event) ? nil : event
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .otherMouseUp, .keyDown]) { [weak self] event in
+                guard let self, let config = self.configuration, let window = self.window,
+                      event.window === window else { return event }
+                if event.type == .keyDown {
+                    guard event.keyCode == 53, config.canEscape, !event.isARepeat,
+                          !(window.firstResponder is NSTextView), NSApp.modalWindow == nil,
+                          !event.targetsPresentedContent else { return event }
+                    config.onBack()
+                    return nil
+                }
+                guard self.swipe.tracking || self.bounds.contains(self.convert(event.locationInWindow, from: nil)) else { return event }
+                return self.handle(event, config) ? nil : event
             }
         }
 
         func stop() {
+            cancelTransition()
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
         }
 
-        private func contains(_ event: NSEvent) -> Bool {
-            guard let window, event.window === window else { return false }
-            return bounds.contains(convert(event.locationInWindow, from: nil))
-        }
-
-        private func reset() {
-            travel = 0; vertical = 0; tracking = false; decided = false
-            onProgress(nil)
-        }
-
-        /// Returns true when the event was used.
-        private func handle(_ event: NSEvent) -> Bool {
-            switch event.type {
-            case .otherMouseUp:
-                // Mouse buttons 4 / 5 are back / forward.
-                if event.buttonNumber == 3, canGoBack { onBack(); return true }
-                if event.buttonNumber == 4, canGoForward { onForward(); return true }
-                return false
-            case .scrollWheel:
-                // Trackpad only (precise deltas with phases); a mouse wheel
-                // and momentum scrolling keep scrolling the inspector.
-                guard event.hasPreciseScrollingDeltas, event.momentumPhase == [] else { return tracking }
-                if event.phase == .began || event.phase == .mayBegin {
-                    reset()
-                    return false
-                }
-                if event.phase == .changed {
-                    travel += event.scrollingDeltaX
-                    vertical += abs(event.scrollingDeltaY)
-                    if !decided, abs(travel) + vertical > 10 {
-                        decided = true
-                        // Clearly sideways, toward a page that exists.
-                        let back = travel > 0
-                        tracking = abs(travel) > vertical * 1.5 && (back ? canGoBack : canGoForward)
-                    }
-                    guard tracking else { return false }
-                    let direction: CGFloat = travel > 0 ? -1 : 1
-                    let allowed = direction < 0 ? canGoBack : canGoForward
-                    onProgress(allowed ? direction * min(abs(travel) / Threshold.value, 1.2) : 0)
-                    return true
-                }
-                if event.phase == .ended || event.phase == .cancelled {
-                    let used = tracking
-                    let commit = tracking && event.phase == .ended && abs(travel) >= Threshold.value
-                    let back = travel > 0
-                    reset()
-                    if commit { back ? onBack() : onForward() }
-                    return used
-                }
-                return tracking
-            default:
+        private func handle(_ event: NSEvent, _ config: EditorInspectorNavigationGestures) -> Bool {
+            if event.type == .otherMouseUp {
+                if event.buttonNumber == 3, config.canGoBack { config.onBack(); return true }
+                if event.buttonNumber == 4, config.canGoForward { config.onForward(); return true }
                 return false
             }
+            guard event.hasPreciseScrollingDeltas, event.momentumPhase == [] else { return swipe.tracking }
+            if event.phase == .began || event.phase == .mayBegin {
+                if let end = swipe.end(at: event.timestamp, cancelled: true) { config.onSwipe(end) }
+                travel = 0
+                vertical = 0
+            }
+            if event.phase == .changed || event.phase == .began {
+                travel += event.scrollingDeltaX
+                vertical += abs(event.scrollingDeltaY)
+                if let update = swipe.update(x: travel, y: vertical, width: bounds.width, time: event.timestamp,
+                                             back: config.canGoBack, forward: config.canGoForward) {
+                    config.onSwipe(update)
+                    return true
+                }
+            }
+            if event.phase == .ended || event.phase == .cancelled {
+                if let end = swipe.end(at: event.timestamp, cancelled: event.phase == .cancelled) {
+                    config.onSwipe(end)
+                    return true
+                }
+            }
+            return swipe.tracking
         }
-    }
-
-    /// Horizontal travel (points) that commits the page turn.
-    private enum Threshold { static let value: CGFloat = 110 }
-}
-
-/// The arrow at the inspector's edge while swiping: it slides in and grows
-/// with the fingers, and fills with the accent once releasing will turn the
-/// page.
-struct EditorInspectorSwipeIndicator: View {
-    let progress: CGFloat?
-
-    var body: some View {
-        let value = progress ?? 0
-        let amount = min(abs(value), 1)
-        let armed = abs(value) >= 1
-        HStack {
-            if value < 0 { arrow(amount: amount, armed: armed, back: true) }
-            Spacer(minLength: 0)
-            if value > 0 { arrow(amount: amount, armed: armed, back: false) }
-        }
-        .allowsHitTesting(false)
-        .animation(SpringMotion.micro, value: armed)
-    }
-
-    private func arrow(amount: CGFloat, armed: Bool, back: Bool) -> some View {
-        ZStack {
-            Circle()
-                .fill(armed ? EditorTheme.accent : EditorTheme.panelRaised)
-                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-            Circle().strokeBorder(armed ? .clear : EditorTheme.hairline, lineWidth: 1)
-            AppLineIcon(kind: back ? .chevronLeft : .chevron, size: 14)
-                .foregroundStyle(armed ? Color.white : EditorTheme.secondaryText)
-        }
-        .frame(width: 36, height: 36)
-        .scaleEffect(0.6 + 0.4 * amount)
-        .opacity(Double(min(amount * 1.6, 1)))
-        // Slides in from the edge it points to.
-        .offset(x: (back ? -1 : 1) * (1 - amount) * 28)
-        .padding(.horizontal, 10)
     }
 }

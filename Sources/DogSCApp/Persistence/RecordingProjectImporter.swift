@@ -6,7 +6,10 @@ import RecorderCore
 struct RecordingImportPreview: Identifiable, Sendable {
     let id = UUID()
     let packageURL: URL
-    var project: RecorderProject
+    let project: RecorderProject
+    /// Other recordings in the source bin are optional. Don't open their
+    /// tracks or require them to be online to import this recording.
+    let otherRecordings: [RecordingSource]
     let sourceDurations: [UUID: TimeInterval]
     let sourceSizes: [UUID: CGSize]
     let frameRate: Int
@@ -38,7 +41,7 @@ enum RecordingImportError: LocalizedError {
 struct PreparedRecordingImport: Sendable {
     let project: RecorderProject
     let createdDirectory: URL?
-    let rootSourceID: UUID
+    let revealID: UUID
     let sourceDurations: [UUID: TimeInterval]
     func discard() { if let createdDirectory { try? FileManager.default.removeItem(at: createdDirectory) } }
 }
@@ -65,9 +68,7 @@ struct RecordingImportCopyCost: Equatable, Sendable {
 private struct RecordingImportSelection {
     let ids: [UUID: UUID]
     let newSources: [UUID]
-    let newAssets: [MediaAsset]
-
-    var alreadyImported: Bool { newSources.isEmpty && newAssets.isEmpty }
+    var alreadyImported: Bool { newSources.isEmpty }
 
     init(_ incoming: RecorderProject, from package: URL, into current: RecorderProject, packageURL: URL) throws {
         func tracks(_ source: RecordingSource, in package: URL) throws -> [URL?] {
@@ -99,26 +100,6 @@ private struct RecordingImportSelection {
         }
         self.ids = ids
         self.newSources = newSources
-
-        var assets = current.timeline.mediaAssets.compactMap { asset in
-            ProjectStore.resolveMediaPath(asset.path, session: RecordingSession(packageURL: packageURL)).map { (asset.kind, $0) }
-        }
-        self.newAssets = try incoming.timeline.mediaAssets.filter { asset in
-            try Task.checkCancellation()
-            guard let url = ProjectStore.resolveMediaPath(asset.path, session: RecordingSession(packageURL: package)) else { return false }
-            let known = assets.contains { kind, copy in
-                guard kind == asset.kind else { return false }
-                // HTML paths give relative scripts/images their meaning. Equal page text
-                // alone in two different directories does not identify a motion asset.
-                if kind == .animation && copy != url {
-                    let original = RecordingImportFiles.relativePath(of: url, in: package)
-                    guard copy.path.hasSuffix("/" + original), !newSources.contains(RecordingSource.primaryID) else { return false }
-                }
-                return Self.sameFile(url, copy)
-            }
-            if !known { assets.append((asset.kind, url)) }
-            return !known
-        }
     }
 
     private static func sameFile(_ lhs: URL?, _ rhs: URL?) -> Bool {
@@ -141,33 +122,34 @@ enum RecordingProjectImporter {
                              packageURL: URL, sourceDurations: [UUID: TimeInterval],
                              options: RecordingProjectImportOptions) async throws -> PreparedRecordingImportBatch {
         guard !previews.isEmpty else { throw RecordingImportError.missingRecording }
+        let selected = options.includesOtherRecordings ? try await includingOtherRecordings(previews) : previews
         var project = current
         var durations = sourceDurations
         var directories: [URL] = []
         var firstSourceID: UUID?
         do {
-            for preview in previews {
+            for preview in selected {
                 try Task.checkCancellation()
                 let prepared = try await prepare(preview, into: project, packageURL: packageURL,
                     sourceDurations: durations, options: options)
                 if let directory = prepared.createdDirectory { directories.append(directory) }
                 project = prepared.project
                 durations = prepared.sourceDurations
-                if firstSourceID == nil { firstSourceID = prepared.rootSourceID }
+                firstSourceID = firstSourceID ?? prepared.revealID
             }
             try Task.checkCancellation()
-            for preview in previews { try verify(preview.fileVersions) }
+            for preview in selected { try verify(preview.fileVersions) }
             return PreparedRecordingImportBatch(project: project, createdDirectories: directories,
-                firstSourceID: firstSourceID)
+                firstSourceID: project.additionalSources.dropFirst(current.additionalSources.count).first?.id ?? firstSourceID)
         } catch {
             for directory in directories { try? FileManager.default.removeItem(at: directory) }
             throw error
         }
     }
 
-    /// Copying is no longer a question the panel asks, but a cross-volume
-    /// import really does write the bytes again, so the panel can say so.
-    static func copyCost(of previews: [RecordingImportPreview], into destination: URL?) -> RecordingImportCopyCost {
+    /// Show the additional storage required for copies on another volume.
+    static func copyCost(of previews: [RecordingImportPreview], into destination: URL?,
+                         includingOthers: Bool = false) -> RecordingImportCopyCost {
         // The device a path sits on is exactly what decides whether
         // clonefile can share blocks instead of writing them again.
         func volume(_ url: URL) -> dev_t? {
@@ -181,14 +163,19 @@ enum RecordingProjectImporter {
         }
         guard let destination, let target = volume(destination) else { return RecordingImportCopyCost() }
         var cost = RecordingImportCopyCost()
-        for preview in previews where volume(preview.packageURL) != target {
-            cost.crossesVolumes = true
-            let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey]
-            guard let items = FileManager.default.enumerator(at: preview.packageURL,
-                includingPropertiesForKeys: keys) else { continue }
-            for case let file as URL in items {
-                guard let values = try? file.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
-                cost.bytes += Int64(values.totalFileAllocatedSize ?? 0)
+        var counted = Set<URL>()
+        for preview in previews {
+            let session = RecordingSession(packageURL: preview.packageURL)
+            for source in preview.project.sources + (includingOthers ? preview.otherRecordings : []) {
+                let media = source.media
+                for reference in [media.screen, media.camera, media.microphone, media.pointerEvents] {
+                    guard let reference,
+                          let file = ProjectStore.resolveMediaPath(reference.relativePath, session: session),
+                          counted.insert(file).inserted, volume(file) != target,
+                          let values = try? file.resourceValues(forKeys: [.totalFileAllocatedSizeKey]) else { continue }
+                    cost.crossesVolumes = true
+                    cost.bytes += Int64(values.totalFileAllocatedSize ?? 0)
+                }
             }
         }
         return cost
@@ -201,13 +188,27 @@ enum RecordingProjectImporter {
 
     /// Read-only: neither source migrations, locks nor recent-project history
     /// are written. Future schema rejection follows the normal opening path.
-    static func inspect(_ url: URL) async throws -> RecordingImportPreview {
-        let candidate = try await inspect(url, existingIn: nil, destination: nil)
+    static func inspect(_ url: URL, includingOthers: Bool = false) async throws -> RecordingImportPreview {
+        let candidate = try await inspect(url, existingIn: nil, destination: nil, includingOthers: includingOthers)
         guard case let .new(preview) = candidate else { throw RecordingImportError.missingRecording }
         return preview
     }
 
-    static func inspect(_ url: URL, existingIn current: RecorderProject?, destination: URL?) async throws -> Candidate {
+    static func includingOtherRecordings(_ previews: [RecordingImportPreview]) async throws -> [RecordingImportPreview] {
+        var expanded: [RecordingImportPreview] = []
+        for preview in previews {
+            try Task.checkCancellation()
+            guard !preview.otherRecordings.isEmpty else { expanded.append(preview); continue }
+            try verify(preview.fileVersions)
+            let all = try await inspect(preview.packageURL, includingOthers: true)
+            try verify(preview.fileVersions)
+            expanded.append(all)
+        }
+        return expanded
+    }
+
+    static func inspect(_ url: URL, existingIn current: RecorderProject?, destination: URL?,
+                        includingOthers: Bool = false) async throws -> Candidate {
         let package = url.standardizedFileURL.resolvingSymlinksInPath()
         var versions: [String: EditorMediaFileVersion] = [:]
         for name in ["project.json", "project.previous.json"] {
@@ -216,9 +217,14 @@ enum RecordingProjectImporter {
         }
         let loaded = try ProjectStore.loadProject(at: package, readOnly: true)
         guard loaded.project.media != nil else { throw RecordingImportError.missingRecording }
+        var project = loaded.project
+        project.timeline = ProjectTimeline()
+        let others = includingOthers ? [] : project.additionalSources
+        if !includingOthers { project.additionalSources = [] }
         if let current, let destination {
-            let selection = try RecordingImportSelection(loaded.project, from: package, into: current, packageURL: destination)
-            if selection.alreadyImported, let id = selection.ids[RecordingSource.primaryID] {
+            let selection = try RecordingImportSelection(project, from: package, into: current, packageURL: destination)
+            if selection.alreadyImported, let id = selection.ids[RecordingSource.primaryID],
+               others.isEmpty || package == destination.standardizedFileURL.resolvingSymlinksInPath() {
                 try verify(versions)
                 return .existing(id)
             }
@@ -227,7 +233,7 @@ enum RecordingProjectImporter {
         var sizes: [UUID: CGSize] = [:]
         var crops: [UUID: NormalizedCrop] = [:]
         var frameRate = 0
-        for source in loaded.project.sources {
+        for source in project.sources {
             try Task.checkCancellation()
             func file(_ reference: ProjectMediaReference?) throws -> URL? {
                 guard let reference else { return nil }
@@ -250,14 +256,15 @@ enum RecordingProjectImporter {
             }
             crops[source.id] = tracks.cameraContentCrop
         }
-        let map = try TimelineMap(sourceSequence: loaded.project.timeline.sourceSequence, sourceDurations: durations)
-        guard map.outputDuration > 0 else { throw RecordingImportError.missingRecording }
+        // The card represents the uncut recording, not the source project's
+        // edited programme (which may reference entirely different media).
+        guard let duration = durations[RecordingSource.primaryID], duration.isFinite, duration > 0 else {
+            throw RecordingImportError.missingRecording
+        }
         try verify(versions)
-        var project = loaded.project
-        project.timeline.videoClips = try await OverlayVideoSource.resolve(project.timeline.videoClips, in: loaded.session).clips
-        return .new(RecordingImportPreview(packageURL: package, project: project,
+        return .new(RecordingImportPreview(packageURL: package, project: project, otherRecordings: others,
             sourceDurations: durations, sourceSizes: sizes, frameRate: frameRate, cameraCrops: crops,
-            fileVersions: versions, outputDuration: map.outputDuration))
+            fileVersions: versions, outputDuration: duration))
     }
 
     static func verify(_ versions: [String: EditorMediaFileVersion]) throws {
@@ -266,9 +273,8 @@ enum RecordingProjectImporter {
         }
     }
 
-    /// Only the recordings themselves and the bin travel: the imported
-    /// programme's own edit is not reproduced here, so none of its timed
-    /// clips or their files are relocated.
+    /// Stage only declared recording tracks. The source project's media bin,
+    /// HTML dependencies and edit history stay in their own package.
     static func prepare(_ preview: RecordingImportPreview, into current: RecorderProject,
                         packageURL: URL, sourceDurations: [UUID: TimeInterval],
                         options: RecordingProjectImportOptions) async throws -> PreparedRecordingImport {
@@ -280,7 +286,7 @@ enum RecordingProjectImporter {
         let selection = try RecordingImportSelection(preview.project, from: source, into: current, packageURL: destination)
         guard let rootID = selection.ids[RecordingSource.primaryID] else { throw RecordingImportError.missingRecording }
         if selection.alreadyImported {
-            return PreparedRecordingImport(project: current, createdDirectory: nil, rootSourceID: rootID,
+            return PreparedRecordingImport(project: current, createdDirectory: nil, revealID: rootID,
                                            sourceDurations: sourceDurations)
         }
         guard destination != source else { throw RecordingImportError.sameProject }
@@ -309,14 +315,6 @@ enum RecordingProjectImporter {
                 imported.additionalSources[i].media = try manifest(imported.additionalSources[i].media)
                 imported.additionalSources[i].cameraContentCrop = preview.cameraCrops[imported.additionalSources[i].id]
             }
-            // A bin entry is a convenience, not part of the recording: one
-            // whose file has gone is dropped rather than failing the import.
-            imported.timeline.mediaAssets = selection.newAssets.compactMap { asset in
-                var asset = asset
-                guard let path = try? files.relocate(asset.path, html: asset.kind == .animation) else { return nil }
-                asset.path = path
-                return asset
-            }
             try Task.checkCancellation()
             var result = try RecordingProjectImport.adding(imported, into: current,
                 currentDurations: sourceDurations, importedDurations: preview.sourceDurations, sourceIDs: ids)
@@ -329,7 +327,7 @@ enum RecordingProjectImporter {
                     old, duration in ids[old].map { ($0, duration) }
                 })) { _, new in new }
             return PreparedRecordingImport(project: result, createdDirectory: files.publishedURL,
-                rootSourceID: rootID, sourceDurations: durations)
+                revealID: directoryID, sourceDurations: durations)
         } catch {
             files.discard()
             throw error
@@ -347,90 +345,35 @@ private final class RecordingImportFiles {
     let copying: Bool
     private let staging: URL
     private var versions: [String: EditorMediaFileVersion] = [:]
-    private var copied = Set<String>()
-    private var mirroredPackage = false
+    private var copied: [String: String] = [:]
     private(set) var publishedURL: URL?
     init(source: URL, destination: URL, directory: String, copying: Bool) {
         self.source = source; self.destination = destination; self.directory = directory; self.copying = copying
         staging = destination.appendingPathComponent("Sources/.import-" + UUID().uuidString)
     }
-    private func relative(_ url: URL) -> String { Self.relativePath(of: url, in: source) }
-    static func relativePath(of url: URL, in source: URL) -> String {
-        if url.path.hasPrefix(source.path + "/") { return "Project/" + url.path.dropFirst(source.path.count + 1) }
-        // Preserve the directory hierarchy for relative HTML dependencies,
-        // including ../ references, without copying unrelated external files.
-        return "External/" + url.path.dropFirst()
-    }
-    func relocate(_ path: String, html: Bool = false) throws -> String {
-        guard let url = ProjectStore.resolveMediaPath(path, session: RecordingSession(packageURL: source)) else {
+    func relocate(_ path: String) throws -> String {
+        guard let url = ProjectStore.resolveMediaPath(path, session: RecordingSession(packageURL: source))?
+            .resolvingSymlinksInPath() else {
             throw RecordingImportError.missingFile(path)
         }
+        if let existing = copied[url.path] { return existing }
         versions[url.path] = EditorMediaFileVersion(url: url)
         guard copying else { return url.path }
-        try copyFile(url)
-        if html {
-            if url.path.hasPrefix(source.path + "/"), !mirroredPackage {
-                mirroredPackage = true
-                // HTML is executable authoring data and can construct relative
-                // paths dynamically. Mirror its project resources, preserving
-                // their layout, instead of flattening the page to a movie.
-                if let items = FileManager.default.enumerator(at: source, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
-                    for case let file as URL in items {
-                        if try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true { try copyFile(file) }
-                    }
-                }
-            }
-            try copyHTMLDependencies(url, visited: [])
-        }
-        return directory + "/" + relative(url)
-    }
-    private func copyFile(_ url: URL) throws {
         try Task.checkCancellation()
-        guard copied.insert(url.path).inserted else { return }
         guard FileManager.default.isReadableFile(atPath: url.path),
               (try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])).isRegularFile == true else {
             throw RecordingImportError.missingFile(url.lastPathComponent)
         }
-        versions[url.path] = EditorMediaFileVersion(url: url)
-        let target = staging.appendingPathComponent(relative(url))
+        // Never reproduce previous Sources/.../Project chains or absolute
+        // user paths. Equal basenames from distinct recordings stay separate.
+        let prefix = url.deletingLastPathComponent().path == source.path ? "Project" : "Project/tracks/\(copied.count)"
+        let relative = prefix + "/" + url.lastPathComponent
+        let target = staging.appendingPathComponent(relative)
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         if clonefile(url.path, target.path, 0) != 0 { try FileManager.default.copyItem(at: url, to: target) }
-    }
-    private static let htmlDependencyRegex = try? NSRegularExpression(
-        pattern: #"[\"']([^\"'\n]+)[\"']|url\(\s*([^\s\)]+)\s*\)"#
-    )
-
-    private func copyHTMLDependencies(_ url: URL, visited: Set<String>) throws {
-        guard !visited.contains(url.path), ["dmhtml", "html", "htm", "css", "js", "mjs"].contains(url.pathExtension.lowercased()),
-              let expression = Self.htmlDependencyRegex,
-              let text = try? String(contentsOf: url, encoding: .utf8) else { return }
-        var visited = visited; visited.insert(url.path)
-        var replacements: [(NSRange, String)] = []
-        for match in expression.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-            let range = match.range(at: match.range(at: 1).location == NSNotFound ? 2 : 1)
-            guard let swiftRange = Range(range, in: text) else { continue }
-            let value = String(text[swiftRange])
-            guard !value.hasPrefix("#"),
-                  let dependency = URL(string: value, relativeTo: url.deletingLastPathComponent())?.absoluteURL,
-                  dependency.isFileURL else { continue }
-            let file = URL(fileURLWithPath: dependency.path).standardizedFileURL
-            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-            try copyFile(file)
-            try copyHTMLDependencies(file, visited: visited)
-            let base = staging.appendingPathComponent(relative(url)).deletingLastPathComponent().pathComponents
-            let target = staging.appendingPathComponent(relative(file)).pathComponents
-            var common = 0
-            while common < min(base.count, target.count), base[common] == target[common] { common += 1 }
-            let rewritten = (Array(repeating: "..", count: base.count - common) + target.dropFirst(common)).joined(separator: "/")
-            var components = URLComponents(url: dependency, resolvingAgainstBaseURL: true)
-            components?.scheme = nil; components?.host = nil; components?.path = rewritten
-            replacements.append((range, components?.string ?? rewritten))
-        }
-        if !replacements.isEmpty {
-            let rewritten = NSMutableString(string: text)
-            for (range, value) in replacements.reversed() { rewritten.replaceCharacters(in: range, with: value) }
-            try (rewritten as String).write(to: staging.appendingPathComponent(relative(url)), atomically: true, encoding: .utf8)
-        }
+        let result = directory + "/" + relative
+        copied[url.path] = result
+        return result
     }
 
     func publish() throws {
@@ -452,17 +395,6 @@ extension EditorStore {
                                 sourceDurations: [UUID: TimeInterval],
                                 options: RecordingProjectImportOptions) async throws -> UUID? {
         try await importRecordingProjects([preview], into: packageURL,
-            sourceDurations: sourceDurations, options: options)
-    }
-
-    /// The editor view still hands the import panel a position. It is
-    /// ignored — an import only joins the bin — and this overload goes away
-    /// with that call site.
-    @discardableResult
-    func importRecordingProjects(_ previews: [RecordingImportPreview], into packageURL: URL,
-                                 at _: TimeInterval, sourceDurations: [UUID: TimeInterval],
-                                 options: RecordingProjectImportOptions) async throws -> UUID? {
-        try await importRecordingProjects(previews, into: packageURL,
             sourceDurations: sourceDurations, options: options)
     }
 

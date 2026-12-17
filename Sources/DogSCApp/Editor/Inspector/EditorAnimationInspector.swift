@@ -5,7 +5,7 @@ import SwiftUI
 /// EDT-053: placement and visibility of one Rive clip. File-declared
 /// parameters (text, numbers, colours) follow in the next step.
 struct EditorAnimationInspector: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let clipID: UUID
     @State private var declared: [AnimationFrames.DeclaredProperty] = []
 
@@ -180,7 +180,7 @@ struct EditorAnimationInspector: View {
 /// EDT-071: the fields a main-track HTML motion declares (title, date,
 /// colours…). Edits change the live page at once; nothing is re-rendered.
 struct EditorInsertedMotionFields: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let segmentID: UUID
     @State private var declared: [AnimationFrames.DeclaredProperty] = []
 
@@ -265,7 +265,7 @@ struct EditorInsertedMotionFields: View {
 
 /// EDT-073: the element list of the motion being edited on the canvas.
 struct EditorMotionElementsSection: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @ObservedObject private var editor = MotionElementEditor.shared
     let target: MotionElementTarget
 

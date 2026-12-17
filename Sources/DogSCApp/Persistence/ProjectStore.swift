@@ -3,6 +3,8 @@ import Foundation
 import RecorderCore
 
 struct RecordingSession: Sendable {
+    static let movieFragmentIntervalSeconds = 10
+
     let packageURL: URL
     let deviceRecordingURL: URL
     let cameraRecordingURL: URL
@@ -206,7 +208,8 @@ enum ProjectStore {
         return destination
     }
 
-    static func moveSession(_ session: RecordingSession, to destinationURL: URL) throws -> RecordingSession {
+    static func moveSession(_ session: RecordingSession, to destinationURL: URL,
+                            cache: PreparedVideoVault? = .application) throws -> RecordingSession {
         let destination = destinationURL.pathExtension == "dogscproject"
             ? destinationURL
             : destinationURL.appendingPathExtension("dogscproject")
@@ -232,6 +235,17 @@ enum ProjectStore {
         try fm.getRelationship(&relationship, ofDirectoryAt: source, toItemAt: parent)
         guard relationship == .other else { throw CocoaError(.fileWriteInvalidFileName) }
 
+        // A title edit keeps this exact directory and its media. Rebind the
+        // cache before background maintenance can discard the old name.
+        if !exists, source.deletingLastPathComponent().path == parent.path,
+           let cache, let owner = PreparedVideoOwner(source) {
+            try cache.renamePackage(owner, to: destination) {
+                try fm.moveItem(at: session.packageURL, to: destination)
+            }
+            return RecordingSession(packageURL: destination)
+        }
+
+        let priorOwners = [PreparedVideoOwner(source), PreparedVideoOwner(target)].compactMap { $0 }
         var trashed: NSURL?
         if exists { try fm.trashItem(at: destination, resultingItemURL: &trashed) }
         do {
@@ -242,6 +256,9 @@ enum ProjectStore {
             }
             throw error
         }
+        // Only a committed move invalidates the old paths. A failed
+        // replacement can restore the original package and its cache.
+        for owner in priorOwners { try? cache?.remove(owner) }
         return RecordingSession(packageURL: destination)
     }
 

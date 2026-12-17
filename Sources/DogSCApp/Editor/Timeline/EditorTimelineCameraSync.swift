@@ -74,7 +74,7 @@ extension EditorTimelineView {
         let displayRange = cameraSyncDisplayRange
         return ZStack(alignment: .topLeading) {
             timelineLaneSurface(
-                isFocused: focusedTimelineLane == .cameraSync
+                isFocused: selectedCameraSyncAnchorID != nil
             )
             Color.clear
                 .contentShape(Rectangle())

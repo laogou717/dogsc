@@ -116,7 +116,7 @@ extension EditorInspectorView {
                 .font(.appUI(size: 11.5))
                 .foregroundStyle(EditorTheme.secondaryText)
                 .accessibilityElement(children: .combine)
-                .help(editorStore.sceneEditingMarkerSegmentID == segmentID
+                .help(sceneEditingMarkerTarget == segmentID
                       ? appLocalized("播放头停在这一段，调整只作用于它") : status)
                 if overridden {
                     Button(appLocalized(isInserted ? "恢复默认外观" : "恢复继承")) {
@@ -172,8 +172,7 @@ extension EditorInspectorView {
     /// the other, and neither carries crop or sound along.
     @ViewBuilder
     func sceneStyleSpreadControls(_ segmentID: UUID) -> some View {
-        let recordingCount = editorStore.sceneStyleSpreadCount(.recording, forSegmentID: segmentID)
-        let programmeCount = editorStore.sceneStyleSpreadCount(.programme, forSegmentID: segmentID)
+        let (recordingCount, programmeCount) = spreadCounts(for: segmentID)
         if programmeCount > 1 {
             VStack(alignment: .leading, spacing: 6) {
                 Text("把这一段的外观应用到")

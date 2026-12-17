@@ -15,7 +15,7 @@ description: 用 dogsc MCP 解答 DogSC（丝滑录屏）操作问题、检查�
 - **默认包装 / HTML 动效制作 / 模板改编 / 配音与机位**：`app_help(topic: "动效与包装")`
 - **软件界面“怎么做”类问题**：`app_help(topic: "使用说明")`，仅说明操作路径。用户明确要求代改时再执行。
 
-先用 `project_summary` 和 `timeline_get` 确认当前项目和指定范围。用户只说「帮我剪辑」时，先判断内容。有口播的段落按口播规范处理。操作演示、无声录屏和音乐片段按动作、画面变化或节拍组织，保留读字和看结果的时间。混合素材分段判断。只要求剪辑时保留已有字幕、包装和音轨，避免主动重建。
+先用 `project_summary` 和 `timeline_get` 确认当前项目和指定范围。连接失效时停止并告知用户，勿自行启动其他版本、换连接或直接修改工程文件。用户只说「帮我剪辑」时，先判断内容。有口播的段落先用 `speechReview: true, includeWords: true` 按页通读，疑点再查局部波形，优先保留最后一遍完整正确的表达。核查两侧停顿明显的短音和废弃试说，用工具支持的 `tightenPausesIn` 指定纯口播范围，剪掉废稿后再把接缝两边的余量合计收至约 2 帧。先排除需要观看或听完的演示。用 `audio_preview_cuts` 检查误删词、接缝和剩余空白，再带 `analysisId` 提交。字幕分开长停顿两侧的短句。默认由软件先给短字幕留阅读时间，再补齐剩余不超过 0.20 秒的间隙。操作演示、无声录屏和音乐片段按动作、画面变化或节拍组织，保留读字和看结果的时间。混合素材分段判断。只要求剪辑时保留已有字幕、包装和音轨，避免主动重建。
 
 ## 二、坐标系、时间与文件规则
 
@@ -30,13 +30,13 @@ description: 用 dogsc MCP 解答 DogSC（丝滑录屏）操作问题、检查�
 
 | 类别 | 工具 | 关键约定 |
 |---|---|---|
-| 项目与画面 | `project_summary`、`canvas_snapshot` | `canvas_snapshot(view: "source")` 查看未裁切原片；默认看完整合成画布 |
+| 项目与画面 | `project_summary`、`canvas_review`、`canvas_snapshot` | `canvas_review` 一次对照 2～9 个时间点的主轨原片。 `canvas_snapshot(view: "source")` 查看未裁切原片；默认看完整合成画布 |
 | 素材管理 | `media_list`、`media_import`、`image_download`、`sound_download` | `media_list` 支持 `project` / `shared` / `library` / `all` |
 | 主轨与剪辑 | `timeline_get`、`timeline_cut`、`timeline_remove`、`timeline_insert_black` | 每次修改前先查 `timeline_get` 拿真实 `id`；支持 `revision` 防止并发错位 |
 | 精确查看与补丁 | `timeline_inspect`、`timeline_update` | 按 ID 读取和局部更新，未传字段保持原值；改叠加视频倍速需满足 `sourceStart + timing.duration * playbackRate <= sourceFileEnd` |
 | 叠加媒体 | `timeline_add_video`、`timeline_add_sticker`、`timeline_add_audio` | 叠加视频 `maskShape` 取 `矩形` / `圆角矩形` / `圆形`；`cameraMode` 取 `pictureInPicture`（摄像头在上）或 `videoInFront`（视频在上），省略则沿用上次手动选择 |
 | 运镜与标注 | `pointer_events`、`zoom_add`、`motion3d_add`、`highlight_add` | `pointer_events` 仅属于对应录屏源，切勿套到其他录屏或叠加视频上；`zoom_add` 支持 `target: "recording"` 或 `"overlayVideo"` |
-| 语音与字幕 | `audio_transcribe`、`audio_analyze_edits`、`audio_export`、`subtitles_get`、`subtitles_set_from_words`、`subtitles_update_text`、`subtitles_align_to_speech`、`subtitles_set`、`subtitles_style` | 改字幕或剪口播前先读 `app_help` 对应专项规范 |
+| 语音与字幕 | `audio_transcribe`、`audio_analyze_edits`、`audio_preview_cuts`、`audio_export`、`subtitles_get`、`subtitles_set_from_words`、`subtitles_update_text`、`subtitles_align_to_speech`、`subtitles_set`、`subtitles_style` | 改字幕或剪口播前先读 `app_help` 对应专项规范 |
 | 动效与音效 | `template_read`、`html_create`、`html_update`、`html_preview`、`sound_create` | 修改已有动效一律用 `html_update(id, html)` 保留元素 ID，不要删了重建 |
 | 全片设置 | `settings_get`、`settings_set`、`app_help` | 先 `settings_get` 再只改用户要求的字段 |
 

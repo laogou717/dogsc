@@ -436,11 +436,20 @@ private struct AgentCodeBlockView: View {
 
 // MARK: - Step Grouping & Foldable Plain Text
 
-/// Display grouping never changes the actual operations or the agent's input.
+/// Display and prompt grouping share a summary. The saved steps are unchanged.
 struct AgentStepGroup: Identifiable {
     let steps: [AgentChatModel.Step]
     var id: UUID { steps[0].id }
     var isRepeatedRead: Bool { steps.count > 1 && steps[0].readOnlyMethod != nil }
+    var title: String {
+        guard isRepeatedRead else { return steps[0].title }
+        // Per-page counts vary. Show them on the individual rows only.
+        switch steps[0].readOnlyMethod {
+        case "audio.transcribe": return appLocalized("转写了音频")
+        case "canvas.review": return appLocalized("对照了原片画面")
+        default: return steps[0].title
+        }
+    }
 
     static func collect(_ steps: [AgentChatModel.Step]) -> [Self] {
         var groups: [Self] = []

@@ -274,9 +274,6 @@ extension AppModel {
     /// stale work into the next foreground video application.
     func shutdownForApplicationTermination() {
         cancelPendingRecordingRestart()
-        if phase == .editor {
-            EditorStylePresetStore.rememberLastUsedStyle(from: project)
-        }
         projectOpenTask?.cancel()
         projectOpenTask = nil
         projectCatalogRefreshGeneration &+= 1
@@ -849,8 +846,7 @@ extension AppModel {
         pauseStartedAt = nil
         accumulatedPausedDuration = 0
         recorderTransitionStage = .idle
-        project.media = nil
-        project.zoomAnimations = []
+        project = EditorStylePresetStore.newRecording(capture: configuration)
     }
 
     func discardFailedPreparationSessionIfNeeded(

@@ -6,9 +6,42 @@ import SwiftUI
 @MainActor
 @Observable
 final class EditorMediaSelection {
-    var ids: Set<UUID> = []
+    var showsLegacyRecordingAssets = false
+    @ObservationIgnored private var anchor: UUID?
+    var ids: Set<UUID> = [] {
+        didSet {
+            if ids.count <= 1 { anchor = ids.first }
+            else if let anchor, !ids.contains(anchor) { self.anchor = nil }
+        }
+    }
+
+    func select(_ id: UUID, in order: @autoclosure () -> [UUID], modifiers: NSEvent.ModifierFlags) {
+        if modifiers.contains(.shift) {
+            let visible = order()
+            if let start = anchor ?? visible.first(where: ids.contains),
+               let range = EditorRangeSelection.span(from: start, through: id, in: visible) {
+                ids = modifiers.contains(.command) ? ids.union(range) : range
+                anchor = start
+                return
+            }
+        }
+        if modifiers.contains(.command) {
+            if !ids.insert(id).inserted { ids.remove(id) }
+            else { anchor = id }
+        } else {
+            ids = [id]
+        }
+    }
 
     func targets(for id: UUID) -> Set<UUID> { ids.contains(id) ? ids : [id] }
+}
+
+/// The caller supplies display order, including any filtering or sorting.
+enum EditorRangeSelection {
+    static func span<ID: Hashable>(from start: ID, through end: ID, in order: [ID]) -> Set<ID>? {
+        guard let a = order.firstIndex(of: start), let b = order.firstIndex(of: end) else { return nil }
+        return Set(order[min(a, b)...max(a, b)])
+    }
 }
 
 struct EditorMediaItemFrames: PreferenceKey {
@@ -60,4 +93,11 @@ struct EditorMediaMarqueeOverlay: View {
                 .allowsHitTesting(false)
         }
     }
+}
+
+enum MediaBinSpacing {
+    static let edge: CGFloat = 16
+    static let columns: CGFloat = 16
+    static let rows: CGFloat = 18
+    static let list: CGFloat = 14
 }

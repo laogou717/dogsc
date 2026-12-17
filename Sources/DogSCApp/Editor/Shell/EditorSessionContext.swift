@@ -40,9 +40,11 @@ struct EditorSessionMediaInputs: Equatable, Sendable {
 struct EditorProjectIdentity: Equatable, Sendable {
     static let defaultProjectTitle = "未命名录制"
 
+    let packageURL: URL?
     let packageTitle: String?
 
     init(packageURL: URL?) {
+        self.packageURL = packageURL
         let title = packageURL?
             .deletingPathExtension()
             .lastPathComponent
@@ -289,6 +291,7 @@ struct EditorSessionContext {
             pointerEvents: media.pointerEvents,
             pointerEventsID: media.pointerEventsID
         )
+        request.packageURL = projectIdentity.packageURL
         request.audioClips = project.timeline.programAudioClips(audio: project.audio)
         request.speech = project.timeline.audioClips.contains(where: \.ducksUnderSpeech)
             ? project.timeline.subtitleCues.map(\.timing) : []
@@ -362,9 +365,10 @@ final class EditorSessionContextProvider: ObservableObject {
             .combineLatest(model.$editorContextRevision)
             .dropFirst()
             .removeDuplicates { $0 == $1 }
-            .sink { [weak self, weak model] _ in
+            .sink { [weak self, weak model] sessionID, _ in
                 guard let self, let model else { return }
-                context = EditorSessionContext(model: model)
+                // @Published delivers the next ID before the model getter changes.
+                context = EditorSessionContext(model: model, sessionID: sessionID)
             }
     }
 }
@@ -372,8 +376,8 @@ final class EditorSessionContextProvider: ObservableObject {
 extension EditorSessionContext {
     /// The only AppModel-aware composition point. No editor view retains or
     /// observes AppModel after this immutable snapshot has been constructed.
-    init(model: AppModel) {
-        let id = EditorSessionID(rawValue: model.editorSessionID)
+    init(model: AppModel, sessionID: UUID? = nil) {
+        let id = EditorSessionID(rawValue: sessionID ?? model.editorSessionID)
         let initialPersistenceStatus = model.persistenceStatus
         let persistenceStatusUpdates = model.objectWillChange
             .compactMap { [weak model] _ -> ProjectPersistenceStatus? in

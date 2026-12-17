@@ -12,6 +12,17 @@ struct EditorScenePresetScopeSheet: View {
     let onApply: () -> Void
 
     private var targets: Set<UUID> { appliesToAll ? Set(segments.map(\.id)) : selectedIDs }
+    private var ratioChange: String? {
+        let canvas = preset.canvas
+        guard canvas.aspectRatio != project.canvas.aspectRatio ||
+                (canvas.aspectRatio == .custom && canvas.customAspectRatio != project.canvas.customAspectRatio)
+        else { return nil }
+        if canvas.aspectRatio == .adaptive { return appLocalized("全片画布将适应素材") }
+        let ratio = canvas.customAspectRatio
+        let label = canvas.aspectRatio == .custom
+            ? String(format: "%g:%g", ratio.width, ratio.height) : canvas.aspectRatio.rawValue
+        return String(format: appLocalized("全片画布将调整为 %@"), label)
+    }
     var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 11) {
@@ -32,6 +43,10 @@ struct EditorScenePresetScopeSheet: View {
                 Text("应用范围").font(.appUI(size: 12)).foregroundStyle(EditorTheme.secondaryText)
                 EditorSegmentedControl(options: [false, true], title: { $0 ? "全部片段" : "选中片段" }, selection: $appliesToAll)
                     .disabled(isApplying)
+                if let ratioChange {
+                    Label(ratioChange, systemImage: "aspectratio")
+                        .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
+                }
                 ScrollView {
                     VStack(spacing: 6) {
                         ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in

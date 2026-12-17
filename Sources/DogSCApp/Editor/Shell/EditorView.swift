@@ -6,6 +6,13 @@ import RecorderCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Only the inspector column reads its route. A navigation-only change should
+/// not cause the enclosing geometry reader to rebuild the stage and timeline.
+@MainActor @Observable
+final class EditorInspectorRoute {
+    var explicitTab: InspectorTab?
+    var page: EditorSettingsPage?
+}
 
 struct EditorView: View {
     let context: EditorSessionContext
@@ -13,7 +20,7 @@ struct EditorView: View {
     /// `ExportSheet` observes `exporter` directly; observing it on the root
     /// `EditorView` would rebuild the entire studio 15×/s behind the sheet.
     let exporter: VideoExporter
-    @StateObject var editorStore: EditorStore
+    @State var editorStore: EditorStore
     @State var mediaSession: EditorMediaSession
     @State var playbackController: EditorPlaybackController
     /// The bin's preview takes over the monitor, so the stage observes it:
@@ -22,10 +29,10 @@ struct EditorView: View {
     @Environment(\.undoManager) var undoManager
     @State var cropSourceID: UUID?
     @State var pendingRecordingImport: RecordingImportBatch?
-    @State var recordingImportTime: TimeInterval?
     @State var queuedRecordingImports: [([URL], TimeInterval?)] = []
     @State var recordingImportTask: Task<Void, Never>?
     @State var showsExportSheet = false
+    @State var exportPreferences = EditorExportPreferenceSession()
     @State var exportScope: EditorExportScope = .fullProject
     @State var showsShortcutCheatsheet = false
     /// UndoManager's flags are not observable; mirror them from its notices.
@@ -42,6 +49,7 @@ struct EditorView: View {
     @State var activeStylePresetBackgroundSources: [BackgroundSource] = []
     @State var updatingStylePresetID: UUID?
     @State var defaultStylePresetID: UUID?
+    @State var usesDefaultPresetCrop = false
     @State var stylePresetTask: Task<Void, Never>?
     @State var isSavingStylePreset = false
     @State var stylePresetError: String?
@@ -59,11 +67,8 @@ struct EditorView: View {
     /// Sync repair is an exceptional workflow, not a permanent editor lane.
     /// The camera inspector owns its disclosure while the timeline mirrors it.
     @State var isCameraSyncEditing = false
-    @State var explicitInspectorTab: InspectorTab?
-    /// The 全片设置 page currently pushed in the inspector (nil = overview).
-    @State var inspectorSettingsPage: EditorSettingsPage?
+    @State var inspectorRoute = EditorInspectorRoute()
     @State var showsQuickPrompt = false
-    @State var inspectorMovesDown = true
     @State var timelineTrackVisibility: EditorTimelineTrackVisibility
     @AppStorage(AppPreferences.audioLoudnessNormalizationEnabledKey)
     var normalizesAudioLoudness = true
@@ -101,14 +106,13 @@ struct EditorView: View {
     /// The last-focused primary clip remains `EditorStore.selection`; this set
     /// adds transient multi-selection for ranged export without changing the
     /// persisted project or the inspector's single-target editing semantics.
-    @State var selectedPrimarySegmentIDs: Set<UUID> = []
 
     init(context: EditorSessionContext) {
         self.context = context
         _hostActions = ObservedObject(wrappedValue: context.hostActions)
         self.exporter = context.exporter
-        _editorStore = StateObject(
-            wrappedValue: EditorStore(
+        _editorStore = State(
+            initialValue: EditorStore(
                 sessionID: context.id,
                 document: context.document,
                 selection: .canvas
@@ -132,6 +136,7 @@ struct EditorView: View {
             // timeline spanning the full width below. Panels meet at hairlines.
             VStack(spacing: 0) {
                 editorToolbar(layout: layout)
+                    .zIndex(1)
                 Rectangle().fill(EditorTheme.hairline).frame(height: 1)
                 GeometryReader { geometry in
                     let automaticHeight = layout.timelineHeight(
@@ -146,7 +151,7 @@ struct EditorView: View {
                         HStack(spacing: 0) {
                             Group {
                                 if showsLibraryPanel {
-                                    EditorLibraryPanel(editorStore: editorStore) {
+                                    EditorLibraryPanel(editorStore: editorStore, mediaSession: mediaSession) {
                                         performWorkspaceReflow { showsLibraryPanel = false }
                                     }
                                     .equatable()
@@ -215,19 +220,24 @@ struct EditorView: View {
         .focusEffectDisabled()
         .firstUseTour(.editor, enabled: showsInspector && !showsExportSheet && !isCropping && !isNamingStylePreset && !showsShortcutCheatsheet)
         .environment(\.editorIsActive, isEditorActive)
-        .onDisappear { workspaceReflowTask?.cancel() }
-        .onChange(of: editorStore.selection) { _, selection in
-            synchronizePrimarySegmentSelection(with: selection)
-            explicitInspectorTab = EditorInspectorRouting
-                .explicitTabAfterSelectionChange(
-                    selection,
-                    current: explicitInspectorTab
-                )
+        .onDisappear {
+            exportPreferences.cancel()
+            endSplitterDrag()
+            workspaceReflowTask?.cancel()
+            isWorkspaceReflowing = false
+        }
+        .background {
+            EditorSelectionObserver(store: editorStore) { selection in
+                synchronizePrimarySegmentSelection(with: selection)
+                inspectorRoute.explicitTab = EditorInspectorRouting.explicitTabAfterSelectionChange(
+                    selection, current: inspectorRoute.explicitTab)
+            }
         }
         .background {
             EditorWindowLifecycleBridge(
                 projectTitle: projectDisplayTitle,
                 onResignKey: {
+                    endSplitterDrag()
                     resolveExternalAction(.windowDeactivation)
                     windowDeactivationRevision &+= 1
                 },
@@ -258,12 +268,11 @@ struct EditorView: View {
             .zIndex(20)
         }
         .sheet(item: $pendingRecordingImport) { batch in
-            EditorRecordingImportSheet(previews: batch.previews, initialTime: recordingImportTime,
-                playheadTime: playbackController.outputTime, outputDuration: mediaSession.outputDuration) { options, time in
-                    guard let package = hostActions.projectPackageURL() else { throw RecordingImportError.changed }
-                    _ = try await editorStore.importRecordingProjects(batch.previews, into: package, at: time,
-                        sourceDurations: mediaSession.sourceDurations, options: options)
-                }
+            EditorRecordingImportSheet(previews: batch.previews) { options in
+                guard let package = hostActions.projectPackageURL() else { throw RecordingImportError.changed }
+                _ = try await editorStore.importRecordingProjects(batch.previews, into: package,
+                    sourceDurations: mediaSession.sourceDurations, options: options)
+            }
         }
         .onChange(of: pendingRecordingImport?.id) { _, id in
             if id == nil { advanceRecordingImportQueue() }
@@ -366,38 +375,17 @@ struct EditorView: View {
                 NSApplication.shared.terminate(nil)
             }
         }
-        .task(id: editorMediaRequest) {
-            await mediaSession.prepare(editorMediaRequest)
-        }
-        .task(id: context.cameraTimingRequest(for: editorStore.project)) {
-            await mediaSession.updateCameraTiming(
-                context.cameraTimingRequest(for: editorStore.project)
-            )
-        }
-        .task(id: EditorPlaybackInstallIdentity(
-            lifecycle: mediaSession.lifecycle,
-            cameraTimingRevision: mediaSession.cameraTimingRevision,
-            normalizesAudioLoudness: normalizesAudioLoudness
-        )) {
-            let initialMix = EditorLiveAudioMixState(project: editorStore.previewProject)
-            await playbackController.install(
-                mediaSession.prepared,
-                audio: initialMix.audio,
-                primarySegmentAudioOverrides: initialMix.primarySegmentAudioOverrides,
-                externalClips: initialMix.externalClips,
-                speech: initialMix.speech,
-                frameRate: editorStore.project.capture.captureFrameRate.rawValue,
-                frameRatesBySource: editorStore.project.sources.reduce(into: [:]) {
-                    $0[$1.id] = $1.capture.captureFrameRate.rawValue
-                },
-                cameraTimingRevision: mediaSession.cameraTimingRevision,
-                normalizesAudioLoudness: normalizesAudioLoudness
-            )
-        }
-        .task(id: mediaSession.lifecycle) {
-            await prewarmReadyPointerTrack()
-        }
         .background {
+            EditorExportPreparationHost(context: context, store: editorStore, mediaSession: mediaSession,
+                playback: playbackController, previewingAsset: assetMonitor.previewing != nil,
+                showingExport: showsExportSheet && exportScope.outputRange == nil,
+                preferences: exportPreferences)
+            EditorMediaSessionSync(context: context, editorStore: editorStore, mediaSession: mediaSession,
+                                   playbackController: playbackController, normalizesAudioLoudness: normalizesAudioLoudness)
+                .equatable()
+                // Re-subscribe to the current document with the new asset
+                // resolver. The editor, transport and media session stay alive.
+                .id(context.projectIdentity.packageURL)
             EditorLiveAudioMixSyncView(
                 editorStore: editorStore,
                 audioPreviewChannel: editorStore.timelinePreview.audioChannel,
@@ -452,6 +440,7 @@ struct EditorView: View {
             AgentChatModel.shared.loadConversation()
             savedStylePresets = EditorStylePresetStore.load()
             defaultStylePresetID = EditorStylePresetStore.defaultPresetID
+            usesDefaultPresetCrop = EditorStylePresetStore.usesDefaultCrop
             if let matching = savedStylePresets.first(where: { $0.matchesConfiguration(of: editorStore.project, zoomCreationScale: AppPreferences.rememberedZoomCreationScale) }) {
                 activeStylePresetID = matching.id
                 activeStyleSnapshot = matching
@@ -501,48 +490,32 @@ struct EditorView: View {
         return CanvasDimensions(width: max(Int(size.width.rounded()), 2), height: max(Int(size.height.rounded()), 2))
     }
 
-    func prewarmReadyPointerTrack() async {
-        guard case .ready = mediaSession.lifecycle,
-              let pointerTrack = mediaSession.mediaPlan?.pointer else { return }
-        let motion = editorStore.project.motion
-        guard motion.cursor == .smooth else { return }
-        let worker = Task.detached(priority: .utility) {
-            pointerTrack.prewarmCursorSpring(motion: motion)
-        }
-        await withTaskCancellationHandler {
-            await worker.value
-        } onCancel: {
-            worker.cancel()
-        }
-    }
-
     var selectedInspector: InspectorTab {
         get {
-            explicitInspectorTab
-                ?? EditorInspectorRouting.tab(for: editorStore.selection)
+            if case .primarySegment = editorStore.selection, let page = inspectorRoute.page {
+                return page.tab
+            }
+            return inspectorRoute.explicitTab ?? EditorInspectorRouting.tab(for: editorStore.selection)
         }
         nonmutating set {
-            let order = InspectorTab.allCases
-            inspectorMovesDown = (order.firstIndex(of: newValue) ?? 0) >= (order.firstIndex(of: selectedInspector) ?? 0)
-            explicitInspectorTab = newValue
-            if newValue == .opening {
-                editorStore.selection = .canvas
-                return
+            // Selecting another frame page usually changes only the inspector.
+            // A redundant @Published selection would also invalidate the stage
+            // and timeline, including the current playback preview.
+            if inspectorRoute.explicitTab != newValue, selectedInspector != newValue {
+                inspectorRoute.explicitTab = newValue
             }
+            if case .primarySegment = editorStore.selection, newValue != .opening { return }
+            let target: EditorSelection
             switch newValue {
-            case .frame: editorStore.selection = .canvas
-            case .opening: break
+            case .frame, .opening: target = .canvas
             case .zoom:
-                if selectedZoomID == nil { editorStore.selection = .zoomTrack }
-            case .cursor: editorStore.selection = .cursor
-            case .camera: editorStore.selection = .camera
-            case .audio:
-                // A primary clip remains the active object while the audio
-                // page is open; otherwise there would be no clip left for the
-                // per-segment volume control to edit.
-                if case .primarySegment = editorStore.selection { break }
-                editorStore.selection = .audio(sourceHasAudio ? .system : .microphone)
+                guard selectedZoomID == nil else { return }
+                target = .zoomTrack
+            case .cursor: target = .cursor
+            case .camera: target = .camera
+            case .audio: target = .audio(sourceHasAudio ? .system : .microphone)
             }
+            if editorStore.selection != target { editorStore.selection = target }
         }
     }
 
@@ -586,10 +559,6 @@ struct EditorView: View {
         cropPresentation.isActive
     }
 
-    var editorMediaRequest: EditorMediaRequest {
-        context.mediaRequest(for: editorStore.project)
-    }
-
     var selectedZoomID: UUID? {
         get {
             guard case let .zoom(id) = editorStore.selection else { return nil }
@@ -609,7 +578,7 @@ struct EditorView: View {
 /// `timelinePreview` to `AVAudioMix` without forcing root `EditorView`
 /// rebuilds on every slider tick.
 private struct EditorLiveAudioMixSyncView: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @ObservedObject var audioPreviewChannel: EditorPreviewChannel
     let playbackController: EditorPlaybackController
 
@@ -626,5 +595,100 @@ private struct EditorLiveAudioMixSyncView: View {
                     speech: updated.speech
                 )
             }
+    }
+}
+
+/// Keep selection routing outside the workspace layout's dependency graph.
+struct EditorSelectionObserver: View {
+    let store: EditorStore
+    let changed: (EditorSelection?) -> Void
+
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0)
+            .onChange(of: store.selection) { _, next in changed(next) }
+    }
+}
+
+/// Only the document and media lifecycle determine transport configuration.
+/// Inspector navigation and viewport movement do not rederive it.
+struct EditorMediaSessionSync: View, Equatable {
+    @State private var request: EditorMediaRequest?
+    @State private var timing: EditorCameraTimingRequest?
+    let context: EditorSessionContext
+    let editorStore: EditorStore
+    let mediaSession: EditorMediaSession
+    let playbackController: EditorPlaybackController
+    let normalizesAudioLoudness: Bool
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.editorStore === rhs.editorStore && lhs.mediaSession === rhs.mediaSession
+            && lhs.playbackController === rhs.playbackController
+            && lhs.normalizesAudioLoudness == rhs.normalizesAudioLoudness
+    }
+
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0)
+            // Consume the published value, not a read of document.project
+            // during objectWillChange, which can still be the pre-delete edit.
+            .onReceive(context.document.$project) { project in
+                let next = context.mediaRequest(for: project)
+                if request != next { request = next }
+                let nextTiming = context.cameraTimingRequest(for: project)
+                if timing != nextTiming { timing = nextTiming }
+            }
+            .task(id: request) { [request] in
+                guard let request, !Task.isCancelled else { return }
+                let project = editorStore.project
+                playbackController.anticipateOpening(request, audio: project.audio,
+                    recordsSystemAudio: project.capture.recordsSystemAudio)
+                await mediaSession.prepare(request)
+                if !Task.isCancelled, case .failed = mediaSession.lifecycle {
+                    playbackController.outputWarmup.cancel()
+                }
+            }
+            .task(id: timing) { [timing] in
+                guard let timing, !Task.isCancelled else { return }
+                await mediaSession.updateCameraTiming(timing)
+            }
+            .task(id: EditorPlaybackInstallIdentity(
+                lifecycle: mediaSession.lifecycle,
+                packageURL: mediaSession.prepared?.request.packageURL,
+                cameraTimingRevision: mediaSession.cameraTimingRevision,
+                normalizesAudioLoudness: normalizesAudioLoudness
+            )) {
+                let initialMix = EditorLiveAudioMixState(project: editorStore.previewProject)
+                let rates: [UUID: Int] = editorStore.project.sources.reduce(into: [:]) { values, source in
+                    values[source.id] = source.capture.captureFrameRate.rawValue
+                }
+                await playbackController.install(
+                    mediaSession.prepared,
+                    audio: initialMix.audio,
+                    primarySegmentAudioOverrides: initialMix.primarySegmentAudioOverrides,
+                    externalClips: initialMix.externalClips,
+                    speech: initialMix.speech,
+                    frameRate: editorStore.project.capture.captureFrameRate.rawValue,
+                    frameRatesBySource: rates,
+                    cameraTimingRevision: mediaSession.cameraTimingRevision,
+                    normalizesAudioLoudness: normalizesAudioLoudness
+                )
+            }
+            .task(id: mediaSession.lifecycle) {
+                await prewarmReadyPointerTrack()
+            }
+    }
+
+    func prewarmReadyPointerTrack() async {
+        guard case .ready = mediaSession.lifecycle,
+              let pointerTrack = mediaSession.mediaPlan?.pointer else { return }
+        let motion = editorStore.project.motion
+        guard motion.cursor == .smooth else { return }
+        let worker = Task.detached(priority: .utility) {
+            pointerTrack.prewarmCursorSpring(motion: motion)
+        }
+        await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 }

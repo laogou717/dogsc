@@ -182,7 +182,7 @@ final class NativeTimelineHoverGuideNSView: NSView, EditorTimelineHoverLocationO
             badgeBackground.isHidden = true
             return
         }
-        let visible = trackedScrollView?.documentVisibleRect ?? bounds
+        let visible = trackedScrollView?.timelineVisibleMediaRect ?? bounds
         let x = min(max(point.x + visible.minX, 0), bounds.width)
         guideLayer.isHidden = false
         badgeBackground.isHidden = false

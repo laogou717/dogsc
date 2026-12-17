@@ -67,26 +67,38 @@ extension EditorStore {
         return asset
     }
 
-    /// Ordinary imports are references. Cross-project library placements own a local copy.
+    /// Ordinary imports and favorite videos reference the existing file.
     @discardableResult
-    func importMediaAssets(_ urls: [URL], library: AssetLibrary? = nil, keepingInProject: Bool = false) -> [MediaAsset] {
+    func importMediaAssets(_ urls: [URL], library: AssetLibrary? = nil, keepingInProject: Bool = false,
+                           into folderID: UUID? = nil) -> [MediaAsset] {
+        let recordingProjects = urls.filter { $0.pathExtension.lowercased() == "dogscproject" }
+        let files = urls.filter { $0.pathExtension.lowercased() != "dogscproject" }
         var timeline = project.timeline
+        let result = stageMediaAssets(files, in: &timeline, library: library, keepingInProject: keepingInProject)
+        if let folderID { timeline.mediaFolders.move(Set(result.map(\.id)), to: folderID) }
+        if timeline != project.timeline { try? replaceTimeline(with: timeline, actionName: "导入素材") }
+        if !recordingProjects.isEmpty { requestRecordingImports(recordingProjects, nil) }
+        return result
+    }
+
+    /// Reuse bin entries in input order. A timeline drop can commit its new
+    /// references and clips together instead of publishing a partial import.
+    func stageMediaAssets(_ urls: [URL], in timeline: inout ProjectTimeline, library: AssetLibrary? = nil,
+                          keepingInProject: Bool = false) -> [MediaAsset] {
         var result: [MediaAsset] = []
-        var recordingProjects: [URL] = []
         let local = library ?? ProjectFiles.package.map { AssetLibrary.projectAssets(in: $0) }
         for input in urls {
             var url = input
-            if url.pathExtension.lowercased() == "dogscproject" {
-                recordingProjects.append(url)
-                continue
-            }
             let isShared = AssetLibrary.isSharedMedia(input)
             guard let kind = isShared ? AssetLibrary.sharedMediaKind(input) : MediaAssetKind.kind(forExtension: input.pathExtension) else { continue }
             let external = ProjectFiles.portable(input.path).hasPrefix("/")
             let favorite = library == nil && external ? AssetLibrary.shared.entries.first {
                 $0.favorite && $0.references(input.path)
             } : nil
-            if external && (keepingInProject || isShared || favorite != nil || MotionTemplateLibrary.contains(input)) {
+            // An explicit "keep in project" request and editable HTML packages
+            // still need local ownership. Dragging an existing video does not.
+            let copyFavorite = favorite != nil && kind != .video
+            if external && (keepingInProject || isShared || copyFavorite || MotionTemplateLibrary.contains(input)) {
                 guard let local else { continue }
                 do {
                     let sharedSource = isShared ? AssetLibrary.sharedMedia.entries.first { $0.references(input.path) } : nil
@@ -118,8 +130,6 @@ extension EditorStore {
             timeline.mediaAssets.append(asset)
             result.append(asset)
         }
-        if timeline != project.timeline { try? replaceTimeline(with: timeline, actionName: "导入素材") }
-        if !recordingProjects.isEmpty { requestRecordingImports(recordingProjects, nil) }
         return result
     }
 
@@ -195,12 +205,13 @@ extension EditorStore {
 
     /// EDT-067: a black (or solid colour) card on the main track. Everything
     /// after it — subtitles, music, overlays, camera moves — moves later.
-    func insertBlackOnMainTrack(at time: TimeInterval, duration: TimeInterval = 2, sourceDurations: [UUID: TimeInterval]) async throws {
-        guard let package = ProjectFiles.package else { return }
+    @discardableResult
+    func insertBlackOnMainTrack(at time: TimeInterval, duration: TimeInterval = 2, sourceDurations: [UUID: TimeInterval]) async throws -> UUID? {
+        guard let package = ProjectFiles.package else { return nil }
         let file = try await StillVideoMaker.makeSolid(color: CGColor(gray: 0, alpha: 1),
                                                        into: package.appendingPathComponent("Inserted", isDirectory: true),
                                                        duration: StillVideoMaker.fileDuration)
-        try insertMedia(InsertedMedia(path: ProjectFiles.portable(file.path), fileDuration: StillVideoMaker.fileDuration,
+        return try insertMedia(InsertedMedia(path: ProjectFiles.portable(file.path), fileDuration: StillVideoMaker.fileDuration,
                                       name: appLocalized("黑场")),
                         at: time, duration: duration, sourceDurations: sourceDurations, actionName: "插入黑场")
     }
@@ -212,14 +223,29 @@ extension EditorStore {
     func insertHTMLMotionOnMainTrack(path: String, name: String, at time: TimeInterval, duration: TimeInterval,
                                      usesFrameStyle: Bool, sound: URL?, sourceDurations: [UUID: TimeInterval],
                                      sourceStart: Double = 0, fileDuration: Double? = nil) async throws -> UUID {
+        let (media, file) = try await prepareHTMLMedia(path: path, name: name, duration: duration,
+            usesFrameStyle: usesFrameStyle, sound: sound, sourceStart: sourceStart, fileDuration: fileDuration)
+        do {
+            return try insertMedia(media, at: time, duration: duration, sourceDurations: sourceDurations,
+                                   actionName: "插入开场", sourceStart: sourceStart)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
+    }
+
+    func prepareHTMLMedia(path: String, name: String, duration: TimeInterval, usesFrameStyle: Bool,
+                          sound: URL?, sourceStart: Double, fileDuration: Double?) async throws -> (InsertedMedia, URL) {
         guard let package = ProjectFiles.package else { throw CocoaError(.fileNoSuchFile) }
         let folder = package.appendingPathComponent("Inserted", isDirectory: true)
         let fullDuration = max(fileDuration ?? duration, sourceStart + duration)
         let soundtrack = try HTMLMotion.placementSound(at: path, override: sound)
         let standIn = try await StillVideoMaker.makeSolid(color: CGColor(gray: 0, alpha: 1), into: folder,
                                                           duration: max(fullDuration, 0.2) + 0.1)
-        do { try Task.checkCancellation() }
-        catch {
+        do {
+            try Task.checkCancellation()
+            guard package == ProjectFiles.package else { throw RecordingImportError.changed }
+        } catch {
             try? FileManager.default.removeItem(at: standIn)
             throw error
         }
@@ -227,8 +253,7 @@ extension EditorStore {
             name: name, usesFrameStyle: usesFrameStyle, motionPath: ProjectFiles.portable(path), soundPath: soundtrack?.path)
         media.transferSound = soundtrack
         media.cameraSlot = HTMLMotion.cameraSlot(at: path)
-        return try insertMedia(media, at: time, duration: duration, sourceDurations: sourceDurations,
-                               actionName: "插入开场", sourceStart: sourceStart)
+        return (media, standIn)
     }
 
     /// EDT-071: one field of a main-track HTML motion (nil restores the
@@ -368,7 +393,7 @@ extension EditorStore {
 }
 
 struct EditorAudioClipInspector: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let clipID: UUID
 
     private var clip: AudioClip? {
@@ -518,7 +543,7 @@ extension EditorStore {
 /// The look shared by every subtitle. Lives on the left 字幕 page beside the
 /// lines it styles; the right inspector stays free for the picture.
 struct EditorSubtitleStyleControls: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @State private var showsFonts = false
 
     private var style: SubtitleStyle { editorStore.previewProject.timeline.subtitleStyle }
@@ -624,7 +649,7 @@ struct EditorSubtitleStyleControls: View {
 /// Right inspector for a selected subtitle: its words (and second
 /// language), its time, and the style shared by every subtitle.
 struct EditorSubtitleInspector: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let selectedID: UUID?
 
     private func setText(_ id: UUID, _ value: String, secondary: Bool) {
@@ -752,7 +777,7 @@ struct FontFamilyPicker: View {
 /// Left 字幕 page: add subtitles, bring them in or out, ask the AI, proofread
 /// every line in one list, and set the look all subtitles share.
 struct EditorTextLibrary: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @ObservedObject private var timelineChannel: EditorPreviewChannel
     let onAskAI: () -> Void
     @AppStorage("editor.subtitles.styleExpanded") private var showsStyle = false
@@ -959,6 +984,7 @@ private struct EditorSubtitleLine: View, @MainActor Equatable {
 /// An AppKit text field: it knows the caret, so Return can split there, and
 /// keeps its own typing undo while it has focus.
 private struct SubtitleLineField: NSViewRepresentable {
+    @Environment(\.libraryPageActive) private var pageActive
     @Binding var text: String
     let onSplit: (Int) -> Void
     let onCommit: () -> Void
@@ -983,6 +1009,15 @@ private struct SubtitleLineField: NSViewRepresentable {
 
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.parent = self
+        if !pageActive, field.currentEditor() != nil {
+            // AppKit field editors outlive a page fade. Finish the edit once,
+            // after this SwiftUI update, without stealing focus from the new page.
+            DispatchQueue.main.async { [weak field, coordinator = context.coordinator] in
+                guard let field, !coordinator.parent.pageActive,
+                      let editor = field.currentEditor(), field.window?.firstResponder === editor else { return }
+                field.window?.makeFirstResponder(nil)
+            }
+        }
         if field.currentEditor() == nil, field.stringValue != text { field.stringValue = text }
     }
 
@@ -1064,7 +1099,7 @@ func timelineSlider(
 }
 
 struct EditorVideoClipInspector: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let clipID: UUID
     let hasCamera: Bool
     let cameraAboveVideo: Bool

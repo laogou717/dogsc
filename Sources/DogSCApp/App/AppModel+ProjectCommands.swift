@@ -255,7 +255,6 @@ extension AppModel {
                 if movedURL.standardizedFileURL.path != currentURL.standardizedFileURL.path {
                     ProjectStore.recordMovedRecentProject(from: currentURL, to: movedURL)
                     relocateEditorMedia(for: project, to: moved.session)
-                    ProjectFiles.setPackage(movedURL)
                     refreshRecentProjects()
                 }
             } catch {
@@ -291,9 +290,6 @@ extension AppModel {
         }
         cancelPendingRecordingRestart()
         captureSetup.stopPresentation()
-        EditorStylePresetStore.rememberLastUsedStyle(from: project)
-        let previousAudio = project.audio
-        let previousExportSettings = project.exportSettings
         recoveryHeartbeatTask?.cancel()
         recoveryHeartbeatTask = nil
         recordingURL = nil
@@ -307,14 +303,7 @@ extension AppModel {
         recorderTransitionStage = .idle
         offersDiscardForUntouchedRecording = false
         currentRecordingHasEditorChanges = false
-        let nextRecordingBaseline = RecorderProject(
-            capture: configuration,
-            audio: previousAudio,
-            exportSettings: previousExportSettings
-        )
-        // An explicit scene default includes crop. Implicit last-used styling
-        // remains source-safe, matching the cold-launch choice.
-        project = EditorStylePresetStore.applyingLastUsedStyle(to: nextRecordingBaseline)
+        project = EditorStylePresetStore.newRecording(capture: configuration)
         captureSetup.reset()
         if resumingLiveInputs { resumeLiveInputIndicatorsForSetup() }
         phase = .setup
@@ -617,6 +606,7 @@ extension AppModel {
         for project: RecorderProject,
         to session: RecordingSession
     ) {
+        ProjectFiles.setPackage(session.packageURL)
         recordingURL = ProjectStore.resolve(
             relativePath: project.media?.screen.relativePath,
             session: session
@@ -694,6 +684,42 @@ extension AppModel {
                 resumeLiveInputIndicatorsForSetup()
                 recorderTransitionStage = .idle
                 phase = .setup
+                if error is RecordingRecoveryError, purpose == .recording {
+                    presentRecoveryFailure(at: packageURL)
+                }
+            }
+        }
+    }
+
+    private func presentRecoveryFailure(at url: URL) {
+        let package = url.lastPathComponent == "project.json" ? url.deletingLastPathComponent() : url
+        let candidates = recoverableProjects
+        let next: URL?
+        if candidates.count > 1, let index = candidates.firstIndex(where: {
+            $0.standardizedFileURL == package.standardizedFileURL
+        }) {
+            next = candidates[(index + 1) % candidates.count]
+        } else {
+            next = candidates.first { $0.standardizedFileURL != package.standardizedFileURL }
+        }
+        var actions: [AppDialog.Action] = [
+            .init(id: "cancel", title: "取消", role: .cancel),
+            .init(id: "reveal", title: "在访达中显示")
+        ]
+        if next != nil { actions.append(.init(id: "next", title: "恢复其他录制")) }
+        actions.append(.init(id: "retry", title: "重试", role: .primary))
+        AppDialogPresenter.present(AppDialog(
+            title: "暂时无法恢复录制",
+            message: RecordingRecoveryError.unreadableRecording.localizedDescription,
+            symbol: "exclamationmark.triangle", itemTitle: package.lastPathComponent, actions: actions
+        )) { [weak self] response in
+            guard let self, phase == .setup else { return }
+            switch response.actionID {
+            case "reveal": NSWorkspace.shared.activateFileViewerSelecting([package])
+            case "retry": requestOpenProject(at: package)
+            case "next":
+                if let next { requestOpenProject(at: next) }
+            default: break
             }
         }
     }
@@ -724,14 +750,15 @@ extension AppModel {
         exporter.resetResultForNewEditorSession()
         editorSessionID = UUID()
         phase = .editor
-        if loaded.wasInterrupted, recordingURL != nil {
-            try ProjectStore.writeRecoveryManifest(
-                state: "recovered",
-                session: loaded.session,
-                frameRate: loaded.project.capture.captureFrameRate,
-                screenRelativePath: loaded.project.media?.screen.relativePath
-                    ?? "media/screen-0001.mp4"
-            )
+        if let verified = loaded.verifiedRecovery {
+            do {
+                try ProjectStore.markRecovered(session: loaded.session, verified: verified)
+            } catch {
+                // The project is already active. Keep it open and leave the
+                // recovery entry intact if the journal cannot be updated.
+                let notice = appLocalized("项目已打开，但恢复记录未能更新。请另存项目并检查录制画面。")
+                errorMessage = [errorMessage, notice].compactMap { $0 }.joined(separator: " ")
+            }
         }
         refreshRecentProjects()
     }

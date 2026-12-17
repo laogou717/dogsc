@@ -21,6 +21,7 @@ final class CameraRecorder: NSObject,
     private var deviceLastAudioTime: TimeInterval?
     private var deviceLastVideoSize: (width: Int, height: Int)?
     private var captureCodec: CaptureCodec = .h264
+    private var isCompanionCamera = false
     private let sessionQueue = DispatchQueue(label: "cn.laogou.dogsc.camera")
     private let sessionQueueKey = DispatchSpecificKey<UInt8>()
     private let role: MovieCaptureRole
@@ -261,7 +262,8 @@ final class CameraRecorder: NSObject,
         deviceUniqueID: String? = nil,
         capturesDeviceAudio: Bool = false,
         captureResolution: CameraCaptureResolution? = nil,
-        captureCodec: CaptureCodec = .h264
+        captureCodec: CaptureCodec = .h264,
+        isCompanionCamera: Bool = false
     ) async throws {
         guard await requestPermission() else {
             throw CameraRecorderError.permissionDenied(role.displayName)
@@ -309,6 +311,7 @@ final class CameraRecorder: NSObject,
                         startContinuation = (requestID, continuation)
                         resetSampleWriterStateLocked()
                         self.captureCodec = captureCodec
+                        self.isCompanionCamera = isCompanionCamera
                         cameraDiagnostics.beginRecording()
                         sampleWriterOutputURL = outputURL
                         deviceAudioWriter = audioWriter
@@ -648,46 +651,41 @@ final class CameraRecorder: NSObject,
         }
         let width = CVPixelBufferGetWidth(imageBuffer)
         let height = CVPixelBufferGetHeight(imageBuffer)
-        let deliveredDuration = sampleBuffer.duration.seconds
-        let expectedFrameRate: Int
-        if deliveredDuration.isFinite,
-           deliveredDuration >= 1.0 / 240.0,
-           deliveredDuration <= 1.0 {
-            expectedFrameRate = min(max(Int((1 / deliveredDuration).rounded()), 1), 240)
-        } else {
-            expectedFrameRate = 30
-        }
+        let expectedFrameRate = CameraEncodingPolicy.frameRate(
+            sampleDuration: sampleBuffer.duration.seconds,
+            deviceDuration: (session.inputs.first as? AVCaptureDeviceInput)?.device.activeVideoMinFrameDuration.seconds ?? .nan
+        )
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         // Match ScreenCaptureOutput: larger fragment intervals and disabled B-frame
         // reordering avoid -16341 composition-offset failures on VFR cameras.
-        writer.movieFragmentInterval = CMTime(seconds: 10, preferredTimescale: 600)
+        writer.movieFragmentInterval = CMTime(seconds: Double(RecordingSession.movieFragmentIntervalSeconds),
+                                              preferredTimescale: 600)
         let codec: AVVideoCodecType = switch captureCodec {
         case .h264: .h264
         case .hevc: .hevc
         case .proRes422: .proRes422
         }
-        let bitrate = role == .iosDevice
-            ? Int(min(max(Double(width) * Double(height) * 60 * 0.25, 16_000_000), 100_000_000))
-            : 20_000_000
-        let compression: [String: Any] = captureCodec == .proRes422 ? [:] : [
-            AVVideoAverageBitRateKey: bitrate,
-            AVVideoExpectedSourceFrameRateKey: expectedFrameRate,
-            AVVideoMaxKeyFrameIntervalKey: expectedFrameRate * 2,
-            AVVideoAllowFrameReorderingKey: false,
+        var compression = CameraEncodingPolicy.compression(width: width, height: height,
+            fps: expectedFrameRate, codec: codec, companion: isCompanionCamera, deviceScreen: role == .iosDevice)
+        let bitrate = compression[AVVideoAverageBitRateKey] as? Int ?? 0
+        var settings: [String: Any] = [
+            AVVideoCodecKey: codec,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: compression,
+            AVVideoEncoderSpecificationKey: [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: true,
+            ],
         ]
-        let input = AVAssetWriterInput(
-            mediaType: .video,
-            outputSettings: [
-                AVVideoCodecKey: codec,
-                AVVideoWidthKey: width,
-                AVVideoHeightKey: height,
-                AVVideoCompressionPropertiesKey: compression,
-                AVVideoEncoderSpecificationKey: [
-                    kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String:
-                        true,
-                ],
-            ]
-        )
+        // Some encoders only accept the average budget. Keep recording at
+        // the negotiated resolution and cadence if they reject optional tuning.
+        if compression[kVTCompressionPropertyKey_Quality as String] != nil,
+           !writer.canApply(outputSettings: settings, forMediaType: .video) {
+            compression[kVTCompressionPropertyKey_Quality as String] = nil
+            compression[kVTCompressionPropertyKey_DataRateLimits as String] = nil
+            settings[AVVideoCompressionPropertiesKey] = compression
+        }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = true
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: input,

@@ -16,6 +16,8 @@ extension View {
         arrowEdge: Edge = .top,
         establishesKeyboardEntry: Bool = true,
         background: Color = EditorTheme.panelRaised,
+        companion: EditorPopoverCompanion? = nil,
+        animatesEntrance: Bool = false,
         @ViewBuilder content: @escaping () -> Content
     ) -> some View {
         self.background {
@@ -24,6 +26,8 @@ extension View {
                 arrowEdge: arrowEdge,
                 establishesKeyboardEntry: establishesKeyboardEntry,
                 background: background,
+                companion: companion,
+                animatesEntrance: animatesEntrance,
                 content: content
             )
             .allowsHitTesting(false)
@@ -43,6 +47,25 @@ extension View {
                     establishesKeyboardEntry: true, content: content()))
                 .allowsHitTesting(false)
         }
+    }
+}
+
+/// A neighbouring action can consume the draft before dismissing the panel.
+/// A mouse-down anywhere else still discards it, just like Escape.
+@MainActor
+final class EditorPopoverCompanion {
+    private weak var anchor: NSView?
+
+    func contains(_ event: NSEvent) -> Bool {
+        guard event.type == .leftMouseDown, let anchor, let window = anchor.window,
+              event.window === window else { return false }
+        return anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
+    }
+
+    struct Marker: NSViewRepresentable {
+        let companion: EditorPopoverCompanion
+        func makeNSView(context: Context) -> EditorPopoverAnchorView { EditorPopoverAnchorView() }
+        func updateNSView(_ view: EditorPopoverAnchorView, context: Context) { companion.anchor = view }
     }
 }
 
@@ -115,6 +138,8 @@ private struct EditorFastPopoverAnchor<Content: View>: NSViewRepresentable {
     let arrowEdge: Edge
     let establishesKeyboardEntry: Bool
     let background: Color
+    let companion: EditorPopoverCompanion?
+    let animatesEntrance: Bool
     let content: () -> Content
     @Environment(\.self) private var environment
 
@@ -235,6 +260,22 @@ private struct EditorFastPopoverAnchor<Content: View>: NSViewRepresentable {
 
             place(anchor: anchor, owner: owner, screen: screen, panel: panel, configuration: configuration)
             host.view.layoutSubtreeIfNeeded()
+            if configuration.animatesEntrance, !SpringMotion.reducesMotion {
+                // Animate the already measured surface, never window geometry.
+                host.view.wantsLayer = true
+                let reveal = CABasicAnimation(keyPath: "transform")
+                let y: CGFloat = resolvedArrowEdge == .top ? 5 : -5
+                reveal.fromValue = CATransform3DScale(CATransform3DMakeTranslation(0, y, 0), 0.975, 0.975, 1)
+                reveal.toValue = CATransform3DIdentity
+                reveal.duration = 0.19
+                reveal.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 0
+                fade.toValue = 1
+                fade.duration = 0.12
+                host.view.layer?.add(reveal, forKey: "reveal")
+                host.view.layer?.add(fade, forKey: "fade")
+            }
             owner.addChildWindow(panel, ordered: .above)
             panel.makeKeyAndOrderFront(nil)
             panel.invalidateShadow()
@@ -352,7 +393,8 @@ private struct EditorFastPopoverAnchor<Content: View>: NSViewRepresentable {
                     }
                     return event
                 }
-                if self.isWindow(event.window, insideOrDescendantOf: panel) {
+                if self.isWindow(event.window, insideOrDescendantOf: panel)
+                    || self.configuration?.companion?.contains(event) == true {
                     return event
                 }
                 let clickedTrigger: Bool

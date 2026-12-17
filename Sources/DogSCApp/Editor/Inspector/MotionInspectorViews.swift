@@ -60,7 +60,7 @@ struct MotionInspectorScopeHeader: View {
 // MARK: - Screen motion
 
 struct ScreenMotionTargetInspector<ModeSelector: View>: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
     let mediaSession: EditorMediaSession
     let playbackController: EditorPlaybackController
@@ -80,7 +80,7 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
         onError: @escaping (String) -> Void,
         @ViewBuilder motionTypeSelector: @escaping () -> ModeSelector
     ) {
-        _editorStore = ObservedObject(wrappedValue: editorStore)
+        self.editorStore = editorStore
         _timelinePreview = ObservedObject(wrappedValue: editorStore.timelinePreview)
         self.mediaSession = mediaSession
         self.playbackController = playbackController
@@ -377,13 +377,13 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
 // MARK: - Camera motion
 
 struct CameraMotionTargetInspector: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
     let clipID: UUID
     let onError: (String) -> Void
 
     init(editorStore: EditorStore, clipID: UUID, onError: @escaping (String) -> Void) {
-        _editorStore = ObservedObject(wrappedValue: editorStore)
+        self.editorStore = editorStore
         _timelinePreview = ObservedObject(wrappedValue: editorStore.timelinePreview)
         self.clipID = clipID
         self.onError = onError

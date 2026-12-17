@@ -6,14 +6,10 @@ import UniformTypeIdentifiers
 
 struct EditorRecordingImportSheet: View {
     let previews: [RecordingImportPreview]
-    /// Where the import used to be placed. An import now only joins the
-    /// media bin, so these are unused; they go away with the call site.
-    let initialTime: TimeInterval?
-    let playheadTime: TimeInterval
-    let outputDuration: TimeInterval
-    let perform: (RecordingProjectImportOptions, TimeInterval) async throws -> Void
+    let perform: (RecordingProjectImportOptions) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var copyCost = RecordingImportCopyCost()
+    @State private var options = RecordingProjectImportOptions()
     @State private var busy = false
     @State private var errorMessage: String?
 
@@ -23,7 +19,9 @@ struct EditorRecordingImportSheet: View {
                 Text(previews.count == 1 ? appLocalized("导入录屏项目")
                      : String(format: appLocalized("导入 %ld 个录屏项目"), previews.count))
                     .font(.appUI(size: 17, weight: .semibold))
-                Text(appLocalized("导入到素材箱，之后拖到时间线上使用")).font(.appUI(size: 12.5)).foregroundStyle(RecordingDesign.tertiary)
+                Text(appLocalized("只导入录制和标记，来源项目的剪辑、字幕和其他素材保持独立。"))
+                    .font(.appUI(size: 12.5)).foregroundStyle(RecordingDesign.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
             }.padding(.horizontal, 20).padding(.top, 18)
             VStack(spacing: 0) {
                 importGroup {
@@ -39,13 +37,24 @@ struct EditorRecordingImportSheet: View {
                     }
                 }
                 importGroup(divider: false) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        note(appLocalized("录制会出现在素材面板的「录制」里，原项目的缩放、字幕和叠加编辑不会一起导入。"))
-                        // Only worth a word when the bytes are really copied:
-                        // on one APFS volume the copy clones blocks instead.
-                        if copyCost.crossesVolumes, copyCost.bytes > 0 {
+                    VStack(alignment: .leading, spacing: 9) {
+                        let count = previews.reduce(0) { $0 + $1.otherRecordings.count }
+                        if count > 0 {
+                            Toggle(String(format: appLocalized("同时导入来源项目中的其他 %ld 段录制"), count),
+                                   isOn: $options.includesOtherRecordings)
+                                .toggleStyle(.checkbox)
+                                .font(.appUI(size: 12.5, weight: .medium))
+                        }
+                        EditorSegmentedControl(options: [true, false],
+                            title: { $0 ? "独立保存" : "引用原文件" },
+                            icon: { $0 ? "doc.on.doc" : "link" }, selection: $options.copiesMedia)
+                        if !options.copiesMedia {
+                            note(appLocalized("不复制录制。移动、删除来源项目或断开磁盘后，素材将无法使用。"))
+                        } else if copyCost.crossesVolumes, copyCost.bytes > 0 {
                             note(String(format: appLocalized("与本项目不在同一磁盘，导入会复制约 %@ 素材。"),
                                         ByteCountFormatter.string(fromByteCount: copyCost.bytes, countStyle: .file)))
+                        } else {
+                            note(appLocalized("移走来源项目也能用。同一磁盘支持时，两个项目共享存储空间。"))
                         }
                         if let errorMessage { Text(errorMessage).font(.appUI(size: 12)).foregroundStyle(RecorderStyle.destructiveInk) }
                     }
@@ -60,9 +69,7 @@ struct EditorRecordingImportSheet: View {
                     busy = true; errorMessage = nil
                     Task { @MainActor in
                         do {
-                            // Nothing on this panel is a choice any more:
-                            // the recording joins the bin, files are copied.
-                            try await perform(RecordingProjectImportOptions(), 0)
+                            try await perform(options)
                             dismiss()
                         } catch { errorMessage = appErrorDescription(error) }
                         busy = false
@@ -79,9 +86,12 @@ struct EditorRecordingImportSheet: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .environment(\.recordingDesignControls, true)
         .interactiveDismissDisabled(busy)
-        .task {
-            let previews = previews, destination = ProjectFiles.package
-            copyCost = await Task.detached { RecordingProjectImporter.copyCost(of: previews, into: destination) }.value
+        .task(id: options.includesOtherRecordings) {
+            let previews = previews, destination = ProjectFiles.package, include = options.includesOtherRecordings
+            let cost = await Task.detached {
+                RecordingProjectImporter.copyCost(of: previews, into: destination, includingOthers: include)
+            }.value
+            if !Task.isCancelled { copyCost = cost }
         }
     }
     private func note(_ text: String) -> some View {
@@ -170,7 +180,6 @@ extension EditorView {
         }
         resolveExternalAction(.importRecording)
         playbackController.pause()
-        recordingImportTime = time
         recordingImportTask = Task { @MainActor in
             defer {
                 recordingImportTask = nil

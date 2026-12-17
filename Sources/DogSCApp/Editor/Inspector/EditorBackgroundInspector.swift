@@ -5,7 +5,7 @@ import SwiftUI
 /// Keeps the canvas background focused on four useful sources: the current
 /// Mac's wallpapers, simple patterns, dynamic backgrounds, and custom media.
 struct EditorBackgroundInspector: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @ObservedObject var systemWallpaperCatalog: SystemWallpaperCatalog
     let onChooseWallpaper: () async -> BackgroundSource?
     let onError: (String) -> Void
@@ -18,8 +18,7 @@ struct EditorBackgroundInspector: View {
     @State private var backgroundSwapEdge: Edge = .trailing
     @State private var selectedSystemAssetID: String?
     @State private var selectedSystemVariantByGroup: [String: String] = [:]
-    @State private var systemImageGroupLimit = 12
-    @State private var showsFullWallpaperGrid = false
+    @State private var showsFullWallpaperGrid = true
     @State private var systemVideoGroupLimit = 12
 
     var body: some View {
@@ -121,11 +120,6 @@ struct EditorBackgroundInspector: View {
             if systemWallpaperCatalog.isLoading {
                 ProgressView().controlSize(.mini)
             }
-            Button(showsFullWallpaperGrid ? "收起" : "全部") {
-                showsFullWallpaperGrid.toggle()
-            }
-            .buttonStyle(.editorGhost)
-            .help(appLocalized(showsFullWallpaperGrid ? "收起全部壁纸" : "查看全部壁纸"))
             if !usesCompactLayout {
                 Button {
                     Task { await systemWallpaperCatalog.refresh() }
@@ -140,21 +134,8 @@ struct EditorBackgroundInspector: View {
         }
 
         let current = systemWallpaperCatalog.currentDesktopGroup
-        let images = Array(systemWallpaperCatalog.imageGroups.prefix(systemImageGroupLimit))
-        let groups = (current.map { [$0] } ?? []) + images.filter { $0.id != current?.id }
-        AppPageSwap(id: showsFullWallpaperGrid, from: showsFullWallpaperGrid ? .bottom : .top) {
-            VStack(alignment: .leading, spacing: EditorInterfaceSpacing.controlGap) {
-                if showsFullWallpaperGrid {
-                    systemGroupGrid(groups)
-                    if systemWallpaperCatalog.imageGroups.count > systemImageGroupLimit {
-                        Button("显示更多壁纸") { systemImageGroupLimit += 16 }
-                            .buttonStyle(.editorGhost)
-                    }
-                } else {
-                    wallpaperAccordion(groups)
-                }
-            }
-        }
+        let groups = (current.map { [$0] } ?? []) + systemWallpaperCatalog.imageGroups.filter { $0.id != current?.id }
+        if !groups.isEmpty { wallpaperAccordion(groups) }
         if let issue = systemWallpaperCatalog.currentDesktopIssue, current == nil {
             Text(appLocalized(issue)).font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
         }
@@ -167,10 +148,23 @@ struct EditorBackgroundInspector: View {
                     .buttonStyle(.editorGhost)
             }
         }
+        if !groups.isEmpty {
+            HStack {
+                Text("全部壁纸").font(EditorTypography.caption).foregroundStyle(EditorTheme.tertiaryText)
+                Spacer()
+                Button(showsFullWallpaperGrid ? "收起" : "展开") {
+                    showsFullWallpaperGrid.toggle()
+                }
+                .buttonStyle(.editorGhost)
+                .help(appLocalized(showsFullWallpaperGrid ? "收起全部壁纸" : "查看全部壁纸"))
+            }
+            .padding(.top, 6)
+            if showsFullWallpaperGrid { systemGroupGrid(groups) }
+        }
     }
 
     /// A short strip of the first wallpapers (always including the chosen
-    /// one); the full browser stays one click away beneath it.
+    /// one). The lazy grid below it contains the complete collection.
     func wallpaperAccordion(_ groups: [SystemWallpaperGroup]) -> some View {
         let selected = groups.first { group in group.assets.contains { $0.id == selectedSystemAssetID } }
         var strip = Array(groups.prefix(8))

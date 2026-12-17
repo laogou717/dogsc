@@ -22,7 +22,21 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
         }
     }
 
+    private struct Motion {
+        let target: MotionElementTarget
+        let requested: Int
+        let sampled: Int?
+        let width: Int
+        let raster: Int?
+        let preparationMS: Double?
+        let replay: Bool
+        let opaque: Bool
+    }
+
     private struct Measurement {
+        var motions: [Motion] = []
+        var screenRevision: UInt64?
+        var clockErrorMS: Double?
         let outputTime: TimeInterval
         let target: CFTimeInterval
         let evaluationMS: Double
@@ -95,6 +109,18 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
         }
     }
 
+    func motion(_ frame: Frame, target: MotionElementTarget, sample: PreviewMotionFrames.Sample, width: Int) {
+        update(frame) {
+            $0.motions.append(Motion(target: target, requested: sample.wanted, sampled: sample.displayed, width: width,
+                                     raster: sample.prepared?.rasterWidth, preparationMS: sample.prepared?.preparationMS,
+                                     replay: sample.prepared?.replay ?? false, opaque: sample.prepared?.opaque ?? false))
+        }
+    }
+
+    func screen(_ frame: Frame, revision: UInt64) {
+        update(frame) { $0.screenRevision = revision }
+    }
+
     func encoded(_ frame: Frame, queueMS: Double, graphMS: Double,
                  drawableWaitMS: Double, encodeMS: Double) {
         update(frame) {
@@ -105,16 +131,15 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
 
     func failed(_ frame: Frame) { update(frame) { $0.failed = true } }
 
-    func presented(_ frame: Frame, at time: CFTimeInterval) {
-        // Zero means not shown/skipped. Command-buffer completion is expressly
-        // not accepted as evidence that the window server displayed a frame.
+    func presented(_ frame: Frame, at time: CFTimeInterval, mediaTime: Double? = nil) {
         update(frame) {
+            if time > 0, let mediaTime, mediaTime.isFinite { $0.clockErrorMS = abs($0.outputTime - mediaTime) * 1_000 }
             if time > 0 { $0.presentedAt = time } else { $0.skipped = true }
         }
     }
 
-    func collectRenderInfo(_ task: CIRenderTask, for frame: Frame) {
-        guard frame.collectsRenderInfo else { return }
+    func collectRenderInfo(_ task: CIRenderTask, for frame: Frame, slow: Bool = false) {
+        guard frame.collectsRenderInfo || slow else { return }
         let reserved = lock.withLock {
             guard pendingRenderInfo < 4, captures[frame.captureID] != nil else { return false }
             pendingRenderInfo += 1
@@ -191,5 +216,55 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
         log("measurement", report)
         log("pipeline", pipeline)
         log("kernels", kernels)
+        // Keep an outlier tied to its media time. Averages conceal cold
+        // compilation, which can be missed by the periodic kernel samples.
+        if let spike = samples.max(by: { ($0.encodeMS ?? 0) < ($1.encodeMS ?? 0) }),
+           let cost = spike.encodeMS, cost >= 40 {
+            log("slow", ["capture": id, "output": spike.outputTime, "encodeMS": cost,
+                         "compileMS": spike.compileMS ?? -1, "executionMS": spike.executionMS ?? -1,
+                         "layers": spike.motions.count, "opaque": spike.motions.filter(\.opaque).count])
+        }
+        let visible = samples.filter { $0.presentedAt != nil }.sorted { $0.presentedAt! < $1.presentedAt! }
+        log("source", ["capture": id, "videoFrameChanges": Set(visible.compactMap(\.screenRevision)).count,
+                       "clockErrorMS": stats(visible.compactMap(\.clockErrorMS))])
+        // Count the HTML time samples on actual drawables. Metal can present
+        // a new composite while the web layer still shows an older sample.
+        let targets = Set(samples.flatMap { $0.motions.map(\.target) })
+        for (slot, target) in targets.enumerated() {
+            let samplesForTarget = samples.filter { $0.motions.contains { $0.target == target } }
+            var previous: Int?
+            var updates: [Double] = []
+            var lag: [Double] = []
+            var repeats = 0
+            var web: [Double] = []
+            var replay: [Double] = []
+            var rasterWidth = 0
+            var opaque = 0
+            for record in visible {
+                guard let m = record.motions.first(where: { $0.target == target }), let index = m.sampled else { continue }
+                if previous == index {
+                    repeats += 1
+                } else {
+                    updates.append(record.presentedAt!)
+                    rasterWidth = max(rasterWidth, m.raster ?? 0)
+                    if let ms = m.preparationMS {
+                        if m.replay { replay.append(ms) } else { web.append(ms) }
+                    }
+                }
+                if m.opaque { opaque += 1 }
+                previous = index
+                lag.append(Double(m.requested - index))
+            }
+            let gaps = zip(updates.dropFirst(), updates).map { ($0 - $1) * 1_000 }
+            let seconds = (samplesForTarget.last?.target ?? 0) - (samplesForTarget.first?.target ?? 0)
+            let width = samplesForTarget.first?.motions.first(where: { $0.target == target })?.width ?? 0
+            log("motion", ["capture": id, "layer": slot, "width": width,
+                "start": samplesForTarget.first?.outputTime ?? 0, "ticks": samplesForTarget.count,
+                "updates": updates.count, "repeats": repeats, "lagFrames": stats(lag),
+                "updatesFPS": seconds > 0 ? Double(max(updates.count - 1, 0)) / seconds : 0,
+                "intervalMS": stats(gaps)])
+            log("preparation", ["capture": id, "layer": slot, "raster": rasterWidth, "opaque": opaque,
+                                "webMS": stats(web), "replayMS": stats(replay)])
+        }
     }
 }

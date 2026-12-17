@@ -19,23 +19,6 @@ enum EditorTimelineClipEmphasis: Equatable {
         return .idle
     }
 
-    /// The primary recording card stays neutral graphite.
-    var primaryNeutralFillOpacity: Double {
-        switch self {
-        case .idle: 0.035
-        case .hovered: 0.05
-        case .selected: 0.065
-        case .editing: 0.07
-        }
-    }
-}
-
-extension EditorConsolePalette {
-    /// The primary recording card (`屏幕录制`) is neutral: the filmstrip and
-    /// waveform are the content, and black is the editor's primary colour.
-    func primaryTimelineSurface(_ emphasis: EditorTimelineClipEmphasis) -> Color {
-        EditorTheme.chrome(emphasis.primaryNeutralFillOpacity)
-    }
 }
 
 /// A momentary seam marks the committed edit, independently of the hit
@@ -70,5 +53,17 @@ struct TimelineSeamFlash: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// Only neighbours displaced by a reorder ease into position. The grabbed
+    /// clip, target seam, trim edges and time-to-pixel mapping stay synchronous.
+    func timelineSlotOffset(x: CGFloat, y: CGFloat = 0, reordering: Bool) -> some View {
+        animation(reordering && !RecorderMotion.reduces
+                  ? .timingCurve(0.20, 0.78, 0.25, 1, duration: 0.18) : nil) { layer in
+            layer.offset(x: x)
+        }
+        .offset(y: y)
     }
 }

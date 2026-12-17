@@ -87,6 +87,9 @@ struct EditorSettingsOverviewRow: Identifiable {
 /// to open it.
 struct EditorSettingsOverview: View {
     let rows: [EditorSettingsOverviewRow]
+    let locations: InspectorRowLocations
+    var isOverview = false
+    var compact = false
     var separateGlobalSettings = false
     let open: (EditorSettingsPage) -> Void
 
@@ -102,22 +105,34 @@ struct EditorSettingsOverview: View {
             : Self.groups
     }
 
+    private func groupLabel(at index: Int) -> String? {
+        if separateGlobalSettings && index == groups.count - 1 { return "全片" }
+        guard isOverview, !compact else { return nil }
+        if separateGlobalSettings { return index == 0 ? "画面" : "当前片段" }
+        return ["画面", "录制", "动效"][index]
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
                 if index > 0 {
                     Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.vertical, 6)
                 }
-                if separateGlobalSettings && index == groups.count - 1 {
-                    Text(appLocalized("全片"))
-                        .font(.appUI(size: 12, weight: .semibold))
+                if let label = groupLabel(at: index) {
+                    Text(appLocalized(label))
+                        .font(.appUI(size: 12, weight: .medium))
                         .foregroundStyle(EditorTheme.secondaryText)
+                        .padding(.top, index == 0 ? 9 : 0)
                         .accessibilityAddTraits(.isHeader)
                 }
                 VStack(spacing: 1) {
                     ForEach(group, id: \.self) { page in
                         if let row = rows.first(where: { $0.page == page }) {
-                            EditorSettingsOverviewRowView(row: row) { open(page) }
+                            EditorSettingsOverviewRowView(row: row, locations: locations, roomy: isOverview && !compact) {
+                                locations.press(page, down: false)
+                                locations.tapped = page
+                                open(page)
+                            }
                         }
                     }
                 }
@@ -126,18 +141,41 @@ struct EditorSettingsOverview: View {
     }
 }
 
+/// Keep the standard toolbar hit target, keyboard handling and press wash.
+/// Preparing the destination never changes selection or sends an edit.
+private struct InspectorRowPressStyle: ButtonStyle {
+    let page: EditorSettingsPage
+    let locations: InspectorRowLocations
+
+    func makeBody(configuration: Configuration) -> some View {
+        EditorToolbarPressButtonStyle(cornerRadius: 8).makeBody(configuration: configuration)
+            .onChange(of: configuration.isPressed) { _, down in
+                locations.press(page, down: down)
+            }
+            .onDisappear { locations.press(page, down: false) }
+    }
+}
+
 private struct EditorSettingsOverviewRowView: View {
     let row: EditorSettingsOverviewRow
+    let locations: InspectorRowLocations
+    let roomy: Bool
     @State private var hovered = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                AppLineIcon(kind: row.page.icon, size: 16)
+                AppLineIcon(kind: row.page.icon, size: roomy ? 18 : 16)
                     .foregroundStyle(EditorTheme.secondaryText)
                 Text(appLocalized(row.page.title))
-                    .font(.appUI(size: 13.5))
+                    .font(.appUI(size: roomy ? 14 : 13.5, weight: .medium))
+                    .onGeometryChange(for: CGPoint.self) { proxy in
+                        let rect = proxy.frame(in: .named(InspectorRowLocations.space))
+                        return CGPoint(x: rect.minX, y: rect.midY)
+                    } action: { point in
+                        locations.centers[row.page] = point
+                    }
                     .foregroundStyle(row.isAvailable ? EditorTheme.primaryText : EditorTheme.tertiaryText)
                 Spacer(minLength: 8)
                 Text(row.value)
@@ -151,10 +189,10 @@ private struct EditorSettingsOverviewRowView: View {
                     .animation(SpringMotion.snappy, value: hovered)
             }
             .padding(.horizontal, 8)
-            .frame(minHeight: 34)
+            .frame(minHeight: roomy ? 42 : 34)
             .contentShape(Rectangle())
         }
-        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8))
+        .buttonStyle(InspectorRowPressStyle(page: row.page, locations: locations))
         .padding(.horizontal, -8)
         .onHover { hovered = $0 && row.isAvailable }
         .disabled(!row.isAvailable)

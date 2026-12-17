@@ -271,8 +271,9 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         // MovieHeaderMaker 的 composition-offset 错误（-16341），
         // 10 秒或不分片稳定。fragmented 能力保留（异常退出可恢复，
         // 代价是异常时最多丢失最后 10 秒）。
-        writer.movieFragmentInterval = CMTime(seconds: 10, preferredTimescale: 600)
-        writer.initialMovieFragmentInterval = CMTime(seconds: 10, preferredTimescale: 600)
+        writer.movieFragmentInterval = CMTime(seconds: Double(RecordingSession.movieFragmentIntervalSeconds),
+                                              preferredTimescale: 600)
+        writer.initialMovieFragmentInterval = writer.movieFragmentInterval
 
         let settings: [String: Any]
         let bitrate: Int

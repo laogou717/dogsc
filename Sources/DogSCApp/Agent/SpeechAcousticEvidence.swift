@@ -24,7 +24,7 @@ struct SpeechAcousticEvidence: Sendable {
 
     init(activity: SpeechActivity, regions: [SpeechEditAnalysis.Region]) throws {
         let ranges = regions.enumerated().compactMap { index, region in
-            region.audible ? (index, region.sourceID, region.start, region.end) : nil
+            region.audible ? (index, region.speechSourceID, region.start, region.end) : nil
         }
         try self.init(activity: activity, ranges: ranges, forSubtitles: false)
     }
@@ -128,6 +128,16 @@ struct SpeechAcousticEvidence: Sendable {
                     } else {
                         threshold = -65
                     }
+                    // A noise gate can drive the lower percentile to -100 dB
+                    // between words. Anchor to this recording's speech as well,
+                    // unless the window has its own quieter speaker.
+                    if let ref, ref.peak - ref.floor >= 22 {
+                        let localSpeech = peak - floor >= minContrast && (peak > ref.peak - 14 ||
+                            (peak - floor >= 18 && peak >= -50))
+                        let voice = localSpeech ? min(ref.peak, peak) : ref.peak
+                        let baseline = forSubtitles ? min(-40, voice - 13) : min(-42, voice - 15)
+                        threshold = max(threshold, baseline)
+                    }
                 }
                 if activity.levels[i] <= threshold {
                     if first == nil { first = i; quietThreshold = threshold }
@@ -147,7 +157,11 @@ struct SpeechAcousticEvidence: Sendable {
         quiet = result.sorted { $0.start < $1.start }
         var groups: [PauseGroup] = []
         for interval in quiet {
-            if let last = groups.last, interval.start - last.end <= 0.020_001,
+            // An isolated click in a pause must not become a caption onset.
+            // Keep the narrower grouping for intervals offered for deletion.
+            if let last = groups.last,
+               interval.start - last.end <= (forSubtitles && last.end - last.start >= 0.08
+                   && interval.end - interval.start >= 0.08 ? 0.040_001 : 0.020_001),
                (last.quietSeconds + interval.end - interval.start) / (interval.end - last.start) >= 0.85 {
                 groups[groups.count - 1].end = interval.end
                 groups[groups.count - 1].quietSeconds += interval.end - interval.start

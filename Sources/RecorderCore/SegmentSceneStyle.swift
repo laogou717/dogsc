@@ -73,11 +73,33 @@ public extension ProjectTimeline {
         return segments.first { $0.id == id }
     }
 
-    /// The occurrence under the playhead together with the one before it and
-    /// their shared cut, resolved in the one pass the lookup already costs.
-    /// Appearance settling needs all three and must not add a second scan.
+    /// Find the cut and both adjacent occurrences without copying every
+    /// preceding segment (including its style and inserted-media settings).
     func recordingSegmentBoundary(atOutputTime time: TimeInterval) -> RecordingSegmentBoundary {
         guard time.isFinite, time >= 0, case let .edited(segments) = sourceSequence else { return .none }
+        if segmentOutputEnds.count == segments.count {
+            var lo = 0, hi = segments.count
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                let end = segmentOutputEnds[mid]
+                if end < time || TimelineMediaPlan.isSameBoundary(time, end) {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            if lo == segments.count {
+                // A paused playhead may sit at the exact programme end.
+                guard let end = segmentOutputEnds.last, let last = segments.last,
+                      TimelineMediaPlan.isSameBoundary(time, end) else { return .none }
+                return RecordingSegmentBoundary(segment: last, previous: segments.dropLast().last,
+                                                start: end - last.outputDuration)
+            }
+            let start = lo == 0 ? 0 : segmentOutputEnds[lo - 1]
+            return RecordingSegmentBoundary(segment: segments[lo], previous: lo == 0 ? nil : segments[lo - 1],
+                                            start: start)
+        }
+        // While validating malformed input the end times may not be monotone.
         var start: TimeInterval = 0
         var previous: RecordingSegment?
         for segment in segments {
@@ -298,6 +320,11 @@ public extension SourceSequence {
             return true
         case let (.edited(lhs), .edited(rhs)):
             guard lhs.count == rhs.count else { return false }
+            // A prepared request usually shares the same immutable array with
+            // the editor. Any clip edit detaches its storage before mutation.
+            if lhs.withUnsafeBufferPointer({ a in
+                rhs.withUnsafeBufferPointer { b in a.baseAddress == b.baseAddress }
+            }) { return true }
             for i in lhs.indices {
                 let a = lhs[i], b = rhs[i]
                 if a.id != b.id

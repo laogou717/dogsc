@@ -22,7 +22,10 @@ struct SpeechRepeatEvidence: Sendable {
                 characters.append(character); owners.append(index)
             }
         }
-        guard characters.count >= 8 else { matches = []; return }
+        // Short stutters (这个这个, 速度速度) need adjacent, whole words.
+        // Broad n-gram matching would also flag unrelated short phrases.
+        let restarts = Self.adjacentRestarts(words)
+        guard characters.count >= 8 else { matches = restarts; return }
         var seeds: [String: [Int]] = [:]
         var found: [Match] = []
         var seen = Set<String>()
@@ -49,7 +52,43 @@ struct SpeechRepeatEvidence: Sendable {
             }
             seeds[seed] = nearby + [b]
         }
-        matches = found.sorted { $0.firstFrom < $1.firstFrom }
+        found += restarts.filter {
+            seen.insert("\($0.firstFrom):\($0.firstTo):\($0.secondFrom):\($0.secondTo)").inserted
+        }
+        matches = found.sorted {
+            ($0.firstFrom, $0.secondFrom, $0.firstTo) < ($1.firstFrom, $1.secondFrom, $1.firstTo)
+        }
+    }
+
+    private static func adjacentRestarts(_ words: [SystemTranscriber.Word]) -> [Match] {
+        let tokens = words.map { $0.text.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let spoken = tokens.indices.filter { !tokens[$0].isEmpty }
+        var found: [Match] = []
+        for i in spoken.indices.dropFirst() {
+            let b = spoken[i]
+            guard words[b].start - words[spoken[i - 1]].end <= 1.2 else { continue }
+            var phrase = ""
+            for j in stride(from: i - 1, through: max(0, i - 3), by: -1) {
+                let a = spoken[j]
+                phrase = tokens[a] + phrase
+                guard phrase.count <= 3, words[b].start - words[a].start <= 2.5 else { break }
+                // Keep conventional reduplications such as 看看 and 谢谢 out.
+                guard phrase.count >= 2 || ["我", "你", "他", "这", "那", "就", "是", "呃", "嗯"].contains(phrase) else { continue }
+                var next = ""
+                for k in i..<min(i + 3, spoken.count) {
+                    let end = spoken[k]
+                    guard words[end].start - words[b].start <= 1.5 else { break }
+                    next += tokens[end]
+                    guard phrase.hasPrefix(next) else { break }
+                    if next == phrase {
+                        found.append(Match(firstFrom: a, firstTo: spoken[i - 1], secondFrom: b,
+                                           secondTo: end, text: phrase))
+                        break
+                    }
+                }
+            }
+        }
+        return found
     }
 
     func description(words: [SystemTranscriber.Word], units: [SpeechEditAnalysis.Unit],

@@ -623,6 +623,33 @@ extension ProjectTimelineEditing {
         return result
     }
 
+    /// Resolved main-track segments are disjoint and in output order. Seek to
+    /// the first possible overlap, then scan only the intersecting clips. The
+    /// drag preview and committed edit must use the same near-tie rule.
+    package static func maximumOverlapIndex(
+        in segments: [ResolvedRecordingSegment], start: TimeInterval, end: TimeInterval
+    ) -> Int? {
+        guard end - start > epsilon else { return nil }
+        var low = 0, high = segments.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if segments[mid].outputEnd <= start { low = mid + 1 }
+            else { high = mid }
+        }
+        var bestIndex: Int?
+        var bestOverlap: TimeInterval = 0
+        for i in low..<segments.count {
+            let segment = segments[i]
+            if segment.outputStart >= end { break }
+            let overlap = min(end, segment.outputEnd) - max(start, segment.outputStart)
+            if overlap > bestOverlap + epsilon {
+                bestOverlap = overlap
+                bestIndex = i
+            }
+        }
+        return bestIndex
+    }
+
     /// Selects the primary segment that owns an interval by maximum overlap,
     /// falling back to the segment at `start` for degenerate zero-length ranges.
     /// This prevents ASR subtitles or effects that begin a few milliseconds
@@ -635,19 +662,8 @@ extension ProjectTimelineEditing {
         guard !oldMap.segments.isEmpty else { return nil }
         let clampedStart = min(max(start, 0), oldMap.outputDuration)
         let clampedEnd = min(max(end, clampedStart), oldMap.outputDuration)
-        if clampedEnd - clampedStart > epsilon {
-            var bestIndex: Int?
-            var bestOverlap: TimeInterval = 0
-            for (index, segment) in oldMap.segments.enumerated() {
-                if segment.outputStart >= clampedEnd { break }
-                if segment.outputEnd <= clampedStart { continue }
-                let overlap = min(clampedEnd, segment.outputEnd) - max(clampedStart, segment.outputStart)
-                if overlap > bestOverlap + epsilon {
-                    bestOverlap = overlap
-                    bestIndex = index
-                }
-            }
-            if let bestIndex { return bestIndex }
+        if let index = maximumOverlapIndex(in: oldMap.segments, start: clampedStart, end: clampedEnd) {
+            return index
         }
         let probe = min(max(start, 0), max(oldMap.outputDuration - epsilon, 0))
         guard let owner = oldMap.segment(atOutputTime: probe) else { return nil }

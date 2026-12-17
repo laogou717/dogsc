@@ -3,7 +3,7 @@ import CoreGraphics
 /// The picture and compact waveform share one clip and one edit boundary.
 enum EditorTimelineClipGeometry {
     static let contentInset: CGFloat = 0
-    static let waveformBandFraction: CGFloat = 0.26
+    static let waveformBandFraction: CGFloat = 0.36
 
     /// Local coordinates of the part of a clip that can receive pointer input.
     /// A long clip can be tens of thousands of points wide when zoomed in;
@@ -23,5 +23,26 @@ enum EditorTimelineClipGeometry {
         let content = rect.insetBy(dx: 0, dy: contentInset)
         let height = max(content.height, 0) * waveformBandFraction
         return CGRect(x: rect.minX, y: content.maxY - height, width: rect.width, height: height)
+    }
+}
+
+
+/// A short clip can sit flush against another clip. Only a drag starting
+/// in the visible outside grip belongs to it. A click still selects the
+/// item directly under the pointer, including on the other side of a cut.
+enum TimelineTrimGrip {
+    static let minimumInsideWidth: CGFloat = 36
+    static let outsideWidth: CGFloat = 7
+
+    static func outsideHeight(_ height: CGFloat, primary: Bool = false) -> CGFloat {
+        min(height * 0.75, primary ? 30 : 22)
+    }
+
+    static func leadingEdge(at point: CGPoint, in rect: CGRect, primary: Bool = false) -> Bool? {
+        guard rect.width < minimumInsideWidth,
+              abs(point.y - rect.midY) <= outsideHeight(rect.height, primary: primary) / 2 else { return nil }
+        if point.x >= rect.minX - outsideWidth && point.x < rect.minX { return true }
+        if point.x <= rect.maxX + outsideWidth && point.x > rect.maxX { return false }
+        return nil
     }
 }

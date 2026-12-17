@@ -92,9 +92,21 @@ final class DirectExportPipeline: @unchecked Sendable {
     private let primaryPlan: TimelineMediaPlan
     private let cameraPlan: TimelineMediaPlan?
     private let writer: AVAssetWriter
+    private let deliveryURL: URL?
     private let videoInput: AVAssetWriterInput
     private let audioInput: AVAssetWriterInput?
-    private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    enum VideoMode {
+        case render
+        /// The selected range is a true edit; only defer the audio mux.
+        case picturesOnly
+        case segment(idle: Bool, parallel: Bool = false)
+        case assemble([PreparedVideoFile])
+    }
+    private let preparedVideo: PreparedVideoReader?
+    private let adaptor: AVAssetWriterInputPixelBufferAdaptor?
+    // Owned by videoQueue. Accessing the adaptor again for every frame
+    // contends with the active compression session's encode lock.
+    private var outputPool: CVPixelBufferPool?
     private let canvasSize: CGSize
     private let layoutAspectRatio: Double?
     private let project: RecorderProject
@@ -127,12 +139,14 @@ final class DirectExportPipeline: @unchecked Sendable {
         let pixelBuffer: CVPixelBuffer
         let outputTime: CMTime
         let frameNumber: Int
+        let reviewPicture: PlaybackPreparation.Picture?
         /// Retain input IOSurfaces/CVPixelBuffers until the async Metal render
         /// task finishes reading them so the decoder never recycles in-use memory.
         let retainedInputs: [AnyObject]
     }
     private var inFlightFrames: [InFlightExportFrame] = []
     private let maxInFlightFrames = 3
+    private let preparationPacer: ExportPreparationPacer?
     private struct ReusableRenderedFrame {
         let sourceBuffer: CVPixelBuffer
         let cameraBuffer: CVPixelBuffer?
@@ -185,15 +199,9 @@ final class DirectExportPipeline: @unchecked Sendable {
     private var lastCameraImageCrop: NormalizedCrop?
     private var lastCameraImage: CIImage?
     private let group = DispatchGroup()
-    private let videoQueue = DispatchQueue(
-        label: "cn.laogou.dogsc.export.video",
-        qos: .userInitiated
-    )
-    private let audioQueue = DispatchQueue(
-        label: "cn.laogou.dogsc.export.audio",
-        qos: .userInitiated
-    )
-    private let finishQueue = DispatchQueue(label: "cn.laogou.dogsc.export.finish")
+    private let videoQueue: DispatchQueue
+    private let audioQueue: DispatchQueue
+    private let finishQueue: DispatchQueue
     private let stateLock = NSLock()
     private let completionLock = NSLock()
     private var pipelineError: (any Error)?
@@ -227,9 +235,34 @@ final class DirectExportPipeline: @unchecked Sendable {
         frameRate: OutputFrameRate,
         outputRange: MediaTimeRange? = nil,
         preparedAudio: RenderedExportAudio? = nil,
+        mode: VideoMode = .render,
+        preparationPacer: ExportPreparationPacer? = nil,
         stageHandler: @escaping @Sendable (ExportStage) -> Void = { _ in },
         progressHandler: (@Sendable (Double) -> Void)?
     ) async throws {
+        let isSegment: Bool
+        let idle: Bool
+        let clipRange: MediaTimeRange?
+        switch mode {
+        case let .segment(background, _):
+            isSegment = true
+            idle = background
+            clipRange = nil
+        case .picturesOnly:
+            isSegment = true
+            idle = false
+            clipRange = outputRange
+        case .render, .assemble:
+            isSegment = false
+            idle = false
+            clipRange = outputRange
+        }
+        self.preparationPacer = preparationPacer
+        let qos: DispatchQoS = idle || preparationPacer != nil ? .utility : .userInitiated
+        videoQueue = DispatchQueue(label: "cn.laogou.dogsc.export.video",
+                                   qos: qos)
+        audioQueue = DispatchQueue(label: "cn.laogou.dogsc.export.audio", qos: qos)
+        finishQueue = DispatchQueue(label: "cn.laogou.dogsc.export.finish", qos: qos)
         let audioSource = try await preparedAudio?.loadSource()
         let colorProfile: CoreImageFrameColorProfile
         do {
@@ -239,6 +272,9 @@ final class DirectExportPipeline: @unchecked Sendable {
         }
         self.colorProfile = colorProfile
         let metalQueue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
+        // A review pass must never fall back to a CPU renderer while the
+        // transport is live. The normal exporter can still finish later.
+        if preparationPacer?.requiresIdle == false && metalQueue == nil { throw CancellationError() }
         self.metalCommandQueue = metalQueue
         context = metalQueue.map {
             colorProfile.makeMetalContext(commandQueue: $0, cacheIntermediates: false)
@@ -272,10 +308,12 @@ final class DirectExportPipeline: @unchecked Sendable {
             frameStyles: Dictionary(uniqueKeysWithValues: project.sources.map {
                 ($0.id, $0.screenAppearance?.screenFrame ?? project.canvas.screenFrame)
             }), segmentStyles: project.segmentSceneStyles, segmentCrops: project.segmentCrops)
-        self.primaryPlan = outputRange.map { TimelineMediaPlan(clipping: media.plan.primary, to: $0) }
+        // Preserve VFR preroll across internal boundaries. An explicit
+        // selection still clips both picture sources on the authored clock.
+        self.primaryPlan = clipRange.map { TimelineMediaPlan(clipping: media.plan.primary, to: $0) }
             ?? media.plan.primary
         self.cameraPlan = media.plan.camera.map { plan in
-            outputRange.map { TimelineMediaPlan(clipping: plan, to: $0) } ?? plan
+            clipRange.map { TimelineMediaPlan(clipping: plan, to: $0) } ?? plan
         }
         self.recordingSources = media.recordingSources
         self.insertedSources = media.insertedSources
@@ -301,89 +339,142 @@ final class DirectExportPipeline: @unchecked Sendable {
         cameraReader = cameras.isEmpty || media.plan.camera == nil ? nil
             : ExportTimelineVideoReader(sources: cameras, role: .cameraRecording)
         writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
-        writer.shouldOptimizeForNetworkUse = true
+        // Relocate the index in large, interruptible blocks once the writer
+        // has closed the file. Intermediate picture pieces never need it.
+        deliveryURL = isSegment ? nil : outputURL
+        writer.shouldOptimizeForNetworkUse = false
 
-        let width = Int(canvasSize.width)
-        let height = Int(canvasSize.height)
-        let selectedCodec = project.exportSettings.resolvedVideoCodec(
-            for: CanvasDimensions(width: width, height: height)
-        )
-        let bitrate = ExportEncodingPolicy.videoBitrate(
-            width: width,
-            height: height,
-            frameRate: frameRate.rawValue,
-            codec: selectedCodec,
-            quality: project.exportSettings.quality
-        )
-        let codec = ExportVideoCodecPolicy.codec(width: width, height: height, selection: selectedCodec)
-        let profileLevel: String = codec == .hevc
-            ? kVTProfileLevel_HEVC_Main_AutoLevel as String
-            : AVVideoProfileLevelH264HighAutoLevel
-        let compression: [String: Any] = [
-            AVVideoAverageBitRateKey: bitrate,
-            AVVideoExpectedSourceFrameRateKey: frameRate.rawValue,
-            AVVideoMaxKeyFrameIntervalKey: frameRate.rawValue * 2,
-            AVVideoProfileLevelKey: profileLevel,
-            AVVideoAllowFrameReorderingKey: true,
-        ]
-        videoInput = AVAssetWriterInput(
-            mediaType: .video,
-            outputSettings: [
-                AVVideoCodecKey: codec,
-                AVVideoWidthKey: width,
-                AVVideoHeightKey: height,
-                AVVideoCompressionPropertiesKey: compression,
-                AVVideoColorPropertiesKey: colorProfile.avVideoColorProperties,
-                AVVideoEncoderSpecificationKey: [
-                    kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: true,
-                ],
+        if case let .assemble(files) = mode {
+            let reader = try await PreparedVideoReader(files: files, schedule: outputFrameSchedule)
+            preparedVideo = reader
+            videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: reader.format)
+            adaptor = nil
+        } else {
+            preparedVideo = nil
+            let width = Int(canvasSize.width)
+            let height = Int(canvasSize.height)
+            let selectedCodec = project.exportSettings.resolvedVideoCodec(
+                for: CanvasDimensions(width: width, height: height)
+            )
+            let bitrate = ExportEncodingPolicy.videoBitrate(
+                width: width,
+                height: height,
+                frameRate: frameRate.rawValue,
+                codec: selectedCodec,
+                quality: project.exportSettings.quality
+            )
+            let codec = ExportVideoCodecPolicy.codec(width: width, height: height, selection: selectedCodec)
+            let profileLevel: String = codec == .hevc
+                ? kVTProfileLevel_HEVC_Main_AutoLevel as String
+                : AVVideoProfileLevelH264HighAutoLevel
+            var compression: [String: Any] = [
+                AVVideoAverageBitRateKey: bitrate,
+                AVVideoExpectedSourceFrameRateKey: frameRate.rawValue,
+                AVVideoMaxKeyFrameIntervalKey: frameRate.rawValue * 2,
+                AVVideoProfileLevelKey: profileLevel,
+                AVVideoAllowFrameReorderingKey: true,
             ]
-        )
+            if codec == .hevc, clipRange == nil {
+                // Keep B-frames within each independently reusable group.
+                // Open HEVC groups can reference the preceding edit.
+                compression[kVTCompressionPropertyKey_AllowOpenGOP as String] = false
+            }
+            let encoderKey: CFString
+            if case .segment(_, parallel: true) = mode {
+                // Don't turn an unavailable second hardware session into a
+                // high-load software encode. The caller can retry with one.
+                encoderKey = kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder
+                // Tell the hardware where this independent GOP sits within
+                // the full program. Do not change the requested quality.
+                compression[kVTCompressionPropertyKey_SourceFrameCount as String] = outputFrameSchedule.frameCount
+                compression[kVTCompressionPropertyKey_MoreFramesBeforeStart as String] = renderRange.start > 0
+                compression[kVTCompressionPropertyKey_MoreFramesAfterEnd as String] =
+                    media.plan.outputDuration - renderRange.end > 0.5 / Double(frameRate.rawValue)
+            } else if preparationPacer?.requiresIdle == false {
+                encoderKey = kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder
+            } else {
+                encoderKey = kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder
+            }
+            videoInput = AVAssetWriterInput(
+                mediaType: .video,
+                outputSettings: [
+                    AVVideoCodecKey: codec,
+                    AVVideoWidthKey: width,
+                    AVVideoHeightKey: height,
+                    AVVideoCompressionPropertiesKey: compression,
+                    AVVideoColorPropertiesKey: colorProfile.avVideoColorProperties,
+                    AVVideoEncoderSpecificationKey: [encoderKey as String: true],
+                ]
+            )
+            // Both delivery codecs consume 8-bit 4:2:0 video. Render the
+            // final opaque composite into the encoder's format on Apple GPUs,
+            // leaving color-managed compositing itself in linear RGB.
+            let planar = metalQueue?.device.supportsFamily(.apple7) == true &&
+                width.isMultiple(of: 2) && height.isMultiple(of: 2)
+            let format = planar ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA
+            adaptor = AVAssetWriterInputPixelBufferAdaptor(
+                assetWriterInput: videoInput,
+                sourcePixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: format,
+                    kCVPixelBufferWidthKey as String: width,
+                    kCVPixelBufferHeightKey as String: height,
+                    kCVPixelBufferMetalCompatibilityKey as String: true,
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+                ]
+            )
+        }
         videoInput.expectsMediaDataInRealTime = false
-        videoInput.mediaTimeScale = 90_000
-        adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: videoInput,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: width,
-                kCVPixelBufferHeightKey as String: height,
-                kCVPixelBufferMetalCompatibilityKey as String: true,
-                kCVPixelBufferIOSurfacePropertiesKey as String: [:],
-            ]
-        )
+        videoInput.mediaTimeScale = OutputFrameSchedule.presentationTimescale
         guard writer.canAdd(videoInput) else {
             throw VideoExporterError.exportFailed("无法创建硬件视频编码轨")
         }
         writer.add(videoInput)
 
         let outputAudioTracks = media.mixedAudioTracks
-        if !outputAudioTracks.isEmpty {
+        if !isSegment && !outputAudioTracks.isEmpty {
+            guard let audioSource else {
+                throw VideoExporterError.exportFailed("导出混音尚未准备完成")
+            }
+            let encoded = preparedAudio?.soundtrack != nil
+            let input: AVAssetWriterInput
+            if encoded {
+                // The default movie clock (600 Hz) rounds the cached AAC
+                // edit list down on remux. Preserve sample-accurate tails.
+                writer.movieTimeScale = 48_000
+                // Keep the original AAC packets and both trim attachments.
+                // Decoding and re-encoding would introduce a second priming
+                // interval and another lossy generation at each title edit.
+                let formats = try await audioSource.track.load(.formatDescriptions)
+                guard formats.count == 1, let format = formats.first,
+                      CMFormatDescriptionGetMediaSubType(format) == kAudioFormatMPEG4AAC,
+                      let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format),
+                      asbd.pointee.mSampleRate == 48_000, asbd.pointee.mChannelsPerFrame == 2,
+                      audioSource.timeRange.start == .zero,
+                      abs(audioSource.timeRange.duration.seconds - renderRange.duration) <= 0.002
+                else { throw VideoExporterError.exportFailed("预处理音轨与当前成片不匹配") }
+                input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: format)
+            } else {
+                input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC,
+                    AVSampleRateKey: 48_000,
+                    AVNumberOfChannelsKey: 2,
+                    AVEncoderBitRateKey: ExportEncodingPolicy.audioBitrate,
+                ])
+            }
             let settings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000,
                 AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 32,
                 AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false,
             ]
-            guard let audioSource else {
-                throw VideoExporterError.exportFailed("导出混音尚未准备完成")
-            }
             let reader = try AVAssetReader(asset: audioSource.asset)
-            let output = AVAssetReaderTrackOutput(track: audioSource.track, outputSettings: settings)
-            reader.timeRange = CMTimeRange(start: .zero, duration: readerDuration)
+            let output = AVAssetReaderTrackOutput(track: audioSource.track, outputSettings: encoded ? nil : settings)
+            if !encoded { reader.timeRange = CMTimeRange(start: .zero, duration: readerDuration) }
             guard reader.canAdd(output) else {
                 throw VideoExporterError.exportFailed("无法创建混音读取器")
             }
             reader.add(output)
             audioReader = ExportSampleReader(reader: reader, output: output)
 
-            let input = AVAssetWriterInput(
-                mediaType: .audio,
-                outputSettings: [
-                    AVFormatIDKey: kAudioFormatMPEG4AAC,
-                    AVSampleRateKey: 48_000,
-                    AVNumberOfChannelsKey: 2,
-                    AVEncoderBitRateKey: ExportEncodingPolicy.audioBitrate,
-                ]
-            )
             input.expectsMediaDataInRealTime = false
             guard writer.canAdd(input) else {
                 throw VideoExporterError.exportFailed("无法创建 AAC 混音编码轨")
@@ -453,6 +544,10 @@ final class DirectExportPipeline: @unchecked Sendable {
                 group.notify(
                     queue: finishQueue
                 ) { [self] in
+                    // Check the lease once more before closing the writer.
+                    if currentError() == nil, let preparationPacer {
+                        _ = preparationPacer.waitForFrame(cancellation)
+                    }
                     if let pipelineError = currentError() {
                         audioReader?.cancelReading()
                         if writer.status == .writing { writer.cancelWriting() }
@@ -498,11 +593,53 @@ final class DirectExportPipeline: @unchecked Sendable {
         } onCancel: { [self] in
             requestCancellation()
         }
+        if let deliveryURL {
+            // The writer is closed. A background job can now yield between
+            // blocks for as long as the editor is busy.
+            watchdog?.cancel()
+            do {
+                if try await !ExportMovieHeader.placeFirst(in: deliveryURL, pacer: preparationPacer) {
+                    Self.logger.notice("Retaining the original MP4 index layout")
+                }
+            } catch {
+                try Task.checkCancellation()
+                Self.logger.warning("Could not move the MP4 index. Keeping the completed writer output.")
+            }
+            try Task.checkCancellation()
+        }
+    }
+
+    private func copyPreparedVideo(_ reader: PreparedVideoReader) {
+        do {
+            while !isCancellationRequested, videoInput.isReadyForMoreMediaData {
+                if let preparationPacer, !preparationPacer.waitForFrame(cancellation) { break }
+                let appended = try autoreleasepool {
+                    guard let sample = try reader.next(cancellation: cancellation) else { return false }
+                    guard videoInput.append(sample) else {
+                        throw writer.error ?? VideoExporterError.exportFailed("无法写入预处理画面")
+                    }
+                    return true
+                }
+                if !appended {
+                    finishVideo(error: nil)
+                    return
+                }
+                frameIndex += 1
+                watchdog?.recordProgress()
+                if frameIndex.isMultiple(of: frameRate.rawValue) || frameIndex == outputFrameSchedule.frameCount {
+                    progressHandler?(Double(frameIndex) / Double(outputFrameSchedule.frameCount))
+                }
+            }
+            if isCancellationRequested { finishVideo(error: nil) }
+        } catch {
+            finishVideo(error: error)
+        }
     }
 
     private func processVideo() {
         guard !hasVideoFinished else { return }
-        let durationSeconds = projectOutputDuration
+        if let preparedVideo { return copyPreparedVideo(preparedVideo) }
+        guard let adaptor else { return finishVideo(error: VideoExporterError.cannotCreateSession) }
         let totalFrames = outputFrameSchedule.frameCount
         guard totalFrames > 0 else {
             finishVideo(error: nil)
@@ -536,6 +673,9 @@ final class DirectExportPipeline: @unchecked Sendable {
                 }
                 return false
             }
+            if let picture = oldest.reviewPicture {
+                preparationPacer?.displayReview?.offer(picture)
+            }
             inFlightFrames.removeFirst()
             watchdog?.recordProgress()
             transientBackpressureCount = 0
@@ -561,112 +701,38 @@ final class DirectExportPipeline: @unchecked Sendable {
 
                 // If the ring is full or all frames are submitted, retire the
                 // oldest completed GPU render into VideoToolbox first.
-                if inFlightFrames.count >= maxInFlightFrames || frameIndex >= totalFrames {
+                let limit = preparationPacer?.inFlightLimit ?? maxInFlightFrames
+                if inFlightFrames.count >= limit || frameIndex >= totalFrames {
                     _ = drainOldestInFlight(transientFailure: &transientFailure)
                     return
                 }
 
-                guard let outputFrame = outputFrameSchedule.frame(at: frameIndex) else {
-                    finishVideo(error: VideoExporterError.exportFailed("输出帧时间表越界"))
-                    return
-                }
-                let outputTime = CMTime(
-                    value: outputFrame.presentationTimeValue,
-                    timescale: outputFrame.presentationTimescale
-                )
-                // Keep the authored Double clock for all scene lookups. A
-                // CMTime round trip at the first frame could leave motion and
-                // appearance on the preceding segment while video had advanced.
-                let targetSeconds = min(
-                    renderRange.start + outputTime.seconds,
-                    renderRange.end - min(0.000_000_01, renderRange.duration / 2)
-                )
-                guard let slice = primaryPlan.slice(atOutputTime: targetSeconds) else {
-                    finishVideo(error: VideoExporterError.exportFailed("成片时间没有对应的主录屏片段"))
-                    return
-                }
-
-                let cameraSlice = cameraPlan?.slice(atOutputTime: targetSeconds)
-                let sourcePixelBuffer: CVPixelBuffer
-                let cameraBuffer: CVPixelBuffer?
+                if let preparationPacer, !preparationPacer.waitForFrame(cancellation,
+                    outputTime: renderRange.start + Double(frameIndex) / Double(frameRate.rawValue)) { return }
+                let frame: DecodedFrame
                 do {
-                    guard let frame = try videoReader.frame(in: slice, at: targetSeconds,
-                        cancellation: cancellation, progress: { watchdog?.recordProgress() }) else {
-                        throw VideoExporterError.exportFailed("没有读到可渲染的视频帧")
-                    }
-                    sourcePixelBuffer = frame
-                    if let tracks = recordingSources[slice.sourceID], tracks.usesCameraAsPrimary,
-                       slice.sharesCameraFrame(with: cameraSlice,
-                                               at: targetSeconds, sourceOffset: tracks.screen.timeRange.start.seconds) {
-                        cameraBuffer = frame
+                    if let next = preparedFrame {
+                        frame = next
                     } else {
-                        cameraBuffer = try cameraPixelBuffer(at: targetSeconds, slice: cameraSlice)
+                        frame = try decodeFrame(at: frameIndex)
+                        preparedFrame = frame
                     }
                 } catch {
                     finishVideo(error: error)
                     return
                 }
-
-                let sourceImage = VideoExporter.orientVideoFrameForDisplay(
-                    CIImage(cvPixelBuffer: sourcePixelBuffer),
-                    preferredTransform: slice.media.flatMap { insertedSources[$0.path]?.preferredTransform }
-                        ?? recordingSources[slice.sourceID]?.screen.preferredTransform ?? .identity
-                )
-                let cameraImage: CIImage? = cameraBuffer.map { pixelBuffer in
-                    let preferredTransform = cameraSlice
-                        .flatMap { recordingSources[$0.sourceID]?.camera?.preferredTransform } ?? .identity
-                    let cameraContentCrop = cameraSlice
-                        .flatMap { recordingSources[$0.sourceID]?.cameraContentCrop }
-                    // Reuse the exact `CIImage` wrapper when the camera decoder
-                    // repeats the same CVPixelBuffer (e.g. 30fps camera in 60fps
-                    // export) so `CameraBeautyTracker` skips redundant Vision passes.
-                    if let cached = lastCameraImage,
-                       lastCameraImageBuffer === pixelBuffer,
-                       lastCameraImageTransform == preferredTransform,
-                       lastCameraImageCrop == cameraContentCrop {
-                        return cached
-                    }
-                    let oriented = VideoExporter.orientVideoFrameForDisplay(
-                        CIImage(cvPixelBuffer: pixelBuffer),
-                        preferredTransform: preferredTransform
-                    )
-                    let finalImage = cameraContentCrop.map {
-                        CameraLetterboxAnalysis.cropped(oriented, to: $0)
-                    } ?? oriented
-                    lastCameraImageBuffer = pixelBuffer
-                    lastCameraImageTransform = preferredTransform
-                    lastCameraImageCrop = cameraContentCrop
-                    lastCameraImage = finalImage
-                    return finalImage
+                let outputTime = frame.outputTime
+                let targetSeconds = frame.targetSeconds
+                let sourcePixelBuffer = frame.screenBuffer
+                let cameraBuffer = frame.cameraBuffer
+                let cameraSlice = frame.cameraSlice
+                let renderPlan = frame.plan
+                func reviewPicture(_ buffer: CVPixelBuffer) -> PlaybackPreparation.Picture? {
+                    guard preparationPacer?.displayReview != nil, frameRate.rawValue >= 60,
+                          PlaybackPreparation.canShare(renderPlan.scene) else { return nil }
+                    return .init(buffer: buffer, time: targetSeconds, cueID: renderPlan.scene.subtitle?.cueID,
+                                 color: renderPlan.scene.color)
                 }
-                let renderPlan = FrameSceneEvaluator.renderPlan(
-                    project: project,
-                    presentationTime: targetSeconds,
-                    outputDuration: durationSeconds,
-                    frameRate: frameRate.rawValue,
-                    canvasSize: CompositionSize(
-                        width: canvasSize.width,
-                        height: canvasSize.height
-                    ),
-                    sourceAspectRatio: sourceImage.extent.width
-                        / max(sourceImage.extent.height, 1),
-                    cameraSourceSize: cameraImage.map {
-                        CompositionSize(width: $0.extent.width, height: $0.extent.height)
-                    },
-                    pointerTrack: pointerTrack,
-                    cursorMetrics: cursorSources[project.cursorStyle.assetID]?.metrics,
-                    cursorMetricsByAssetID: cursorMetricsByAssetID,
-                    zoomTrack: zoomTrack,
-                    screenMotionTrack: screenMotionTrack,
-                    cameraMotionTrack: cameraMotionTrack,
-                    stickerTrack: stickerTrack,
-                    cameraTimeline: cameraPlan,
-                    recordingSourceID: slice.media == nil ? slice.sourceID : nil,
-                    geometrySourceAspectRatio: aspectTransitions.sourceAspectRatio(
-                        atOutputTime: targetSeconds, sourceID: slice.media == nil ? slice.sourceID : nil),
-                    layoutAspectRatio: layoutAspectRatio
-                )
-
                 let pictures: PictureInputs
                 do {
                     pictures = try self.pictures(for: renderPlan.scene)
@@ -702,13 +768,16 @@ final class DirectExportPipeline: @unchecked Sendable {
                         pixelBuffer: reusable.pixelBuffer,
                         outputTime: outputTime,
                         frameNumber: frameIndex,
+                        reviewPicture: reviewPicture(reusable.pixelBuffer),
                         retainedInputs: []
                     ))
+                    preparedFrame = nil
                     frameIndex += 1
                     return
                 }
 
-                guard let pool = adaptor.pixelBufferPool else {
+                if outputPool == nil { outputPool = adaptor.pixelBufferPool }
+                guard let pool = outputPool else {
                     if !inFlightFrames.isEmpty {
                         _ = drainOldestInFlight(transientFailure: &transientFailure)
                     } else {
@@ -766,19 +835,36 @@ final class DirectExportPipeline: @unchecked Sendable {
                     canvasSize: renderPlan.scene.canvasSize,
                     wallpaperFrame: wallpaperFrame
                 )
+                var motionBuffers: [CVPixelBuffer] = []
                 var resources = SharedFrameRenderResources(
-                    screen: sourceImage, camera: cameraImage, wallpaper: wallpaperFrame,
+                    screen: frame.screen, camera: frame.camera, wallpaper: wallpaperFrame,
                     cursor: cursorSource?.image, stickers: [:], animations: [:],
                     preparedBackground: preparedBackground?.image)
                 do {
-                    resources.animations = try animationImages(for: renderPlan.scene, at: targetSeconds)
                     resources.videos = try videoImages(for: renderPlan.scene, at: targetSeconds)
                     resources.cameraBeauty = CameraBeautyFrame(tracker: cameraBeautyTracker,
                         time: cameraSlice?.sourceTime(atOutputTime: targetSeconds) ?? targetSeconds,
                         sourceID: cameraSlice?.sourceID)
                     resources.timedStickers = pictures.stickers
                     resources.insertedImage = pictures.inserted
-                    resources.insertedMotion = try insertedMotionImage(for: renderPlan.scene, at: targetSeconds)
+                    // WebKit must finish the seek and snapshot before another
+                    // seek. Once the bitmap is immutable, overlap its upload
+                    // and alpha check with the next decode and page capture.
+                    preparedFrame = nil
+                    if let work = frame.motion {
+                        defer { work.task.cancel() }
+                        if frameIndex + 1 < totalFrames, !isCancellationRequested {
+                            try work.captured.wait(cancellation: cancellation, timeout: 30,
+                                timeoutError: renderTimeout(at: targetSeconds))
+                            preparedFrame = try decodeFrame(at: frameIndex + 1)
+                        }
+                        let images = try work.result.wait(cancellation: cancellation, timeout: 30,
+                            timeoutError: renderTimeout(at: targetSeconds))
+                        resources.animations = images.overlays
+                        resources.insertedMotion = images.inserted
+                        resources.opaqueAnimations = images.opaque
+                        motionBuffers = images.buffers
+                    }
                 } catch {
                     finishVideo(error: error)
                     return
@@ -803,6 +889,12 @@ final class DirectExportPipeline: @unchecked Sendable {
                         at: .zero
                     )
                     var retained: [AnyObject] = [sourcePixelBuffer]
+                    // An overlay's CIImage owns the decoder's backing surface.
+                    // Its reader can recycle that surface as soon as it advances,
+                    // especially while the first GPU submission is still compiling.
+                    for image in resources.videos.values { retained.append(image) }
+                    // Never recycle a motion IOSurface while the GPU can still read it.
+                    for buffer in motionBuffers { retained.append(buffer) }
                     if let cameraBuffer { retained.append(cameraBuffer) }
                     if let wallpaperBuffer { retained.append(wallpaperBuffer) }
                     if let bg = preparedBackground?.buffer { retained.append(bg) }
@@ -811,6 +903,7 @@ final class DirectExportPipeline: @unchecked Sendable {
                         pixelBuffer: destinationBuffer,
                         outputTime: outputTime,
                         frameNumber: frameIndex,
+                        reviewPicture: reviewPicture(destinationBuffer),
                         retainedInputs: retained
                     ))
                     if let normalizedScene = reusableCandidate {
@@ -878,16 +971,154 @@ final class DirectExportPipeline: @unchecked Sendable {
             timeoutError: renderTimeout(at: outputTime))
     }
 
-    /// Preview and export own different pages. A preview seek cannot overwrite
-    /// the time/properties between the export's seek and snapshot.
-    private func animationImages(for scene: FrameScene, at outputTime: Double) throws -> [UUID: CIImage] {
-        guard !scene.animations.isEmpty else { return [:] }
-        let pending = ExportPendingResult<[UUID: CIImage]>()
+    // videoQueue owns this slot. It survives a writer/pool retry, so the
+    // reader and HTML page never have to seek backwards to retry an append.
+    private var preparedFrame: DecodedFrame?
+
+    private struct DecodedFrame {
+        let outputTime: CMTime
+        let targetSeconds: Double
+        let screenBuffer: CVPixelBuffer
+        let cameraBuffer: CVPixelBuffer?
+        let cameraSlice: TimelineMediaSlice?
+        let screen: CIImage
+        let camera: CIImage?
+        let plan: FrameRenderPlan
+        let motion: MotionWork?
+    }
+
+    private func decodeFrame(at frameIndex: Int) throws -> DecodedFrame {
+        guard let outputFrame = outputFrameSchedule.frame(at: frameIndex) else {
+            throw VideoExporterError.exportFailed("输出帧时间表越界")
+        }
+        let outputTime = CMTime(
+            value: outputFrame.presentationTimeValue,
+            timescale: outputFrame.presentationTimescale
+        )
+        // Add exact tick offsets before converting to seconds. Adding two
+        // rounded seconds (e.g. 0.15 + 0.95) can put the first frame of a
+        // 1.1 s overlay on the wrong side of its start. Never round an
+        // off-grid selection or change the writer's zero-based PTS.
+        let scale = Double(outputFrame.presentationTimescale)
+        let start = renderRange.start
+        let startTick = (start * scale).rounded()
+        let timelineTime = startTick / scale == start
+            ? (startTick + Double(outputFrame.presentationTimeValue)) / scale
+            : start + outputTime.seconds
+        let targetSeconds = min(timelineTime, renderRange.end - min(0.000_000_01, renderRange.duration / 2))
+        guard let slice = primaryPlan.slice(atOutputTime: targetSeconds) else {
+            throw VideoExporterError.exportFailed("成片时间没有对应的主录屏片段")
+        }
+
+        let cameraSlice = cameraPlan?.slice(atOutputTime: targetSeconds)
+        let cameraBuffer: CVPixelBuffer?
+        guard let sourcePixelBuffer = try videoReader.frame(in: slice, at: targetSeconds,
+            cancellation: cancellation, progress: { watchdog?.recordProgress() }) else {
+            throw VideoExporterError.exportFailed("没有读到可渲染的视频帧")
+        }
+        if let tracks = recordingSources[slice.sourceID], tracks.usesCameraAsPrimary,
+           slice.sharesCameraFrame(with: cameraSlice,
+                                   at: targetSeconds, sourceOffset: tracks.screen.timeRange.start.seconds) {
+            cameraBuffer = sourcePixelBuffer
+        } else {
+            cameraBuffer = try cameraPixelBuffer(at: targetSeconds, slice: cameraSlice)
+        }
+        let sourceImage = VideoExporter.orientVideoFrameForDisplay(
+            CIImage(cvPixelBuffer: sourcePixelBuffer),
+            preferredTransform: slice.media.flatMap { insertedSources[$0.path]?.preferredTransform }
+                ?? recordingSources[slice.sourceID]?.screen.preferredTransform ?? .identity
+        )
+        let cameraImage: CIImage? = cameraBuffer.map { pixelBuffer in
+            let preferredTransform = cameraSlice
+                .flatMap { recordingSources[$0.sourceID]?.camera?.preferredTransform } ?? .identity
+            let cameraContentCrop = cameraSlice
+                .flatMap { recordingSources[$0.sourceID]?.cameraContentCrop }
+            // Reuse the exact `CIImage` wrapper when the camera decoder
+            // repeats the same CVPixelBuffer (e.g. 30fps camera in 60fps
+            // export) so `CameraBeautyTracker` skips redundant Vision passes.
+            if let cached = lastCameraImage,
+               lastCameraImageBuffer === pixelBuffer,
+               lastCameraImageTransform == preferredTransform,
+               lastCameraImageCrop == cameraContentCrop {
+                return cached
+            }
+            let oriented = VideoExporter.orientVideoFrameForDisplay(
+                CIImage(cvPixelBuffer: pixelBuffer),
+                preferredTransform: preferredTransform
+            )
+            let finalImage = cameraContentCrop.map {
+                CameraLetterboxAnalysis.cropped(oriented, to: $0)
+            } ?? oriented
+            lastCameraImageBuffer = pixelBuffer
+            lastCameraImageTransform = preferredTransform
+            lastCameraImageCrop = cameraContentCrop
+            lastCameraImage = finalImage
+            return finalImage
+        }
+        let renderPlan = FrameSceneEvaluator.renderPlan(
+            project: project,
+            presentationTime: targetSeconds,
+            outputDuration: projectOutputDuration,
+            frameRate: frameRate.rawValue,
+            canvasSize: CompositionSize(
+                width: canvasSize.width,
+                height: canvasSize.height
+            ),
+            sourceAspectRatio: sourceImage.extent.width
+                / max(sourceImage.extent.height, 1),
+            cameraSourceSize: cameraImage.map {
+                CompositionSize(width: $0.extent.width, height: $0.extent.height)
+            },
+            pointerTrack: pointerTrack,
+            cursorMetrics: cursorSources[project.cursorStyle.assetID]?.metrics,
+            cursorMetricsByAssetID: cursorMetricsByAssetID,
+            zoomTrack: zoomTrack,
+            screenMotionTrack: screenMotionTrack,
+            cameraMotionTrack: cameraMotionTrack,
+            stickerTrack: stickerTrack,
+            cameraTimeline: cameraPlan,
+            recordingSourceID: slice.media == nil ? slice.sourceID : nil,
+            geometrySourceAspectRatio: aspectTransitions.sourceAspectRatio(
+                atOutputTime: targetSeconds, sourceID: slice.media == nil ? slice.sourceID : nil),
+            layoutAspectRatio: layoutAspectRatio
+        )
+
+        return DecodedFrame(outputTime: outputTime, targetSeconds: targetSeconds,
+            screenBuffer: sourcePixelBuffer, cameraBuffer: cameraBuffer, cameraSlice: cameraSlice,
+            screen: sourceImage, camera: cameraImage, plan: renderPlan,
+            motion: startMotion(for: renderPlan.scene))
+    }
+
+    private struct MotionImages {
+        var overlays: [UUID: CIImage] = [:]
+        var inserted: CIImage?
+        var opaque: Set<UUID> = []
+        var buffers: [CVPixelBuffer] = []
+    }
+
+    private struct MotionWork {
+        let captured: ExportPendingResult<Void>
+        let result: ExportPendingResult<MotionImages>
+        let task: Task<Void, Never>
+    }
+
+    private func startMotion(for scene: FrameScene) -> MotionWork? {
+        guard !scene.animations.isEmpty || scene.insertedMotion != nil else { return nil }
+        let captured = ExportPendingResult<Void>()
+        let pending = ExportPendingResult<MotionImages>()
         let fps = Double(max(frameRate.rawValue, 1))
         let canvas = canvasSize
         let task = Task { @MainActor [motionSession] in
-            var images: [UUID: CIImage] = [:]
-            for animation in scene.animations where HTMLMotion.isHTMLMotion(animation.sourcePath) {
+            var released = false
+            func releasePage() {
+                released = true
+                captured.complete(.success(()))
+            }
+            // Errors before the last snapshot must wake the consumer too.
+            defer { if !released { captured.complete(.success(())) } }
+            var images = MotionImages()
+            let pages = scene.animations.filter { HTMLMotion.isHTMLMotion($0.sourcePath) }
+            for (index, animation) in pages.enumerated() {
                 if Task.isCancelled {
                     pending.complete(.failure(VideoExporterError.cancelled))
                     return
@@ -895,44 +1126,40 @@ final class DirectExportPipeline: @unchecked Sendable {
                 let width = max(canvas.width * CGFloat(animation.width), 2)
                 let size = CGSize(width: width, height: max(width * canvas.height / max(canvas.width, 1), 2))
                 let time = (animation.localTime * fps + 1e-6).rounded(.down) / fps
-                guard let image = await motionSession.frame(path: ProjectFiles.resolve(animation.sourcePath),
-                    properties: animation.properties, time: time, pixelSize: size, edits: animation.elementEdits) else {
-                    pending.complete(.failure(motionRenderFailure(animation.sourcePath)))
+                guard let layer = await motionSession.layer(path: ProjectFiles.resolve(animation.sourcePath),
+                    properties: animation.properties, time: time, pixelSize: size, edits: animation.elementEdits,
+                    checkOpacity: animation.opacity == 1 && animation.width >= 1 && !animation.hostsCamera
+                        && animation.movingMatte == nil, didCapture: {
+                            if index == pages.count - 1 && scene.insertedMotion == nil { releasePage() }
+                        }) else {
+                    pending.complete(.failure(Self.motionRenderFailure(animation.sourcePath)))
                     return
                 }
-                images[animation.id] = image
+                images.overlays[animation.id] = layer.image
+                if layer.opaque { images.opaque.insert(animation.id) }
+                if let buffer = layer.buffer { images.buffers.append(buffer) }
+            }
+            if let motion = scene.insertedMotion {
+                let time = (motion.localTime * fps + 1e-6).rounded(.down) / fps
+                guard let layer = await motionSession.layer(path: ProjectFiles.resolve(motion.sourcePath),
+                    properties: motion.properties, time: time, pixelSize: HTMLMotion.insertedPixelSize(scene),
+                    edits: motion.elementEdits, checkOpacity: false, didCapture: releasePage) else {
+                    pending.complete(.failure(Self.motionRenderFailure(motion.sourcePath)))
+                    return
+                }
+                images.inserted = layer.image
+                if let buffer = layer.buffer { images.buffers.append(buffer) }
             }
             pending.complete(.success(images))
         }
-        defer { task.cancel() }
-        return try pending.wait(cancellation: cancellation, timeout: 30,
-            timeoutError: renderTimeout(at: outputTime))
-    }
-
-    private func insertedMotionImage(for scene: FrameScene, at outputTime: Double) throws -> CIImage? {
-        guard let motion = scene.insertedMotion else { return nil }
-        let pending = ExportPendingResult<CIImage?>()
-        let fps = Double(max(frameRate.rawValue, 1))
-        let task = Task { @MainActor [motionSession] in
-            let time = (motion.localTime * fps + 1e-6).rounded(.down) / fps
-            guard let image = await motionSession.frame(path: ProjectFiles.resolve(motion.sourcePath),
-                properties: motion.properties, time: time, pixelSize: HTMLMotion.insertedPixelSize(scene),
-                edits: motion.elementEdits) else {
-                pending.complete(.failure(motionRenderFailure(motion.sourcePath)))
-                return
-            }
-            pending.complete(.success(image))
-        }
-        defer { task.cancel() }
-        return try pending.wait(cancellation: cancellation, timeout: 30,
-            timeoutError: renderTimeout(at: outputTime))
+        return MotionWork(captured: captured, result: pending, task: task)
     }
 
     private func renderTimeout(at time: Double) -> VideoExporterError {
         .exportFailed(String(format: appLocalized("画面渲染超时（成片 %.2f 秒），导出已停止。"), time))
     }
 
-    private func motionRenderFailure(_ path: String) -> VideoExporterError {
+    private static func motionRenderFailure(_ path: String) -> VideoExporterError {
         .exportFailed(String(format: appLocalized("无法渲染动效：%@"), URL(fileURLWithPath: path).lastPathComponent))
     }
 
@@ -960,10 +1187,16 @@ final class DirectExportPipeline: @unchecked Sendable {
         while !hasAudioFinished,
               !isCancellationRequested,
               audioInput.isReadyForMoreMediaData {
+            if let preparationPacer, !preparationPacer.waitForFrame(cancellation) { break }
             let sample: CMSampleBuffer
             do {
                 guard let next = try audioReader.next(cancellation: cancellation,
                     timeoutError: VideoExporterError.exportFailed("混音读取超时，导出已停止。")) else {
+                    if let soundtrack = preparedAudio?.soundtrack,
+                       audioReader.status != .completed || !soundtrack.isIntact {
+                        finishAudio(error: audioReader.error ?? VideoExporterError.exportFailed("预处理音轨读取未完成"))
+                        return
+                    }
                     finishAudio(error: audioReader.error)
                     return
                 }
@@ -992,6 +1225,8 @@ final class DirectExportPipeline: @unchecked Sendable {
         videoFinished = true
         let shouldLeave = videoGroupEntered
         completionLock.unlock()
+        preparedFrame?.motion?.task.cancel()
+        preparedFrame = nil
         if let error { requestStop(error: error) }
         // Wait for any in-flight GPU render tasks before closing readers or
         // releasing input IOSurfaces so Metal never samples torn-down buffers.
@@ -1009,6 +1244,7 @@ final class DirectExportPipeline: @unchecked Sendable {
         cameraReader?.close()
         wallpaperVideoReader?.close()
         for reader in sceneWallpaperReaders.values { reader.close() }
+        preparedVideo?.close()
         videoInput.markAsFinished()
         if shouldLeave { group.leave() }
     }
@@ -1057,7 +1293,9 @@ final class DirectExportPipeline: @unchecked Sendable {
         cancellation.request()
         let shouldFinish = workersStarted
         completionLock.unlock()
-        Self.logger.error("export stopped: \(error.localizedDescription, privacy: .public)")
+        if (error as? VideoExporterError) != .cancelled, !(error is CancellationError) {
+            Self.logger.error("export stopped: \(error.localizedDescription, privacy: .public)")
+        }
         guard shouldFinish else { return }
         // Workers stop waiting through the latch. Readers are then closed on
         // their own serial queues, after any in-flight sample copy has returned.

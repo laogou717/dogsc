@@ -7,16 +7,15 @@ import SwiftUI
 extension EditorTimelineView {
     var timelineCanvasHeight: CGFloat {
         timelineRulerHeight + primaryTimelineHeight
-            + (showsZoomTimeline ? zoomTimelineHeight : 0)
+            + (motionGroupFolded || showsZoomTimeline ? zoomTimelineHeight : 0)
             + (showsCameraSyncTimeline ? cameraSyncTimelineHeight : 0)
             + (showsScreenMotionTimeline ? motionTimelineHeight : 0)
             + (showsCameraMotionTimeline ? motionTimelineHeight : 0)
             + postLanesHeight
     }
 
-    // EDT-062: track heights scale with the panel. Shrinking the timeline
-    // makes every track thinner (all stay visible); enlarging makes them
-    // taller. The ruler and controls keep their size.
+    // Keep a readable minimum. Extra tracks scroll vertically rather than
+    // compressing text and trim targets to the height of a hairline.
     var trackScale: CGFloat {
         let natural = naturalTracksHeight
         return Self.resolvedTrackScale(natural: natural, viewport: timelineViewportHeight, ruler: timelineRulerHeight)
@@ -25,7 +24,7 @@ extension EditorTimelineView {
     static func resolvedTrackScale(natural: CGFloat, viewport: CGFloat, ruler: CGFloat) -> CGFloat {
         let available = viewport - ruler
         guard natural > 0, available > 0 else { return 1 }
-        return min(max(available / natural, 0.5), 2)
+        return min(max((available - 12) / max(1, natural - 12), 0.8), 1.32)
     }
 
     /// Height of all tracks at scale 1.
@@ -40,7 +39,7 @@ extension EditorTimelineView {
         )
         return derivedPresentationCache.naturalTracksHeight(key: key) {
             basePrimaryVideoHeight + 12
-                + (showsZoomTimeline ? baseMotionHeight : 0)
+                + (motionGroupFolded || showsZoomTimeline ? baseMotionHeight : 0)
                 + (showsCameraSyncTimeline ? 62 : 0)
                 + (showsScreenMotionTimeline ? baseMotionHeight : 0)
                 + (showsCameraMotionTimeline ? baseMotionHeight : 0)
@@ -49,15 +48,15 @@ extension EditorTimelineView {
     }
 
     var baseMotionHeight: CGFloat { 32 }
-    var basePrimaryVideoHeight: CGFloat { layout.value(regular: 52, compact: 44) }
+    var basePrimaryVideoHeight: CGFloat { layout.value(regular: 94, compact: 82) }
 
     var cameraSyncTimelineHeight: CGFloat { 62 * trackScale }
     var motionTimelineHeight: CGFloat { baseMotionHeight * trackScale }
     var zoomTimelineHeight: CGFloat { baseMotionHeight * trackScale }
-    var zoomBarHeight: CGFloat { layout.value(regular: 24, compact: 22) * trackScale }
-    var timelineRulerHeight: CGFloat { layout.value(regular: 28, compact: 26) }
-    var timelineControlsHeight: CGFloat { layout.value(regular: 44, compact: 40) }
-    var timelineOverviewHeight: CGFloat { layout.value(regular: 20, compact: 16) }
+    var zoomBarHeight: CGFloat { zoomTimelineHeight - 2 * TimelineRowMetrics.inset(for: zoomTimelineHeight) }
+    var timelineRulerHeight: CGFloat { layout.value(regular: 32, compact: 28) }
+    var timelineControlsHeight: CGFloat { layout.value(regular: 48, compact: 42) }
+    var timelineOverviewHeight: CGFloat { layout.value(regular: 30, compact: 26) }
     var timelineDividerHeight: CGFloat { 1 }
     var timelineLabelWidth: CGFloat {
         timelineLabelsCollapsed ? 52 : layout.value(regular: 140, compact: 124)
@@ -72,7 +71,7 @@ extension EditorTimelineView {
     var primaryTimelineHeight: CGFloat { primaryVideoHeight + 12 }
     var waveformContentHeight: CGFloat { primaryVideoHeight }
     // Display mode changes the contents, never the workspace geometry.
-    var primaryVideoHeight: CGFloat { min(basePrimaryVideoHeight * trackScale, 76) }
+    var primaryVideoHeight: CGFloat { basePrimaryVideoHeight * trackScale }
     var timelineViewportHeight: CGFloat {
         max(panelHeight - timelineControlsHeight - timelineOverviewHeight - timelineDividerHeight, 80)
     }
@@ -144,7 +143,10 @@ extension EditorTimelineView {
     }
 
     func beginTimelineGesture(_ intent: EditorTimelineGestureIntent) -> Bool {
-        if gestureOwnership.activeIntent == nil { timelineSnap.reset() }
+        if gestureOwnership.activeIntent == nil {
+            interactionMotion.surface?.cancel()
+            timelineSnap.reset()
+        }
         return gestureOwnership.begin(intent)
     }
 
@@ -156,6 +158,7 @@ extension EditorTimelineView {
     }
 
     func cancelActiveTimelineGesture() {
+        interactionMotion.reset()
         finishTimelineMarquee()
         if gestureOwnership.activeIntent?.seeksDuringDrag == true {
             playbackController.endScrubbing()
@@ -169,6 +172,7 @@ extension EditorTimelineView {
         primaryRetimeDraft = nil
         manualZoomDragStart = nil
         manualZoomDragEnd = nil
+        liftedEffectID = nil
         zoomGestureOrigin = nil
         zoomTrackDrag = nil
         motionGestureOrigin = nil
@@ -177,11 +181,11 @@ extension EditorTimelineView {
         overlayPointerPress = nil
         overlayGroupOriginals = [:]
         overlayTimelineDrag = nil
+        overlayUsesSurface = false
         overlayDragTarget = nil
         overlayDragOffsetY = 0
         overlayDragOriginY = nil
-        mainTrackDropX = nil
-        mediaDropLane = nil
+        clearMediaDrop()
         overlayCreateRange = nil
         overlayCreateStart = nil
         // Recovery is allowed to retire its own draft only. A delayed mouse-up

@@ -25,6 +25,48 @@ enum ExportFileTransaction {
         )
     }
 
+    /// Never hard-link a user's output to the cache. On APFS a clone has
+    /// independent metadata and shares only the unchanged data blocks.
+    static func stageMovie(_ movie: PreparedVideoFile, at temporaryURL: URL,
+                           progress: (@Sendable (Double) -> Void)?) throws {
+        try Task.checkCancellation()
+        guard movie.isIntact, let size = movie.version.fileSize, size > 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        if clonefile(movie.url.path, temporaryURL.path, UInt32(CLONE_NOFOLLOW)) == 0 {
+            let now = Date()
+            try? FileManager.default.setAttributes([.creationDate: now, .modificationDate: now],
+                                                   ofItemAtPath: temporaryURL.path)
+        } else {
+            // Another volume or a filesystem without cloning. A bounded copy
+            // can still be interrupted without publishing a partial movie.
+            let source = try FileHandle(forReadingFrom: movie.url)
+            defer { try? source.close() }
+            let fd = open(temporaryURL.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            let target = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            var copied: UInt64 = 0
+            while copied < size {
+                try Task.checkCancellation()
+                let count = try autoreleasepool {
+                    guard let data = try source.read(upToCount: 4 * 1024 * 1024), !data.isEmpty else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    try target.write(contentsOf: data)
+                    return data.count
+                }
+                copied += UInt64(count)
+                progress?(Double(copied) / Double(size))
+            }
+            try target.close()
+        }
+        try Task.checkCancellation()
+        guard movie.isIntact, EditorMediaFileVersion(url: temporaryURL).fileSize == size else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        progress?(1)
+    }
+
     static func promote(temporaryURL: URL, to finalURL: URL) throws {
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: finalURL.path) {

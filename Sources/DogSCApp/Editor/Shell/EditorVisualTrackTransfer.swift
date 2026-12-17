@@ -32,33 +32,50 @@ extension EditorTimelineView {
             return false
         }
         guard beginTimelineGesture(.primaryMove(press.segment.id)) else { return false }
-        if draggedPrimarySegmentID == nil {
-            selectPrimarySegment(press.segment.id)
-            playbackController.pause(revealingPlayhead: false)
+        if !alreadyLifting {
+            if draggedPrimarySegmentID == nil && interactionMotion.pickup == nil {
+                selectPrimarySegment(press.segment.id)
+                playbackController.pause(revealingPlayhead: false)
+            }
+            interactionMotion.pickup = nil
+            interactionMotion.cancelRemap()
+            draggedPrimarySegmentID = press.segment.id
+            primaryReorderDraft = nil
+            primaryReorderPreviewTimeline = nil
         }
-        draggedPrimarySegmentID = press.segment.id
-        primaryReorderDraft = nil; primaryReorderPreviewTimeline = nil
-        primarySegmentDragTranslation = translation.width
-        primaryVisualTransferOffsetY = translation.height
         let wanted = magneticTime(min(max(press.segment.outputStart
             + Double(translation.width / max(press.laneWidth, 1)) * press.duration, 0), press.duration),
             width: press.laneWidth, duration: press.duration)
         let latestStart = max(press.duration - press.segment.outputDuration * 2, 0)
-        primaryVisualTransferTime = min(max(wanted, 0), latestStart)
+        let time = min(max(wanted, 0), latestStart)
+        if primaryVisualTransferTime != time { primaryVisualTransferTime = time }
+        // Keep the same pickup while leaving and re-entering the main row.
+        // Recapturing the source after it moved would pick up its neighbour.
+        let scale = press.laneWidth / max(press.duration, 0.001)
+        let card = interactionMotion.surface?.move(
+            id: press.segment.id, frame: primaryFrame(press.segment, scale: scale), hue: .primary,
+            offset: translation, target: CGPoint(x: time * scale, y: location.y),
+            caption: timelineTimestamp(time), cursor: location.x, transferring: true) == true
+        if primaryPickedUp != card { primaryPickedUp = card }
+        if !card {
+            primarySegmentDragTranslation = translation.width
+            primaryVisualTransferOffsetY = translation.height
+        }
         var target = EditorDropLane.newLayer
-        mediaDropLane = nil
+        var hovered: TimelineLane?
         for lane in upperLanes where location.y >= laneTop(lane) && location.y < laneTop(lane) + laneHeight(lane) {
             switch lane {
-            case let .layer(n): target = .layer(n); mediaDropLane = lane
-            case .groupHeader(.layers), .moreLayers: mediaDropLane = lane
+            case let .layer(n): target = .layer(n); hovered = lane
+            case .groupHeader(.layers), .moreLayers: hovered = lane
             default: break
             }
         }
-        primaryVisualTransferTarget = target
+        if mediaDropLane != hovered { mediaDropLane = hovered }
+        if primaryVisualTransferTarget != target { primaryVisualTransferTarget = target }
         return true
     }
 
-    func moveVisualToOverlay(_ id: UUID, at time: TimeInterval, target: EditorDropLane) {
+    func placePrimaryVisualOnOverlay(_ id: UUID, at time: TimeInterval, target: EditorDropLane, copy: Bool) {
         guard visualTransferTask == nil else { return }
         let layer: Int? = if case let .layer(n) = target { n } else { nil }
         let original = editorStore.project.timeline
@@ -96,16 +113,24 @@ extension EditorTimelineView {
                 }
                 try Task.checkCancellation()
                 guard editorStore.project.timeline == original, ProjectFiles.package == package else { throw RecordingImportError.changed }
-                let timeline = try VisualTrackTransfer.moveToOverlay(id, at: time, layer: layer,
-                    in: original, sourceDurations: sourceDurations,
-                    defaultTransition: editorStore.project.motion.defaultZoomTransitionDuration,
-                    newVideoCameraMode: AppPreferences.newVideoCameraMode(), videoSourceEnd: videoEnd,
-                    recording: recordingInfo)
-                try editorStore.replaceTimeline(with: timeline, actionName: "移到画面叠加")
+                let placedID = copy ? UUID() : id
+                let timeline: ProjectTimeline
+                if copy {
+                    timeline = try VisualTrackTransfer.copyToOverlay(id, copyID: placedID, in: original,
+                        sourceDurations: sourceDurations, newVideoCameraMode: AppPreferences.newVideoCameraMode(),
+                        videoSourceEnd: videoEnd, recording: recordingInfo)
+                } else {
+                    timeline = try VisualTrackTransfer.moveToOverlay(id, at: time, layer: layer,
+                        in: original, sourceDurations: sourceDurations,
+                        defaultTransition: editorStore.project.motion.defaultZoomTransitionDuration,
+                        newVideoCameraMode: AppPreferences.newVideoCameraMode(), videoSourceEnd: videoEnd,
+                        recording: recordingInfo)
+                }
+                try editorStore.replaceTimeline(with: timeline, actionName: copy ? "复制到画面叠加" : "移到画面叠加")
                 selectedPrimarySegmentIDs = []; multiSelection = []
-                if timeline.animationClips.contains(where: { $0.id == id }) { editorStore.selection = .animation(id) }
-                else if timeline.stickerClips.contains(where: { $0.id == id }) { editorStore.selection = .sticker(id) }
-                else { editorStore.selection = .videoClip(id) }
+                if timeline.animationClips.contains(where: { $0.id == placedID }) { editorStore.selection = .animation(placedID) }
+                else if timeline.stickerClips.contains(where: { $0.id == placedID }) { editorStore.selection = .sticker(placedID) }
+                else { editorStore.selection = .videoClip(placedID) }
                 revealTransferredOverlay()
             } catch is CancellationError { }
             catch { reportVisualTransferError(error) }
@@ -171,7 +196,7 @@ extension EditorTimelineView {
         showsAllOverlayLayers = true
     }
 
-    private func reportVisualTransferError(_ error: Error) {
+    func reportVisualTransferError(_ error: Error) {
         switch error {
         case VisualTrackTransferError.insufficientMainDuration:
             onError(appLocalized("主轨道剩余时长不足以容纳完整叠加片段，请先延长主轨道。"))
@@ -182,28 +207,31 @@ extension EditorTimelineView {
     }
 
     @ViewBuilder func primaryVisualTransferHint() -> some View {
-        if primaryVisualTransferTarget != nil {
-            let showFloatingZone = visualLayers.isEmpty || isPostLaneHidden(.layers) || isLaneGroupCollapsed(.layers)
+        if primaryVisualTransferTarget != nil,
+           let segment = primaryDisplaySegments.first(where: { $0.id == draggedPrimarySegmentID }) {
+            let viewport = clampedTimelineVisibleDocumentRange(width: timelineContentWidth)
+            let scale = timelineContentWidth / max(timelineDuration, 0.001)
+            let start = primaryVisualTransferTime * scale
+            let lower = max(viewport.lowerBound, start)
+            let upper = min(viewport.upperBound, start + segment.outputDuration * scale)
+            let pitch = mediaDropLane.map { laneHeight($0) } ?? rowPitch(for: .layer(0))
+            let height = min(max(pitch - 6, 20), 32)
+            let top = mediaDropLane.map { laneTop($0) + (pitch - height) / 2 }
+                ?? max(primaryLaneTop - height - 4, 2)
             ZStack(alignment: .topLeading) {
-                if showFloatingZone {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(EditorConsole.Track.video.fill.opacity(0.14))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(EditorConsole.Track.video.stroke.opacity(0.65),
-                                              style: StrokeStyle(lineWidth: 1.25, dash: [5, 4]))
-                        }
-                        .frame(width: timelineContentWidth, height: clipRowHeight)
-                        .offset(y: max(primaryLaneTop - clipRowHeight - 4, timelineRulerHeight + 2))
+                if upper > lower {
+                    TimelineRangePreview(hue: .overlay)
+                        .frame(width: upper - lower, height: height)
+                        .offset(x: lower)
                 }
-                Text(appLocalized("移到画面叠加"))
-                    .font(.appUI(size: 11, weight: .medium)).foregroundStyle(.white)
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(EditorTheme.accent, in: RoundedRectangle(cornerRadius: 6))
-                    .offset(x: CGFloat(primaryVisualTransferTime / max(timelineDuration, 0.001)) * timelineContentWidth,
-                            y: max(primaryLaneTop - 26, 2))
+                TimelineInsertionNeedle(
+                    x: min(max(start, viewport.lowerBound + 2), viewport.upperBound - 2),
+                    height: height, viewport: viewport, label: appLocalized("移到画面叠加"), glyph: .stack)
             }
+            .frame(width: timelineContentWidth, height: height, alignment: .topLeading)
+            .offset(y: top)
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 }

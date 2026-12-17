@@ -1,5 +1,14 @@
+import AVFoundation
 import Foundation
 import RecorderCore
+
+enum RecordingRecoveryError: LocalizedError {
+    case unreadableRecording
+
+    var errorDescription: String? {
+        appLocalized("无法读取中断录制的画面，恢复记录已保留。请检查原文件后重试。")
+    }
+}
 
 /// A fully resolved project payload. Loading happens before AppModel publishes
 /// any of these values, so the editor cannot observe mixed project/media state.
@@ -11,11 +20,43 @@ struct ProjectOpenSnapshot: Sendable {
     let cameraRecordingURL: URL?
     let microphoneRecordingURL: URL?
     let pointerEvents: [PointerEventRecord]
-    let wasInterrupted: Bool
+    let verifiedRecovery: EditorMediaFileVersion?
+    var wasInterrupted: Bool { verifiedRecovery != nil }
     let warnings: [String]
 
     var isSaved: Bool {
         !ProjectStore.isWorkingProject(normalizedURL)
+    }
+
+    /// A checkpoint proves that bytes were written, not that the container
+    /// has a playable video sample. Only probe interrupted takes, off MainActor.
+    private static func verifyRecovery(_ url: URL?) async throws -> EditorMediaFileVersion {
+        guard let url else { throw RecordingRecoveryError.unreadableRecording }
+        let version = EditorMediaFileVersion(url: url)
+        do {
+            let asset = AVURLAsset(url: url)
+            guard try await asset.load(.isPlayable),
+                  let track = try await asset.loadTracks(withMediaType: .video).first else {
+                throw RecordingRecoveryError.unreadableRecording
+            }
+            let range = try await track.load(.timeRange)
+            guard range.start.isNumeric, range.duration.isNumeric, range.duration > .zero else {
+                throw RecordingRecoveryError.unreadableRecording
+            }
+            try Task.checkCancellation()
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.maximumSize = CGSize(width: 160, height: 160)
+            generator.requestedTimeToleranceBefore = .zero
+            _ = try await generator.image(at: range.start)
+            try Task.checkCancellation()
+            guard version == EditorMediaFileVersion(url: url) else {
+                throw RecordingRecoveryError.unreadableRecording
+            }
+            return version
+        } catch {
+            try Task.checkCancellation()
+            throw RecordingRecoveryError.unreadableRecording
+        }
     }
 
     static func load(at packageURL: URL) async throws -> ProjectOpenSnapshot {
@@ -104,6 +145,7 @@ struct ProjectOpenSnapshot: Sendable {
             relativePath: project.media?.screen.relativePath,
             session: loaded.session
         )
+        let verifiedRecovery = wasInterrupted ? try await verifyRecovery(recordingURL) : nil
         // The automatically generated timestamp proxy did not restore real
         // lip sync and must not silently remain the project's source. Migrate
         // projects that autosaved that temporary path back to the untouched
@@ -263,7 +305,7 @@ struct ProjectOpenSnapshot: Sendable {
             cameraRecordingURL: cameraRecordingURL,
             microphoneRecordingURL: microphoneRecordingURL,
             pointerEvents: pointerEvents,
-            wasInterrupted: wasInterrupted,
+            verifiedRecovery: verifiedRecovery,
             warnings: warnings
         )
     }

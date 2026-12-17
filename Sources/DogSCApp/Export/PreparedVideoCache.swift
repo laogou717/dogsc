@@ -1,0 +1,832 @@
+import Darwin
+import Foundation
+import RecorderCore
+
+/// Boundaries are exact output frames, never cuts in the authored timeline.
+struct PreparedVideoSpan: Equatable, Sendable {
+    let range: MediaTimeRange
+    let firstFrame: Int
+    let frameCount: Int
+
+    /// Subtracting a large start time can turn an exact last frame into a
+    /// tiny extra frame on the local clock. The global schedule owns the count.
+    static func covering(first: Int, count: Int, end: Double, rate: OutputFrameRate) throws -> Self {
+        let fps = Double(rate.rawValue)
+        let start = Double(first) / fps
+        let duration = min(end - start, Double(count) / fps)
+        guard let range = MediaTimeRange(start: start, duration: duration),
+              try OutputFrameSchedule(duration: duration, frameRate: rate).frameCount == count
+        else { throw OutputFrameSchedule.Error.invalidDuration }
+        return Self(range: range, firstFrame: first, frameCount: count)
+    }
+
+    static func split(duration: Double, rate: OutputFrameRate, startingAt start: Int = 0) throws -> [Self] {
+        let schedule = try OutputFrameSchedule(duration: duration, frameRate: rate)
+        guard start >= 0, start <= schedule.frameCount else { throw OutputFrameSchedule.Error.invalidDuration }
+        let step = rate.rawValue * 10
+        var spans: [Self] = []
+        var first = start
+        while first < schedule.frameCount {
+            // Do not start an independent GOP for a one- or two-frame tail.
+            let last = schedule.frameCount - first < step + rate.rawValue ? schedule.frameCount : first + step
+            let end = last == schedule.frameCount ? duration : Double(last) / Double(rate.rawValue)
+            spans.append(try covering(first: first, count: last - first, end: end, rate: rate))
+            first = last
+        }
+        return spans
+    }
+}
+
+/// Per-process scratch files and short-lived leases only. Completed pictures
+/// live separately so a clean exit can release every open writer and reader.
+final class PreparedVideoDirectory: Sendable {
+    static let reservedBytes: Int64 = 8 * 1_024 * 1_024 * 1_024
+    private static let parent = FileManager.default.temporaryDirectory
+        .appendingPathComponent((Bundle.main.bundleIdentifier ?? "cn.laogou.dogsc") + ".export-preparation",
+                                isDirectory: true)
+    private static let process = parent.appendingPathComponent(String(getpid()), isDirectory: true)
+    let url: URL
+
+    init() throws {
+        url = Self.process.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
+    deinit { try? FileManager.default.removeItem(at: url) }
+
+    // Use currently writable blocks, without counting purgeable files or
+    // relying on a capacity value cached on an NSURL from an earlier pass.
+    static func availableBytes(at url: URL) -> UInt64? {
+        var info = statfs()
+        guard statfs(url.path, &info) == 0, info.f_bsize > 0 else { return nil }
+        return UInt64(info.f_bavail) * UInt64(info.f_bsize)
+    }
+
+    static func hasSpace(for bytes: Int64) -> Bool {
+        guard bytes >= 0, let free = availableBytes(at: FileManager.default.temporaryDirectory) else { return false }
+        return free >= UInt64(reservedBytes) + UInt64(bytes)
+    }
+
+    /// On launch also reclaim interrupted work. Never touch an active sibling
+    /// instance or any of the project's own files.
+    static func reclaimInterruptedWork() {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil) else { return }
+        for item in items {
+            guard let pid = Int32(item.lastPathComponent), pid > 0,
+                  pid == getpid() || (kill(pid, 0) == -1 && errno == ESRCH) else { continue }
+            try? fm.removeItem(at: item)
+        }
+    }
+
+    static func removeOnTermination() { try? FileManager.default.removeItem(at: process) }
+}
+
+final class PreparedVideoFile: Sendable {
+    /// Every range from one indexed MP4 shares one filesystem lease. It
+    /// survives eviction until the last reader has finished with the movie.
+    private final class Lease: Sendable {
+        let directory: PreparedVideoDirectory
+        let url: URL
+        let version: EditorMediaFileVersion
+
+        init(directory: PreparedVideoDirectory, url: URL) {
+            self.directory = directory
+            self.url = url
+            version = EditorMediaFileVersion(url: url)
+        }
+
+        deinit { try? FileManager.default.removeItem(at: url) }
+    }
+
+    private let lease: Lease
+    let span: PreparedVideoSpan
+    var url: URL { lease.url }
+    var version: EditorMediaFileVersion { lease.version }
+    let embedded: Bool
+    /// The source GOP address can differ from the new presentation time.
+    let storedFirstFrame: Int
+
+    init(directory: PreparedVideoDirectory, span: PreparedVideoSpan, url: URL,
+         embedded: Bool = false, storedFirstFrame: Int? = nil) {
+        lease = Lease(directory: directory, url: url)
+        self.span = span
+        self.embedded = embedded
+        self.storedFirstFrame = embedded ? storedFirstFrame ?? span.firstFrame : 0
+    }
+
+    init(section: PreparedVideoSpan, in movie: PreparedVideoFile, storedFirstFrame: Int? = nil) {
+        lease = movie.lease
+        span = section
+        embedded = true
+        self.storedFirstFrame = storedFirstFrame ?? section.firstFrame
+    }
+
+    init(placing file: PreparedVideoFile, at span: PreparedVideoSpan) {
+        lease = file.lease
+        self.span = span
+        embedded = file.embedded
+        storedFirstFrame = file.storedFirstFrame
+    }
+
+    var isIntact: Bool { (version.fileSize ?? 0) > 0 && version == EditorMediaFileVersion(url: url) }
+}
+
+struct PreparedVideoKey: Equatable, Sendable {
+    let id: String
+    let span: PreparedVideoSpan
+    let layout: PreparedVideoLayout
+    let package: URL?
+    let owner: PreparedVideoOwner?
+    let versions: Set<EditorMediaFileVersion>
+
+    struct Address: Equatable, Sendable {
+        let id: String
+        let layout: PreparedVideoLayout
+    }
+
+    /// Writes always use the new address. Only a verified prior picture
+    /// may be read from a different position.
+    var prior: Address?
+    var read: Address { prior ?? Address(id: id, layout: layout) }
+
+    /// A movie may contain hundreds of sections backed by the same handful
+    /// of files. Scope validation to one synchronous pass, never across an
+    /// await, a render, or a subsequent edit.
+    struct Validation {
+        private let package = ProjectFiles.package
+        private var owners: [PreparedVideoOwner: Bool] = [:]
+        private var versions: [EditorMediaFileVersion: Bool] = [:]
+
+        mutating func contains(_ key: PreparedVideoKey) -> Bool {
+            guard package == key.package else { return false }
+            if let owner = key.owner {
+                let exists = owners[owner] ?? owner.exists
+                owners[owner] = exists
+                guard exists else { return false }
+            }
+            for version in key.versions {
+                guard version.fileNumber != nil, version.modificationDate != nil else { return false }
+                if let valid = versions[version] {
+                    if !valid { return false }
+                } else {
+                    let valid = EditorMediaFileVersion(url: URL(fileURLWithPath: version.standardizedPath)) == version
+                    versions[version] = valid
+                    if !valid { return false }
+                }
+            }
+            return true
+        }
+    }
+
+    var isCurrent: Bool {
+        var validation = Validation()
+        return validation.contains(self)
+    }
+}
+
+/// Per-export estimates. Only the disk reserve constrains new writes.
+/// The shared retention ceiling is independent of the active project.
+struct PreparedVideoBudget: Sendable {
+    static let gb: UInt64 = 1_000_000_000
+    static let baseline = 4 * gb
+    let videoBytes: UInt64
+    let movieBytes: UInt64
+    let pcmBytes: UInt64
+
+    init(videoBytes: UInt64, seconds: Double) {
+        self.videoBytes = videoBytes
+        movieBytes = videoBytes + UInt64(seconds * Double(ExportEncodingPolicy.audioBitrate) / 8)
+        pcmBytes = UInt64(seconds * 48_000 * 8)
+    }
+
+    init(request: EditorExportRequest, dimensions: CGSize) {
+        let settings = request.project.exportSettings
+        let size = CanvasDimensions(width: Int(dimensions.width), height: Int(dimensions.height))
+        let bitrate = ExportEncodingPolicy.videoBitrate(width: size.width, height: size.height,
+            frameRate: settings.frameRate.rawValue, codec: settings.resolvedVideoCodec(for: size),
+            quality: settings.quality)
+        let seconds = request.mediaPlan.outputDuration
+        self.init(videoBytes: UInt64(Double(bitrate) * seconds / 8), seconds: seconds)
+    }
+
+    // Allow for variable bitrate and muxing. Round only the compaction threshold,
+    // not every segment or the free-space requirement, to whole decimal GB.
+    private var paddedMovie: UInt64 { movieBytes + movieBytes / 5 }
+    var compactionThreshold: UInt64 {
+        max(Self.baseline, (paddedMovie + Self.gb - 1) / Self.gb * Self.gb)
+    }
+
+    // A new export can need the finished MP4, a second file for fast
+    // start (or missing pictures) and a temporary stereo mix. Assume the
+    // eventual destination shares the system disk until the user picks it.
+    var exportReserve: UInt64 {
+        UInt64(PreparedVideoDirectory.reservedBytes) + 2 * paddedMovie + pcmBytes
+    }
+
+    func partWorkspace(frames: Int, total: Int) -> UInt64 {
+        let estimated = UInt64(ceil(Double(paddedMovie) * Double(frames) / Double(total)))
+        return 2 * estimated
+    }
+}
+
+struct PreparedVideoPlan: Sendable {
+    struct Part: Sendable {
+        let span: PreparedVideoSpan
+        let key: PreparedVideoKey?
+        let hasMotionPage: Bool
+        let recentlyChanged: Bool
+    }
+    let parts: [Part]
+    let budget: PreparedVideoBudget
+    let frameCount: Int
+    let sourceSignature: Data
+    let namespace: PreparedVideoNamespace
+
+    static func canSplit(_ request: EditorExportRequest) -> Bool {
+        // Beauty tracking depends on earlier Vision results. Until that state
+        // can be checkpointed, keep the continuous renderer for those jobs.
+        let project = request.project
+        return request.outputKind == .video && request.outputRange == nil
+            && !project.camera.beauty.isEnabled
+            && !project.segmentSceneStyles.values.contains(where: { $0.camera.beauty.isEnabled })
+            && (1..<86_400).contains(request.mediaPlan.outputDuration)
+    }
+
+    init?(request: EditorExportRequest, dimensions: CGSize, cursors: [CursorAssetID: CursorAssetMetrics],
+          history: [String: PreparedVideoLayout] = [:], exactSpans: [PreparedVideoSpan]? = nil,
+          reviewing: Bool = false, fingerprintOrigin: PreparedVideoOwner? = nil) {
+        let project = request.project
+        let plan = request.mediaPlan
+        let settings = project.exportSettings
+        guard Self.canSplit(request),
+              let spans = exactSpans ?? (try? PreparedVideoSpan.split(duration: plan.outputDuration, rate: settings.frameRate))
+        else { return nil }
+        budget = PreparedVideoBudget(request: request, dimensions: dimensions)
+        frameCount = spans.reduce(0) { $0 + $1.frameCount }
+        let package = ProjectFiles.package
+        let owner = PreparedVideoOwner(package)
+        namespace = PreparedVideoNamespace(owner: owner, origin: fingerprintOrigin)
+        guard let fingerprint = try? PreparedVideoFingerprint(dimensions: dimensions, cursors: cursors,
+                                                              namespace: namespace, plan: plan) else { return nil }
+        sourceSignature = fingerprint.sourceSignature
+        let assets = request.assets
+        var common = Set([assets.source.version])
+        if let camera = assets.camera { common.insert(camera.version) }
+        if let background = assets.wallpaper { common.insert(background.version) }
+        var base = project
+        base.media?.microphone = nil
+        base.title = ""
+        base.createdAt = Date(timeIntervalSinceReferenceDate: 0)
+        base.audio = AudioStyle()
+        base.recordingMarkers = []
+        base.timeline.sourceSequence = .fullRecording
+        base.timeline.primarySegmentAudioOverrides = [:]
+        base.timeline.audioClips = []
+        base.timeline.mediaAssets = []
+        base.timeline.mediaFolders = MediaFolderIndex()
+        let timeline = project.timeline
+        let stickers = StickerTransitionTrack(timeline.stickerClips)
+        let zooms = ZoomAnimationTrack(project.zoomAnimations, outputDuration: plan.outputDuration)
+        let screenMotion = ScreenMotionTrack(timeline.screenMotionClips)
+        let cameraMotion = CameraMotionTrack(timeline.cameraMotionClips)
+        var files: [String: EditorMediaFileVersion] = [:]
+        var dynamicPages = Set<String>()
+        func file(_ path: String) -> EditorMediaFileVersion {
+            if let stored = files[path] { return stored }
+            let url = ProjectFiles.url(path)
+            let value = EditorMediaFileVersion(url: url)
+            files[path] = value
+            if HTMLMotion.isHTMLMotion(path) {
+                // A standalone page is versioned by its own file and the
+                // editor's image overrides. External page resources are not
+                // frozen with this request. Render those parts at publication.
+                if let html = try? String(contentsOf: url, encoding: .utf8),
+                   html.range(of: #"(?i)(?:\b(?:src|href)\s*=\s*["']?(?!data:|#)|\burl\(\s*["']?(?!data:|#)|\bfetch\s*\(|@import|XMLHttpRequest|WebSocket)"#,
+                              options: .regularExpression) == nil { return value }
+                dynamicPages.insert(path)
+            }
+            return value
+        }
+
+        let segments = plan.timelineMap.segments
+        let fps = settings.frameRate.rawValue
+        let prior = exactSpans == nil
+            ? history.values.filter { $0.fps == fps && $0.isValid }.sorted { $0.first < $1.first }
+            : []
+        var pieces: [Part] = []
+        func lowerBound<T>(_ items: [T], matching predicate: (T) -> Bool) -> Int {
+            var lower = 0, upper = items.count
+            while lower < upper {
+                let mid = lower + (upper - lower) / 2
+                if predicate(items[mid]) { upper = mid } else { lower = mid + 1 }
+            }
+            return lower
+        }
+        func evaluate(_ span: PreparedVideoSpan, changed: Bool,
+                      candidates: [PreparedVideoKey.Address] = []) throws -> (part: Part, busy: Bool) {
+            try Task.checkCancellation()
+            let range = span.range
+            // Include joins and camera hand-offs around the edge. Persistent
+            // motion and cut transitions can inherit state from earlier clips.
+            let start = range.start - 1
+            let end = range.end + 1
+            func overlaps(_ timing: OverlayTiming) -> Bool {
+                timing.startTime < end && timing.endTime > start
+            }
+            var scoped = base
+            var versions = common
+            var reusable = true
+            func include(_ path: String) {
+                versions.insert(file(path))
+                if dynamicPages.contains(path) { reusable = false }
+            }
+            let firstCueTime = SubtitleCue.lookupTime(at: range.start)
+            let lastCueTime = SubtitleCue.lookupTime(at: Double(span.firstFrame + span.frameCount - 1) / Double(fps))
+            scoped.timeline.subtitleCues = timeline.subtitleCues.filter {
+                $0.timing.startTime <= lastCueTime && $0.timing.endTime > firstCueTime
+            }
+            scoped.timeline.mosaicClips = timeline.mosaicClips.filter { overlaps($0.timing) }
+            scoped.timeline.screenMotionClips = screenMotion.clips(influencing: start..<end)
+            scoped.timeline.cameraMotionClips = cameraMotion.clips(influencing: start..<end)
+            // Resolved zoom windows include return motion. A contiguous
+            // zoom also inherits its immediate predecessor's held pose.
+            var zoomIDs = Set<UUID>()
+            for zoom in zooms.animations where zoom.startTime < end && zoom.effectEndTime >= start {
+                zoomIDs.insert(zoom.id)
+                if let prior = zooms.forTarget(zoom.target).adjacentPreviousClip(to: zoom) {
+                    zoomIDs.insert(prior.id)
+                }
+            }
+            scoped.timeline.zoomClips = zooms.animations.compactMap { zoom in
+                guard zoomIDs.contains(zoom.id) else { return nil }
+                // After a manual entrance has finished, moving or shortening
+                // that entrance does not change the held framing or its exit.
+                guard zoom.origin == .manual, zoom.target == .recording, zoom.paceMode == .hold,
+                      zoom.startTime + zoom.enterDuration < range.start,
+                      zooms.forTarget(zoom.target).adjacentPreviousClip(to: zoom) == nil else { return zoom }
+                var held = zoom
+                held.startTime = min(range.start, held.endTime)
+                held.enterProgressOffset = 1
+                held.enterDuration = 0
+                held.preferredEnterDuration = nil
+                return held
+            }
+            // A following zoom can depend on pointer input since its entry.
+            // Include the entire chain of short, still-settling aspect changes.
+            var context = start
+            for zoom in scoped.timeline.zoomClips where zoom.origin == .automatic {
+                context = min(context, zoom.startTime - 1)
+            }
+            for motion in scoped.timeline.screenMotionClips where motion.origin == .automatic {
+                context = min(context, motion.timing.startTime - 1)
+            }
+            if project.openingSequence.isEnabled && range.start < project.openingSequence.duration {
+                context = min(context, 0)
+            }
+            let cutEnd = lowerBound(segments) { $0.outputStart >= end }
+            var cutStart = lowerBound(segments) { $0.outputEnd > context }
+            if project.cursorStyle.hideWhenIdle {
+                context = min(context, range.start - project.cursorStyle.idleDelay)
+            }
+            for cut in segments[cutStart..<cutEnd] {
+                if let cursor = cut.sceneStyle?.cursor, cursor.hideWhenIdle {
+                    context = min(context, range.start - cursor.idleDelay)
+                }
+            }
+            cutStart = lowerBound(segments) { $0.outputEnd > context }
+            while cutStart > 0 && cutStart < segments.count && segments[cutStart].outputDuration < RecordingAspectTransitions.duration {
+                cutStart -= 1
+                context = segments[cutStart].outputStart
+            }
+            let cuts = segments[cutStart..<cutEnd]
+            var hasPage = false
+            var sources = Set<UUID>()
+            for cut in cuts {
+                if let name = cut.sceneStyle?.canvas.backgroundSource.sceneResourceKey,
+                   let background = assets.sceneWallpapers[name] { versions.insert(background.version) }
+                if let media = cut.media {
+                    include(media.path)
+                    if let path = media.motionPath { include(path); hasPage = true }
+                    if let path = media.imagePath { include(path) }
+                    for edit in media.elementEdits.values { if let path = edit.image { include(path) } }
+                } else if sources.insert(cut.sourceID).inserted, let recording = assets.additionalSources[cut.sourceID] {
+                    versions.insert(recording.source.version)
+                    if let camera = recording.camera { versions.insert(camera.version) }
+                }
+            }
+            // An unrelated take in the media bin must not invalidate the edit.
+            scoped.additionalSources = project.additionalSources.compactMap { source in
+                guard sources.contains(source.id) else { return nil }
+                var picture = source
+                picture.name = ""
+                picture.colorIndex = nil
+                picture.media.microphone = nil
+                return picture
+            }
+            let paths = stickers.imagePaths(overlapping: range)
+            scoped.timeline.stickerClips = timeline.stickerClips.filter {
+                paths.contains($0.relativePath) || overlaps($0.timing)
+                    || (project.openingSequence.isEnabled && range.start < project.openingSequence.duration
+                        && $0.timing.startTime <= 0.0001)
+            }
+            for clip in scoped.timeline.stickerClips {
+                if let image = assets.stickers[clip.relativePath] { versions.insert(image.version) }
+            }
+            scoped.timeline.videoClips = timeline.videoClips.compactMap { clip in
+                guard overlaps(clip.timing) else { return nil }
+                include(clip.sourcePath)
+                var picture = clip
+                picture.volume = 0
+                picture.videoAudio = nil
+                return picture
+            }
+            scoped.timeline.animationClips = timeline.animationClips.compactMap { clip in
+                guard overlaps(clip.timing) else { return nil }
+                include(clip.sourcePath)
+                for edit in clip.elementEdits.values { if let path = edit.image { include(path) } }
+                var picture = clip
+                picture.soundtrack = nil
+                return picture
+            }
+            let picture = try fingerprint.picture(span: span, project: scoped, cuts: cuts,
+                contextStart: context, versions: versions)
+            let id = picture.id(at: span.firstFrame)
+            let anchor = plan.timelineMap.segment(atOutputTime: range.start).map {
+                PreparedVideoLayout.Anchor(segment: $0, at: range.start)
+            }
+            let layout = PreparedVideoLayout(first: span.firstFrame, count: span.frameCount, fps: fps, anchor: anchor)
+            var key = PreparedVideoKey(id: id, span: span, layout: layout, package: package, owner: owner, versions: versions)
+            if history[id] != layout {
+                key.prior = candidates.first {
+                    $0.layout.anchor == anchor && $0.id == picture.id(at: $0.layout.first)
+                }
+            }
+            let hit = history[key.read.id] == key.read.layout
+            let busy = cuts.count >= 7 || scoped.timeline.animationClips.count >= 2
+            return (Part(span: span, key: reusable ? key : nil,
+                         hasMotionPage: hasPage || !scoped.timeline.animationClips.isEmpty,
+                         recentlyChanged: !hit && changed), busy)
+        }
+
+        func hit(_ part: Part) -> Bool {
+            guard let key = part.key else { return false }
+            return history[key.read.id] == key.read.layout
+        }
+        func append(_ span: PreparedVideoSpan, depth: Int, changed: Bool) throws {
+            let first = lowerBound(prior) { $0.first >= span.firstFrame }
+            let end = span.firstFrame + span.frameCount
+            let previouslySplit = prior[first...].prefix { $0.first < end }.contains { $0.first + $0.count <= end }
+            let (part, busy) = try evaluate(span, changed: changed || previouslySplit)
+            // Try a whole previous picture first, including after undo. On a
+            // miss, a short review can commit a complete 2.5 s section. The
+            // same split tree is rediscovered from history in later exports.
+            if exactSpans == nil, !hit(part), depth < 2, span.frameCount >= 4 * fps,
+               reviewing || previouslySplit || (depth == 0 && busy) {
+                let count = span.frameCount / 2
+                let middle = span.firstFrame + count
+                let left = try PreparedVideoSpan.covering(first: span.firstFrame, count: count,
+                    end: Double(middle) / Double(fps), rate: settings.frameRate)
+                let right = try PreparedVideoSpan.covering(first: middle, count: span.frameCount - count,
+                    end: span.range.end, rate: settings.frameRate)
+                try append(left, depth: depth + 1, changed: changed || previouslySplit)
+                try append(right, depth: depth + 1, changed: changed || previouslySplit)
+                return
+            }
+            pieces.append(part)
+        }
+        do {
+            for span in spans { try append(span, depth: 0, changed: false) }
+            if exactSpans == nil, !history.isEmpty, !pieces.allSatisfy(hit) {
+                let reuse = try PreparedVideoReuse(history: history, segments: segments, fps: fps, total: frameCount)
+                var matches = pieces.filter(hit)
+                let found = Set(matches.map { PreparedVideoReuse.Range($0.span.firstFrame, $0.span.frameCount) })
+                var extra = false
+                for (interval, candidates) in reuse.placements where !found.contains(interval) {
+                    let span = try PreparedVideoSpan.covering(first: interval.first, count: interval.count,
+                        end: plan.outputDuration, rate: settings.frameRate)
+                    let (part, _) = try evaluate(span, changed: false, candidates: candidates)
+                    if hit(part) { matches.append(part); extra = true }
+                }
+                if extra {
+                    // Keep the normal refinement grid in holes. Trim its two
+                    // edges to the exact adjacent GOP boundaries.
+                    let grid = pieces
+                    pieces.removeAll(keepingCapacity: true)
+                    var cursor = 0, index = 0
+                    func fill(to end: Int) throws {
+                        while cursor < end {
+                            while grid[index].span.firstFrame + grid[index].span.frameCount <= cursor { index += 1 }
+                            let original = grid[index]
+                            let upper = min(end, original.span.firstFrame + original.span.frameCount)
+                            if original.span.firstFrame == cursor, original.span.frameCount == upper - cursor {
+                                pieces.append(original)
+                            } else {
+                                let span = try PreparedVideoSpan.covering(first: cursor, count: upper - cursor,
+                                    end: plan.outputDuration, rate: settings.frameRate)
+                                pieces.append(try evaluate(span, changed: true).part)
+                            }
+                            cursor = upper
+                        }
+                    }
+                    for part in PreparedVideoReuse.best(matches) {
+                        try fill(to: part.span.firstFrame)
+                        pieces.append(part)
+                        cursor += part.span.frameCount
+                    }
+                    try fill(to: frameCount)
+                }
+            }
+        } catch { return nil }
+        parts = pieces
+    }
+}
+/// Completed frames are not necessarily a prefix. Preserve holes so the
+/// popover can show exactly which intervals are available after an edit.
+struct PreparedVideoCoverage: Equatable, Sendable {
+    var movieReady = false
+    let total: Int
+    let ranges: [Range<Int>]
+    let count: Int
+    var fraction: Double { total > 0 ? Double(count) / Double(total) : 0 }
+    var percent: Int { total > 0 ? 100 * count / total : 0 }
+
+    init(readyMovie: PreparedVideoSpan) {
+        self.init(total: readyMovie.frameCount, spans: [readyMovie])
+        movieReady = true
+    }
+
+    init(total: Int, spans: some Sequence<PreparedVideoSpan>) {
+        self.total = total
+        var runs: [Range<Int>] = []
+        for span in spans.sorted(by: { $0.firstFrame < $1.firstFrame }) {
+            let start = span.firstFrame
+            let end = start + span.frameCount
+            guard start >= 0, start < end, end <= total else { continue }
+            if let previous = runs.last, previous.upperBound >= start {
+                runs[runs.count - 1] = previous.lowerBound..<max(previous.upperBound, end)
+            } else {
+                runs.append(start..<end)
+            }
+        }
+        ranges = runs
+        count = runs.reduce(0) { $0 + $1.count }
+    }
+}
+
+/// One editor's snapshot. The persistent limit and eviction order are shared
+/// across all projects. A transient cache is also used by headless exports.
+actor PreparedVideoCache {
+    private let vault: PreparedVideoVault?
+    private let package: URL?
+    private let byteLimit: UInt64
+    private var directory: PreparedVideoDirectory?
+    private var owner: PreparedVideoOwner?
+    private var generation: UUID?
+    private var budget: PreparedVideoBudget?
+    private var exportReserve: UInt64 { budget?.exportReserve ?? 0 }
+    private var writeRequirement: UInt64?
+    private(set) var spaceNeeded: UInt64?
+    private var wanted = Set<String>()
+    private var matched: [String: PreparedVideoSpan] = [:]
+    private var finishedMovie: PreparedVideoSpan?
+    private var transient: [String: (PreparedVideoKey, PreparedVideoFile)] = [:]
+
+    init(byteLimit: UInt64 = 4_000_000_000, vault: PreparedVideoVault? = nil, package: URL? = nil) {
+        self.byteLimit = byteLimit
+        self.vault = vault
+        self.package = package?.standardizedFileURL
+    }
+
+    func workspace() throws -> PreparedVideoDirectory {
+        if let directory { return directory }
+        let created = try PreparedVideoDirectory()
+        directory = created
+        return created
+    }
+
+    func plan(request: EditorExportRequest, dimensions: CGSize,
+              cursors: [CursorAssetID: CursorAssetMetrics], reviewing: Bool = false) throws -> PreparedVideoPlan? {
+        try Task.checkCancellation()
+        finishedMovie = nil
+        matched.removeAll()
+        wanted.removeAll()
+        spaceNeeded = nil
+        writeRequirement = nil
+        budget = nil
+        guard PreparedVideoPlan.canSplit(request) else { return nil }
+        let history: [String: PreparedVideoLayout]
+        var origin: PreparedVideoOwner?
+        var sections: [String: PreparedVideoLayout] = [:]
+        var previous: [String: PreparedVideoLayout] = [:]
+        if let vault {
+            let current = ProjectFiles.package
+            guard package == nil || package == current, let currentOwner = PreparedVideoOwner(current),
+                  owner == nil || owner == currentOwner else { return nil }
+            let inventory = try vault.inventory(for: currentOwner)
+            origin = inventory.fingerprintOrigin
+            history = inventory.history
+            sections = inventory.sections
+            previous = inventory.previousSections
+            owner = currentOwner
+            generation = inventory.generation
+        } else {
+            history = transient.mapValues { $0.0.layout }
+        }
+        let result = PreparedVideoPlan.resolve(request: request, dimensions: dimensions, cursors: cursors,
+                                               history: history, sections: sections, previous: previous,
+                                               reviewing: reviewing, fingerprintOrigin: origin)
+        try Task.checkCancellation()
+        budget = result?.budget
+        return result
+    }
+
+    private func freeBytes() -> UInt64? {
+        if let vault { return vault.freeBytes() }
+        return PreparedVideoDirectory.availableBytes(at: FileManager.default.temporaryDirectory)
+    }
+
+    // Check before creating any scratch file and again before retaining it.
+    // The second check sees the file already on disk: publishing a hard link
+    // doesn't require a second copy. Never evict another file for that check.
+    func canPrepare(workspace: UInt64 = 0) throws -> Bool {
+        try Task.checkCancellation()
+        let required = exportReserve + workspace
+        let enough: Bool
+        if workspace > 0, let vault, let generation {
+            enough = try vault.makeSpace(for: required, protecting: wanted, generation: generation)
+        } else {
+            enough = (freeBytes() ?? 0) >= required
+        }
+        if !enough { spaceNeeded = max(required, writeRequirement ?? 0) }
+        writeRequirement = enough && workspace > 0 ? required : nil
+        return enough
+    }
+
+    func hasFreeSpace(_ required: UInt64) -> Bool {
+        (freeBytes() ?? 0) >= required
+    }
+
+    // A long mix or MP4 rewrite can overlap a large download. Only test
+    // the floor here: the in-flight file is already consuming its workspace.
+    func shouldStopWriting() -> Bool {
+        guard !Task.isCancelled, let writeRequirement, !hasFreeSpace(exportReserve) else { return false }
+        spaceNeeded = writeRequirement
+        return true
+    }
+
+    func reclaimForExport() {
+        guard let vault, let generation else { return }
+        _ = try? vault.makeSpace(for: exportReserve, protecting: wanted, generation: generation, forExport: true)
+    }
+
+    /// This is intentionally separate from plan/matches. Those operations
+    /// change the writer's protected keys, owner generation and active leases.
+    func previewCoverage(request: EditorExportRequest, dimensions: CGSize,
+                         cursors: [CursorAssetID: CursorAssetMetrics],
+                         audio: PreparedMovieKey.LoadedAudio? = nil) throws -> PreparedVideoCoverage? {
+        try Task.checkCancellation()
+        let history: [String: PreparedVideoLayout]
+        var movieIDs: [String] = []
+        var origin: PreparedVideoOwner?
+        var sections: [String: PreparedVideoLayout] = [:]
+        var previous: [String: PreparedVideoLayout] = [:]
+        if let vault {
+            let current = ProjectFiles.package
+            guard package == nil || package == current, let currentOwner = PreparedVideoOwner(current),
+                  owner == nil || owner == currentOwner else { return nil }
+            let inventory = try vault.previewInventory(for: currentOwner)
+            origin = inventory.fingerprintOrigin
+            history = inventory.history
+            sections = inventory.sections
+            previous = inventory.previousSections
+            movieIDs = [inventory.movieID, inventory.previousID].compactMap { $0 }
+        } else {
+            history = transient.filter { $0.value.1.isIntact }.mapValues { $0.0.layout }
+        }
+        guard let plan = PreparedVideoPlan.resolve(request: request, dimensions: dimensions,
+            cursors: cursors, history: history, sections: sections, previous: previous,
+            fingerprintOrigin: origin) else { return nil }
+        if !movieIDs.isEmpty, let audio,
+           let key = try? PreparedMovieKey(plan: plan, request: request, audio: audio.forDelivery(request)),
+           movieIDs.contains(key.id), key.isCurrent {
+            return PreparedVideoCoverage(readyMovie: key.span)
+        }
+        var spans: [PreparedVideoSpan] = []
+        var validation = PreparedVideoKey.Validation()
+        for part in plan.parts {
+            try Task.checkCancellation()
+            if let key = part.key, history[key.read.id] == key.read.layout, validation.contains(key) { spans.append(key.span) }
+        }
+        return PreparedVideoCoverage(total: plan.frameCount, spans: spans)
+    }
+
+    func matches(_ plan: PreparedVideoPlan) throws -> [Int: PreparedVideoFile] {
+        try Task.checkCancellation()
+        finishedMovie = nil
+        var validation = PreparedVideoKey.Validation()
+        let keys = plan.parts.compactMap(\.key).filter { validation.contains($0) }
+        wanted = Set(keys.map(\.id)).union(keys.compactMap { $0.prior?.id })
+        var result: [Int: PreparedVideoFile] = [:]
+        if let vault {
+            result = try vault.matches(keys, directory: workspace())
+        } else {
+            transient = transient.filter { $0.value.1.isIntact }
+            for key in keys {
+                if let (old, file) = transient[key.read.id], old.layout == key.read.layout,
+                   old.owner == key.owner, old.package == key.package, old.versions == key.versions {
+                    result[key.span.firstFrame] = PreparedVideoFile(placing: file, at: key.span)
+                }
+            }
+        }
+        try Task.checkCancellation()
+        matched = [:]
+        for key in keys where result[key.span.firstFrame] != nil { matched[key.id] = key.span }
+        return result
+    }
+
+    var frameCount: Int { matched.values.reduce(0) { $0 + $1.frameCount } }
+
+    func coverage(total: Int) -> PreparedVideoCoverage {
+        if let finishedMovie, finishedMovie.frameCount == total {
+            return PreparedVideoCoverage(readyMovie: finishedMovie)
+        }
+        return PreparedVideoCoverage(total: total, spans: matched.values)
+    }
+
+    func movie(for key: PreparedMovieKey) throws -> PreparedVideoFile? {
+        try Task.checkCancellation()
+        guard let vault, key.owner == owner, key.isCurrent else { return nil }
+        let movie = try vault.movie(for: key, directory: workspace())
+        finishedMovie = movie?.span
+        return movie
+    }
+
+    func soundtrack(for key: PreparedMovieKey) throws -> PreparedVideoFile? {
+        try Task.checkCancellation()
+        guard let vault, key.owner == owner, key.isCurrent else { return nil }
+        return try vault.movie(for: key, directory: workspace(), audioOnly: true)
+    }
+
+    func canStoreMovie(bytes: UInt64) throws -> Bool {
+        guard let vault, let generation else { return false }
+        return try vault.hasRoomForMovie(bytes: bytes, generation: generation)
+    }
+
+    func storeMovie(_ movie: PreparedVideoFile, index: PreparedMovieIndex) throws -> Bool {
+        try Task.checkCancellation()
+        guard let vault, let generation, let budget, owner == index.key.owner, index.key.isCurrent,
+              try canPrepare() else { return false }
+        let stored = try vault.storeMovie(movie, index: index, generation: generation,
+                                          compactAfter: budget.compactionThreshold)
+        finishedMovie = stored ? movie.span : nil
+        return stored
+    }
+
+    /// A foreground export can finish the mix before the idle worker gets
+    /// there. Remember it only if doing so requires no extra full-file copy.
+    func rememberMovie(at url: URL, index: PreparedMovieIndex) throws {
+        try Task.checkCancellation()
+        guard index.key.isCurrent else { return }
+        let directory = try workspace()
+        let copy = directory.url.appendingPathComponent(UUID().uuidString + ".mp4")
+        guard clonefile(url.path, copy.path, UInt32(CLONE_NOFOLLOW)) == 0 else { return }
+        let movie = PreparedVideoFile(directory: directory, span: index.key.span, url: copy)
+        _ = try storeMovie(movie, index: index)
+    }
+
+    func store(_ file: PreparedVideoFile, for key: PreparedVideoKey) throws -> Bool {
+        try Task.checkCancellation()
+        guard key.span == file.span, file.isIntact, key.isCurrent, let size = file.version.fileSize,
+              try canPrepare() else { return false }
+        if let vault {
+            guard key.owner == owner, let generation, wanted.contains(key.id),
+                  try vault.store(file, for: key, generation: generation, protecting: wanted) else { return false }
+        } else {
+            guard size <= byteLimit else { return false }
+            transient.removeValue(forKey: key.id)
+            var total = transient.values.reduce(size) { $0 + ($1.1.version.fileSize ?? 0) }
+            for id in transient.keys where total > byteLimit && !wanted.contains(id) {
+                total -= transient.removeValue(forKey: id)?.1.version.fileSize ?? 0
+            }
+            guard total <= byteLimit else { return false }
+            transient[key.id] = (key, file)
+        }
+        matched[key.id] = file.span
+        return true
+    }
+
+    func clear() {
+        if let owner { try? vault?.remove(owner) }
+        finishedMovie = nil
+        transient.removeAll()
+        matched.removeAll()
+        wanted.removeAll()
+        budget = nil
+        writeRequirement = nil
+        spaceNeeded = nil
+        generation = nil
+        directory = nil
+    }
+}

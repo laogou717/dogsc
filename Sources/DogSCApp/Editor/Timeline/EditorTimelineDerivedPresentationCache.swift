@@ -7,6 +7,45 @@ struct EditorCameraSyncCurveSample: Equatable {
     let offset: TimeInterval
 }
 
+/// The packing tolerance allows a very short clip to end just before
+/// its predecessor. Prefix maxima keep both binary searches monotonic.
+struct EditorTimelineOverlayRow: RandomAccessCollection {
+    private struct Interval {
+        let start: TimeInterval
+        let maximumEnd: TimeInterval
+    }
+
+    let clips: [TimelineOverlayClip]
+    private let intervals: [Interval]
+    private let positions: [EditorSelection: Int]
+    var startIndex: Int { clips.startIndex }
+    var endIndex: Int { clips.endIndex }
+    subscript(index: Int) -> TimelineOverlayClip { clips[index] }
+
+    init(_ clips: [TimelineOverlayClip]) {
+        self.clips = clips
+        var positions: [EditorSelection: Int] = [:]
+        var end = -TimeInterval.infinity
+        intervals = clips.enumerated().map { index, clip in
+            positions[clip.kind.selection(id: clip.id)] = index
+            end = Swift.max(end, clip.timing.endTime)
+            return Interval(start: clip.timing.startTime, maximumEnd: end)
+        }
+        self.positions = positions
+    }
+
+    func includes(_ selection: EditorSelection?) -> Bool {
+        selection.flatMap { positions[$0] } != nil
+    }
+
+    func candidates(in range: ClosedRange<TimeInterval>, retaining targets: [EditorSelection]) -> [Int] {
+        EditorTimelineViewportPresentation.visibleIntervalIndices(
+            in: intervals, timeRange: range, startTime: \.start, endTime: \.maximumEnd,
+            retainingIndices: targets.compactMap { positions[$0] }
+        )
+    }
+}
+
 /// Synchronous, non-observable memoization for full-document timeline values.
 /// Native viewport movement and hover chrome can rebuild the SwiftUI body, but
 /// they must not remap/sort every offscreen clip or publish another state
@@ -15,7 +54,7 @@ struct EditorCameraSyncCurveSample: Equatable {
 final class EditorTimelineDerivedPresentationCache {
     // MARK: Added-material lanes (EDT-061)
 
-    struct OverlayKey: Equatable {
+    private struct OverlayKey: Equatable {
         let mosaics: [MosaicClip]
         let stickers: [StickerClip]
         let animations: [AnimationClip]
@@ -23,31 +62,34 @@ final class EditorTimelineDerivedPresentationCache {
         let audio: [AudioClip]
         let subtitles: [SubtitleCue]
         let videos: [VideoClip]
-        var recordingNames: [UUID: String] = [:]
+        let recordingNames: [UUID: String]
     }
     private var overlayKey: OverlayKey?
     /// Bumps whenever the overlay clip list is rebuilt.
     private(set) var overlayGeneration: UInt64 = 0
     private var cachedOverlayClips: [TimelineOverlayClip] = []
-    private var cachedLaneRows: [TimelineLane: [[TimelineOverlayClip]]] = [:]
+    private var cachedLaneRows: [TimelineLane: [EditorTimelineOverlayRow]] = [:]
 
-    private var overlayRevision: UInt64?
+    private var overlayRevision: (session: EditorSessionID, revision: UInt64, preview: ProjectTimeline?)?
 
-    /// `revision` identifies the source timeline (nil when it cannot, e.g.
-    /// during a reorder preview); when unchanged the deep key comparison of
-    /// every subtitle is skipped entirely.
-    func overlayClips(revision: UInt64?, key: () -> OverlayKey,
-                      build: () -> [TimelineOverlayClip]) -> [TimelineOverlayClip] {
-        if let revision, let overlayRevision, overlayRevision == revision { return cachedOverlayClips }
+    func overlayClips(for store: EditorStore, reordering: ProjectTimeline? = nil) -> [TimelineOverlayClip] {
+        // A reorder is read by many labels, heights and lanes in the same
+        // layout pass. Different slots share a base revision but not a draft.
+        let base = store.interactionBaseProject
+        let revision = (store.sessionID, store.interactionBaseRevision, reordering)
+        if let overlayRevision, overlayRevision == revision { return cachedOverlayClips }
         overlayRevision = revision
-        return overlayClips(key: key(), build: build)
-    }
-
-    func overlayClips(key: OverlayKey, build: () -> [TimelineOverlayClip]) -> [TimelineOverlayClip] {
+        let timeline = reordering ?? base.timeline
+        let key = OverlayKey(
+            mosaics: timeline.mosaicClips, stickers: timeline.stickerClips, animations: timeline.animationClips,
+            animationAssets: timeline.mediaAssets.filter { $0.kind == .animation },
+            audio: timeline.audioClips, subtitles: timeline.subtitleCues, videos: timeline.videoClips,
+            recordingNames: Dictionary(uniqueKeysWithValues: base.additionalSources.map { ($0.id, $0.name) })
+        )
         if overlayKey == key { return cachedOverlayClips }
         overlayKey = key
         overlayGeneration &+= 1
-        cachedOverlayClips = build()
+        cachedOverlayClips = buildOverlayTimelineClips(from: timeline, in: base)
         cachedLaneRows = [:]
         cachedLaneSummary = nil
         return cachedOverlayClips
@@ -116,11 +158,37 @@ final class EditorTimelineDerivedPresentationCache {
     }
 
     /// Rows of one lane for the current clips (cleared when clips change).
-    func laneRows(_ lane: TimelineLane, build: () -> [[TimelineOverlayClip]]) -> [[TimelineOverlayClip]] {
+    func laneRows(_ lane: TimelineLane, for store: EditorStore, reordering: ProjectTimeline? = nil) -> [EditorTimelineOverlayRow] {
+        let clips = overlayClips(for: store, reordering: reordering)
         if let rows = cachedLaneRows[lane] { return rows }
-        let rows = build()
+        let rows = packLaneRows(lane, clips: clips).map(EditorTimelineOverlayRow.init)
         cachedLaneRows[lane] = rows
         return rows
+    }
+
+    struct PrimaryIndex {
+        let generation: UInt64
+        let ordinals: [UUID: Int]
+        let recordingCounts: [UUID: Int]
+        let positions: [UUID: Int]
+    }
+    private var primaryIndexEntry: (segments: [ResolvedRecordingSegment], index: PrimaryIndex)?
+
+    func primaryIndex(for segments: [ResolvedRecordingSegment]) -> PrimaryIndex {
+        if let entry = primaryIndexEntry, entry.segments == segments { return entry.index }
+        var positions: [UUID: Int] = [:]
+        var ordinals: [UUID: Int] = [:]
+        var seen: [UUID: Int] = [:]
+        for (index, segment) in segments.enumerated() {
+            positions[segment.id] = index
+            guard segment.media == nil else { continue }
+            seen[segment.sourceID, default: 0] += 1
+            ordinals[segment.id] = seen[segment.sourceID]
+        }
+        let result = PrimaryIndex(generation: (primaryIndexEntry?.index.generation ?? 0) &+ 1,
+                                  ordinals: ordinals, recordingCounts: seen, positions: positions)
+        primaryIndexEntry = (segments, result)
+        return result
     }
 
     private struct RecordingMarkerInput: Equatable {
@@ -149,20 +217,28 @@ final class EditorTimelineDerivedPresentationCache {
         let sources: [UUID: RecordingSourceMedia]
     }
     private var waveformPlanInput: WaveformPlanInput?
-    private var waveformPlanFastKey: (generation: UInt64, segments: [ResolvedRecordingSegment])?
+    private struct WaveformPlanKey: Equatable {
+        let session: EditorSessionID
+        let revision: UInt64
+        let generation: UInt64
+        let segments: [ResolvedRecordingSegment]
+    }
+    private var waveformPlanFastKey: WaveformPlanKey?
     private var waveformPlan: ProjectTimelineMediaPlan?
 
     /// Pure media-time math over the existing PCM data. A ripple draft must
     /// move every following audio slice with the same displayed segment map.
     func waveformPlan(
-        generation: UInt64?,
+        for store: EditorStore,
+        generation: UInt64,
         segments: [ResolvedRecordingSegment],
         sources: () -> [UUID: RecordingSourceMedia]
     ) -> ProjectTimelineMediaPlan? {
-        if let generation, let fast = waveformPlanFastKey,
-           fast.generation == generation, fast.segments == segments {
-            return waveformPlan
-        }
+        // A microphone offset can change while the old prepared generation
+        // is still on screen, even with an identical segment sequence.
+        let key = WaveformPlanKey(session: store.sessionID, revision: store.projectRevision,
+                                  generation: generation, segments: segments)
+        if key == waveformPlanFastKey { return waveformPlan }
         // Keep `media`: an inserted clip (black, an opening, a video) has no
         // recording sound. Dropping it made its file time read as recording
         // time (a waveform under black) or collide with the recording's own
@@ -177,7 +253,7 @@ final class EditorTimelineDerivedPresentationCache {
             waveformPlanInput = input
             waveformPlan = try? ProjectTimelineMediaPlan(sourceSequence: sequence, sources: resolvedSources)
         }
-        waveformPlanFastKey = generation.map { ($0, segments) }
+        waveformPlanFastKey = key
         return waveformPlan
     }
 
@@ -209,6 +285,7 @@ final class EditorTimelineDerivedPresentationCache {
 
     private var zoomInput: ZoomInput?
     private var zoomSegments: [TimelineZoomSegment] = []
+    private(set) var zoomProfiles: [UUID: TimelineZoomProfile] = [:]
     private var zoomSegmentIndicesByID: [UUID: Int] = [:]
     private var screenMotionInput: ScreenMotionInput?
     private var screenMotionClips: [EditorMotionTimelineClip] = []
@@ -225,6 +302,37 @@ final class EditorTimelineDerivedPresentationCache {
     private var syncDisplayRange: TimeInterval = 0.118
     private var syncPathInput: CameraSyncPathInput?
     private var syncPathSamples: [EditorCameraSyncCurveSample] = []
+
+    private var overview: (revision: UInt64, duration: Double, segments: [ResolvedRecordingSegment],
+                           markers: [EditorOverviewMarker])?
+
+    /// An overview is a map of the committed edit. Keep it stable while
+    /// moving the viewport, scrubbing and previewing an uncommitted drag.
+    func overviewMarkers(for store: EditorStore, segments: [ResolvedRecordingSegment],
+                         duration: Double) -> [EditorOverviewMarker] {
+        let revision = store.timelineRevision
+        guard duration > 0 else { return [] }
+        if let overview, overview.revision == revision, overview.duration == duration,
+           overview.segments == segments { return overview.markers }
+        var result: [EditorOverviewMarker] = []
+        func mark(_ start: Double, _ end: Double, _ hue: EditorTimelineHue) {
+            guard end > start, end > 0, start < duration else { return }
+            result.append(.init(start: start / duration, end: end / duration, hue: hue))
+        }
+        let timeline = store.project.timeline
+        for clip in segments { mark(clip.outputStart, clip.outputEnd, .primary) }
+        for clip in timeline.subtitleCues { mark(clip.timing.startTime, clip.timing.endTime, .subtitle) }
+        for clip in timeline.videoClips { mark(clip.timing.startTime, clip.timing.endTime, .overlay) }
+        for clip in timeline.animationClips { mark(clip.timing.startTime, clip.timing.endTime, .animation) }
+        for clip in timeline.stickerClips { mark(clip.timing.startTime, clip.timing.endTime, .picture) }
+        for clip in timeline.zoomClips { mark(clip.startTime, clip.endTime, .zoom) }
+        for clip in timeline.screenMotionClips { mark(clip.timing.startTime, clip.timing.endTime, .motion3D) }
+        for clip in timeline.cameraMotionClips { mark(clip.timing.startTime, clip.timing.endTime, .cameraMotion) }
+        for clip in timeline.mosaicClips { mark(clip.timing.startTime, clip.timing.endTime, .region) }
+        for clip in timeline.audioClips { mark(clip.timing.startTime, clip.timing.endTime, clip.kind == .effect ? .soundEffect : .audio) }
+        overview = (revision, duration, segments, result)
+        return result
+    }
 
     private var timelineMapInput: TimelineMapInput?
     private var resolvedTimelineMap: TimelineMap?
@@ -253,6 +361,7 @@ final class EditorTimelineDerivedPresentationCache {
         let nextInput = ZoomInput(animations: animations, duration: duration)
         if zoomInput != nextInput {
             zoomInput = nextInput
+            zoomProfiles = Dictionary(animations.map { ($0.id, TimelineZoomProfile($0)) }, uniquingKeysWith: { _, last in last })
             zoomSegments = EditorTimelineMath.zoomSegments(
                 from: animations,
                 duration: duration

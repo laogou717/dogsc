@@ -122,7 +122,7 @@ struct EditorPositionPad: View {
 /// Animation and overlay inspectors keep their existing draft owners and use
 /// `EditorPositionPad` directly.
 struct EditorTransactionalPositionPad: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let title: String
     let point: Binding<NormalizedPoint>
     let commandScope: EditorInteractionCommandScope

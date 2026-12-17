@@ -1,109 +1,95 @@
 import AppKit
 import SwiftUI
 
-/// Timeline lane hues from the design mockup (`--t-*` tokens): one lightness,
-/// low chroma, so the lanes read as a family. Clips are light tints of their
-/// lane hue (mixed into the panel), with a deeper same-hue ink for text. Only
-/// the selected clip carries the accent frame and handles.
+/// Each track has a distinct ink and paper pair for both appearances. These
+/// values are independent of the sidebar palette and resolved once per hue.
 enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
-    case subtitle, overlay, zoom, motion3D, cameraMotion, region, audio
+    case primary, subtitle, overlay, picture, animation, zoom, motion3D, cameraMotion, region, audio, soundEffect
 
-    private var hex: UInt32 {
+    private var colors: (ink: UInt32, fill: UInt32, darkInk: UInt32, darkFill: UInt32) {
         switch self {
-        // Every lane reads as its own colour. 摄像运动 used to share 3D 运镜's
-        // amber and 柔化 sat next to it in tan, so three neighbouring lanes
-        // looked like one.
-        case .subtitle: 0x7E8798   // blue-grey
-        case .overlay: 0x9488B5    // violet
-        case .zoom: 0x7E9A63       // green
-        case .motion3D: 0xB38D52   // amber
-        case .cameraMotion: 0xB0758A // rose
-        case .region: 0x5E9A96     // teal
-        case .audio: 0x6B8FB8      // blue
+        case .primary:      (0x436A8C, 0xDFE8ED, 0xADCADF, 0x314456)
+        case .subtitle:     (0x475770, 0xE8EBF1, 0xC5D1E7, 0x343C4A)
+        case .overlay:      (0x765AA6, 0xECE6F6, 0xC6A9FF, 0x40334F)
+        case .picture:      (0x95639D, 0xF1E7F2, 0xE4ACEC, 0x4A364D)
+        case .animation:    (0x7756A5, 0xEFE7F8, 0xC9ACFF, 0x403351)
+        case .zoom:         (0x60794C, 0xE6ECDF, 0xBBD899, 0x36432E)
+        case .motion3D:     (0x977039, 0xF4EADA, 0xEFC789, 0x483D2E)
+        case .cameraMotion: (0xA35767, 0xF6E5E9, 0xF1ACB9, 0x4E353F)
+        case .region:       (0x237B6F, 0xDCEFE9, 0x81D4C3, 0x26443E)
+        case .audio:        (0x386EA1, 0xDEEBFA, 0xA2C9FB, 0x2C4259)
+        case .soundEffect:  (0x347E93, 0xE0EFF4, 0x8AD3E1, 0x2C4650)
         }
     }
 
-    private static let lightPanel = NSColor(srgbRed: 0.984, green: 0.980, blue: 0.969, alpha: 1)
-    private static let darkPanel = NSColor(srgbRed: 0.133, green: 0.129, blue: 0.122, alpha: 1)
-    private static let lightInk = NSColor(srgbRed: 0.118, green: 0.114, blue: 0.102, alpha: 1)
-    private static let darkInk = NSColor(srgbRed: 0.929, green: 0.922, blue: 0.898, alpha: 1)
-
-    /// Precomputed dynamic `Color` tables so clip views keep stable `Color`
-    /// identity across renders instead of allocating fresh `NSColor` closures
-    /// per clip per frame.
-    private struct Palette {
-        let solid: Color
-        let occupancy: Color
-        let idleFill: Color
-        let hoveredFill: Color
-        let selectedFill: Color
-        let clipInk: Color
+    var glyph: TimelineGlyph.Kind {
+        switch self {
+        case .primary, .overlay: .video
+        case .subtitle: .caption
+        case .picture: .picture
+        case .animation: .spark
+        case .zoom: .zoom
+        case .motion3D: .cube
+        case .cameraMotion: .motion
+        case .region: .focus
+        case .audio: .music
+        case .soundEffect: .wave
+        }
     }
 
-    private static let palettes: [EditorTimelineHue: Palette] = Dictionary(
+    private struct Palette {
+        let solid, idle, hovered, selected, editing: Color
+    }
+
+    private static let palettes: [Self: Palette] = Dictionary(
         uniqueKeysWithValues: Self.allCases.map { hue in
-            let base = NSColor(
-                srgbRed: CGFloat((hue.hex >> 16) & 0xFF) / 255,
-                green: CGFloat((hue.hex >> 8) & 0xFF) / 255,
-                blue: CGFloat(hue.hex & 0xFF) / 255,
-                alpha: 1
-            )
-            func dynamicMix(_ fraction: CGFloat, light: NSColor, dark: NSColor) -> Color {
-                Color(nsColor: NSColor(name: nil) { appearance in
-                    let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    let other = isDark ? dark : light
-                    return other.blended(withFraction: fraction, of: base) ?? base
+            func rgb(_ hex: UInt32) -> NSColor {
+                NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255,
+                        blue: CGFloat(hex & 255) / 255, alpha: 1)
+            }
+            let pair = hue.colors
+            func dynamic(_ fraction: CGFloat) -> Color {
+                let light = rgb(pair.fill).blended(withFraction: fraction, of: rgb(pair.ink)) ?? rgb(pair.ink)
+                let dark = rgb(pair.darkFill).blended(withFraction: fraction, of: rgb(pair.darkInk)) ?? rgb(pair.darkInk)
+                return Color(nsColor: NSColor(name: nil) { appearance in
+                    appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
                 })
             }
-            let solid = Color(nsColor: base)
-            return (hue, Palette(
-                solid: solid,
-                occupancy: solid.opacity(0.4),
-                idleFill: dynamicMix(0.15, light: lightPanel, dark: darkPanel),
-                hoveredFill: dynamicMix(0.24, light: lightPanel, dark: darkPanel),
-                selectedFill: dynamicMix(0.26, light: lightPanel, dark: darkPanel),
-                clipInk: dynamicMix(0.72, light: lightInk, dark: darkInk)
-            ))
+            return (hue, Palette(solid: dynamic(1), idle: dynamic(0), hovered: dynamic(0.065),
+                                 selected: dynamic(0.13), editing: dynamic(0.19)))
         }
     )
 
     private var palette: Palette { Self.palettes[self]! }
-
-    /// The lane hue itself (create "+" disc, collapsed occupancy bands).
     var solid: Color { palette.solid }
+    var clipInk: Color { palette.solid }
+    var occupancy: Color { solid.opacity(0.4) }
 
-    /// Clip ground at rest / hovered / selected (15% / 24% / 26%).
     func clipFill(_ emphasis: EditorTimelineClipEmphasis) -> Color {
         switch emphasis {
-        case .idle: palette.idleFill
-        case .hovered: palette.hoveredFill
-        case .selected, .editing: palette.selectedFill
+        case .idle: palette.idle
+        case .hovered: palette.hovered
+        case .selected: palette.selected
+        case .editing: palette.editing
         }
     }
 
-    /// Clip text: the hue deepened toward ink (72% hue).
-    var clipInk: Color { palette.clipInk }
-
-    /// A collapsed group's band: the hue at 40% over the lane.
-    var occupancy: Color { palette.occupancy }
-}
-
-extension EditorTimelineHue {
-    static func forKind(_ kind: EditorOverlayTimelineKind) -> EditorTimelineHue {
+    static func forKind(_ kind: EditorOverlayTimelineKind, isEffect: Bool = false) -> Self {
         switch kind {
         case .subtitle: .subtitle
-        case .video, .sticker, .animation: .overlay
+        case .video: .overlay
+        case .sticker: .picture
+        case .animation: .animation
         case .mosaic: .region
-        case .audio: .audio
+        case .audio: isEffect ? .soundEffect : .audio
         }
     }
 
-    static func forLane(_ lane: TimelineLane) -> EditorTimelineHue {
-        switch lane {
+    static func forLane(_ lane: TimelineLane) -> Self {
+        switch lane.group {
         case .subtitles: .subtitle
-        case .layer, .moreLayers: .overlay
+        case .layers: .overlay
         case .effects: .region
-        case let .groupHeader(group): group == .effects ? .region : .overlay
         case .audio: .audio
         }
     }
@@ -146,61 +132,105 @@ enum EditorTimelineScissorsCursor {
     }
 }
 
-/// The selected-clip treatment from the mockup: an inset 1.5pt accent frame
-/// and two 3pt accent handles inside both ends. Hover only brightens.
+/// Selection never changes a clip's proposal or scales its contents. The
+/// bottom edge carries the ink. Short clips keep the centre free to move.
 struct EditorTimelineClipSelectionChrome: View {
     let cornerRadius: CGFloat
     let emphasis: EditorTimelineClipEmphasis
-    let width: CGFloat
-    /// A lane wears its own hue when selected. One accent for every track made
-    /// a green zoom clip light up terracotta, which says nothing about what was
-    /// selected. The neutral recording clip has no hue, so it keeps the accent.
+    let showsHandles: Bool
     var tint: Color = EditorTheme.accent
+    var primary = false
+
+    private var active: Bool { emphasis == .selected || emphasis == .editing }
 
     var body: some View {
-        let active = emphasis == .selected || emphasis == .editing
-        ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(tint, lineWidth: emphasis == .editing ? 2 : 1.5)
-            if width >= 18 {
-                HStack(spacing: 0) {
-                    handle
-                    Spacer(minLength: 0)
-                    handle
+        ZStack(alignment: .bottom) {
+            if active {
+                Capsule().fill(tint)
+                    .frame(height: primary ? 2.5 : 1.75)
+                    .padding(.horizontal, showsHandles ? cornerRadius * 0.5 : 0)
+                    .transition(.opacity)
+            }
+            if active || (emphasis == .hovered && showsHandles) {
+                GeometryReader { proxy in
+                    let width: CGFloat = showsHandles ? (primary ? 8 : 6) : 6
+                    let inset: CGFloat = showsHandles ? 2 : -TimelineTrimGrip.outsideWidth
+                    let height = showsHandles ? proxy.size.height * (primary ? 0.44 : 0.68)
+                        : TimelineTrimGrip.outsideHeight(proxy.size.height, primary: primary)
+                    let x = inset + width / 2
+                    Group {
+                        handle(width: width, height: height)
+                            .position(x: x, y: proxy.size.height / 2)
+                        handle(width: width, height: height)
+                            .position(x: proxy.size.width - x, y: proxy.size.height / 2)
+                    }
+                    .opacity(active ? 1 : 0.68)
                 }
-                .padding(.horizontal, 3)
-                .padding(.vertical, 6)
-                .scaleEffect(y: active ? 1 : 0.6)
+                .transition(.opacity)
             }
         }
-        .opacity(active ? 1 : 0)
-        .animation(SpringMotion.standard, value: emphasis)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .animation(RecorderMotion.reduces ? nil : .easeOut(duration: 0.11), value: active)
         .accessibilityHidden(true)
         .allowsHitTesting(false)
     }
 
-    private var handle: some View {
-        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-            .fill(tint)
-            .frame(width: 3)
+    private func handle(width: CGFloat, height: CGFloat) -> some View {
+        let outside = !showsHandles
+        return RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .fill(outside ? tint : EditorTheme.panelRaised.opacity(0.97))
+            .shadow(color: .black.opacity(primary ? 0.26 : 0.12), radius: 1.5, y: 0.75)
+            .overlay {
+                Capsule().fill(outside ? .white : primary ? EditorTheme.primaryText : tint)
+                    .frame(width: primary ? 2 : 1.5, height: height * 0.48)
+            }
+            .frame(width: width, height: height)
     }
 }
 
 extension View {
-    /// A light tint of the lane hue, with the selection frame in that same hue.
+    /// Paint stays inside the authored time range, even at very high zoom.
     func editorTimelineHueClip(
         _ hue: EditorTimelineHue,
         emphasis: EditorTimelineClipEmphasis,
         width: CGFloat,
         cornerRadius: CGFloat = 6
     ) -> some View {
-        background(
-            hue.clipFill(emphasis),
-            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        )
+        editorTimelineHueClip(hue, emphasis: emphasis,
+            showsHandles: width >= TimelineTrimGrip.minimumInsideWidth, cornerRadius: cornerRadius)
+    }
+
+    func editorTimelineHueClip(
+        _ hue: EditorTimelineHue,
+        emphasis: EditorTimelineClipEmphasis,
+        showsHandles: Bool,
+        cornerRadius: CGFloat = 6
+    ) -> some View {
+        background {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(hue.clipFill(emphasis))
+                .padding(.horizontal, 0.75)
+                .animation(RecorderMotion.reduces ? nil : .easeOut(duration: 0.14), value: emphasis)
+        }
         .overlay {
             EditorTimelineClipSelectionChrome(cornerRadius: cornerRadius, emphasis: emphasis,
-                                              width: width, tint: hue.solid)
+                showsHandles: showsHandles, tint: hue.solid)
         }
+    }
+}
+
+/// A drawn range shares the selected clip's ink and baseline, but has no
+/// handles of its own while the user is still dragging out the endpoint.
+struct TimelineRangePreview: View {
+    let hue: EditorTimelineHue
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(hue.clipFill(.selected))
+            .overlay(alignment: .bottom) {
+                Capsule().fill(hue.solid).frame(height: 2).padding(.horizontal, 2)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }

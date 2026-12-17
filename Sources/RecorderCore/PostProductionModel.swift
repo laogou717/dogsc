@@ -462,6 +462,13 @@ public struct SubtitleCue: Codable, Equatable, Identifiable, Sendable, TimedOver
     public var text: String
     public var secondaryText: String?
 
+    /// Repeated timeline subtraction can leave an exact caption boundary a
+    /// few floating-point steps above the frame's timestamp. Use one lookup
+    /// clock for both sides of the handoff, without changing authored times.
+    public static func lookupTime(at time: TimeInterval) -> TimeInterval {
+        time + 4 * time.ulp
+    }
+
     public init(id: UUID = UUID(), timing: OverlayTiming, text: String, secondaryText: String? = nil) {
         self.id = id
         self.timing = timing

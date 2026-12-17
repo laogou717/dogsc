@@ -4,9 +4,17 @@ import Foundation
 /// MainActor. These operations can block on APFS metadata, external volumes or
 /// Finder's Trash bookkeeping even when the apparent action is just a rename.
 enum ProjectPackageDisposal {
-    nonisolated static func moveToTrash(_ url: URL) async throws {
+    nonisolated static func moveToTrash(
+        _ url: URL,
+        cache: PreparedVideoVault? = .application,
+        move: @escaping @Sendable (URL) throws -> Void = {
+            try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+        }
+    ) async throws {
         try await perform(priority: .userInitiated) {
-            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            let owner = PreparedVideoOwner(url)
+            try move(url)
+            if let owner { try? cache?.remove(owner) }
         }
     }
 

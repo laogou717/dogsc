@@ -169,6 +169,7 @@ struct AppSegmentedChoice<Option: Hashable>: View {
     /// sheet stretches the track across its column.
     var optionMinWidth: CGFloat? = 60
     var fillsWidth = false
+    var compact = false
     @Namespace private var thumb
 
     var body: some View {
@@ -176,12 +177,13 @@ struct AppSegmentedChoice<Option: Hashable>: View {
             ForEach(options, id: \.self) { option in
                 let selected = selection == option
                 Button {
-                    withAnimation(SpringMotion.snappy) { selection = option }
+                    withAnimation(compact ? SpringMotion.panel : SpringMotion.snappy) { selection = option }
                 } label: {
                     HStack(spacing: 6) {
                         Text(appLocalized(label(option)))
-                            .font(.appUI(size: 13, weight: .medium))
+                            .font(.appUI(size: compact ? 12 : 13, weight: .medium))
                             .foregroundStyle(selected ? EditorTheme.primaryText : EditorTheme.secondaryText)
+                            .minimumScaleFactor(compact ? 0.85 : 1)
                         if let small = note?(option) {
                             Text(appLocalized(small))
                                 .font(.appUI(size: 11))
@@ -189,9 +191,9 @@ struct AppSegmentedChoice<Option: Hashable>: View {
                         }
                     }
                     .lineLimit(1)
-                    .padding(.horizontal, 10)
-                    .frame(minWidth: optionMinWidth.map { $0 - 4 }, maxWidth: fillsWidth ? .infinity : nil)
-                    .frame(height: 28)
+                    .padding(.horizontal, compact ? 4 : 10)
+                    .frame(minWidth: compact ? 0 : optionMinWidth.map { $0 - 4 }, maxWidth: fillsWidth ? .infinity : nil)
+                    .frame(height: compact ? 26 : 28)
                     .background {
                         if selected {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)

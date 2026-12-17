@@ -109,6 +109,35 @@ enum AgentCLICommand {
         }
     }
 
+    /// Serial-reader owned. Tool results (especially images) can span many
+    /// reads. Only search new bytes, and hold split UTF-8 until a complete line.
+    final class LineBuffer: @unchecked Sendable {
+        private(set) var pending = Data()
+
+        func append(_ chunk: Data) -> [Data] {
+            var complete: [Data] = []
+            var cursor = chunk.startIndex
+            while let newline = chunk[cursor...].firstIndex(of: 0x0A) {
+                if pending.isEmpty {
+                    complete.append(Data(chunk[cursor..<newline]))
+                } else {
+                    pending.append(chunk[cursor..<newline])
+                    complete.append(pending)
+                    pending = Data()
+                }
+                cursor = chunk.index(after: newline)
+            }
+            if cursor < chunk.endIndex { pending.append(chunk[cursor...]) }
+            return complete
+        }
+
+        func flush() -> Data? {
+            guard !pending.isEmpty else { return nil }
+            defer { pending = Data() }
+            return pending
+        }
+    }
+
     /// All callbacks run on the same reader queue, in stream order. The final
     /// line is also delivered when stdout ends without a trailing newline.
     /// Stderr is kept separate from stdout so diagnostic warnings never corrupt
@@ -118,28 +147,6 @@ enum AgentCLICommand {
                            consume: @escaping @Sendable ([Data], Data) -> Void,
                            consumeError: (@Sendable ([String]) -> Void)? = nil,
                            finished: @escaping @Sendable (Process) -> Void) throws {
-        final class LineBuffer: @unchecked Sendable {
-            var pending = Data()
-            func append(_ chunk: Data) -> [Data] {
-                pending.append(chunk)
-                var complete: [Data] = []
-                var cursor = pending.startIndex
-                while let newline = pending[cursor...].firstIndex(of: 0x0A) {
-                    complete.append(Data(pending[cursor..<newline]))
-                    cursor = pending.index(after: newline)
-                }
-                if cursor > pending.startIndex {
-                    pending = cursor == pending.endIndex ? Data() : Data(pending[cursor...])
-                }
-                return complete
-            }
-            func flush() -> Data? {
-                guard !pending.isEmpty else { return nil }
-                let rest = pending
-                pending = Data()
-                return rest
-            }
-        }
         let stdoutLines = LineBuffer()
         let stderrLines = LineBuffer()
         let errHandler: (@Sendable (Data) -> Void)?

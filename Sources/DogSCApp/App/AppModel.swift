@@ -288,11 +288,7 @@ final class AppModel: ObservableObject {
             workspace: ProjectWorkspace(),
             captureSetup: CaptureSetupController()
         )
-        project = EditorStylePresetStore.applyingLastUsedStyle(to: project)
-        if EditorStylePresetStore.defaultPresetID == nil,
-           let currentDesktop = SystemWallpaperLibrary.currentBackgroundSource() {
-            project.canvas.backgroundSource = currentDesktop
-        }
+        project = EditorStylePresetStore.newRecording(capture: configuration)
         applySavedSystemAudioPreference()
     }
 
@@ -536,7 +532,7 @@ final class AppModel: ObservableObject {
                 recorderTransitionStage = .creatingProject
                 let recordingCreatedAt = Date()
                 project.createdAt = recordingCreatedAt
-                project.exportSettings = RecordingDefaults().applying(to: project.exportSettings)
+                project.exportSettings = RecordingDefaults().exportSettings
                 project.recordingMarkers = []
                 project.capture = plan.configuration
                 project.title = RecordingProjectNaming.title(
@@ -621,7 +617,8 @@ final class AppModel: ObservableObject {
                             to: session.cameraRecordingURL,
                             deviceUniqueID: plan.configuration.cameraDeviceID,
                             captureResolution: plan.configuration.cameraCaptureResolution,
-                            captureCodec: plan.configuration.source == .cameraOnly ? plan.configuration.captureCodec : .h264
+                            captureCodec: plan.configuration.source == .cameraOnly ? plan.configuration.captureCodec : .h264,
+                            isCompanionCamera: plan.configuration.source != .cameraOnly
                         )
                         guard recordingRuns.isCurrent(run.id) else { return }
                         recordingRuns.markStarted(.camera, for: run.id)

@@ -2,12 +2,28 @@ import AVFoundation
 import Foundation
 import RecorderCore
 
-/// Export-only PCM mixing. Editing never waits for this file or invalidates it.
+/// Keeps either the private PCM workspace or the lease on a finished AAC
+/// track alive until the writer has consumed its final sample.
 final class RenderedExportAudio: @unchecked Sendable {
     let url: URL
-    private let directory: URL
-    private init(url: URL, directory: URL) { self.url = url; self.directory = directory }
-    deinit { try? FileManager.default.removeItem(at: directory) }
+    private let directory: URL?
+    let soundtrack: PreparedVideoFile?
+
+    private init(url: URL, directory: URL) {
+        self.url = url
+        self.directory = directory
+        soundtrack = nil
+    }
+
+    init(soundtrack: PreparedVideoFile) {
+        url = soundtrack.url
+        directory = nil
+        self.soundtrack = soundtrack
+    }
+
+    deinit {
+        if let directory { try? FileManager.default.removeItem(at: directory) }
+    }
 
     func loadSource() async throws -> LoadedTimelineTrack {
         try await TimelinePreviewCompositionLoader.loadTrack(at: url, mediaType: .audio, role: "成片声音")
@@ -26,7 +42,9 @@ final class RenderedExportAudio: @unchecked Sendable {
     static func prepare(media: TimelineCompositionBundle, project: RecorderProject,
                         outputRange: MediaTimeRange? = nil, normalizesLoudness: Bool = true,
                         includeExternalAudio: Bool = true, cache: AudioSourceCache = .shared,
+                        pacer: ExportPreparationPacer? = nil,
                         isolation: isolated (any Actor)? = #isolation) async throws -> RenderedExportAudio? {
+        try await pacer?.waitForBudget()
         let prepared = try await PreparedTimelineAudio.prepare(media, normalized: normalizesLoudness, cache: cache)
         guard !prepared.tracks(includeExternalAudio: includeExternalAudio).isEmpty else { return nil }
         let preparedBox = SendablePrepared(value: prepared)
@@ -38,7 +56,7 @@ final class RenderedExportAudio: @unchecked Sendable {
         return try await withTaskCancellationHandler {
             do {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                    renderQueue.async {
+                    renderQueue.async(qos: pacer == nil ? .userInitiated : .utility, flags: .enforceQoS) {
                         do {
                             try renderMix(
                                 prepared: preparedBox.value,
@@ -46,6 +64,7 @@ final class RenderedExportAudio: @unchecked Sendable {
                                 includeExternalAudio: includeExternalAudio,
                                 range: range,
                                 to: url,
+                                pacer: pacer,
                                 cancellation: cancellation
                             )
                             continuation.resume()
@@ -67,7 +86,8 @@ final class RenderedExportAudio: @unchecked Sendable {
         sampleRate: 48_000, channels: 2, interleaved: true)!
 
     private static func renderMix(prepared: PreparedTimelineAudio, project: RecorderProject, includeExternalAudio: Bool,
-                                  range: MediaTimeRange, to url: URL, cancellation: ExportCancellationLatch) throws {
+                                  range: MediaTimeRange, to url: URL, pacer: ExportPreparationPacer?,
+                                  cancellation: ExportCancellationLatch) throws {
         let reader = try AVAssetReader(asset: prepared.composition)
         reader.timeRange = CMTimeRange(
             start: .zero,
@@ -96,6 +116,7 @@ final class RenderedExportAudio: @unchecked Sendable {
         var buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 65_536)!
         func pad(to target: Int64) throws {
             while written < target {
+                if let pacer, !pacer.waitForFrame(cancellation) { throw VideoExporterError.cancelled }
                 if cancellation.isRequested { throw VideoExporterError.cancelled }
                 try Task.checkCancellation()
                 silence.frameLength = AVAudioFrameCount(min(target - written, silenceCapacity))
@@ -104,6 +125,7 @@ final class RenderedExportAudio: @unchecked Sendable {
             }
         }
         while true {
+            if let pacer, !pacer.waitForFrame(cancellation) { throw VideoExporterError.cancelled }
             let keepGoing = try autoreleasepool { () -> Bool in
                 guard let sample = try samples.next(
                     cancellation: cancellation,

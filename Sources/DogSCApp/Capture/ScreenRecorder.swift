@@ -118,6 +118,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         )
 
         let filter: SCContentFilter
+        let streamConfiguration = SCStreamConfiguration()
         let sourceWidth: Int
         let sourceHeight: Int
         var includedEditorWindowIDs: Set<UInt32> = []
@@ -166,6 +167,20 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
                 throw ScreenRecorderError.noWindow
             }
             filter = SCContentFilter(desktopIndependentWindow: window)
+            // WindowServer can group a selected sheet with its owner, while
+            // contentRect still describes just the sheet. Fit then shrinks
+            // the whole group into the sheet's buffer and pads it with black.
+            // SCWindow has no parent ID. Only isolate a window enclosed by a
+            // larger window of the same process, so selecting the editor itself
+            // can still capture its own sheets. Ignore floating overlays above it.
+            if #available(macOS 14.2, *), let pid = window.owningApplication?.processID, pid > 0,
+               content.windows.contains(where: { other in
+                   other.windowID != windowID && other.owningApplication?.processID == pid
+                       && other.isOnScreen == window.isOnScreen && other.windowLayer <= window.windowLayer
+                       && other.frame != window.frame && other.frame.contains(window.frame)
+               }) {
+                streamConfiguration.includeChildWindows = false
+            }
             let pixelScale = max(CGFloat(filter.pointPixelScale), 1)
             // The window frame is expressed in global logical points. The
             // filter owns the exact captured content rect and its point-to-pixel
@@ -193,7 +208,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         } else {
             useNativeRecordingOutput = false
         }
-        let streamConfiguration = SCStreamConfiguration()
         let nativeEncodedDimensions = NativeScreenRecordingBackendPolicy.captureDimensions(
             sourceWidth: sourceWidth,
             sourceHeight: sourceHeight,

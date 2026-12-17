@@ -27,22 +27,30 @@ extension EditorTimelineView {
         return nil
     }
 
-    func updateMediaDrop(at point: CGPoint, isRecording: Bool) -> Bool {
-        timelineMediaDragActive = true
-        mainTrackDropX = nil
-        mediaDropLane = nil
-        guard let target = mediaDropTarget(at: point), !isRecording || target.recordingLane != nil else { return false }
-        switch target {
-        case .main:
-            mainTrackDropX = point.x
-            return true
-        case let .overlay(lane):
-            mediaDropLane = lane
-            return true
+    func updateMediaDrop(at point: CGPoint, isRecording: Bool, width: CGFloat, duration: Double) -> Bool {
+        if !timelineMediaDragActive { timelineMediaDragActive = true }
+        guard let target = mediaDropTarget(at: point), !isRecording || target.recordingLane != nil else {
+            mediaDropLane = nil
+            recordingDropPreview.location = nil
+            timelineSnap.reset()
+            return false
         }
+        let lane: TimelineLane?
+        switch target {
+        case .main: lane = nil
+        case let .overlay(row): lane = row
+        }
+        if mediaDropLane != lane { mediaDropLane = lane }
+        let raw = mainTrackDropTime(atX: point.x, width: width, duration: duration)
+        let time = lane == nil && recordingDropPreview.item?.kind != .audio
+            ? timelineMap.map { RecordingProjectImport.insertionTime(raw, map: $0) } ?? raw : raw
+        let location = EditorRecordingDropPreview.Location(time: time, width: width, duration: duration, lane: lane)
+        if recordingDropPreview.location != location { recordingDropPreview.location = location }
+        return true
     }
 
     func clearMediaDrop() {
+        if timelineMediaDragActive { timelineSnap.reset() }
         timelineMediaDragActive = false
         mainTrackDropX = nil
         mediaDropLane = nil
@@ -53,17 +61,28 @@ extension EditorTimelineView {
         guard let target = mediaDropTarget(at: point), !isRecording || target.recordingLane != nil else { return nil }
         let time = mainTrackDropTime(atX: point.x, width: width, duration: duration)
         return { items in
-            let projects = items.compactMap { item -> URL? in
-                if case let .file(url) = item, url.pathExtension.lowercased() == "dogscproject" { return url }
-                return nil
+            let drop = TimelineMediaDrop(items)
+            if !drop.projects.isEmpty { editorStore.requestRecordingImports(drop.projects, nil) }
+            if drop.motions.count > 1 {
+                let lane = target.recordingLane ?? .newLayer
+                playbackController.pause(revealingPlayhead: false)
+                Task { @MainActor in
+                    do {
+                        let start = try await editorStore.placeHTMLDrop(drop, at: time, lane: lane,
+                            outputDuration: duration, sourceDurations: sourceDurations)
+                        multiSelection = []
+                        selectedPrimarySegmentIDs = []
+                        if lane != .mainTrack {
+                            revealTransferredOverlay()
+                            playbackController.seek(to: start, pausing: true)
+                        }
+                        EditorAssetMonitor.shared.returnToProgramme()
+                    } catch is CancellationError { }
+                    catch { reportVisualTransferError(error) }
+                }
+                return
             }
-            // A dropped project is imported into the bin wherever it landed:
-            // the drop position would have nothing to say about it.
-            if !projects.isEmpty { editorStore.requestRecordingImports(projects, nil) }
-            guard let item = items.first(where: {
-                if case let .file(url) = $0 { return url.pathExtension.lowercased() != "dogscproject" }
-                return true
-            }) else { return }
+            guard let item = drop.firstMedia else { return }
             // A file dragged out of the monitor brings its in and out marks:
             // the drop lands the marked span at the point it was dropped on.
             if case let .recording(id) = item {
@@ -93,8 +112,7 @@ extension EditorTimelineView {
             let range = EditorAssetMonitor.shared.sourceRange(forPath: ProjectFiles.resolve(asset.path))
             switch target {
             case .main:
-                insertAssetOnMainTrack(asset.id, atX: point.x, width: width,
-                                       duration: duration, sourceRange: range)
+                editorStore.placeMediaAssetAt(asset.id, time, lane: .mainTrack, sourceRange: range)
             case let .overlay(lane):
                 let destination: EditorDropLane
                 switch lane {
@@ -105,5 +123,93 @@ extension EditorTimelineView {
                 editorStore.placeMediaAssetAt(asset.id, time, lane: destination, sourceRange: range)
             }
         }
+    }
+}
+
+/// Finder's provider order is the edit order, including files already in the bin.
+struct TimelineMediaDrop {
+    var projects: [URL] = []
+    var motions: [URL] = []
+    var otherFiles: [URL] = []
+    var firstMedia: EditorMediaDrag.Item?
+
+    init(_ items: [EditorMediaDrag.Item]) {
+        for item in items {
+            if case let .file(url) = item {
+                if url.pathExtension.lowercased() == "dogscproject" {
+                    projects.append(url)
+                    continue
+                }
+                if HTMLMotion.isHTMLMotion(url.path) { motions.append(url) }
+                else { otherFiles.append(url) }
+            }
+            if firstMedia == nil { firstMedia = item }
+        }
+    }
+}
+
+extension EditorStore {
+    /// Commit the bin and the complete cut once. Never hold an undo group open
+    /// while generating main-track clock movies.
+    func placeHTMLDrop(_ drop: TimelineMediaDrop, at time: TimeInterval, lane: EditorDropLane,
+                       outputDuration: TimeInterval, sourceDurations: [UUID: TimeInterval]) async throws -> TimeInterval {
+        let original = project.timeline
+        var timeline = original
+        let assets = stageMediaAssets(drop.motions, in: &timeline)
+        guard !assets.isEmpty, assets.count == drop.motions.count,
+              assets.allSatisfy({ $0.kind == .animation }) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        if !drop.otherFiles.isEmpty { _ = stageMediaAssets(drop.otherFiles, in: &timeline) }
+        let entries = try assets.map { asset in
+            let url = ProjectFiles.url(asset.path)
+            let range = EditorAssetMonitor.shared.sourceRange(forPath: url.path)
+            let html = try String(contentsOf: url, encoding: .utf8)
+            let declared = HTMLMotion.declaredDuration(in: html) ?? 3
+            let length = range.map { max($0.upperBound - $0.lowerBound, lane == .mainTrack ? 0.1 : 0.05) }
+                ?? (lane == .mainTrack ? max(declared, 0.2) : declared)
+            return (asset: asset, start: range?.lowerBound ?? 0, duration: length, declared: declared)
+        }
+        if lane == .mainTrack {
+            let generation = recordingImportGeneration
+            var segments: [RecordingSegment] = []
+            var standIns: [URL] = []
+            defer { for url in standIns { try? FileManager.default.removeItem(at: url) } }
+            for entry in entries {
+                let (media, url) = try await prepareHTMLMedia(path: entry.asset.path, name: entry.asset.name,
+                    duration: entry.duration, usesFrameStyle: false, sound: nil, sourceStart: entry.start,
+                    fileDuration: entry.declared)
+                standIns.append(url)
+                guard generation == recordingImportGeneration, project.timeline == original else {
+                    throw RecordingImportError.changed
+                }
+                segments.append(RecordingSegment(sourceStart: entry.start, sourceDuration: entry.duration, media: media))
+            }
+            let result = try ProjectTimelineEditing.insertPrimarySegments(in: timeline, segments: segments,
+                atOutputTime: time, sourceDurations: sourceDurations, splitEffectsAtInsertion: false)
+            try replaceTimeline(with: result, actionName: "放置素材")
+            standIns.removeAll()
+            selection = .primarySegment(segments[0].id)
+            claimTimelineKeyboardFocus()
+            return time
+        }
+
+        let span = entries.reduce(0) { $0 + $1.duration }
+        guard span.isFinite, span <= outputDuration + 1e-6 else { throw VisualTrackTransferError.insufficientMainDuration }
+        let start = min(max(0, time), max(0, outputDuration - span))
+        let layer: Int
+        if case let .layer(n) = lane { layer = n }
+        else { layer = timeline.visualLayer(for: OverlayTiming(startTime: start, duration: span)) }
+        var cursor = start
+        let clips = try entries.map { entry in
+            let timing = OverlayTiming(startTime: cursor, duration: entry.duration)
+            cursor = timing.endTime
+            return try Self.makeAnimationClip(path: entry.asset.path, timing: timing, layer: layer, sourceStart: entry.start)
+        }
+        timeline.animationClips.append(contentsOf: clips)
+        try replaceTimeline(with: timeline, actionName: "放置素材")
+        selection = .animation(clips[0].id)
+        claimTimelineKeyboardFocus()
+        return start
     }
 }

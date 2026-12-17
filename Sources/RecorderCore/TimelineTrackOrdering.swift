@@ -6,6 +6,29 @@ import Foundation
 /// avoids sorting and allocating another full array for every interaction
 /// draft; malformed/legacy input still takes the original repair path.
 enum TimelineTrackOrdering {
+    /// Match the indexed camera and screen evaluators. A lead-in can
+    /// inherit the preceding pose, and a clip without a return holds its
+    /// target until the next one. A completed return breaks that dependency.
+    static func influencing<Element>(
+        _ clips: [Element], from first: Int?, through last: Int?,
+        in window: Range<TimeInterval>, timing: KeyPath<Element, TransitionTiming>
+    ) -> [Element] {
+        guard let last else { return [] }
+        var lower = first ?? 0
+        let clip = clips[lower][keyPath: timing]
+        if clip.returnDuration > 0.000_1,
+           clip.effectEndTime + ZoomInterpolator.adjacencyTolerance < window.lowerBound {
+            lower += 1
+        } else if lower > 0 {
+            let previous = clips[lower - 1][keyPath: timing]
+            if previous.returnDuration <= 0.000_1
+                || abs(previous.endTime - clip.startTime) <= ZoomInterpolator.adjacencyTolerance {
+                lower -= 1
+            }
+        }
+        return Array(clips[lower..<(last + 1)])
+    }
+
     static func zoomAnimationsNeedRepair(_ animations: [ZoomAnimationClip]) -> Bool {
         for (index, animation) in animations.enumerated() {
             guard animation.duration > 0.001 else { return true }

@@ -16,15 +16,19 @@ struct SharedFrameRenderResources: @unchecked Sendable {
     var wallpaper: CIImage?
     var cursor: CIImage?
     var stickers: [String: CIImage]
-    /// Rive frames already rendered for this exact output time, by clip id.
+    /// Motion frames for this exact output time, by clip id.
     var animations: [UUID: CIImage]
+    /// Only the preview certifies bitmap coverage, separately for every frame.
+    var opaqueAnimations: Set<UUID> = []
     /// Overlay video frames for this output time, by clip id.
     var videos: [UUID: CIImage] = [:]
+    var opaqueVideos: Set<UUID> = []
     /// EDT-071: the live-drawn HTML motion of a main-track clip. It takes the
     /// place of the screen source (whose frame there is only a stand-in).
     var insertedMotion: CIImage?
     var insertedImage: CIImage?
     var timedStickers: [UUID: CIImage] = [:]
+    var preparedStickers: [UUID: CIImage] = [:]
     /// A caller-owned, already-lowered canvas background. The editor keeps
     /// this immutable CIImage alive across playback frames so Core Image can
     /// retain one GPU intermediate instead of uploading and blurring the same
@@ -211,9 +215,10 @@ enum SharedFrameRenderer {
                     }
                     switch entry.item {
                     case let .sticker(sticker):
-                        guard let source = resources.timedStickers[sticker.id] ?? resources.stickers[sticker.relativePath] else { continue }
-                        result = SharedFrameOverlayRenderer.renderSticker(
-                            source: source, scene: sticker, over: result, canvasRect: canvasRect)
+                        guard let source = resources.timedStickers[sticker.id] ?? resources.stickers[sticker.relativePath],
+                              let layer = resources.preparedStickers[sticker.id] ?? SharedFrameOverlayRenderer.stickerLayer(
+                                source: source, scene: sticker, canvasRect: canvasRect) else { continue }
+                        result = layer.composited(over: result).cropped(to: canvasRect)
                     case let .video(video):
                         guard let source = resources.videos[video.id],
                               source.extent.width > 0, source.extent.height > 0 else { continue }
@@ -228,7 +233,9 @@ enum SharedFrameRenderer {
                             target: CompositionRect(x: 0, y: 0, width: frame.width, height: frame.height),
                             focus: video.contentPosition, contentScale: video.contentScale, overscan: 1
                         ), let crop = cameraSourceCropRect(sourceExtent: source.extent, layout: fill) else { continue }
-                        var placed = source
+                        let covers = resources.opaqueVideos.contains(video.id)
+                            && coversCanvas(video, placed: frame, canvas: canvasRect)
+                        var placed = (covers ? source.clampedToExtent() : source)
                             .transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
                             .transformed(by: CGAffineTransform(scaleX: frame.width / crop.width, y: frame.height / crop.height))
                             .transformed(by: CGAffineTransform(translationX: frame.minX, y: frame.minY))
@@ -240,25 +247,28 @@ enum SharedFrameRenderer {
                                 kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: frame)
                             ])
                         }
-                        result = applyingOpacity(placed, video.opacity).composited(over: result).cropped(to: canvasRect)
+                        // Core Image is lazy. Discard only the fully obscured
+                        // graph; camera ownership and later layers still apply.
+                        result = covers ? placed.cropped(to: canvasRect)
+                            : applyingOpacity(placed, video.opacity).composited(over: result).cropped(to: canvasRect)
                     case let .animation(animation):
                         guard let source = resources.animations[animation.id],
                               source.extent.width > 0, source.extent.height > 0 else { continue }
-                        let targetWidth = canvasRect.width * CGFloat(animation.width)
-                        let scale = targetWidth / source.extent.width
-                        let size = CGSize(width: targetWidth, height: source.extent.height * scale)
-                        let center = CGPoint(x: canvasRect.minX + canvasRect.width * CGFloat(animation.position.x),
-                                             y: canvasRect.maxY - canvasRect.height * CGFloat(animation.position.y))
-                        let placed = source
-                            .transformed(by: CGAffineTransform(translationX: -source.extent.minX, y: -source.extent.minY))
-                            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-                            .transformed(by: CGAffineTransform(translationX: center.x - size.width / 2, y: center.y - size.height / 2))
+                        let placed = placedAnimation(source, animation: animation, canvasRect: canvasRect)
                         var graphic = applyingOpacity(placed, animation.opacity)
                         if let matte = animation.movingMatte, let camera = scene.camera, resources.camera != nil {
                             graphic = movingMatte(graphic, matte: matte, canvas: canvasRect,
                                                   cameraOpacity: camera.opacity * cameraVisibility)
                         }
-                        result = graphic.composited(over: result).cropped(to: canvasRect)
+                        if resources.opaqueAnimations.contains(animation.id),
+                           coversCanvas(animation, placed: placed.extent, canvas: canvasRect) {
+                            // CI evaluates lazily: replacing this branch drops the
+                            // obscured screen, cursor, decoration and camera work.
+                            // Subsequent overlays and subtitles still composite.
+                            result = graphic.clampedToExtent().cropped(to: canvasRect)
+                        } else {
+                            result = graphic.composited(over: result).cropped(to: canvasRect)
+                        }
                     }
                 }
             case .subtitles:
@@ -269,6 +279,30 @@ enum SharedFrameRenderer {
             }
         }
         return result.cropped(to: canvasRect)
+    }
+
+    nonisolated static func placedAnimation(_ source: CIImage, animation: FrameAnimationScene, canvasRect: CGRect) -> CIImage {
+        let targetWidth = canvasRect.width * CGFloat(animation.width)
+        let scale = targetWidth / source.extent.width
+        let size = CGSize(width: targetWidth, height: source.extent.height * scale)
+        let center = CGPoint(x: canvasRect.minX + canvasRect.width * CGFloat(animation.position.x),
+                             y: canvasRect.maxY - canvasRect.height * CGFloat(animation.position.y))
+        return source
+            .transformed(by: CGAffineTransform(translationX: -source.extent.minX, y: -source.extent.minY))
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            .transformed(by: CGAffineTransform(translationX: center.x - size.width / 2, y: center.y - size.height / 2))
+    }
+
+    nonisolated static func coversCanvas(_ video: FrameVideoScene, placed: CGRect, canvas: CGRect) -> Bool {
+        video.opacity == 1 && video.maskRadiusFraction == 0 && placed.contains(canvas)
+    }
+
+    nonisolated static func coversCanvas(_ animation: FrameAnimationScene, placed: CGRect, canvas: CGRect) -> Bool {
+        guard animation.opacity == 1, !animation.hostsCamera, animation.movingMatte == nil,
+              animation.width >= 1 else { return false }
+        // Input and output round their aspect-fitted heights independently.
+        // Every output pixel center must still be inside the opaque bitmap.
+        return placed.contains(canvas.insetBy(dx: 0.5, dy: 0.5))
     }
 
     /// Keep a flattened foreground (including its hole and lettering) registered
@@ -809,18 +843,14 @@ enum SharedFrameRenderer {
 
         var screenLayer = projectedLayer
         if let shadow = scene.shadow, shadow.opacity > 0 {
-            let shadowMask: CIImage
-            if identityProjection {
-                // This is exactly the former 2D shadow source. The projected
-                // path below instead derives its shadow from post-warp alpha.
-                shadowMask = projectionMask()
-            } else {
-                shadowMask = alphaMask(projectedLayer)
-            }
             let translatedShadow = blurredShadowMask(
-                shadowMask,
+                identityProjection ? projectionMask() : alphaMask(projectedLayer),
                 radius: shadow.radius,
-                offset: shadow.offset
+                offset: shadow.offset,
+                scaledMask: identityProjection ? { scale in
+                    roundedMask(rect: projectionRect.applying(CGAffineTransform(scaleX: scale, y: scale)),
+                                radius: projectionCornerRadius * scale)
+                } : nil
             )
             let shadowLayer = coloredLayer(
                 color: CIColor(shadow.color, alpha: shadow.opacity),
@@ -901,11 +931,10 @@ enum SharedFrameRenderer {
         var cameraLayer = transparent
 
         if let shadow = scene.shadow, shadow.opacity > 0 {
-            let shadowMask = blurredShadowMask(
-                borderOuterMask,
-                radius: shadow.radius,
-                offset: shadow.offset
-            )
+            let shadowMask = blurredShadowMask(borderOuterMask, radius: shadow.radius, offset: shadow.offset) { scale in
+                mask(borderOuterRect.applying(CGAffineTransform(scaleX: scale, y: scale)),
+                     radius: (underlayRadius + scene.borderWidth) * scale)
+            }
             cameraLayer = coloredLayer(
                 color: CIColor(shadow.color, alpha: shadow.opacity),
                 mask: shadowMask,
@@ -1380,7 +1409,8 @@ enum SharedFrameRenderer {
     nonisolated static func blurredShadowMask(
         _ mask: CIImage,
         radius: CGFloat,
-        offset: CompositionPoint
+        offset: CompositionPoint,
+        scaledMask: ((CGFloat) -> CIImage)? = nil
     ) -> CIImage {
         let translated = mask.transformed(
             by: CGAffineTransform(
@@ -1405,8 +1435,18 @@ enum SharedFrameRenderer {
                 parameters: [kCIInputRadiusKey: radius]
             )
         }
-        return translated
-            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        // A full-resolution outline used by both the visible edge and its
+        // downsampled shadow forces Core Image to materialize the entire mask
+        // before the fork. For planar geometry evaluate the same outline on
+        // the blur grid itself. Only the shadow uses this smaller raster.
+        let low: CIImage
+        if let scaledMask {
+            low = scaledMask(scale).transformed(by: CGAffineTransform(
+                translationX: offset.x * scale, y: -offset.y * scale))
+        } else {
+            low = translated.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+        return low
             .applyingFilter(
                 "CIGaussianBlur",
                 parameters: [kCIInputRadiusKey: radius * scale]

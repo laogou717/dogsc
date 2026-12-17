@@ -102,7 +102,7 @@ enum EditorSliderValueFormat: Equatable, Hashable, Sendable {
 }
 
 struct EditorTransactionalSlider: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let value: Binding<Double>
     let range: ClosedRange<Double>
     let commandScope: EditorInteractionCommandScope
@@ -250,7 +250,7 @@ struct EditorSliderRowLayout: Layout {
 }
 
 struct EditorTransactionalSliderRow: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let title: String
     let value: Binding<Double>
     let range: ClosedRange<Double>

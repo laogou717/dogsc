@@ -821,11 +821,24 @@ enum SystemWallpaperThumbnailLoader {
         cache.object(forKey: asset.url.path as NSString)
     }
 
+    // The quick strip and the grid can request the same still before the
+    // first decode has populated the cache. Share only that small thumbnail.
+    private static var pendingStills: [String: Task<NSImage?, Never>] = [:]
+
     static func image(for asset: SystemWallpaperAsset) async -> NSImage? {
-        if let cached = cachedImage(for: asset) {
-            return cached
+        guard !Task.isCancelled else { return nil }
+        if let cached = cachedImage(for: asset) { return cached }
+        let path = asset.url.path
+        if asset.isVideo {
+            return await image(at: asset.url, isVideo: true, precomputedKey: path as NSString)
         }
-        return await image(at: asset.url, isVideo: asset.isVideo, precomputedKey: asset.url.path as NSString)
+        if let pending = pendingStills[path] { return await pending.value }
+        let task = Task {
+            await image(at: asset.url, isVideo: false, precomputedKey: path as NSString)
+        }
+        pendingStills[path] = task
+        defer { pendingStills[path] = nil }
+        return await task.value
     }
 
     /// The selected tile and canvas preview share one path-keyed cache. A
@@ -907,7 +920,9 @@ struct SystemWallpaperThumbnail: View {
                 return
             }
             image = nil
-            image = await SystemWallpaperThumbnailLoader.image(for: asset)
+            let thumbnail = await SystemWallpaperThumbnailLoader.image(for: asset)
+            guard !Task.isCancelled else { return }
+            image = thumbnail
         }
     }
 }

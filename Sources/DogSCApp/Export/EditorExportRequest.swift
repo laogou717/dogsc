@@ -14,16 +14,37 @@ enum ExportOutputKind: String, CaseIterable, Identifiable, Equatable, Sendable {
 /// to start at zero.
 enum EditorExportScope: Equatable, Sendable {
     case fullProject
-    case timelineRange(MediaTimeRange, selectedSegmentCount: Int)
+    case timelineRange(MediaTimeRange, firstIndex: Int, segmentIDs: [UUID])
 
     var outputRange: MediaTimeRange? {
-        guard case let .timelineRange(range, _) = self else { return nil }
+        guard case let .timelineRange(range, _, _) = self else { return nil }
         return range
     }
 
-    var selectedSegmentCount: Int {
-        guard case let .timelineRange(_, count) = self else { return 0 }
-        return count
+    /// The encoder accepts one continuous interval. Never fill gaps in a
+    /// Command-click selection with footage the user did not select.
+    static func selection(_ ids: Set<UUID>, in map: TimelineMap) throws -> Self {
+        guard !ids.isEmpty else { throw EditorExportRequestError.emptySelection }
+        let indices = map.segments.indices.filter { ids.contains(map.segments[$0].id) }
+        guard indices.count == ids.count, let first = indices.first, let last = indices.last else {
+            throw EditorExportRequestError.invalidOutputRange
+        }
+        guard last - first + 1 == indices.count else {
+            throw EditorExportRequestError.discontinuousSelection
+        }
+        let start = map.segments[first].outputStart
+        guard let range = MediaTimeRange(start: start, duration: map.segments[last].outputEnd - start) else {
+            throw EditorExportRequestError.invalidOutputRange
+        }
+        return .timelineRange(range, firstIndex: first, segmentIDs: map.segments[first...last].map(\.id))
+    }
+
+    func validatedRange(in map: TimelineMap) throws -> MediaTimeRange? {
+        guard case let .timelineRange(range, _, ids) = self else { return nil }
+        guard try Self.selection(Set(ids), in: map) == self else {
+            throw EditorExportRequestError.invalidOutputRange
+        }
+        return range
     }
 }
 
@@ -194,6 +215,8 @@ enum EditorExportRequestError: LocalizedError, Equatable, Sendable {
     case assetVersionChanged(role: ExportAssetRole, path: String)
     case invalidOutputURL(String)
     case outputCollidesWithInput(String)
+    case emptySelection
+    case discontinuousSelection
     case invalidOutputRange
 
     var errorDescription: String? {
@@ -208,6 +231,9 @@ enum EditorExportRequestError: LocalizedError, Equatable, Sendable {
             return appLocalized("项目素材清单已变化，请等待预览更新后重试。")
         case let .missingAssetReference(role):
             return String(format: appLocalized("项目需要%@素材，但当前编辑会话没有对应文件。"), appLocalized(role.displayName))
+        case let .missingAssetFile(.sticker, path):
+            return String(format: appLocalized("找不到图片「%@」。请在素材面板中重新关联后重试。"),
+                          (path as NSString).lastPathComponent)
         case let .missingAssetFile(role, path):
             return String(format: appLocalized("%@素材不存在：%@。"), appLocalized(role.displayName), path)
         case let .nonFileAsset(role, value):
@@ -218,9 +244,74 @@ enum EditorExportRequestError: LocalizedError, Equatable, Sendable {
             return String(format: appLocalized("导出位置不是本地文件路径：%@。"), value)
         case let .outputCollidesWithInput(path):
             return String(format: appLocalized("导出位置不能覆盖项目素材：%@。"), path)
+        case .emptySelection:
+            return appLocalized("请先选择一个或多个主片段，再按 ⌥X 导出选区。")
+        case .discontinuousSelection:
+            return appLocalized("选中的片段不连续。请按住 ⇧ 连选相邻片段，或分次导出。")
         case .invalidOutputRange:
             return appLocalized("所选片段已经变化，无法确定有效的导出范围。请重新选择片段。")
         }
+    }
+}
+
+/// The worker needs the resolved source clocks and versions, never the
+/// editor's live player, mutable AVComposition or SwiftUI state.
+struct EditorExportSnapshot: Sendable {
+    let generation: UInt64
+    let request: EditorMediaRequest
+    let sources: [UUID: RecordingSourceMedia]
+
+    init(_ media: EditorPreparedMedia) {
+        generation = media.generation
+        request = media.request
+        sources = media.plan.sources
+    }
+}
+
+struct EditorExportResources: Sendable {
+    let wallpaper: URL?
+    let scenes: [String: URL]
+    let stickers: [String: URL]
+
+    @MainActor init(project: RecorderProject, wallpaperURL: EditorSessionContext.WallpaperURLResolver,
+                    projectURL: EditorSessionContext.ProjectAssetURLResolver) {
+        wallpaper = wallpaperURL(project.canvas.backgroundSource)
+        scenes = Dictionary(uniqueKeysWithValues: project.sceneBackgroundSources.compactMap { source in
+            guard let key = source.sceneResourceKey, let url = wallpaperURL(source) else { return nil }
+            return (key, url)
+        })
+        let paths = Set(project.timeline.stickerClips.map(\.relativePath))
+        stickers = Dictionary(uniqueKeysWithValues: paths.compactMap { path in
+            projectURL(path).map { (path, $0) }
+        })
+    }
+}
+
+private extension RecorderProject {
+    /// A razor cut should not restart the cursor spring, camera transition,
+    /// video decoder or audio mix. Only the immutable delivery snapshot can
+    /// elide it. Keep individually timed attachments and real edits separate.
+    func joiningContinuousTakes() -> Self {
+        guard case let .edited(cuts) = timeline.sourceSequence, cuts.count > 1 else { return self }
+        var result = self
+        var runs: [RecordingSegment] = []
+        for cut in cuts {
+            if let previous = runs.last,
+               previous.resolvedSourceID == cut.resolvedSourceID,
+               previous.playbackRate == cut.playbackRate,
+               abs(previous.sourceEnd - cut.sourceStart) < 1e-9,
+               previous.crop == cut.crop, previous.sceneStyle == cut.sceneStyle,
+               previous.media == cut.media, cut.media?.transferSound == nil, cut.media?.overlayOrigin == nil,
+               timeline.primarySegmentAudioOverrides[cut.id]?.videoAudio == nil,
+               timeline.primarySegmentAudioOverrides[previous.id] == timeline.primarySegmentAudioOverrides[cut.id] {
+                runs[runs.count - 1].sourceDuration += cut.sourceDuration
+                result.timeline.primarySegmentAudioOverrides[cut.id] = nil
+            } else {
+                runs.append(cut)
+            }
+        }
+        if runs.count != cuts.count { result.timeline.sourceSequence = .edited(runs) }
+        return result
     }
 }
 
@@ -230,6 +321,26 @@ enum EditorExportRequestBuilder {
         mediaGeneration: UInt64,
         project: RecorderProject,
         preparedMedia: EditorPreparedMedia,
+        wallpaperURL: URL?,
+        sceneWallpaperURLs: [String: URL] = [:],
+        stickerURLs: [String: URL] = [:],
+        outputURL: URL? = nil,
+        outputKind: ExportOutputKind = .video,
+        outputRange: MediaTimeRange? = nil,
+        normalizesAudioLoudness: Bool = AppPreferences.isAudioLoudnessNormalizationEnabled
+    ) throws -> EditorExportRequest {
+        try make(editorSessionID: editorSessionID, mediaGeneration: mediaGeneration, project: project,
+                 snapshot: EditorExportSnapshot(preparedMedia), wallpaperURL: wallpaperURL,
+                 sceneWallpaperURLs: sceneWallpaperURLs, stickerURLs: stickerURLs,
+                 outputURL: outputURL, outputKind: outputKind, outputRange: outputRange,
+                 normalizesAudioLoudness: normalizesAudioLoudness)
+    }
+
+    static func make(
+        editorSessionID: EditorSessionID,
+        mediaGeneration: UInt64,
+        project: RecorderProject,
+        snapshot preparedMedia: EditorExportSnapshot,
         wallpaperURL: URL?,
         sceneWallpaperURLs: [String: URL] = [:],
         stickerURLs: [String: URL] = [:],
@@ -261,7 +372,43 @@ enum EditorExportRequestBuilder {
             throw EditorExportRequestError.missingAssetReference(.screenRecording)
         }
 
-        let requiredMedia = RequiredProjectMedia(project: project)
+        let project = project.joiningContinuousTakes()
+        var refreshedSources: [UUID: RecordingSourceMedia] = [:]
+        for (id, source) in preparedMedia.sources {
+            guard let manifest = project.source(id)?.media else {
+                throw EditorExportRequestError.mediaManifestMismatch
+            }
+            refreshedSources[id] = RecordingSourceMedia(manifest: manifest,
+                videoRange: source.videoRange, systemAudioRange: source.systemAudioRange,
+                cameraRange: source.cameraRange, microphoneRange: source.microphoneRange,
+                pointerEvents: source.pointerEvents)
+        }
+        let currentMediaPlan = try ProjectTimelineMediaPlan(
+            sourceSequence: project.timeline.sourceSequence, sources: refreshedSources)
+        let validatedOutputRange: MediaTimeRange?
+        if let outputRange {
+            let tolerance = max(currentMediaPlan.outputDuration.ulp * 8, 0.000_001)
+            let start = max(outputRange.start, 0)
+            let end = min(outputRange.end, currentMediaPlan.outputDuration)
+            guard outputRange.start >= -tolerance,
+                  outputRange.end <= currentMediaPlan.outputDuration + tolerance,
+                  let range = MediaTimeRange(start: start, duration: end - start) else {
+                throw EditorExportRequestError.invalidOutputRange
+            }
+            validatedOutputRange = range
+        } else {
+            validatedOutputRange = nil
+        }
+
+        // Keep the original timeline for rendering, but only open images
+        // that can contribute to this export. Collision checks stay global.
+        let segments = currentMediaPlan.timelineMap.segments.filter { segment in
+            guard let range = validatedOutputRange else { return true }
+            return segment.outputStart < range.end && segment.outputEnd > range.start
+        }
+        let defaultBackground = project.canvas.backgroundSource
+        let backgrounds = validatedOutputRange == nil ? project.sceneBackgroundSources
+            : segments.map { $0.sceneStyle?.canvas.backgroundSource ?? defaultBackground }
         let primaryRequirements = RequiredProjectMedia(project: project, sourceID: RecordingSource.primaryID)
         let source = try requiredAsset(
             preparedRequest.source,
@@ -273,28 +420,31 @@ enum EditorExportRequestBuilder {
         let microphone = try primaryRequirements.microphoneAudio
             ? requiredAsset(preparedRequest.microphone, role: .microphoneRecording)
             : nil
-        let wallpaper = try outputKind == .video
-            && (requiredMedia.backgroundImage || requiredMedia.backgroundVideo)
+        let wallpaper = try outputKind == .video && backgrounds.contains(defaultBackground)
+            && defaultBackground.usesWallpaperMedia
             ? requiredWallpaper(at: wallpaperURL)
             : nil
         var sceneWallpapers: [String: EditorExportAsset] = [:]
+        var insertedImages = Set<String>()
+        var stickerPaths = Set<String>()
         if outputKind == .video {
-            for source in project.sceneBackgroundSources where source != project.canvas.backgroundSource {
-                guard let key = source.sceneResourceKey else { continue }
+            for source in backgrounds where source != defaultBackground {
+                guard let key = source.sceneResourceKey, sceneWallpapers[key] == nil else { continue }
                 sceneWallpapers[key] = try requiredWallpaper(at: sceneWallpaperURLs[key])
             }
-        }
-        let insertedImages: Set<String>
-        if outputKind == .video, case let .edited(segments) = project.timeline.sourceSequence {
             insertedImages = Set(segments.compactMap { $0.media?.imagePath })
-        } else { insertedImages = [] }
-        let stickerPaths = outputKind == .video
-            ? Set(project.timeline.stickerClips.map(\.relativePath)).union(insertedImages) : []
+            if let range = validatedOutputRange {
+                stickerPaths = StickerTransitionTrack(project.timeline.stickerClips).imagePaths(overlapping: range)
+            } else {
+                stickerPaths = Set(project.timeline.stickerClips.map(\.relativePath))
+            }
+            stickerPaths.formUnion(insertedImages)
+        }
         var stickers: [String: EditorExportAsset] = [:]
         stickers.reserveCapacity(stickerPaths.count)
-        for relativePath in stickerPaths {
+        for relativePath in stickerPaths.sorted() {
             guard let url = stickerURLs[relativePath] ?? (insertedImages.contains(relativePath) ? ProjectFiles.url(relativePath) : nil) else {
-                throw EditorExportRequestError.missingAssetReference(.sticker)
+                throw EditorExportRequestError.missingAssetFile(role: .sticker, path: relativePath)
             }
             stickers[relativePath] = try EditorExportAsset(url: url, role: .sticker)
         }
@@ -341,40 +491,17 @@ enum EditorExportRequestBuilder {
                 String(format: appLocalized("音视频类型与扩展名不匹配：%@"), resolvedOutputURL.path)
             )
         }
+        var protectedURLs = Set(projectMediaURLs(project))
+        protectedURLs.formUnion(assets.inputURLs)
+        protectedURLs.formUnion(stickerURLs.values)
+        protectedURLs.formUnion(sceneWallpaperURLs.values)
+        if let wallpaperURL { protectedURLs.insert(wallpaperURL) }
         guard !ExportFileTransaction.collides(
-            outputURL: resolvedOutputURL,
-            inputURLs: assets.inputURLs + projectMediaURLs(project)
+            outputURL: resolvedOutputURL, inputURLs: Array(protectedURLs)
         ) else {
             throw EditorExportRequestError.outputCollidesWithInput(
                 resolvedOutputURL.path
             )
-        }
-
-        var refreshedSources: [UUID: RecordingSourceMedia] = [:]
-        for (id, source) in preparedMedia.plan.sources {
-            guard let manifest = project.source(id)?.media else {
-                throw EditorExportRequestError.mediaManifestMismatch
-            }
-            refreshedSources[id] = RecordingSourceMedia(manifest: manifest,
-                videoRange: source.videoRange, systemAudioRange: source.systemAudioRange,
-                cameraRange: source.cameraRange, microphoneRange: source.microphoneRange,
-                pointerEvents: source.pointerEvents)
-        }
-        let currentMediaPlan = try ProjectTimelineMediaPlan(
-            sourceSequence: project.timeline.sourceSequence, sources: refreshedSources)
-        let validatedOutputRange: MediaTimeRange?
-        if let outputRange {
-            let tolerance = max(currentMediaPlan.outputDuration.ulp * 8, 0.000_001)
-            let start = max(outputRange.start, 0)
-            let end = min(outputRange.end, currentMediaPlan.outputDuration)
-            guard outputRange.start >= -tolerance,
-                  outputRange.end <= currentMediaPlan.outputDuration + tolerance,
-                  let range = MediaTimeRange(start: start, duration: end - start) else {
-                throw EditorExportRequestError.invalidOutputRange
-            }
-            validatedOutputRange = range
-        } else {
-            validatedOutputRange = nil
         }
 
         return EditorExportRequest(
@@ -404,6 +531,7 @@ enum EditorExportRequestBuilder {
             }
         }
         paths.formUnion(project.timeline.programAudioClips(audio: project.audio).map(\.sourcePath))
+        paths.formUnion(project.timeline.videoClips.map(\.sourcePath))
         paths.formUnion(project.timeline.stickerClips.map(\.relativePath))
         paths.formUnion(project.timeline.animationClips.map(\.sourcePath))
         if case let .edited(segments) = project.timeline.sourceSequence {

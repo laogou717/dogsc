@@ -513,6 +513,12 @@ enum WindowCoordinator {
         recordingProjectEditor.presentedModel ?? (model?.phase == .editor ? model : nil)
     }
 
+    static var captureNeedsPriority: Bool {
+        guard let model else { return false }
+        return model.phase == .preparing || model.phase == .recording || model.phase == .finishing
+            || model.cameraStudioIsPresented
+    }
+
     static var hasRecordingProjectEditor: Bool { recordingProjectEditor.model != nil }
 
     static var recorderTransitionSettleTime: TimeInterval {

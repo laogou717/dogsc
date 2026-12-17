@@ -52,9 +52,28 @@ private struct CanvasWallpaperTaskID: Equatable {
     let isEditorActive: Bool
 }
 
-private struct CanvasStickerImagesTaskID: Equatable {
-    let paths: [String]
-    let isEditorActive: Bool
+/// The editor needs poster sizes for hit testing. The native renderer samples
+/// each playing image independently from ImageMediaFrameCache, including GIFs.
+struct CanvasStickerImageRequest: Equatable {
+    let visible: [String]
+    let upcoming: [String]
+
+    init(scene: FrameScene?, prewarm: [FrameRenderPlan]) {
+        var seen = Set<String>()
+        visible = (scene?.stickers ?? []).compactMap {
+            seen.insert($0.relativePath).inserted ? $0.relativePath : nil
+        }
+        var next: [String] = []
+        // Bound speculative pixels independently of the number of layers
+        // in a future scene. Never limit the layers being edited right now.
+        outer: for plan in prewarm {
+            for sticker in plan.scene.stickers where seen.insert(sticker.relativePath).inserted {
+                next.append(sticker.relativePath)
+                if next.count == 2 { break outer }
+            }
+        }
+        upcoming = next
+    }
 }
 
 /// Owns the per-canvas runtime caches behind a single `@StateObject` so parent
@@ -63,6 +82,7 @@ private struct CanvasStickerImagesTaskID: Equatable {
 @MainActor
 final class CanvasPreviewRuntimeCaches: ObservableObject {
     let playbackTrackCache: EditorCanvasPlaybackTrackCache
+    let aspectCache = EditorCanvasAspectCache()
     let playbackPlanCache = EditorCanvasPlaybackPlanCache()
     let effectPrewarmPlanCache = EditorCanvasEffectPrewarmPlanCache()
     let cropSourceFrameCache = EditorCanvasCropSourceFrameCache()
@@ -82,7 +102,7 @@ struct CanvasPreview: View {
     @Environment(\.accessibilityReduceMotion) var reducesMotion
     @State private var sleepPresentation = EditorCanvasSleepPresentation()
     @State private var loadedWallpaperSource: BackgroundSource?
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let mediaSession: EditorMediaSession
     let playbackController: EditorPlaybackController
     @ObservedObject var motionElementEditor = MotionElementEditor.shared
@@ -123,6 +143,7 @@ struct CanvasPreview: View {
     @State var resolvedStickerImages: [String: NSImage] = [:]
     @State var quickEditorMeasuredWidths: [String: CGFloat] = [:]
     @StateObject private var runtimeCaches: CanvasPreviewRuntimeCaches
+    var aspectCache: EditorCanvasAspectCache { runtimeCaches.aspectCache }
     var playbackTrackCache: EditorCanvasPlaybackTrackCache { runtimeCaches.playbackTrackCache }
     var playbackPlanCache: EditorCanvasPlaybackPlanCache { runtimeCaches.playbackPlanCache }
     var effectPrewarmPlanCache: EditorCanvasEffectPrewarmPlanCache { runtimeCaches.effectPrewarmPlanCache }
@@ -270,11 +291,22 @@ struct CanvasPreview: View {
         return false
     }
 
+    private var liveSource: PreviewPlaybackSource? {
+        guard var source = playbackController.previewPlaybackSource else { return nil }
+        if let pass = playbackController.playbackPreparation,
+           pass.revision == editorStore.exportRevision, pass.timing == mediaSession.cameraTimingRevision,
+           pass.generation == source.generation, pass.discontinuity == source.discontinuityID,
+           !isCropping, transientAspectRatio == nil, editorStore.interaction == nil {
+            source.preparation = pass
+        }
+        return source
+    }
+
     var body: some View {
         // Subscribe this view (and ONLY this view) to paused/hover/scrub/seek
         // frame arrivals and live transport handoff via Swift `@Observable`.
         let _ = frameClock.revision
-        let playbackSource = playbackController.previewPlaybackSource
+        let playbackSource = liveSource
         GeometryReader { geometry in
                 let liveCanvasSize = fittedCanvasSize(in: geometry.size)
                 // PRE-033: 分栏拖动期间，场景求值与 Metal 栅格冻结在拖动起始
@@ -311,6 +343,10 @@ struct CanvasPreview: View {
                         )
                     }
 
+                let imageRequest = CanvasStickerImageRequest(
+                    scene: isEditorActive && !isCropping ? renderedFrame?.layout.frameScene : nil,
+                    prewarm: effectPrewarmPlans
+                )
                 canvasContent(
                     liveCanvasSize: liveCanvasSize,
                     rasterCanvasSize: rasterCanvasSize,
@@ -321,6 +357,7 @@ struct CanvasPreview: View {
                     playbackSource: playbackSource
                 )
                 .frame(width: liveCanvasSize.width, height: liveCanvasSize.height)
+                .task(id: imageRequest) { await loadStickerImages(imageRequest) }
                 .background {
                     if showsEditingControls, !isCropping {
                         EditorCanvasPinchBridge(
@@ -456,24 +493,6 @@ struct CanvasPreview: View {
             resolvedWallpaperImage = image
             loadedWallpaperSource = source
         }
-        .task(id: CanvasStickerImagesTaskID(paths: project.timeline.stickerClips.map(\.relativePath).sorted(), isEditorActive: isEditorActive)) {
-            guard isEditorActive else { return }
-            let relativePaths = Set(project.timeline.stickerClips.map(\.relativePath))
-            var images: [String: NSImage] = [:]
-            images.reserveCapacity(relativePaths.count)
-            for relativePath in relativePaths {
-                guard let url = projectAssetURLResolver(relativePath) else { continue }
-                if let cached = resolvedStickerImages[relativePath] {
-                    images[relativePath] = cached
-                } else {
-                    let image = await WallpaperFullImageLoader.image(at: url)
-                    guard !Task.isCancelled else { return }
-                    if let image { images[relativePath] = image }
-                }
-            }
-            guard !Task.isCancelled else { return }
-            resolvedStickerImages = images
-        }
         .onChange(of: playbackController.isPlaying) { _, isPlaying in
             if isPlaying {
                 hoveredCanvasSelection = nil
@@ -493,6 +512,33 @@ struct CanvasPreview: View {
         .onDisappear {
             playbackPlanCache.invalidate()
             sleepPresentation.invalidate()
+        }
+    }
+
+    private func loadStickerImages(_ request: CanvasStickerImageRequest) async {
+        let wanted = Set(request.visible + request.upcoming)
+        var images = resolvedStickerImages.filter { wanted.contains($0.key) }
+        // Publish the visible batch without waiting for speculative work.
+        for (paths, priority) in [(request.visible, TaskPriority.userInitiated), (request.upcoming, .utility)] {
+            for path in paths where images[path] == nil {
+                guard !Task.isCancelled else { return }
+                guard let url = projectAssetURLResolver(path) else { continue }
+                let decode = Task.detached(priority: priority) { () -> CGImage? in
+                    guard !Task.isCancelled else { return nil }
+                    let cache = ImageMediaFrameCache.shared
+                    guard let image = cache.frame(at: url, time: 0) else { return nil }
+                    // EXIF rotations can produce a transformed CIImage with no backing CGImage.
+                    return image.cgImage ?? cache.cgImage(at: url, time: 0)
+                }
+                let poster = await withTaskCancellationHandler {
+                    await decode.value
+                } onCancel: {
+                    decode.cancel()
+                }
+                if let poster { images[path] = NSImage(cgImage: poster, size: .zero) }
+            }
+            guard !Task.isCancelled else { return }
+            if resolvedStickerImages != images { resolvedStickerImages = images }
         }
     }
 
@@ -558,10 +604,14 @@ struct CanvasPreview: View {
             SharedRenderedPreviewView(
                 presentationMode: isCropping ? 1 : 0,
                 assetRootURL: assetRootURL,
-                motionStarts: project.timeline.animationClips.map { PreviewMotionStart(time: $0.timing.startTime) }
+                motionStarts: project.timeline.animationClips.map {
+                    PreviewMotionStart(time: $0.timing.startTime, overlayID: $0.id,
+                        localEnd: max(0, $0.timeOffset) + $0.timing.duration * $0.playbackRate)
+                }
                     + (renderedFrame?.layout.playbackEvaluation.primaryPlan?.slices.compactMap { slice in
                         slice.media?.motionPath == nil ? nil : PreviewMotionStart(time: slice.outputStart, segmentID: slice.segmentID)
                     } ?? []),
+                overlayIndex: isCropping ? nil : renderedFrame?.layout.playbackEvaluation.overlayIndex,
                 screenOutput: playbackController.endpoints?.screenOutput,
                 cameraOutput: playbackController.endpoints?.cameraOutput,
                 renderTick: activeTick,

@@ -179,6 +179,7 @@
 "替换当前项目摄像头…" = "Replace Camera for Current Project…";
 "未发现可录制设备" = "No Recordable Device Found";
 "本机壁纸" = "This Mac's Wallpapers";
+"全部壁纸" = "All Wallpapers";
 "柔化区域圆角" = "Blur Region Corner Radius";
 "柔化和突出从首帧保持生效；从 0 秒开始的贴图自身入场由全局开场接管，避免两套动画叠加。" = "Blur and spotlight remain active from the first frame. Stickers starting at 0 are introduced by the global opening to avoid doubled animations.";
 "查看自动保存失败原因" = "View Autosave Failure";
@@ -677,7 +678,6 @@
 "在时间线上剪辑" = "Edit on the timeline";
 "移动播放指针定位内容，拖动片段边缘调整长度。吸附和预览可以在时间线上方开关。" = "Move the playhead to find a moment, then drag clip edges to adjust length. Toggle snapping and hover preview above the timeline.";
 "完成后导出" = "Export when you’re ready";
-"从这里选择导出格式和画质，生成成片。项目会继续保留，方便回来修改。" = "Choose a format and quality to export your video. Your project stays available for further editing.";
 "第 %d 步，共 %d 步" = "Step %d of %d";
 "跳过引导" = "Skip tour";
 "下一步" = "Next";
@@ -1043,6 +1043,10 @@
 
 // Export options and scene preset product text.
 "导出作品" = "Export Project";
+"找不到图片「%@」。请在素材面板中重新关联后重试。" = "Couldn’t find “%@”. Relink the image in the Media panel and try again.";
+"导出遇到问题" = "Export problem";
+"复制诊断" = "Copy Diagnostics";
+"复制版本、导出设置和错误码，不包含文件名或路径" = "Copy the version, export settings and error codes without file names or paths";
 "导出选区" = "Export Selection";
 "文件名" = "File Name";
 "视频成片" = "Video";
@@ -1084,7 +1088,10 @@
 "新录制默认" = "Default for New Recordings";
 "设为新录制默认" = "Use for New Recordings";
 "删除预设：%@" = "Delete Preset: %@";
-"新录制沿用上次外观" = "New recordings use the last appearance";
+"新录制使用默认外观" = "New recordings use the default appearance";
+"新录制也使用星标预设的裁剪" = "Use the starred crop for new recordings";
+"全片画布将适应素材" = "The entire canvas will fit the source";
+"全片画布将调整为 %@" = "The canvas for the entire video will change to %@";
 "新录制将应用已选默认场景" = "New recordings use the selected default preset";
 "上" = "Top";
 "下" = "Bottom";
@@ -1257,6 +1264,10 @@
 "自动命名" = "Automatic Name";
 "更改位置…" = "Change Location…";
 "继续上次项目" = "Resume Last Project";
+"恢复其他录制" = "Try Another Recording";
+"暂时无法恢复录制" = "Couldn’t Recover Recording";
+"无法读取中断录制的画面，恢复记录已保留。请检查原文件后重试。" = "DogSC couldn’t read the interrupted recording. It’s still available for recovery. Check the original file and try again.";
+"项目已打开，但恢复记录未能更新。请另存项目并检查录制画面。" = "The project opened, but its recovery record could not be updated. Save a copy and check the recording.";
 "恢复中断录制" = "Recover Interrupted Recording";
 "打开录屏权限设置" = "Open Screen Recording Settings";
 "隐藏桌面文件" = "Hide Desktop Files";
@@ -1395,6 +1406,7 @@
 "开始录制需预留约 1 分钟的空间（%@），当前可用 %@。请再释放约 %@ 后重试。" = "Starting a recording requires about 1 minute of space (%@); %@ is available. Free up about %@ more and try again.";
 "录制文件没有可播放的视频轨道，已保留临时项目供恢复。" = "The recording has no playable video track. The temporary project has been kept for recovery.";
 "时间线尚未准备完成，暂时无法导出选区。" = "Wait for the timeline to load before exporting a selection.";
+"选中的片段不连续。请按住 ⇧ 连选相邻片段，或分次导出。" = "The selected clips aren’t adjacent. Shift-click to select a continuous range, or export each selection separately.";
 "请先选择一个或多个主片段，再按 ⌥X 导出选区。" = "Select one or more video clips, then press ⌥X to export the selection.";
 "保存项目失败：%@" = "Could not save the project: %@";
 "导出源文件失败：%@" = "Could not export source files: %@";
@@ -2460,6 +2472,7 @@
 "补充说明，或问问它在做什么…" = "Add details, or ask what it’s doing…";
 "展开它正在想的内容" = "Show what it’s thinking";
 "收起" = "Collapse";
+"展开" = "Expand";
 "已停止" = "Stopped";
 "已切换到 %@，接着这段对话继续" = "Switched to %@ — continuing this conversation";
 "切换后接着当前对话继续。" = "Switching keeps this conversation going.";
@@ -2532,7 +2545,7 @@
 "停止导出" = "Stop Export";
 "在后台继续" = "Continue in Background";
 "收起面板，导出在后台继续" = "Hide the panel; export continues in the background";
-"只导出选中的主片段" = "Only the selected main clips are exported";
+"只导出选中的主片段" = "Selected clips only";
 "第 %d 段" = "Clip %d";
 "第 %d–%d 段" = "Clips %d–%d";
 "%d 个主片段" = "%d main clips";
@@ -2541,7 +2554,7 @@
 "AAC 音频" = "AAC audio";
 "编码自动选择：4K 以内 H.264，更大 HEVC" = "Codec chosen automatically: H.264 up to 4K, HEVC above";
 "编码自动选择：%@（4K 以内 H.264，更大 HEVC）" = "Codec chosen automatically: %@ (H.264 up to 4K, HEVC above)";
-"画面和混音 · MP4" = "Picture and mix · MP4";
+"画面和混音 · MP4" = "Video mix · MP4";
 "仅声音" = "Audio Only";
 "剪辑后的混音 · M4A" = "Edited mix · M4A";
 "原始" = "Original";
@@ -3100,6 +3113,32 @@
 "无法渲染动效：%@" = "Unable to render motion graphic: %@";
 
 "正在分析语音与停顿" = "Analyzing speech and pauses";
+"正在对照原片画面" = "Comparing source frames";
+"正在准备口播音频" = "Preparing narration audio";
+"转写了音频" = "Transcribed audio";
+"对照了原片画面" = "Compared source frames";
+"剪辑前 %@" = "Before edit %@";
+"准备音频" = "Preparing audio";
+"检查口播" = "Reviewing speech";
+"查看画面" = "Checking frames";
+"查看片段" = "Inspecting clips";
+"预选剪辑区间" = "Previewing cuts";
+"已剪 %lld 处" = "Cuts applied · %lld";
+"写入 %lld 条字幕" = "Captions added · %lld";
+"核对字幕时间" = "Checking caption timing";
+"已校对字幕" = "Revised captions";
+"已添加音频" = "Added audio";
+"已添加动效" = "Added animation";
+"已添加视频" = "Added video";
+"已添加贴图" = "Added sticker";
+"已添加效果" = "Added effect";
+"已添加缩放" = "Added zoom";
+"已添加运镜" = "Added camera move";
+"已插入主轨" = "Inserted on main track";
+"已调整 %lld 处" = "Adjusted · %lld";
+"已移除 %lld 处" = "Removed · %lld";
+"已对照 %lld 帧原片" = "Reviewed %lld source frames";
+"%lld 处 · %@–%@" = "%lld ranges · %@–%@";
 
 "分析了语音与停顿" = "Analyzed speech and pauses";
 
@@ -3188,7 +3227,13 @@
 
 /* Recording import: bin only */
 "导入到素材箱，之后拖到时间线上使用" = "Imported into the media bin; drag it onto the timeline when you need it";
-"录制会出现在素材面板的「录制」里，原项目的缩放、字幕和叠加编辑不会一起导入。" = "The recording appears under Recordings in the media panel. The original project’s zooms, subtitles and overlays are not imported with it.";
+"显示旧录制附带的素材（%ld）" = "Show media from removed recordings (%ld)";
+"只导入录制和标记，来源项目的剪辑、字幕和其他素材保持独立。" = "Import recordings and markers only. Edits, subtitles and other media stay in the original project.";
+"独立保存" = "Keep a copy";
+"引用原文件" = "Link to originals";
+"不复制录制。移动、删除来源项目或断开磁盘后，素材将无法使用。" = "No copies are made. Moving or deleting the original project or disconnecting its drive will make this media unavailable.";
+"移走来源项目也能用。同一磁盘支持时，两个项目共享存储空间。" = "Recordings stay available even if the original project moves. Copies share storage when the volume supports it.";
+"同时导入来源项目中的其他 %ld 段录制" = "Also import the other recordings from these projects (%ld)";
 "与本项目不在同一磁盘，导入会复制约 %@ 素材。" = "Not on the same disk as this project, so the import copies about %@ of media.";
 
 /* Asset library: copy on favourite, undoable removal */
@@ -3367,3 +3412,85 @@
 "窗口录制节省空间" = "Smaller Window Recordings";
 "仅用于 HEVC 单窗口录制。保持分辨率和帧率，压缩更强，细节可能略有损失。" = "For single-window HEVC recordings. Stronger compression keeps resolution and frame rate but may soften fine details.";
 "用于新录制的项目" = "Applies to new recordings";
+
+"新建文件夹" = "New Folder";
+"未命名文件夹" = "Untitled Folder";
+"用所选 %lld 项新建文件夹" = "New Folder with %lld Selected";
+"重命名文件夹" = "Rename Folder";
+"创建" = "Create";
+"移到文件夹" = "Move to Folder";
+"移出文件夹" = "Move Out of Folder";
+"移动素材" = "Move Media";
+"文件夹名称" = "Folder Name";
+"返回上一级" = "Back to All Media";
+"打开文件夹" = "Open Folder";
+"文件夹选项" = "Folder Options";
+"将所选素材移到这里" = "Move Selection Here";
+"解散文件夹并保留素材" = "Dissolve Folder and Keep Media";
+"解散文件夹" = "Dissolve Folder";
+"文件夹为空，可从素材右键菜单移入" = "This folder is empty. Right-click media to move it here.";
+"点击选择，或把视频、图片、音频、HTML 动效拖到这里" = "Click to choose or drop videos, images, audio or HTML animations here";
+"AI 动效" = "AI Animations";
+"AI 图片" = "AI Images";
+"AI 音频" = "AI Audio";
+"AI 视频" = "AI Videos";
+"有 %ld 段录制在时间线上，确认移除？" = "Remove %ld recording clips from the timeline?";
+"录制和对应片段会一起移除。其他素材只从素材箱移除，时间线上的片段会保留。⌘Z 可撤销。" = "The recordings and their clips will be removed. Other media stays on the timeline. Press ⌘Z to undo.";
+"时间线正在使用其中 %ld 项素材" = "The timeline uses %ld selected items";
+"只从素材箱移除，时间线上的片段和原文件都会保留。⌘Z 可撤销。" = "The clips and original files will stay in place. Press ⌘Z to undo.";
+"仅从素材箱移除" = "Remove from Bin Only";
+"预览了剪辑后的口播" = "Previewed the edited speech";
+"正在预览剪辑后的口播" = "Previewing the edited speech";
+"已准备 %@" = "%@ ready";
+"不到 1%" = "less than 1%";
+"本次按常规导出" = "Standard export";
+"正在准备画面" = "Preparing video";
+"导出缓存" = "Export Cache";
+"关闭项目后保留，删除项目时清理" = "Kept until the project is deleted or space is needed";
+"缓存上限" = "Cache limit";
+"自动模式下，所有项目按需共用最多 %@ 的缓存。空间紧张时优先清理较久未用的缓存，为导出留出空间。" = "In Auto, all projects share up to %@ of cache as needed. When space runs low, the least recently used cache is cleared first to leave room for export.";
+"空间不足，已暂停预渲染" = "Low disk space. Pre-rendering paused";
+"所有项目共用" = "Shared by all projects";
+"所有项目共用，已用 %@" = "Shared by all projects, %@ used";
+"清空缓存" = "Clear Cache";
+"正在清理" = "Clearing…";
+"暂时无法管理缓存" = "Cache temporarily unavailable";
+"后台预渲染" = "Background pre-rendering";
+"接通电源后，DogSC 会在编辑间隙和播放流畅时准备画面。拖动或录制时会暂停，导出时自动补齐剩余部分。" = "On AC power, DogSC prepares video between edits and during smooth playback. It pauses when you drag or record. Export fills in any missing sections.";
+"导出偏好" = "Export Preferences";
+"关闭导出偏好" = "Close Export Preferences";
+"导出设置已变化，请重新打开导出偏好。" = "Export settings changed. Reopen Export Preferences and try again.";
+"提前准备导出" = "Get Ready to Export";
+"在这里选好画质和编码，管理后台预渲染。外圈显示准备进度，常用设置可以存为新项目默认。" = "Choose a quality and codec, manage background pre-rendering, and save defaults for new projects. The ring shows progress.";
+"点这里管理后台预渲染，也能记住常用的画质和编码。" = "Manage background pre-rendering and save your preferred quality and codec here.";
+"导出时会沿用项目设置。确认文件名和保存位置就能导出，无需等待预渲染完成。" = "Confirm the name and location to export with this project’s settings. You can export before pre-rendering finishes.";
+"套用默认" = "Use Defaults";
+"已是新项目默认" = "Using new project defaults";
+"设为新项目默认" = "Set as defaults for new projects";
+"仅用于以后新录制的项目，其他已有项目保持原设置。" = "Applies to future recordings. Other existing projects keep their settings.";
+"旧版帧率仅用于本项目" = "Legacy frame rate for this project only";
+"不足 10 秒，按常规导出" = "Standard export for videos under 10s";
+"已关闭，保留已有缓存" = "Off · Existing cache kept";
+"已准备 100% 的画面" = "100% of video ready";
+"成片已就绪" = "Movie ready";
+"正在准备成片" = "Preparing final movie";
+"应用后可直接保存成片" = "Apply to save the finished movie directly";
+"画面已准备 %@" = "Video %@ ready";
+"应用后可复用 %@" = "%@ reusable with these settings";
+"这组参数暂无缓存" = "No cached video for these settings";
+"正在检查缓存…" = "Checking cache…";
+"正在导出" = "Exporting";
+"等待空闲" = "Waiting for idle time";
+"等待系统空闲" = "Waiting for system resources";
+"预览优先" = "Playback takes priority";
+
+/* Timeline */
+"保留主轨片段，在相同时间创建静音副本" = "Keep the original in place and add a muted copy at the same time";
+"全览" = "Overview";
+"复制到画面叠加" = "Copy to Overlay";
+"当前缩放 %@ 倍" = "Current zoom %@×";
+"拖动中间平移，拖动两端缩放，双击全览，按住 ⌥ 拖动定位播放头" = "Drag the center to pan or either edge to zoom. Double-click to fit. Option-drag to scrub.";
+"添加到时间线" = "Add to Timeline";
+"添加到音轨" = "Add to Audio Track";
+"运镜与效果" = "Motion & Effects";
+"重做（⇧⌘Z）" = "Redo (⇧⌘Z)";

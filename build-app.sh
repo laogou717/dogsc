@@ -5,6 +5,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 project_root="$PWD"
 app_output="$project_root/.build/local/DogSC Dev.app"
+replace_running_dev=0
+if [[ $# -eq 1 && "${1:-}" == --replace-running-dev ]]; then
+  replace_running_dev=1
+elif [[ $# -ne 0 ]]; then
+  echo "Usage: bash build-app.sh [--replace-running-dev]" >&2
+  exit 2
+fi
 signing_identity="${DOGSC_SIGNING_IDENTITY:-}"
 
 if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
@@ -24,11 +31,26 @@ if ! security find-identity -v -p codesigning | grep -F "$signing_identity" >/de
   echo "The specified signing identity is not available in your keychain." >&2
   exit 1
 fi
-if [[ -e "$app_output" ]] && pgrep -x DogSC >/dev/null; then
-  echo "Save your work and quit DogSC before replacing an existing development app." >&2
-  exit 1
-fi
+# Keep the default quit-first policy. An explicit refresh can only replace
+# this checkout's known development bundle, never a different app or symlink.
+check_dev_replacement() {
+  if [[ -L "$app_output" ]]; then
+    echo "Refusing to replace a symbolic link at $app_output." >&2
+    exit 1
+  fi
+  [[ -e "$app_output" ]] || return 0
+  if [[ "$replace_running_dev" == 1 ]]; then
+    if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app_output/Contents/Info.plist")" != cn.laogou.dogsc.dev ]]; then
+      echo "Expected an existing DogSC Dev bundle at $app_output." >&2
+      exit 1
+    fi
+  elif pgrep -x DogSC >/dev/null; then
+    echo "Save your work and quit DogSC before replacing an existing development app." >&2
+    exit 1
+  fi
+}
 
+check_dev_replacement
 swift build -c release --product DogSC
 swift build -c release --product dogsc-mcp
 binary_dir="$(swift build -c release --show-bin-path)"
@@ -92,11 +114,8 @@ grep -F 'flags=0x10000(runtime)' <<< "$signature_details" >/dev/null
 [[ "$(lipo -archs "$app/Contents/MacOS/DogSC")" = arm64 ]]
 otool -l "$app/Contents/MacOS/DogSC" | grep -F '@executable_path/../Frameworks' >/dev/null
 
-# Check again after the build; never remove a bundle used by a running app.
-if [[ -e "$app_output" ]] && pgrep -x DogSC >/dev/null; then
-  echo "DogSC is running. Quit it and run this command again to install the new build." >&2
-  exit 1
-fi
+# Recheck after compilation and signing in case the destination changed.
+check_dev_replacement
 mkdir -p "$(dirname "$app_output")"
 if [[ -e "$app_output" ]]; then
   mv "$app_output" "$staging_dir/previous.app"
@@ -108,3 +127,6 @@ if ! mv "$app" "$app_output"; then
   exit 1
 fi
 printf 'Built: %s\n' "$app_output"
+if [[ "$replace_running_dev" == 1 ]] && pgrep -x DogSC >/dev/null; then
+  echo "Reopen DogSC Dev to load the new build."
+fi

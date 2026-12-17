@@ -730,6 +730,7 @@ public enum FrameSceneEvaluator {
         screenMotionTrack: ScreenMotionTrack? = nil,
         cameraMotionTrack: CameraMotionTrack? = nil,
         stickerTrack: StickerTransitionTrack? = nil,
+        overlayIndex: OverlayPlaybackIndex? = nil,
         cameraTimeline: TimelineMediaPlan? = nil,
         recordingSourceID: UUID? = nil,
         geometrySourceAspectRatio: Double? = nil,
@@ -755,6 +756,7 @@ public enum FrameSceneEvaluator {
             screenMotionTrack: screenMotionTrack,
             cameraMotionTrack: cameraMotionTrack,
             stickerTrack: stickerTrack,
+            overlayIndex: overlayIndex,
             cameraTimeline: cameraTimeline,
             recordingSourceID: recordingSourceID,
             geometrySourceAspectRatio: geometrySourceAspectRatio,
@@ -784,6 +786,7 @@ public enum FrameSceneEvaluator {
         screenMotionTrack: ScreenMotionTrack? = nil,
         cameraMotionTrack: CameraMotionTrack? = nil,
         stickerTrack: StickerTransitionTrack? = nil,
+        overlayIndex: OverlayPlaybackIndex? = nil,
         cameraTimeline: TimelineMediaPlan? = nil,
         recordingSourceID: UUID? = nil,
         geometrySourceAspectRatio: Double? = nil,
@@ -922,9 +925,7 @@ public enum FrameSceneEvaluator {
         // The opening roster must remain stable for its whole duration. Using
         // the current frame's active clips made every earlier element change
         // delay and duration when a sticker or camera appeared mid-opening.
-        let hasOpeningSticker = project.timeline.stickerClips.contains {
-            $0.timing.startTime <= 0.000_1 && $0.timing.endTime > 0.000_1
-        }
+        let hasOpeningSticker = resolvedStickerTrack.hasOpeningSticker
         // A camera size measured on another recording's segment says nothing
         // about the opening, so it only counts for the opening's own source.
         let hasOpeningCamera = (openingDeclaresCamera
@@ -1041,7 +1042,10 @@ public enum FrameSceneEvaluator {
         func animationTime(_ clip: AnimationClip) -> TimeInterval {
             clip.cameraSlot?.isValid == true ? hostTime : sampleTime
         }
-        let activeAnimations = project.timeline.animationClips
+        // Indices are optional for export, paused authoring and older callers.
+        // Reject a stale snapshot even if an edit kept the same clip count.
+        let lookup = overlayIndex?.matches(project.timeline) == true ? overlayIndex : nil
+        let activeAnimations = (lookup?.candidateAnimations(sampleTime, host: hostTime) ?? project.timeline.animationClips)
             .filter { $0.opacity > 0 && $0.timing.contains(animationTime($0)) }
             .sorted(by: MotionCameraSlot.layerOrder)
         var animations = activeAnimations.map { FrameAnimationScene(clip: $0, at: animationTime($0)) }
@@ -1057,7 +1061,7 @@ public enum FrameSceneEvaluator {
         func videoTime(_ clip: VideoClip) -> TimeInterval {
             hostTime != sampleTime && controlsCamera(clip) ? hostTime : sampleTime
         }
-        let activeVideos = project.timeline.videoClips
+        let activeVideos = (lookup?.candidateVideos(sampleTime, host: hostTime) ?? project.timeline.videoClips)
             .filter { project.timeline.presentsVideo($0, at: videoTime($0)) }
             .sorted(by: VideoClip.layerOrder)
         let host = MotionCameraSlot.Host.visible(video: activeVideos.last(where: controlsCamera),
@@ -1258,27 +1262,29 @@ public enum FrameSceneEvaluator {
         let subtitle: FrameSubtitleScene? = {
             let cues = project.timeline.subtitleCues
             guard !cues.isEmpty else { return nil }
+            let cueTime = SubtitleCue.lookupTime(at: sampleTime)
             let matched: SubtitleCue?
             if project.timeline.subtitleCuesAreSorted {
                 // O(log N) binary search with zero linear fallback on silent gap frames.
                 var lo = 0, hi = cues.count
                 while lo < hi {
                     let mid = (lo + hi) / 2
-                    if cues[mid].timing.endTime <= sampleTime {
+                    if cues[mid].timing.endTime <= cueTime {
                         lo = mid + 1
                     } else {
                         hi = mid
                     }
                 }
-                if lo < cues.count, cues[lo].timing.contains(sampleTime), !cues[lo].text.isEmpty {
+                if lo < cues.count, cues[lo].timing.contains(cueTime), !cues[lo].text.isEmpty {
                     matched = cues[lo]
-                } else if lo > 0, cues[lo - 1].timing.contains(sampleTime), !cues[lo - 1].text.isEmpty {
+                } else if lo > 0, cues[lo - 1].timing.contains(cueTime), !cues[lo - 1].text.isEmpty {
                     matched = cues[lo - 1]
                 } else {
                     matched = nil
                 }
             } else {
-                matched = cues.first { $0.timing.contains(sampleTime) && !$0.text.isEmpty }
+                let overlapping = lookup?.overlappingCues(at: cueTime) ?? cues
+                matched = overlapping.first { $0.timing.contains(cueTime) && !$0.text.isEmpty }
             }
             return matched.map {
                 FrameSubtitleScene(
