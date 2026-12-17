@@ -37,6 +37,18 @@ struct RecorderFramingLabel: Equatable {
 struct RecorderFramingLabelView: View {
     let label: RecorderFramingLabel
 
+    // Match the monospaced numerals in the SwiftUI row. Each side of the
+    // optional spacer contributes its own gap, even when it is zero wide.
+    var panelWidth: CGFloat {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        func width(_ text: String) -> CGFloat {
+            ceil((text as NSString).size(withAttributes: [.font: font]).width)
+        }
+        let fixed = CGFloat(2 * 12 + 16 + 11) + (label.selected ? 4 : 2) * 8
+        let text = width(label.title) + (label.selected ? width(label.action) : 0)
+        return min(296, fixed + text + 6)
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             RecorderModeGlyph(mode: label.mode.captureSource, size: 16)
@@ -153,13 +165,7 @@ struct RecorderFramingTag: NSViewRepresentable {
                 dismiss()
                 return
             }
-            let titleWidth = (label.title as NSString).size(
-                withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]
-            ).width
-            let actionWidth = (label.action as NSString).size(
-                withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]
-            ).width
-            let width = min(296, ceil(titleWidth) + (label.selected ? 82 + ceil(actionWidth) : 72))
+            let width = RecorderFramingLabelView(label: label).panelWidth
             let frame = RecorderFramingTag.frame(for: width, owner: owner.frame, visible: screen.visibleFrame)
             let child = panel ?? NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                                          backing: .buffered, defer: false)
