@@ -85,12 +85,45 @@ final class EditorCropSession {
     var isPreviewing = false
     var followsCrop = false
 
+    // A stroke can be undone without abandoning the rest of this crop
+    // session. In particular an inherited rectangle must remain inherited.
+    struct Stroke {
+        let origin: NormalizedCrop
+        let inherited: Bool
+        var cancelled = false
+    }
+    private(set) var stroke: Stroke?
+
+    func startStroke(in store: EditorStore) {
+        guard stroke == nil, store.cropPresentation.isActive else { return }
+        let inherited = isSegmentOnly && segmentID.flatMap {
+            store.previewProject.timeline.recordingSegment(id: $0)?.crop
+        } == nil
+        stroke = .init(origin: crop(in: store).clamped(), inherited: inherited)
+    }
+
+    func finishStroke() { stroke = nil }
+
+    @discardableResult
+    func cancelStroke(in store: EditorStore) -> Bool {
+        guard let stroke else { return false }
+        guard !stroke.cancelled else { return true }
+        self.stroke?.cancelled = true
+        if stroke.inherited, let segmentID {
+            store.updateInteraction { $0.setSegmentCrop(nil, forSegmentID: segmentID) }
+        } else {
+            update(stroke.origin, in: store)
+        }
+        return true
+    }
+
     var offersChoice: Bool { segmentID != nil && occurrences > 1 }
     var canFollow: Bool { !offersChoice || !isSegmentOnly }
 
     func begin(target: ResolvedRecordingSegment, segments: [ResolvedRecordingSegment],
                in project: RecorderProject, sourceSize: CGSize, primarySize: CGSize) {
         self.sourceSize = sourceSize
+        stroke = nil
         sourceID = target.media == nil ? target.sourceID : nil
         segmentID = target.id
         segmentNumber = (segments.firstIndex(where: { $0.id == target.id }) ?? 0) + 1
@@ -176,7 +209,14 @@ final class EditorCropSession {
            let segment = store.previewProject.timeline.recordingSegment(id: segmentID) {
             return store.previewProject.resolvedCrop(for: segment)
         }
-        return sourceID.flatMap { store.previewProject.source($0)?.crop } ?? .full
+        return sourceCrop(in: store.previewProject)
+    }
+
+    /// The original screen's crop lives on the canvas, even for an older
+    /// package created before recording sources had their own manifest.
+    private func sourceCrop(in project: RecorderProject) -> NormalizedCrop {
+        if sourceID == RecordingSource.primaryID { return project.canvas.crop }
+        return sourceID.flatMap { project.source($0)?.crop } ?? .full
     }
 
     func update(_ crop: NormalizedCrop, in store: EditorStore) {
@@ -197,7 +237,7 @@ final class EditorCropSession {
     func setSegmentOnly(_ value: Bool, in store: EditorStore) {
         guard offersChoice, let segmentID, isSegmentOnly != value else { return }
         let draft = crop(in: store)
-        let committed = sourceID.flatMap { store.project.source($0)?.crop } ?? .full
+        let committed = sourceCrop(in: store.project)
         isSegmentOnly = value
         store.updateInteraction { project in
             if value {
@@ -213,6 +253,30 @@ final class EditorCropSession {
 
 /// Pure crop geometry in normalized source space (origin top-left).
 enum EditorCropGeometry {
+    /// Anchor a fresh rectangle at the press, in any direction. Measure both
+    /// ends in source space so the monitor's scale never changes the crop.
+    static func drawn(from start: CGPoint, to end: CGPoint, in bounds: CGSize,
+                      source: CGSize, ratio: Double?) -> NormalizedCrop {
+        func unit(_ n: CGFloat, _ limit: CGFloat) -> Double { min(max(n / max(1, limit), 0), 1) }
+        let x = unit(start.x, bounds.width), y = unit(start.y, bounds.height)
+        let dx = unit(end.x, bounds.width) - x, dy = unit(end.y, bounds.height) - y
+        var width = max(minimumFraction(for: source.width), abs(dx))
+        var height = max(minimumFraction(for: source.height), abs(dy))
+        if let ratio, ratio.isFinite, ratio > 0 {
+            let room = min(dx < 0 ? x : 1 - x, (dy < 0 ? y : 1 - y) * ratio)
+            // At a source edge shift the minimum box inward instead of
+            // allowing one side of a constrained rectangle to collapse.
+            let minimum = max(minimumFraction(for: source.width), minimumFraction(for: source.height) * ratio)
+            width = min(1, ratio, max(minimum, min(max(width, height * ratio), room)))
+            height = width / ratio
+        }
+        let crop = NormalizedCrop(
+            x: min(max(dx < 0 ? x - width : x, 0), 1 - width),
+            y: min(max(dy < 0 ? y - height : y, 0), 1 - height),
+            width: width, height: height)
+        return ratio == nil ? aligned(crop, source: source) : crop.clamped()
+    }
+
     /// The largest rectangle of `ratio` inside the source, centred on the
     /// current crop's centre and kept within the source.
     static func fitted(ratio: Double, around crop: NormalizedCrop) -> NormalizedCrop {

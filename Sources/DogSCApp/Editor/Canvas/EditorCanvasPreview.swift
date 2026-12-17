@@ -188,7 +188,7 @@ struct CanvasPreview: View {
     @State var gapGuides: (CanvasOverlayAlignment.Axis, CanvasOverlayAlignment.Axis)?
     @State var canvasSnapGuideX: Double?
     @State var canvasSnapGuideY: Double?
-    @State var cropDragOrigin: NormalizedCrop?
+    @GestureState var cropPointerActive = false
     @State var overlayDragOrigin: NormalizedPoint?
     @State var overlayDragSelection: EditorSelection?
     @State var overlayPressPreviousSelection: EditorSelection?
@@ -1008,13 +1008,17 @@ struct EditorCanvasRestingCover: View {
 /// they read on light and dark footage alike.
 struct CropHandleGlyph: View {
     let handle: CropHandle
+    let selection: CGSize
     @State private var hovered = false
 
     var body: some View {
         Canvas { context, size in
             let c = CGPoint(x: size.width / 2, y: size.height / 2)
-            let arm: CGFloat = hovered ? 12 : 10
-            let bar: CGFloat = hovered ? 9 : 7
+            let arm = min(hovered ? 12 : 10, min(selection.width, selection.height) * 0.27)
+            let horizontal = handle == .top || handle == .bottom
+            let edge = horizontal ? selection.width : selection.height
+            let bar = min(hovered ? 9 : 7, (edge - 2 * arm) * 0.24)
+            if bar < 4, horizontal || handle == .left || handle == .right { return }
             var path = Path()
             switch handle {
             case .topLeft:

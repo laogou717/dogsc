@@ -262,9 +262,13 @@ extension EditorView {
             if !event.isARepeat { playbackController.noteEditorInput() }
             if handleMonitorKey(event) { return nil }
             if event.keyCode == 53, isCropping {
-                discardCrop()
+                if !event.isARepeat, !editorStore.cropSession.cancelStroke(in: editorStore) {
+                    discardCrop()
+                }
                 return nil
             }
+            if isCropping, editorStore.cropSession.stroke != nil,
+               [36, 49, 76, 123, 124, 125, 126].contains(event.keyCode) { return nil }
             if event.keyCode == 36 || event.keyCode == 76, isCropping, !event.isARepeat,
                !((NSApplication.shared.keyWindow?.firstResponder as? NSTextView)?.isEditable ?? false) {
                 confirmCrop()

@@ -21,10 +21,25 @@ extension CanvasPreview {
             width: CGFloat(crop.width) * sourceSize.width,
             height: CGFloat(crop.height) * sourceSize.height
         )
-        let isDragging = cropDragOrigin != nil
-        let showGrid = editorStore.cropSession.showsGrid
+        let isDragging = cropPointerActive
+        let showGrid = editorStore.cropSession.showsGrid && min(selectionRect.width, selectionRect.height) > 36
         return ZStack(alignment: .topLeading) {
             cropDimming(sourceOrigin: sourceOrigin, sourceSize: sourceSize, selection: selectionRect)
+
+            // The source, including the dimmed area outside the selection,
+            // stays in one coordinate space even as the selection moves.
+            Color.clear
+                .frame(width: sourceSize.width, height: sourceSize.height)
+                .contentShape(Rectangle())
+                .gesture(dragCrop(distance: 3) { _, value in
+                    EditorCropGeometry.drawn(from: CGPoint(x: value.startLocation.x - sourceOrigin.x, y: value.startLocation.y - sourceOrigin.y),
+                        to: CGPoint(x: value.location.x - sourceOrigin.x, y: value.location.y - sourceOrigin.y),
+                        in: sourceSize, source: sourcePixelSize,
+                        ratio: editorStore.cropSession.aspect.normalizedRatio(source: sourcePixelSize))
+                })
+                .editorCursor(.crosshair)
+                .position(x: canvasSize.width / 2, y: canvasSize.height / 2)
+                .accessibilityHidden(true)
 
             Rectangle()
                 .fill(Color.clear)
@@ -63,6 +78,11 @@ extension CanvasPreview {
             }
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
+        .coordinateSpace(name: "crop.source")
+        .onChange(of: cropPointerActive) { _, active in
+            if !active { editorStore.cropSession.finishStroke() }
+        }
+        .onDisappear { editorStore.cropSession.finishStroke() }
     }
 
     func cropSourceProject() -> RecorderProject {
@@ -131,9 +151,13 @@ extension CanvasPreview {
         sourceSize: CGSize
     ) -> some View {
         let position = cropHandlePosition(handle, in: rect)
-        return CropHandleGlyph(handle: handle)
+        let hit = max(4, min(30, min(rect.width, rect.height) * 0.64))
+        let horizontal = handle == .top || handle == .bottom
+        let vertical = handle == .left || handle == .right
+        return CropHandleGlyph(handle: handle, selection: rect.size)
             .shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5)
-            .frame(width: 30, height: 30)
+            .frame(width: horizontal ? max(1, rect.width - hit) : hit,
+                   height: vertical ? max(1, rect.height - hit) : hit)
             .contentShape(Rectangle())
             .editorCursor(cropCursor(for: handle))
             .position(position)
@@ -163,7 +187,8 @@ extension CanvasPreview {
     }
 
     func cropMoveGesture(sourceSize: CGSize) -> some Gesture {
-        dragCrop { origin, translation in
+        dragCrop { origin, value in
+            let translation = value.translation
             let w = max(sourcePixelSize.width, 1), h = max(sourcePixelSize.height, 1)
             let dx = (translation.width * w / max(sourceSize.width, 1)).rounded() / w
             let dy = (translation.height * h / max(sourceSize.height, 1)).rounded() / h
@@ -175,26 +200,30 @@ extension CanvasPreview {
     }
 
     func cropResizeGesture(handle: CropHandle, sourceSize: CGSize) -> some Gesture {
-        dragCrop { origin, translation in
+        dragCrop { origin, value in
             resizedCrop(origin, handle: handle,
-                        dx: translation.width / max(sourceSize.width, 1),
-                        dy: translation.height / max(sourceSize.height, 1))
+                        dx: value.translation.width / max(sourceSize.width, 1),
+                        dy: value.translation.height / max(sourceSize.height, 1))
         }
     }
 
-    private func dragCrop(_ resolve: @escaping (NormalizedCrop, CGSize) -> NormalizedCrop) -> some Gesture {
-        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+    private func dragCrop(distance: CGFloat = 1,
+                          _ resolve: @escaping (NormalizedCrop, DragGesture.Value) -> NormalizedCrop) -> some Gesture {
+        let session = editorStore.cropSession
+        return DragGesture(minimumDistance: distance, coordinateSpace: .named("crop.source"))
+            .updating($cropPointerActive) { _, active, _ in active = true }
             .onChanged { value in
-                if cropDragOrigin == nil { cropDragOrigin = cropDraft.clamped() }
-                guard let origin = cropDragOrigin else { return }
+                session.startStroke(in: editorStore)
+                guard session.stroke?.cancelled == false else { return }
                 EditorDragFrameCoalescer.shared.submit {
-                    cropDraft = resolve(origin, value.translation)
+                    guard let stroke = session.stroke, !stroke.cancelled else { return }
+                    cropDraft = resolve(stroke.origin, value)
                 }
             }
             .onEnded { value in
                 EditorDragFrameCoalescer.shared.flush()
-                if let origin = cropDragOrigin { cropDraft = resolve(origin, value.translation) }
-                cropDragOrigin = nil
+                if let stroke = session.stroke, !stroke.cancelled { cropDraft = resolve(stroke.origin, value) }
+                session.finishStroke()
             }
     }
 
