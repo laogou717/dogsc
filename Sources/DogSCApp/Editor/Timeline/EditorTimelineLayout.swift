@@ -96,7 +96,7 @@ extension EditorTimelineView {
             } label: {
                 TimelineGlyph(kind: .undo, size: 16).frame(width: 28, height: 28)
             }
-            .disabled(!canUndo)
+            .disabled(history?.canUndo == false)
             .help(appLocalized("撤销（⌘Z）"))
             .accessibilityLabel(appLocalized("撤销"))
             .accessibilityIdentifier("editor.timeline.undo")
@@ -107,7 +107,7 @@ extension EditorTimelineView {
             } label: {
                 TimelineGlyph(kind: .redo, size: 16).frame(width: 28, height: 28)
             }
-            .disabled(!canRedo)
+            .disabled(history?.canRedo == false)
             .help(appLocalized("重做（⇧⌘Z）"))
             .accessibilityLabel(appLocalized("重做"))
             .accessibilityIdentifier("editor.timeline.redo")

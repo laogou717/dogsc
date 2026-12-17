@@ -27,7 +27,9 @@ extension EditorTimelineView {
         return min(max((available - 12) / max(1, natural - 12), 0.8), 1.32)
     }
 
-    /// Height of all tracks at scale 1.
+    /// The monitor and ruler follow explicit track visibility, not the number
+    /// of clips that happen to overlap at a given edit. Packed rows still
+    /// contribute to timelineCanvasHeight and remain vertically scrollable.
     var naturalTracksHeight: CGFloat {
         // Lane rows only change when the overlay clips do (cached), so the
         // cheap identity of the clip cache plus visibility is a sound key.
@@ -43,7 +45,7 @@ extension EditorTimelineView {
                 + (showsCameraSyncTimeline ? 62 : 0)
                 + (showsScreenMotionTimeline ? baseMotionHeight : 0)
                 + (showsCameraMotionTimeline ? baseMotionHeight : 0)
-                + (upperLanes + lowerLanes).reduce(0) { $0 + baseLaneHeight($1) }
+                + (upperLanes + lowerLanes).reduce(0) { $0 + TimelineRowMetrics.pitch(for: $1) }
         }
     }
 

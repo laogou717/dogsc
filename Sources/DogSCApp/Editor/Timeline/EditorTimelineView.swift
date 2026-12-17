@@ -722,8 +722,7 @@ struct EditorTimelineView: View {
     let onPreferredHeightChange: (CGFloat, Bool) -> Void
     let isLayoutTransitioning: Bool
     @Binding var visibleTracks: EditorTimelineTrackVisibility
-    let canUndo: Bool
-    let canRedo: Bool
+    let history: EditorHistoryAvailability?
     var selectedPrimarySegmentIDs: Set<UUID> {
         get { editorStore.selectedPrimarySegmentIDs }
         nonmutating set { editorStore.selectedPrimarySegmentIDs = newValue }
@@ -917,8 +916,7 @@ struct EditorTimelineView: View {
         panelHeight: CGFloat = 320,
         layout: EditorWorkspaceLayout = EditorWorkspaceLayout(size: CGSize(width: 1510, height: 980)),
         visibleTracks: Binding<EditorTimelineTrackVisibility>,
-        canUndo: Bool = true,
-        canRedo: Bool = true,
+        history: EditorHistoryAvailability? = nil,
         clipClipboard: EditorClipClipboard = .shared,
         onError: @escaping (String) -> Void,
         isLayoutTransitioning: Bool = false,
@@ -938,8 +936,7 @@ struct EditorTimelineView: View {
         self.layout = layout
         self.onPreferredHeightChange = onPreferredHeightChange
         _visibleTracks = visibleTracks
-        self.canUndo = canUndo
-        self.canRedo = canRedo
+        self.history = history
         self.clipClipboard = clipClipboard
         self.onError = onError
         let zoom = AppPreferences.timelineZoom(for: editorStore.project)

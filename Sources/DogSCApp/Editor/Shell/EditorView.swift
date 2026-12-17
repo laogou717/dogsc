@@ -14,6 +14,14 @@ final class EditorInspectorRoute {
     var page: EditorSettingsPage?
 }
 
+/// The history buttons can change without rebuilding the monitor, inspector
+/// or the scroll document. Their model belongs to this editor's undo manager.
+@MainActor @Observable
+final class EditorHistoryAvailability {
+    var canUndo = false
+    var canRedo = false
+}
+
 struct EditorView: View {
     let context: EditorSessionContext
     @ObservedObject var hostActions: EditorHostActions
@@ -37,8 +45,7 @@ struct EditorView: View {
     @State var exportScope: EditorExportScope = .fullProject
     @State var showsShortcutCheatsheet = false
     /// UndoManager's flags are not observable; mirror them from its notices.
-    @State var canUndo = false
-    @State var canRedo = false
+    @State var history = EditorHistoryAvailability()
     /// A short "Undo: Adjust Zoom" chip, so ⌘Z is never a silent jump.
     @State var undoToast: EditorUndoToast?
     @State var showsScenePresetPopover = false
@@ -526,7 +533,10 @@ struct EditorView: View {
             guard (note.object as? UndoManager) === undoManager else { return }
             DispatchQueue.main.async { refreshUndoAvailability() }
         }
-        .onChange(of: editorStore.revision) { _, _ in refreshUndoAvailability() }
+        .background {
+            Color.clear.frame(width: 0, height: 0)
+                .onChange(of: editorStore.revision) { _, _ in refreshUndoAvailability() }
+        }
         .onDisappear { handleEditorDisappear() }
     }
 

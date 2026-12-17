@@ -147,7 +147,7 @@ extension EditorView {
                             HStack(spacing: 10) {
                                 AppLineIcon(kind: .check, size: 14).foregroundStyle(EditorTheme.accent)
                                 Text(message).font(.appUI(size: 12)).lineLimit(2)
-                                if stylePresetAppliedRevision == editorStore.revision, canUndo {
+                                if stylePresetAppliedRevision == editorStore.revision, history.canUndo {
                                     Button("撤销") { undoManager?.undo(); stylePresetAppliedNotice = nil }.buttonStyle(.editorGhost)
                                 }
                                 Button { stylePresetAppliedNotice = nil } label: {
@@ -195,8 +195,8 @@ extension EditorView {
     func refreshUndoAvailability() {
         let undo = undoManager?.canUndo == true || editorStore.hasPendingAgentUndoChanges
         let redo = undoManager?.canRedo == true
-        if canUndo != undo { canUndo = undo }
-        if canRedo != redo { canRedo = redo }
+        if history.canUndo != undo { history.canUndo = undo }
+        if history.canRedo != redo { history.canRedo = redo }
     }
 
     func presentUndoToast(redo: Bool, actionName: String) {
@@ -802,8 +802,7 @@ extension EditorView {
         let height: CGFloat
         let layout: EditorWorkspaceLayout
         let tracks: EditorTimelineTrackVisibility
-        let canUndo: Bool
-        let canRedo: Bool
+        let history: ObjectIdentifier
         let resizing: Bool
     }
 
@@ -812,7 +811,7 @@ extension EditorView {
             session: context.id, store: ObjectIdentifier(editorStore), media: ObjectIdentifier(mediaSession),
             playback: ObjectIdentifier(playbackController), cameraSync: isCameraSyncEditing && selectedInspector == .camera,
             deactivation: windowDeactivationRevision, height: panelHeight, layout: layout,
-            tracks: timelineTrackVisibility, canUndo: canUndo, canRedo: canRedo, resizing: isWorkspaceReflowing || isWindowResizing
+            tracks: timelineTrackVisibility, history: ObjectIdentifier(history), resizing: isWorkspaceReflowing || isWindowResizing
         )
         return EditorTimelineCell(key: inputs) {
             EditorTimelineView(
@@ -825,7 +824,7 @@ extension EditorView {
                 panelHeight: panelHeight,
                 layout: layout,
                 visibleTracks: timelineTrackVisibilityBinding,
-                canUndo: inputs.canUndo, canRedo: inputs.canRedo,
+                history: history,
                 onError: hostActions.reportError,
                 isLayoutTransitioning: inputs.resizing,
                 onPreferredHeightChange: updatePreferredTimelineHeight
