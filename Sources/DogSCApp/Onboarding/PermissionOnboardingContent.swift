@@ -270,6 +270,9 @@ struct RequiredRecordingPermissionView: View {
 
     private var note: String {
         guard nextPermission != nil else { return appLocalized("两项权限已就绪。接下来选择录制范围。") }
+        if presentation.settingsUnavailable {
+            return appLocalized("未能打开系统设置。请前往「隐私与安全性」手动开启权限。")
+        }
         if let active = presentation.lastSettings, !active.isGranted(in: model) {
             return String(format: appLocalized("请在「%@」中打开 %@ 的开关。若系统要求重启，请退出后重新打开。"),
                           active.settingsListName, AppIdentity.displayName)
@@ -293,7 +296,7 @@ struct RequiredRecordingPermissionView: View {
         focusedPermission = nil
         NSApp.keyWindow?.makeFirstResponder(nil)
         if let onOpenSettings { onOpenSettings(permission) }
-        else { model.openRequiredPermissionSettings(permission) }
+        else { presentation.settingsUnavailable = !model.openRequiredPermissionSettings(permission) }
     }
 
     private func permissionRow(_ permission: RequiredRecordingPermissionKind) -> some View {
@@ -326,7 +329,7 @@ struct RequiredRecordingPermissionView: View {
                 }
                 .buttonStyle(PermissionActionButtonStyle(focused: focusedPermission == permission))
                 .focused($focusedPermission, equals: permission).focusEffectDisabled()
-                .accessibilityLabel("打开\(permission.title)设置")
+                .accessibilityLabel(String(format: appLocalized("打开%@设置"), permission.title))
             }
         }
         .frame(height: 63)

@@ -33,9 +33,26 @@ struct PermissionStripPlacement: Equatable {
     }
 }
 
+/// A password sheet or a trip to Finder can take longer than one poll.
+/// Hide immediately when Settings loses focus, without losing the guide.
+/// Retire it promptly once Settings closes or the user is back in DogSC.
+struct PermissionStripAbsence {
+    private var firstMiss: TimeInterval?
+    private var lastLimit: TimeInterval?
+
+    mutating func expired(at now: TimeInterval, wasVisible: Bool, returned: Bool) -> Bool {
+        let limit: TimeInterval = wasVisible ? (returned ? 1.2 : 60) : 12
+        if limit != lastLimit {
+            firstMiss = now
+            lastLimit = limit
+        }
+        return now - (firstMiss ?? now) >= limit
+    }
+}
+
 @MainActor
 final class PermissionStripModel: ObservableObject {
-    enum Phase { case idle, hint, dragging, retry, waiting }
+    enum Phase { case idle, dragging, retry, waiting }
     @Published var phase = Phase.idle
     @Published var vertical = false
     @Published var ready = false
@@ -125,8 +142,8 @@ final class ApplicationBundleDragView: NSView, NSDraggingSource {
     override func mouseUp(with event: NSEvent) {
         if start != nil {
             strip.held = false
-            strip.phase = .hint
             start = nil
+            strip.reveal()
         }
     }
     override func mouseDragged(with event: NSEvent) {
@@ -183,7 +200,7 @@ struct PermissionDragAssistantView: View {
     private var permission: RequiredRecordingPermissionKind { strip.permission }
     private var message: String {
         switch strip.phase {
-        case .idle, .hint:
+        case .idle:
             return appLocalized(permission == .screenRecording ? "将图标拖入第一个录屏列表" : "将图标拖入辅助功能列表")
         case .dragging: return appLocalized("在应用列表内松手")
         case .waiting: return appLocalized("请确认并打开应用开关")
@@ -238,19 +255,7 @@ struct PermissionDragAssistantView: View {
             .lineLimit(1).minimumScaleFactor(0.8)
             .contentTransition(.opacity)
             if !strip.vertical { Spacer(minLength: 1) }
-            if !strip.ready {
-                Button(action: strip.reveal) {
-                    HStack(spacing: 4) {
-                        AppLineIcon(kind: .folder, size: 13)
-                        if strip.vertical {
-                            Text(appLocalized("在 Finder 显示")).font(.appUI(size: 11.5, weight: .medium))
-                        }
-                    }
-                    .padding(.horizontal, 5).frame(minWidth: 26, minHeight: 26)
-                }.buttonStyle(.editorToolbarPress)
-                .accessibilityLabel(appLocalized("在 Finder 显示"))
-                .help(appLocalized("在 Finder 显示") + " · " + strip.url.path)
-            }
+            if !strip.ready { shortcuts }
             if !strip.vertical { close }
         }
         .padding(.horizontal, strip.vertical ? 7 : 12)
@@ -261,6 +266,39 @@ struct PermissionDragAssistantView: View {
         .clipShape(shape)
         .animation(SpringMotion.fade, value: strip.ready)
         .appControlFocusAppearance()
+    }
+
+    // Opening the next pane is always independent from granting access. A
+    // restart may be needed before the first switch reads back as enabled.
+    private var shortcuts: some View {
+        let layout = strip.vertical ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: 2))
+        return layout {
+            if let other = strip.other {
+                let forward = permission == .screenRecording
+                let action = String(format: appLocalized("打开%@设置"), other.title)
+                Button { strip.onNext?(other) } label: {
+                    HStack(spacing: 2) {
+                        if !forward { AppLineIcon(kind: .chevronLeft, size: 10) }
+                        Text(appLocalized(forward ? "下一项" : "上一项"))
+                        if forward { AppLineIcon(kind: .chevron, size: 10) }
+                    }
+                    .frame(minWidth: 52, minHeight: 23).contentShape(Rectangle())
+                    .foregroundStyle(EditorTheme.secondaryText)
+                }
+                .help(action).accessibilityLabel(action)
+            }
+            Button(action: strip.reveal) {
+                Text(appLocalized("定位 App"))
+                    .frame(minWidth: 52, minHeight: 23).contentShape(Rectangle())
+                    .foregroundStyle(EditorTheme.focus)
+            }
+            .accessibilityLabel(appLocalized("在 Finder 显示"))
+            .help(appLocalized("在 Finder 显示") + " · " + strip.url.path)
+        }
+        .buttonStyle(.editorToolbarPress)
+        .disabled(strip.phase == .dragging)
+        .font(.appUI(size: 11.5, weight: .medium))
+        .fixedSize()
     }
 
     private var close: some View {

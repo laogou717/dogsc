@@ -3769,3 +3769,6 @@
 "缓缓推进" = "Push in";
 "显示鼠标与点击" = "Show pointer and clicks";
 "仍保留指针轨迹，可在剪辑台更改显示方式。" = "Pointer data is kept so you can change its appearance in the editor.";
+"下一项" = "Next";
+"上一项" = "Back";
+"定位 App" = "Find App";

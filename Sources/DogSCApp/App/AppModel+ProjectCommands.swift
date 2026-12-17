@@ -581,11 +581,12 @@ extension AppModel {
         openPrivacySettings(section: "Privacy_Microphone")
     }
 
-    private func openPrivacySettings(section: String) {
+    @discardableResult
+    private func openPrivacySettings(section: String) -> Bool {
         guard let url = URL(
             string: "x-apple.systempreferences:com.apple.preference.security?\(section)"
-        ) else { return }
-        NSWorkspace.shared.open(url)
+        ) else { return false }
+        return NSWorkspace.shared.open(url)
     }
 
     func requestOpenProject(at packageURL: URL) {
@@ -908,18 +909,20 @@ extension AppModel {
         }
     }
 
+    @discardableResult
     func openRequiredPermissionSettings(
         _ permission: RequiredRecordingPermissionKind
-    ) {
-        guard phase == .setup else { return }
+    ) -> Bool {
+        guard phase == .setup else { return false }
         errorMessage = nil
         captureSetup.stopPresentation()
         WindowCoordinator.endCaptureSourceSelection(restoringRecorder: false)
         // This button has one job: open the exact settings page. Calling the
         // TCC request API here as well presents a second native alert over
         // System Settings and leaves two competing authorization paths.
-        openPrivacySettings(section: permission.settingsSection)
+        guard openPrivacySettings(section: permission.settingsSection) else { return false }
         WindowCoordinator.showPermissionDragAssistant(for: permission)
+        return true
     }
 
     func finishRequiredPermissionOnboarding() {

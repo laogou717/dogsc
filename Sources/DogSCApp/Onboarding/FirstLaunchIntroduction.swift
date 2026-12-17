@@ -14,7 +14,10 @@ final class PermissionOnboardingPresentation: ObservableObject {
     @Published var openError: ProjectIssue?
     @Published var showsAccess = false
     @Published var showsSteps = false
-    @Published var lastSettings: RequiredRecordingPermissionKind?
+    @Published var settingsUnavailable = false
+    @Published var lastSettings: RequiredRecordingPermissionKind? {
+        didSet { if settingsUnavailable { settingsUnavailable = false } }
+    }
 }
 
 /// Only the film covers the display. Its last frame matches DogPortrait in

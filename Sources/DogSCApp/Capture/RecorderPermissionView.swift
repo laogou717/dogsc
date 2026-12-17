@@ -294,17 +294,25 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
 
     private func openSettings(_ permission: RequiredRecordingPermissionKind) {
         presentation.lastSettings = permission
+        introduction.cancel()
+        let opened: Bool
+        if model.phase == .setup {
+            opened = model.openRequiredPermissionSettings(permission)
+        } else if isManualPresentation,
+                  let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(permission.settingsSection)") {
+            opened = NSWorkspace.shared.open(url)
+            if opened { showDragAssistant(for: permission) }
+        } else { return }
+        guard opened else {
+            dragAssistant.hide()
+            presentation.showsSteps = false
+            presentation.settingsUnavailable = true
+            bringToFront()
+            return
+        }
         FirstUseTourController.controller(for: .permissions).beginPermissionSettings(
             permission == .screenRecording ? .screen : .accessibility
         )
-        introduction.cancel()
-        if model.phase == .setup {
-            model.openRequiredPermissionSettings(permission)
-        } else if isManualPresentation,
-                  let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(permission.settingsSection)") {
-            NSWorkspace.shared.open(url)
-            showDragAssistant(for: permission)
-        }
     }
 
     /// Once System Settings accepts the dragged app, it may immediately show
@@ -395,7 +403,7 @@ final class PermissionDragAssistantWindowController {
     private var panel: NSPanel?
     private var follow: Task<Void, Never>?
     private var seen = false
-    private var missing = 0
+    private var absence = PermissionStripAbsence()
 
     init(isGranted: @escaping (RequiredRecordingPermissionKind) -> Bool, onReturn: @escaping () -> Void,
          onNext: @escaping (RequiredRecordingPermissionKind) -> Void, onAccepted: @escaping () -> Void) {
@@ -420,7 +428,7 @@ final class PermissionDragAssistantWindowController {
             while !Task.isCancelled {
                 guard self != nil else { return }
                 self?.updatePosition()
-                do { try await Task.sleep(for: .milliseconds(135)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(self?.panel?.isVisible == true ? 135 : 300)) } catch { return }
             }
         }
     }
@@ -442,26 +450,29 @@ final class PermissionDragAssistantWindowController {
         panel?.close()
         panel = nil
         seen = false
-        missing = 0
+        absence = PermissionStripAbsence()
     }
 
     func shutdown() { hide() }
 
     private func updatePosition() {
         guard let strip, !strip.held else { return }
-        guard let settings = Self.systemSettingsApplication(),
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == settings.processIdentifier,
+        let foreground = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let inSettings = foreground == "com.apple.systempreferences"
+        guard inSettings,
               let bounds = Self.systemSettingsWindowFrame(),
               let display = Self.screen(containingMostOf: bounds) else {
             // Hide above authentication sheets or other applications. Never
             // make DogSC key in response to a background permission poll.
             panel?.orderOut(nil)
-            missing += 1
-            if missing >= (seen ? 5 : 48) { hide() }
+            let returned = inSettings || foreground == Bundle.main.bundleIdentifier
+            if absence.expired(at: ProcessInfo.processInfo.systemUptime, wasVisible: seen, returned: returned) {
+                hide()
+            }
             return
         }
         seen = true
-        missing = 0
+        absence = PermissionStripAbsence()
         refresh()
         let dock = PermissionStripPlacement.beside(bounds, in: display.visibleFrame)
         if dock.vertical != strip.vertical { strip.vertical = dock.vertical }
