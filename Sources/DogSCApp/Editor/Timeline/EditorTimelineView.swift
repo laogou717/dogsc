@@ -1359,10 +1359,14 @@ struct EditorTimelineView: View {
         .onReceive(
             NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
         ) { _ in
+            persistTimelineZoomImmediately()
             // A drag released over another app may not produce a SwiftUI drop
             // callback. Losing application focus is nevertheless a terminal
             // drag outcome and must clear the transient source state.
             endPrimarySegmentDrag()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            persistTimelineZoomImmediately()
         }
         .onChange(of: windowDeactivationRevision) { _, _ in
             // EDT-015/016: store-owned drafts were already cancelled at this

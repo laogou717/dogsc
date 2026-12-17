@@ -40,11 +40,26 @@ extension EditorTimelineView {
         let hovered = hoveredZoomID
         let drag = zoomTrackDrag
         let zoomBarHeight = self.zoomBarHeight
+        let window = TimelineLaneWindow(documentWidth: width, viewport: viewport, scale: width / max(0.001, duration))
+        let compact = segments.count >= 12 && recordingDropPreview.gap == nil && primaryReorderDraft == nil
+        let marks = visibleSegments.compactMap { item -> TimelineEffectDrawing.Item? in
+            let segment = item.clip
+            guard compact, segment.id != focused, !group.contains(.zoom(segment.id)),
+                  !isZoomClipEditing(segment.id) else { return nil }
+            let frame = window.frame(start: segment.startTime, duration: segment.endTime - segment.startTime,
+                                     minimum: 14, height: zoomBarHeight)
+            return .init(index: item.index, mark: .zoom(segment, derivedPresentationCache.zoomProfiles[segment.id]),
+                         frame: frame)
+        }
+        let drawn = Set(marks.map(\.index))
         return ZStack(alignment: .leading) {
             timelineLaneSurface(
                 isFocused: selectedCameraSyncAnchorID == nil && editorStore.timelineFocus.zoom != nil
             )
-            ForEach(visibleSegments, id: \.clip.id) { item in
+            if !marks.isEmpty {
+                effectBand(.init(window: window, items: marks), height: zoomBarHeight)
+            }
+            ForEach(visibleSegments.filter { !drawn.contains($0.index) }, id: \.clip.id) { item in
                 let index = item.index
                 let segment = item.clip
                 let placement = TimelineProjectedClip(start: segment.startTime, end: segment.endTime,
@@ -1331,7 +1346,6 @@ extension EditorTimelineView {
         guard let scrollView = timelineScrollView else {
             timelineZoom = newZoom
             settledZoom = newZoom
-            scheduleTimelineZoomPersistence()
             return
         }
         let viewportWidth = TimelineAxis.mediaWidth(scrollView.contentView.bounds.width)
@@ -1366,6 +1380,12 @@ extension EditorTimelineView {
         let shouldProject = document != nil && !isLayoutTransitioning && !hasTransientTimelineGesture
             && !timelineMediaDragActive && !isRestoreCutMode && !showsCameraSyncTimeline
             && !motionGroupFolded && timelineDuration > 0 && !primaryDisplaySegments.isEmpty
+        // Commit the overview, slider, content and cursor in a single frame.
+        if shouldProject {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+        }
+        defer { if shouldProject { CATransaction.commit() } }
         if shouldProject, let document {
             document.startProjection(scene: scaleScene(width: currentWidth)) { width, visible in
                 commitTimelineScale(width: width, visible: visible)
@@ -1387,34 +1407,14 @@ extension EditorTimelineView {
             timelineContentWidth = width
             timelineVisibleDocumentRange = visible
         }
-        scheduleTimelineZoomPersistence()
     }
 
-    /// Timeline scale is workspace layout. Persist after the interaction has
-    /// gone quiet instead of writing UserDefaults on every trackpad sample.
-    func scheduleTimelineZoomPersistence() {
-        zoomControl.persistence?.cancel()
-        let value = timelineZoom
-        let project = editorStore.project
-        zoomControl.persistence = Task { @MainActor in
-            do {
-                try await Task.sleep(for: .milliseconds(300))
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            AppPreferences.rememberTimelineZoom(value, for: project)
-            zoomControl.persistence = nil
-        }
-    }
-
+    /// A defaults notification invalidates all of the editor's preference
+    /// readers. Checkpoint on departure or deactivation, off the scrub path.
     func persistTimelineZoomImmediately() {
-        zoomControl.persistence?.cancel()
-        zoomControl.persistence = nil
-        AppPreferences.rememberTimelineZoom(
-            timelineZoom,
-            for: editorStore.project
-        )
+        let project = editorStore.project
+        guard timelineZoom != AppPreferences.timelineZoom(for: project) else { return }
+        AppPreferences.rememberTimelineZoom(timelineZoom, for: project)
     }
 
     func fallbackTimelineZoomViewportX(

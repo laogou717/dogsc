@@ -117,19 +117,27 @@ final class NativeTimelineDocument: NSView {
         settleTask?.cancel()
         settleTask = nil
         self.projection = nil
-        target = nil
         if !discard, let destination {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
                 context.allowsImplicitAnimation = false
                 commit?(destination.width, lower...upper)
                 install(width: destination.width, offset: destination.offset)
-                if flush { window?.contentView?.layoutSubtreeIfNeeded() }
+                if flush {
+                    window?.contentView?.layoutSubtreeIfNeeded()
+                    // A layout queued before the gesture (e.g. focus loss)
+                    // can clamp a fresh pointer-down to the old scroll limit.
+                    if let clip = enclosingScrollView?.contentView, abs(clip.bounds.minX - destination.offset) > 0.5 {
+                        install(width: destination.width, offset: destination.offset)
+                    }
+                }
+                target = nil
                 // A gesture can finish back at precisely the initial width,
                 // with no bounds notification to reset the native readouts.
                 NotificationCenter.default.post(name: Self.projectionChanged, object: self)
             }
         }
+        target = nil
         commit = nil
         host.alphaValue = 1
         projection.removeFromSuperview()
@@ -312,6 +320,9 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
               !document.isProjecting,
               let host = document.host as? NSHostingView<NativeTimelineHostedContent<Content>> else { return }
         let size = CGSize(width: max(documentWidth, 1), height: max(documentHeight, 1))
+        // During a synchronous zoom commit ignore a layout produced with
+        // the preceding document width. The pending layout has the new one.
+        guard document.projectedOffset == nil || abs(document.mediaWidth - mediaContentWidth) <= 0.5 else { return }
         host.rootView = hostedContent(in: context)
         if document.frame.size != size { document.setFrameSize(size) }
     }

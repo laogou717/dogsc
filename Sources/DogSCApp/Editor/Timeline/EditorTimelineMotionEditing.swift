@@ -37,14 +37,28 @@ extension EditorTimelineView {
             endTime: { $0.timing.endTime },
             retainingIndices: motionRetainedClipIndices(for: track)
         )
+        let window = TimelineLaneWindow(documentWidth: width, viewport: viewport, scale: width / max(0.001, duration))
+        let compact = clips.count >= 12 && recordingDropPreview.gap == nil && primaryReorderDraft == nil
+        let marks = visibleClipIndices.compactMap { i -> TimelineEffectDrawing.Item? in
+            let clip = clips[i]
+            guard compact, !isMotionClipSelected(clip), !isMotionClipEditing(clip) else { return nil }
+            let start = min(max(clip.timing.startTime, 0), duration)
+            let end = min(max(clip.timing.endTime, start), duration)
+            let frame = window.frame(start: start, duration: end - start, minimum: 7, height: motionClipHeight)
+            let joined = i > 0 && clips[i - 1].timing.endTime >= start - ZoomInterpolator.adjacencyTolerance
+            return .init(index: i, mark: .motion(clip, joined: joined), frame: frame)
+        }
+        let drawn = Set(marks.map(\.index))
         return ZStack(alignment: .leading) {
             timelineLaneSurface(
                 isFocused: selectedCameraSyncAnchorID == nil && (track == .screen
                     ? editorStore.timelineFocus.screenMotion != nil : selectedCameraMotionID != nil)
             )
 
-
-            ForEach(visibleClipIndices.map { (index: $0, clip: clips[$0]) }, id: \.clip.id) { item in
+            if !marks.isEmpty {
+                effectBand(.init(window: window, items: marks), height: motionClipHeight, track: track)
+            }
+            ForEach(visibleClipIndices.filter { !drawn.contains($0) }.map { (index: $0, clip: clips[$0]) }, id: \.clip.id) { item in
                 let index = item.index
                 let clip = item.clip
                 let visibleStart = min(max(clip.timing.startTime, 0), duration)

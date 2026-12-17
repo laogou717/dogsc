@@ -268,30 +268,45 @@ extension EditorTimelineView {
     // Keep a single, stable gesture when a trim or pickup moves a clip out
     // of the shared filmstrip mid-drag. Empty space never intercepts clicks.
     private func overviewInteractions(
-        _ overview: TimelinePictureOverview, segments: [ResolvedRecordingSegment],
+        _ overview: TimelinePictureOverview, drawn: [TimelineFilmstripRow.Cell],
+        segments: [ResolvedRecordingSegment],
         positions: [UUID: Int], width: CGFloat, lane: PrimaryLaneLayout
     ) -> some View {
         let scale = width / max(lane.duration, 0.001)
+        let indices = (overview.bands.flatMap { Array($0.range) } + drawn.map(\.index)).sorted()
+        let shared = overview.compact.union(drawn.map { $0.segment.id })
         let hit = Path { path in
             for band in overview.bands {
                 path.addRect(CGRect(x: band.start, y: 0, width: band.width, height: lane.height))
             }
+            for cell in drawn {
+                path.addRect(CGRect(x: cell.segment.outputStart * scale, y: 0, width: cell.frame.width, height: lane.height))
+            }
         }
-        let hovered = overview.bands.isEmpty ? nil : hoveredPrimarySegmentID.flatMap {
-            overview.compact.contains($0) ? positions[$0] : nil
+        let hovered = shared.isEmpty ? nil : hoveredPrimarySegmentID.flatMap {
+            shared.contains($0) ? positions[$0] : nil
         }
-        let selected = overview.bands.isEmpty ? [] : editorStore.scenePresetPreviewSegmentIDs ?? selectedPrimarySegmentIDs
+        let selected = shared.isEmpty ? [] : editorStore.scenePresetPreviewSegmentIDs ?? selectedPrimarySegmentIDs
         func frame(_ index: Int) -> CGRect {
             let clip = segments[index]
             return CGRect(x: clip.outputStart * scale, y: 0,
                           width: max(1, clip.outputDuration * scale), height: lane.height)
         }
         return ZStack(alignment: .topLeading) {
-            if let hovered {
-                Path(frame(hovered)).fill(Color.white.opacity(0.24))
+            if let hovered, !selected.contains(segments[hovered].id) {
+                let box = frame(hovered)
+                RoundedRectangle(cornerRadius: min(8, box.width / 4), style: .continuous)
+                    .fill(Color.white.opacity(0.18))
+                    .overlay {
+                        EditorTimelineClipSelectionChrome(cornerRadius: 8, emphasis: .hovered,
+                            showsHandles: box.width >= TimelineTrimGrip.minimumInsideWidth, primary: true)
+                    }
+                    .frame(width: box.width, height: box.height)
+                    .offset(x: box.minX)
+                    .allowsHitTesting(false)
             }
             let selection = Path { path in
-                for id in selected where overview.compact.contains(id) {
+                for id in selected where shared.contains(id) {
                     if let index = positions[id] { path.addRect(frame(index)) }
                 }
             }
@@ -307,7 +322,7 @@ extension EditorTimelineView {
                 // immediately after zooming). The mouse-down monitor records
                 // the time before AppKit builds the menu.
                 if let time = clipboardContextTime, let clip = timelineMap?.segment(atOutputTime: time),
-                   overview.compact.contains(clip.id) {
+                   shared.contains(clip.id) {
                     primarySegmentContextMenu(segment: clip)
                 } else if let hovered {
                     primarySegmentContextMenu(segment: segments[hovered])
@@ -317,28 +332,26 @@ extension EditorTimelineView {
         .onContinuousHover { phase in
             if case let .active(point) = phase, hit.contains(point),
                let clip = timelineMap?.segment(atOutputTime: point.x / scale),
-               overview.compact.contains(clip.id) {
+               shared.contains(clip.id) {
                 hoverClip(clip, localX: point.x - clip.outputStart * scale, duration: lane.duration)
-            } else if let id = hoveredPrimarySegmentID, overview.compact.contains(id) {
+            } else if let id = hoveredPrimarySegmentID, shared.contains(id) {
                 hoverClip(nil, localX: 0, duration: lane.duration)
             }
         }
         .help(hovered.map { clipHelp(segments[$0], index: $0) } ?? "")
         .accessibilityRepresentation {
             ZStack(alignment: .topLeading) {
-                ForEach(overview.bands) { band in
-                    ForEach(band.range, id: \.self) { index in
-                        let clip = segments[index]
-                        let rect = frame(index)
-                        Button(primarySegmentTitle(index: index, segmentsCount: segments.count)) {
-                            selectPrimarySegment(clip.id)
-                        }
-                        .frame(width: rect.width, height: rect.height)
-                        .offset(x: rect.minX)
-                        .accessibilityValue(timelineTimestamp(clip.outputDuration))
-                        .accessibilityAddTraits(selected.contains(clip.id) ? .isSelected : [])
-                        .accessibilityIdentifier("editor.timeline.primary.segment.\(clip.id.uuidString)")
+                ForEach(indices, id: \.self) { index in
+                    let clip = segments[index]
+                    let rect = frame(index)
+                    Button(primarySegmentTitle(index: index, segmentsCount: segments.count)) {
+                        selectPrimarySegment(clip.id)
                     }
+                    .frame(width: rect.width, height: rect.height)
+                    .offset(x: rect.minX)
+                    .accessibilityValue(timelineTimestamp(clip.outputDuration))
+                    .accessibilityAddTraits(selected.contains(clip.id) ? .isSelected : [])
+                    .accessibilityIdentifier("editor.timeline.primary.segment.\(clip.id.uuidString)")
                 }
             }
             .frame(width: width, height: lane.height, alignment: .topLeading)
@@ -494,8 +507,36 @@ extension EditorTimelineView {
             pointsPerSecond: width / max(duration, 0.001),
             excluding: retainedIDs
         )
+        let scale = width / max(duration, 0.001)
+        let window = TimelineLaneWindow(documentWidth: width, viewport: viewport, scale: scale)
+        let many = segments.count >= 12 && movingIDs == nil && draggedID == nil && recordingDropPreview.gap == nil
+        let active = many ? selectedPrimarySegmentIDs : []
+        let drawn = visibleSegments.compactMap { item -> TimelineFilmstripRow.Cell? in
+            let clip = item.clip
+            guard many, !overview.compact.contains(clip.id), !retainedIDs.contains(clip.id),
+                  !active.contains(clip.id), previewIDs?.contains(clip.id) != true else { return nil }
+            let box = window.frame(start: clip.outputStart, duration: clip.outputDuration,
+                                   minimum: 1, height: primaryVideoHeight)
+            // A few very long cuts are cheaper to keep on their independent,
+            // clipped filmstrips. They can span hours at maximum zoom.
+            guard box.width <= 512 else { return nil }
+            let input: EditorMediaInput?
+            let offset: TimeInterval
+            if let media = clip.media {
+                input = inputs?[media.timelinePicturePath]
+                offset = 0
+            } else {
+                input = mediaSession.prepared?.request.screenInput(for: clip.sourceID)
+                offset = mediaSession.prepared?.plan.sources[clip.sourceID]?.videoRange.start ?? 0
+            }
+            let name = box.width >= 116 ? primaryTitle(index: item.index, segment: clip,
+                segmentsCount: segments.count, sourceOrdinal: ordinals[clip.id]) : nil
+            return .init(index: item.index, segment: clip, frame: box, input: input, offset: offset,
+                         name: name?.0, tint: name?.1, duration: box.width >= 58 ? timelineClipLength(clip.outputDuration) : nil)
+        }
+        let drawnIDs = Set(drawn.map(\.index))
         let cells = visibleSegments.compactMap { item -> PrimaryCellPlacement? in
-            guard !overview.compact.contains(item.clip.id) else { return nil }
+            guard !drawnIDs.contains(item.index), !overview.compact.contains(item.clip.id) else { return nil }
             let id = item.clip.id
             let reordered = movingIDs?.contains(id) == true
             let trimming = trimmedID == id
@@ -552,8 +593,17 @@ extension EditorTimelineView {
             ForEach(overview.bands) { band in
                 pictureOverview(band, segments: segments, lane: lane, inputs: inputs)
             }
+            if !drawn.isEmpty {
+                TimelineFilmstripRow(session: mediaSession,
+                    content: .init(window: window, cells: drawn, waveformOnly: lane.waveform,
+                                   hasWaveform: lane.showsWaveforms, loadFrames: lane.enablesFrames && editorIsActive))
+                    .frame(width: window.width, height: primaryVideoHeight)
+                    .offset(x: window.origin)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             EditorTimelineLaneContent {
-                overviewInteractions(overview, segments: segments, positions: index.positions,
+                overviewInteractions(overview, drawn: drawn, segments: segments, positions: index.positions,
                                      width: width, lane: lane)
             }
             ForEach(cells) { cell in

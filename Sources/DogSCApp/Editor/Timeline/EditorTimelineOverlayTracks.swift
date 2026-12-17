@@ -880,6 +880,13 @@ extension EditorTimelineView {
         let drag = overlayTimelineDrag
         let reorder = primaryReorderDraft
         let following = primaryVisualTransferTarget == nil
+        let window = TimelineLaneWindow(documentWidth: width, viewport: viewport, scale: scale)
+        let layers = TimelineOverlayLayers(visibleClips, compact: clips.count >= 12 && gap == nil && reorder == nil) { clip in
+            let selection = clip.kind.selection(id: clip.id)
+            return focused == selection || selected.contains(selection) || hovered == selection
+                || drag?.id == clip.id || overlayGroupOriginals[selection] != nil
+                || (clip.sourcePath != nil && clip.kind != .audio && clip.timing.duration * scale >= 112)
+        }
         let grip: TimelineOverlayClip? = selected.count <= 1 ? visibleClips.first(where: {
             $0.kind.selection(id: $0.id) == focused && $0.timing.duration / max(duration, 0.001) * width < TimelineTrimGrip.minimumInsideWidth
         }) : nil
@@ -896,7 +903,29 @@ extension EditorTimelineView {
                 .frame(width: width, height: clipRowHeight)
                 .allowsHitTesting(false)
 
-            ForEach(visibleClips) { clip in
+            if !layers.drawn.isEmpty {
+                TimelineLaneDrawing(content: TimelineOverlayDrawing(
+                    window: window, clips: layers.drawn, inputs: files ?? [:]))
+                    .equatable()
+                    .frame(width: window.width, height: clipRowHeight)
+                    .allowsHitTesting(false)
+                    .accessibilityChildren {
+                        ZStack(alignment: .topLeading) {
+                            ForEach(layers.drawn) { clip in
+                                Button(String(format: appLocalized("%@片段"), clip.title)) {
+                                    activateTimelineSelection(clip.kind.selection(id: clip.id))
+                                }
+                                .frame(width: max(3, clip.timing.duration * scale), height: clipRowHeight)
+                                .offset(x: clip.timing.startTime * scale - window.origin)
+                                .accessibilityValue(String(format: appLocalized("开始 %.2f 秒，时长 %.2f 秒"),
+                                                           clip.timing.startTime, clip.timing.duration))
+                            }
+                        }
+                        .frame(width: window.width, height: clipRowHeight, alignment: .topLeading)
+                    }
+                    .offset(x: window.origin)
+            }
+            ForEach(layers.controls) { clip in
                 let placement = TimelineProjectedClip(start: clip.timing.startTime, end: clip.timing.endTime,
                     scale: scale, minimum: 3, gap: gap,
                     splitAtCut: clip.kind == .video)
@@ -952,6 +981,13 @@ extension EditorTimelineView {
             }
         }
         .frame(width: width, height: clipRowHeight, alignment: .leading)
+        // Audio rows explicitly route blank presses to the marquee.
+        .contentShape(createsOnEmptyDrag || drawsMarqueeOnEmptyDrag
+            ? AnyShape(Rectangle())
+            : AnyShape(TimelineClipsShape(ranges: visibleClips.map {
+                CGFloat($0.timing.startTime / max(duration, 0.001)) * width
+                    ... CGFloat($0.timing.endTime / max(duration, 0.001)) * width
+            }, grip: gripRect)))
         // EDT-062: hover, menu and tooltip live on the row, not on each clip.
         // Hundreds of per-clip AppKit bridges (menus, tracking areas, tooltips)
         // made opening a project with many subtitles take seconds.
@@ -969,7 +1005,14 @@ extension EditorTimelineView {
         }
         .contextMenu {
             EditorDeferredMenuContent {
-                if let clip = visibleClips.first(where: { $0.kind.selection(id: $0.id) == hoveredOverlaySelection }) {
+                // A zoom or a track scroll can put a different clip under a
+                // stationary pointer without delivering another hover event.
+                let pressed: TimelineOverlayClip? = if let time = clipboardContextTime {
+                    overlayClip(at: time * scale, clips: visibleClips, timelineWidth: width, duration: duration)
+                } else {
+                    visibleClips.first { $0.kind.selection(id: $0.id) == hoveredOverlaySelection }
+                }
+                if let clip = pressed {
                     clipArrangeMenu(clip)
                     Divider()
                     clipClipboardMenu(for: clip.kind.selection(id: clip.id))
@@ -980,13 +1023,6 @@ extension EditorTimelineView {
             }
         }
         .help(appLocalized("拖动中部移动；拖动两端调整时长"))
-        // Audio rows explicitly route blank presses to the marquee.
-        .contentShape(createsOnEmptyDrag || drawsMarqueeOnEmptyDrag
-            ? AnyShape(Rectangle())
-            : AnyShape(TimelineClipsShape(ranges: visibleClips.map {
-                CGFloat($0.timing.startTime / max(duration, 0.001)) * width
-                    ... CGFloat($0.timing.endTime / max(duration, 0.001)) * width
-            }, grip: gripRect)))
         // The lane owns the gesture. A clip must never be both the moving
         // visual and the coordinate system that interprets that movement.
         .gesture(overlayTrackGesture(
@@ -1704,15 +1740,17 @@ struct TimelineAudioClipWaveform: View, Equatable {
     }
 
     /// Use the same peaks and source window in the live and settled timelines.
-    nonisolated func bars(in size: CGSize, data: EditorTimelineWaveformData) -> Path {
-        guard let window = sampleWindow(in: data) else { return Path() }
+    nonisolated func bars(in size: CGSize, data: EditorTimelineWaveformData, origin: CGPoint = .zero) -> CGPath {
+        let path = CGMutablePath()
+        guard size.width > 0, size.height > 0, let window = sampleWindow(in: data) else { return path }
         let startIdx = window.indices.lowerBound, endIdx = window.indices.upperBound
         let span = window.indices.count
         let width = size.width * window.fraction
         let bars = min(span, max(Int(width / 3), 1), 1200)
         let step = width / CGFloat(bars)
         let barWidth = max(step - 1, 1)
-        var path = Path()
+        var columns = [CGRect]()
+        columns.reserveCapacity(bars)
         for bar in 0..<bars {
             let lower = startIdx + bar * span / bars
             let upper = min(max(startIdx + (bar + 1) * span / bars, lower + 1), endIdx)
@@ -1722,23 +1760,19 @@ struct TimelineAudioClipWaveform: View, Equatable {
                 if v > peak { peak = v }
             }
             let height = max(size.height * CGFloat(min(peak, 1)), 1)
-            path.addRoundedRect(
-                in: CGRect(
-                    x: CGFloat(bar) * step,
-                    y: (size.height - height) / 2,
-                    width: barWidth,
-                    height: height
-                ),
-                cornerSize: CGSize(width: 0.5, height: 0.5)
-            )
+            columns.append(CGRect(x: origin.x + CGFloat(bar) * step,
+                                  y: origin.y + (size.height - height) / 2,
+                                  width: min(width, barWidth), height: height))
         }
+        // One contiguous path, no per-peak Bezier curves or second copy for translation.
+        path.addRects(columns)
         return path
     }
 
     var body: some View {
         Canvas(rendersAsynchronously: true) { context, size in
             guard let data else { return }
-            let path = bars(in: size, data: data)
+            let path = Path(bars(in: size, data: data))
             context.fill(path, with: .color(ink))
         }
         .task(id: input.version) {

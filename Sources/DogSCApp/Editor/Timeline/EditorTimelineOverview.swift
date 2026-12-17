@@ -514,6 +514,9 @@ struct TimelineScaleReadout: NSViewRepresentable {
             text.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
             text.fontSize = 11
             text.alignmentMode = .left
+            // Core Animation can update a CATextLayer's backing store on the
+            // next display pass, after the transaction that set the string.
+            text.actions = ["contents": NSNull()]
             layer?.addSublayer(text)
         }
         required init?(coder: NSCoder) { nil }

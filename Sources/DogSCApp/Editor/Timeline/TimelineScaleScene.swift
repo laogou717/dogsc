@@ -6,7 +6,6 @@ import SwiftUI
 /// document and controls observe settledZoom when the gesture finishes.
 @MainActor
 final class TimelineScaleControl {
-    var persistence: Task<Void, Never>?
     let slider: EditorSliderPosition
     lazy var primaryWaveform = WaveformEnvelopeModel()
     weak var readout: TimelineScaleReadout.Label?
@@ -88,11 +87,25 @@ final class TimelineInsertedPictures {
     private var entries: [Entry] = []
 
     func store(_ image: NSImage, version: EditorMediaFileVersion, media: InsertedMedia, time: Double) {
+        if entries.contains(where: { $0.image === image && $0.version == version && $0.time == time
+            && $0.media.properties == media.properties && $0.media.elementEdits == media.elementEdits }) { return }
         if entries.count >= 600 {
             entries.removeAll { $0.image == nil }
             if entries.count >= 600 { entries.removeFirst(100) }
         }
         entries.append(.init(version: version, media: media, time: time, image: image))
+    }
+
+    // New views for the hovered or selected cut can reuse an already visible
+    // tile even while playback suspends background frame requests.
+    func cached(version: EditorMediaFileVersion, media: InsertedMedia, time: Double) -> NSImage? {
+        let tick = Int(time * 10)
+        for entry in entries.reversed() where entry.version == version
+            && (media.stillRole != nil || Int(entry.time * 10) == tick)
+            && entry.media.properties == media.properties && entry.media.elementEdits == media.elementEdits {
+            if let image = entry.image { return image }
+        }
+        return nil
     }
 
     func samples(version: EditorMediaFileVersion, media: InsertedMedia) -> [Int64: CGImage] {
@@ -116,9 +129,9 @@ struct TimelineScalePictures {
         self.frames = frames.sorted { $0.key < $1.key }
     }
 
-    func nearest(_ time: Int64, in segment: ResolvedRecordingSegment) -> CGImage? {
+    func nearest(_ time: Int64, in segment: ResolvedRecordingSegment) -> (key: Int64, value: CGImage)? {
         guard !frames.isEmpty else { return nil }
-        if segment.media?.stillRole != nil { return frames.first?.value }
+        if segment.media?.stillRole != nil { return frames.first }
         var low = 0, high = frames.count
         while low < high {
             let middle = (low + high) / 2
@@ -129,7 +142,7 @@ struct TimelineScalePictures {
         let start = segment.sourceStart * 600
         let end = (segment.sourceStart + segment.sourceDuration) * 600
         func valid(_ i: Int) -> Bool { Double(frames[i].key) >= start && Double(frames[i].key) < end }
-        if valid(a), !valid(b) || time - frames[a].key <= frames[b].key - time { return frames[a].value }
-        return valid(b) ? frames[b].value : nil
+        if valid(a), !valid(b) || time - frames[a].key <= frames[b].key - time { return frames[a] }
+        return valid(b) ? frames[b] : nil
     }
 }

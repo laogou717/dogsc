@@ -158,19 +158,17 @@ struct InsertedMediaFrame: View {
             }
         }
         .task(id: request) {
-            guard isEnabled, let input else { return }
+            guard let input else { return }
+            if let tile = TimelineInsertedPictures.shared.cached(version: input.version, media: media, time: time) {
+                source = input.version
+                image = tile
+                return
+            }
+            guard isEnabled else { return }
             let path = input.url.path
             if !prioritized { try? await Task.sleep(for: .milliseconds(80)) }
             guard !Task.isCancelled else { return }
-            let cache = InsertedMediaFrameCache.shared
-            let result: NSImage?
-            if media.motionPath != nil {
-                result = await cache.motionFrame(path: path, properties: media.properties, edits: media.elementEdits, time: time)
-            } else if media.imagePath != nil {
-                result = await cache.imageFrame(path: path, time: time)
-            } else {
-                result = await cache.frame(path: path, time: time)
-            }
+            let result = await InsertedMediaFrameCache.shared.thumbnail(media: media, path: path, time: time)
             if !Task.isCancelled {
                 source = input.version
                 image = result
@@ -184,6 +182,16 @@ struct InsertedMediaFrame: View {
 
 actor InsertedMediaFrameCache {
     static let shared = InsertedMediaFrameCache()
+
+    func thumbnail(media: InsertedMedia, path: String, time: TimeInterval) async -> NSImage? {
+        guard !Task.isCancelled else { return nil }
+        if media.motionPath != nil {
+            return await motionFrame(path: path, properties: media.properties, edits: media.elementEdits, time: time)
+        }
+        if media.imagePath != nil { return imageFrame(path: path, time: time) }
+        return await frame(path: path, time: time)
+    }
+
     private let frames: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.totalCostLimit = 64 * 1_024 * 1_024
