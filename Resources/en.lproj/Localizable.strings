@@ -3767,3 +3767,5 @@
 "切换当前运镜" = "Change movement";
 "定格聚焦" = "Hold";
 "缓缓推进" = "Push in";
+"显示鼠标与点击" = "Show pointer and clicks";
+"仍保留指针轨迹，可在剪辑台更改显示方式。" = "Pointer data is kept so you can change its appearance in the editor.";

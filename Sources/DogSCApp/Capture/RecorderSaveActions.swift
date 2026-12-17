@@ -61,3 +61,27 @@ struct RecorderSaveToggleRow: View {
         .frame(maxWidth: .infinity, minHeight: 34)
     }
 }
+
+/// An untouched switch follows the default scene, including custom
+/// cursor packs. Changing back to the inherited setting clears the override.
+struct RecordingPointerChoice: View {
+    var inRecorder = false
+    @AppStorage(AppPreferences.recordingShowsPointerKey) private var override: Bool?
+    @State private var inherited = true
+
+    var body: some View {
+        let shows = Binding<Bool>(
+            get: { override ?? inherited },
+            set: { override = $0 == inherited ? nil : $0 }
+        )
+        Group {
+            if inRecorder {
+                RecorderSaveToggleRow(title: "显示鼠标与点击", isOn: shows)
+            } else {
+                EditorToggle(isOn: shows).accessibilityLabel(appLocalized("显示鼠标与点击"))
+            }
+        }
+        .onAppear { inherited = EditorStylePresetStore.selectedPreset?.cursor.assetID != .hidden }
+        .help(appLocalized("仍保留指针轨迹，可在剪辑台更改显示方式。"))
+    }
+}

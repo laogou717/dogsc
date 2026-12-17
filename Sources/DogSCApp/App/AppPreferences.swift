@@ -363,6 +363,7 @@ enum AppPreferences {
     static let recordingFrameRateKey = "recording.frameRate"
     static let compactWindowRecordingKey = "recording.compactHEVCWindow"
     static let recordingCameraPreviewVisibleKey = "recording.cameraPreviewVisible"
+    static let recordingShowsPointerKey = "recording.showsPointer"
     static let recordingHidesDesktopIconsKey = "recording.hidesDesktopIcons"
     static let recordingHidesDockKey = "recording.hidesDock"
 

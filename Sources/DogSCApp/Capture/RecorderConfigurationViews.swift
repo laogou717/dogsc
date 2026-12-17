@@ -270,6 +270,7 @@ struct RecorderSavePopover: View {
             }
             if mode.capturesDesktop {
                 RecorderCadenceRow(setup: model.captureSetup, frameRate: $frameRate)
+                RecordingPointerChoice(inRecorder: true)
                 if mode != .window {
                     RecorderSaveToggleRow(title: "隐藏桌面文件",
                         isOn: Binding(get: { model.configuration.hidesDesktopFiles }, set: { model.setHidesDesktopFiles($0) }))

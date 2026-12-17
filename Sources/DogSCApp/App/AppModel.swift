@@ -551,6 +551,9 @@ final class AppModel: ObservableObject {
                 project.exportSettings = RecordingDefaults().exportSettings
                 project.recordingMarkers = []
                 project.capture = plan.configuration
+                if let visible = UserDefaults.standard.object(forKey: AppPreferences.recordingShowsPointerKey) as? Bool {
+                    project.applyRecordingPointerPreference(visible)
+                }
                 project.title = RecordingProjectNaming.title(
                     for: plan.configuration,
                     createdAt: recordingCreatedAt

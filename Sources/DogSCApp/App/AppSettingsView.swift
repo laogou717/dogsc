@@ -347,6 +347,9 @@ struct AppSettingsView: View {
                 EditorToggle(isOn: $opensEditorAfterTake)
                     .accessibilityLabel(appLocalized("录完直接进入剪辑台"))
             }
+            SettingsRow("显示鼠标与点击", detail: "仍保留指针轨迹，可在剪辑台更改显示方式。") {
+                RecordingPointerChoice()
+            }
             SettingsRow("隐藏桌面图标", detail: "录制时自动隐藏") {
                 EditorToggle(isOn: $recordingHidesDesktopIcons)
                     .accessibilityLabel(appLocalized("隐藏桌面图标"))

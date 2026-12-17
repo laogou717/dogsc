@@ -190,9 +190,13 @@ enum EditorStylePresetStore {
         set { defaults.set(newValue ? defaultPresetID?.uuidString : nil, forKey: cropIDKey) }
     }
 
+    static var selectedPreset: EditorStylePreset? {
+        defaultPresetID.flatMap { id in load().first { $0.id == id } }
+    }
+
     /// Never derive a new recording from the document that just closed.
     static func newRecording(capture: CaptureConfiguration) -> RecorderProject {
-        let selected = defaultPresetID.flatMap { id in load().first { $0.id == id } }
+        let selected = selectedPreset
         return newRecording(capture: capture, preset: selected, useCrop: usesDefaultCrop,
                             desktop: selected?.hasAvailableBackground == true ? nil : SystemWallpaperLibrary.currentBackgroundSource())
     }
@@ -205,5 +209,16 @@ enum EditorStylePresetStore {
         var result = preset.applying(to: fresh, backgroundOverride: preset.backgroundAsset?.availableSource)
         if !useCrop { result.canvas.crop = .full }
         return result
+    }
+}
+
+extension RecorderProject {
+    /// Capture still records pointer data for non-destructive framing.
+    /// Only the new project's cursor presentation changes. Opening a
+    /// saved project never consults the current recording preferences.
+    mutating func applyRecordingPointerPreference(_ value: Bool?) {
+        guard capture.source.capturesDesktop, let value else { return }
+        if !value { cursorStyle.assetID = .hidden }
+        else if cursorStyle.assetID == .hidden { cursorStyle.assetID = .automatic }
     }
 }
