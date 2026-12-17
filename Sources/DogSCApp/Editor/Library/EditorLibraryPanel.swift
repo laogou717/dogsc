@@ -1219,7 +1219,7 @@ struct EditorMediaLibrary: View, Equatable {
                                     .background(Capsule().fill(EditorTheme.focus))
                                     .foregroundStyle(EditorTheme.onAccentFill)
                             } else {
-                                Text(appLocalized("文件缺失")).font(.appUI(size: 12, weight: .semibold)).foregroundStyle(RecorderStyle.amberInk)
+                                Text(appLocalized("文件缺失")).font(.appUI(size: 12, weight: .semibold)).foregroundStyle(EditorTheme.bodyText)
                             }
                         }
                         VStack {
@@ -1285,7 +1285,7 @@ struct EditorMediaLibrary: View, Equatable {
                     }
                     HStack(spacing: 4) {
                         Text(missing ? appLocalized("文件缺失") : kindName(asset.kind))
-                            .foregroundStyle(missing ? RecorderStyle.amberInk : EditorTheme.secondaryText)
+                            .foregroundStyle(missing ? EditorTheme.bodyText : EditorTheme.secondaryText)
                         if !missing, asset.kind == .video || asset.kind == .audio {
                             MediaDurationBadge(path: absolutePath(asset), plain: true)
                         }

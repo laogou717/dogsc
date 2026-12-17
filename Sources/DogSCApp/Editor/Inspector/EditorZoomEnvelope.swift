@@ -29,7 +29,7 @@ struct EditorZoomEnvelope: View {
     private let minimumPeak = 1.05
 
     /// The zoom clip's own amber, the same hue as its lane on the timeline.
-    private var accent: Color { EditorTheme.timelineZoomAccent }
+    private var accent: Color { EditorTheme.focus }
 
     private var total: Double {
         frozenTotal ?? max(curveDuration, 0.001)

@@ -613,9 +613,9 @@ extension EditorView {
             // The one solid control: an ink disc, the glyph in the panel tone.
             Button { playbackController.togglePlayback() } label: {
                 AppLineIcon(kind: playbackController.isPlaying ? .pause : .play, size: 18)
-                    .foregroundStyle(EditorTheme.onAccent)
+                    .foregroundStyle(EditorTheme.panelSurface)
                     .frame(width: 36, height: 36)
-                    .background(EditorTheme.platinumAccent, in: Circle())
+                    .background(EditorTheme.primaryText, in: Circle())
             }
             .buttonStyle(EditorMonitorPlayButtonStyle())
             .onHover { inside in if inside { playbackController.anticipatePlayback() } }
@@ -886,7 +886,7 @@ extension EditorView {
                 if showsProgress {
                     ActivityRing()
                 } else {
-                    AppLineIcon(kind: .warning, size: 14).foregroundStyle(RecorderStyle.amberInk)
+                    AppLineIcon(kind: .warning, size: 14).foregroundStyle(EditorTheme.bodyText)
                 }
             }
             .frame(width: 16, height: 16)

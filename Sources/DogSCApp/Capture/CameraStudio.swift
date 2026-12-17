@@ -10,9 +10,9 @@ struct CameraMirrorButton: View {
     var body: some View {
         Button { model.recordingCameraMirrored.toggle() } label: {
             AppLineIcon(kind: .mirror, size: 17)
-                .foregroundStyle(model.recordingCameraMirrored ? RecorderStyle.positiveInk : RecorderStyle.ink)
+                .foregroundStyle(model.recordingCameraMirrored ? EditorTheme.focus : EditorTheme.primaryText)
                 .frame(width: 32, height: 32)
-                .background(model.recordingCameraMirrored ? RecorderStyle.selection : .clear,
+                .background(model.recordingCameraMirrored ? EditorTheme.selectionWash : .clear,
                             in: RoundedRectangle(cornerRadius: 8))
                 .frame(width: size, height: size)
                 .contentShape(Rectangle())
@@ -279,7 +279,7 @@ private struct CameraStudioView: View {
             }
             .padding(.horizontal, width < 450 ? 12 : 18).frame(height: Self.footerHeight)
         }
-        .background(RecorderStyle.base).foregroundStyle(RecorderStyle.ink)
+        .background(EditorTheme.panelRaised).foregroundStyle(EditorTheme.primaryText)
     }
 
     private var cameraChoice: some View {
@@ -292,7 +292,7 @@ private struct CameraStudioView: View {
                 RecorderGlyph(.camera, 16)
                 Text(model.configuration.cameraDeviceName ?? appLocalized("选择摄像头"))
                     .lineLimit(1).truncationMode(.middle)
-                AppLineIcon(kind: .chevronDown, size: 12).foregroundStyle(RecorderStyle.muted)
+                AppLineIcon(kind: .chevronDown, size: 12).foregroundStyle(EditorTheme.secondaryText)
             }
             .font(.appUI(size: 13, weight: .semibold))
             .padding(.horizontal, 6).frame(height: 30)
@@ -314,9 +314,9 @@ private struct CameraStudioView: View {
     private var prompterButton: some View {
         Button { prompterOpen.toggle() } label: {
             RecorderGlyph(.note, 16)
-                .foregroundStyle(prompterOpen ? RecorderStyle.positiveInk : RecorderStyle.ink)
+                .foregroundStyle(prompterOpen ? EditorTheme.focus : EditorTheme.primaryText)
                 .frame(width: 32, height: 32)
-                .background(prompterOpen ? RecorderStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .background(prompterOpen ? EditorTheme.selectionWash : .clear, in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(EditorToolbarPressButtonStyle())
         .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 8))
@@ -328,14 +328,14 @@ private struct CameraStudioView: View {
         Button { settingsOpen.toggle() } label: {
             AppLineIcon(kind: .sliders, size: 17)
                 .frame(width: 32, height: 32)
-                .background(settingsOpen ? RecorderStyle.selection : .clear,
+                .background(settingsOpen ? EditorTheme.selectionWash : .clear,
                             in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(EditorToolbarPressButtonStyle())
         .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 8))
         .help(appLocalized("摄像头设置")).accessibilityLabel(appLocalized("摄像头设置"))
         .editorPopoverKeyboardEntry { settingsOpen = true }
-        .editorPopover(isPresented: $settingsOpen, arrowEdge: .top, background: RecorderStyle.base) {
+        .editorPopover(isPresented: $settingsOpen, arrowEdge: .top, background: EditorTheme.panelRaised) {
             VStack(alignment: .leading, spacing: 10) {
                 Text(appLocalized("摄像头设置")).font(.appUI(size: 15, weight: .semibold))
                 CameraBeautyControls(model: model)
@@ -345,7 +345,7 @@ private struct CameraStudioView: View {
                     Spacer(minLength: 4)
                     if let format = model.cameraRuntimeFormat {
                         Text(format.label).font(.appUI(size: 11)).monospacedDigit()
-                            .foregroundStyle(RecorderStyle.muted)
+                            .foregroundStyle(EditorTheme.secondaryText)
                     }
                 }
                 CameraResolutionChoices(model: model)
@@ -356,7 +356,7 @@ private struct CameraStudioView: View {
                     CountdownChoice()
                 }
             }
-            .foregroundStyle(RecorderStyle.ink).padding(14).frame(width: 286)
+            .foregroundStyle(EditorTheme.primaryText).padding(14).frame(width: 286)
         }
     }
 
@@ -397,7 +397,7 @@ private struct StudioMicrophoneMeter: View {
         HStack(spacing: 3) {
             ForEach(0..<4) { index in
                 Capsule()
-                    .fill(level > Double(index) / 4 + 0.02 ? RecorderStyle.mint : RecorderStyle.chrome.opacity(0.18))
+                    .fill(level > Double(index) / 4 + 0.02 ? EditorTheme.accent : EditorTheme.primaryText.opacity(0.18))
                     .frame(width: 4, height: level > Double(index) / 4 + 0.02 ? 12 : 4)
             }
         }

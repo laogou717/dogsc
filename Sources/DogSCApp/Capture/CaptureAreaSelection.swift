@@ -435,7 +435,7 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            sizeWell.layer?.backgroundColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.09).cgColor
+            sizeWell.layer?.backgroundColor = SkyInk.title.withAlphaComponent(0.09).cgColor
             CATransaction.commit()
         }
         escapeHintContent.needsDisplay = true

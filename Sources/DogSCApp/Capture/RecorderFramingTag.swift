@@ -40,7 +40,7 @@ struct RecorderFramingLabelView: View {
     var body: some View {
         HStack(spacing: 8) {
             RecorderModeGlyph(mode: label.mode.captureSource, size: 16)
-            Text(label.title).foregroundStyle(RecorderStyle.ink).truncationMode(.middle)
+            Text(label.title).foregroundStyle(EditorTheme.primaryText).truncationMode(.middle)
             if label.selected {
                 Spacer(minLength: 0)
                 Text(label.action).fixedSize()
@@ -50,7 +50,7 @@ struct RecorderFramingLabelView: View {
         .lineLimit(1)
         .font(.appUI(size: 12, weight: .medium))
         .monospacedDigit()
-        .foregroundStyle(RecorderStyle.accent)
+        .foregroundStyle(EditorTheme.accent)
         .padding(.horizontal, 12)
         .contentShape(Rectangle())
     }

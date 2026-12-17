@@ -2,39 +2,8 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-/// Recorder surfaces share all their colour roles with the workspace.
+/// Floating capture controls use the same EditorTheme and SkyInk as the workspace.
 enum RecorderStyle {
-    static func adaptive(_ light: NSColor, _ dark: NSColor) -> NSColor {
-        SkyInk.adaptive(light, dark)
-    }
-    static let chromeNSColor = SkyInk.title
-    static let inkNSColor = SkyInk.title
-    static let baseNSColor = SkyInk.raised
-    static let canvasNSColor = SkyInk.page
-    static let accentNSColor = SkyInk.action
-    static let accent = EditorTheme.accent
-    static let ink = EditorTheme.primaryText
-    static let chrome = EditorTheme.primaryText
-    static let muted = EditorTheme.secondaryText
-    static let faint = EditorTheme.tertiaryText
-    static let mintNSColor = SkyInk.action
-    static let mint = EditorTheme.accent
-    static let positiveInk = EditorTheme.focus
-    static let silver = EditorTheme.controlWell
-    static let well = EditorTheme.chrome(0.08)
-    static let selectionNSColor = SkyInk.action.withAlphaComponent(0.10)
-    static let selection = EditorTheme.selectionWash
-    static let line = EditorTheme.hairline
-    static let lift = EditorTheme.softShadow
-    static let recordingNSColor = SkyInk.action
-    static let recording = EditorTheme.recording
-    static let destructiveInk = EditorTheme.destructiveText
-    static let amberInk = EditorTheme.bodyText
-    static let base = EditorTheme.panelRaised
-    static let onPrimary = EditorTheme.onAccentFill
-    static let edgeTop = EditorTheme.islandOutline
-    static let edgeBottom = edgeTop
-    /// Surface radii shared with the editor's floating panels.
     static let islandRadius: CGFloat = 14
     static let cardRadius: CGFloat = 14
     static let controlRadius: CGFloat = 10
@@ -53,7 +22,7 @@ enum RecorderMotion {
     static var fade: Animation { SpringMotion.fade ?? .linear(duration: 0) }
 }
 
-/// The one surface: a solid shape with a machined top edge.
+/// Only draw a shadow if the surface sits inside a larger transparent panel.
 struct RecorderSurface: ViewModifier {
     let radius: CGFloat
     /// A surface inside a larger transparent window draws its own shadow.
@@ -68,12 +37,11 @@ struct RecorderSurfaceShape: View {
     var castsShadow = false
     var body: some View {
         RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .fill(RecorderStyle.base)
-            .shadow(color: RecorderStyle.lift.opacity(castsShadow ? 0.6 : 0), radius: 20, y: 8)
+            .fill(EditorTheme.panelRaised)
+            .shadow(color: EditorTheme.softShadow.opacity(castsShadow ? 0.6 : 0), radius: 20, y: 8)
             .overlay {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(LinearGradient(colors: [RecorderStyle.edgeTop, RecorderStyle.edgeBottom],
-                                                 startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                    .strokeBorder(EditorTheme.hairline, lineWidth: 1)
                     .allowsHitTesting(false)
             }
     }
@@ -109,7 +77,7 @@ struct RecorderPillButtonStyle: ButtonStyle {
                             in: RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous))
                 .contentShape(RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous))
                 .appKeyboardFocus(in: RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous),
-                                  color: (kind == .quiet || kind == .soft ? RecorderStyle.chrome : RecorderStyle.onPrimary).opacity(0.7))
+                                  color: (kind == .quiet || kind == .soft ? EditorTheme.primaryText : EditorTheme.onAccentFill).opacity(0.7))
                 .scaleEffect(pressed && !RecorderMotion.reduces ? 0.96 : 1)
                 .opacity(isEnabled ? 1 : 0.4)
                 .onHover { hovered = $0 }
@@ -119,18 +87,18 @@ struct RecorderPillButtonStyle: ButtonStyle {
 
         private var foreground: Color {
             switch kind {
-            case .record, .primary: RecorderStyle.onPrimary
-            case .soft: RecorderStyle.ink
-            case .quiet: RecorderStyle.ink.opacity(0.78)
+            case .record, .primary: EditorTheme.onAccentFill
+            case .soft: EditorTheme.primaryText
+            case .quiet: EditorTheme.primaryText.opacity(0.78)
             }
         }
 
         private func fill(hovered: Bool, pressed: Bool) -> Color {
             switch kind {
-            case .record: RecorderStyle.recording.opacity(pressed ? 0.8 : hovered ? 0.9 : 1)
-            case .primary: RecorderStyle.accent.opacity(pressed ? 0.8 : hovered ? 0.9 : 1)
-            case .soft: RecorderStyle.chrome.opacity(pressed ? 0.2 : hovered ? 0.15 : 0.1)
-            case .quiet: RecorderStyle.chrome.opacity(pressed ? 0.14 : hovered ? 0.09 : 0)
+            case .record: EditorTheme.recording.opacity(pressed ? 0.8 : hovered ? 0.9 : 1)
+            case .primary: EditorTheme.accent.opacity(pressed ? 0.8 : hovered ? 0.9 : 1)
+            case .soft: EditorTheme.primaryText.opacity(pressed ? 0.2 : hovered ? 0.15 : 0.1)
+            case .quiet: EditorTheme.primaryText.opacity(pressed ? 0.14 : hovered ? 0.09 : 0)
             }
         }
     }
@@ -261,7 +229,7 @@ struct RecorderCirclePressStyle: ButtonStyle {
                 .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(RecorderStyle.chrome.opacity(isEnabled && hovered && !configuration.isPressed ? 0.1 : 0))
+                        .fill(EditorTheme.primaryText.opacity(isEnabled && hovered && !configuration.isPressed ? 0.1 : 0))
                         .allowsHitTesting(false)
                 }
                 .appKeyboardFocus(in: RoundedRectangle(cornerRadius: 18, style: .continuous))

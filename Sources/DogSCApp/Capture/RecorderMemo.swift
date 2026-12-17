@@ -250,10 +250,10 @@ struct RecorderMemoButton: View {
     var body: some View {
         ZStack {
             if memo.isVisible {
-                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(RecorderStyle.selection).padding(1).transition(.scale(scale: 0.6).combined(with: .opacity))
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(EditorTheme.selectionWash).padding(1).transition(.scale(scale: 0.6).combined(with: .opacity))
             }
             RecorderGlyph(.note, 15)
-                .foregroundStyle(memo.isVisible ? RecorderStyle.ink : RecorderStyle.muted)
+                .foregroundStyle(memo.isVisible ? EditorTheme.primaryText : EditorTheme.secondaryText)
                 .frame(width: size, height: size)
                 .accessibilityHidden(true)
             RecorderActionTrigger(action: WindowCoordinator.toggleRecorderMemo,
@@ -279,9 +279,9 @@ private struct RecorderMemoView: View {
                     store.isScrolling.toggle()
                 } label: {
                     RecorderGlyph(store.isScrolling ? .pause : .play, 14)
-                        .foregroundStyle(RecorderStyle.onPrimary)
+                        .foregroundStyle(EditorTheme.onAccentFill)
                         .frame(width: 26, height: 26)
-                        .background(RecorderStyle.accent, in: Circle())
+                        .background(EditorTheme.accent, in: Circle())
                 }
                 .buttonStyle(RecorderPlainPressButtonStyle())
                 .disabled(store.text.isEmpty)
@@ -306,7 +306,7 @@ private struct RecorderMemoView: View {
                     store.fontSize = min(40, store.fontSize + 2)
                 }
                 Slider(value: $store.opacity, in: 0.55...1)
-                    .tint(RecorderStyle.positiveInk).controlSize(.mini)
+                    .tint(EditorTheme.focus).controlSize(.mini)
                     .frame(width: 58).padding(.horizontal, 8)
                     .help("背景不透明度")
                     .accessibilityLabel("提词器背景不透明度")
@@ -320,16 +320,16 @@ private struct RecorderMemoView: View {
                 RecorderMemoTextView(text: $store.text, fontSize: store.fontSize, scrollScript: store)
                 if store.text.isEmpty {
                     Text(appLocalized("写下或粘贴要讲的内容…"))
-                        .font(.system(size: store.fontSize)).foregroundStyle(RecorderStyle.faint)
+                        .font(.system(size: store.fontSize)).foregroundStyle(EditorTheme.tertiaryText)
                         .padding(.horizontal, 16).padding(.vertical, 14)
                         .allowsHitTesting(false)
                 }
             }
             .padding(.horizontal, 6).padding(.bottom, 10)
         }
-        .foregroundStyle(RecorderStyle.ink)
+        .foregroundStyle(EditorTheme.primaryText)
         // Only the sheet fades. Fading the entire NSWindow would also wash out text.
-        .background(RecorderStyle.base.opacity(store.opacity), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(EditorTheme.panelRaised.opacity(store.opacity), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(alignment: .bottomTrailing) {
             // An invisible corner still resizes; nothing is drawn for it.
@@ -342,7 +342,7 @@ private struct RecorderMemoView: View {
     private func control(_ symbol: String, title: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             EditorSymbol(symbol, size: symbol.hasPrefix("textformat") ? 18 : 14)
-                .foregroundStyle(RecorderStyle.muted)
+                .foregroundStyle(EditorTheme.secondaryText)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 30, height: 30)
         }
@@ -383,8 +383,8 @@ struct RecorderMemoTextView: NSViewRepresentable {
         view.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         view.minSize = .zero
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        view.textColor = RecorderStyle.inkNSColor
-        view.insertionPointColor = RecorderStyle.inkNSColor
+        view.textColor = SkyInk.title
+        view.insertionPointColor = SkyInk.title
         view.focusRingType = .none
         view.setAccessibilityLabel(appLocalized("提词器文稿"))
         view.string = text
@@ -478,8 +478,8 @@ struct RecorderMemoTextView: NSViewRepresentable {
             super.viewDidChangeEffectiveAppearance()
             // Refresh glyph attributes and caret without replacing the text,
             // selection or IME marked range.
-            textColor = RecorderStyle.inkNSColor
-            insertionPointColor = RecorderStyle.inkNSColor
+            textColor = SkyInk.title
+            insertionPointColor = SkyInk.title
             needsDisplay = true
         }
     }

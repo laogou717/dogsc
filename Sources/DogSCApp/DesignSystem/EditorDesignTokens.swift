@@ -8,7 +8,6 @@ enum SkyInk {
     static let page      = pair(0xF2F2F2, 0x141414)
     static let sheet     = pair(0xFCFCFC, 0x1E1E1E)
     static let raised    = pair(0xFFFFFF, 0x2D2D2D)
-    static let inset     = pair(0xEBEBEB, 0x0F0F0F)
     static let title     = pair(0x181C24, 0xF4F6F9)
     static let body      = pair(0x3C424B, 0xCFD4DB)
     static let secondary = pair(0x5B626D, 0xAAB2BD)
@@ -42,8 +41,6 @@ public enum EditorTheme {
     public static let backgroundDeep = Color(nsColor: SkyInk.page)
     public static let panelSurface = Color(nsColor: SkyInk.sheet)
     public static let panelRaised = Color(nsColor: SkyInk.raised)
-    public static let cardElevated = panelRaised
-    static let inset = Color(nsColor: SkyInk.inset)
     static let chromeBar = panelSurface
     static let stage = backgroundDeep
 
@@ -55,14 +52,9 @@ public enum EditorTheme {
     static let secondaryText = Color(nsColor: SkyInk.secondary)
     static let tertiaryText = Color(nsColor: SkyInk.mark)
     static let destructiveText = Color(nsColor: SkyInk.signal)
-    static let popoverSecondaryText = secondaryText
-    public static let platinumAccent = primaryText
-    public static let platinumMuted = secondaryText
-    public static let onAccent = panelSurface
     public static let mediaAccent = Color.white
     public static let success = focus
     public static let recording = accent
-    static let timelineZoomAccent = focus
     public static let selectionTint = accent
     public static let selectionWash = accent.opacity(0.10)
     public static let hairline = chrome(0.10)
@@ -76,7 +68,6 @@ public enum EditorTheme {
     static let islandOutline = hairline
     static let contactShadow = SkyInk.shadow(0.08, 0.5)
     public static let softShadow = SkyInk.shadow(0.12, 0.45)
-    static let ambientShadow = SkyInk.shadow(0.06, 0.3)
 
     public static func chrome(_ opacity: Double = 1) -> Color {
         primaryText.opacity(opacity)

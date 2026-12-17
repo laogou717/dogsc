@@ -258,7 +258,7 @@ private struct DisplaySelectionOverlay: View {
                 .contentShape(Rectangle())
                 .onTapGesture { if !selected { onSelect() } }
             CaptureViewfinder(inset: shown ? (selected ? 14 : 26) : -32, arm: selected ? 42 : 30)
-                .stroke(selected ? RecorderStyle.mint : Color.white.opacity(0.72),
+                .stroke(selected ? EditorTheme.accent : Color.white.opacity(0.72),
                         style: StrokeStyle(lineWidth: selected ? 3 : 2, lineCap: .round, lineJoin: .round))
                 .shadow(color: .black.opacity(0.4), radius: 8)
                 .allowsHitTesting(false)
@@ -279,13 +279,13 @@ private struct DisplaySelectionOverlay: View {
 
     private var island: some View {
         HStack(spacing: 6) {
-            RecorderGlyph(.display, 20).foregroundStyle(selected ? RecorderStyle.mint : RecorderStyle.muted)
+            RecorderGlyph(.display, 20).foregroundStyle(selected ? EditorTheme.accent : EditorTheme.secondaryText)
                 .padding(.leading, 10)
             VStack(alignment: .leading, spacing: 2) {
                 Text(display.name).font(.appUI(size: 14, weight: .semibold)).lineLimit(1)
                 Text(verbatim: "\(display.width) × \(display.height) · \(display.refreshRate) Hz")
                     .font(.system(size: 11, weight: .medium, design: .rounded)).monospacedDigit()
-                    .foregroundStyle(RecorderStyle.muted)
+                    .foregroundStyle(EditorTheme.secondaryText)
             }
             .padding(.leading, 5).padding(.trailing, 8)
             Button(action: onCancel) {
@@ -300,7 +300,7 @@ private struct DisplaySelectionOverlay: View {
                     Text(appLocalized("选择此显示器"))
                         .opacity(selected ? 0 : 1)
                     HStack(spacing: 8) {
-                        Circle().fill(RecorderStyle.onPrimary).frame(width: 8, height: 8)
+                        Circle().fill(EditorTheme.onAccentFill).frame(width: 8, height: 8)
                         Text(appLocalized("开始录制"))
                         RecorderKeyHint(key: "⌘R")
                     }
@@ -313,7 +313,7 @@ private struct DisplaySelectionOverlay: View {
             .accessibilityLabel(appLocalized(selected ? "开始录制" : "选择此显示器"))
         }
         .padding(8)
-        .foregroundStyle(RecorderStyle.ink)
+        .foregroundStyle(EditorTheme.primaryText)
         .focusEffectDisabled()
         .fixedSize()
         .recorderSurface(radius: RecorderStyle.cardRadius, castsShadow: true)

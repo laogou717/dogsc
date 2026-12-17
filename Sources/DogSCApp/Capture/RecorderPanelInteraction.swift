@@ -10,7 +10,7 @@ struct RecorderDragGrip: View {
     var body: some View {
         HStack(spacing: 2.5) {
             ForEach(0..<2, id: \.self) { i in
-                Capsule().fill(gripping ? RecorderStyle.mint : RecorderStyle.faint.opacity(0.72))
+                Capsule().fill(gripping ? EditorTheme.accent : EditorTheme.tertiaryText.opacity(0.72))
                     .frame(width: 1.6, height: (i == 0 ? 13 : 9) + (gripping ? 3 : 0))
             }
         }

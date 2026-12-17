@@ -86,7 +86,7 @@ extension EditorView {
                     Text("我的场景").font(.appUI(size: 12, weight: .semibold)).foregroundStyle(EditorTheme.primaryText)
                     Spacer()
                     Text(appLocalized(defaultStylePresetID == nil ? "新录制使用默认外观" : "星标预设会用于新录制"))
-                        .font(EditorTypography.helper).foregroundStyle(EditorTheme.popoverSecondaryText)
+                        .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
                 }.padding(.horizontal, 7)
                 ScrollView {
                     LazyVStack(spacing: 2) {
@@ -128,7 +128,7 @@ extension EditorView {
                     }
                 } else {
                     Text("应用时一并切换画布比例。")
-                        .font(EditorTypography.helper).foregroundStyle(EditorTheme.popoverSecondaryText)
+                        .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
                         .padding(.leading, 7)
                 }
                 Spacer(minLength: 6)

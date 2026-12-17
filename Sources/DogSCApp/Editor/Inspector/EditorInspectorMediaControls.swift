@@ -1282,7 +1282,7 @@ struct CursorClickColorPicker: View {
                     Circle()
                         .fill(AngularGradient(colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red], center: .center))
                         .overlay {
-                            Circle().fill(custom.map { Color(hex: $0) } ?? EditorTheme.cardElevated).padding(custom == nil ? 4 : 3)
+                            Circle().fill(custom.map { Color(hex: $0) } ?? EditorTheme.panelRaised).padding(custom == nil ? 4 : 3)
                         }
                         .overlay {
                             if custom == nil {

@@ -15,14 +15,14 @@ struct RecorderSaveActionRow: View {
         ZStack {
             HStack(spacing: 10) {
                 EditorSymbol(symbol, size: 13).font(.system(size: 13, weight: .medium)).frame(width: 18)
-                    .foregroundStyle(RecorderStyle.muted)
+                    .foregroundStyle(EditorTheme.secondaryText)
                 Text(appLocalized(title)).font(.appUI(size: 13)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 if let detail {
-                    Text(appLocalized(detail)).font(.appUI(size: 12, weight: .medium)).foregroundStyle(RecorderStyle.muted)
+                    Text(appLocalized(detail)).font(.appUI(size: 12, weight: .medium)).foregroundStyle(EditorTheme.secondaryText)
                 }
                 if showsChevron {
-                    AppLineIcon(kind: .chevronLeft, size: 11).rotationEffect(.degrees(180)).foregroundStyle(RecorderStyle.faint)
+                    AppLineIcon(kind: .chevronLeft, size: 11).rotationEffect(.degrees(180)).foregroundStyle(EditorTheme.tertiaryText)
                 }
             }
             .padding(.horizontal, 8)
@@ -50,7 +50,7 @@ struct RecorderSaveToggleRow: View {
             HStack(spacing: 10) {
                 if let symbol {
                     EditorSymbol(symbol, size: 13).font(.system(size: 13, weight: .medium)).frame(width: 18)
-                        .foregroundStyle(RecorderStyle.muted)
+                        .foregroundStyle(EditorTheme.secondaryText)
                 }
                 Text(appLocalized(title)).font(.appUI(size: 13))
             }

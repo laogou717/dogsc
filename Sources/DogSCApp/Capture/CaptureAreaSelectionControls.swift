@@ -40,7 +40,7 @@ final class AreaPresetSelectionView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        selectionLayer.backgroundColor = RecorderStyle.selectionNSColor.cgColor
+        selectionLayer.backgroundColor = SkyInk.action.withAlphaComponent(0.10).cgColor
         selectionLayer.cornerCurve = .continuous
         layer?.addSublayer(selectionLayer)
         setAccessibilityElement(false)
@@ -52,7 +52,7 @@ final class AreaPresetSelectionView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            selectionLayer.backgroundColor = RecorderStyle.selectionNSColor.cgColor
+            selectionLayer.backgroundColor = SkyInk.action.withAlphaComponent(0.10).cgColor
             CATransaction.commit()
         }
     }
@@ -208,7 +208,7 @@ final class AreaActionButton: CaptureSelectionNativeButton {
         layer?.cornerRadius = 10
         layer?.borderWidth = plain ? 0 : 0.75
         layer?.borderColor = NSColor.clear.cgColor
-        captureKeyboardFocusColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.65)
+        captureKeyboardFocusColor = SkyInk.title.withAlphaComponent(0.65)
         layer?.shadowColor = NSColor.black.cgColor
         layer?.shadowOpacity = 0
         layer?.shadowRadius = 2
@@ -261,7 +261,7 @@ final class AreaActionButton: CaptureSelectionNativeButton {
         } else {
             layer?.backgroundColor = primary
                 ? captureSelectionPlatinumNSColor.withAlphaComponent(pressed ? 0.78 : hovering ? 0.92 : 1).cgColor
-                : RecorderStyle.chromeNSColor.withAlphaComponent(pressed ? 0.14 : hovering ? 0.09 : 0).cgColor
+                : SkyInk.title.withAlphaComponent(pressed ? 0.14 : hovering ? 0.09 : 0).cgColor
         }
     }
 

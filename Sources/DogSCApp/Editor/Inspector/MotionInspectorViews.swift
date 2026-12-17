@@ -40,7 +40,7 @@ struct MotionInspectorScopeHeader: View {
             .buttonStyle(.editorQuiet)
             .appButtonKeyboardFocus(
                 in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous),
-                color: EditorTheme.onAccent.opacity(0.65)
+                color: EditorTheme.panelSurface.opacity(0.65)
             )
             .accessibilityIdentifier("motion.add-at-playhead")
             .onKeyPress(keys: [.return], phases: .down) { press in

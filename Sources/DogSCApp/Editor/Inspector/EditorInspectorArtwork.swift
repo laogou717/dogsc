@@ -30,7 +30,7 @@ struct EditorInspectorStage<Content: View>: View {
 }
 enum EditorStageBackdrop {
     private static func adaptive(_ light: NSColor, _ dark: NSColor) -> Color {
-        Color(nsColor: RecorderStyle.adaptive(light, dark))
+        Color(nsColor: SkyInk.adaptive(light, dark))
     }
     static let top = adaptive(NSColor(calibratedRed: 0.945, green: 0.949, blue: 0.960, alpha: 1),
                               NSColor(calibratedRed: 0.135, green: 0.140, blue: 0.156, alpha: 1))

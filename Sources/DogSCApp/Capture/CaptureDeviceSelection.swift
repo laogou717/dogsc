@@ -284,12 +284,12 @@ private struct IOSDeviceSelectionCard: View {
                 HStack(spacing: 12) {
                     RecorderGlyph(.phone, 25).foregroundStyle(EditorTheme.focus)
                         .frame(width: 40, height: 40)
-                        .background(RecorderStyle.selection, in: RoundedRectangle(cornerRadius: 11))
+                        .background(EditorTheme.selectionWash, in: RoundedRectangle(cornerRadius: 11))
                     VStack(alignment: .leading, spacing: 4) {
                         Text("未发现可录制设备").font(.appUI(size: 13, weight: .medium))
                         Text("连接数据线，并在设备上完成解锁与信任")
                             .font(.appUI(size: 11.5))
-                            .foregroundStyle(RecorderStyle.muted)
+                            .foregroundStyle(EditorTheme.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -322,7 +322,7 @@ private struct IOSDeviceSelectionCard: View {
                 if devices.isEmpty {
                     Button(action: onRefresh) {
                         HStack(spacing: 7) {
-                            if refreshing { ActivityRing(13, tint: RecorderStyle.muted) }
+                            if refreshing { ActivityRing(13, tint: EditorTheme.secondaryText) }
                             else { AppLineIcon(kind: .refresh, size: 13) }
                             Text("重新扫描")
                         }
@@ -341,14 +341,14 @@ private struct IOSDeviceSelectionCard: View {
                     .help("⌘R")
                 }
             }
-            .foregroundStyle(RecorderStyle.muted)
+            .foregroundStyle(EditorTheme.secondaryText)
             .padding(.top, 11).padding(.horizontal, 6)
             .frame(height: 50)
         }
         .padding(14)
-        .foregroundStyle(RecorderStyle.ink)
+        .foregroundStyle(EditorTheme.primaryText)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(RecorderStyle.base)
+        .background(EditorTheme.panelRaised)
         .clipShape(RoundedRectangle(cornerRadius: RecorderStyle.cardRadius, style: .continuous))
         .appControlFocusAppearance()
     }
@@ -372,8 +372,8 @@ private struct DeviceSelectionRow: View {
             }
             .padding(.horizontal, 11)
             .frame(maxWidth: .infinity, minHeight: 42)
-            .foregroundStyle(selected ? EditorTheme.focus : RecorderStyle.ink)
-            .background(selected ? RecorderStyle.selection : hovering ? RecorderStyle.well : .clear,
+            .foregroundStyle(selected ? EditorTheme.focus : EditorTheme.primaryText)
+            .background(selected ? EditorTheme.selectionWash : hovering ? EditorTheme.chrome(0.08) : .clear,
                         in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .contentShape(Rectangle())
         }

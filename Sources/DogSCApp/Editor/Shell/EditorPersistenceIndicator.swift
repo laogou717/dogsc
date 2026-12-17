@@ -55,7 +55,7 @@ struct EditorPersistenceBadge: View {
                 marker.frame(width: 12, height: 12)
                 Text(appLocalized(state.titleKey))
                     .font(EditorTypography.helper)
-                    .foregroundStyle(RecorderStyle.amberInk)
+                    .foregroundStyle(EditorTheme.bodyText)
                     .fixedSize()
             case .saving:
                 marker.frame(width: 12, height: 12)
@@ -82,7 +82,7 @@ struct EditorPersistenceBadge: View {
             Circle().fill(EditorTheme.secondaryText).frame(width: 5, height: 5)
         case .failed:
             AppLineIcon(kind: .warning, size: 12)
-                .foregroundStyle(RecorderStyle.amberInk)
+                .foregroundStyle(EditorTheme.bodyText)
         }
     }
 }

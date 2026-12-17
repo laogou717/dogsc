@@ -72,7 +72,7 @@ struct EditorColorPalette: View {
             }
             if HexColor(hexText) == nil {
                 Text("请输入六位色值，例如 #EDA647")
-                    .font(.appUI(size: 11)).foregroundStyle(EditorTheme.popoverSecondaryText)
+                    .font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
             }
 
             let recent = recentColors.filter { $0 != lastPreview }.prefix(8)
@@ -111,7 +111,7 @@ struct EditorColorPalette: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(appLocalized(heading))
                 .font(.appUI(size: 11.5, weight: .medium))
-                .foregroundStyle(EditorTheme.popoverSecondaryText)
+                .foregroundStyle(EditorTheme.secondaryText)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 8), spacing: 6) {
                 ForEach(colors, id: \.hexString) { color in
                     Button {

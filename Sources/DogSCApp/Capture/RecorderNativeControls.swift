@@ -90,7 +90,7 @@ final class RecorderMenuButtonNSView: NSButton {
 
     private func configureKeyboardFocusCue() {
         keyboardFocusLayer.fillColor = NSColor.clear.cgColor
-        keyboardFocusLayer.strokeColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.62).cgColor
+        keyboardFocusLayer.strokeColor = SkyInk.title.withAlphaComponent(0.62).cgColor
         keyboardFocusLayer.lineWidth = 1.5
         keyboardFocusLayer.opacity = 0
         layer?.addSublayer(keyboardFocusLayer)
@@ -151,7 +151,7 @@ final class RecorderMenuButtonNSView: NSButton {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            keyboardFocusLayer.strokeColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.62).cgColor
+            keyboardFocusLayer.strokeColor = SkyInk.title.withAlphaComponent(0.62).cgColor
             refreshHoverState()
         }
     }
@@ -254,7 +254,7 @@ final class RecorderMenuButtonNSView: NSButton {
         let targetColor = hovering && isEnabled
             // The hover wash is light on the dark glass, and a little stronger
             // than it was on white so it reads at the same strength.
-            ? RecorderStyle.chromeNSColor.withAlphaComponent(hoverHighlightOpacity * 1.6).cgColor
+            ? SkyInk.title.withAlphaComponent(hoverHighlightOpacity * 1.6).cgColor
             : NSColor.clear.cgColor
         guard layer?.backgroundColor != targetColor else { return }
 

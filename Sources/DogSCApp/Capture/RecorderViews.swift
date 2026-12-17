@@ -207,7 +207,7 @@ struct RecordingBar: View {
         .frame(idealWidth: target.width, idealHeight: target.height)
         .preference(key: RecorderBarSize.self, value: target)
         .onChange(of: hasWarning) { _, warning in if warning { compact = false } }
-        .foregroundStyle(RecorderStyle.ink)
+        .foregroundStyle(EditorTheme.primaryText)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(RecorderAccessibilityID.phaseRecording)
         .appDialog($pendingAction)
@@ -258,7 +258,7 @@ struct RecordingBar: View {
                 }
                 if expansion > 0.88 {
                     RecorderPopoverButton(id: "recording-more", title: "更多录制操作", width: 32, height: 36) {
-                        RecorderGlyph(.dots, 15).foregroundStyle(RecorderStyle.muted)
+                        RecorderGlyph(.dots, 15).foregroundStyle(EditorTheme.secondaryText)
                     } panel: { RecorderActionList(title: "录制操作", items: recordingMenuItems) }
                     .opacity(min(1, (expansion - 0.88) * 9))
                 }
@@ -288,7 +288,7 @@ struct RecordingBar: View {
                         .animation(SpringMotion.standard, value: elapsed)
                 }
             }
-            .foregroundStyle(model.isRecordingPaused ? RecorderStyle.muted : RecorderStyle.ink)
+            .foregroundStyle(model.isRecordingPaused ? EditorTheme.secondaryText : EditorTheme.primaryText)
             .frame(width: 70 + 20 * expansion, height: 30 + 6 * expansion)
             .contentShape(Rectangle())
         }
@@ -307,7 +307,7 @@ struct RecordingBar: View {
             RecorderLevelBars(meter: model.microphoneInputLevel, active: !model.isRecordingPaused)
                 .help(appLocalized("麦克风实时音量"))
         } else {
-            RecorderGlyph(.mic, 14, muted: true).foregroundStyle(RecorderStyle.faint)
+            RecorderGlyph(.mic, 14, muted: true).foregroundStyle(EditorTheme.tertiaryText)
                 .help(appLocalized("麦克风已关闭"))
         }
     }
@@ -334,7 +334,7 @@ struct RecordingBar: View {
             isEnabled: !model.isPauseTransitioning, width: side, height: side, action: model.toggleRecordingPause
         ) {
             RecorderGlyph(model.isRecordingPaused ? .play : .pause, 14)
-                .foregroundStyle(RecorderStyle.ink).id(model.isRecordingPaused)
+                .foregroundStyle(EditorTheme.primaryText).id(model.isRecordingPaused)
                 .transition(.scale(scale: 0.86).combined(with: .opacity))
                 .animation(RecorderMotion.quick, value: model.isRecordingPaused)
         }
@@ -445,16 +445,16 @@ struct RecorderTakeKey: View {
     var body: some View {
         let side: CGFloat = stopping ? 36 : 38
         ZStack {
-            RecorderTakePlate(ready: !stopping).fill(RecorderStyle.recording)
+            RecorderTakePlate(ready: !stopping).fill(EditorTheme.recording)
             if stopping {
                 RoundedRectangle(cornerRadius: 2.7, style: .continuous)
-                    .fill(RecorderStyle.onPrimary).frame(width: 12, height: 12)
+                    .fill(EditorTheme.onAccentFill).frame(width: 12, height: 12)
             } else if preview {
                 AppLineIcon(kind: .arrowRight, size: 18)
-                    .foregroundStyle(RecorderStyle.onPrimary)
+                    .foregroundStyle(EditorTheme.onAccentFill)
             } else {
-                Circle().strokeBorder(RecorderStyle.onPrimary, lineWidth: 1.55).frame(width: 19, height: 19)
-                Circle().fill(RecorderStyle.onPrimary).frame(width: 10, height: 10)
+                Circle().strokeBorder(EditorTheme.onAccentFill, lineWidth: 1.55).frame(width: 19, height: 19)
+                Circle().fill(EditorTheme.onAccentFill).frame(width: 10, height: 10)
             }
         }
         .frame(width: side, height: side)
@@ -471,7 +471,7 @@ struct RecorderTakeIndicator: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        let tint = state == .paused ? RecorderStyle.amberInk : RecorderStyle.recording
+        let tint = state == .paused ? EditorTheme.bodyText : EditorTheme.recording
         ZStack {
             Circle().fill(tint.opacity(0.13))
             if state == .live && !reduced {

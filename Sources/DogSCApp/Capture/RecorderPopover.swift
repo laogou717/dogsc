@@ -138,10 +138,10 @@ private final class RecorderConfigurationPanel: NSPanel {
     override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
         let editor = super.fieldEditor(createFlag, for: object)
         if let textView = editor as? NSTextView {
-            textView.insertionPointColor = RecorderStyle.mintNSColor
+            textView.insertionPointColor = SkyInk.action
             textView.selectedTextAttributes = [
-                .backgroundColor: RecorderStyle.mintNSColor.withAlphaComponent(0.24),
-                .foregroundColor: RecorderStyle.inkNSColor,
+                .backgroundColor: SkyInk.action.withAlphaComponent(0.24),
+                .foregroundColor: SkyInk.title,
             ]
         }
         return editor
@@ -165,7 +165,7 @@ struct RecorderPopoverButton<Label: View, Panel: View>: View {
                 .frame(width: width, height: height)
                 .background {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(presenter.identifier == id ? RecorderStyle.well : .clear)
+                        .fill(presenter.identifier == id ? EditorTheme.chrome(0.08) : .clear)
                         .frame(width: min(width, 36), height: min(height, 36))
                         .animation(RecorderMotion.quick, value: presenter.identifier)
                 }
@@ -224,8 +224,8 @@ struct RecorderPopoverSurface<Content: View>: View {
     @ViewBuilder let content: () -> Content
     var body: some View {
         content().padding(.horizontal, 12).padding(.vertical, 14).frame(width: width)
-            .foregroundStyle(RecorderStyle.ink)
-            .tint(RecorderStyle.mint)
+            .foregroundStyle(EditorTheme.primaryText)
+            .tint(EditorTheme.accent)
             .font(.appUI(size: 13, weight: .medium))
     }
 }
@@ -233,8 +233,8 @@ struct RecorderPopoverSurface<Content: View>: View {
 struct RecorderTrayCloseButton: View {
     var body: some View {
         Button(action: RecorderPopoverPresenter.shared.dismiss) {
-            AppLineIcon(kind: .close, size: 12).foregroundStyle(RecorderStyle.muted)
-                .frame(width: 24, height: 24).background(RecorderStyle.well, in: Circle())
+            AppLineIcon(kind: .close, size: 12).foregroundStyle(EditorTheme.secondaryText)
+                .frame(width: 24, height: 24).background(EditorTheme.chrome(0.08), in: Circle())
         }
         .buttonStyle(RecorderPlainPressButtonStyle())
         .help(appLocalized("关闭")).accessibilityLabel(appLocalized("关闭"))
@@ -256,8 +256,8 @@ struct RecorderChoiceRow: View {
             HStack(spacing: 11) {
                 if isAlternative {
                     ZStack {
-                        Circle().strokeBorder(selected ? RecorderStyle.ink : RecorderStyle.faint, lineWidth: 1.5)
-                        Circle().fill(RecorderStyle.ink).padding(4)
+                        Circle().strokeBorder(selected ? EditorTheme.primaryText : EditorTheme.tertiaryText, lineWidth: 1.5)
+                        Circle().fill(EditorTheme.primaryText).padding(4)
                             .scaleEffect(selected ? 1 : 0.01).opacity(selected ? 1 : 0)
                     }
                     .frame(width: 15, height: 15)
@@ -265,18 +265,18 @@ struct RecorderChoiceRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(appLocalized(title)).font(.appUI(size: 13, weight: selected ? .medium : .regular))
                         .lineLimit(2).multilineTextAlignment(.leading)
-                        .foregroundStyle(selected || !isAlternative ? RecorderStyle.ink : RecorderStyle.muted)
-                    if let subtitle { Text(subtitle).font(.appUI(size: 11)).foregroundStyle(RecorderStyle.faint).lineLimit(2) }
+                        .foregroundStyle(selected || !isAlternative ? EditorTheme.primaryText : EditorTheme.secondaryText)
+                    if let subtitle { Text(subtitle).font(.appUI(size: 11)).foregroundStyle(EditorTheme.tertiaryText).lineLimit(2) }
                 }
                 Spacer(minLength: 4)
                 if !isAlternative {
                     EditorSymbol("checkmark", size: 11).font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(RecorderStyle.ink)
+                        .foregroundStyle(EditorTheme.primaryText)
                         .opacity(selected ? 1 : 0).scaleEffect(selected ? 1 : 0.4)
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 7).frame(maxWidth: .infinity, minHeight: 36)
-            .background(hovered ? RecorderStyle.well : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(hovered ? EditorTheme.chrome(0.08) : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(RecorderPlainPressButtonStyle())
@@ -294,12 +294,12 @@ struct RecorderActionList: View {
     var body: some View {
         RecorderPopoverSurface {
             VStack(alignment: .leading, spacing: 2) {
-                Text(appLocalized(title)).font(.appUI(size: 12, weight: .medium)).foregroundStyle(RecorderStyle.muted)
+                Text(appLocalized(title)).font(.appUI(size: 12, weight: .medium)).foregroundStyle(EditorTheme.secondaryText)
                     .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 6)
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     switch item.kind {
-                    case .separator: Rectangle().fill(RecorderStyle.line).frame(height: 1).padding(.horizontal, 8).padding(.vertical, 5)
-                    case .info: Text(appLocalized(item.title)).font(.appUI(size: 12)).foregroundStyle(RecorderStyle.muted).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8).padding(.vertical, 4)
+                    case .separator: Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.horizontal, 8).padding(.vertical, 5)
+                    case .info: Text(appLocalized(item.title)).font(.appUI(size: 12)).foregroundStyle(EditorTheme.secondaryText).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8).padding(.vertical, 4)
                     case .action:
                         RecorderChoiceRow(title: item.title, selected: item.isOn, enabled: item.isEnabled) {
                             RecorderPopoverPresenter.shared.dismissAndPerform { item.handler?() }

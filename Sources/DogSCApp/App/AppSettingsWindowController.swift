@@ -149,7 +149,7 @@ final class AppSettingsWindowController {
         appLocalizeWindowTitle(window, "设置", prefix: applicationName)
         window.contentViewController = hostingController
         window.appearance = nil
-        window.backgroundColor = RecorderStyle.canvasNSColor
+        window.backgroundColor = SkyInk.page
         window.isOpaque = false
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden

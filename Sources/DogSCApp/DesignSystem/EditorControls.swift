@@ -220,7 +220,7 @@ struct EditorInspectorParameterReadout: View {
                         .foregroundStyle(
                             validationFailed
                                 ? EditorTheme.destructiveText.opacity(0.92)
-                                : EditorTheme.platinumAccent
+                                : EditorTheme.primaryText
                         )
                         .multilineTextAlignment(centered ? .center : .trailing)
                         .padding(.horizontal, 7)
@@ -447,7 +447,7 @@ struct EditorScrubField: View {
                     .tint(nil)
                     .multilineTextAlignment(.trailing)
                     .font(.appUI(size: 12, design: .monospaced))
-                    .foregroundStyle(draftValid ? EditorTheme.primaryText : RecorderStyle.destructiveInk)
+                    .foregroundStyle(draftValid ? EditorTheme.primaryText : EditorTheme.destructiveText)
                     .focused($focused)
                     .onChange(of: draft) { _, text in draftValid = onPreviewText(text) }
                     .onSubmit { endTyping(commit: draftValid) }
@@ -1111,14 +1111,14 @@ struct EditorDestructiveButtonStyle: ButtonStyle {
             }
                 .font(.appUI(size: 13, weight: .medium))
                 .foregroundStyle(
-                    RecorderStyle.destructiveInk.opacity(!isEnabled ? 0.4 : 1)
+                    EditorTheme.destructiveText.opacity(!isEnabled ? 0.4 : 1)
                 )
                 .padding(.horizontal, 11)
                 .frame(minHeight: 30)
                 .background(
                     RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
                         .fill(
-                            RecorderStyle.recording.opacity(
+                            EditorTheme.recording.opacity(
                                 !isEnabled ? 0
                                     : configuration.isPressed ? 0.16
                                     : isHovered ? 0.10 : 0

@@ -767,9 +767,9 @@ struct EditorAssetPreviewBarCenter: View {
                 EditorAssetPreviewBarButton(title: "入点", help: "设为入点（I）") { playback.markInHere() }
                 Button { playback.toggle() } label: {
                     AppLineIcon(kind: playback.isPlaying ? .pause : .play, size: 18)
-                        .foregroundStyle(EditorTheme.onAccent)
+                        .foregroundStyle(EditorTheme.panelSurface)
                         .frame(width: 40, height: 40)
-                        .background(EditorTheme.platinumAccent, in: Circle())
+                        .background(EditorTheme.primaryText, in: Circle())
                 }
                 .buttonStyle(EditorMonitorPlayButtonStyle())
                 .disabled(playback.duration <= 0)

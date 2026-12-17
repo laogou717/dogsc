@@ -198,18 +198,18 @@ struct StudioPrompter: View {
         return VStack(alignment: .leading, spacing: 0) {
             Text(appLocalized("编辑稿件")).font(.appUI(size: 17, weight: .semibold))
                 .padding(.bottom, 10)
-            Rectangle().fill(RecorderStyle.line).frame(height: 1)
+            Rectangle().fill(EditorTheme.hairline).frame(height: 1)
             ZStack(alignment: .topLeading) {
                 RecorderMemoTextView(text: $store.text, fontSize: 17,
                                      initialOffset: offset, onCursorChange: { editorOffset = $0 })
                 if store.text.isEmpty {
                     Text(appLocalized("写下或粘贴要讲的内容…")).font(.system(size: 17))
-                        .foregroundStyle(RecorderStyle.muted).padding(.horizontal, 19)
+                        .foregroundStyle(EditorTheme.secondaryText).padding(.horizontal, 19)
                         .padding(.vertical, 14).allowsHitTesting(false)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Rectangle().fill(RecorderStyle.line).frame(height: 1)
+            Rectangle().fill(EditorTheme.hairline).frame(height: 1)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { lineControls; Spacer(minLength: 6); editorActions }
                 VStack(alignment: .leading, spacing: 4) {

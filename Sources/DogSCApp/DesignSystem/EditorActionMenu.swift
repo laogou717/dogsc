@@ -45,7 +45,7 @@ struct EditorActionMenu<Label: View>: View {
                                     .padding(.horizontal, 8)
                             case .info:
                                 Text(item.title).font(EditorTypography.helper)
-                                    .foregroundStyle(EditorTheme.popoverSecondaryText)
+                                    .foregroundStyle(EditorTheme.secondaryText)
                                     .padding(.horizontal, 10).padding(.vertical, 6)
                             case .action:
                                 actionRow(item)
@@ -76,7 +76,7 @@ struct EditorActionMenu<Label: View>: View {
                     if let detail = item.detail {
                         Text(detail)
                             .font(EditorTypography.helper)
-                            .foregroundStyle(EditorTheme.popoverSecondaryText)
+                            .foregroundStyle(EditorTheme.secondaryText)
                             .lineLimit(1)
                     }
                 }

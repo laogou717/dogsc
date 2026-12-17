@@ -188,7 +188,7 @@ struct RecorderPhaseProgressView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .contentTransition(.opacity)
         }
-        .foregroundStyle(RecorderStyle.ink)
+        .foregroundStyle(EditorTheme.primaryText)
         .padding(.horizontal, 20)
         .frame(height: 44)
         .recorderSegment()

@@ -330,7 +330,7 @@ private struct ScreenFrameMetadataField: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .stroke(
                             isFocused
-                                ? EditorTheme.platinumAccent.opacity(0.46)
+                                ? EditorTheme.primaryText.opacity(0.46)
                                 : EditorTheme.chrome(0.07),
                             lineWidth: 0.75
                         )

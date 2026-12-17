@@ -140,7 +140,7 @@ struct EditorHexColorInput: View {
             if draft.isDirty, !draft.isValid {
                 Text("请输入 6 位十六进制颜色，例如 #D8B26A")
                     .font(EditorTypography.helper)
-                    .foregroundStyle(RecorderStyle.destructiveInk)
+                    .foregroundStyle(EditorTheme.destructiveText)
                     .accessibilityLabel(String(format: appLocalized("%@格式无效"), appLocalized(title)))
             }
         }

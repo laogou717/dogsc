@@ -19,7 +19,7 @@ struct RecorderSetupSurface: View {
                 .firstUseTourTarget("recorder.source", in: .recorder, highlight: .rounded(RecorderStyle.controlRadius))
                 .padding(.leading, 8)
 
-            Rectangle().fill(RecorderStyle.line).frame(width: 1, height: 20).padding(.leading, 5)
+            Rectangle().fill(EditorTheme.hairline).frame(width: 1, height: 20).padding(.leading, 5)
             HStack(spacing: 0) {
                 RecorderPopoverButton(id: "microphone", title: "麦克风", width: 44, height: 44) {
                     stateGlyph(.mic, enabled: model.configuration.recordsMicrophone)
@@ -28,7 +28,7 @@ struct RecorderSetupSurface: View {
                     CameraMirrorButton(model: model, size: 44)
                     RecorderPopoverButton(id: "camera-beauty", title: "美颜", width: 44, height: 44) {
                         AppLineIcon(kind: .sparkle, size: 17)
-                            .foregroundStyle(model.recordingCameraBeauty.isEnabled ? RecorderStyle.mint : RecorderStyle.ink)
+                            .foregroundStyle(model.recordingCameraBeauty.isEnabled ? EditorTheme.accent : EditorTheme.primaryText)
                     } panel: {
                         RecorderPopoverSurface {
                             CameraBeautyControls(model: model)
@@ -48,7 +48,7 @@ struct RecorderSetupSurface: View {
 
             RecorderPopoverButton(id: "destination", title: "录制设置", width: 44, height: 44, panelWidth: 312) {
                 RecorderGlyph(.dots, 15)
-                    .foregroundStyle(RecorderStyle.muted)
+                    .foregroundStyle(EditorTheme.secondaryText)
                     .frame(width: 44, height: 44)
             } panel: { RecorderSavePopover(model: model, mode: mode) }
             .firstUseTourTarget("recorder.save", in: .recorder, highlight: .rounded(RecorderStyle.controlRadius))
@@ -56,7 +56,7 @@ struct RecorderSetupSurface: View {
             recordButton.padding(.leading, 8)
             RecorderDragGrip().padding(.trailing, 4)
         }
-        .foregroundStyle(RecorderStyle.ink)
+        .foregroundStyle(EditorTheme.primaryText)
         .onAppear {
             let restored = mode.rawValue
             if storedMode != restored { storedMode = restored }
@@ -69,7 +69,7 @@ struct RecorderSetupSurface: View {
 
     private func stateGlyph(_ mark: RecorderGlyph.Mark, enabled: Bool) -> some View {
         RecorderGlyph(mark, muted: !enabled)
-            .foregroundStyle(enabled ? RecorderStyle.ink : RecorderStyle.faint)
+            .foregroundStyle(enabled ? EditorTheme.primaryText : EditorTheme.tertiaryText)
             .id(enabled)
             .transition(.opacity)
             .animation(RecorderMotion.quick, value: enabled)
@@ -93,12 +93,12 @@ struct RecorderSetupSurface: View {
             .clipped().accessibilityHidden(true)
             .animation(reduceMotion ? nil : RecorderMotion.settle, value: position)
             RecorderGlyph(.arrows, 10)
-                .foregroundStyle(wheelHovered ? RecorderStyle.ink : RecorderStyle.muted)
+                .foregroundStyle(wheelHovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
                 .scaleEffect(y: wheelHovered && !reduceMotion ? 1.1 : 1)
         }
         .padding(.horizontal, 10)
         .frame(height: 40)
-        .background(wheelHovered ? RecorderStyle.selection : .clear,
+        .background(wheelHovered ? EditorTheme.selectionWash : .clear,
                     in: RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous))
         .animation(RecorderMotion.quick, value: wheelHovered)
         .overlay {
@@ -110,7 +110,7 @@ struct RecorderSetupSurface: View {
 
     private func modeLabel(_ source: CaptureSource) -> some View {
         HStack(spacing: 8) {
-            RecorderModeGlyph(mode: source).foregroundStyle(RecorderStyle.mint)
+            RecorderModeGlyph(mode: source).foregroundStyle(EditorTheme.accent)
             Text(appLocalized(Self.label(for: source))).font(.appUI(size: 13, weight: .semibold))
                 .fixedSize()
         }
@@ -247,7 +247,7 @@ struct RecorderLevelBars: View {
             ForEach(0..<count, id: \.self) { index in
                 let reach = min(1, level * 1.6 * Self.response[index % Self.response.count])
                 Capsule()
-                    .fill(level > 0.02 ? RecorderStyle.mint : RecorderStyle.faint)
+                    .fill(level > 0.02 ? EditorTheme.accent : EditorTheme.tertiaryText)
                     .frame(width: 2.5, height: 3 + (height - 3) * reach)
             }
         }

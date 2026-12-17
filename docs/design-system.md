@@ -43,7 +43,7 @@ DogSC 采用「晴空」这一套界面。白、灰和石墨承载工具，蓝�
 
 ## 当前视觉默认值
 
-[EditorDesignTokens.swift](../Sources/DogSCApp/DesignSystem/EditorDesignTokens.swift) 中的 `SkyInk` 提供浅深色值，[RecorderSurfaceStyle.swift](../Sources/DogSCApp/DesignSystem/RecorderSurfaceStyle.swift) 和 `EditorTheme` 共享这些色值。新组件优先使用已有的文字、表面、选中、焦点和警告语义。需要新颜色时，区分工具界面和用户创作内容。作者的字幕、素材和画面取色独立于界面外观。
+[EditorDesignTokens.swift](../Sources/DogSCApp/DesignSystem/EditorDesignTokens.swift) 中的 `SkyInk` 提供浅深色值，录制和剪辑的 SwiftUI 控件都直接使用同一份 `EditorTheme`，原生控件从 `SkyInk` 取色。[RecorderSurfaceStyle.swift](../Sources/DogSCApp/DesignSystem/RecorderSurfaceStyle.swift) 负责录制条尺寸、形状和动效。新组件优先使用已有的文字、表面、选中、焦点和警告语义。需要新颜色时，区分工具界面和用户创作内容。作者的字幕、素材和画面取色独立于界面外观。
 
 太阳与月亮按钮直接切换深浅，跟随系统留在设置中。字体入口见 [AppTypography.swift](../Sources/DogSCApp/DesignSystem/AppTypography.swift)。[AppLineIcon.swift](../Sources/DogSCApp/DesignSystem/AppLineIcon.swift) 和 [RecorderGlyph.swift](../Sources/DogSCApp/DesignSystem/RecorderGlyph.swift) 提供轻量线形图标，工具栏、菜单和介绍中的狗头像共用同一轮廓。
 

@@ -72,7 +72,7 @@ struct RecorderLeadInBar: View {
             Button(action: cancel) {
                 AppLineIcon(kind: .close, size: 14)
                     .frame(width: 30, height: 30)
-                    .background(RecorderStyle.well, in: Circle())
+                    .background(EditorTheme.chrome(0.08), in: Circle())
             }
             .buttonStyle(RecorderPlainPressButtonStyle())
             .keyboardShortcut(.cancelAction)
@@ -82,14 +82,14 @@ struct RecorderLeadInBar: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(appLocalized("即将开始")).font(.appUI(size: 13, weight: .semibold))
                 Text(appLocalized("回车跳过倒计时")).font(.appUI(size: 11))
-                    .foregroundStyle(RecorderStyle.muted)
+                    .foregroundStyle(EditorTheme.secondaryText)
             }
             .fixedSize().padding(.leading, 12).frame(minWidth: 122, alignment: .leading)
         } trailing: {
             Button(action: skip) {
                 RecorderCountdownDial(seconds: seconds)
                     .frame(width: 36, height: 36)
-                    .background(RecorderStyle.recording, in: RecorderTakePlate(ready: false))
+                    .background(EditorTheme.recording, in: RecorderTakePlate(ready: false))
             }
             .buttonStyle(RecorderPlainPressButtonStyle())
             .help(appLocalized("跳过倒计时"))
@@ -97,7 +97,7 @@ struct RecorderLeadInBar: View {
             .keyboardShortcut(.defaultAction)
             if !embedded { RecorderDragGrip().padding(.trailing, 4) }
         }
-        .foregroundStyle(RecorderStyle.ink)
+        .foregroundStyle(EditorTheme.primaryText)
         .accessibilityIdentifier(RecorderAccessibilityID.phasePreparing)
     }
 }
@@ -110,9 +110,9 @@ struct RecorderCountdownDial: View {
 
     var body: some View {
         ZStack {
-            Circle().strokeBorder(RecorderStyle.onPrimary.opacity(0.24), lineWidth: 2)
+            Circle().strokeBorder(EditorTheme.onAccentFill.opacity(0.24), lineWidth: 2)
             Circle().trim(from: 0, to: reduced ? CGFloat(seconds) / CGFloat(max(initial, seconds)) : drained ? 0 : 1)
-                .stroke(RecorderStyle.onPrimary, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .stroke(EditorTheme.onAccentFill, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .padding(1)
             Text(String(seconds))
@@ -121,7 +121,7 @@ struct RecorderCountdownDial: View {
                 .animation(reduced ? nil : RecorderMotion.settle, value: seconds)
         }
         .frame(width: 28, height: 28)
-        .foregroundStyle(RecorderStyle.onPrimary)
+        .foregroundStyle(EditorTheme.onAccentFill)
         .onAppear {
             initial = seconds
             if !reduced { withAnimation(.linear(duration: Double(seconds))) { drained = true } }

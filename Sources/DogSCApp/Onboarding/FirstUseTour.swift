@@ -667,7 +667,7 @@ final class FirstUseTourShadeView: NSView {
         shade.fillRule = .evenOdd
         shade.fillColor = NSColor(white: 0.025, alpha: 0.19).cgColor
         edge.fillColor = nil
-        edge.strokeColor = RecorderStyle.accentNSColor.cgColor
+        edge.strokeColor = SkyInk.action.cgColor
         edge.lineWidth = 1.35
         layer?.addSublayer(shade)
         layer?.addSublayer(edge)
@@ -691,7 +691,7 @@ final class FirstUseTourShadeView: NSView {
         guard !available.isNull, available.width > 3, available.height > 3 else { return }
         let focus = highlight.radius == 0 ? FirstUseTourHighlight.rounded(10) : highlight
         let outline = focus.path(in: available)
-        edge.strokeColor = RecorderStyle.accentNSColor.cgColor
+        edge.strokeColor = SkyInk.action.cgColor
         let cover = CGMutablePath()
         cover.addRect(viewBounds)
         cover.addPath(outline)

@@ -165,7 +165,7 @@ final class NativeTimelineHoverGuideNSView: NSView, EditorTimelineHoverLocationO
         CATransaction.setDisableActions(true)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             guideLayer.strokeColor = NSColor.labelColor.withAlphaComponent(0.34).cgColor
-            badgeBackground.colors = [NSColor(EditorTheme.cardElevated).cgColor,
+            badgeBackground.colors = [NSColor(EditorTheme.panelRaised).cgColor,
                                       NSColor(EditorTheme.panelRaised).cgColor]
             badgeBackground.borderColor = NSColor.labelColor.withAlphaComponent(0.18).cgColor
             labelLayer.foregroundColor = NSColor.labelColor.withAlphaComponent(0.92).cgColor

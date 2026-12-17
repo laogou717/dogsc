@@ -78,7 +78,7 @@ struct EditorScenePresetSheet: View {
                 Button(appLocalized(isUpdating ? "更新预设" : "保存预设"), action: onSave)
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.editorPrimary(minHeight: EditorInterfaceHeight.compact))
-                    .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous), color: EditorTheme.onAccent.opacity(0.65))
+                    .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous), color: EditorTheme.panelSurface.opacity(0.65))
                     .disabled(isSaving || nameConflict || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }

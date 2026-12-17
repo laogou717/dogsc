@@ -72,12 +72,12 @@ struct RecorderInputPopover: View {
             } label: {
                 HStack(spacing: 10) {
                     AppLineIcon(kind: isOn ? .check : .camera, size: 16)
-                        .foregroundStyle(isOn ? RecorderStyle.positiveInk : RecorderStyle.muted)
+                        .foregroundStyle(isOn ? EditorTheme.focus : EditorTheme.secondaryText)
                     Text(model.configuration.cameraDeviceName ?? appLocalized("选择摄像头"))
                         .lineLimit(1).truncationMode(.middle)
                     Spacer()
                     AppLineIcon(kind: expandedDevices ? .chevronUp : .chevronDown, size: 12)
-                        .font(.caption).foregroundStyle(RecorderStyle.muted)
+                        .font(.caption).foregroundStyle(EditorTheme.secondaryText)
                 }
                 .font(.appUI(size: 13, weight: .medium))
                 .padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
@@ -123,7 +123,7 @@ struct RecorderInputPopover: View {
     private var systemAudio: some View {
         VStack(alignment: .leading, spacing: 2) {
             if isDevice {
-                Text("录制所选设备的声音").foregroundStyle(RecorderStyle.muted).padding(.horizontal, 10).padding(.vertical, 6)
+                Text("录制所选设备的声音").foregroundStyle(EditorTheme.secondaryText).padding(.horizontal, 10).padding(.vertical, 6)
             } else {
                 RecorderChoiceRow(title: "全部系统声音", selected: model.configuration.systemAudioScope == .all, isAlternative: true) {
                     model.setDefaultSystemAudioRecordingEnabled(true, scope: .all)
@@ -140,7 +140,7 @@ struct RecorderInputPopover: View {
     private func deviceList(_ devices: [CaptureDeviceInfo], selectedID: String?, action: @escaping (CaptureDeviceInfo?) -> Void) -> some View {
         VStack(spacing: 2) {
             if devices.isEmpty {
-                Text("未发现设备").foregroundStyle(RecorderStyle.muted)
+                Text("未发现设备").foregroundStyle(EditorTheme.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 8)
             }
             ForEach(devices) { device in
@@ -172,7 +172,7 @@ struct RecorderLevelWave: View {
                 let y = (size.height - barHeight) * 0.5
                 let rect = CGRect(x: x, y: y, width: barWidth, height: barHeight)
                 let path = Path(roundedRect: rect, cornerRadius: barWidth * 0.5)
-                let baseColor = value > 0.03 ? RecorderStyle.mint : RecorderStyle.faint
+                let baseColor = value > 0.03 ? EditorTheme.accent : EditorTheme.tertiaryText
                 let opacity = 0.35 + 0.65 * Double(index) / Double(count - 1)
                 context.fill(path, with: .color(baseColor.opacity(opacity)))
             }
@@ -280,7 +280,7 @@ struct RecorderSavePopover: View {
             }
             RecorderSaveToggleRow(title: "录完直接进入剪辑台", isOn: $opensEditor)
             if let warning = model.captureReadiness.frameRateWarningText, mode.capturesDesktop {
-                Text(warning).font(.appUI(size: 11)).foregroundStyle(RecorderStyle.muted)
+                Text(warning).font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
                     .padding(.horizontal, 8).padding(.top, 4)
             }
             if !model.recoverableProjects.isEmpty || needsScreenPermission {
@@ -314,7 +314,7 @@ struct RecorderSavePopover: View {
                     Divider()
                     Button(appLocalized("退出DogSC")) { run { NSApplication.shared.terminate(nil) } }
                 } label: {
-                    Text("•••").font(.appUI(size: 11, weight: .semibold)).foregroundStyle(RecorderStyle.muted)
+                    Text("•••").font(.appUI(size: 11, weight: .semibold)).foregroundStyle(EditorTheme.secondaryText)
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(minWidth: 28)
                 .accessibilityLabel(appLocalized("更多操作"))
@@ -350,7 +350,7 @@ struct RecorderSavePopover: View {
             }
             TextField("自动命名", text: $model.recordingTitleDraft)
                 .textFieldStyle(.plain).padding(.horizontal, 12).frame(height: 34)
-                .background(RecorderStyle.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(EditorTheme.chrome(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .padding(.horizontal, 6).padding(.vertical, 4)
                 .accessibilityLabel(appLocalized("文件名"))
             if mode != .device {
@@ -360,11 +360,11 @@ struct RecorderSavePopover: View {
                         Button { model.captureSetup.setCaptureCodec(codec) } label: {
                             Text(codec == .proRes422 ? "ProRes" : codec.rawValue)
                                 .font(.appUI(size: 12, weight: .medium))
-                                .foregroundStyle(selected ? RecorderStyle.ink : RecorderStyle.muted)
+                                .foregroundStyle(selected ? EditorTheme.primaryText : EditorTheme.secondaryText)
                                 .frame(maxWidth: .infinity).frame(height: 30)
                                 .background {
                                     if selected {
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(RecorderStyle.base)
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(EditorTheme.panelRaised)
                                             .shadow(color: .black.opacity(0.1), radius: 1, y: 0.5)
                                             .matchedGeometryEffect(id: "codec", in: codecSelection)
                                     }
@@ -377,7 +377,7 @@ struct RecorderSavePopover: View {
                     }
                 }
                 .padding(2)
-                .background(RecorderStyle.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(EditorTheme.chrome(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .padding(.horizontal, 6).padding(.vertical, 4)
                 .animation(RecorderMotion.quick, value: model.configuration.captureCodec)
 
@@ -386,11 +386,11 @@ struct RecorderSavePopover: View {
                 } label: {
                     HStack(spacing: 10) {
                         EditorSymbol("sparkles.tv", size: 13).font(.system(size: 13, weight: .medium)).frame(width: 18)
-                            .foregroundStyle(RecorderStyle.muted)
+                            .foregroundStyle(EditorTheme.secondaryText)
                         Text(appLocalized(model.configuration.captureResolutionLimit.rawValue))
                         Spacer()
                         EditorSymbol("chevron.down", size: 9).font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(RecorderStyle.faint)
+                            .foregroundStyle(EditorTheme.tertiaryText)
                             .rotationEffect(.degrees(expandedQuality ? 180 : 0))
                     }
                     .font(.appUI(size: 13)).padding(.horizontal, 8).frame(height: 36)
@@ -424,7 +424,7 @@ struct RecorderSavePopover: View {
     }
 
     private var rule: some View {
-        Rectangle().fill(RecorderStyle.line).frame(height: 1).padding(.horizontal, 8).padding(.vertical, 6)
+        Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.horizontal, 8).padding(.vertical, 6)
     }
 
     private func projectAction(_ title: String, symbol: String, enabled: Bool = true, action: @escaping @MainActor () -> Void) -> some View {
@@ -453,14 +453,14 @@ final class RecorderCameraPreviewView: NSView {
         previewDisplay = LiveCameraPreviewDisplay(sink: sink, gravity: .resizeAspect)
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.06).cgColor
+        layer?.backgroundColor = SkyInk.title.withAlphaComponent(0.06).cgColor
         layer?.addSublayer(displayLayer)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.06).cgColor
+            layer?.backgroundColor = SkyInk.title.withAlphaComponent(0.06).cgColor
         }
     }
     override func layout() {
@@ -496,7 +496,7 @@ private struct RecorderCadenceRow: View {
         HStack(spacing: EditorInterfaceSpacing.controlGap) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(appLocalized("帧率"))
-                    .font(.appUI(size: 13)).foregroundStyle(RecorderStyle.ink)
+                    .font(.appUI(size: 13)).foregroundStyle(EditorTheme.primaryText)
                 Text(String(format: appLocalized("按整屏约 %@/分钟"),
                     ByteCountFormatter.string(fromByteCount: estimate, countStyle: .file)))
                     .font(EditorTypography.helper.monospacedDigit())

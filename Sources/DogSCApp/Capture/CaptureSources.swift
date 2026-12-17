@@ -9,10 +9,10 @@ import SwiftUI
 let captureSelectionAccentNSColor = NSColor(calibratedWhite: 1, alpha: 1)
 
 // Keep the same surface in the native and SwiftUI pickers.
-let captureSelectionInkNSColor = RecorderStyle.inkNSColor
-let captureSelectionSurfaceNSColor = RecorderStyle.baseNSColor
+let captureSelectionInkNSColor = SkyInk.title
+let captureSelectionSurfaceNSColor = SkyInk.raised
 /// The fill of the action that starts a take.
-let captureSelectionPlatinumNSColor = RecorderStyle.recordingNSColor
+let captureSelectionPlatinumNSColor = SkyInk.action
 
 /// AppKit-backed capture selectors cannot use SwiftUI ButtonStyle, but they
 /// should still share the same short hover lift and pressed settle as the
@@ -27,7 +27,7 @@ class CaptureSelectionNativeButton: NSButton {
     private var hasNativeFocus = false
     private(set) var isPointerInside = false
 
-    var captureKeyboardFocusColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.62) {
+    var captureKeyboardFocusColor = SkyInk.title.withAlphaComponent(0.62) {
         didSet { updateCaptureKeyboardFocusAppearance() }
     }
     var captureKeyboardFocusLineWidth: CGFloat = 1.5 {
@@ -234,7 +234,7 @@ class CaptureSelectionNativeButton: NSButton {
             : pressed ? 0.985
             : hovering ? 1.008 : 1
         let targetTransform = CATransform3DMakeScale(scale, scale, 1)
-        let targetShade = RecorderStyle.chromeNSColor.withAlphaComponent(pressed ? 0.1 : hovering ? 0.05 : 0).cgColor
+        let targetShade = SkyInk.title.withAlphaComponent(pressed ? 0.1 : hovering ? 0.05 : 0).cgColor
         let currentTransform = layer?.presentation()?.transform ?? layer?.transform ?? CATransform3DIdentity
         let currentShade = interactionShadeLayer.presentation()?.fillColor ?? interactionShadeLayer.fillColor
         let duration = pressed ? 0.09 : 0.15

@@ -731,7 +731,7 @@ final class WindowSelectionOverlayView: NSView {
         cancelButton.layer?.backgroundColor = NSColor.clear.cgColor
         cancelButton.action = #selector(cancelSelection(_:))
         startButton.contentTintColor = SkyInk.inverse
-        startButton.captureKeyboardFocusColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.65)
+        startButton.captureKeyboardFocusColor = SkyInk.title.withAlphaComponent(0.65)
         startButton.layer?.backgroundColor = captureSelectionPlatinumNSColor.cgColor
         startButton.action = #selector(startRecording(_:))
         languageBinding = AppLanguageBinding { [weak self] in self?.refreshLanguage() }
@@ -746,7 +746,7 @@ final class WindowSelectionOverlayView: NSView {
 
     private func updateStartAppearance() {
         startButton.layer?.backgroundColor = (selectionLocked
-            ? captureSelectionPlatinumNSColor : RecorderStyle.chromeNSColor.withAlphaComponent(0.1)).cgColor
+            ? captureSelectionPlatinumNSColor : SkyInk.title.withAlphaComponent(0.1)).cgColor
         let label = appLocalized(intent == .frame ? "选用窗口" : "开始录制")
         let action = intent == .frame ? label : "●  " + label
         startButton.setAccessibilityLabel(selectionLocked ? label : appLocalized("单击窗口以锁定"))

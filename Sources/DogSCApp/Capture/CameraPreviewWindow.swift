@@ -434,7 +434,7 @@ private final class CameraPreviewSurface: NSView {
         layer?.insertSublayer(videoClipLayer, below: apertureBorderLayer)
 
         statusView.wantsLayer = true
-        statusView.layer?.backgroundColor = RecorderStyle.baseNSColor.withAlphaComponent(0.94).cgColor
+        statusView.layer?.backgroundColor = SkyInk.raised.withAlphaComponent(0.94).cgColor
         statusView.isHidden = true
         addSubview(statusView)
 
@@ -443,12 +443,12 @@ private final class CameraPreviewSurface: NSView {
 
         statusTitle.alignment = .center
         statusTitle.font = .systemFont(ofSize: 15, weight: .semibold)
-        statusTitle.textColor = RecorderStyle.inkNSColor
+        statusTitle.textColor = SkyInk.title
         statusView.addSubview(statusTitle)
 
         statusDeviceName.alignment = .center
         statusDeviceName.font = .systemFont(ofSize: 11, weight: .medium)
-        statusDeviceName.textColor = RecorderStyle.inkNSColor.withAlphaComponent(0.58)
+        statusDeviceName.textColor = SkyInk.title.withAlphaComponent(0.58)
         statusDeviceName.lineBreakMode = .byTruncatingMiddle
         statusView.addSubview(statusDeviceName)
         languageBinding = AppLanguageBinding { [weak self] in
@@ -468,7 +468,7 @@ private final class CameraPreviewSurface: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            statusView.layer?.backgroundColor = RecorderStyle.baseNSColor.withAlphaComponent(0.94).cgColor
+            statusView.layer?.backgroundColor = SkyInk.raised.withAlphaComponent(0.94).cgColor
             CATransaction.commit()
         }
     }
