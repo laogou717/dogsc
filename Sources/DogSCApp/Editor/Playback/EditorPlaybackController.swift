@@ -584,10 +584,13 @@ final class EditorPlaybackController {
             latestOutputTime = EditorPlaybackClockPolicy.clampedTime(initialTime ?? outputTime, duration: duration)
             refreshPausedFrames(at: latestOutputTime)
         }
-        let timelineAudio: PreparedTimelineAudio
+        let initialMixRevision = mixRevision
+        let sound: PreviewAudioPreparation.Result
         do {
-            timelineAudio = try await PreparedTimelineAudio.prepare(bundle, normalized: normalizesAudioLoudness,
-                forPlayback: true, reusing: installedTimelineAudio, cache: audioSourceCache)
+            sound = try await PreviewAudioPreparation(bundle: bundle).build(
+                normalized: normalizesAudioLoudness, cachedSources: installedTimelineAudio?.sources ?? [:],
+                cache: audioSourceCache, audio: installedAudio, overrides: installedAudioOverrides,
+                externalClips: installedExternalClips, speech: installedSpeech)
             try Task.checkCancellation()
             guard installToken == requestedInstall else { return }
         } catch {
@@ -596,11 +599,10 @@ final class EditorPlaybackController {
             errorMessage = error.localizedDescription
             return
         }
+        let timelineAudio = sound.timeline
         let item = AVPlayerItem(asset: timelineAudio.composition)
         item.videoComposition = bundle.primaryVideoComposition
-        let initialMixRevision = mixRevision
-        item.audioMix = timelineAudio.mix(audio: installedAudio, overrides: installedAudioOverrides,
-            externalClips: installedExternalClips, speech: installedSpeech)
+        item.audioMix = sound.mix
         item.audioTimePitchAlgorithm = .spectral
         // Native faders operate on source PCM; no taps or per-play rebuilds.
         let screenOutput = AVPlayerItemVideoOutput(

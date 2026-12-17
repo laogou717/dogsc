@@ -32,11 +32,19 @@ final class PreparedTimelineAudio {
     static func prepare(_ bundle: TimelineCompositionBundle, normalized: Bool,
                         forPlayback: Bool = false, reusing previous: PreparedTimelineAudio? = nil, cache: AudioSourceCache = .shared,
                         isolation: isolated (any Actor)? = #isolation) async throws -> PreparedTimelineAudio {
+        try await build(bundle, normalized: normalized, forPlayback: forPlayback,
+                        cachedSources: previous?.sources ?? [:], cache: cache)
+    }
+
+    fileprivate static func build(_ bundle: TimelineCompositionBundle, normalized: Bool, forPlayback: Bool,
+                                  cachedSources: [AudioSourceKey: Source], cache: AudioSourceCache,
+                                  isolation: isolated (any Actor)? = #isolation) async throws -> PreparedTimelineAudio {
+        try Task.checkCancellation()
         let lanes = forPlayback ? PreviewAudioLayout.sharedLanes(bundle, normalized: normalized) : []
         if normalized || !lanes.isEmpty {
             do {
                 return try await prepareSources(bundle, normalized: normalized, lanes: lanes,
-                    reusing: previous, cache: cache)
+                    cachedSources: cachedSources, cache: cache)
             } catch {
                 try Task.checkCancellation()
                 // Decoding for quicker raw playback is optional. A cache or
@@ -49,7 +57,7 @@ final class PreparedTimelineAudio {
     }
 
     private static func prepareSources(_ bundle: TimelineCompositionBundle, normalized: Bool,
-                                       lanes: [[CMPersistentTrackID]], reusing previous: PreparedTimelineAudio?,
+                                       lanes: [[CMPersistentTrackID]], cachedSources: [AudioSourceKey: Source],
                                        cache: AudioSourceCache, isolation: isolated (any Actor)? = #isolation) async throws -> PreparedTimelineAudio {
         let shared = Set(lanes.joined())
         let tracks = bundle.mixedAudioTracks.filter { normalized || shared.contains($0.trackID) }
@@ -67,6 +75,7 @@ final class PreparedTimelineAudio {
         var missing: [AudioSourceKey] = []
         var seen = Set<AudioSourceKey>()
         for original in tracks {
+            try Task.checkCancellation()
             var keys: [AudioSourceKey?] = []
             for segment in original.segments {
                 if segment.isEmpty { keys.append(nil); continue }
@@ -82,7 +91,7 @@ final class PreparedTimelineAudio {
                 let key = AudioSourceKey(file: version, trackID: segment.sourceTrackID, boostsLoudness: normalized && boosts)
                 keys.append(key)
                 if seen.insert(key).inserted {
-                    if let existing = previous?.sources[key] { sources[key] = existing }
+                    if let existing = cachedSources[key] { sources[key] = existing }
                     else { missing.append(key) }
                 }
             }
@@ -182,5 +191,34 @@ final class PreparedTimelineAudio {
         return mixBundle.resolvedAudioMix(audio: audio, overrides: overrides, externalClips: externalClips,
             speech: speech, includeExternalAudio: includeExternalAudio, timePitchAlgorithm: .spectral,
             masterGain: masterGain)
+    }
+}
+
+/// The source composition is frozen when the media session publishes it.
+/// Lane compaction and normalization only edit private mutable copies. No
+/// player or live fader state crosses over to this one-shot builder.
+struct PreviewAudioPreparation: @unchecked Sendable {
+    let bundle: TimelineCompositionBundle
+
+    struct Result: @unchecked Sendable {
+        let timeline: PreparedTimelineAudio
+        let mix: AVAudioMix?
+    }
+
+    // Stay in the installing task so a newer edit cancels decode and mix
+    // together. Swift 6.0/6.1 already run nonisolated async off the caller.
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    func build(normalized: Bool, cachedSources: [AudioSourceKey: PreparedTimelineAudio.Source],
+               cache: AudioSourceCache, audio: AudioStyle,
+               overrides: [UUID: PrimarySegmentAudioOverrides], externalClips: [AudioClip]?,
+               speech: [OverlayTiming]?) async throws -> Result {
+        let timeline = try await PreparedTimelineAudio.build(bundle, normalized: normalized,
+            forPlayback: true, cachedSources: cachedSources, cache: cache)
+        try Task.checkCancellation()
+        let mix = timeline.mix(audio: audio, overrides: overrides,
+                               externalClips: externalClips, speech: speech)
+        return Result(timeline: timeline, mix: mix)
     }
 }
