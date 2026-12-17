@@ -60,6 +60,7 @@ struct MotionInspectorScopeHeader: View {
 // MARK: - Screen motion
 
 struct ScreenMotionTargetInspector<ModeSelector: View>: View {
+    @State private var referenceFrame: NSImage?
     let editorStore: EditorStore
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
     let mediaSession: EditorMediaSession
@@ -179,7 +180,8 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
                         }
                     },
                     onEditingCancelled: { editorStore.cancelInteraction() },
-                    onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 锚点") }
+                    onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 锚点") },
+                    onReferenceFrame: { referenceFrame = $0 }
                 )
 
                 if clip.origin == .automatic {
@@ -230,7 +232,8 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
                         onCancelled: { editorStore.cancelInteraction() },
                         onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 倾斜") },
                         rotationZ: clip.target.rotationZ,
-                        onZChanged: { z in updateDraft { $0.target.rotationZ = z } }
+                        onZChanged: { z in updateDraft { $0.target.rotationZ = z } },
+                        referenceFrame: referenceFrame
                     )
 
                     EditorDisclosure(
@@ -440,7 +443,7 @@ struct CameraMotionTargetInspector: View {
                     } else {
                         Text("原地淡出")
                             .font(.appUI(size: 10))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(EditorTheme.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -752,12 +755,12 @@ struct MotionTimingControls: View {
                 } else {
                     Text("开始位置")
                         .font(.appUI(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(EditorTheme.secondaryText)
                 }
                 Spacer()
                 Text(MotionInspectorLogic.timecode(timing.startTime))
                     .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EditorTheme.secondaryText)
             }
             if paceMode == .hold {
                 MotionValueSlider(
@@ -802,12 +805,12 @@ struct MotionTimingControls: View {
             if paceMode == .slowPush {
                 Text(appLocalized("开头自动衔接前段或原始画面，整段缓缓推进至终点（退场设 0s 可保持到结尾）"))
                     .font(.appUI(size: 10.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EditorTheme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             } else if timing.duration - timing.leadInDuration > 0.01 {
                 Text("过渡完成后保持 \(EditorSliderValueFormat.compact(timing.duration - min(timing.leadInDuration, timing.duration)))s")
                     .font(.appUI(size: 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EditorTheme.secondaryText)
             }
         }
     }
@@ -825,7 +828,7 @@ private func motionFooter(
             EditorSymbolLabel(appLocalized(baseTitle), systemImage: "chevron.left")
         }
             .buttonStyle(.editorGhost)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(EditorTheme.secondaryText)
             .controlSize(.small)
             .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.compact, style: .continuous))
         Spacer(minLength: 4)

@@ -54,7 +54,7 @@ extension CanvasPreview {
                     shape.stroke(chrome.strokeColor, lineWidth: chrome.lineWidth)
                 }
                 .shadow(color: chrome.glowColor, radius: chrome.glowRadius)
-                .animation(.easeOut(duration: 0.18), value: chrome.phase)
+                .animation(SpringMotion.fade, value: chrome.phase)
                 .editorCursor(tiltsBodyOnDrag ? (screenTiltOrigin == nil ? .openHand : .closedHand) : .arrow)
                 .gesture(
                     DragGesture(minimumDistance: 1, coordinateSpace: .global)

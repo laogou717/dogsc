@@ -30,7 +30,9 @@ struct EditorPositionPad: View {
             Text(appLocalized(title))
                 .font(.appUI(size: 13))
                 .foregroundStyle(EditorTheme.secondaryText)
-                .lineLimit(1)
+                .lineLimit(2)
+                .minimumScaleFactor(0.86)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(width: EditorPropertyRowMetrics.labelWidth, alignment: .leading)
             anchorGrid
             coordinateReadouts

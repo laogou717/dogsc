@@ -668,7 +668,7 @@ struct EditorSubtitleInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
             if let cue {
-                EditorInspectorSection("字幕", icon: .subtitle) {
+                EditorInspectorSection("字幕", showsTitle: false) {
                     EditorCommittingTextField(
                         title: appLocalized("文字"),
                         text: cue.text,
@@ -895,7 +895,7 @@ private struct EditorSubtitleLine: View, @MainActor Equatable {
             .fill(selected ? EditorTheme.controlWell : EditorTheme.controlWell.opacity(hovered ? 0.55 : 0)))
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovered)
+        .animation(SpringMotion.contact, value: hovered)
         .onTapGesture(perform: select)
         .onDisappear(perform: commit)
     }
@@ -1207,7 +1207,7 @@ struct EditorVideoClipInspector: View {
                     if clip.videoAudio?.detachedGroup == nil {
                         slider("音量", \.volume, 0...1)
                     } else {
-                        Text(appLocalized("声音已分离到音频轨")).foregroundStyle(.secondary)
+                        Text(appLocalized("声音已分离到音频轨")).foregroundStyle(EditorTheme.secondaryText)
                     }
                 }
                 Button(role: .destructive) {

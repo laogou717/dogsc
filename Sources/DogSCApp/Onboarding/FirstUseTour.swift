@@ -771,7 +771,7 @@ private struct FirstUseTourButtonStyle: ButtonStyle {
             .overlay(shape.strokeBorder(EditorTheme.accent.opacity(focused ? 1 : 0), lineWidth: 2))
             .contentShape(shape)
             .onHover { hovered = $0 }
-            .animation(.easeOut(duration: 0.12), value: hovered)
+            .animation(SpringMotion.contact, value: hovered)
             .focused($focused).focusEffectDisabled()
     }
 }

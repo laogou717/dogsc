@@ -94,11 +94,12 @@ private struct InspectorSurface<Content: View>: View {
 /// before the rising sheet has reached its resting position.
 struct InspectorBackPosition: ViewModifier {
     let motion: InspectorMotion
+    let enabled: Bool
 
     func body(content: Content) -> some View {
         content
-            .offset(y: -motion.sheetOffset)
-            .opacity(motion.horizontal || motion.origin == nil ? 1 : Double(motion.fraction))
+            .offset(y: enabled ? -motion.sheetOffset : 0)
+            .opacity(!enabled || motion.horizontal || motion.origin == nil ? 1 : Double(motion.fraction))
     }
 }
 

@@ -954,7 +954,7 @@ private struct MessageRow: View, @MainActor Equatable {
         let visibleGroups = showAllStepGroups || groups.count <= cap ? groups : Array(groups.prefix(cap))
         return VStack(spacing: 0) {
             Button {
-                withAnimation(.easeOut(duration: 0.16)) { stepsExpanded.toggle() }
+                withAnimation(SpringMotion.wash) { stepsExpanded.toggle() }
             } label: {
                 HStack(spacing: 8) {
                     Text(appLocalized("操作记录"))
@@ -1130,7 +1130,7 @@ private struct AIStepGroupRow: View {
         if group.isRepeatedRead {
             VStack(spacing: 0) {
                 Button {
-                    withAnimation(.easeOut(duration: 0.16)) { expanded.toggle() }
+                    withAnimation(SpringMotion.wash) { expanded.toggle() }
                 } label: {
                     HStack(spacing: 8) {
                         AppLineIcon(kind: .eye, size: 14).foregroundStyle(EditorTheme.secondaryText)

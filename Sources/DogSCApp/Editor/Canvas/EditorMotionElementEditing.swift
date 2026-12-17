@@ -255,8 +255,8 @@ struct MotionElementEditingLayer: View {
                         }
                     }
                     .position(x: rect.midX, y: rect.midY)
-                    .animation(.easeOut(duration: 0.12), value: hovering)
-                    .animation(.easeOut(duration: 0.12), value: selected)
+                    .animation(SpringMotion.contact, value: hovering)
+                    .animation(SpringMotion.contact, value: selected)
                     .allowsHitTesting(false)
             }
             if let marquee {
@@ -630,7 +630,7 @@ struct MotionElementInspector: View {
                 .fill(selected ? EditorTheme.controlWell : EditorTheme.controlWell.opacity(rowHovered == row.id ? 0.55 : 0)))
             .contentShape(Rectangle())
             .onHover { rowHovered = $0 ? row.id : (rowHovered == row.id ? nil : rowHovered) }
-            .animation(.easeOut(duration: 0.12), value: rowHovered)
+            .animation(SpringMotion.contact, value: rowHovered)
         }
         .buttonStyle(.plain)
         // Like a library well: drop an image on an image (or the background)

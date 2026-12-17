@@ -64,7 +64,7 @@ struct AppKeyboardFocusScrollView<Content: View>: View {
                                 // Let layout finish registering the target first.
                                 await Task.yield()
                                 guard !Task.isCancelled else { return }
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                                withAnimation(reduceMotion ? nil : SpringMotion.fade) {
                                     proxy.scrollTo(target)
                                 }
                             }

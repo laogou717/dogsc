@@ -169,7 +169,7 @@ extension View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .fill(hue.clipFill(emphasis))
                 .padding(.horizontal, 0.75)
-                .animation(RecorderMotion.reduces ? nil : .easeOut(duration: 0.14), value: emphasis)
+                .animation(SpringMotion.contact, value: emphasis)
         }
         .overlay {
             EditorTimelineClipSelectionChrome(cornerRadius: cornerRadius, emphasis: emphasis,

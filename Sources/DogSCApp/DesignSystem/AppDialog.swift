@@ -148,7 +148,7 @@ struct AppDialogCard: View {
                     .onSubmit { choose(dialog.defaultActionID) }
                     .accessibilityIdentifier("app.dialog.input")
                     .padding(.top, 16)
-                    .animation(.easeOut(duration: 0.14), value: inputFocused)
+                    .animation(SpringMotion.contact, value: inputFocused)
             }
         }
     }

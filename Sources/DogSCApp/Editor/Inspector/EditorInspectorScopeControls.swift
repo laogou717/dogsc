@@ -32,7 +32,7 @@ extension EditorInspectorView {
                 )
             } else {
                 Text("设定时长均可完整播放。")
-                    .font(.appUI(size: 10)).foregroundStyle(.secondary)
+                    .font(.appUI(size: 10)).foregroundStyle(EditorTheme.secondaryText)
             }
         }
     }
@@ -46,7 +46,7 @@ extension EditorInspectorView {
                 HStack(alignment: .firstTextBaseline) {
                     if usesCompactSelectedAudioLayout {
                         Text(appLocalized(inherits ? "继承全片声音设置" : "已覆盖此段的声音设置"))
-                            .font(.appUI(size: 11)).foregroundStyle(.secondary)
+                            .font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
                         Text(String(format: appLocalized("第 %lld 段"), Int64(context.index + 1)))
@@ -54,12 +54,12 @@ extension EditorInspectorView {
                     }
                     Spacer(minLength: 4)
                     Text("\(segmentTimestamp(context.segment.outputStart)) – \(segmentTimestamp(context.segment.outputEnd))")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .font(.caption.monospacedDigit()).foregroundStyle(EditorTheme.secondaryText)
                         .fixedSize(horizontal: usesCompactSelectedAudioLayout, vertical: false)
                 }
                 if !usesCompactSelectedAudioLayout {
                     Text(appLocalized(inherits ? "继承全片声音设置" : "已覆盖此段的声音设置"))
-                        .font(.appUI(size: 11)).foregroundStyle(.secondary)
+                        .font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
                 }
                 HStack(spacing: 8) {
                     Button("定位到此段") {
@@ -79,7 +79,7 @@ extension EditorInspectorView {
                 }
                 if playbackTime < context.segment.outputStart || playbackTime >= context.segment.outputEnd {
                     Text("播放头在其他位置，当前调整仍只作用于选中片段。")
-                        .font(.appUI(size: 10)).foregroundStyle(.secondary)
+                        .font(.appUI(size: 10)).foregroundStyle(EditorTheme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -138,7 +138,7 @@ extension EditorInspectorView {
     func segmentCropScope(_ segmentID: UUID) -> some View {
         if editorStore.previewProject.timeline.recordingSegment(id: segmentID)?.crop != nil {
             Text("已单独裁切此段，不跟随整份录制")
-                .font(.appUI(size: 11)).foregroundStyle(.secondary)
+                .font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Button("恢复跟随整份录制") {

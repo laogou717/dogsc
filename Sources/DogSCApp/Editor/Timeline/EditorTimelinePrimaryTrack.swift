@@ -121,7 +121,7 @@ extension EditorTimelineView {
             .overlay {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color.white.opacity(emphasis == .hovered ? 0.065 : 0))
-                    .animation(.easeOut(duration: 0.12), value: emphasis)
+                    .animation(SpringMotion.contact, value: emphasis)
                 EditorTimelineClipSelectionChrome(cornerRadius: 8, emphasis: emphasis, showsHandles: showsHandles,
                                                   primary: true)
             }

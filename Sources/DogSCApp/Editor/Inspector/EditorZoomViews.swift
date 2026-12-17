@@ -14,6 +14,9 @@ struct ZoomFocusMap: View {
     var onEditingChanged: (Bool) -> Void = { _ in }
     var onEditingCancelled: () -> Void = { }
     var onTextPreviewValidityChanged: (Bool) -> Void = { _ in }
+    /// The angle controls use this same decoded still. A drag must never
+    /// turn into a second request for the screen frame.
+    var onReferenceFrame: ((NSImage?) -> Void)?
 
     @State private var thumbnail: NSImage?
     @State private var isEditingFocus = false
@@ -260,9 +263,9 @@ struct ZoomFocusMap: View {
 
     @MainActor
     private func loadThumbnail() async {
-        thumbnail = nil
         let image = await mediaSession.thumbnail(atOutputTime: outputTime, overlay: overlay)
         guard !Task.isCancelled else { return }
         thumbnail = image.map { NSImage(cgImage: $0, size: .zero) }
+        onReferenceFrame?(thumbnail)
     }
 }

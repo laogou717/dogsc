@@ -558,7 +558,7 @@ extension EditorInspectorView {
                 Spacer()
                 Text(cameraSyncOffsetLabel)
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EditorTheme.secondaryText)
                 Button {
                     resetCameraSync()
                 } label: {
@@ -595,13 +595,13 @@ extension EditorInspectorView {
                     Int64(cameraSyncAnchors.count), cameraAnchorTotalOffsetLabel
                 ))
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EditorTheme.secondaryText)
             }
 
             if cameraAnchorSourceTime == nil {
                 EditorSymbolLabel("当前播放头无法映射到源素材", systemImage: "exclamationmark.triangle")
                     .font(.appUI(size: 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EditorTheme.secondaryText)
             } else if hasCameraAnchorAtPlayhead {
                 cameraSyncNudgeRow(
                     stepTitle: "10 ms",
@@ -788,7 +788,7 @@ extension EditorInspectorView {
                 EditorInspectorSection("片段声音", icon: .waveform, showsTitle: !usesCompactSelectedAudioLayout) {
                     VStack(alignment: .leading, spacing: 4) {
                     if editorStore.previewProject.timeline.primarySegmentAudioOverrides[segmentID]?.videoAudio?.detachedGroup != nil {
-                        Text(appLocalized("声音已分离到音频轨")).foregroundStyle(.secondary)
+                        Text(appLocalized("声音已分离到音频轨")).foregroundStyle(EditorTheme.secondaryText)
                     } else if let context = primarySegmentContext(id: segmentID), context.segment.media != nil {
                         if insertedSegmentHasControllableSound(context.segment) {
                             insertedSegmentSoundRows(segmentID: segmentID, segment: context.segment)
@@ -1337,7 +1337,7 @@ private struct EditorCursorStylePreview: View {
                 if cursorIsHidden {
                     EditorSymbolLabel("光标已始终隐藏", systemImage: "eye.slash")
                         .font(.appUI(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(EditorTheme.secondaryText)
                 } else {
                     CursorClickEffectPreviewGlyph(style: style.clickEffectStyle, isActive: isReplaying,
                         color: Color(hex: style.clickColor ?? CursorAssetLibrary.defaultClickColor))

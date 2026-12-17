@@ -28,7 +28,7 @@ struct RecorderSaveActionRow: View {
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, minHeight: 36)
             .scaleEffect(pressed ? 0.98 : 1)
-            .animation(.easeOut(duration: 0.13), value: pressed)
+            .animation(SpringMotion.contact, value: pressed)
             .allowsHitTesting(false).accessibilityHidden(true)
             RecorderActionTrigger(action: action, accessibilityLabel: appLocalized(title), isEnabled: enabled,
                                   cornerRadius: 9, highlightOpacity: 0.05, onPressChange: { pressed = $0 })

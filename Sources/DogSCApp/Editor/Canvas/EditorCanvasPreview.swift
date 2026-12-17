@@ -792,7 +792,7 @@ struct CanvasPreview: View {
         .fill(chrome.fillColor)
         .contentShape(shape)
         .shadow(color: chrome.glowColor, radius: chrome.glowRadius)
-                .animation(.easeOut(duration: 0.18), value: chrome.phase)
+                .animation(SpringMotion.fade, value: chrome.phase)
         .frame(width: canvasSize.width, height: canvasSize.height)
         .onTapGesture {
             onCanvasFocused()

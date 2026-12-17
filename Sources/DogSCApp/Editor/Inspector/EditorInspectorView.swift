@@ -492,45 +492,45 @@ struct EditorInspectorView: View, Equatable {
     /// The same scope stays on the same baseline while opening a setting.
     /// Sound on a selected clip has its own routing, separate from appearance.
     private var headerScope: String? {
-        if stackLevel == .overview { return nil }
+        guard stackLevel == .settings else { return nil }
         if sceneScopeContextSegmentID != nil {
             return String(format: appLocalized("画面 · %@"), sceneScopeLabel ?? appLocalized("当前片段"))
         }
-        if stackLevel == .settings, settingsPage == .sound,
-           case .primarySegment = editorStore.selection { return sceneScopeLabel ?? appLocalized("当前片段") }
-        return stackLevel == .overview || stackLevel == .settings ? appLocalized("全片") : nil
+        if settingsPage == .sound, case .primarySegment = editorStore.selection {
+            return sceneScopeLabel ?? appLocalized("当前片段")
+        }
+        return appLocalized("全片")
     }
 
     private var inspectorStackHeader: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if stackLevel == .object, !isCropping {
-                let trail = breadcrumbCrumbs.filter { $0.action != nil || $0.title != stackTitle }
-                if !trail.isEmpty {
-                    HStack(spacing: 2) {
-                        ForEach(Array(trail.enumerated()), id: \.offset) { index, crumb in
-                            if index > 0 {
-                                AppLineIcon(kind: .chevron, size: 10).foregroundStyle(EditorTheme.tertiaryText)
-                            }
-                            crumbView(crumb)
-                        }
-                    }
-                    .frame(height: 20)
-                }
-            }
             HStack(spacing: 8) {
-                if stackLevel == .settings, let back = breadcrumbCrumbs.first, let action = back.action {
-                    Button(action: action) {
+                if let back = inspectorBack {
+                    Button(action: back.action) {
                         AppLineIcon(kind: .chevronLeft, size: 15)
                             .frame(width: 26, height: 26).contentShape(Rectangle())
                     }
                     .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 7))
                     .foregroundStyle(EditorTheme.secondaryText)
-                    .accessibilityIdentifier(back.identifier ?? "")
-                    .accessibilityLabel(appLocalized(back.help ?? back.title))
-                    .help(appLocalized(back.help ?? back.title))
+                    .accessibilityIdentifier(back.identifier)
+                    .accessibilityLabel(back.help)
+                    .help(back.help)
                     .padding(.leading, -6)
-                    .modifier(InspectorBackPosition(motion: inspectorMotion))
+                    .modifier(InspectorBackPosition(motion: inspectorMotion, enabled: stackLevel == .settings))
                     .transition(.opacity)
+                }
+                if stackLevel == .object, !isCropping, !isGroupSelection, let parent = breadcrumbParent {
+                    Button(action: parent.action) {
+                        Text(appLocalized(parent.title))
+                            .font(.appUI(size: 12.5, weight: .medium))
+                            .foregroundStyle(EditorTheme.secondaryText)
+                            .lineLimit(1)
+                            .padding(.horizontal, 5)
+                            .frame(height: 26)
+                    }
+                    .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 6))
+                    .padding(.horizontal, -5)
+                    AppLineIcon(kind: .chevron, size: 11).foregroundStyle(EditorTheme.tertiaryText)
                 }
                 Text(appLocalized(stackTitle))
                     .contentTransition(.identity)
@@ -540,7 +540,13 @@ struct EditorInspectorView: View, Equatable {
                     .accessibilityAddTraits(.isHeader)
                     .modifier(InspectorMovingTitle(motion: inspectorMotion, enabled: stackLevel == .settings))
                 Spacer(minLength: 0)
-                if let scope = headerScope {
+                if stackLevel == .object, !isCropping, !isGroupSelection,
+                   case let .primarySegment(id) = editorStore.selection, let clip = primarySegmentContext(id: id) {
+                    Text(String(format: appLocalized("共 %lld 段"), Int64(clip.total)))
+                        .font(EditorTypography.helper.monospacedDigit())
+                        .foregroundStyle(EditorTheme.secondaryText)
+                        .lineLimit(1)
+                } else if let scope = headerScope {
                     Text(scope)
                         .font(.appUI(size: 12, weight: .medium))
                         .foregroundStyle(EditorTheme.focus)
@@ -568,70 +574,17 @@ struct EditorInspectorView: View, Equatable {
         .accessibilityLabel(appLocalized(stackTitle))
     }
 
-    /// One level of the breadcrumb. No action means it is the page you are on.
-    private struct InspectorCrumb {
-        let title: String
-        var action: (() -> Void)?
-        var help: String?
-        var identifier: String?
-    }
-
-    /// The trail to the page on screen. A segment's page is not a child of
-    /// 全片设置 — it *is* that segment, with the same settings rows on it — so
-    /// its trail starts at itself: 「片段 · 第 N 段」, then the page opened from
-    /// it. Everything else still hangs under 全片设置.
-    private var breadcrumbCrumbs: [InspectorCrumb] {
-        if case let .primarySegment(id) = editorStore.selection, !isGroupSelection {
-            let label = primarySegmentContext(id: id)
-                .map { String(format: appLocalized("片段 · 第 %lld 段"), Int64($0.index + 1)) }
-                ?? appLocalized("片段")
-            let editsElement = MotionElementEditor.shared.target != nil
-                && !MotionElementEditor.shared.selected.isEmpty
-            guard settingsPage != nil || editsElement else { return [InspectorCrumb(title: label)] }
-            return [
-                InspectorCrumb(title: label,
-                               action: { MotionElementEditor.shared.selected = []; closeSettingsPage() },
-                               help: "返回这一段（⌘[）", identifier: "editor.segment.back"),
-                InspectorCrumb(title: breadcrumbLeaf),
-            ]
+    /// The same back target is available in every tool. A page opened
+    /// from one clip returns to that clip before leaving its scope.
+    private var inspectorBack: (help: String, identifier: String, action: () -> Void)? {
+        guard stackLevel != .overview, !isCropping else { return nil }
+        if returnsToSegment && settingsPage != nil {
+            return (appLocalized("返回这一段（⌘[）"), "editor.segment.back", {
+                MotionElementEditor.shared.selected = []
+                closeSettingsPage()
+            })
         }
-        var crumbs = [InspectorCrumb(title: "设置", action: { goToOverview() },
-                                     help: "返回设置（⌘[）", identifier: "editor.settings.back")]
-        if let parent = breadcrumbParent {
-            crumbs.append(InspectorCrumb(title: parent.title, action: parent.action))
-        }
-        crumbs.append(InspectorCrumb(title: breadcrumbLeaf))
-        return crumbs
-    }
-
-    @ViewBuilder
-    private func crumbView(_ crumb: InspectorCrumb) -> some View {
-        if let action = crumb.action, let help = crumb.help {
-            crumbButton(crumb.title, isCurrent: false, action: action)
-                .help(appLocalized(help))
-                .accessibilityIdentifier(crumb.identifier ?? "")
-        } else if let action = crumb.action {
-            crumbButton(crumb.title, isCurrent: false, action: action)
-        } else {
-            Text(appLocalized(crumb.title))
-                .font(.appUI(size: 12.5))
-                .foregroundStyle(EditorTheme.tertiaryText)
-                .lineLimit(1)
-        }
-    }
-
-    private func crumbButton(_ title: String, isCurrent: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(appLocalized(title))
-                .font(.appUI(size: 12.5))
-                .foregroundStyle(isCurrent ? EditorTheme.tertiaryText : EditorTheme.secondaryText)
-                .lineLimit(1)
-                .padding(.horizontal, 4)
-                .frame(height: 20)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 5))
-        .padding(.leading, -4)
+        return (appLocalized("返回设置（⌘[）"), "editor.settings.back", goToOverview)
     }
 
     /// The middle crumb: the clip an element belongs to, or the settings
@@ -654,14 +607,6 @@ struct EditorInspectorView: View, Equatable {
         }
     }
 
-    private var breadcrumbLeaf: String {
-        if isGroupSelection { return stackTitle }
-        if MotionElementEditor.shared.target != nil, let id = MotionElementEditor.shared.selected.first {
-            return MotionElementEditor.shared.elements.first { $0.id == id }?.name ?? "元素"
-        }
-        return stackLevel == .settings ? (settingsPage?.title ?? inspectorHeader.title) : inspectorHeader.title
-    }
-
     private var isGroupSelection: Bool { editorStore.groupSelection.count >= 2 }
 
     private var stackTitle: String {
@@ -671,14 +616,32 @@ struct EditorInspectorView: View, Equatable {
         switch stackLevel {
         case .overview: return "画布"
         case .settings: return settingsPage?.title ?? inspectorHeader.title
-        case .object: return inspectorHeader.title
+        case .object:
+            if MotionElementEditor.shared.target != nil, let id = MotionElementEditor.shared.selected.first {
+                return MotionElementEditor.shared.elements.first { $0.id == id }?.name ?? "元素"
+            }
+            if !isCropping {
+                switch editorStore.selection {
+                case .zoom: return "缩放片段"
+                case .screenMotion: return "屏幕 3D 片段"
+                case .cameraMotion: return "运动片段"
+                default: break
+                }
+            }
+            return inspectorHeader.title
         }
     }
 
     private var stackSubtitle: String? {
         if isGroupSelection { return "值不同的显示 —" }
-        guard stackLevel == .object, sceneScopeContextSegmentID == nil else { return nil }
-        return inspectorHeader.scope.flatMap { $0 == "全片" ? nil : $0 }
+        guard stackLevel == .object, !isCropping else { return nil }
+        // A filename disambiguates similar layers. Labels such as “selected
+        // subtitle” only repeat the title and displace the actual controls.
+        switch editorStore.selection {
+        case .videoClip: return inspectorHeader.scope
+        case let .primarySegment(id): return editorStore.project.timeline.recordingSegment(id: id)?.media?.name
+        default: return nil
+        }
     }
 
     func openSettingsPage(_ page: EditorSettingsPage) {
@@ -752,12 +715,8 @@ struct EditorInspectorView: View, Equatable {
         case .screen:
             return ("屏幕", sceneScopeLabel ?? "全片")
         case let .primarySegment(id):
-            if let context = primarySegmentContext(id: id), context.segment.media == nil,
-               let map = mediaSession.mediaPlan?.timelineMap {
-                return (RecordingSourcePresentation.segmentName(context.segment, in: editorStore.project, segments: map.segments),
-                    "\(segmentTimestamp(context.segment.outputStart)) – \(segmentTimestamp(context.segment.outputEnd)) · \(segmentTimestamp(context.segment.outputDuration))")
-            }
-            return ("片段", "当前片段")
+            guard let clip = primarySegmentContext(id: id) else { return ("片段", nil) }
+            return (String(format: appLocalized("第 %lld 段"), Int64(clip.index + 1)), nil)
         case .zoomTrack:
             return ("运镜", "缩放")
         case .zoom:
@@ -1582,7 +1541,7 @@ struct EditorInspectorView: View, Equatable {
     func insertedSegmentSoundRows(segmentID: UUID, segment: ResolvedRecordingSegment) -> some View {
         let detached = editorStore.previewProject.timeline.primarySegmentAudioOverrides[segmentID]?.videoAudio?.detachedGroup != nil
         let hasEmbedded = segment.media?.hasEmbeddedAudio == true && !detached
-        if detached { Text(appLocalized("声音已分离到音频轨")).foregroundStyle(.secondary) }
+        if detached { Text(appLocalized("声音已分离到音频轨")).foregroundStyle(EditorTheme.secondaryText) }
         let defaultEmbeddedVolume = segment.media?.transferSound?.volume ?? 1
         let associatedClips = editorStore.previewProject.timeline.associatedEffectAudioClips(
             overlappingStart: segment.outputStart,
@@ -1668,25 +1627,7 @@ struct EditorInspectorView: View, Equatable {
     /// 区间、时长、录到了什么这些读数谁都不是每次都要看，收进折叠的「详情」。
     @ViewBuilder
     private func primarySegmentSection(_ context: PrimarySegmentPanelContext) -> some View {
-        EditorInspectorSection("片段", icon: .film) {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Text("第 \(context.index + 1) 段")
-                    .font(.appUI(size: 12, weight: .semibold))
-                Text("共 \(context.total) 段")
-                    .font(.appUI(size: 11))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
-                Text(playbackRateText(context.segment.playbackRate))
-                    .font(.appUI(size: 11, weight: .semibold, design: .monospaced))
-                    .monospacedDigit()
-                    .padding(.horizontal, 7)
-                    .frame(height: 24)
-                    .background(
-                        EditorTheme.chrome(0.065),
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    )
-            }
-
+        EditorInspectorSection("片段信息", icon: .film, detail: playbackRateText(context.segment.playbackRate)) {
             // 「声音」页底部嵌的是这一块的精简版：那里不重复来源卡片。
             if context.segment.media == nil, showsPrimarySegmentDetails {
                 recordingSourceCard(context.segment)
@@ -1857,7 +1798,7 @@ struct EditorInspectorView: View, Equatable {
                 .foregroundStyle(EditorTheme.chrome(0.52))
                 .frame(width: 14)
             Text(appLocalized(title))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(EditorTheme.secondaryText)
             Spacer(minLength: 8)
             Text(value)
                 .monospacedDigit()
@@ -2114,7 +2055,7 @@ struct EditorInspectorView: View, Equatable {
                     }
                 }
                 if animation.target == .overlayVideo && video == nil {
-                    Text("此处没有可缩放的叠加视频").font(.caption).foregroundStyle(.secondary)
+                    Text("此处没有可缩放的叠加视频").font(.caption).foregroundStyle(EditorTheme.secondaryText)
                 } else {
                     ZoomFocusMap(
                         mediaSession: mediaSession,

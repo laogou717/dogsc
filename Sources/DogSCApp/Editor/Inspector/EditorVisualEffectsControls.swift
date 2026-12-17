@@ -300,7 +300,7 @@ private struct ScreenFrameMetadataField: View {
         HStack(spacing: 10) {
             Text(appLocalized(kind.title))
                 .font(.appUI(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(EditorTheme.secondaryText)
                 .frame(width: 62, alignment: .leading)
                 .accessibilityHidden(true)
 

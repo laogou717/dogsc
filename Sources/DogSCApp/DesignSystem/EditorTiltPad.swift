@@ -68,6 +68,7 @@ struct EditorTiltPad: View {
     /// Z (in-plane) rotation; the third box appears when it is supplied.
     var rotationZ: Double? = nil
     var onZChanged: ((Double) -> Void)? = nil
+    var referenceFrame: NSImage?
 
     static let maximumX = 28.0
     static let maximumY = 32.0
@@ -88,35 +89,63 @@ struct EditorTiltPad: View {
     // MARK: Pose well
 
     private var poseWell: some View {
-        ZStack(alignment: .bottom) {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(EditorTheme.chrome(0.045))
+        let active = dragOrigin != nil
+        return VStack(spacing: 1) {
             GeometryReader { proxy in
-                let width = proxy.size.width * 0.46
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [Color(red: 0.624, green: 0.702, blue: 0.773), Color(red: 0.875, green: 0.902, blue: 0.925)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    ))
+                let source = referenceFrame?.size ?? CGSize(width: 16, height: 9)
+                let ratio = max(source.width, 1) / max(1, source.height)
+                let width = min(proxy.size.width * 0.52, 77 * ratio)
+                let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+                shape.fill(EditorTheme.panelRaised)
                     .overlay {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.4), lineWidth: 1)
+                        if let referenceFrame {
+                            Image(nsImage: referenceFrame)
+                                .resizable().aspectRatio(contentMode: .fit)
+                                .clipShape(shape)
+                        } else {
+                            AppLineIcon(kind: .display, size: 22)
+                                .foregroundStyle(EditorTheme.secondaryText)
+                        }
                     }
-                    .frame(width: width, height: width * 10 / 16)
-                    .shadow(color: .black.opacity(0.18), radius: 12, y: 10)
+                    .overlay {
+                        shape.strokeBorder(active ? EditorTheme.focus : EditorTheme.hairline,
+                                           lineWidth: active ? 1.5 : 1)
+                    }
+                    .frame(width: width, height: width / ratio)
+                    .shadow(color: EditorTheme.softShadow, radius: 5, y: 3)
                     .rotation3DEffect(.degrees(clamped(rotationX, Self.maximumX)), axis: (x: 1, y: 0, z: 0), perspective: 0.6)
                     .rotation3DEffect(.degrees(clamped(rotationY, Self.maximumY)), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
                     .rotationEffect(.degrees(rotationZ ?? 0))
-                    .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
-                    .transaction { $0.animation = nil }
+                    .position(x: proxy.size.width / 2, y: proxy.size.height / 2 + 2)
+                    .transaction { if active { $0.animation = nil } }
             }
             .allowsHitTesting(false)
-            Text(appLocalized("拖动倾斜"))
-                .font(.appUI(size: 11))
-                .foregroundStyle(EditorTheme.tertiaryText)
-                .padding(.bottom, 6)
+            Text(active ? angleSummary : appLocalized("拖动倾斜"))
+                .font(.appUI(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(active ? EditorTheme.focus : EditorTheme.secondaryText)
+                .padding(.horizontal, 6)
+                .frame(height: 19)
+                .background(EditorTheme.controlWell, in: Capsule())
+                .padding(.bottom, 5)
                 .allowsHitTesting(false)
         }
+        .background {
+            Canvas { context, size in
+                var dots = Path()
+                let middle = CGPoint(x: size.width / 2, y: size.height / 2)
+                for dx in (-Int(middle.x / 14))...Int(middle.x / 14) {
+                    for dy in -3...3 {
+                        let x = middle.x + CGFloat(dx * 14)
+                        let y = middle.y + CGFloat(dy * 14) - 6
+                        dots.addEllipse(in: CGRect(x: x - 0.8, y: y - 0.8, width: 1.6, height: 1.6))
+                    }
+                }
+                context.fill(dots, with: .color(EditorTheme.chrome(0.16)))
+            }
+            .padding(.horizontal, 9)
+        }
+        .background(EditorTheme.controlWell)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .frame(height: 132)
         .frame(maxWidth: .infinity)
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -141,8 +170,13 @@ struct EditorTiltPad: View {
         .editorCursor(dragOrigin == nil ? .openHand : .closedHand)
         .accessibilityElement()
         .accessibilityLabel(appLocalized("3D 姿态"))
+        .accessibilityValue(angleSummary)
         .accessibilityHint(appLocalized("拖动倾斜"))
         .accessibilityIdentifier("screen-motion.tilt-pad")
+    }
+
+    private var angleSummary: String {
+        "X \(Int(clamped(rotationX, Self.maximumX).rounded()))°   Y \(Int(clamped(rotationY, Self.maximumY).rounded()))°"
     }
 
     // MARK: Presets
@@ -154,6 +188,9 @@ struct EditorTiltPad: View {
                 presetTile(preset, isSelected: current == preset)
             }
         }
+        .padding(3)
+        .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .animation(SpringMotion.snappy, value: current)
     }
 
     private func presetTile(_ preset: EditorScreenTiltPreset, isSelected: Bool) -> some View {
@@ -165,19 +202,22 @@ struct EditorTiltPad: View {
                 onEnded()
             }
         } label: {
-            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(EditorTheme.accent.opacity(0.55))
-                .frame(width: 24, height: 15)
+            let tint = isSelected ? EditorTheme.focus : EditorTheme.secondaryText
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(tint.opacity(isSelected ? 0.12 : 0.035))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .strokeBorder(tint, lineWidth: 1.5)
+                }
+                .frame(width: 25, height: 16)
                 .rotation3DEffect(.degrees(axis.angle), axis: (x: axis.x, y: axis.y, z: 0), perspective: 0.8)
                 .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .background(shape.fill(EditorTheme.chrome(hoveredPreset == preset ? 0.08 : 0.045)))
-                // The chosen pose: a 1.5-pt accent ring standing 2 pt off the tile.
-                .overlay {
+                .frame(height: 36)
+                .background {
                     if isSelected {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(EditorTheme.accent, lineWidth: 1.5)
-                            .padding(-3.5)
+                        EditorRaisedThumb(shape: shape)
+                    } else if hoveredPreset == preset {
+                        shape.fill(EditorTheme.chrome(0.045))
                     }
                 }
                 .contentShape(shape)

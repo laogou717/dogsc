@@ -907,7 +907,7 @@ struct SystemWallpaperThumbnail: View {
                 ZStack {
                     Color(white: 0.10)
                     EditorSymbol(asset.isVideo ? "film.fill" : "photo.fill")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(EditorTheme.secondaryText)
                 }
             }
         }
