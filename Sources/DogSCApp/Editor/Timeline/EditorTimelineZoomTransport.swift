@@ -506,7 +506,7 @@ extension EditorTimelineView {
             timelineZoomInputCoalescer.flush()
             // Install the exact settled hit areas before the next edit.
             (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection(flush: true)
-            if event.type == .keyDown, event.targetsPresentedContent {
+            if event.type == .keyDown, event.targetsPresentedContent || FirstUseTourController.ownsNavigation(event) {
                 return event
             }
 

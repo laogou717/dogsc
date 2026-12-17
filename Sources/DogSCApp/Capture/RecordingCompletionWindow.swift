@@ -131,8 +131,10 @@ final class RecordingCompletionWindowController {
 
     private func edit() {
         guard let model, card.state == .take, !model.isResolvingCompletedRecording else { return }
+        let position = card.playback.time
+        let duration = card.playback.duration
         card.playback.unload()
-        model.editCompletedRecording()
+        model.editCompletedRecording(at: position, duration: duration)
     }
 
     private func escape() {
@@ -310,11 +312,21 @@ private final class RecordingCompletionPanel: NSPanel {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if mods == .command, event.charactersIgnoringModifiers == "z" { onUndo?(); return true }
         if mods == .command, event.charactersIgnoringModifiers == "w" { onEscape?(); return true }
-        if mods.isEmpty, event.keyCode == 36 || event.keyCode == 76 { onReturn?(); return true }
+        if mods.isEmpty, event.keyCode == 36 || event.keyCode == 76 {
+            if !event.isARepeat { onReturn?() }
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { onEscape?() } else { super.keyDown(with: event) }
+        if event.keyCode == 53 {
+            if !event.isARepeat { onEscape?() }
+        } else if event.keyCode == 36 || event.keyCode == 76,
+                  event.modifierFlags.intersection([.command, .control, .shift, .option]).isEmpty {
+            if !event.isARepeat { onReturn?() }
+        } else {
+            super.keyDown(with: event)
+        }
     }
 }
 

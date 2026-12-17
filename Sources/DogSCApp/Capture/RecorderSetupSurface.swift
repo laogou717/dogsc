@@ -4,7 +4,7 @@ import SwiftUI
 
 struct RecorderSetupSurface: View {
     @ObservedObject var model: AppModel
-    @AppStorage("recorder.capture-mode") private var storedMode = CaptureSource.display.rawValue
+    @AppStorage(RecorderSourceMode.preferenceKey) private var storedMode = CaptureSource.display.rawValue
     @State private var wheelPosition: Int?
     @State private var wheelHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

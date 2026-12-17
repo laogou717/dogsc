@@ -142,12 +142,14 @@ struct RequiredRecordingPermissionView: View {
                 .font(.appUI(size: 14)).foregroundStyle(EditorTheme.secondaryText)
                 .padding(.top, 9).padding(.bottom, 31)
             Button {
+                guard !presentation.isIntroAnimating, !presentation.isOpeningProject else { return }
                 if model.hasRequiredRecordingPermissions && !isReview { onContinue?() }
                 else { navigate(access: true) }
             } label: {
                 label(isReview ? "查看录制准备" : "打开录制条", icon: .record)
             }
             .buttonStyle(PermissionActionButtonStyle(primary: true))
+            .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("welcome.record")
             if isReview {
                 Button { onContinue?() } label: { label("重看使用引导", icon: .editorLayout) }
@@ -243,6 +245,7 @@ struct RequiredRecordingPermissionView: View {
             }
             .buttonStyle(PermissionActionButtonStyle(primary: true))
             .padding(.top, 14)
+            .keyboardShortcut(.defaultAction)
             .firstUseTourTarget("permission.finish", in: .permissions, highlight: .rounded(10))
             .accessibilityIdentifier("welcome.permissions.next")
             HStack {
@@ -280,6 +283,7 @@ struct RequiredRecordingPermissionView: View {
     }
 
     private func nextStep() {
+        guard !presentation.isIntroAnimating, !presentation.isOpeningProject else { return }
         if let nextPermission { request(nextPermission) }
         else if let onContinue { onContinue() }
         else { model.finishRequiredPermissionOnboarding() }

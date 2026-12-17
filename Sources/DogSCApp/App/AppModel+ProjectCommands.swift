@@ -78,7 +78,7 @@ extension AppModel {
 
     /// Choosing Edit is the only completion-card action that creates the
     /// editor. Media and the project already crossed the stop/save boundary.
-    func editCompletedRecording() {
+    func editCompletedRecording(at position: TimeInterval = 0, duration: TimeInterval = 0) {
         guard phase == .recordingComplete,
               !isResolvingCompletedRecording,
               !AppDialogPresenter.isPresenting,
@@ -92,10 +92,18 @@ extension AppModel {
                 guard await WindowCoordinator.closeRecordingProjectEditorForReplacement(),
                       phase == .recordingComplete,
                       currentSession?.packageURL == sessionURL else { return }
-                recorderTransitionStage = .openingEditor
-                phase = .editor
+                openTake(at: position, duration: duration)
             }
             return
+        }
+        openTake(at: position, duration: duration)
+    }
+
+    private func openTake(at position: TimeInterval, duration: TimeInterval) {
+        // Review plays the original recording. Transfer its timestamp only
+        // when it is also an editor time, after any replacement has succeeded.
+        if let package = currentSession?.packageURL, case .fullRecording = project.timeline.sourceSequence {
+            playheadHistory.entry(for: package, createdAt: project.createdAt).remember(position, duration: duration)
         }
         recorderTransitionStage = .openingEditor
         phase = .editor

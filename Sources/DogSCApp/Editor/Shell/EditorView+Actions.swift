@@ -258,7 +258,7 @@ extension EditorView {
         spaceKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.window?.identifier?.rawValue
                     == "cn.laogou.dogsc.editor-window", NSApp.modalWindow == nil,
-                  !event.targetsPresentedContent else { return event }
+                  !event.targetsPresentedContent, !FirstUseTourController.ownsNavigation(event) else { return event }
             if !event.isARepeat { playbackController.noteEditorInput() }
             if handleMonitorKey(event) { return nil }
             if event.keyCode == 53, isCropping {

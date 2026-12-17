@@ -155,6 +155,24 @@ final class FirstUseTourController {
             else { controller.resume() }
         }
     }
+    /// The workspace monitors and this guide can be installed in either
+    /// order. Reserve only navigation keys while the callout is on screen.
+    static func ownsNavigation(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        return controllers.values.contains { $0.canNavigate(event) }
+    }
+
+    private func canNavigate(_ event: NSEvent) -> Bool {
+        guard [36, 76, 123, 124, 53].contains(event.keyCode), !completed,
+              !isSuspended, !isDismissing, !isBlockedByModalSurface,
+              let owner, let cardPanel, cardPanel.isVisible,
+              let window = event.window, window === owner || window === cardPanel,
+              owner.attachedSheet == nil, NSApp.modalWindow == nil, !event.targetsPresentedContent,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              !(window.firstResponder is NSText), !(window.firstResponder is NSTextField) else { return false }
+        return true
+    }
+
     static func controller(for kind: FirstUseTourKind) -> FirstUseTourController {
         if let controller = controllers[kind] { return controller }
         let controller = FirstUseTourController(kind: kind)
@@ -529,9 +547,13 @@ final class FirstUseTourController {
         shadePanel = shade; cardPanel = card
         card.onSkip = { [weak self] in self?.finish() }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.keyCode == 53,
-                  event.window === self.owner || event.window === self.cardPanel else { return event }
-            self.finish()
+            guard let self, self.canNavigate(event) else { return event }
+            if event.isARepeat { return nil }
+            switch event.keyCode {
+            case 53: self.finish()
+            case 123: self.move(-1)
+            default: self.move(1)
+            }
             return nil
         }
     }

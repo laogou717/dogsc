@@ -89,7 +89,6 @@ struct RecorderLeadInBar: View {
                     .background(RecorderStyle.recording, in: RecorderTakePlate(ready: false))
             }
             .buttonStyle(RecorderPlainPressButtonStyle())
-            .keyboardShortcut(.defaultAction)
             .help(appLocalized("跳过倒计时"))
             .accessibilityHint(appLocalized("跳过倒计时"))
             RecorderDragGrip()

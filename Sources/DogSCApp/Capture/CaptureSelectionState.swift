@@ -5,6 +5,8 @@ import RecorderCore
 enum RecorderSourceMode: CaseIterable, Sendable {
     case display, window, area, device
 
+    static let preferenceKey = "recorder.capture-mode"
+
     var allowsFraming: Bool { self == .window || self == .area }
 
     var captureSource: CaptureSource {

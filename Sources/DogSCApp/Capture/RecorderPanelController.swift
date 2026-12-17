@@ -134,12 +134,32 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         contentPresentationRevision &+= 1
         hostingView.rootView = makeRoot(for: model.phase)
         configurePanel(initialSize: initialSize)
+        panel.onTransportKey = { [weak self] keyCode in
+            self?.transportKey(keyCode) ?? false
+        }
     }
 
     var window: NSPanel { panel }
 
     private var hidesSetupForSelection: Bool {
         currentPhase == .setup && selectionIsActive && selectionSource != .device
+    }
+
+    private func transportKey(_ keyCode: UInt16) -> Bool {
+        guard !selectionIsActive, model.phase == currentPhase, !model.cameraStudioIsPresented,
+              model.errorMessage == nil, !AppDialogPresenter.isPresenting,
+              RecorderPopoverPresenter.shared.identifier == nil else { return false }
+        switch RecorderTransportKey(phase: currentPhase, stage: model.recorderTransitionStage, keyCode: keyCode) {
+        case .begin:
+            let savedMode = UserDefaults.standard.string(forKey: RecorderSourceMode.preferenceKey) ?? ""
+            model.selectCaptureSource(.restored(from: savedMode))
+        case .skip: model.skipRecordingCountdown()
+        case .cancel: model.cancelRecordingCountdown()
+        case .pause: model.toggleRecordingPause()
+        case .stop: model.stopRecording()
+        case nil: return false
+        }
+        return true
     }
 
     private func makeRoot(for phase: AppPhase) -> RecorderMainWindowRoot {
@@ -416,7 +436,37 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
     }
 }
 
+enum RecorderTransportKey {
+    case begin, skip, cancel, pause, stop
+
+    init?(phase: AppPhase, stage: RecorderTransitionStage, keyCode: UInt16) {
+        switch (phase, keyCode) {
+        case (.setup, 36), (.setup, 76), (.setup, 49): self = .begin
+        case (.preparing, 36), (.preparing, 76), (.preparing, 53):
+            guard case .countdown = stage else { return nil }
+            self = keyCode == 53 ? .cancel : .skip
+        case (.recording, 49): self = .pause
+        case (.recording, 36), (.recording, 76): self = .stop
+        default: return nil
+        }
+    }
+}
+
 final class RecorderPanel: NSPanel {
+    var onTransportKey: ((UInt16) -> Bool)?
+
+    /// Only unhandled keys from this window are transport commands. Never
+    /// observe a bare Return or Space in the app the user is recording.
+    override func keyDown(with event: NSEvent) {
+        guard event.window === self, isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              [36, 49, 53, 76].contains(event.keyCode),
+              !event.targetsPresentedContent, !(firstResponder is NSText), !(firstResponder is NSTextField)
+        else { return super.keyDown(with: event) }
+        guard !event.isARepeat else { return }
+        if onTransportKey?(event.keyCode) != true { super.keyDown(with: event) }
+    }
+
     private lazy var pointerRegion = RecorderPanelPointerRegion(window: self)
 
     func setPointerInteractionEnabled(_ enabled: Bool) {
