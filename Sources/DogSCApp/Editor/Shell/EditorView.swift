@@ -164,7 +164,8 @@ struct EditorView: View {
                             // resize swaps the media shelf for the narrow rail.
                             ZStack(alignment: .leading) {
                                 if panels.hasBin {
-                                    EditorLibraryPanel(editorStore: editorStore, mediaSession: mediaSession, command: performShelfCommand) {
+                                    EditorLibraryPanel(editorStore: editorStore, mediaSession: mediaSession,
+                                                       restingClock: playbackController.restingClock, command: performShelfCommand) {
                                         setBinVisible(false)
                                     }
                                     .equatable()
@@ -199,6 +200,10 @@ struct EditorView: View {
                                     }
                                     let imported = editorStore.importMediaAssets(urls)
                                     let local = items.first { if case .file = $0 { return false }; return true }
+                                    if case let .movement(mode) = local {
+                                        performShelfCommand(.movement(mode))
+                                        return
+                                    }
                                     if case let .score(cue) = local {
                                         performShelfCommand(.addScore(cue))
                                         return

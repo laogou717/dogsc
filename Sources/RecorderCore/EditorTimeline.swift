@@ -149,6 +149,11 @@ public enum EditorTimelineMath {
         right.preserveTransitionIntent()
         right.id = UUID()
         right.startTime = splitTime
+        if animation.paceMode != .hold {
+            let movement = animation.movementGroupID ?? UUID()
+            left.movementGroupID = movement
+            right.movementGroupID = movement
+        }
         // A split creates two touching camera states. Keep an actual hand-off
         // duration on the right clip so editing its focus produces a smooth
         // pan/zoom instead of an instantaneous jump at the cut.
@@ -168,7 +173,7 @@ public enum EditorTimelineMath {
         guard next.startTime - previous.endTime > ZoomInterpolator.adjacencyTolerance else {
             return true
         }
-        let exit = previousExit ?? previous.exitDuration
+        let exit = previous.paceMode == .pullBack ? 0 : (previousExit ?? previous.exitDuration)
         return next.startTime >= previous.endTime + exit - 0.000_1
     }
 
@@ -177,7 +182,7 @@ public enum EditorTimelineMath {
         of clip: ZoomAnimationClip,
         defaultExit: TimeInterval
     ) -> TimeInterval {
-        clip.requestedExitDuration(defaultTransition: defaultExit)
+        clip.paceMode == .pullBack ? 0 : clip.requestedExitDuration(defaultTransition: defaultExit)
     }
 
     /// 拖动/调整一段缩放后修复退出时长：被编辑片段及其前驱一旦不再与后一段

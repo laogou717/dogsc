@@ -56,6 +56,7 @@ final class EditorRecordingDropPreview {
         var duration: TimeInterval?
         var splitsEffects = false
         var isTitle = false
+        var isMovement = false
         var thumbnail: NSImage?
         var waveform: [Double] = []
         /// The bin supplies a coarse envelope for the entire file. The
@@ -88,7 +89,7 @@ final class EditorRecordingDropPreview {
     @ObservationIgnored private var metadata: Task<Void, Never>?
 
     var gap: TimelineInsertionGap? {
-        guard let location, location.lane == nil, let item, item.kind != .audio, !item.isTitle,
+        guard let location, location.lane == nil, let item, item.kind != .audio, !item.isTitle, !item.isMovement,
               let length = item.duration else { return nil }
         return TimelineInsertionGap(time: location.time, length: length, width: location.width,
                                     duration: location.duration, splitsEffects: item.splitsEffects)
@@ -108,6 +109,9 @@ final class EditorRecordingDropPreview {
         let asset: MediaAsset
         let cache = MediaThumbnailCache.shared
         switch value {
+        case let .movement(pace):
+            item = Item(name: pace.libraryTitle, kind: .image, isMovement: true)
+            return
         case let .score(cue):
             guard let sound = cue.asset else { return }
             asset = sound

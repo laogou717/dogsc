@@ -886,6 +886,10 @@ struct CanvasPreview: View {
             guard showsEditingControls, !playbackController.isPlaying,
                   let clip = project.timeline.zoomClips.first(where: { $0.id == id }),
                   clip.origin == .manual, clip.target == .recording else { return nil }
+            if clip.paceMode == .pullBack {
+                let peak = clip.startTime + clip.pullBackLead
+                return current >= peak && current < peak + (clip.endTime - peak) * 0.8 ? nil : peak
+            }
             let settledStart: TimeInterval = clip.paceMode == .slowPush
                 ? (current >= clip.startTime + clip.duration * 0.2 && current < clip.endTime
                     ? current : clip.endTime)

@@ -46,7 +46,7 @@ public enum ZoomTransitionResolution {
             var clip = authored
             let next = ordered.indices.contains(index + 1) ? ordered[index + 1] : nil
             let requestedEnter = max(clip.requestedEnterDuration, 0)
-            let requestedExit = max(clip.requestedExitDuration(), 0)
+            let requestedExit = clip.paceMode == .pullBack ? 0 : max(clip.requestedExitDuration(), 0)
             if let next {
                 let gap = max(next.startTime - clip.endTime, 0)
                 if clip.origin == .automatic, next.origin == .automatic,

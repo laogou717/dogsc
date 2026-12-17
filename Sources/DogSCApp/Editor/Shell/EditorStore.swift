@@ -72,6 +72,9 @@ final class EditorStore {
     let mediaSelection = EditorMediaSelection()
     /// Ephemeral feedback belongs to this editor, never the saved project.
     let agentTimelineActivity = AgentTimelineActivity()
+    /// Explicit reveals (library, inspector, paste) open the relevant
+    /// group. Ordinary playback and selection never undo a manual fold.
+    let trackReveal = PassthroughSubject<EditorSelection, Never>()
     // Keep live marquee membership separate from the settled inspector group.
     // Empty clicks outside the timeline must clear both, even with no lead clip.
     var timelineGroupDraft: Set<EditorSelection> = []

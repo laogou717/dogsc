@@ -2119,15 +2119,13 @@ struct EditorInspectorView: View, Equatable {
 
                 EditorInspectorSection("缩放曲线", icon: .speed) {
                     EditorSegmentedControl(
-                        options: MotionPaceMode.allCases,
+                        options: ZoomPaceMode.allCases,
                         title: { appLocalized($0.rawValue) },
                         selection: Binding(
                             get: { animation.paceMode },
                             set: { mode in
                                 guard mode != animation.paceMode else { return }
-                                var changed = animation
-                                changed.paceMode = mode
-                                updateZoomAnimation(changed)
+                                updateZoomAnimation(editorStore.changingPace(of: animation, to: mode))
                             }
                         )
                     )
@@ -2157,12 +2155,14 @@ struct EditorInspectorView: View, Equatable {
                                 showsCanvasValue: true
                             )
                         }
-                        sliderRow(
-                            "退出时长", label: "退出",
-                            value: zoomAnimationTransitionDurationBinding(index, entering: false),
-                            range: 0...3, format: .seconds,
-                            showsCanvasValue: true
-                        )
+                        if animation.paceMode != .pullBack {
+                            sliderRow(
+                                "退出时长", label: "退出",
+                                value: zoomAnimationTransitionDurationBinding(index, entering: false),
+                                range: 0...3, format: .seconds,
+                                showsCanvasValue: true
+                            )
+                        }
                     }
                     .padding(.top, 4)
                     if animation.paceMode == .slowPush {
@@ -2176,7 +2176,14 @@ struct EditorInspectorView: View, Equatable {
                         .foregroundStyle(EditorTheme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                     }
-                    zoomTransitionAvailability(animation)
+                    if animation.paceMode == .pullBack {
+                        Text(appLocalized("先聚焦，再沿整段拉回原景。拖动曲线上的圆点调整起始倍率。"))
+                            .font(.appUI(size: 11))
+                            .foregroundStyle(EditorTheme.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        zoomTransitionAvailability(animation)
+                    }
                     Button {
                         applySelectedZoomScaleToAll(animation.scale)
                     } label: {

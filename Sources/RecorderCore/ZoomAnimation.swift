@@ -191,6 +191,16 @@ public enum MotionPaceMode: String, CaseIterable, Codable, Identifiable, Sendabl
     public var id: String { rawValue }
 }
 
+/// Screen tilt and recording zoom share the first two legacy wire values.
+/// Only a zoom has a natural end at the uncropped, 1× viewport.
+public enum ZoomPaceMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case hold = "定格聚焦"
+    case slowPush = "缓缓推进"
+    case pullBack = "缓缓拉远"
+
+    public var id: String { rawValue }
+}
+
 public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var startTime: TimeInterval
@@ -199,7 +209,10 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
     public var focus: NormalizedPoint
     public var target: ZoomTarget
     public var origin: ZoomKeyframeOrigin
-    public var paceMode: MotionPaceMode
+    public var paceMode: ZoomPaceMode
+    /// Consecutive pieces from a blade cut can share the original
+    /// movement until a piece is moved or given a different target.
+    public var movementGroupID: UUID?
     public var easing: ZoomEasingPreset
     public var customCurve: ZoomBezierCurve
     public var enterDuration: TimeInterval
@@ -221,7 +234,7 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
         scale: Double = 1.6,
         focus: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.5),
         origin: ZoomKeyframeOrigin = .manual,
-        paceMode: MotionPaceMode = .hold,
+        paceMode: ZoomPaceMode = .hold,
         easing: ZoomEasingPreset = .cubic,
         customCurve: ZoomBezierCurve = .cubic,
         enterDuration: TimeInterval = 0.7,
@@ -257,11 +270,26 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var effectEndTime: TimeInterval {
-        endTime + exitDuration
+        paceMode == .pullBack ? endTime : endTime + exitDuration
+    }
+
+    /// At the beginning of the programme the first frame can already be
+    /// close. Elsewhere, briefly establish the close-up without a jump.
+    public var pullBackLead: TimeInterval {
+        startTime <= 0.000_001 ? 0 : min(0.45, duration / 6)
+    }
+
+    public mutating func changePace(to value: ZoomPaceMode) {
+        guard value != paceMode else { return }
+        paceMode = value
+        movementGroupID = nil
+        // A fraction of the old entry does not describe this new curve.
+        enterProgressOffset = 0
+        exitProgressOffset = 0
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, startTime, endTime, scale, focus, origin, paceMode, easing
+        case id, startTime, endTime, scale, focus, origin, paceMode, movementGroupID, easing
         case customCurve, enterDuration, exitDuration
         case enterProgressOffset, exitProgressOffset
         case preferredEnterDuration, preferredExitDuration
@@ -278,7 +306,7 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
             focus: try container.decodeIfPresent(NormalizedPoint.self, forKey: .focus)
                 ?? NormalizedPoint(x: 0.5, y: 0.5),
             origin: try container.decodeIfPresent(ZoomKeyframeOrigin.self, forKey: .origin) ?? .manual,
-            paceMode: try container.decodeIfPresent(MotionPaceMode.self, forKey: .paceMode) ?? .hold,
+            paceMode: try container.decodeIfPresent(ZoomPaceMode.self, forKey: .paceMode) ?? .hold,
             easing: try container.decodeIfPresent(ZoomEasingPreset.self, forKey: .easing) ?? .cubic,
             customCurve: try container.decodeIfPresent(ZoomBezierCurve.self, forKey: .customCurve) ?? .cubic,
             enterDuration: try container.decodeIfPresent(TimeInterval.self, forKey: .enterDuration) ?? 0.55,
@@ -290,6 +318,7 @@ public struct ZoomAnimationClip: Codable, Equatable, Identifiable, Sendable {
             transitionIntentVersion: try container.decodeIfPresent(Int.self, forKey: .transitionIntentVersion) ?? 0,
             target: try container.decodeIfPresent(ZoomTarget.self, forKey: .target) ?? .recording
         )
+        movementGroupID = try container.decodeIfPresent(UUID.self, forKey: .movementGroupID)
     }
 }
 
@@ -433,6 +462,42 @@ public struct ZoomAnimationTrack: Equatable, Sendable {
         return authoredAnimations.first?.target == target ? self : Self.empty
     }
 
+    // Index only actual split runs. Selection and editing still see the
+    // original pieces, playback and export sample the uninterrupted path.
+    private struct JoinedMove: Equatable, Sendable {
+        let first: Int
+        let clip: ZoomAnimationClip
+    }
+    private let joined: [Int: JoinedMove]
+
+    private static func joinedMoves(in clips: [ZoomAnimationClip]) -> [Int: JoinedMove] {
+        var result: [Int: JoinedMove] = [:]
+        var index = 0
+        while index < clips.count {
+            let first = index
+            let origin = clips[first]
+            index += 1
+            guard let id = origin.movementGroupID, origin.paceMode != .hold else { continue }
+            while index < clips.count {
+                let next = clips[index]
+                guard next.movementGroupID == id, next.paceMode == origin.paceMode,
+                      next.origin == origin.origin, next.target == origin.target,
+                      next.scale == origin.scale, next.focus == origin.focus,
+                      abs(next.startTime - clips[index - 1].endTime) < 0.000_001 else { break }
+                index += 1
+            }
+            guard index > first + 1 else { continue }
+            let last = clips[index - 1]
+            var whole = origin
+            whole.endTime = last.endTime
+            whole.exitDuration = last.exitDuration
+            whole.exitProgressOffset = last.exitProgressOffset
+            let move = JoinedMove(first: first, clip: whole)
+            for member in first..<index { result[member] = move }
+        }
+        return result
+    }
+
     private let animationIndicesByID: [UUID: Int]
     /// Prefix maxima retain the former last-active-wins behaviour even if a
     /// caller constructs an unvalidated overlapping track. Valid project
@@ -478,6 +543,7 @@ public struct ZoomAnimationTrack: Equatable, Sendable {
             indicesByID[animation.id] = index
         }
         animationIndicesByID = indicesByID
+        joined = Self.joinedMoves(in: self.animations)
         var maximumEffectEnd = -TimeInterval.infinity
         prefixMaximumEffectEnd = self.animations.map { animation in
             maximumEffectEnd = max(maximumEffectEnd, animation.effectEndTime)
@@ -497,9 +563,12 @@ public struct ZoomAnimationTrack: Equatable, Sendable {
         inheritedAutomaticFocus: NormalizedPoint? = nil,
         reanchorAutomaticEntry: Bool = false
     ) -> ZoomSample {
-        ZoomInterpolator.sample(
+        let index = activeClipIndex(at: time)
+        let move = index.flatMap { joined[$0] }
+        return ZoomInterpolator.sample(
             orderedAnimations: animations,
-            activeClipIndex: activeClipIndex(at: time),
+            activeClipIndex: move?.first ?? index,
+            joinedMove: move?.clip,
             at: time,
             motion: motion,
             automaticFocus: automaticFocus,
@@ -511,17 +580,18 @@ public struct ZoomAnimationTrack: Equatable, Sendable {
     /// The clip whose focus policy is active at this output time. This shares
     /// the exact last-active-wins rule used by `sample`.
     public func activeClip(at time: TimeInterval) -> ZoomAnimationClip? {
-        activeClipIndex(at: time).map { animations[$0] }
+        activeClipIndex(at: time).map { joined[$0]?.clip ?? animations[$0] }
     }
 
     /// Returns the clip whose held camera state must be inherited by `clip`.
     /// Keeping this lookup on the sorted track lets preview and export resolve
     /// the same boundary state without rebuilding or re-sorting animations.
     public func adjacentPreviousClip(to clip: ZoomAnimationClip) -> ZoomAnimationClip? {
-        guard let index = animationIndicesByID[clip.id],
-              index > animations.startIndex else { return nil }
-        let previous = animations[index - 1]
-        guard abs(previous.endTime - clip.startTime)
+        guard let member = animationIndicesByID[clip.id] else { return nil }
+        let index = joined[member]?.first ?? member
+        guard index > animations.startIndex else { return nil }
+        let previous = joined[index - 1]?.clip ?? animations[index - 1]
+        guard previous.paceMode != .pullBack, abs(previous.endTime - animations[index].startTime)
                 <= ZoomInterpolator.adjacencyTolerance else { return nil }
         return previous
     }
@@ -582,6 +652,7 @@ public enum ZoomInterpolator {
     static func sample(
         orderedAnimations: [ZoomAnimationClip],
         activeClipIndex: Int?,
+        joinedMove: ZoomAnimationClip?,
         at time: TimeInterval,
         motion: MotionStyle,
         automaticFocus: NormalizedPoint?,
@@ -594,7 +665,7 @@ public enum ZoomInterpolator {
               ordered.indices.contains(clipIndex) else {
             return ZoomSample(scale: 1, focus: center, framingProgress: 0)
         }
-        let clip = ordered[clipIndex]
+        let clip = joinedMove ?? ordered[clipIndex]
         let targetFocus = automaticTargetFocus(for: clip, automaticFocus: automaticFocus)
 
         // Touching clips form one continuous camera move. At their shared
@@ -602,7 +673,7 @@ public enum ZoomInterpolator {
         // then eases scale and focus together toward its own target.
         let previous = clipIndex > ordered.startIndex ? ordered[clipIndex - 1] : nil
         let adjacentPrevious = previous.flatMap { candidate in
-            abs(candidate.endTime - clip.startTime) <= Self.adjacencyTolerance
+            candidate.paceMode != .pullBack && abs(candidate.endTime - clip.startTime) <= Self.adjacencyTolerance
                 ? candidate
                 : nil
         }
@@ -622,7 +693,23 @@ public enum ZoomInterpolator {
         }
 
         let zoomProgress: Double
-        if clip.paceMode == .slowPush, clip.duration > 0.001, time < clip.endTime {
+        if clip.paceMode == .pullBack {
+            let lead = clip.pullBackLead
+            let offset = reanchorAutomaticEntry ? 0 : clip.enterProgressOffset
+            let elapsed = offset * clip.duration + (1 - offset) * max(0, time - clip.startTime)
+            if elapsed >= lead {
+                // Complete the move *inside* the authored span. The next
+                // clip inherits 1×, including when it touches this one.
+                let phase = min(max((elapsed - lead) / max(clip.duration - lead, 0.000_001), 0), 1)
+                let strength = 1 - ZoomBezierCurve.slowPush.value(at: phase)
+                return ZoomSample(
+                    scale: interpolate(1, clip.scale, strength),
+                    focus: targetFocus,
+                    framingProgress: strength
+                )
+            }
+            zoomProgress = ZoomBezierCurve.slowPush.value(at: elapsed / lead)
+        } else if clip.paceMode == .slowPush, clip.duration > 0.001, time < clip.endTime {
             let local = min(max((time - clip.startTime) / clip.duration, 0), 1)
             let offset = reanchorAutomaticEntry ? 0 : clip.enterProgressOffset
             let linear = offset + (1 - offset) * local

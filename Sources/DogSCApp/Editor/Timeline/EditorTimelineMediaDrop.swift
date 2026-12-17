@@ -17,6 +17,9 @@ extension EditorTimelineView {
     }
 
     private func mediaDropTarget(at point: CGPoint) -> MediaDropTarget? {
+        // A movement describes the programme at a time, so it can also
+        // land on a hidden/folded zoom lane or on the primary filmstrip.
+        if recordingDropPreview.item?.isMovement == true { return .main }
         if point.y >= primaryLaneTop && point.y < primaryLaneTop + primaryTimelineHeight { return .main }
         for lane in upperLanes + lowerLanes where point.y >= laneTop(lane) && point.y < laneTop(lane) + laneHeight(lane) {
             switch lane {
@@ -43,7 +46,8 @@ extension EditorTimelineView {
         }
         if mediaDropLane != lane { mediaDropLane = lane }
         let raw = mainTrackDropTime(atX: point.x, width: width, duration: duration)
-        let time = lane == nil && recordingDropPreview.item?.kind != .audio && recordingDropPreview.item?.isTitle != true
+        let time = lane == nil && recordingDropPreview.item?.kind != .audio
+            && recordingDropPreview.item?.isTitle != true && recordingDropPreview.item?.isMovement != true
             ? timelineMap.map { RecordingProjectImport.insertionTime(raw, map: $0) } ?? raw : raw
         let location = EditorRecordingDropPreview.Location(time: time, width: width, duration: duration, lane: lane)
         if recordingDropPreview.location != location { recordingDropPreview.location = location }
@@ -85,6 +89,18 @@ extension EditorTimelineView {
                 return
             }
             guard let item = drop.firstMedia else { return }
+            if case let .movement(pace) = item {
+                do {
+                    let id = try editorStore.placeMovement(pace, at: time, in: mediaSession, duration: duration)
+                    multiSelection = []
+                    selectedPrimarySegmentIDs = []
+                    EditorAssetMonitor.shared.returnToProgramme()
+                    revealTimelineTracks([.zoom(id)])
+                    playbackController.seek(to: time, pausing: true)
+                    editorStore.selection = .zoom(id)
+                } catch { onError(appErrorDescription(error)) }
+                return
+            }
             if case let .score(cue) = item {
                 let lane: Int? = if case let .overlay(.audio(n)) = target { n } else { nil }
                 do {
@@ -93,7 +109,7 @@ extension EditorTimelineView {
                     multiSelection = []
                     selectedPrimarySegmentIDs = []
                     EditorAssetMonitor.shared.returnToProgramme()
-                    setPostLane(.audio, visible: true)
+                    revealTimelineTracks([.audioClip(clip.id)])
                     playbackController.seek(to: clip.timing.startTime, pausing: true)
                 } catch { onError(appErrorDescription(error)) }
                 return

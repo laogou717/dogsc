@@ -6,8 +6,10 @@ import SwiftUI
 struct TimelineZoomProfile: Equatable {
     let rise: CGFloat
     let returns: Bool
+    let pullsBack: Bool
 
     init(_ clip: ZoomAnimationClip) {
+        pullsBack = clip.paceMode == .pullBack
         rise = clip.paceMode == .slowPush ? 1 : min(clip.enterDuration / max(clip.duration, 0.001), 1)
         returns = clip.exitDuration > 0
     }
@@ -35,6 +37,13 @@ struct TimelineZoomDiagram {
         let low = box.minY + box.height * 0.69
         let high = box.minY + box.height * 0.31
         let end = start + span
+        if profile.pullsBack {
+            path.move(to: .init(x: start, y: high))
+            path.addCurve(to: .init(x: end, y: low),
+                          control1: .init(x: start + span * 0.4, y: high),
+                          control2: .init(x: end - span * 0.4, y: low))
+            return path
+        }
         let exit = profile.returns ? min(23, span * 0.32) : 0
         let ramp = min(span - exit, max(min(span * 0.28, 16), (span - exit) * profile.rise))
         path.move(to: .init(x: start, y: low))

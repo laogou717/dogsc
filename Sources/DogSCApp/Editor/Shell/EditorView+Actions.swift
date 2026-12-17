@@ -57,6 +57,7 @@ extension EditorView {
     }
 
     private func focusPlacedOverlay() {
+        if let selection = editorStore.selection { editorStore.trackReveal.send(selection) }
         editorStore.claimTimelineKeyboardFocus()
         previewCanvasFocused = true
     }
@@ -69,7 +70,6 @@ extension EditorView {
                 at: insertionTime,
                 outputDuration: mediaSession.outputDuration
             )
-            timelineTrackVisibilityBinding.wrappedValue = timelineTrackVisibility.union(.overlays)
             focusPlacedOverlay()
         } catch {
             hostActions.reportError(error.localizedDescription)
@@ -118,8 +118,6 @@ extension EditorView {
         let lane = placement.lane
         if asset.kind == .video {
             let path = asset.path, duration = mediaSession.outputDuration
-            timelineTrackVisibilityBinding.wrappedValue = timelineTrackVisibility.union(.overlays)
-            focusPlacedOverlay()
             Task { @MainActor in
                 do {
                     _ = try await editorStore.addVideoClip(
@@ -128,6 +126,7 @@ extension EditorView {
                     ) { clip in
                         if case let .layer(n) = lane { clip.layerIndex = n }
                     }
+                    focusPlacedOverlay()
                 } catch {
                     hostActions.reportError(error.localizedDescription)
                 }
@@ -157,7 +156,6 @@ extension EditorView {
             case .video:
                 break
             }
-            timelineTrackVisibilityBinding.wrappedValue = timelineTrackVisibility.union(.overlays)
             focusPlacedOverlay()
         } catch {
             hostActions.reportError(error.localizedDescription)
@@ -200,7 +198,6 @@ extension EditorView {
             at: insertionTime,
             outputDuration: mediaSession.outputDuration
         )
-        timelineTrackVisibilityBinding.wrappedValue = timelineTrackVisibility.union(.overlays)
         focusPlacedOverlay()
     }
 

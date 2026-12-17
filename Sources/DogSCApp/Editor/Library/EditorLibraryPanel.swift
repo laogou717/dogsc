@@ -30,7 +30,7 @@ extension EnvironmentValues {
 struct EditorLibraryPanel: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         MainActor.assumeIsolated {
-            lhs.editorStore === rhs.editorStore && lhs.mediaSession === rhs.mediaSession
+            lhs.editorStore === rhs.editorStore && lhs.mediaSession === rhs.mediaSession && lhs.restingClock === rhs.restingClock
         }
     }
     enum Page: String, CaseIterable, Identifiable {
@@ -49,6 +49,7 @@ struct EditorLibraryPanel: View, Equatable {
 
     let editorStore: EditorStore
     var mediaSession: EditorMediaSession?
+    var restingClock: EditorPlaybackRestingClock?
     let command: (EditorShelfCommand) -> Void
     let onCollapse: () -> Void
     @AppStorage(EditorLibraryPanel.pageKey) private var pageRaw = Page.media.rawValue
@@ -109,7 +110,8 @@ struct EditorLibraryPanel: View, Equatable {
                 }
                 ForEach([Page.layers, .sound, .movement]) { item in
                     pageLayer(item) {
-                        EditorClipShelf(page: item, store: editorStore, command: command)
+                        EditorClipShelf(page: item, store: editorStore, session: mediaSession,
+                                        clock: restingClock, command: command)
                     }
                 }
                 pageLayer(.subtitles) {

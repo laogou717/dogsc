@@ -1355,6 +1355,7 @@ struct EditorTimelineView: View {
                 playbackController.endHoverPreview()
             }
         }
+        .onReceive(editorStore.trackReveal) { revealTimelineTracks([$0]) }
         .onReceive(
             NotificationCenter.default.publisher(for: .editorWillTogglePlaybackFromSpace)
         ) { notification in

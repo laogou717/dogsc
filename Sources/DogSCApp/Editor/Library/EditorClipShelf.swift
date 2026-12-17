@@ -5,7 +5,8 @@ import SwiftUI
 /// Lists are projections of the committed edit. They don't observe the
 /// playback clock or any in-flight trim and never own duplicate clip data.
 enum EditorShelfCommand {
-    case addSticker, addMask, addZoom, addAudio
+    case addSticker, addMask, addAudio
+    case movement(ZoomPaceMode)
     case addTitle(TitleCard)
     case audition(String), addScore(EditorSoundCue)
     case inspect(EditorSelection, at: TimeInterval? = nil)
@@ -14,6 +15,8 @@ enum EditorShelfCommand {
 struct EditorClipShelf: View {
     let page: EditorLibraryPanel.Page
     let store: EditorStore
+    var session: EditorMediaSession?
+    var clock: EditorPlaybackRestingClock?
     let command: (EditorShelfCommand) -> Void
 
     private struct Entry: Identifiable {
@@ -66,7 +69,7 @@ struct EditorClipShelf: View {
         case .movement:
             for clip in t.zoomClips {
                 clips.append(Entry(.zoom(clip.id), .zoom,
-                                   appLocalized("缩放") + String(format: "  %.1f×", clip.scale),
+                                   clip.paceMode.libraryTitle + String(format: "  %.1f×", clip.scale),
                                    clip.startTime, clip.endTime - clip.startTime))
             }
             for clip in t.screenMotionClips {
@@ -133,8 +136,12 @@ struct EditorClipShelf: View {
             tool("导入音频", .plus, .addAudio)
             tool("混音与音量", .sliders, .inspect(.audio(.system)))
         case .movement:
-            tool("在播放头添加缩放", .plus, .addZoom)
+            EditorMovementShelf(store: store, session: session, clock: clock, command: command)
             tool("运镜设置", .sliders, .inspect(.zoomTrack))
+            tool("屏幕 3D", .cube, .inspect(.screenMotionTrack))
+            if session?.hasCameraVideo == true {
+                tool("镜头", .camera, .inspect(.camera))
+            }
         default: EmptyView()
         }
     }
@@ -212,32 +219,18 @@ extension EditorView {
                                           extensions: EditorMediaLibrary.audioExtensions) { urls in
                 _ = editorStore.importMediaAssets(urls)
             }
-        case .addZoom:
-            let time = editorStore.playheadTime()
-            if let clip = editorStore.project.zoomAnimations.first(where: { $0.startTime <= time && time < $0.endTime }) {
-                performShelfCommand(.inspect(.zoom(clip.id)))
-                return
-            }
+        case let .movement(pace):
             do {
-                let id = try editorStore.createZoom(in: mediaSession, start: time, end: time, duration: transportDuration)
-                if let id {
-                    performShelfCommand(.inspect(.zoom(id)))
-                } else {
-                    hostActions.reportError(appLocalized("播放头附近没有空间添加缩放，请先移动播放头。"))
-                }
-            } catch { hostActions.reportError(error.localizedDescription) }
+                let id = try editorStore.placeMovement(pace, at: editorStore.playheadTime(),
+                                                       in: mediaSession, duration: transportDuration)
+                playbackController.pause(revealingPlayhead: false)
+                EditorAssetMonitor.shared.returnToProgramme()
+                performShelfCommand(.inspect(.zoom(id)))
+            } catch { hostActions.reportError(appErrorDescription(error)) }
         case let .inspect(selection, time):
             editorStore.clearWorkspaceSelection()
             if let time { editorStore.seekPlayhead(time) }
-            var tracks = timelineTrackVisibility
-            switch selection {
-            case .zoom, .zoomTrack: tracks.insert(.zoom)
-            case .cameraMotion: tracks.insert(.cameraMotion)
-            case .screenMotion: tracks.insert(.screenMotion)
-            case .audio: break
-            default: tracks.formUnion(.overlays)
-            }
-            if tracks != timelineTrackVisibility { timelineTrackVisibilityBinding.wrappedValue = tracks }
+            editorStore.trackReveal.send(selection)
             if !currentPanels.hasInspector { toggleInspector() }
             inspectorRoute.explicitTab = nil
             editorStore.selection = selection

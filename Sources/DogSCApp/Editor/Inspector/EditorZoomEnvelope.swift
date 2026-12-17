@@ -37,6 +37,7 @@ struct EditorZoomEnvelope: View {
 
     private var curveDuration: Double { animation.duration + animation.exitDuration }
     private var effectiveEnter: Double {
+        if animation.paceMode == .pullBack { return animation.pullBackLead }
         if animation.paceMode == .slowPush {
             return animation.duration
         }
@@ -46,6 +47,7 @@ struct EditorZoomEnvelope: View {
         return animation.enterDuration
     }
     private var visibleNodes: [Node] {
+        if animation.paceMode == .pullBack { return [.enterEnd] }
         if animation.paceMode == .slowPush {
             return animation.exitDuration > 0.001 ? [.holdEnd, .exitEnd] : [.holdEnd]
         }
@@ -173,6 +175,11 @@ struct EditorZoomEnvelope: View {
     private func move(_ node: Node, to point: CGPoint, plot: CGRect) {
         let peak = min(max(magnification(atY: point.y, plot: plot), minimumPeak), maxScale)
         let t = time(atX: point.x, plot: plot)
+        if animation.paceMode == .pullBack {
+            scale.wrappedValue = peak
+            EditorConsoleHUD.shared.show(label: "放大", value: EditorSliderValueFormat.multiplier.text(for: peak))
+            return
+        }
         switch node {
         case .enterEnd:
             enter.wrappedValue = min(max(t, 0), min(animation.duration, 3))
@@ -237,16 +244,18 @@ struct EditorZoomEnvelope: View {
     }
 
     private func axisLabels(plot: CGRect) -> some View {
-        let spans: [(String, CGFloat, CGFloat)] = animation.paceMode == .slowPush
-            ? [
+        let spans: [(String, CGFloat, CGFloat)] = switch animation.paceMode {
+        case .pullBack: [("缓缓拉远", x(0, plot: plot), x(animation.duration, plot: plot))]
+        case .slowPush: [
                 ("缓缓推进", x(0, plot: plot), x(animation.duration, plot: plot)),
                 ("退出", x(animation.duration, plot: plot), x(animation.duration + animation.exitDuration, plot: plot)),
             ]
-            : [
+        case .hold: [
                 ("进入", x(0, plot: plot), x(effectiveEnter, plot: plot)),
                 ("保持", x(effectiveEnter, plot: plot), x(animation.duration, plot: plot)),
                 ("退出", x(animation.duration, plot: plot), x(animation.duration + animation.exitDuration, plot: plot)),
             ]
+        }
         return ZStack(alignment: .topLeading) {
             ForEach([1, 2, 3, 4, 6], id: \.self) { level in
                 Text("\(level)×")

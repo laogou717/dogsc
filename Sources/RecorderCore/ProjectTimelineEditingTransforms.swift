@@ -293,7 +293,7 @@ extension ProjectTimelineEditing {
         edited.enterProgressOffset = continuedPhaseOffset(
             originalOffset: clip.enterProgressOffset,
             phaseStart: clip.startTime,
-            phaseDuration: min(clip.enterDuration, clip.duration),
+            phaseDuration: clip.paceMode == .pullBack ? clip.duration : min(clip.enterDuration, clip.duration),
             deletion: deletion
         )
         let mappedExit = max(0, newEffectEnd - newEnd)
@@ -424,7 +424,7 @@ extension ProjectTimelineEditing {
             guard let old = originals[result[index].id],
                   let entry = restoredEntryAfterRipple(
                     startTime: old.startTime,
-                    entryDuration: min(old.enterDuration, old.duration),
+                    entryDuration: old.paceMode == .pullBack ? old.duration : min(old.enterDuration, old.duration),
                     requestedDuration: old.requestedEnterDuration,
                     progressOffset: old.enterProgressOffset,
                     retainedDuration: result[index].duration,

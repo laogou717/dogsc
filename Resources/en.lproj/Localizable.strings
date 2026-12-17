@@ -3757,3 +3757,13 @@
 "原创配乐" = "Original music";
 "短音效" = "Sound effects";
 "点按试听，用加号插入或拖到时间线。" = "Click to listen. Use + to insert or drag to the timeline.";
+"先聚焦，再沿整段拉回原景。拖动曲线上的圆点调整起始倍率。" = "Start close, then pull back to the original view. Drag the point on the curve to set the starting zoom.";
+"缓缓拉远" = "Pull back";
+"镜头" = "Camera";
+"定格放大" = "Zoom & hold";
+"缓推" = "Slow push";
+"拉远" = "Pull back";
+"运镜方式" = "Movement";
+"切换当前运镜" = "Change movement";
+"定格聚焦" = "Hold";
+"缓缓推进" = "Push in";

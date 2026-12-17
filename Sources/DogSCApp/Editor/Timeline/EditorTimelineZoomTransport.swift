@@ -1512,7 +1512,7 @@ extension EditorStore {
     /// Drawing on the track and inserting from the library share the same
     /// neighbour constraints, pointer seed and single undo operation.
     func createZoom(in mediaSession: EditorMediaSession, start: TimeInterval,
-                    end: TimeInterval, duration: TimeInterval) throws -> UUID? {
+                    end: TimeInterval, duration: TimeInterval, pace: ZoomPaceMode = .hold) throws -> UUID? {
         // 空白处创建：范围拟合进两段之间的空隙（小间隙也能放下、洞口吸到相接），
         // 只有完全没有空隙时才不创建。
         guard var animation = EditorTimelineMath.fitZoomAnimation(
@@ -1538,6 +1538,7 @@ extension EditorStore {
                 to: ZoomViewportTransform.focusEdgeInset
             )
         }
+        animation.changePace(to: pace)
         try insertZoom(animation, actionName: "添加缩放")
         return animation.id
     }

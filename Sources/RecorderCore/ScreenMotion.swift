@@ -87,7 +87,7 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
             scale: max(target.scale, 1.35),
             focus: target.position,
             origin: .automatic,
-            paceMode: paceMode,
+            paceMode: paceMode == .slowPush ? .slowPush : .hold,
             easing: timing.easing,
             customCurve: timing.customCurve,
             enterDuration: paceMode == .slowPush ? timing.duration : timing.leadInDuration,

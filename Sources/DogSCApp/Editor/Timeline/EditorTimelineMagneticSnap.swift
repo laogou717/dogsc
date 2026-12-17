@@ -58,6 +58,14 @@ final class EditorTimelineMagneticSnap {
             for index in [lo - 1, lo] where points.indices.contains(index) {
                 let point = points[index]
                 let distance = abs(point - position)
+                // A nearby playhead must not shorten a tiny clip on
+                // mouse-down, or pull against a drag away from it. Keep
+                // both directions available when approaching a marker.
+                if let anchor = initial.first {
+                    let fromEdge = point - (anchor + offset)
+                    if abs(fromEdge) <= capture, abs(fromEdge) > 0.000_01,
+                       fromEdge * (proposed - anchor) <= 0 { continue }
+                }
                 guard !suppressed.contains(point), distance <= capture,
                       distance < (best?.distance ?? .infinity) else { continue }
                 best = (distance, point, offset)

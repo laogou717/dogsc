@@ -216,6 +216,7 @@ final class EditorClipClipboard {
             guard let index = timeline.zoomClips.firstIndex(where: { $0.id == id }) else { return }
             let target = timeline.zoomClips[index]
             var copy = source
+            copy.movementGroupID = nil
             copy.id = target.id
             copy.startTime = target.startTime
             copy.endTime = target.endTime
@@ -366,14 +367,16 @@ final class EditorClipClipboard {
         var imports: [ImportedProjectOverlayAsset] = []
         var screenGroups: Set<UUID> = []
         var cameraGroups: Set<UUID> = []
+        var movements: Set<UUID> = []
         for item in copied.items {
             switch item.payload {
+            case let .zoom(clip): if let group = clip.movementGroupID { movements.insert(group) }
             case let .screen(clip): if let group = clip.groupID { screenGroups.insert(group) }
             case let .camera(clip): if let group = clip.groupID { cameraGroups.insert(group) }
             default: break
             }
         }
-        let newGroups = Dictionary(uniqueKeysWithValues: screenGroups.intersection(cameraGroups).map { ($0, UUID()) })
+        let newGroups = Dictionary(uniqueKeysWithValues: screenGroups.intersection(cameraGroups).union(movements).map { ($0, UUID()) })
         do {
             for item in copied.items {
                 if case .primary = item.payload { continue }
@@ -413,6 +416,7 @@ final class EditorClipClipboard {
         case .primary: throw ProjectTimelineEditingError.invalidSourceSequence
         case var .zoom(clip):
             clip.id = id
+            clip.movementGroupID = clip.movementGroupID.flatMap { newGroups[$0] }
             clip.startTime = time
             clip.endTime = time + item.payload.duration
             timeline.zoomClips.append(clip)
@@ -726,7 +730,7 @@ extension EditorTimelineView {
                     return nil
                 })
                 multiSelection = pasted.selections.count > 1 ? Set(pasted.selections.filter(Self.isGroupSelectable)) : []
-                revealPastedTracks(pasted.selections)
+                revealTimelineTracks(pasted.selections)
                 playbackController.seek(to: pasted.startTime, pausing: true)
                 scrollTimelineToEndpointIfNeeded(pasted.startTime)
             } catch is CancellationError { }
@@ -734,13 +738,14 @@ extension EditorTimelineView {
         }
     }
 
-    private func revealPastedTracks(_ selections: [EditorSelection]) {
+    func revealTimelineTracks(_ selections: [EditorSelection]) {
         var lanes: Set<TimelinePostLane> = []
+        var motion: EditorTimelineTrackVisibility = []
         for selection in selections {
             switch selection {
-            case .zoom: visibleTracks.insert(.zoom)
-            case .screenMotion: visibleTracks.insert(.screenMotion)
-            case .cameraMotion: visibleTracks.insert(.cameraMotion)
+            case .zoom, .zoomTrack: motion.insert(.zoom)
+            case .screenMotion, .screenMotionTrack: motion.insert(.screenMotion)
+            case .cameraMotion: motion.insert(.cameraMotion)
             case .mosaic: lanes.insert(.effects)
             case .sticker, .animation, .videoClip: lanes.insert(.layers)
             case .audioClip: lanes.insert(.audio)
@@ -748,13 +753,20 @@ extension EditorTimelineView {
             default: break
             }
         }
-        for lane in lanes { setPostLane(lane, visible: true) }
-        let groups = lanes.intersection([.effects, .layers])
-        if !groups.isEmpty {
-            visibleTracks.insert(.overlays)
-            collapsedTimelineGroupsRaw = collapsedLaneGroups.subtracting(groups.map(\.rawValue)).sorted().joined(separator: ",")
+        if lanes.contains(.effects) { motion.insert(.overlays) }
+        var openGroups = Set(lanes.map(\.rawValue))
+        if !motion.isEmpty { openGroups.insert(Self.motionGroupKey) }
+        let folded = collapsedLaneGroups
+        withAnimation(SpringMotion.settle) {
+            if !motion.isSubset(of: visibleTracks) { visibleTracks.formUnion(motion) }
+            for lane in lanes where lane != .effects && isPostLaneHidden(lane) {
+                setPostLane(lane, visible: true)
+            }
+            if !folded.isDisjoint(with: openGroups) {
+                collapsedTimelineGroupsRaw = folded.subtracting(openGroups).sorted().joined(separator: ",")
+            }
+            if lanes.contains(.layers) { showsAllOverlayLayers = true }
         }
-        if lanes.contains(.layers) { showsAllOverlayLayers = true }
     }
 
     @ViewBuilder func clipClipboardMenu(for selection: EditorSelection) -> some View {
