@@ -1998,6 +1998,8 @@
 "启动中" = "Starting";
 "松开即可导入" = "Release to import";
 "导入素材" = "Import Media";
+"导入本地素材" = "Import Local Media";
+"双击插入，或拖到时间线" = "Double-click to insert or drag to the timeline";
 "拖入文件或点击选择 · 不复制原文件" = "Drop or choose files · never copied";
 "这一类还没有素材" = "Nothing here yet";
 "还没有字幕。可以导入 SRT，或在 AI 页让 AI 生成。" = "No subtitles yet. Import an SRT, or ask the AI page to generate them.";

@@ -96,8 +96,8 @@ struct EditorMediaMarqueeOverlay: View {
 }
 
 enum MediaBinSpacing {
-    static let edge: CGFloat = 16
-    static let columns: CGFloat = 16
+    static let edge: CGFloat = 14
+    static let columns: CGFloat = 14
     static let rows: CGFloat = 18
     static let list: CGFloat = 14
 }

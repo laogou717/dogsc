@@ -277,7 +277,7 @@ extension EditorView {
             .simultaneousGesture(TapGesture(count: 2).onEnded {
                 instantly {
                     libraryResizeDraft = nil
-                    libraryPanelWidth = 310
+                    libraryPanelWidth = EditorPanelLayout.defaultLibraryWidth
                 }
             })
             .help(appLocalized("拖动调整宽度，双击恢复默认"))

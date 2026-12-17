@@ -93,7 +93,7 @@ struct EditorView: View {
     @State var workspaceReflowTask: Task<Void, Never>?
     /// EDT-054: left library panel (media bin, subtitles, AI).
     @AppStorage("editor.libraryPanel.visible") var showsLibraryPanel = true
-    @AppStorage("editor.libraryPanel.width") var libraryPanelWidth = 310.0
+    @AppStorage("editor.libraryPanel.width") var libraryPanelWidth = EditorPanelLayout.defaultLibraryWidth
     @State var libraryResizeOrigin: Double?
     @State var libraryResizeDraft: Double?
     @AppStorage("editor.inspector.visible") var showsInspector = true

@@ -503,7 +503,13 @@ struct EditorMediaLibrary: View, Equatable {
             } else {
                 // Move one live results surface. No retiring grid, duplicate
                 // thumbnail tasks or per-item animations during filter changes.
-                VStack(alignment: .leading, spacing: 0) { mediaItems }
+                VStack(alignment: .leading, spacing: 0) {
+                    mediaItems
+                    if scope == .project, filterRaw.isEmpty, !searching, !showsList,
+                       !recordings.isEmpty || !assets.isEmpty {
+                        importMore
+                    }
+                }
                     .keyframeAnimator(initialValue: 1.0, trigger: resultsMode) { grid, phase in
                         grid.opacity(0.32 + 0.68 * phase).offset(y: 7 * (1 - phase))
                     } keyframes: { _ in
@@ -842,6 +848,28 @@ struct EditorMediaLibrary: View, Equatable {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 28)
             .padding(.horizontal, 12)
+    }
+
+    private var importMore: some View {
+        VStack(spacing: 10) {
+            Button(action: onImport) {
+                HStack(spacing: 7) {
+                    AppLineIcon(kind: .download, size: 15)
+                    Text(appLocalized("导入本地素材"))
+                        .font(.appUI(size: 12.5, weight: .semibold))
+                        .lineLimit(1).minimumScaleFactor(0.84)
+                }
+                .frame(maxWidth: .infinity, minHeight: 35)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(EditorQuietButtonStyle())
+            Text(appLocalized("双击插入，或拖到时间线"))
+                .font(.appUI(size: 11))
+                .foregroundStyle(EditorTheme.secondaryText)
+                .multilineTextAlignment(.center)
+                .allowsHitTesting(false)
+        }
+        .padding(.top, MediaBinSpacing.rows)
     }
 
     private var emptyImport: some View {
@@ -1404,7 +1432,7 @@ private struct MediaDurationBadge: View {
         let resolved = seconds ?? MediaThumbnailCache.shared.cachedDuration(for: path)
         Group {
             if let resolved {
-                let text = Self.format(resolved)
+                let text = EditorMediaTimeBadge.duration(resolved)
                 if plain {
                     Text(text).monospacedDigit()
                 } else {
@@ -1417,12 +1445,6 @@ private struct MediaDurationBadge: View {
             let duration = await MediaThumbnailCache.shared.duration(for: path)
             if !Task.isCancelled { seconds = duration }
         }
-    }
-
-    static func format(_ seconds: Double) -> String {
-        let total = Int(seconds.rounded())
-        return total >= 3600 ? String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
-            : String(format: "%d:%02d", total / 60, total % 60)
     }
 }
 

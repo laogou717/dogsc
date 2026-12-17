@@ -29,9 +29,18 @@ struct EditorMediaThumbnail<Content: View>: View {
 struct EditorMediaTimeBadge: View {
     let text: String
     var body: some View {
-        Text(text).font(.system(size: 10.5, design: .monospaced))
-            .foregroundStyle(.white).padding(.horizontal, 4).padding(.vertical, 1)
-            .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 4))
+        Text(verbatim: text)
+            .font(.appUI(size: 11, weight: .semibold)).monospacedDigit()
+            .lineLimit(1).minimumScaleFactor(0.76)
+            .foregroundStyle(.white).padding(.horizontal, 5).padding(.vertical, 2)
+            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+
+    static func duration(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds >= 0, seconds < Double(Int32.max) else { return "–:––" }
+        let total = Int(seconds.rounded())
+        return total >= 3600 ? String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+            : String(format: "%02d:%02d", total / 60, total % 60)
     }
 }
 

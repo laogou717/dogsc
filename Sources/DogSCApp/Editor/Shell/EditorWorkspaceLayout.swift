@@ -49,6 +49,7 @@ struct EditorWorkspaceLayout: Equatable {
 /// Preserve a useful picture even when the saved panel widths came from a
 /// much larger display. Collapsing due to space never overwrites preferences.
 struct EditorPanelLayout: Equatable {
+    static let defaultLibraryWidth: Double = 316
     let hasBin: Bool
     let hasInspector: Bool
     let leading: CGFloat

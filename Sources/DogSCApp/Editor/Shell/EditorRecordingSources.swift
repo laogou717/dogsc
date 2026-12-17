@@ -55,12 +55,11 @@ struct RecordingSourceLibraryCard: View {
         VStack(alignment: .leading, spacing: 4) {
             EditorMediaThumbnail(selected: selected, isFocused: isFocused) {
                 RecordingSourceThumbnail(url: url)
-                .overlay(alignment: .top) { if let color { Rectangle().fill(color).frame(height: 3) } }
                 .overlay(alignment: .topTrailing) {
                     EditorMediaCardActions(items: actions, available: actionWidth).padding(4)
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    EditorMediaTimeBadge(text: RecordingSourcePresentation.duration(knownDuration ?? duration)).padding(4)
+                    EditorMediaTimeBadge(text: EditorMediaTimeBadge.duration(knownDuration ?? duration)).padding(4)
                 }
             }
             HStack(spacing: 5) {
@@ -85,7 +84,7 @@ struct RecordingSourceLibraryCard: View {
                 }.foregroundStyle(EditorTheme.primaryText)
                 HStack(spacing: 4) {
                     Text(appLocalized("录制"))
-                    Text(RecordingSourcePresentation.duration(knownDuration ?? duration)).monospacedDigit()
+                    Text(EditorMediaTimeBadge.duration(knownDuration ?? duration)).monospacedDigit()
                 }.font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
             }
             Spacer(minLength: 4)
