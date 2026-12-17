@@ -1240,6 +1240,7 @@ struct EditorTimelineView: View {
                                                                          duration: duration),
                         resize: resizeTimelineOverview
                     )
+                    .padding(.horizontal, TimelineAxis.inset)
                     .accessibilityLabel("时间线总览")
                     .accessibilityValue(String(format: appLocalized("当前缩放 %@ 倍"), String(format: "%.1f", settledZoom)))
                     .help(appLocalized("拖动中间平移，拖动两端缩放，双击全览，按住 ⌥ 拖动定位播放头"))

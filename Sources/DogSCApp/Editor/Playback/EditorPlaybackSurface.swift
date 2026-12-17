@@ -174,8 +174,8 @@ extension NativePlaybackTimeNSView: EditorPlaybackTimelineObserver {
 }
 
 enum TimelinePlayheadGeometry {
-    static let knobSize = CGSize(width: 11, height: 17)
-    static let knobCenterY: CGFloat = 12.5
+    static let knobSize = CGSize(width: 14, height: 19)
+    static let knobCenterY: CGFloat = 14.5
 
     static func knobHitArea(centerX: CGFloat) -> CGRect {
         CGRect(x: centerX - knobSize.width / 2, y: knobCenterY - knobSize.height / 2,
@@ -227,6 +227,7 @@ final class NativeTimelinePlayheadNSView: NSView {
     private let lineRimLayer = CALayer()
     private let lineLayer = CALayer()
     private let knobLayer = CAShapeLayer()
+    private let knobDot = CALayer()
     private weak var trackedScrollView: NSScrollView?
     private var scrollObservations: [NSObjectProtocol] = []
     private var leadingInset: CGFloat = 0
@@ -246,19 +247,31 @@ final class NativeTimelinePlayheadNSView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        // A slim capsule handle reads as a grip on the time axis rather than
-        // a dot; the paper rim separates it from clips passing underneath.
-        knobLayer.lineWidth = 1.5
+        // The point lands on the exact time. Keep the grip and its inset
+        // dot on the same native layer during a drag.
+        knobLayer.lineWidth = 0.75
         let knobBounds = CGRect(origin: .zero, size: TimelinePlayheadGeometry.knobSize)
-        knobLayer.path = CGPath(
-            roundedRect: knobBounds,
-            cornerWidth: 5.5, cornerHeight: 5.5, transform: nil
-        )
+        let grip = CGMutablePath()
+        grip.move(to: CGPoint(x: 6.1, y: 0.5))
+        grip.addQuadCurve(to: CGPoint(x: 7.9, y: 0.5), control: CGPoint(x: 7, y: -0.45))
+        grip.addLine(to: CGPoint(x: 13, y: 5.25))
+        grip.addQuadCurve(to: CGPoint(x: 14, y: 8), control: CGPoint(x: 14, y: 6.2))
+        grip.addLine(to: CGPoint(x: 14, y: 15))
+        grip.addQuadCurve(to: CGPoint(x: 10, y: 19), control: CGPoint(x: 14, y: 19))
+        grip.addLine(to: CGPoint(x: 4, y: 19))
+        grip.addQuadCurve(to: CGPoint(x: 0, y: 15), control: CGPoint(x: 0, y: 19))
+        grip.addLine(to: CGPoint(x: 0, y: 8))
+        grip.addQuadCurve(to: CGPoint(x: 1, y: 5.25), control: CGPoint(x: 0, y: 6.2))
+        grip.closeSubpath()
+        knobLayer.path = grip
+        knobDot.frame = CGRect(x: 4.5, y: 9.5, width: 5, height: 5)
+        knobDot.cornerRadius = 2.5
+        knobLayer.addSublayer(knobDot)
         // Keep the path and bounds in the same coordinate space. Updating
         // frame while a scale transform is active changes bounds underneath
         // the fixed path, leaving the grip off-centre after a seek.
         knobLayer.bounds = knobBounds
-        // A solid, narrow rim separates the red line from media without a
+        // A solid, narrow rim separates the line from media without a
         // moving blur/shadow surface crossing the clip's selection glow.
         layer?.addSublayer(lineRimLayer)
         layer?.addSublayer(lineLayer)
@@ -277,11 +290,10 @@ final class NativeTimelinePlayheadNSView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            // A red current-time line, as in most editors: it is the one
-            // colour no lane uses, so it reads on every track.
             lineLayer.backgroundColor = EditorPlayheadColor.line.cgColor
             lineRimLayer.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.6).cgColor
             knobLayer.fillColor = EditorPlayheadColor.line.cgColor
+            knobDot.backgroundColor = SkyInk.inverse.cgColor
             knobLayer.strokeColor = NSColor.windowBackgroundColor.cgColor
         }
         CATransaction.commit()
@@ -366,9 +378,10 @@ final class NativeTimelinePlayheadNSView: NSView {
         lineRimLayer.isHidden = hidden
         lineLayer.isHidden = hidden
         knobLayer.isHidden = hidden
-        lineLayer.frame = CGRect(x: x - 0.75, y: 0, width: 1.5, height: bounds.height)
-        lineRimLayer.frame = CGRect(x: x - 1.75, y: 0, width: 3.5, height: bounds.height)
-        knobLayer.position = CGPoint(x: x, y: bounds.height - TimelinePlayheadGeometry.knobCenterY)
+        let length = max(0, bounds.height - TimelinePlayheadGeometry.knobCenterY)
+        lineLayer.frame = CGRect(x: x - 0.75, y: 0, width: 1.5, height: length)
+        lineRimLayer.frame = CGRect(x: x - 1.75, y: 0, width: 3.5, height: length)
+        knobLayer.position = CGPoint(x: x, y: length)
         CATransaction.commit()
     }
 

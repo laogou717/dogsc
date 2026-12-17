@@ -89,8 +89,8 @@ extension EditorTimelineView {
                 } label: {
                     TimelineRecordingBookmarkShape()
                         .fill(EditorTheme.bodyText)
-                        .frame(width: 8, height: 10)
-                        .frame(width: 18, height: 20)
+                        .frame(width: 8, height: 9)
+                        .frame(width: 18, height: 18, alignment: .top)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(TimelineRecordingBookmarkButtonStyle())
@@ -102,8 +102,7 @@ extension EditorTimelineView {
                     Button(appLocalized("跳转到标记")) { seekRecordingMarker(item) }
                     Button(appLocalized("删除录制标记"), role: .destructive) { removeRecordingMarker(item.marker.id) }
                 }
-                .offset(x: CGFloat(item.outputTime / max(duration, 0.001)) * width - 9,
-                        y: timelineRulerHeight - 21)
+                .offset(x: CGFloat(item.outputTime / max(duration, 0.001)) * width - 9)
             }
         }
     }

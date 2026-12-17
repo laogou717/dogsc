@@ -16,12 +16,15 @@ struct EditorTimelineLaneLabel: View {
     var emphasized = false
     var fold: (() -> Void)?
     var folded = false
+    var lock: Binding<Bool>?
+    var hasLayerOrder = false
     @State private var isHovered = false
 
     var body: some View {
         HStack(spacing: EditorTimelineLabelMetrics.spacing) {
-            TimelineGlyph(kind: symbol, size: EditorTimelineLabelMetrics.icon)
-                .foregroundStyle(tint)
+            let locked = lock?.wrappedValue == true
+            TimelineGlyph(kind: collapsed && locked ? .locked : symbol, size: EditorTimelineLabelMetrics.icon)
+                .foregroundStyle(collapsed && locked ? EditorTheme.focus : tint)
                 .frame(width: EditorTimelineLabelMetrics.icon, height: EditorTimelineLabelMetrics.icon)
                 .accessibilityHidden(true)
             if !collapsed {
@@ -34,14 +37,42 @@ struct EditorTimelineLaneLabel: View {
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .transition(.opacity.combined(with: .offset(x: -6)))
-                if let count, count > 0 {
-                    EditorTimelineLabelCount(count: count)
-                        .opacity(isHovered && onHide != nil ? 0 : 1)
+                HStack(spacing: 0) {
+                    if let lock {
+                        let label = String(format: appLocalized(locked ? "解锁“%@”" : "锁定“%@”"), appLocalized(title))
+                        Button { lock.wrappedValue.toggle() } label: {
+                            TimelineGlyph(kind: locked ? .locked : .unlocked, size: 14)
+                                .foregroundStyle(locked ? EditorTheme.focus : EditorTheme.tertiaryText)
+                                .frame(width: 20, height: 22)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
+                        .help(label)
+                        .accessibilityLabel(label)
+                        .accessibilityAddTraits(.isToggle)
+                        .accessibilityValue(appLocalized(locked ? "已锁定" : "未锁定"))
+                    }
+                    if let onHide {
+                        Button(action: onHide) {
+                            TimelineGlyph(kind: .eye, size: 14)
+                                .foregroundStyle(EditorTheme.secondaryText)
+                                .frame(width: 20, height: 22)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
+                        .help(String(format: appLocalized("隐藏“%@”轨道；效果仍然生效"), appLocalized(title)))
+                        .accessibilityLabel(String(format: appLocalized("隐藏“%@”轨道"), appLocalized(title)))
+                    } else if hasLayerOrder {
+                        Color.clear.frame(width: 20, height: 1)
+                    } else if let count, count > 0 {
+                        EditorTimelineLabelCount(count: count)
+                            .frame(minWidth: lock == nil ? 0 : 20)
+                    }
                 }
             }
         }
         .padding(.leading, collapsed ? EditorTimelineLabelMetrics.collapsedInset : horizontalInset)
-        .padding(.trailing, collapsed ? 0 : 9)
+        .padding(.trailing, collapsed ? 0 : 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .clipped()
         .overlay(alignment: .leading) {
@@ -50,7 +81,7 @@ struct EditorTimelineLaneLabel: View {
                     TimelineGlyph(kind: .down, size: 10)
                         .rotationEffect(.degrees(folded ? -90 : 0))
                         .foregroundStyle(isHovered ? EditorTheme.primaryText : EditorTheme.tertiaryText)
-                        .padding(.leading, 4)
+                        .padding(.leading, 2)
                         .frame(width: folded ? nil : (collapsed ? 52 : horizontalInset),
                                height: 24, alignment: .leading)
                         .frame(maxWidth: folded ? .infinity : nil, alignment: .leading)
@@ -61,24 +92,7 @@ struct EditorTimelineLaneLabel: View {
                 .accessibilityLabel(appLocalized(folded ? "展开这一组" : "折叠这一组"))
             }
         }
-        // The hide action takes the count's place only under the pointer,
-        // so it never takes width from the name.
-        .overlay(alignment: .trailing) {
-            if let onHide, !collapsed {
-                Button(action: onHide) {
-                    TimelineGlyph(kind: .eyeOff, size: 13)
-                        .foregroundStyle(EditorTheme.tertiaryText)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
-                .opacity(isHovered ? 1 : 0)
-                .padding(.trailing, 7)
-                .help(String(format: appLocalized("隐藏“%@”轨道；效果仍然生效"), appLocalized(title)))
-                .accessibilityLabel(String(format: appLocalized("隐藏“%@”轨道"), appLocalized(title)))
-            }
-        }
-        .help(collapsed ? appLocalized(title) : "")
+        .help(appLocalized(title))
         .onHover { isHovered = $0 }
     }
 }
@@ -86,9 +100,9 @@ struct EditorTimelineLaneLabel: View {
 /// One geometry for every row in the label column, so icons, chevrons,
 /// names and counts sit on the same verticals whatever the row kind.
 enum EditorTimelineLabelMetrics {
-    static let inset: CGFloat = 18
+    static let inset: CGFloat = 14
     static let icon: CGFloat = 15
-    static let spacing: CGFloat = 8
+    static let spacing: CGFloat = 5
     /// Where names start: sub-rows (layer numbers) indent to this column.
     static var nameColumn: CGFloat { inset + icon + spacing }
     /// Centres a 15 pt glyph in the 52 pt icon-only column.

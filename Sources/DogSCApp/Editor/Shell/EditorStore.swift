@@ -215,6 +215,7 @@ final class EditorStore {
         }
     }
     let timelinePreview = EditorTimelineInteractionState()
+    var trackLocks: TimelineTrackLocks { timelinePreview.locks }
     // Keys the base used for lane packing. Live drag frames are applied
     // separately to visible clips and do not change this snapshot.
     @ObservationIgnored private(set) var interactionBaseRevision: UInt64 = 0
@@ -492,9 +493,10 @@ final class EditorStore {
         if timelineChanged { domains.insert(.timeline) }
         if audioChanged { domains.insert(.audio) }
 
-        timelinePreview.update(id: draft.id, base: draft.previewProject, domains: domains) { project in
+        let accepted = timelinePreview.update(id: draft.id, base: draft.previewProject, domains: domains) { project in
             project = next
         }
+        guard accepted else { return }
         if next.canvas.aspectRatio != previousAspect
             || next.canvas.customAspectRatio != previousCustomAspect {
             draft.previewProject = next
@@ -714,7 +716,8 @@ final class EditorStore {
         actionName: String,
         registersUndo: Bool,
         restoresSelection: Bool = false,
-        restoredSelection: EditorSelection? = nil
+        restoredSelection: EditorSelection? = nil,
+        beforePublish: () throws -> Void = {}
     ) throws {
         // Crop is a transient tool, not a restorable document selection.
         // Undoing its command must return to screen settings without leaving
@@ -724,6 +727,17 @@ final class EditorStore {
         var appliedCommand = command
         var nextProject = project
         try ProjectReducer.apply(command, to: &nextProject)
+
+        // Protect whole commands, including linked changes and agent batches.
+        // Explicit undo/redo restores an existing snapshot in its entirety.
+        if !restoresSelection, let track = trackLocks.firstConflict(from: projectBeforeApply, to: nextProject) {
+            endInteraction()
+            throw LockedTimelineEdit(track: track)
+        }
+
+        // Cut may publish its pasteboard payload only once validation and
+        // linked-track checks succeed. Nothing below this point can throw.
+        try beforePublish()
 
         if !restoresSelection,
            case let .sticker(id) = selectionBeforeApply,
@@ -891,6 +905,9 @@ final class EditorStore {
         case let .commit(actionName):
             do {
                 _ = try commitInteraction(actionName: actionName)
+            } catch let error as LockedTimelineEdit {
+                endInteraction()
+                trackLocks.showNotice?(error.localizedDescription)
             } catch {
                 endInteraction()
                 assertionFailure("Failed to preserve interaction before replacement: \(error)")

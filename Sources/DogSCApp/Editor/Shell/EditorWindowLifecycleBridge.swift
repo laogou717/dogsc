@@ -1,6 +1,19 @@
 import AppKit
 import SwiftUI
 
+/// A window prepared at opacity zero is still an active editing destination.
+/// Recheck actual visibility when its first transition finishes.
+final class EditorWorkspaceWindow: NSWindow {
+    static let didPresent = Notification.Name("dogsc.editor.didPresent")
+    private(set) var isPresenting = true
+
+    func finishPresenting() {
+        guard isPresenting else { return }
+        isPresenting = false
+        NotificationCenter.default.post(name: Self.didPresent, object: self)
+    }
+}
+
 /// Observes only the NSWindow that hosts this editor. A resign-key event ends
 /// any transient editor gesture through the store's shared lifecycle policy,
 /// so no half-finished preview survives a window switch.
@@ -84,7 +97,8 @@ final class WindowObservationView: NSView {
                 MainActor.assumeIsolated { self?.onResignKey() }
             })
         for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
-                     NSWindow.didChangeOcclusionStateNotification, NSWindow.didExposeNotification] {
+                     NSWindow.didChangeOcclusionStateNotification, NSWindow.didExposeNotification,
+                     EditorWorkspaceWindow.didPresent] {
             observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateActivity() }
             })
@@ -172,8 +186,11 @@ final class WindowObservationView: NSView {
     }
 
     private func updateActivity() {
+        // Mounting an editor happens before orderFront. Its initial hidden
+        // state must not cancel media work and then restart it a frame later.
+        let presenting = (window as? EditorWorkspaceWindow)?.isPresenting == true
         let active = NSApp.isActive && !NSApp.isHidden && window?.isMiniaturized == false
-            && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
+            && (presenting || (window?.isVisible == true && window?.occlusionState.contains(.visible) == true))
         guard active != lastActivity else { return }
         lastActivity = active
         // NSView attachment may occur during SwiftUI's update pass.

@@ -28,6 +28,7 @@ struct EditorPreviewDomains: OptionSet {
 /// snapshot until release.
 @MainActor
 final class EditorTimelineInteractionState: ObservableObject {
+    let locks = TimelineTrackLocks()
     @Published private(set) var generation: UInt64 = 0
     let visualChannel = EditorPreviewChannel()
     let timelineChannel = EditorPreviewChannel()
@@ -41,14 +42,16 @@ final class EditorTimelineInteractionState: ObservableObject {
         return project
     }
 
+    @discardableResult
     func update(
         id: UUID,
         base: RecorderProject,
         domains: EditorPreviewDomains = .all,
         _ mutation: (inout RecorderProject) -> Void
-    ) {
+    ) -> Bool {
         var next = project(for: id) ?? base
         mutation(&next)
+        guard locks.allowsPreview(id, from: base, to: next) else { return false }
         interactionID = id
         project = next
         touchedDomains.formUnion(domains)
@@ -56,6 +59,7 @@ final class EditorTimelineInteractionState: ObservableObject {
         if domains.contains(.visual) { visualChannel.bump() }
         if domains.contains(.timeline) { timelineChannel.bump() }
         if domains.contains(.audio) { audioChannel.bump() }
+        return true
     }
 
     func clear() {

@@ -13,6 +13,7 @@ final class SharedPreviewWindowVisibilityController: NSObject {
     private var transitionRevision: UInt64 = 0
     private var retirementWatchdog: Task<Void, Never>?
     private var hasRetiredForSuspension = false
+    private var hasResumed = false
 
     func attach(to view: SharedRenderedPreviewNSView) {
         stopObserving()
@@ -132,6 +133,9 @@ final class SharedPreviewWindowVisibilityController: NSObject {
             retirementWatchdog = nil
             isAwaitingResumedFrame = false
             hasRetiredForSuspension = false
+            // A new view first attaches while its window is still hidden.
+            // There is no last frame to freeze and no drawable to retire yet.
+            guard hasResumed else { return }
             view.suspendRendering()
             // Freeze the last valid pixels and cursor while the cover fades.
             // Rendering is already suspended; this is not continued playback.
@@ -161,6 +165,7 @@ final class SharedPreviewWindowVisibilityController: NSObject {
         retirementWatchdog?.cancel()
         retirementWatchdog = nil
         isSuspended = false
+        hasResumed = true
         isAwaitingResumedFrame = true
         view.installPreviewBackingLayerIfNeeded()
         view.renderCurrentFrame()

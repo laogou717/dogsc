@@ -6,7 +6,7 @@ struct TimelineGlyph: View {
     enum Kind: CaseIterable {
         case pointer, cut, hand, undo, redo, trash, minus, plus, split
         case video, caption, spark, zoom, music, wave, picture, cube
-        case motion, focus, eyeOff, sound, mute, fit, stack, magnet
+        case motion, focus, eyeOff, sound, mute, fit, stack, magnet, locked, unlocked
         case down, right, left, copy, duplicate, eye, check
 
         fileprivate var path: Path {
@@ -399,6 +399,15 @@ struct TimelineGlyph: View {
                 p.addLine(to: CGPoint(x: 3, y: 13))
                 p.addQuadCurve(to: CGPoint(x: 5, y: 15), control: CGPoint(x: 3, y: 15))
                 p.addLine(to: CGPoint(x: 6, y: 15))
+            case .locked, .unlocked:
+                p.addRoundedRect(in: CGRect(x: 4.5, y: 10.75, width: 15, height: 10.5),
+                                 cornerSize: CGSize(width: 2.75, height: 2.75))
+                p.move(to: CGPoint(x: 7.5, y: 10.75))
+                p.addLine(to: CGPoint(x: 7.5, y: 7.25))
+                p.addArc(center: CGPoint(x: 12, y: 7.25), radius: 4.5,
+                         startAngle: .degrees(180), endAngle: .degrees(self == .locked ? 0 : -10),
+                         clockwise: false)
+                if self == .locked { p.addLine(to: CGPoint(x: 16.5, y: 10.75)) }
             case .eye:
                 p.move(to: CGPoint(x: 2, y: 12))
                 p.addQuadCurve(to: CGPoint(x: 22, y: 12), control: CGPoint(x: 12, y: -3))

@@ -34,23 +34,23 @@ struct EditorRulerTicks: View, Equatable {
                     let rawX = width * CGFloat(tick.time / safeDuration) - preparedRange.lowerBound
                     let x = min(max(rawX, 0), max(size.width - 0.5, 0)) + 0.5
                     if tick.isMajor {
-                        majorPath.move(to: CGPoint(x: x, y: size.height - 12))
+                        majorPath.move(to: CGPoint(x: x, y: size.height - 10))
                         majorPath.addLine(to: CGPoint(x: x, y: size.height - 2))
                         if layer.majorStep == labelStep {
                             let label = context.resolve(Text(Self.label(tick.time))
                                 .font(.appUI(size: 10.5, weight: .medium)).monospacedDigit()
                                 .foregroundStyle(EditorTheme.tertiaryText))
                             let clearance = TimelinePlayheadGeometry.knobSize.width / 2 + 4
-                            var labelX = x + (tick.time == 0 ? clearance : 4)
+                            var labelX = x + clearance
                             let end = width - preparedRange.lowerBound
                             if end - labelX < 80 {
                                 let measured = label.measure(in: CGSize(width: 120, height: size.height))
                                 labelX = min(labelX, end - clearance - measured.width)
                             }
-                            context.draw(label, at: CGPoint(x: max(0, labelX), y: 6), anchor: .topLeading)
+                            context.draw(label, at: CGPoint(x: max(0, labelX), y: 9), anchor: .topLeading)
                         }
                     } else {
-                        minorPath.move(to: CGPoint(x: x, y: size.height - 7))
+                        minorPath.move(to: CGPoint(x: x, y: size.height - 6))
                         minorPath.addLine(to: CGPoint(x: x, y: size.height - 2))
                     }
                 }
@@ -67,8 +67,8 @@ struct EditorRulerTicks: View, Equatable {
         let seconds = (centiseconds / 100) % 60
         let fraction = centiseconds % 100
         return fraction == 0
-            ? String(format: "%d:%02d", minutes, seconds)
-            : String(format: "%d:%02d.%02d", minutes, seconds, fraction)
+            ? String(format: "%02d:%02d", minutes, seconds)
+            : String(format: "%02d:%02d.%02d", minutes, seconds, fraction)
     }
 }
 

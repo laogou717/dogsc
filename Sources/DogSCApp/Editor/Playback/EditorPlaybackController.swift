@@ -1569,6 +1569,11 @@ final class EditorPlaybackController {
     }
 
     private func teardownTransport(resetTime: Bool) {
+        // During the first preparation there has been no decoder or
+        // transport clock to retire. Publishing a discontinuity now redraws
+        // the still-empty canvas and starts and cancels a second layout.
+        if !resetTime, primaryPlayer == nil, preparedMedia == nil, endpoints == nil,
+           lifecycle == .empty || lifecycle == .preparing { return }
         // Install retires old decoders before publishing a new generation.
         // A pending initial preparation is owned by the editor until close.
         if resetTime { outputWarmup.cancel() }

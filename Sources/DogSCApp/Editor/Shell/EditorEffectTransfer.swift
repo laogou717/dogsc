@@ -61,7 +61,7 @@ private struct EditorCopiedSelection: Codable {
     }
 }
 
-private enum EditorClipPasteError: LocalizedError {
+enum EditorClipPasteError: LocalizedError {
     case insufficientSpace, occupiedLane, unavailableImage, unavailableCamera, changedDuringImport, differentProject
     case changedSelection
     var errorDescription: String? {
@@ -192,11 +192,19 @@ final class EditorClipClipboard {
     }
 
     func copy(from store: EditorStore, selections: Set<EditorSelection>, context: EditorSessionContext) throws {
+        let write = try prepareCopy(from: store, selections: selections, context: context)
+        try write()
+    }
+
+    fileprivate func prepareCopy(from store: EditorStore, selections: Set<EditorSelection>,
+                                 context: EditorSessionContext) throws -> @MainActor () throws -> Void {
         let snapshot = try snapshot(from: store, selections: selections, context: context).clips
         let data = try JSONEncoder().encode(snapshot)
         guard data.count <= maximumPayloadSize else { throw CocoaError(.fileReadTooLarge) }
-        pasteboard.clearContents()
-        guard pasteboard.setData(data, forType: pasteboardType) else { throw CocoaError(.fileWriteUnknown) }
+        return { [pasteboard, pasteboardType] in
+            pasteboard.clearContents()
+            guard pasteboard.setData(data, forType: pasteboardType) else { throw CocoaError(.fileWriteUnknown) }
+        }
     }
 
     func pasteAttributes(into store: EditorStore, selection: EditorSelection?) throws {
@@ -666,8 +674,18 @@ extension EditorTimelineView {
         guard !targets.isEmpty, canRemoveCurrentTimelineSelection, selectedCameraSyncAnchorID == nil,
               groupSelectionCount > 1 || editorStore.selection.map({ targets == [$0] }) == true else { return }
         do {
-            try clipClipboard.copy(from: editorStore, selections: targets, context: context)
-            _ = removeCurrentTimelineSelection()
+            let write = try clipClipboard.prepareCopy(from: editorStore, selections: targets, context: context)
+            let primary = Set(targets.compactMap { item -> UUID? in
+                if case let .primarySegment(id) = item { return id }
+                return nil
+            })
+            let timeline = try removingSelection(items: targets, primary: primary, keepLast: false)
+            guard let command = ProjectCommand.replacingTimeline(in: editorStore.project, with: timeline) else { return }
+            try editorStore.apply(command, actionName: appLocalized("剪切"), registersUndo: true, beforePublish: write)
+            clearTimelineSelection()
+            if !primary.isEmpty, let map = timelineMap {
+                seekTimeline(to: min(playbackTime, map.outputDuration))
+            }
         } catch { onError(error.localizedDescription) }
     }
 

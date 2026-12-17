@@ -70,7 +70,6 @@ final class NativeTimelineOverviewNSView: NSView {
         trackLayer.isGeometryFlipped = true
         viewportLayer.borderWidth = 0
         viewportLayer.cornerRadius = 4
-        // The same red as the detailed timeline's playhead.
         playheadLayer.backgroundColor = EditorPlayheadColor.line.cgColor
         playheadLayer.cornerRadius = 1
         playheadLayer.shadowColor = NSColor.black.cgColor
@@ -249,14 +248,13 @@ final class NativeTimelineOverviewNSView: NSView {
         trackLayer.frame = track
         updateMarkers()
         viewportLayer.frame = thumb
-        viewportLayer.borderWidth = full ? 0 : 1
-        viewportLayer.opacity = full ? 0 : 1
+        viewportLayer.borderWidth = 1
         dimmers[0].frame = CGRect(x: 0, y: track.minY, width: max(0, thumb.minX), height: h)
         dimmers[1].frame = CGRect(x: thumb.maxX, y: track.minY, width: max(0, track.maxX - thumb.maxX), height: h)
         for (index, grip) in grips.enumerated() {
             grip.frame = CGRect(x: index == 0 ? thumb.minX : thumb.maxX - 8,
                                 y: thumb.minY, width: 8, height: thumb.height)
-            grip.opacity = full ? 0.55 : 1
+            grip.opacity = full && !isPointerInside ? 0 : 1
             grip.sublayers?.first?.frame = CGRect(x: 3.25, y: (h - 7) / 2, width: 1.5, height: 7)
         }
         CATransaction.commit()
@@ -365,6 +363,10 @@ final class NativeTimelineOverviewNSView: NSView {
         applyMarkerColors()
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let chrome = NSColor.labelColor
+            playheadLayer.backgroundColor = EditorPlayheadColor.line.cgColor
+            for grip in grips {
+                grip.opacity = !isPointerInside && (geometry?.fraction ?? 1) > 0.9999 ? 0 : 1
+            }
             grips.forEach { $0.backgroundColor = chrome.withAlphaComponent(isPointerInside ? 0.38 : 0.24).cgColor }
             dimmers.forEach { $0.backgroundColor = chrome.withAlphaComponent(0.075).cgColor }
             trackLayer.backgroundColor = chrome.withAlphaComponent(
@@ -375,7 +377,7 @@ final class NativeTimelineOverviewNSView: NSView {
                 isPointerDown ? 0.05 : isPointerInside ? 0.025 : 0
             ).cgColor
             viewportLayer.borderColor = chrome.withAlphaComponent(
-                isPointerDown ? 0.46 : isPointerInside ? 0.33 : 0.22
+                isPointerDown ? 0.52 : isPointerInside ? 0.42 : 0.35
             ).cgColor
         }
         CATransaction.commit()

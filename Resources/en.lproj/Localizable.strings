@@ -3706,3 +3706,8 @@
 "宽银幕" = "Widescreen";
 "在布局里调整圆角、描边和阴影" = "Adjust corners, border and shadow in Layout";
 "选择设备" = "Select device";
+"解锁“%@”" = "Unlock “%@”";
+"锁定“%@”" = "Lock “%@”";
+"全部解锁" = "Unlock All";
+"解锁本次剪辑中锁定的所有轨道" = "Unlock all tracks in this editing session";
+"“%@”已锁定。点轨道名称旁的锁，或在轨道菜单中全部解锁。" = "“%@” is locked. Click the lock next to the track name or choose Unlock All in the Tracks menu.";

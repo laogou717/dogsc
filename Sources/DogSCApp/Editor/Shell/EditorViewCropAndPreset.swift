@@ -19,6 +19,10 @@ extension EditorView {
 
     func beginCrop(sourceID requestedSourceID: UUID? = nil) {
         guard cropPresentation.permits(.beginCrop) else { return }
+        guard !editorStore.trackLocks.tracks.contains(.primary) else {
+            hostActions.reportError(TimelineTrackLock.primary.explanation)
+            return
+        }
         playbackController.endHoverPreview()
         playbackController.pause()
         guard let map = try? TimelineMap(sourceSequence: editorStore.project.timeline.sourceSequence,
@@ -40,6 +44,7 @@ extension EditorView {
             playbackController.seek(to: target.outputStart + min(0.05, target.outputDuration / 2), loadsPausedFrame: false)
         }
         func enterCrop() {
+            guard !editorStore.trackLocks.tracks.contains(.primary) else { return }
             EditorAssetMonitor.shared.returnToProgramme()
             let source = target.media == nil ? target.sourceID : nil
             editorStore.cropSession.begin(

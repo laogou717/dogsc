@@ -445,9 +445,9 @@ extension EditorTimelineView {
         emphasized: Bool = false) -> some View {
         EditorTimelineLaneLabel(title: title, symbol: symbol, tint: tint,
                                 collapsed: timelineLabelsCollapsed, count: count,
-                                emphasized: emphasized)
+                                emphasized: emphasized, lock: emphasized ? lockBinding(for: .primary) : nil)
             .frame(height: height)
-            .accessibilityElement(children: .ignore)
+            .accessibilityElement(children: .contain)
             .accessibilityLabel(String(format: appLocalized("%@轨道"), appLocalized(title)))
             .accessibilityAddTraits(.isHeader)
     }

@@ -47,7 +47,7 @@ extension EditorTimelineView {
         }
     }
 
-    var baseMotionHeight: CGFloat { 32 }
+    var baseMotionHeight: CGFloat { layout.value(regular: 38, compact: 32) }
     var basePrimaryVideoHeight: CGFloat { layout.value(regular: 94, compact: 82) }
 
     var cameraSyncTimelineHeight: CGFloat { 62 * trackScale }
@@ -59,13 +59,14 @@ extension EditorTimelineView {
     var timelineOverviewHeight: CGFloat { layout.value(regular: 30, compact: 26) }
     var timelineDividerHeight: CGFloat { 1 }
     var timelineLabelWidth: CGFloat {
-        timelineLabelsCollapsed ? 52 : layout.value(regular: 140, compact: 124)
+        timelineLabelsCollapsed ? 52 : (AppLocalization.shared.locale.language.languageCode?.identifier == "en" ? 146 : 122)
     }
     /// What the tracks need at their natural size (never the scaled size,
     /// which depends on the panel and would feed back into it).
     var preferredPanelHeight: CGFloat {
         timelineRulerHeight + naturalTracksHeight
             + timelineControlsHeight + timelineOverviewHeight + timelineDividerHeight
+            + layout.value(regular: 16, compact: 0)
     }
     // Compact windows use one row geometry for drawing, labels and hit testing.
     var primaryTimelineHeight: CGFloat { primaryVideoHeight + 12 }

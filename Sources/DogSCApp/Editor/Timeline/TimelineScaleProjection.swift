@@ -81,17 +81,17 @@ final class TimelineScaleProjection: TimelineFilmView {
             for tick in ticks {
                 let px = x(tick.time)
                 (tick.isMajor ? major : minor).addRect(
-                    CGRect(x: px, y: h - (tick.isMajor ? 12 : 7), width: 1, height: tick.isMajor ? 10 : 5))
+                    CGRect(x: px, y: h - (tick.isMajor ? 10 : 6), width: 1, height: tick.isMajor ? 8 : 4))
                 if tick.isMajor, level.majorStep == step {
                     if rulerLabels[tick.time] == nil { rulerLabels[tick.time] = EditorRulerTicks.label(tick.time) }
                     let label = rulerLabels[tick.time] ?? ""
                     let clearance = TimelinePlayheadGeometry.knobSize.width / 2 + 4
-                    var start = px + (tick.time == 0 ? clearance : 4)
+                    var start = px + clearance
                     if origin + width - start < 80 {
                         let w = labels.width(label, panel.time, panel.muted)
                         start = min(start, origin + width - clearance - w)
                     }
-                    text(label, x: start + 0.5, mid: 13, width: 90, font: panel.time, color: panel.muted)
+                    text(label, x: start + 0.5, mid: 16, width: 90, font: panel.time, color: panel.muted)
                 }
             }
             fill(major, panel.major, opacity: level.opacity)
@@ -99,7 +99,7 @@ final class TimelineScaleProjection: TimelineFilmView {
         }
         let marks = CGMutablePath()
         for time in scene.markers where visible.contains(time) {
-            marks.addPath(TimelineRecordingBookmarkShape().path(in: CGRect(x: x(time) - 4, y: h - 16, width: 8, height: 10)).cgPath)
+            marks.addPath(TimelineRecordingBookmarkShape().path(in: CGRect(x: x(time) - 4, y: 0, width: 8, height: 9)).cgPath)
         }
         fill(marks, panel.body)
     }

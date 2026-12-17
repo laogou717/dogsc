@@ -40,22 +40,22 @@ private struct TimelineTrackMenuRow: View {
         Button(action: action) {
             HStack(spacing: 9) {
                 TimelineGlyph(kind: symbol, size: 14)
-                    .foregroundStyle(lit ? Color.white : hue)
+                    .foregroundStyle(lit ? EditorTheme.onAccentFill : hue)
                     .frame(width: 16, height: 16)
                     .saturation(isEnabled ? 1 : 0)
                 Text(appLocalized(title))
                     .font(.appUI(size: 13))
-                    .foregroundStyle(lit ? Color.white : EditorTheme.primaryText)
+                    .foregroundStyle(lit ? EditorTheme.onAccentFill : EditorTheme.primaryText)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if count > 0 {
                     Text("\(count)")
                         .font(.appUI(size: 11.5, design: .monospaced))
-                        .foregroundStyle(lit ? Color.white.opacity(0.85) : EditorTheme.tertiaryText)
+                        .foregroundStyle(lit ? EditorTheme.onAccentFill.opacity(0.85) : EditorTheme.tertiaryText)
                         .fixedSize()
                 }
                 TimelineGlyph(kind: .check, size: 13)
-                    .foregroundStyle(lit ? Color.white : EditorTheme.secondaryText)
+                    .foregroundStyle(lit ? EditorTheme.onAccentFill : EditorTheme.secondaryText)
                     .opacity(isOn ? 1 : 0)
                     .frame(width: 14)
             }
@@ -227,6 +227,14 @@ extension EditorTimelineView {
                 help: appLocalized("显示所有有内容的轨道"),
                 action: showAllTimelineTracks
             )
+            if !editorStore.trackLocks.tracks.isEmpty {
+                TimelineTrackMenuRow(
+                    title: "全部解锁", symbol: .unlocked, hue: EditorTheme.secondaryText,
+                    count: editorStore.trackLocks.tracks.count, isOn: false, isEnabled: true,
+                    help: appLocalized("解锁本次剪辑中锁定的所有轨道"),
+                    action: { editorStore.trackLocks.unlockAll() }
+                )
+            }
         }
         .padding(5)
         .frame(width: 240)
@@ -296,12 +304,22 @@ extension EditorTimelineView {
                 (lane.group == .audio && lane == audioLanes.first.map(TimelineLane.audio))
             let canFold = isFirst && lane.group != .subtitles && !timelineMediaDragActive
             let rows = laneRows(lane)
+            let reorder = lane.group == .layers && visualLayers.count > 1
+            let hide: (() -> Void)? = switch lane {
+            case .subtitles: { setPostLane(.subtitles, visible: false) }
+            case .effects: { setTimelineTrack(.overlays, visible: false) }
+            case .audio where audioLanes.count == 1: { setPostLane(.audio, visible: false) }
+            case .layer where !reorder: { setPostLane(.layers, visible: false) }
+            default: nil
+            }
             EditorTimelineLaneLabel(title: laneTitle(lane), symbol: hue.glyph, tint: hue.solid,
-                                    collapsed: timelineLabelsCollapsed, count: rows.reduce(0) { $0 + $1.count },
-                                    fold: canFold ? { toggleLaneGroup(lane.group) } : nil)
+                                    onHide: hide, collapsed: timelineLabelsCollapsed,
+                                    count: rows.reduce(0) { $0 + $1.count },
+                                    fold: canFold ? { toggleLaneGroup(lane.group) } : nil,
+                                    lock: TimelineTrackLock(lane).map(lockBinding), hasLayerOrder: reorder)
                 .frame(height: laneHeight(lane))
                 .overlay(alignment: .trailing) {
-                    if case let .layer(layer) = lane, !timelineLabelsCollapsed, visualLayers.count > 1 {
+                    if case let .layer(layer) = lane, !timelineLabelsCollapsed, reorder {
                         TimelineLayerOrderButtons(
                             canRaise: layer != visualLayers.first,
                             canLower: layer != visualLayers.last,
@@ -374,6 +392,19 @@ extension EditorTimelineView {
         }
     }
 
+    func lockBinding(for track: TimelineTrackLock) -> Binding<Bool> {
+        Binding {
+            editorStore.trackLocks.tracks.contains(track)
+        } set: { locked in
+            guard !editorStore.cropPresentation.isActive,
+                  locked != editorStore.trackLocks.tracks.contains(track) else { return }
+            do {
+                try editorStore.commitInteraction()
+                editorStore.trackLocks.toggle(track)
+            } catch { onError(error.localizedDescription) }
+        }
+    }
+
     func optionalTimelineLabel(
         _ title: String,
         tint: Color,
@@ -392,10 +423,17 @@ extension EditorTimelineView {
         case .cameraMotion: editorStore.project.timeline.cameraMotionClips.count
         default: nil
         }
+        let protection: TimelineTrackLock? = switch track {
+        case .zoom: .zoom
+        case .screenMotion: .screenMotion
+        case .cameraMotion: .cameraMotion
+        default: nil
+        }
         return EditorTimelineLaneLabel(title: title, symbol: symbol, tint: tint, onHide: {
             setTimelineTrack(track, visible: false)
         }, collapsed: timelineLabelsCollapsed, count: count,
-           fold: firstFoldableMotionTrack == track ? { toggleTrackGroup(key: Self.motionGroupKey) } : nil)
+           fold: firstFoldableMotionTrack == track ? { toggleTrackGroup(key: Self.motionGroupKey) } : nil,
+           lock: protection.map(lockBinding))
         .frame(height: height)
         .transition(.timelineLane)
         .contextMenu { if track != .overlays { clearMotionTrackMenu(track) } }
@@ -433,7 +471,7 @@ struct TimelineLayerOrderButtons: View {
             button("chevron.down", enabled: canLower, help: "移到下一层（显示在后面）", action: lower)
         }
         .background(EditorTheme.chromeBar)
-        .opacity(hovered ? 1 : 0.0001)
+        .opacity(hovered ? 1 : 0.75)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .frame(width: 18)

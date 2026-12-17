@@ -844,7 +844,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
             .resizable,
             .fullSizeContentView,
         ]
-        let window = NSWindow(
+        let window = EditorWorkspaceWindow(
             contentRect: NSWindow.contentRect(
                 forFrameRect: targetVisibleFrame,
                 styleMask: styleMask
@@ -902,7 +902,8 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         installFirstMouseActivationMonitor(for: window)
         NSApplication.shared.activate(ignoringOtherApps: true)
         let restoresSpace = !firstVisit && UserDefaults.standard.bool(forKey: AppPreferences.editorWindowFullScreenKey)
-        opacity.run(window, .enter, animated: !restoresSpace) {
+        opacity.run(window, .enter, animated: !restoresSpace) { [weak window] in
+            window?.finishPresenting()
             FirstUseTourController.controller(for: .editor).resume()
         }
         CaptureEditorWindows.shared.register(window)

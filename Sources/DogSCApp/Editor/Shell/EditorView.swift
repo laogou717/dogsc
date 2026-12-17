@@ -114,16 +114,16 @@ struct EditorView: View {
         self.context = context
         _hostActions = ObservedObject(wrappedValue: context.hostActions)
         self.exporter = context.exporter
-        _editorStore = State(
-            initialValue: EditorStore(
-                sessionID: context.id,
-                document: context.document,
-                selection: .canvas
-            )
-        )
-        _mediaSession = State(initialValue: context.makeMediaSession())
+        let store = EditorStore(sessionID: context.id, document: context.document, selection: .canvas)
         let playback = EditorPlaybackController()
         if let position = context.playhead?.time, position > 0 { playback.latestOutputTime = position }
+        // Resolve the resting scene before the inspector builds its bindings.
+        store.sceneEditingSegmentID = store.project.timeline.recordingSegment(
+            atOutputTime: playback.restingClock.time
+        )?.id
+        store.trackLocks.showNotice = { [weak actions = context.hostActions] in actions?.reportError($0) }
+        _editorStore = State(initialValue: store)
+        _mediaSession = State(initialValue: context.makeMediaSession())
         _playbackController = State(initialValue: playback)
         _timelineTrackVisibility = State(
             initialValue: AppPreferences.timelineTrackVisibility(
