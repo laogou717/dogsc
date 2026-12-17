@@ -257,7 +257,7 @@ extension EditorTimelineView {
 
     private func hoverClip(_ segment: ResolvedRecordingSegment?, localX: CGFloat, duration: TimeInterval) {
         hoveredPrimarySegmentID = segment?.id
-        guard primaryPointerSession == nil, !isOptionHeld, !isCutToolActive else { return }
+        guard primaryPointerSession == nil, !isOptionHeld, timelineTool == .select else { return }
         let edge = segment.flatMap {
             primaryTrimEdge(at: localX, segmentWidth: max($0.outputDuration / max(duration, 0.001) * primaryInteractionWidth, 1))
         }

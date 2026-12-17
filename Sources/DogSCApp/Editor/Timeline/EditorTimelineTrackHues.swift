@@ -59,6 +59,7 @@ enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
 enum EditorTimelineTool: Equatable {
     case select
     case cut
+    case hand
 }
 
 @MainActor

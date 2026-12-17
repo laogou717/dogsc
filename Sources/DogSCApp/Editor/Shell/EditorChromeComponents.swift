@@ -199,10 +199,33 @@ struct EditorMonitorBarButtonSurface<Content: View>: View {
 
 /// Preview quality as a two-way switch, visible without opening a menu.
 struct EditorPreviewQualityToggle: View {
+    var compact = false
     @Binding var mode: EditorPreviewResolutionMode
     @Namespace private var thumb
 
     var body: some View {
+        if compact {
+            EditorActionMenu(title: "预览质量", items: [EditorPreviewResolutionMode.low, .full].map { option in
+                .action(option.label, detail: option.detail, isOn: mode == option) { mode = option }
+            }) {
+                HStack(spacing: 3) {
+                    Text(mode.label).font(.appUI(size: 11, weight: .semibold))
+                    AppLineIcon(kind: .chevronDown, size: 10)
+                }
+                .fixedSize()
+                .padding(.horizontal, 7)
+                .frame(height: 27)
+                .foregroundStyle(EditorTheme.bodyText)
+                .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+            }
+            .accessibilityValue(mode.label)
+        } else {
+            options.fixedSize()
+        }
+    }
+
+    private var options: some View {
         HStack(spacing: 0) {
             ForEach([EditorPreviewResolutionMode.low, .full]) { option in
                 let selected = mode == option

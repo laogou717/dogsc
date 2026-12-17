@@ -65,6 +65,7 @@ final class EditorTimelineFocus {
 @MainActor @Observable
 final class EditorStore {
     let cropSession = EditorCropSession()
+    var monitorMode = EditorMonitorViewMode()
     /// EDT-054: places a bin asset at the playhead; installed by EditorView,
     /// which owns playback time, media duration and project file import.
     var mediaRevealID: UUID?

@@ -4,7 +4,7 @@ import SwiftUI
 /// populated rows don't parse or rebuild the drawing on every mouse move.
 struct TimelineGlyph: View {
     enum Kind: CaseIterable {
-        case pointer, cut, undo, redo, trash, minus, plus, split
+        case pointer, cut, hand, undo, redo, trash, minus, plus, split
         case video, caption, spark, zoom, music, wave, picture, cube
         case motion, focus, eyeOff, sound, mute, fit, stack, magnet
         case down, right, left, copy, eye, check
@@ -38,6 +38,32 @@ struct TimelineGlyph: View {
                 p.addCurve(to: CGPoint(x: 6.5, y: 14), control1: CGPoint(x: 3, y: 15.567), control2: CGPoint(x: 4.567, y: 14))
                 p.addCurve(to: CGPoint(x: 10, y: 17.5), control1: CGPoint(x: 8.433, y: 14), control2: CGPoint(x: 10, y: 15.567))
                 p.closeSubpath()
+            case .hand:
+                // Same open palm as the picker, on the timeline's 24pt grid.
+                func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * 1.2, y: y * 1.2) }
+                func line(_ x: CGFloat, _ y: CGFloat) { p.addLine(to: point(x, y)) }
+                func curve(_ x: CGFloat, _ y: CGFloat, _ a: CGFloat, _ b: CGFloat) {
+                    p.addQuadCurve(to: point(a, b), control: point(x, y))
+                }
+                p.move(to: point(6, 10.7))
+                line(6, 4.2)
+                curve(7.35, 1, 8.8, 4.2)
+                line(8.8, 9)
+                p.move(to: point(8.8, 5.2))
+                line(8.8, 2.8)
+                curve(10.25, 0.45, 11.65, 2.8)
+                line(11.65, 8.7)
+                p.move(to: point(11.65, 4.4))
+                curve(13, 1.63, 14.41, 4.4)
+                line(14.41, 9.3)
+                p.move(to: point(14.41, 6.9))
+                curve(15.8, 4, 17, 6.9)
+                line(17, 11.1)
+                curve(17, 18.3, 11.4, 18.3)
+                curve(7.75, 18.4, 5.8, 15.4)
+                line(2.5, 10.4)
+                curve(1.5, 7.5, 4.05, 8.6)
+                line(6, 10.7)
             case .undo:
                 p.move(to: CGPoint(x: 4, y: 9))
                 p.addLine(to: CGPoint(x: 14, y: 9))

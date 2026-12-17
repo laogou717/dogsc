@@ -2,7 +2,7 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-// MARK: - Tools: 选择 (A) / 切割 (B)
+// MARK: - Tools: 选择 (A) / 切割 (B) / 平移 (H)
 
 extension EditorTimelineView {
     func setTimelineTool(_ tool: EditorTimelineTool) {
@@ -11,18 +11,17 @@ extension EditorTimelineView {
             cancelActiveTimelineGesture()
         }
         timelineTool = tool
+        if tool == .hand { clearTimelineHoverLocation() }
         isOptionHeld = false
         hoveredTimelineCutPoint = nil
     }
 
-    var isCutToolActive: Bool { timelineTool == .cut }
-
-    /// `A` selects the Select tool and `B` the Cut tool, like Final Cut.
     func installTimelineToolKeyMonitor() {
         guard toolKeyMonitor == nil else { return }
         toolKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.window?.identifier?.rawValue == "cn.laogou.dogsc.editor-window",
                   !event.targetsPresentedContent, !event.isARepeat,
+                  !editorStore.cropPresentation.isActive, !editorStore.monitorMode.focused,
                   !editorStore.mediaLibraryHasKeyboardFocus,
                   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
             else { return event }
@@ -37,7 +36,18 @@ extension EditorTimelineView {
             case 11: // B
                 setTimelineTool(.cut)
                 return nil
-            case 53 where timelineTool == .cut: // Esc leaves the Cut tool
+            case 4: // H
+                setTimelineTool(timelineTool == .hand ? .select : .hand)
+                return nil
+            case 3: // F
+                guard gestureOwnership.activeIntent == nil else { return event }
+                timelineZoomInputCoalescer.cancel()
+                zoomTimeline(to: 1, pointerViewportX: nil)
+                return nil
+            case 45: // N
+                isSnappingEnabled.toggle()
+                return nil
+            case 53 where timelineTool != .select:
                 setTimelineTool(.select)
                 return nil
             default:
@@ -136,8 +146,13 @@ extension EditorTimelineView {
     /// owns the click (so nothing is moved by accident), shows scissors and
     /// a hairline at the cut position.
     @ViewBuilder
-    func timelineCutToolOverlay(width: CGFloat, duration: TimeInterval) -> some View {
-        if isCutToolActive {
+    func timelineToolOverlay(width: CGFloat, duration: TimeInterval) -> some View {
+        if timelineTool == .hand {
+            EditorTimelinePanLayer()
+                .frame(width: width, height: max(0, timelineDocumentHeight - timelineRulerHeight))
+                .offset(y: timelineRulerHeight)
+                .zIndex(35)
+        } else if timelineTool == .cut {
             // The ruler owns its own clicks and playhead drags in both tools.
             // Keep even the blade's hover and cursor region below it.
             EditorTimelineCutToolLayer { point in
@@ -146,6 +161,59 @@ extension EditorTimelineView {
             .frame(width: width, height: max(0, timelineCanvasHeight - timelineRulerHeight))
             .offset(y: timelineRulerHeight)
             .zIndex(35)
+        }
+    }
+}
+
+/// The drag belongs to the viewport, not the document being moved. Use
+/// window locations so that scrolling never feeds back into the distance.
+private struct EditorTimelinePanLayer: NSViewRepresentable {
+    func makeNSView(context: Context) -> PanView { PanView() }
+    func updateNSView(_ nsView: PanView, context: Context) {}
+
+    final class PanView: NSView {
+        private var start: (pointer: NSPoint, x: CGFloat, y: CGFloat)?
+        // Track labels and content share the outer vertical scroll view.
+        // The inner AppKit scroll view owns the horizontal media axis.
+        private weak var vertical: NSScrollView?
+
+        override func resetCursorRects() {
+            addCursorRect(visibleRect, cursor: start == nil ? .openHand : .closedHand)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let scroll = enclosingScrollView else { return }
+            vertical = scroll.superview?.enclosingScrollView
+            start = (event.locationInWindow, scroll.contentView.bounds.minX, vertical?.contentView.bounds.minY ?? 0)
+            NSCursor.closedHand.set()
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let start, let scroll = enclosingScrollView, let document = scroll.documentView else { return }
+            let clip = scroll.contentView
+            let x = start.x + start.pointer.x - event.locationInWindow.x
+            let target = min(max(0, x), max(0, document.bounds.width - clip.bounds.width))
+            if target != clip.bounds.minX {
+                clip.scroll(to: NSPoint(x: target, y: clip.bounds.minY))
+                scroll.reflectScrolledClipView(clip)
+            }
+            if let vertical, let tracks = vertical.documentView {
+                let viewport = vertical.contentView
+                let dy = event.locationInWindow.y - start.pointer.y
+                let offset = start.y + (tracks.isFlipped ? dy : -dy)
+                let y = min(max(0, offset), max(0, tracks.bounds.height - viewport.bounds.height))
+                if y != viewport.bounds.minY {
+                    viewport.scroll(to: NSPoint(x: viewport.bounds.minX, y: y))
+                    vertical.reflectScrolledClipView(viewport)
+                }
+            }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            start = nil
+            vertical = nil
+            window?.invalidateCursorRects(for: self)
+            if visibleRect.contains(convert(event.locationInWindow, from: nil)) { NSCursor.openHand.set() }
         }
     }
 }
@@ -280,7 +348,7 @@ extension EditorTimelineView {
     /// hit layer over the clip edges used by the pointer gesture.
     @ViewBuilder
     func primarySeamMergeTip(width: CGFloat, duration: TimeInterval) -> some View {
-        if !isCutToolActive, !isOptionHeld, gestureOwnership.activeIntent == nil,
+        if timelineTool == .select, !isOptionHeld, gestureOwnership.activeIntent == nil,
            let id = hoveredSeamID, let junction = primarySegmentJunctions.first(where: { $0.id == id }) {
             let rect = primarySeamTipFrame(junction, width: width, duration: duration)
             Button {
@@ -313,7 +381,7 @@ extension EditorTimelineView {
     }
 
     func updatePrimarySeamHover(at viewportPoint: CGPoint?) {
-        guard let viewportPoint, !isCutToolActive, !isOptionHeld, gestureOwnership.activeIntent == nil else {
+        guard let viewportPoint, timelineTool == .select, !isOptionHeld, gestureOwnership.activeIntent == nil else {
             hoveredSeamID = nil
             return
         }

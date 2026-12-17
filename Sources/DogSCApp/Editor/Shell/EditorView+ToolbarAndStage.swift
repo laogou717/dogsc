@@ -4,9 +4,9 @@ import SwiftUI
 
 extension EditorView {
     func editorStage(size: CGSize, layout: EditorWorkspaceLayout) -> some View {
-        let inset = layout.value(regular: 22, compact: 12)
+        let inset = monitorFocused ? 12 : layout.value(regular: 22, compact: 12)
         let barHeight: CGFloat = EditorCanvasBarMetrics.height + EditorCanvasBarMetrics.progressHitHeight
-        let barGap: CGFloat = EditorCanvasBarMetrics.gap * 3 + EditorCanvasBarMetrics.tools
+        let barGap: CGFloat = EditorCanvasBarMetrics.gap * 3 + (monitorFocused ? 0 : EditorCanvasBarMetrics.tools)
         var workspaceCanvas = editorStore.previewProject.canvas
         if isCropping {
             workspaceCanvas.aspectRatio = .adaptive
@@ -107,13 +107,24 @@ extension EditorView {
             VStack(spacing: EditorCanvasBarMetrics.gap) {
                 monitorTools(width: max(size.width - 20, 1))
                     .frame(height: EditorCanvasBarMetrics.tools)
+                    .frame(height: monitorFocused ? 0 : EditorCanvasBarMetrics.tools)
+                    .opacity(monitorFocused ? 0 : 1)
+                    .allowsHitTesting(!monitorFocused)
+                    .accessibilityHidden(monitorFocused)
                     .firstUseTourTarget("editor.canvasbar", in: .editor, highlight: .rounded(EditorInterfaceRadius.group))
                 previewArea(transientAspect: transientAspect)
                     .frame(width: canvasWidth, height: canvasHeight)
                     .clipped()
                     .overlay {
-                        if showsCompositionGrid && !isCropping && !assetMonitor.isPreviewing {
+                        if showsCompositionGrid && !monitorFocused && !isCropping && !assetMonitor.isPreviewing {
                             EditorCompositionGrid().transition(.opacity)
+                        }
+                    }
+                    .overlay {
+                        if monitorFocused {
+                            Color.clear.contentShape(Rectangle())
+                                .onTapGesture(count: 2, perform: toggleFocusedMonitor)
+                                .onTapGesture { playbackController.togglePlaybackFromUserIntent() }
                         }
                     }
                     .overlay { EditorConsoleHUDOverlay() }
@@ -166,6 +177,9 @@ extension EditorView {
                             duration: isCropping ? editorStore.cropSession.duration : transportDuration,
                             clipStart: isCropping ? editorStore.cropSession.start : nil
                         )
+                        .overlay {
+                            if !isCropping { EditorMonitorMarkers(store: editorStore, media: mediaSession) }
+                        }
                         .padding(.horizontal, 2)
                         .help(appLocalized(isCropping ? "在当前片段内定位" : "拖动定位"))
                     }
@@ -242,16 +256,18 @@ extension EditorView {
     }
 
     func setBinVisible(_ visible: Bool) {
-        guard visible != currentPanels.hasBin else { return }
+        guard visible != currentPanels.hasBin || editorStore.monitorMode.hidesSides else { return }
         performWorkspaceReflow {
+            editorStore.monitorMode = .init()
             showsLibraryPanel = visible
             prefersBin = visible
         }
     }
 
     func toggleInspector() {
-        let visible = !currentPanels.hasInspector
+        let visible = editorStore.monitorMode.hidesSides || !currentPanels.hasInspector
         performWorkspaceReflow {
+            editorStore.monitorMode = .init()
             showsInspector = visible
             prefersBin = !visible
         }
@@ -366,7 +382,7 @@ extension EditorView {
     /// The order of title, disclosure and pencil doesn't change while typing.
     func editorToolbar(layout: EditorWorkspaceLayout, width: CGFloat) -> some View {
         let compact = width < 1120
-        let inspectorShown = panelLayout(width: width).hasInspector
+        let inspectorShown = !editorStore.monitorMode.hidesSides && panelLayout(width: width).hasInspector
         return ZStack {
             EditorWindowChromeInteraction().accessibilityHidden(true)
             HStack(spacing: 5) {
@@ -496,7 +512,9 @@ extension EditorView {
                     .accessibilityIdentifier("editor.monitor.grid")
                     Spacer(minLength: 5)
                     EditorReviewTools(player: playbackController)
-                    EditorPreviewQualityToggle(mode: $previewResolutionMode)
+                    EditorPreviewQualityToggle(compact: width < 475, mode: $previewResolutionMode)
+                    if width >= 452 { EditorToolbarDivider() }
+                    monitorSizeControls
                 }
                 .frame(minWidth: width, idealWidth: width, minHeight: 34, alignment: .leading)
             }
@@ -540,7 +558,10 @@ extension EditorView {
                     layout {
                         transportTime(compact: availableWidth < 438)
                         transportButtons
-                        EditorListeningLevel(playback: playbackController, compact: availableWidth < 390)
+                        HStack(spacing: 8) {
+                            EditorListeningLevel(playback: playbackController, compact: availableWidth < 390)
+                            if monitorFocused { leaveScreeningButton }
+                        }
                     }
                 }
             }
@@ -747,6 +768,7 @@ extension EditorView {
                 previewResolutionMode: $previewResolutionMode,
                 isCropping: cropPresentation.canvasMode == .cropEditor,
                 isSplitterResizing: isWorkspaceReflowing || isWindowResizing,
+                showsEditingControls: !monitorFocused,
                 cropDraft: cropDraftBinding,
                 wallpaperURLResolver: context.wallpaperURL,
                 projectAssetURLResolver: context.projectAssetURL,
@@ -943,7 +965,7 @@ extension EditorView {
             )
         }
         .equatable()
-        .disabled(isCropping)
+        .disabled(isCropping || monitorFocused)
     }
 
     /// Drag the line above the timeline to give the picture or the tracks

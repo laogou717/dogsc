@@ -169,7 +169,7 @@ extension EditorTimelineView {
                 zoomTimeline(to: 1, pointerViewportX: nil)
             }
             .disabled(settledZoom <= 1.01)
-            .help("适应窗口：显示完整时间线")
+            .help(appLocalized("显示完整时间线（F）"))
             .accessibilityLabel("显示完整时间线")
             .accessibilityIdentifier("editor.timeline.zoom-to-fit")
 
@@ -240,7 +240,7 @@ extension EditorTimelineView {
                 }
                 .help(appLocalized(isSnappingEnabled
                     ? "吸附播放头、相邻片段边缘和字幕起止；按住 ⌘ 拖动临时关闭"
-                    : "吸附已关闭，点击开启"))
+                    : "吸附已关闭，点击开启") + "  N")
                 .accessibilityLabel("时间线吸附")
                 .accessibilityValue(appLocalized(isSnappingEnabled ? "开关状态 · 开启" : "开关状态 · 关闭"))
 
@@ -361,7 +361,7 @@ extension EditorTimelineView {
         .accessibilityElement(children: .contain)
     }
 
-    /// 选择 (A) / 切割 (B). Cut splits the clip under the click, then the
+    /// 选择 (A) / 切割 (B) / 平移 (H). Cut splits the clip under the click, then the
     /// tool stays until A or Esc.
     private var timelineToolPicker: some View {
         timelineSegment(
@@ -370,6 +370,8 @@ extension EditorTimelineView {
                  help: "选择（A）：点选、拖动移动、拖两端修剪", id: "editor.timeline.tool.select"),
                 (title: "切割", icon: .cut, value: EditorTimelineTool.cut,
                  help: "切割（B）：点哪切哪，可以连续切；按 A 或 Esc 回到选择", id: "editor.timeline.tool.cut"),
+                (title: "平移", icon: .hand, value: EditorTimelineTool.hand,
+                 help: "平移（H） · 拖动查看其他位置，按 A 或 Esc 回到选择", id: "editor.timeline.tool.hand"),
             ],
             selection: timelineTool,
             namespaceID: "timeline-tool"
@@ -571,7 +573,7 @@ extension EditorTimelineView {
             primarySeamMergeTip(width: width, duration: duration)
                 .zIndex(32)
 
-            timelineCutToolOverlay(width: width, duration: duration)
+            timelineToolOverlay(width: width, duration: duration)
 
         }
         .frame(width: width, height: timelineDocumentHeight, alignment: .topLeading)

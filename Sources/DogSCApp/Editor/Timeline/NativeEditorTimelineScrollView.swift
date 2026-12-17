@@ -239,45 +239,14 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
             DispatchQueue.main.async { [weak self, weak playbackController] in
                 guard let self, let playbackController,
                       self.playbackController === playbackController else { return }
-                self.revealPlayheadIfOutsideViewport(
+                self.resolvedScrollView?.revealTimelinePlayhead(
+                    mediaContentWidth: self.mediaContentWidth,
                     outputTime: playbackController.outputTime,
                     duration: self.duration
                 )
             }
         }
 
-        private func revealPlayheadIfOutsideViewport(
-            outputTime: TimeInterval,
-            duration: TimeInterval
-        ) {
-            guard let scrollView = resolvedScrollView,
-                  outputTime.isFinite,
-                  duration.isFinite,
-                  duration > 0 else { return }
-            (scrollView.documentView as? NativeTimelineDocument)?.endProjection()
-            let clipView = scrollView.contentView
-            let viewportWidth = max(clipView.bounds.width, 1)
-            let documentWidth = max(
-                scrollView.documentView?.bounds.width ?? viewportWidth,
-                viewportWidth
-            )
-            let mediaWidth = max((scrollView.documentView as? NativeTimelineDocument)?.mediaWidth ?? mediaContentWidth, 1)
-            let progress = min(max(outputTime / duration, 0), 1)
-            let inset = (scrollView.documentView as? NativeTimelineDocument)?.mediaInset ?? 0
-            let playheadX = inset + mediaWidth * CGFloat(progress)
-            guard playheadX < clipView.bounds.minX + inset ||
-                  playheadX > clipView.bounds.maxX - inset else { return }
-            let maximumOffset = max(documentWidth - viewportWidth, 0)
-            let targetOffset = min(
-                max(playheadX - viewportWidth / 2, 0),
-                maximumOffset
-            )
-            guard abs(clipView.bounds.origin.x - targetOffset) > 0.5 else { return }
-            clipView.scroll(
-                to: NSPoint(x: targetOffset, y: clipView.bounds.origin.y)
-            )
-            scrollView.reflectScrolledClipView(clipView)
-        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -376,5 +345,42 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
         private func forward(_ event: NSEvent) {
             onPointer?(event.type, convert(event.locationInWindow, from: nil))
         }
+    }
+}
+
+
+extension NSScrollView {
+    func revealTimelinePlayhead(
+        mediaContentWidth: CGFloat,
+        outputTime: TimeInterval,
+        duration: TimeInterval
+    ) {
+        let scrollView = self
+        guard outputTime.isFinite,
+              duration.isFinite,
+              duration > 0 else { return }
+        (scrollView.documentView as? NativeTimelineDocument)?.endProjection()
+        let clipView = scrollView.contentView
+        let viewportWidth = max(clipView.bounds.width, 1)
+        let documentWidth = max(
+            scrollView.documentView?.bounds.width ?? viewportWidth,
+            viewportWidth
+        )
+        let mediaWidth = max((scrollView.documentView as? NativeTimelineDocument)?.mediaWidth ?? mediaContentWidth, 1)
+        let progress = min(max(outputTime / duration, 0), 1)
+        let inset = (scrollView.documentView as? NativeTimelineDocument)?.mediaInset ?? 0
+        let playheadX = inset + mediaWidth * CGFloat(progress)
+        guard playheadX < clipView.bounds.minX + inset ||
+              playheadX > clipView.bounds.maxX - inset else { return }
+        let maximumOffset = max(documentWidth - viewportWidth, 0)
+        let targetOffset = min(
+            max(playheadX - viewportWidth / 2, 0),
+            maximumOffset
+        )
+        guard abs(clipView.bounds.origin.x - targetOffset) > 0.5 else { return }
+        clipView.scroll(
+            to: NSPoint(x: targetOffset, y: clipView.bounds.origin.y)
+        )
+        scrollView.reflectScrolledClipView(clipView)
     }
 }

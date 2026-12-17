@@ -29,6 +29,8 @@ struct EditorTimelineLaneLabel: View {
                     .font(.appUI(size: 12, weight: emphasized ? .semibold : .medium))
                     .foregroundStyle(emphasized || isHovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.86)
+                    .allowsTightening(true)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .transition(.opacity.combined(with: .offset(x: -6)))
@@ -39,7 +41,7 @@ struct EditorTimelineLaneLabel: View {
             }
         }
         .padding(.leading, collapsed ? EditorTimelineLabelMetrics.collapsedInset : horizontalInset)
-        .padding(.trailing, collapsed ? 0 : 12)
+        .padding(.trailing, collapsed ? 0 : 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .clipped()
         .overlay(alignment: .leading) {

@@ -27,6 +27,7 @@ struct EditorView: View {
     /// previewing swaps the progress row and the canvas bar for the file's.
     @ObservedObject var assetMonitor = EditorAssetMonitor.shared
     @Environment(\.undoManager) var undoManager
+    @Environment(\.colorScheme) var workspaceColorScheme
     @State var showsCompositionGrid = false
     @State var pendingRecordingImport: RecordingImportBatch?
     @State var queuedRecordingImports: [([URL], TimeInterval?)] = []
@@ -134,13 +135,18 @@ struct EditorView: View {
         GeometryReader { window in
             let layout = EditorWorkspaceLayout(size: window.size, screenSize: workspaceScreenSize)
             let panels = panelLayout(width: window.size.width)
+            let mode = editorStore.monitorMode
             // Docked studio layout: a slim title bar, the stage with its
             // transport HUD, the inspector docked to the right edge, and the
             // timeline spanning the full width below. Panels meet at hairlines.
             VStack(spacing: 0) {
-                editorToolbar(layout: layout, width: window.size.width)
-                    .zIndex(1)
-                Rectangle().fill(EditorTheme.hairline).frame(height: 1)
+                ZStack {
+                    if mode.focused { screeningTitle.transition(.opacity) }
+                    else { editorToolbar(layout: layout, width: window.size.width).transition(.opacity) }
+                }
+                .zIndex(1)
+                Rectangle().fill(mode.focused ? EditorTheme.stage : EditorTheme.hairline).frame(height: 1)
+                    .environment(\.colorScheme, mode.focused ? .dark : workspaceColorScheme)
                 GeometryReader { geometry in
                     let automaticHeight = layout.timelineHeight(
                         preferred: preferredTimelineHeight,
@@ -172,16 +178,17 @@ struct EditorView: View {
                                 }
                             }
                             .frame(width: panels.leading)
-                            .clipped()
+                            .monitorPane(hidden: mode.hidesSides, width: panels.leading)
                             .firstUseTourTarget("editor.library", in: .editor, highlight: .rounded(0))
-                            Rectangle().fill(EditorTheme.hairline).frame(width: 1)
+                            Rectangle().fill(EditorTheme.hairline).frame(width: mode.hidesSides ? 0 : 1)
                             GeometryReader { stage in
                                 editorStage(size: stage.size, layout: layout)
                             }
                             .background(EditorTheme.stage)
+                            .environment(\.colorScheme, mode.focused ? .dark : workspaceColorScheme)
                             .onDrop(of: [EditorMediaDrag.mediaType, .fileURL], isTargeted: nil) { providers in
                                 defer { EditorMediaDrag.endLocalDrag() }
-                                guard !isCropping else { return false }
+                                guard !isCropping, !monitorFocused else { return false }
                                 return EditorMediaDrag.readAll(providers,
                                     onFailure: { hostActions.reportError(appLocalized("无法读取拖入的素材，请重新拖入。")) }) { items in
                                     let urls = items.compactMap { item -> URL? in
@@ -196,18 +203,29 @@ struct EditorView: View {
                                 }
                             }
                             if panels.hasInspector {
-                                Rectangle().fill(EditorTheme.hairline).frame(width: 1)
-                                    .overlay { inspectorResizeHandle }
+                                Rectangle().fill(EditorTheme.hairline).frame(width: mode.hidesSides ? 0 : 1)
+                                    .overlay { if !mode.hidesSides { inspectorResizeHandle } }
                                     .zIndex(2)
                                 editorInspectorColumn(width: panels.trailing)
+                                    .monitorPane(hidden: mode.hidesSides, width: panels.trailing)
                                     .transition(.opacity)
                             }
                         }
-                        Rectangle().fill(EditorTheme.hairline).frame(height: 1)
-                            .overlay { timelineResizeHandle(current: timelineHeight, maximum: maximumHeight) }
+                        Rectangle().fill(EditorTheme.hairline).frame(height: mode.focused ? 0 : 1)
+                            .overlay {
+                                if !mode.focused {
+                                    timelineResizeHandle(current: timelineHeight, maximum: maximumHeight)
+                                }
+                            }
                             .zIndex(2)
                         timeline(panelHeight: timelineHeight, layout: layout)
                             .background(EditorTheme.panelSurface)
+                            .frame(height: timelineHeight)
+                            .frame(height: mode.focused ? 0 : timelineHeight, alignment: .top)
+                            .clipped()
+                            .opacity(mode.focused ? 0 : 1)
+                            .accessibilityHidden(mode.focused)
+                            .allowsHitTesting(!mode.focused && !isCropping)
                             .firstUseTourTarget("editor.timeline", in: .editor, highlight: .rounded(0))
                     }
                     .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
@@ -216,14 +234,14 @@ struct EditorView: View {
         }
         // The title bar starts at the window's top edge; the native traffic
         // lights are re-centred on its midline by the lifecycle bridge.
+        // The window enforces its minimum. A second minimum in SwiftUI
+        // applies below the traffic lights and clips the bottom overview.
         .ignoresSafeArea(.container, edges: .top)
-        .frame(minWidth: EditorWorkspaceLayout.minimumWindowSize.width,
-               minHeight: EditorWorkspaceLayout.minimumWindowSize.height)
         .background(EditorTheme.backgroundDeep)
         .tint(EditorTheme.accent)
         .font(.appUI(size: 13))
         .focusEffectDisabled()
-        .firstUseTour(.editor, enabled: !showsExportSheet && !isCropping && !isNamingStylePreset && !showsShortcutCheatsheet)
+        .firstUseTour(.editor, enabled: !editorStore.monitorMode.hidesSides && !showsExportSheet && !isCropping && !isNamingStylePreset && !showsShortcutCheatsheet)
         .environment(\.editorIsActive, isEditorActive)
         .onDisappear {
             exportPreferences.cancel()
@@ -345,10 +363,11 @@ struct EditorView: View {
         }
         .onReceive(EditorMenuBridge.shared.toggleLibraryRequest) { _ in
             guard !isCropping else { return }
-            setBinVisible(!currentPanels.hasBin)
+            setBinVisible(editorStore.monitorMode.hidesSides || !currentPanels.hasBin)
         }
         .onReceive(EditorMenuBridge.shared.quickPromptRequest) { _ in
             guard !isCropping else { return }
+            if monitorFocused { toggleFocusedMonitor() }
             withAnimation(SpringMotion.fade) { showsQuickPrompt.toggle() }
         }
         .onReceive(EditorMenuBridge.shared.revealLibraryRequest) { _ in

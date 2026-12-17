@@ -3679,3 +3679,14 @@
 "按像素移动选区，按住 ⇧ 移动 10 像素" = "Move the crop by one pixel, or ten with ⇧";
 "空格（裁切）" = "Space in Crop";
 "预览选区，再按继续裁切" = "Preview the crop, press again to edit";
+"恢复两侧面板" = "Show Both Panels";
+"收起两侧面板" = "Hide Both Panels";
+"专注预览（⇧⌘F）" = "Focus on Preview (⇧⌘F)";
+"返回剪辑（Esc）" = "Return to Editing (Esc)";
+"选择 / 切割 / 平移时间线" = "Select, cut or pan the timeline";
+"开启或关闭吸附" = "Toggle snapping";
+"专注预览，按 Esc 返回" = "Focus on the preview, Esc to return";
+"上一个 / 下一个剪辑点" = "Previous / next edit";
+"显示完整时间线（F）" = "Fit Timeline (F)";
+"平移" = "Pan";
+"平移（H） · 拖动查看其他位置，按 A 或 Esc 回到选择" = "Pan (H) · Drag to look around, A or Esc to select";

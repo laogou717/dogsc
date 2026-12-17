@@ -247,7 +247,7 @@ extension EditorView {
         reflowGeneration &+= 1
         let generation = reflowGeneration
         isWorkspaceReflowing = true
-        withAnimation(SpringMotion.standard, completionCriteria: .logicallyComplete, changes) {
+        withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : SpringMotion.standard, completionCriteria: .logicallyComplete, changes) {
             if reflowGeneration == generation { isWorkspaceReflowing = false }
         }
     }
@@ -259,6 +259,7 @@ extension EditorView {
                     == "cn.laogou.dogsc.editor-window", NSApp.modalWindow == nil,
                   !event.targetsPresentedContent else { return event }
             if !event.isARepeat { playbackController.noteEditorInput() }
+            if handleMonitorKey(event) { return nil }
             if event.keyCode == 53, isCropping {
                 discardCrop()
                 return nil

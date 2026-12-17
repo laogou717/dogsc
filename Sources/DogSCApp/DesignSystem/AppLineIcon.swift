@@ -20,6 +20,7 @@ struct AppLineIcon: View {
         case waveform, eye, eyeOff, fit, grid, crop, layout, film
         // Editor glyphs that used to fall back to system symbols.
         case magnet, clock, cube, link, repeatPlayback, photoAdd, paste, expand, aspect, target, move
+        case contract, wideMonitor, narrowMonitor
         case pin, speed, drop, halfCircle, bookmark, swap, speakerOff, cameraOff
         case search, noSymbol, chevronLeft, chevronUp, noFrame, portrait, arrowRight
         case arrowUpLeft, arrowDownRight, deleteLeft, deleteRight, list, presets
@@ -169,6 +170,19 @@ struct AppLineIcon: View {
             case .external:
                 line([(8, 12), (15.5, 4.5)]); line([(10.5, 4.5), (15.5, 4.5), (15.5, 9.5)])
                 p.move(to: pt(13, 12)); p.addLine(to: pt(13, 14.5)); p.addQuadCurve(to: pt(11.5, 16), control: pt(13, 16)); p.addLine(to: pt(5.5, 16)); p.addQuadCurve(to: pt(4, 14.5), control: pt(4, 16)); p.addLine(to: pt(4, 8.5)); p.addQuadCurve(to: pt(5.5, 7), control: pt(4, 7)); p.addLine(to: pt(8, 7))
+            case .contract:
+                line([(10.8, 4), (10.8, 9.2), (16, 9.2)])
+                line([(10.8, 9.2), (16.5, 3.5)])
+                line([(9.2, 16), (9.2, 10.8), (4, 10.8)])
+                line([(9.2, 10.8), (3.5, 16.5)])
+            case .wideMonitor, .narrowMonitor:
+                box(2.4, 4, 15.2, 12, 2.5)
+                if kind == .narrowMonitor {
+                    line([(6.3, 4), (6.3, 16)])
+                    line([(13.7, 4), (13.7, 16)])
+                } else {
+                    box(6.5, 7.2, 7, 5.6, 1.1)
+                }
             case .expand:
                 line([(11.5, 4), (16, 4), (16, 8.5)]); line([(16, 4), (11, 9)]); line([(8.5, 16), (4, 16), (4, 11.5)]); line([(4, 16), (9, 11)])
             case .fit:

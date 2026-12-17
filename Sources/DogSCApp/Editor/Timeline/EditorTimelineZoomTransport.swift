@@ -501,7 +501,7 @@ extension EditorTimelineView {
 
             // The crop monitor owns navigation until it commits or cancels.
             // This AppKit monitor outlives SwiftUI's disabled timeline.
-            guard !editorStore.cropPresentation.isActive else { return event }
+            guard !editorStore.cropPresentation.isActive, !editorStore.monitorMode.focused else { return event }
 
             timelineZoomInputCoalescer.flush()
             // Install the exact settled hit areas before the next edit.
@@ -581,6 +581,14 @@ extension EditorTimelineView {
                 return nil
             case 124 where !hasEditingModifier: // Right arrow
                 stepTimeline(byFrames: stepCount)
+                return nil
+            case 125, 126:
+                guard !hasEditingModifier, let map = timelineMap else { return event }
+                let time = EditorCutNavigation.target(map, from: playbackController.latestOutputTime, forward: event.keyCode == 125)
+                playbackController.endHoverPreview()
+                playbackController.seek(to: time, pausing: true)
+                timelineScrollView?.revealTimelinePlayhead(
+                    mediaContentWidth: timelineContentWidth, outputTime: time, duration: map.outputDuration)
                 return nil
             case 12 where !hasEditingModifier && !event.isARepeat: // Q
                 rippleDeleteBeforePlayhead()
@@ -1057,6 +1065,7 @@ extension EditorTimelineView {
         scrollWheelMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.scrollWheel, .magnify]
         ) { event in
+            guard !editorStore.monitorMode.focused else { return event }
             guard event.window?.identifier?.rawValue == "cn.laogou.dogsc.editor-window",
                   let scrollView = timelineScrollView,
                   event.window === scrollView.window else { return event }
@@ -1132,6 +1141,9 @@ extension EditorTimelineView {
         with event: NSEvent,
         isPreviewEnabled: Bool
     ) {
+        // Hand mode clears the hover state once on entry. Avoid issuing
+        // preview cancellations on every subsequent mouse move.
+        guard timelineTool != .hand, !editorStore.monitorMode.focused else { return }
         guard !editorStore.cropPresentation.isActive else {
             clearTimelineHoverLocation()
             return
@@ -1179,7 +1191,7 @@ extension EditorTimelineView {
         timelineHoverLocation.update(to: point)
         // A sheet or another window may consume the Option key-up event.
         // Reconcile with the live flags instead of retaining a stale blade.
-        isOptionHeld = point != nil && NSEvent.modifierFlags.contains(.option) && !isCutToolActive
+        isOptionHeld = point != nil && NSEvent.modifierFlags.contains(.option) && timelineTool == .select
         let cutPoint = isOptionHeld ? point : nil
         if hoveredTimelineCutPoint != cutPoint { hoveredTimelineCutPoint = cutPoint }
         updatePrimarySeamHover(at: point)
@@ -1189,7 +1201,7 @@ extension EditorTimelineView {
         guard modifierFlagsMonitor == nil else { return }
         modifierFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
             isOptionHeld = event.window?.identifier?.rawValue == "cn.laogou.dogsc.editor-window"
-                && !event.targetsPresentedContent && !isCutToolActive
+                && !event.targetsPresentedContent && timelineTool == .select
                 && event.modifierFlags.contains(.option)
             hoveredTimelineCutPoint = isOptionHeld ? timelineHoverLocation.viewportPoint : nil
             return event
