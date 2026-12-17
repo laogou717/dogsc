@@ -187,27 +187,26 @@ struct RecordingBar: View {
     private var mini: Bool { compact && !hasWarning }
 
     var body: some View {
-        HStack(spacing: 0) {
-            recordingStatus
-            if !mini {
-                signal.frame(width: 28, alignment: .leading)
-                recordingQualityWarning
-                RecorderMemoButton(size: 36)
+        let target = RecorderIslandLayout.liveSize(compact: mini, warning: qualityWarningMonitor.warning != nil)
+        GeometryReader { geometry in
+            let expansion = RecorderIslandLayout.expansion(at: geometry.size.width)
+            let buttonSide = 28 + 8 * expansion
+            HStack(spacing: 0) {
+                recordingStatus(expansion)
+                    .padding(.leading, 4 + 4 * expansion)
+                liveTools(expansion)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .clipped()
+                stopButton(side: buttonSide)
+                    .padding(.leading, 4 + 2 * expansion)
+                RecorderDragGrip(height: buttonSide + 4)
+                    .padding(.trailing, 4 + 2 * expansion)
             }
-            pauseButton
-            if !mini {
-                RecorderPopoverButton(id: "recording-more", title: "更多录制操作", width: 32, height: 36) {
-                    RecorderGlyph(.dots, 15).foregroundStyle(RecorderStyle.muted)
-                } panel: { RecorderActionList(title: "录制操作", items: recordingMenuItems) }
-            }
-            stopButton.padding(.leading, mini ? 4 : 6)
-            RecorderDragGrip(height: mini ? 32 : 40)
+            .frame(height: geometry.size.height)
         }
-        .padding(.leading, mini ? 4 : 8).padding(.trailing, mini ? 4 : 6)
-        .frame(height: mini ? 40 : 48)
-        .animation(RecorderMotion.settle, value: mini)
+        .frame(idealWidth: target.width, idealHeight: target.height)
+        .preference(key: RecorderBarSize.self, value: target)
         .onChange(of: hasWarning) { _, warning in if warning { compact = false } }
-        .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(RecorderStyle.ink)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(RecorderAccessibilityID.phaseRecording)
@@ -240,7 +239,35 @@ struct RecordingBar: View {
         }
     }
 
-    private var recordingStatus: some View {
+    @ViewBuilder private func liveTools(_ expansion: CGFloat) -> some View {
+        // Reveal a tool only once there is room for its symbol. The clock,
+        // stop button and drag target stay interactive throughout.
+        if expansion < 0.34 {
+            pauseButton(side: 30)
+                .opacity(min(1, (0.34 - expansion) * 4))
+        } else {
+            HStack(spacing: 0) {
+                signal.frame(width: 28, alignment: .center)
+                    .opacity(min(1, (expansion - 0.34) * 4))
+                recordingQualityWarning
+                RecorderMemoButton(size: 36)
+                    .opacity(min(1, (expansion - 0.34) * 4))
+                if expansion > 0.58 {
+                    pauseButton(side: 36)
+                        .opacity(min(1, (expansion - 0.58) * 5))
+                }
+                if expansion > 0.88 {
+                    RecorderPopoverButton(id: "recording-more", title: "更多录制操作", width: 32, height: 36) {
+                        RecorderGlyph(.dots, 15).foregroundStyle(RecorderStyle.muted)
+                    } panel: { RecorderActionList(title: "录制操作", items: recordingMenuItems) }
+                    .opacity(min(1, (expansion - 0.88) * 9))
+                }
+            }
+            .fixedSize()
+        }
+    }
+
+    private func recordingStatus(_ expansion: CGFloat) -> some View {
         let name = model.isRecordingPaused ? "已暂停" : "录制中"
         let hint = hasWarning ? "" : appLocalized(mini ? "展开录制条" : "收起录制条")
         return Button {
@@ -248,21 +275,21 @@ struct RecordingBar: View {
             RecorderPopoverPresenter.shared.dismiss()
             compact.toggle()
         } label: {
-            HStack(spacing: mini ? 5 : 9) {
+            HStack(spacing: 5 + 4 * expansion) {
                 RecorderTakeIndicator(state: model.isRecordingPaused ? .paused : .live)
-                    .scaleEffect(mini ? 0.78 : 1)
-                    .frame(width: mini ? 14 : 18)
+                    .scaleEffect((14 + 4 * expansion) / 18)
+                    .frame(width: 14 + 4 * expansion)
                 TimelineView(.periodic(from: .now, by: 0.5)) { context in
                     let elapsed = elapsedText(at: context.date)
                     Text(elapsed)
-                        .font(.system(size: mini ? 13 : 15, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .font(.system(size: 13 + 2 * expansion, weight: .semibold, design: .rounded)).monospacedDigit()
                         .lineLimit(1).minimumScaleFactor(0.72)
                         .contentTransition(.numericText(countsDown: false))
                         .animation(SpringMotion.standard, value: elapsed)
                 }
             }
             .foregroundStyle(model.isRecordingPaused ? RecorderStyle.muted : RecorderStyle.ink)
-            .frame(width: mini ? 70 : 90, height: mini ? 30 : 36)
+            .frame(width: 70 + 20 * expansion, height: 30 + 6 * expansion)
             .contentShape(Rectangle())
         }
         .buttonStyle(RecorderPlainPressButtonStyle())
@@ -287,7 +314,7 @@ struct RecordingBar: View {
 
     @ViewBuilder private var recordingQualityWarning: some View {
         if let warning = qualityWarningMonitor.warning {
-            RecorderPopoverButton(id: "recording-quality", title: warning.title, width: 24, height: 28) {
+            RecorderPopoverButton(id: "recording-quality", title: warning.title, width: RecorderIslandLayout.warningWidth, height: 28) {
                 EditorSymbol("exclamationmark.triangle.fill", size: 12).font(.system(size: 12, weight: .medium))
                     .foregroundStyle(EditorTheme.destructiveText)
             } panel: {
@@ -300,8 +327,7 @@ struct RecordingBar: View {
         }
     }
 
-    private var pauseButton: some View {
-        let side: CGFloat = mini ? 30 : 36
+    private func pauseButton(side: CGFloat) -> some View {
         return RecorderNativeActionButton(
             accessibilityLabel: appLocalized(model.isRecordingPaused ? "继续录制" : "暂停录制"),
             accessibilityIdentifier: RecorderAccessibilityID.recordingPauseResume,
@@ -314,12 +340,11 @@ struct RecordingBar: View {
         }
     }
 
-    private var stopButton: some View {
-        let side: CGFloat = mini ? 28 : 36
+    private func stopButton(side: CGFloat) -> some View {
         return RecorderNativeActionButton(accessibilityLabel: appLocalized("结束录制"),
             accessibilityIdentifier: RecorderAccessibilityID.recordingStop,
             width: side, height: side, cornerRadius: side * 0.28, highlightOpacity: 0, action: model.stopRecording) {
-            RecorderTakeKey(stopping: true, small: mini)
+            RecorderTakeKey(stopping: true).scaleEffect(side / 36)
         }
     }
 
@@ -401,24 +426,6 @@ enum RecordingTakeAction {
     }
 }
 
-/// A live take breathes; a paused one holds still in amber.
-/// Only the glyph travels between states. Native actions, VoiceOver focus
-/// and the hit rectangles remain attached to the actual controls.
-extension EnvironmentValues {
-    @Entry var takeIndicatorNamespace: Namespace.ID? = nil
-}
-
-private struct TakeIndicatorMotion: ViewModifier {
-    @Environment(\.takeIndicatorNamespace) private var namespace
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    func body(content: Content) -> some View {
-        if let namespace, !reduced {
-            content.matchedGeometryEffect(id: "take", in: namespace)
-        } else { content }
-    }
-}
-
 /// The open curve echoes the right edge of the DogSC mark. The live stop
 /// key is deliberately symmetric and uses a square to distinguish the action.
 struct RecorderTakePlate: Shape {
@@ -433,19 +440,17 @@ struct RecorderTakePlate: Shape {
 
 struct RecorderTakeKey: View {
     let stopping: Bool
-    var small = false
     @State private var hovered = false
     var body: some View {
-        let side: CGFloat = stopping ? (small ? 28 : 36) : 38
+        let side: CGFloat = stopping ? 36 : 38
         ZStack {
             RecorderTakePlate(ready: !stopping).fill(RecorderStyle.recording)
             if stopping {
                 RoundedRectangle(cornerRadius: 2.7, style: .continuous)
-                    .fill(RecorderStyle.onPrimary).frame(width: small ? 10 : 12, height: small ? 10 : 12)
+                    .fill(RecorderStyle.onPrimary).frame(width: 12, height: 12)
             } else {
                 Circle().strokeBorder(RecorderStyle.onPrimary, lineWidth: 1.55).frame(width: 19, height: 19)
                 Circle().fill(RecorderStyle.onPrimary).frame(width: 10, height: 10)
-                    .modifier(TakeIndicatorMotion())
             }
         }
         .frame(width: side, height: side)
@@ -479,7 +484,6 @@ struct RecorderTakeIndicator: View {
             } else {
                 RoundedRectangle(cornerRadius: state == .finishing ? 1.5 : 4, style: .continuous)
                     .fill(tint).frame(width: 8, height: 8)
-                    .modifier(TakeIndicatorMotion())
             }
         }
         .frame(width: 18, height: 18)

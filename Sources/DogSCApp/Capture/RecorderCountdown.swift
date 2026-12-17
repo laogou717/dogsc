@@ -67,7 +67,7 @@ struct RecorderLeadInBar: View {
     let cancel: () -> Void
     let skip: () -> Void
     var body: some View {
-        HStack(spacing: 0) {
+        RecorderBarRow(height: 48) {
             Button(action: cancel) {
                 AppLineIcon(kind: .close, size: 14)
                     .frame(width: 30, height: 30)
@@ -77,12 +77,14 @@ struct RecorderLeadInBar: View {
             .keyboardShortcut(.cancelAction)
             .accessibilityLabel(appLocalized("取消倒计时"))
             .help(appLocalized("取消倒计时"))
+            .padding(.leading, 10)
             VStack(alignment: .leading, spacing: 2) {
                 Text(appLocalized("即将开始")).font(.appUI(size: 13, weight: .semibold))
                 Text(appLocalized("回车跳过倒计时")).font(.appUI(size: 11))
                     .foregroundStyle(RecorderStyle.muted)
             }
             .fixedSize().padding(.leading, 12).frame(minWidth: 122, alignment: .leading)
+        } trailing: {
             Button(action: skip) {
                 RecorderCountdownDial(seconds: seconds)
                     .frame(width: 36, height: 36)
@@ -91,10 +93,9 @@ struct RecorderLeadInBar: View {
             .buttonStyle(RecorderPlainPressButtonStyle())
             .help(appLocalized("跳过倒计时"))
             .accessibilityHint(appLocalized("跳过倒计时"))
-            RecorderDragGrip()
+            RecorderDragGrip().padding(.trailing, 4)
         }
         .foregroundStyle(RecorderStyle.ink)
-        .padding(.leading, 10).padding(.trailing, 4).frame(height: 48)
         .accessibilityIdentifier(RecorderAccessibilityID.phasePreparing)
     }
 }

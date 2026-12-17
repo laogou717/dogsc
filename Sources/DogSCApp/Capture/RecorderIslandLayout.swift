@@ -1,14 +1,8 @@
-import Foundation
+import SwiftUI
 
-/// The capsule stays compact at rest. During its SwiftUI spring, the native
-/// window only supplies drawing room; it does not animate or mask the capsule.
-struct RecorderIslandLayout: Equatable {
-    let canvasSize: CGSize
-    let placementSize: CGSize
-
-    // The clock is also the collapse control. Keep its centre under the
-    // pointer, even on a fast double click. During the spring the ink moves
-    // within its canvas. At rest the native window takes over the offset.
+/// The clock is also the collapse control. Keep its centre under the
+/// pointer, including on a fast second click while the panel is moving.
+enum RecorderIslandLayout {
     static let full = CGSize(width: 300, height: 48)
     static let mini = CGSize(width: 162, height: 40)
     static func clockOffset(_ size: CGSize) -> CGFloat {
@@ -18,27 +12,86 @@ struct RecorderIslandLayout: Equatable {
         return (mini.width - full.width) / 2 + clockCenter - compactCenter
     }
 
-    static func compact(_ size: CGSize) -> Self {
-        Self(canvasSize: size, placementSize: size)
+    static let warningWidth: CGFloat = 24
+
+    static func liveSize(compact: Bool, warning: Bool) -> CGSize {
+        if compact && !warning { return mini }
+        return CGSize(width: full.width + (warning ? warningWidth : 0), height: full.height)
     }
 
-    static func morph(
-        from oldSize: CGSize,
-        to newSize: CGSize,
-        retaining current: Self
-    ) -> Self {
-        let peak = CGSize(
-            width: max(oldSize.width, newSize.width, current.placementSize.width),
-            height: max(oldSize.height, newSize.height, current.placementSize.height)
-        )
-        // Reserve overshoot only during the size spring. Retargeting must
-        // never shrink a running animation's canvas.
-        return Self(
-            canvasSize: CGSize(
-                width: max(current.canvasSize.width, peak.width + 2 * max(16, ceil(peak.width * 0.05))),
-                height: max(current.canvasSize.height, peak.height + 32)
-            ),
-            placementSize: peak
+    /// Drive the real controls from the presented width. A second animation
+    /// clock would allow the counter to cover the outgoing pause key.
+    static func expansion(at width: CGFloat) -> CGFloat {
+        min(1, max(0, (width - mini.width) / (full.width - mini.width)))
+    }
+
+    static func interpolate(from: CGRect, to: CGRect, fraction: Double) -> CGRect {
+        let t = min(1, max(0, fraction))
+        let q = 1 - pow(1 - t, 4) * (1 + 3 * t)
+        func edge(_ a: CGFloat, _ b: CGFloat) -> CGFloat { (a + (b - a) * q).rounded() }
+        return CGRect(x: edge(from.minX, to.minX), y: edge(from.minY, to.minY),
+                      width: edge(from.width, to.width), height: edge(from.height, to.height))
+    }
+}
+
+/// Measure both natural widths even when the current window is narrower.
+/// Only the left side is cropped in flight. The action and the grip stay
+/// on the right edge of the live window, with ordinary AppKit hit testing.
+struct RecorderBarRow<Leading: View, Trailing: View>: View {
+    let height: CGFloat
+    @ViewBuilder var leading: () -> Leading
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 0, content: leading)
+                .frame(height: height)
+                .recorderSegment()
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .clipped()
+            HStack(spacing: 0, content: trailing)
+                .frame(height: height)
+                .recorderSegment()
+        }
+    }
+}
+
+struct RecorderBarSize: PreferenceKey {
+    static let defaultValue = CGSize.zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        value = CGSize(width: value.width + next.width, height: max(value.height, next.height))
+    }
+}
+
+extension View {
+    func recorderSegment() -> some View {
+        fixedSize().background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: RecorderBarSize.self, value: geometry.size)
+            }
+        }
+    }
+}
+
+private struct RecorderControlArrival: ViewModifier {
+    let opacity: Double
+
+    func body(content: Content) -> some View {
+        content.opacity(opacity)
+    }
+}
+
+extension AnyTransition {
+    /// The outgoing view has the previous window's size. Retire it before
+    /// the first resize so its rightmost control can never cross the edge.
+    static var barControls: AnyTransition {
+        guard !RecorderMotion.reduces else { return .identity }
+        return .asymmetric(
+            insertion: .modifier(active: RecorderControlArrival(opacity: 0.60),
+                                 identity: RecorderControlArrival(opacity: 1))
+                .animation(.easeOut(duration: 0.125)),
+            removal: .identity
         )
     }
 }

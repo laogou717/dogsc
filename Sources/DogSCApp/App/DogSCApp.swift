@@ -111,175 +111,60 @@ final class FirstLaunchGuideAccess: ObservableObject {
     @Published var isAvailable = false
 }
 
-private struct RecorderIslandLayoutMeasurement: Equatable {
-    let presentationRevision: UInt64
-    let size: CGSize
-}
-
-private struct RecorderIslandLayoutReporter {
-    let report: (RecorderIslandLayout) -> Void
-    let acceptsMeasurement: () -> Bool
-}
-
-/// Keep the v0.1.5 size spring inside a temporary drawing canvas. AppKit only
-/// reserves/reclaims that canvas; SwiftUI remains the sole animation owner.
+/// AppKit drives the window bounds. The leading controls fit those bounds
+/// and the native shadow follows one continuous, opaque silhouette.
 struct RecorderMainWindowRoot: View {
     @ObservedObject var model: AppModel
     let phase: AppPhase
-    let presentationRevision: UInt64
-    var onWindowLayoutChange: (RecorderIslandLayout) -> Void = { _ in }
-    var acceptsMeasurement: () -> Bool = { true }
-    @Namespace private var takeIndicator
-    @State private var islandSize = CGSize.zero
-    @State private var windowLayout = RecorderIslandLayout.compact(.zero)
-    @State private var sizeAnimationRevision: UInt64 = 0
-    @State private var layoutReporter: RecorderIslandLayoutReporter?
+    var onWindowLayoutChange: @MainActor (CGSize) -> Void = { _ in }
 
     var body: some View {
         ZStack {
-            RecorderSurfaceShape(radius: RecorderStyle.islandRadius)
-                .frame(width: islandSize.width, height: islandSize.height)
-                .allowsHitTesting(false)
-            // Keep entering and retiring controls inside the same animated
-            // capsule as the surface, independent of their intrinsic sizes.
-            ZStack {
-                switch phase {
-                case .setup:
-                    island { SetupView(model: model) }
-                case .preparing:
-                    island {
-                        if case let .countdown(seconds) = model.recorderTransitionStage {
-                            RecorderLeadInBar(seconds: seconds, cancel: model.cancelRecordingCountdown,
-                                              skip: model.skipRecordingCountdown)
-                        } else {
-                            RecorderPhaseProgressView(
-                                title: model.recorderTransitionStage.title,
-                                accessibilityIdentifier: RecorderAccessibilityID.phasePreparing
-                            )
-                        }
-                    }
-                case .recording:
-                    island { RecordingBar(model: model) }
-                case .finishing:
-                    island {
-                        RecorderPhaseProgressView(
-                            title: model.recorderTransitionStage.title,
-                            accessibilityIdentifier: RecorderAccessibilityID.phaseFinishing, finishing: true
-                        )
-                    }
-                case .editor, .recordingComplete:
-                    // The panel is already ordered out for this phase; a compact
-                    // root remains only to keep the generic host type stable.
-                    island {
-                        RecorderPhaseProgressView(
-                            title: appLocalized("正在打开编辑器…"),
-                            accessibilityIdentifier: "recorder.phase.editor-transition"
-                        )
-                    }
+            switch phase {
+            case .setup:
+                SetupView(model: model).transition(.barControls)
+            case .preparing:
+                if case let .countdown(seconds) = model.recorderTransitionStage {
+                    RecorderLeadInBar(seconds: seconds, cancel: model.cancelRecordingCountdown,
+                                      skip: model.skipRecordingCountdown)
+                        .transition(.barControls)
+                } else {
+                    RecorderPhaseProgressView(
+                        title: model.recorderTransitionStage.title,
+                        accessibilityIdentifier: RecorderAccessibilityID.phasePreparing
+                    )
                 }
+            case .recording:
+                RecordingBar(model: model).transition(.barControls)
+            case .finishing:
+                RecorderPhaseProgressView(
+                    title: model.recorderTransitionStage.title,
+                    accessibilityIdentifier: RecorderAccessibilityID.phaseFinishing, finishing: true
+                )
+            case .editor, .recordingComplete:
+                // The panel is already ordered out for this phase; a compact
+                // root remains only to keep the generic host type stable.
+                RecorderPhaseProgressView(
+                    title: appLocalized("正在打开编辑器…"),
+                    accessibilityIdentifier: "recorder.phase.editor-transition"
+                )
             }
-            .frame(width: islandSize.width, height: islandSize.height)
-            .clipShape(RoundedRectangle(cornerRadius: RecorderStyle.islandRadius, style: .continuous))
         }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: RecorderStyle.islandRadius, style: .continuous))
         .background {
-            RecorderIslandInteractionRegion()
-                .frame(width: islandSize.width, height: islandSize.height)
-                .allowsHitTesting(false)
+            RecorderSurfaceShape(radius: RecorderStyle.islandRadius)
         }
         .contentShape(RoundedRectangle(cornerRadius: RecorderStyle.islandRadius, style: .continuous))
-        .environment(\.takeIndicatorNamespace, takeIndicator)
         .modifier(RecorderSystemWindowDragModifier())
-        .offset(x: phase == .recording
-            ? RecorderIslandLayout.clockOffset(islandSize) - RecorderIslandLayout.clockOffset(windowLayout.placementSize)
-            : 0)
-        .animation(RecorderMotion.morph, value: islandSize)
-        .animation(RecorderMotion.morph, value: phase)
-        .frame(width: windowLayout.canvasSize.width, height: windowLayout.canvasSize.height)
-        .animation(nil, value: windowLayout)
+        .onPreferenceChange(RecorderBarSize.self) { [onWindowLayoutChange] size in
+            Task { @MainActor in onWindowLayoutChange(size) }
+        }
         .font(.appUI(.body))
         .appControlFocusAppearance()
     }
-
-    private func island<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        content()
-            .fixedSize()
-            .onGeometryChange(for: RecorderIslandLayoutMeasurement.self) { geometry in
-                RecorderIslandLayoutMeasurement(
-                    presentationRevision: presentationRevision,
-                    size: geometry.size
-                )
-            } action: { measurement in
-                let size = measurement.size
-                guard measurement.presentationRevision == presentationRevision,
-                      acceptsMeasurement(),
-                      size.width.isFinite, size.height.isFinite,
-                      size.width > 0, size.height > 0 else { return }
-                updateIslandSize(size)
-            }
-            .transition(.recorderContent)
-    }
-
-    private func updateIslandSize(_ size: CGSize) {
-        // A same-size return to setup still needs the current presentation's
-        // reporter. A running spring may finish after its old phase retired.
-        layoutReporter = RecorderIslandLayoutReporter(
-            report: onWindowLayoutChange,
-            acceptsMeasurement: acceptsMeasurement
-        )
-        guard size != islandSize else {
-            onWindowLayoutChange(windowLayout)
-            return
-        }
-        sizeAnimationRevision &+= 1
-        let revision = sizeAnimationRevision
-        if islandSize == .zero || RecorderMotion.reduces {
-            withoutSizeAnimation {
-                islandSize = size
-                windowLayout = .compact(size)
-                onWindowLayoutChange(windowLayout)
-            }
-            return
-        }
-
-        withoutSizeAnimation {
-            windowLayout = .morph(from: islandSize, to: size, retaining: windowLayout)
-            onWindowLayoutChange(windowLayout)
-        }
-        withAnimation(RecorderMotion.morph, completionCriteria: .removed) {
-            islandSize = size
-        } completion: {
-            guard revision == sizeAnimationRevision else { return }
-            withoutSizeAnimation {
-                windowLayout = .compact(size)
-                if let layoutReporter, layoutReporter.acceptsMeasurement() {
-                    layoutReporter.report(windowLayout)
-                }
-            }
-        }
-    }
-
-    private func withoutSizeAnimation(_ action: () -> Void) {
-        var layout = Transaction(animation: nil)
-        layout.disablesAnimations = true
-        withTransaction(layout, action)
-    }
 }
 
-extension AnyTransition {
-    /// Start both phases together. A blurred, delayed whole-bar transition
-    /// used to hide the controls for the first part of a short take.
-    static var recorderContent: AnyTransition {
-        guard !RecorderMotion.reduces else { return .identity }
-        return .asymmetric(
-            insertion: .opacity.combined(with: .scale(scale: 0.985))
-                .animation(.timingCurve(0.22, 0.72, 0.12, 1, duration: 0.21)),
-            removal: .opacity.animation(.easeOut(duration: 0.085))
-        )
-    }
-}
-
-/// Only the island owns the official window gesture. Its transparent shadow
-/// canvas is drawing space, never a drag target.
 private struct RecorderSystemWindowDragModifier: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -306,6 +191,8 @@ struct RecorderPhaseProgressView: View {
         .foregroundStyle(RecorderStyle.ink)
         .padding(.horizontal, 20)
         .frame(height: 44)
+        .recorderSegment()
+        .transition(.barControls)
         .animation(RecorderMotion.fade, value: title)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(accessibilityIdentifier)

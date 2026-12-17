@@ -12,14 +12,16 @@ final class RecorderPanelTransition {
         guard !wantsVisible || !window.isVisible else { return }
         revision &+= 1
         wantsVisible = true
-        window.setPointerInteractionEnabled(true)
+        // The window now fits the controls, including while resizing. The
+        // first click must work even when no global mouse move preceded it.
+        window.ignoresMouseEvents = false
         if !window.isVisible { window.alphaValue = animated ? 0 : 1 }
         window.orderFrontRegardless()
         animate(window, to: 1, animated: animated)
     }
 
     func hide(_ window: RecorderPanel, animated: Bool) {
-        window.setPointerInteractionEnabled(false)
+        window.ignoresMouseEvents = true
         guard wantsVisible || !animated else { return }
         revision &+= 1
         wantsVisible = false

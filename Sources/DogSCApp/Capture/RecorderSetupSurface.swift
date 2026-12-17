@@ -14,9 +14,10 @@ struct RecorderSetupSurface: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        RecorderBarRow(height: 56) {
             wheel
                 .firstUseTourTarget("recorder.source", in: .recorder, highlight: .rounded(RecorderStyle.controlRadius))
+                .padding(.leading, 8)
 
             Rectangle().fill(RecorderStyle.line).frame(width: 1, height: 20).padding(.leading, 5)
             HStack(spacing: 0) {
@@ -38,12 +39,10 @@ struct RecorderSetupSurface: View {
                     .frame(width: 44, height: 44)
             } panel: { RecorderSavePopover(model: model, mode: mode) }
             .firstUseTourTarget("recorder.save", in: .recorder, highlight: .rounded(RecorderStyle.controlRadius))
-
+        } trailing: {
             recordButton.padding(.leading, 8)
-            RecorderDragGrip()
+            RecorderDragGrip().padding(.trailing, 4)
         }
-        .padding(.leading, 8).padding(.trailing, 4)
-        .frame(height: 56)
         .foregroundStyle(RecorderStyle.ink)
         .onAppear {
             let restored = RecorderSourceMode.restored(from: storedMode).captureSource.rawValue
