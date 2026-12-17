@@ -201,7 +201,7 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
 
                 motionTypeSelector()
 
-                EditorInspectorSection("构图") {
+                EditorInspectorSection("构图", icon: .grid) {
                     MotionValueSlider(
                         title: "目标大小",
                         value: clip.target.scale,
@@ -216,7 +216,7 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
                     )
                 }
 
-                EditorInspectorSection("空间姿态") {
+                EditorInspectorSection("空间姿态", icon: .cube) {
                     EditorTiltPad(
                         rotationX: clip.target.rotationX,
                         rotationY: clip.target.rotationY,
@@ -270,7 +270,7 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
                     }
                 }
 
-                EditorInspectorSection("动画时间") {
+                EditorInspectorSection("动画时间", icon: .clock) {
                     EditorSegmentedControl(
                         options: MotionPaceMode.allCases,
                         title: { appLocalized($0.rawValue) },
@@ -400,7 +400,7 @@ struct CameraMotionTargetInspector: View {
     var body: some View {
         if let clip {
             VStack(alignment: .leading, spacing: 13) {
-                EditorInspectorSection("目标状态") {
+                EditorInspectorSection("目标状态", icon: .target) {
                     EditorToggle(
                         isOn: Binding(
                             get: { targetIsVisible },
@@ -446,7 +446,7 @@ struct CameraMotionTargetInspector: View {
                 }
 
                 if targetIsVisible, case .shape = clip.target.layout {
-                    EditorInspectorSection("位置与尺寸") {
+                    EditorInspectorSection("位置与尺寸", icon: .move) {
                         EditorPositionPad(
                             title: "目标位置",
                             point: clip.target.position,
@@ -486,7 +486,7 @@ struct CameraMotionTargetInspector: View {
                     }
                 }
 
-                EditorInspectorSection("动画时间") {
+                EditorInspectorSection("动画时间", icon: .clock) {
                     MotionTimingControls(
                         timing: clip.timing,
                         maximumDuration: maximumDuration,

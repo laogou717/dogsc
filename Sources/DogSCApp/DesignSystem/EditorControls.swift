@@ -569,7 +569,6 @@ private struct EditorToggleButtonStyle: ButtonStyle {
     }
 
     private struct Surface: View {
-        @Environment(\.recordingDesignControls) private var recordingColors
         @Environment(\.isEnabled) private var isEnabled
         @State private var isHovered = false
         let configuration: Configuration
@@ -594,32 +593,34 @@ private struct EditorToggleButtonStyle: ButtonStyle {
         }
 
         private var toggleIndicator: some View {
-            // EDT-079: 30 × 18, ink when on, a 14 knob.
-            let activeFill = recordingColors ? RecordingDesign.ink : EditorTheme.primaryText
-            let knobFill = Color.white
-            return ZStack(alignment: isOn ? .trailing : .leading) {
+            SkySwitchTrack(isOn: isOn, hovered: showsHover, pressed: isPressed, focused: isFocused)
+        }
+    }
+}
+
+/// Both recording and editor panels use the same moving thumb. Its active
+/// ink reverses with the blue so that dark appearance stays legible.
+struct SkySwitchTrack: View {
+    let isOn: Bool
+    let hovered: Bool
+    var pressed = false
+    let focused: Bool
+
+    var body: some View {
+        Capsule(style: .continuous)
+            .fill(isOn ? EditorTheme.accent : EditorTheme.chrome(hovered ? 0.22 : 0.15))
+            .frame(width: 31, height: 18)
+            .overlay(alignment: isOn ? .trailing : .leading) {
                 Capsule(style: .continuous)
-                    .fill(isOn ? activeFill : (recordingColors ? RecordingDesign.fill2 : EditorTheme.chrome(showsHover ? 0.16 : 0.11)))
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(isOn ? Color.black.opacity(0.08) : EditorTheme.chrome(0.06), lineWidth: 0.5)
-                    }
-                // The knob stretches toward its destination while held.
-                Capsule(style: .continuous)
-                    .fill(knobFill)
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5)
-                    }
-                    .shadow(color: .black.opacity(0.14), radius: 1, y: 0.5)
-                    .frame(width: 14, height: 14)
+                    .fill(isOn ? EditorTheme.onAccentFill : .white)
+                    .shadow(color: .black.opacity(0.15), radius: 1, y: 0.5)
+                    .frame(width: pressed ? 17 : 14, height: 14)
                     .padding(2)
             }
-            .frame(width: 30, height: 18)
-            .appKeyboardFocus(in: Capsule(), color: EditorTheme.chrome(0.40), isFocused: isFocused)
+            .appKeyboardFocus(in: Capsule(), color: EditorTheme.focus, isFocused: focused)
             .animation(SpringMotion.snappy, value: isOn)
-            .animation(SpringMotion.hover, value: showsHover)
-        }
+            .animation(SpringMotion.contact, value: pressed)
+            .animation(SpringMotion.hover, value: hovered)
     }
 }
 

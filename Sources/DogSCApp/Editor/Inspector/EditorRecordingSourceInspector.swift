@@ -36,7 +36,7 @@ extension EditorInspectorView {
     @ViewBuilder
     func recordingSourceSoundSection(_ segment: ResolvedRecordingSegment) -> some View {
         if sourceHasAudio || microphoneHasAudio {
-            EditorInspectorSection("声音", icon: "speaker.wave.2") {
+            EditorInspectorSection("声音", icon: .speaker) {
                 if sourceHasAudio {
                     audioVolumeRow("系统声音", icon: .speaker, detail: "",
                         value: primarySegmentSystemVolumeBinding(segmentID: segment.id),

@@ -25,7 +25,7 @@ struct EditorAnimationInspector: View {
                     .foregroundStyle(EditorTheme.tertiaryText)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                EditorInspectorSection("布局") {
+                EditorInspectorSection("布局", icon: .layout) {
                     EditorTransactionalPositionPad(
                         editorStore: editorStore,
                         title: "位置",
@@ -42,11 +42,11 @@ struct EditorAnimationInspector: View {
                             .foregroundStyle(EditorTheme.secondaryText)
                     }
                 }
-                EditorInspectorSection("外观") {
+                EditorInspectorSection("外观", icon: .halfCircle) {
                     clipSlider("不透明度", \.opacity, 0...1)
                 }
                 if clip.soundtrack != nil {
-                    EditorInspectorSection("声音") {
+                    EditorInspectorSection("声音", icon: .speaker) {
                         timelineSlider(editorStore, "音量", 0...1, format: .percent,
                             get: { $0.animationClips.first { $0.id == clipID }?.soundtrack?.volume ?? 1 },
                             set: { timeline, value in
@@ -59,7 +59,7 @@ struct EditorAnimationInspector: View {
                     EditorMotionElementsSection(editorStore: editorStore, target: .overlay(clipID))
                 }
                 if !declared.isEmpty {
-                    EditorInspectorSection("动效参数") {
+                    EditorInspectorSection("动效参数", icon: .sliders) {
                         ForEach(declared) { property in propertyControl(property, clip: clip) }
                     }
                 }
@@ -271,7 +271,7 @@ struct EditorMotionElementsSection: View {
 
     var body: some View {
         if editor.target == target {
-            EditorInspectorSection("画面元素") {
+            EditorInspectorSection("画面元素", icon: .stack) {
                 MotionElementInspector(editorStore: editorStore, editor: editor, target: target)
             }
         }

@@ -26,21 +26,26 @@ struct SettingsPageHeader: View {
 /// A run of rows with an optional quiet heading.
 struct SettingsGroup<Content: View>: View {
     var header: String?
+    var icon: AppLineIcon.Kind?
     @ViewBuilder let content: () -> Content
 
-    init(_ header: String? = nil, @ViewBuilder content: @escaping () -> Content) {
+    init(_ header: String? = nil, icon: AppLineIcon.Kind? = nil, @ViewBuilder content: @escaping () -> Content) {
         self.header = header
+        self.icon = icon
         self.content = content
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let header {
-                Text(appLocalized(header))
-                    .font(.appUI(size: 12, weight: .medium))
-                    .foregroundStyle(EditorTheme.tertiaryText)
-                    .padding(.top, 16)
-                    .padding(.bottom, 6)
+                HStack(spacing: 6) {
+                    if let icon { AppLineIcon(kind: icon, size: 16) }
+                    Text(appLocalized(header))
+                }
+                    .font(.appUI(size: 13, weight: .semibold))
+                    .foregroundStyle(EditorTheme.bodyText)
+                    .padding(.top, 17)
+                    .padding(.bottom, 4)
                     .accessibilityAddTraits(.isHeader)
             }
             content()
@@ -74,8 +79,7 @@ struct SettingsRow<Control: View>: View {
                     Text(appLocalized(detail))
                         .font(.appUI(size: 12.5))
                         .foregroundStyle(EditorTheme.tertiaryText)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 12)
@@ -405,9 +409,8 @@ struct SettingsPermissionRow: View {
     var body: some View {
         HStack(spacing: 12) {
             AppLineIcon(kind: item.icon, size: 16)
-                .foregroundStyle(EditorTheme.secondaryText)
-                .frame(width: 36, height: 36)
-                .background(EditorTheme.chrome(0.045), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .foregroundStyle(item.status == .granted ? EditorTheme.focus : EditorTheme.bodyText)
+                .frame(width: 26, height: 32)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(appLocalized(item.title))
@@ -426,12 +429,15 @@ struct SettingsPermissionRow: View {
                 switch item.status {
                 case .granted:
                     SettingsStatusPill(text: "已开启", kind: .ok)
-                case .missing:
-                    SettingsStatusPill(text: "未开启", kind: .missing)
-                    Button(appLocalized("去开启"), action: enable).buttonStyle(.appSheetPrimary)
-                case .askLater:
-                    SettingsStatusPill(text: "以后再说", kind: .later)
-                    Button(appLocalized("去开启"), action: enable).buttonStyle(.appSheet)
+                case .missing, .askLater:
+                    Button(action: enable) {
+                        HStack(spacing: 5) {
+                            Text(appLocalized("打开设置"))
+                            AppLineIcon(kind: .external, size: 12)
+                        }
+                    }
+                    .buttonStyle(.appSheet)
+                    .accessibilityValue(appLocalized("未开启"))
                 }
             }
         }

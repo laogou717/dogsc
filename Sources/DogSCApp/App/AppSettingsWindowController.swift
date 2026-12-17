@@ -27,6 +27,34 @@ final class AppSettingsWindowController {
     private var pendingPresentation: Int?
     private var lastPreferredHeight: CGFloat?
     private var heightAnimation: WindowHeightSpring?
+    private lazy var permissionAssistant = PermissionDragAssistantWindowController(
+        isGranted: { kind in
+            switch kind {
+            case .screenRecording: CGPreflightScreenCaptureAccess()
+            case .accessibility: AXIsProcessTrusted()
+            }
+        },
+        onReturn: { [weak self] in self?.show(section: .permissions) },
+        onNext: { [weak self] kind in self?.openPrivacySettings(kind.settingsSection) },
+        onAccepted: { [weak self] in
+            self?.controller?.window?.orderBack(nil)
+            PermissionDragAssistantWindowController.activateSystemSettings()
+        }
+    )
+
+    /// Opening Privacy from an existing project must not reset recording,
+    /// replay onboarding or bring the welcome window in front of the user.
+    @discardableResult
+    func openPrivacySettings(_ section: String) -> Bool {
+        permissionAssistant.hide()
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(section)"),
+              NSWorkspace.shared.open(url) else { return false }
+        if let permission = RequiredRecordingPermissionKind.allCases.first(where: { $0.settingsSection == section }) {
+            permissionAssistant.show(permission)
+        }
+        return true
+    }
+
 
     private init() {
         closeObserver = NotificationCenter.default.addObserver(
@@ -36,6 +64,7 @@ final class AppSettingsWindowController {
             MainActor.assumeIsolated {
                 guard let self, let window = self.controller?.window,
                       closedWindowID == ObjectIdentifier(window) else { return }
+                self.permissionAssistant.hide()
                 self.pendingPresentation = nil
             }
         }

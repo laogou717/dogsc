@@ -51,7 +51,7 @@ struct AppSettingsAIPage: View {
                 }
             }
         }
-        SettingsGroup("本地 CLI 与版本") {
+        SettingsGroup("本地 CLI 与版本", icon: .code) {
             ForEach(Self.cliProviders) { candidate in
                 connectionRow(candidate)
             }
@@ -70,7 +70,7 @@ struct AppSettingsAIPage: View {
                 .disabled(cliStatus.isCheckingUpdates)
             }
         }
-        SettingsGroup("在其他 AI 里编辑 DogSC") {
+        SettingsGroup("在其他 AI 里编辑 DogSC", icon: .link) {
             ForEach(AgentIntegrations.Target.allCases) { target in
                 integrationRow(target)
             }

@@ -132,7 +132,7 @@ extension EditorInspectorView {
             where: { $0.id == id }
         ) {
             VStack(alignment: .leading, spacing: 14) {
-                EditorInspectorSection("区域效果") {
+                EditorInspectorSection("区域效果", icon: .regionBlur) {
                     EditorSegmentedControl(
                         options: [MosaicEffectStyle.blur, MosaicEffectStyle.spotlight],
                         title: { $0 == .blur ? "柔化" : "突出" },
@@ -173,7 +173,7 @@ extension EditorInspectorView {
                     )
                 }
 
-                EditorInspectorSection("过渡") {
+                EditorInspectorSection("过渡", icon: .swap) {
                     EditorSegmentedControl(
                         options: [MosaicTransitionStyle.none, MosaicTransitionStyle.linear, MosaicTransitionStyle.smooth],
                         title: {
@@ -213,7 +213,7 @@ extension EditorInspectorView {
                     }
                 }
 
-                EditorInspectorSection("位置与尺寸") {
+                EditorInspectorSection("位置与尺寸", icon: .move) {
                     EditorPositionPad(
                         title: "位置",
                         point: NormalizedPoint(
@@ -253,7 +253,7 @@ extension EditorInspectorView {
             where: { $0.id == id }
         ) {
             VStack(alignment: .leading, spacing: 0) {
-                EditorInspectorSection("外观") {
+                EditorInspectorSection("外观", icon: .halfCircle) {
                     overlaySlider("圆角", value: stickerBinding(id: id, keyPath: \.cornerRadius, fallback: clip.cornerRadius), range: 0...160, format: .points)
                     overlaySlider("阴影", value: stickerBinding(id: id, keyPath: \.shadowOpacity, fallback: clip.shadowOpacity), range: 0...1, format: .percent)
                     overlaySlider("描边", value: stickerBinding(id: id, keyPath: \.borderWidth, fallback: clip.borderWidth), range: 0...40, format: .points)
@@ -275,7 +275,7 @@ extension EditorInspectorView {
                     overlaySlider("透明度", value: stickerBinding(id: id, keyPath: \.opacity, fallback: clip.opacity), range: 0...1, format: .percent)
                 }
 
-                EditorInspectorSection("背景") {
+                EditorInspectorSection("背景", icon: .layers) {
                     if !clip.hidesScreen {
                         overlaySlider("虚化", value: stickerBinding(id: id, keyPath: \.backdropBlur, fallback: clip.backdropBlur), range: 0...60, format: .points)
                         if clip.backdropBlur > 0.01 {
@@ -309,7 +309,7 @@ extension EditorInspectorView {
                     .help(appLocalized("贴图期间隐藏摄像头"))
                 }
 
-                EditorInspectorSection("位置与尺寸") {
+                EditorInspectorSection("位置与尺寸", icon: .move) {
                     EditorPositionPad(
                         title: "位置",
                         point: clip.position,
@@ -337,7 +337,7 @@ extension EditorInspectorView {
                     }
                 }
 
-                EditorInspectorSection("动画") {
+                EditorInspectorSection("动画", icon: .sparkle) {
                     stickerEntranceRows(id: id, clip: clip)
                     stickerExitRow(id: id, clip: clip)
                     stickerDurationRow(id: id, clip: clip)

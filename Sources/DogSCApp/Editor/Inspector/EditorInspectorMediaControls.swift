@@ -9,7 +9,7 @@ extension EditorInspectorView {
 
         return VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
             EditorCursorStylePreview(style: editorStore.sceneEditingPreviewProject.cursorStyle)
-            EditorInspectorSection("光标样式") {
+            EditorInspectorSection("光标样式", icon: .cursor) {
             EditorSegmentedControl(
                 options: cursorAssets.map(\.id),
                 title: { id in appLocalized(cursorAssets.first(where: { $0.id == id })?.displayName ?? "系统") },
@@ -69,7 +69,7 @@ extension EditorInspectorView {
                     }
                 }
 
-                EditorInspectorSection("点击反馈") {
+                EditorInspectorSection("点击反馈", icon: .cursorMotion) {
                     CursorClickEffectStylePicker(
                         selection: editorStore.sceneEditingPreviewProject.cursorStyle.clickEffectStyle,
                         onSelect: { newStyle in
@@ -287,7 +287,7 @@ extension EditorInspectorView {
                 }
                 .buttonStyle(.editorQuiet)
             } else {
-                EditorInspectorSection("位置与形状") {
+                EditorInspectorSection("位置与形状", icon: .shape) {
                     if !isInset {
                         EditorToggle(isOn: cameraBinding(\.isFullscreen, actionName: "全屏摄像头"), title: "全屏摄像头")
                     }
@@ -311,7 +311,7 @@ extension EditorInspectorView {
                     }
                 }
 
-                EditorInspectorSection("外观") {
+                EditorInspectorSection("外观", icon: .halfCircle) {
                     if showsShape {
                         EditorParameterGroup {
                             sliderRow(
@@ -348,7 +348,7 @@ extension EditorInspectorView {
                     )
                 }
 
-                EditorInspectorSection("美颜") {
+                EditorInspectorSection("美颜", icon: .person) {
                     sliderRow("磨皮", value: cameraBinding(\.beauty.smoothing, actionName: "调整磨皮"),
                               range: 0...1, format: .percent)
                     sliderRow("美白", value: cameraBinding(\.beauty.whitening, actionName: "调整美白"),
@@ -460,7 +460,7 @@ extension EditorInspectorView {
     }
 
     var cameraLayoutAnimationSection: some View {
-        EditorInspectorSection("在播放头切换布局") {
+        EditorInspectorSection("在播放头切换布局", icon: .layout) {
             HStack(spacing: 8) {
                 cameraLayoutPresetButton("当前", icon: "viewfinder") {
                     addCameraMotionAtPlayhead()
@@ -785,7 +785,7 @@ extension EditorInspectorView {
         VStack(alignment: .leading, spacing: usesCompactSelectedAudioLayout ? 8 : 14) {
             if let segmentID = selectedPrimarySegmentForAudio {
                 selectedAudioContext(segmentID)
-                EditorInspectorSection("片段声音", showsTitle: !usesCompactSelectedAudioLayout) {
+                EditorInspectorSection("片段声音", icon: .waveform, showsTitle: !usesCompactSelectedAudioLayout) {
                     VStack(alignment: .leading, spacing: 4) {
                     if editorStore.previewProject.timeline.primarySegmentAudioOverrides[segmentID]?.videoAudio?.detachedGroup != nil {
                         Text(appLocalized("声音已分离到音频轨")).foregroundStyle(.secondary)
@@ -835,7 +835,7 @@ extension EditorInspectorView {
             } else if projectHasSystemAudio || projectHasMicrophoneAudio {
                 // 这一支是全片音量，可用性按项目素材判断：播放头停在插入
                 // 片段上时，项目里的声音并没有消失。
-                EditorInspectorSection("音量") {
+                EditorInspectorSection("音量", icon: .speaker) {
                     VStack(alignment: .leading, spacing: 4) {
                     if projectHasSystemAudio {
                         audioVolumeRow(

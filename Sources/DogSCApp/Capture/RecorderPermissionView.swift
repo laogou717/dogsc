@@ -63,7 +63,7 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     private let windowController: NSWindowController
     private lazy var introduction = FirstLaunchIntroduction(presentation: presentation)
     private lazy var dragAssistant = PermissionDragAssistantWindowController(
-        model: model,
+        isGranted: { [weak model] permission in model.map { permission.isGranted(in: $0) } ?? false },
         onReturn: { [weak self] in self?.bringToFront() },
         onNext: { [weak self] in self?.openSettings($0) },
         onAccepted: { [weak self] in self?.yieldToSystemSettingsAuthorization() }
@@ -354,8 +354,8 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
 }
 
 @MainActor
-private final class PermissionDragAssistantWindowController {
-    private weak var model: AppModel?
+final class PermissionDragAssistantWindowController {
+    private let isGranted: (RequiredRecordingPermissionKind) -> Bool
     private let onReturn: () -> Void
     private let onNext: (RequiredRecordingPermissionKind) -> Void
     private let onAccepted: () -> Void
@@ -365,9 +365,9 @@ private final class PermissionDragAssistantWindowController {
     private var seen = false
     private var missing = 0
 
-    init(model: AppModel, onReturn: @escaping () -> Void,
+    init(isGranted: @escaping (RequiredRecordingPermissionKind) -> Bool, onReturn: @escaping () -> Void,
          onNext: @escaping (RequiredRecordingPermissionKind) -> Void, onAccepted: @escaping () -> Void) {
-        self.model = model
+        self.isGranted = isGranted
         self.onReturn = onReturn
         self.onNext = onNext
         self.onAccepted = onAccepted
@@ -386,6 +386,7 @@ private final class PermissionDragAssistantWindowController {
         refresh()
         follow = Task { @MainActor [weak self] in
             while !Task.isCancelled {
+                guard self != nil else { return }
                 self?.updatePosition()
                 do { try await Task.sleep(for: .milliseconds(135)) } catch { return }
             }
@@ -393,9 +394,9 @@ private final class PermissionDragAssistantWindowController {
     }
 
     func refresh() {
-        guard let strip, !strip.held, let model else { return }
-        let granted = strip.permission.isGranted(in: model)
-        let next = RequiredRecordingPermissionKind.allCases.first { $0 != strip.permission && !$0.isGranted(in: model) }
+        guard let strip, !strip.held else { return }
+        let granted = isGranted(strip.permission)
+        let next = RequiredRecordingPermissionKind.allCases.first { $0 != strip.permission && !isGranted($0) }
         if strip.other != next { strip.other = next }
         if strip.ready != granted { strip.ready = granted }
     }

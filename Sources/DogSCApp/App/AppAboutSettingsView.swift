@@ -9,25 +9,23 @@ struct AppAboutSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(spacing: 6) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 76, height: 76)
-                    .shadow(color: .black.opacity(0.18), radius: 12, y: 10)
+            HStack(spacing: 16) {
+                DogMark(size: 68)
                     .accessibilityHidden(true)
-                Text(AppIdentity.displayName)
-                    .font(.appUI(size: 20, weight: .semibold))
-                    .foregroundStyle(EditorTheme.primaryText)
-                    .padding(.top, 8)
-                Text(String(format: appLocalized("版本 %@"), updateController.currentVersionDescription))
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .foregroundStyle(EditorTheme.tertiaryText)
-                    .textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(AppIdentity.displayName)
+                        .font(.appUI(size: 24, weight: .semibold))
+                        .foregroundStyle(EditorTheme.primaryText)
+                    Text(String(format: appLocalized("版本 %@"), updateController.currentVersionDescription))
+                        .font(.appUI(size: 12.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(EditorTheme.secondaryText)
+                        .textSelection(.enabled)
+                }
+                Spacer(minLength: 12)
+                EditorAppearanceToggleButton()
             }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 18)
-            .padding(.bottom, 10)
+            .padding(.vertical, 14)
+            .padding(.bottom, 8)
             SettingsGroup {
                 SettingsRow("自动检查更新") {
                     EditorToggle(isOn: Binding(

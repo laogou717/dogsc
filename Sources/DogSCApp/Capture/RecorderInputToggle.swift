@@ -43,30 +43,7 @@ struct RecorderInputToggleStyle: ToggleStyle {
         }
 
         private var capsule: some View {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule(style: .continuous)
-                    .fill(isOn ? RecorderStyle.mint : RecorderStyle.chrome.opacity(isHovered ? 0.17 : 0.12))
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(
-                                isOn ? Color.black.opacity(0.08) : RecorderStyle.chrome.opacity(0.08),
-                                lineWidth: 0.5
-                            )
-                    }
-                Capsule(style: .continuous)
-                    .fill(Color.white)
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5)
-                    }
-                    .shadow(color: .black.opacity(0.14), radius: 1, y: 0.5)
-                    .frame(width: 14, height: 14)
-                    .padding(2)
-            }
-            .frame(width: 30, height: 18)
-            .appKeyboardFocus(in: Capsule(), color: RecorderStyle.ink.opacity(0.40), isFocused: hasFocus)
-            .animation(SpringMotion.standard, value: isOn)
-            .animation(SpringMotion.hover, value: isHovered)
+            SkySwitchTrack(isOn: isOn, hovered: isHovered, focused: hasFocus)
         }
     }
 }

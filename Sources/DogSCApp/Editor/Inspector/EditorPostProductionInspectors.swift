@@ -417,7 +417,7 @@ struct EditorAudioClipInspector: View {
                 Text(URL(fileURLWithPath: clip.sourcePath).lastPathComponent)
                     .font(EditorTypography.helper).foregroundStyle(EditorTheme.tertiaryText)
                     .lineLimit(1).truncationMode(.middle)
-                EditorInspectorSection("类型") {
+                EditorInspectorSection("类型", icon: .list) {
                     EditorSegmentedControl(
                         options: [AudioClipKind.music, .effect],
                         title: { appLocalized($0 == .music ? "音乐" : "音效") },
@@ -432,7 +432,7 @@ struct EditorAudioClipInspector: View {
                         )
                     )
                 }
-                EditorInspectorSection("音量") {
+                EditorInspectorSection("音量", icon: .speaker) {
                     audioSlider("音量", \.volume, 0...1, .percent)
                     EditorToggle(isOn: Binding(
                         get: { clip.isMuted },
@@ -453,7 +453,7 @@ struct EditorAudioClipInspector: View {
                         }
                     ), title: "有人说话时自动压低")
                 }
-                EditorInspectorSection("进入与退出") {
+                EditorInspectorSection("进入与退出", icon: .swap) {
                     audioSlider("淡入", \.fadeIn, 0...5, .seconds)
                     audioSlider("淡出", \.fadeOut, 0...5, .seconds)
                 }
@@ -668,7 +668,7 @@ struct EditorSubtitleInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
             if let cue {
-                EditorInspectorSection("字幕") {
+                EditorInspectorSection("字幕", icon: .subtitle) {
                     EditorCommittingTextField(
                         title: appLocalized("文字"),
                         text: cue.text,
@@ -687,7 +687,7 @@ struct EditorSubtitleInspector: View {
                         .font(EditorTypography.helper.monospacedDigit())
                         .foregroundStyle(EditorTheme.tertiaryText)
                 }
-                EditorInspectorSection("全部字幕的样式") {
+                EditorInspectorSection("全部字幕的样式", icon: .subtitle) {
                     EditorSubtitleStyleControls(editorStore: editorStore)
                 }
                 Button(role: .destructive) {
@@ -1123,7 +1123,7 @@ struct EditorVideoClipInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
             if let clip {
-                EditorInspectorSection("布局") {
+                EditorInspectorSection("布局", icon: .layout) {
                     HStack(spacing: 8) {
                         Button {
                             changeClip("铺满画布") { $0.fillCanvas(canvasAspect: canvasAspect) }
@@ -1142,7 +1142,7 @@ struct EditorVideoClipInspector: View {
                     )
                     slider("大小", \.width, 0.1...1.5)
                 }
-                EditorInspectorSection("蒙版") {
+                EditorInspectorSection("蒙版", icon: .shape) {
                     EditorSegmentedControl(options: VideoMaskShape.allCases, title: { $0.rawValue },
                         selection: Binding(get: { clip.maskShape }, set: { shape in
                             changeClip("调整视频蒙版") { $0.maskShape = shape }
@@ -1194,7 +1194,7 @@ struct EditorVideoClipInspector: View {
                     }
                 }
                 if hasCamera {
-                    EditorInspectorSection("叠放顺序") {
+                    EditorInspectorSection("叠放顺序", icon: .layers) {
                         EditorSegmentedControl(options: [false, true], title: { $0 ? "摄像头在上" : "视频在上" },
                             selection: Binding(get: { cameraAboveVideo }, set: { above in
                                 do { try editorStore.setVideoCameraAbove(above, clipID: clipID) }
@@ -1202,7 +1202,7 @@ struct EditorVideoClipInspector: View {
                             }))
                     }
                 }
-                EditorInspectorSection("外观") {
+                EditorInspectorSection("外观", icon: .halfCircle) {
                     slider("不透明度", \.opacity, 0...1)
                     if clip.videoAudio?.detachedGroup == nil {
                         slider("音量", \.volume, 0...1)

@@ -54,6 +54,7 @@ struct EditorLibraryPanel: View, Equatable {
     @AppStorage(EditorLibraryPanel.pageKey) private var pageRaw = Page.media.rawValue
     @State private var isDropTargeted = false
     @State private var openFolderID: UUID?
+    @State private var searching = false
     @State private var visitedPages: Set<Page> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
@@ -91,6 +92,7 @@ struct EditorLibraryPanel: View, Equatable {
                                            projectAssets: editorStore.projectBinAssets,
                                            projectFolders: editorStore.project.timeline.mediaFolders,
                                            openFolderID: $openFolderID,
+                                           searching: $searching,
                                            recordingSources: editorStore.project.sources,
                                            recordingSequence: editorStore.project.timeline.sourceSequence,
                                            mediaRevealID: editorStore.mediaRevealID,
@@ -198,6 +200,22 @@ struct EditorLibraryPanel: View, Equatable {
                 .lineLimit(1)
             Spacer(minLength: 0)
             if page == .media {
+                Button {
+                    withAnimation(SpringMotion.wash) { searching.toggle() }
+                } label: {
+                    AppLineIcon(kind: .search, size: 16)
+                        .foregroundStyle(searching ? EditorTheme.focus : EditorTheme.bodyText)
+                        .frame(width: 26, height: 26)
+                        .background(searching ? EditorTheme.selectionWash : .clear,
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.editorToolbarPress)
+                .keyboardShortcut("f", modifiers: .command)
+                .help(appLocalized("搜索素材") + "  ⌘F")
+                .accessibilityLabel(appLocalized("搜索素材"))
+                .accessibilityAddTraits(searching ? .isSelected : [])
+                .accessibilityIdentifier("editor.library.search")
                 Button(action: importFiles) {
                     AppLineIcon(kind: .plus, size: 16)
                         .frame(width: 26, height: 26)
@@ -273,6 +291,7 @@ struct EditorMediaLibrary: View, Equatable {
     let projectAssets: [MediaAsset]
     let projectFolders: MediaFolderIndex
     @Binding var openFolderID: UUID?
+    @Binding var searching: Bool
     let recordingSources: [RecordingSource]
     let recordingSequence: SourceSequence
     let mediaRevealID: UUID?
@@ -376,10 +395,11 @@ struct EditorMediaLibrary: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 9) {
-                scopeBar
-                mediaTypeFilters
+                if searching {
+                    searchField.transition(.editorSwap(edge: .top))
+                }
                 HStack(spacing: 6) {
-                    searchField
+                    scopeBar
                     Button { createFolder(items: []) } label: {
                         AppLineIcon(kind: .folderAdd, size: 16)
                             .foregroundStyle(EditorTheme.secondaryText)
@@ -389,10 +409,14 @@ struct EditorMediaLibrary: View, Equatable {
                     .help(appLocalized("新建文件夹"))
                     .accessibilityLabel(appLocalized("新建文件夹"))
                 }
+                mediaTypeFilters
             }
             .padding(.horizontal, 12)
             .padding(.top, 12)
             .padding(.bottom, currentFolder == nil ? 10 : 9)
+            .onChange(of: searching) { _, enabled in
+                if !enabled { query = "" }
+            }
             .background { Color.clear.contentShape(Rectangle()).onTapGesture { editorStore.clearWorkspaceSelection() } }
 
             VStack(spacing: 0) {
@@ -657,8 +681,12 @@ struct EditorMediaLibrary: View, Equatable {
                 selected: selection.contains(source.id),
                 isFocused: editorStore.mediaLibraryHasKeyboardFocus,
                 select: {
-                    selectMedia(source.id)
-                    if selection == [source.id] { previewRecording(source) } else { monitor.returnToProgramme() }
+                    if isPlacementTap(source.id) {
+                        insertRecording(source.id)
+                    } else {
+                        selectMedia(source.id)
+                        if selection == [source.id] { previewRecording(source) } else { monitor.returnToProgramme() }
+                    }
                 },
                 favorite: library.isFavorite(RecordingSourcePresentation.url(source)?.path ?? ""),
                 toggleFavorite: { toggleRecordingFavorite(source) },
@@ -766,6 +794,11 @@ struct EditorMediaLibrary: View, Equatable {
             AppLineIcon(kind: .search, size: 12).foregroundStyle(EditorTheme.tertiaryText)
             TextField(appLocalized("搜索素材"), text: Binding(get: { query }, set: { query = $0; clearMediaSelection() })).textFieldStyle(.plain).font(.appUI(size: 13))
                 .focused($searchFocused)
+                .onAppear { searchFocused = true }
+                .onExitCommand {
+                    if !query.isEmpty { query = ""; clearMediaSelection() }
+                    else { withAnimation(SpringMotion.wash) { searching = false } }
+                }
             if !filterRaw.isEmpty || !searchText.isEmpty || currentFolder != nil {
                 Text("\(assets.count + recordings.count)")
                     .font(.appUI(size: 11).monospacedDigit())
@@ -1086,10 +1119,15 @@ struct EditorMediaLibrary: View, Equatable {
 
     /// Single click selects and previews immediately (zero double-click timeout
     /// delay); a rapid second click on the same tile places it.
-    private func handleMediaTap(_ asset: MediaAsset, missing: Bool) {
+    private func isPlacementTap(_ id: UUID) -> Bool {
         let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
-        if !selection.contains(asset.id) || !flags.intersection([.command, .shift, .control]).isEmpty { tapTracker.reset() }
-        if flags.intersection([.command, .shift, .control]).isEmpty, tapTracker.registerTap(id: asset.id) {
+        let unmodified = flags.intersection([.command, .shift, .control]).isEmpty
+        if !selection.contains(id) || !unmodified { tapTracker.reset() }
+        return unmodified && tapTracker.registerTap(id: id)
+    }
+
+    private func handleMediaTap(_ asset: MediaAsset, missing: Bool) {
+        if isPlacementTap(asset.id) {
             if !missing { place(asset) }
         } else {
             tap(asset)
@@ -1137,8 +1175,8 @@ struct EditorMediaLibrary: View, Equatable {
                                     .font(.appUI(size: 12, weight: .semibold))
                                     .buttonStyle(.plain)
                                     .padding(.horizontal, 10).frame(height: 24)
-                                    .background(Capsule().fill(EditorTheme.focus.opacity(0.9)))
-                                    .foregroundStyle(.white)
+                                    .background(Capsule().fill(EditorTheme.focus))
+                                    .foregroundStyle(EditorTheme.onAccentFill)
                             } else {
                                 Text(appLocalized("文件缺失")).font(.appUI(size: 12, weight: .semibold)).foregroundStyle(RecorderStyle.amberInk)
                             }
@@ -1163,17 +1201,18 @@ struct EditorMediaLibrary: View, Equatable {
                         .padding(4)
                     }
                 }
-                // A tile is 120pt wide: keep the start, which is what tells two
-                // generated motions apart, and put the full name in the tooltip.
-                Text(asset.displayName)
-                    .font(.appUI(size: 12))
-                    .lineLimit(1).truncationMode(.tail)
-                    // Takes the card's width and truncates. Left to size itself, a
-                    // very narrow card wrapped the name one character per line.
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(missing ? EditorTheme.secondaryText : EditorTheme.primaryText)
-                    .help(asset.name)
+                HStack(spacing: 2) {
+                    Text(asset.displayName)
+                        .font(.appUI(size: 12, weight: .medium))
+                        .lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .foregroundStyle(missing ? EditorTheme.secondaryText : EditorTheme.bodyText)
+                        .help(asset.name)
+                    if !missing {
+                        MediaInsertButton { place(asset) }
+                    }
+                }
+                .frame(minHeight: 20)
             }
             .contentShape(Rectangle())
         }
@@ -1238,7 +1277,7 @@ struct EditorMediaLibrary: View, Equatable {
                              favorite: Bool) -> [EditorMediaCardActions.Item] {
         var items: [EditorMediaCardActions.Item] = []
         if hovered, !missing {
-            items.append(.init(id: "place", symbol: "plus", help: "添加到播放头") { place(asset) })
+            if showsList { items.append(.init(id: "place", symbol: "plus", help: "添加到播放头") { place(asset) }) }
             if asset.kind == .audio {
                 let path = absolutePath(asset)
                 let playing = audition.playingPath == path

@@ -22,7 +22,7 @@ struct EditorBackgroundInspector: View {
     @State private var systemVideoGroupLimit = 12
 
     var body: some View {
-        EditorInspectorSection("背景素材", showsTitle: false) {
+        EditorInspectorSection("背景素材", icon: .image, showsTitle: false) {
             backgroundSourceNavigation
             AppPageSwap(id: selectedBackgroundTab, from: backgroundSwapEdge) {
                 VStack(alignment: .leading, spacing: EditorInterfaceSpacing.controlGap) {

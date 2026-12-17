@@ -425,6 +425,8 @@ extension EditorView {
             isCropping: cropPresentation.inspectorMode == .cropInspector,
             cropDraft: cropDraftBinding,
             cropSourceID: cropSourceID,
+            showsCompositionGrid: $showsCompositionGrid,
+            startCrop: { beginCrop() },
             contentWidth: contentWidth,
             contentHeight: contentHeight,
             onChooseWallpaper: hostActions.chooseWallpaper,

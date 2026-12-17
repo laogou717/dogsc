@@ -58,6 +58,28 @@ struct EditorMediaCornerButton: View {
     }
 }
 
+/// In the grid placement is always visible beside the name, leaving the
+/// frame unobstructed for scrubbing. List rows keep their compact actions.
+struct MediaInsertButton: View {
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            AppLineIcon(kind: .plus, size: 14)
+                .foregroundStyle(hovered ? EditorTheme.focus : EditorTheme.secondaryText)
+                .frame(width: 20, height: 20)
+                .background(hovered ? EditorTheme.selectionWash : .clear,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 6, showsHover: false))
+        .onHover { value in withAnimation(SpringMotion.fade) { hovered = value } }
+        .accessibilityLabel(appLocalized("添加到播放头"))
+        .help(appLocalized("添加到播放头"))
+    }
+}
+
 /// The one row of quick actions a media card carries: add at the playhead,
 /// audition, favourite. Removing is not among them — it is Delete and the
 /// context menu — and a tile squeezed to its minimum width keeps the actions

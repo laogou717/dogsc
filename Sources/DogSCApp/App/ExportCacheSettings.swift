@@ -23,7 +23,7 @@ struct ExportCacheSettings: View {
     }
 
     var body: some View {
-        SettingsGroup("导出缓存") {
+        SettingsGroup("导出缓存", icon: .storage) {
             SettingsRow("后台预渲染", detail: "关闭项目后保留，删除项目时清理") {
                 EditorToggle(isOn: $enabled)
                     .accessibilityLabel(appLocalized("后台预渲染"))

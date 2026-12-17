@@ -1,46 +1,72 @@
 import SwiftUI
 
-/// Unified inspector section rhythm. Every inspector page used to hand-roll
-/// its own `Text` headers and `Divider` separators with slightly different
-/// fonts and spacing; one component now owns the title style and the gap
-/// between a header and its controls. Sections opt into a quiet grouped
-/// surface only when their contents have no surfaces of their own.
+/// One disclosure rhythm across canvas, layer and motion tools. Collapse
+/// belongs to the controls, not to the project or the undo history.
 struct EditorInspectorSection<Content: View>: View {
     let title: String
-    var icon: String? = nil
+    let icon: AppLineIcon.Kind?
+    let detail: String?
     let showsTitle: Bool
     let content: Content
+    @State private var expanded = true
 
-    init(_ title: String, icon: String? = nil, showsTitle: Bool = true, @ViewBuilder content: () -> Content) {
+    init(_ title: String, icon: AppLineIcon.Kind? = nil, detail: String? = nil,
+         showsTitle: Bool = true, @ViewBuilder content: () -> Content) {
         self.title = title
         self.icon = icon
+        self.detail = detail
         self.showsTitle = showsTitle
         self.content = content()
     }
 
-    @Environment(\.editorInsideTile) private var insideTile
-
     var body: some View {
-        // A group is a small caption and its rows on the panel itself — no
-        // card. Groups are separated by space and a hairline above.
-        // EDT-079: a 12 pt grey title, rows 8 apart, a hairline under the
-        // group (the next one starts after it).
         VStack(alignment: .leading, spacing: 8) {
             if showsTitle {
-                Text(appLocalized(title))
-                    .font(.appUI(size: 12, weight: .medium))
-                    .foregroundStyle(EditorTheme.tertiaryText)
-                    .frame(minHeight: 18, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let icon {
+                    Button {
+                        withAnimation(SpringMotion.wash) { expanded.toggle() }
+                    } label: {
+                        HStack(spacing: 7) {
+                            AppLineIcon(kind: icon, size: 16)
+                            Text(appLocalized(title))
+                                .font(.appUI(size: 13, weight: .semibold))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .layoutPriority(1)
+                            Spacer(minLength: 0)
+                            if let detail {
+                                Text(detail)
+                                    .font(.appUI(size: 11, weight: .medium))
+                                    .foregroundStyle(EditorTheme.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            AppLineIcon(kind: .chevronDown, size: 12)
+                                .foregroundStyle(EditorTheme.tertiaryText)
+                                .rotationEffect(.degrees(expanded ? 0 : -90))
+                        }
+                        .foregroundStyle(EditorTheme.primaryText)
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: 26)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.editorToolbarPress)
+                    .padding(.horizontal, -6)
                     .accessibilityAddTraits(.isHeader)
+                    .accessibilityValue(appLocalized(expanded ? "已展开" : "已收起"))
+                } else {
+                    Text(appLocalized(title))
+                        .font(.appUI(size: 13, weight: .semibold))
+                        .foregroundStyle(EditorTheme.primaryText)
+                        .accessibilityAddTraits(.isHeader)
+                }
             }
-            VStack(alignment: .leading, spacing: 8) {
-                content
+            if expanded || !showsTitle || icon == nil {
+                VStack(alignment: .leading, spacing: 8) { content }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .environment(\.editorInsideTile, true)
+                    .transition(.opacity)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .environment(\.editorInsideTile, true)
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 10)
         .overlay(alignment: .bottom) {
             Rectangle().fill(EditorTheme.hairline).frame(height: 1)
         }

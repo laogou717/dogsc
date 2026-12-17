@@ -43,7 +43,7 @@ struct EditorGroupInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !mosaics.isEmpty, mosaics.count == items.count {
-                EditorInspectorSection("外观") {
+                EditorInspectorSection("外观", icon: .halfCircle) {
                     GroupSliderRow(title: "强度", values: mosaics.map(\.intensity), range: 0...1, percent: true) { v in
                         changeMosaics("调整强度") { $0.intensity = v }
                     }
@@ -56,7 +56,7 @@ struct EditorGroupInspector: View {
                         }
                     }
                 }
-                EditorInspectorSection("时间") {
+                EditorInspectorSection("时间", icon: .clock) {
                     HStack(spacing: EditorPropertyRowMetrics.gap) {
                         Text(appLocalized("淡入淡出"))
                             .font(.appUI(size: 13)).foregroundStyle(EditorTheme.secondaryText)

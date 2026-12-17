@@ -27,13 +27,13 @@ enum AppSettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
-    var icon: AppLineIcon.Kind? {
+    var icon: AppLineIcon.Kind {
         switch self {
         case .general: .settings
         case .editor: .editorLayout
         case .recording: .record
         case .ai: .sparkle
-        case .shortcuts: nil
+        case .shortcuts: .keyboard
         case .permissions: .shield
         case .about: .info
         }
@@ -100,6 +100,7 @@ struct AppSettingsView: View {
     @State private var libraryFolder = AssetLibrary.shared.folder
     @State private var exportFolder = AppPreferences.exportDirectoryURL
     @State private var fileLocationError: String?
+    @State private var privacyLaunchFailed = false
 
     @State private var hasScreenRecordingPermission = CGPreflightScreenCaptureAccess()
     @State private var hasAccessibilityPermission = AXIsProcessTrusted()
@@ -178,7 +179,7 @@ struct AppSettingsView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Color.clear.frame(height: 44) // traffic lights
+            Color.clear.frame(height: 46) // traffic lights
             ForEach(AppSettingsSection.allCases.filter { $0 != .about }) { section in
                 sidebarItem(section)
             }
@@ -186,13 +187,16 @@ struct AppSettingsView: View {
             sidebarItem(.about)
         }
         .appSelectionIndicator(navigation.selectedSection) {
-            EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: EditorInterfaceRadius.row, style: .continuous))
+            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(EditorTheme.selectionWash)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(EditorTheme.accent).frame(width: 2.5, height: 18).offset(x: -7)
+                }
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 12)
-        .frame(width: 200)
+        .frame(width: 182)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(EditorTheme.backgroundDeep)
+        .background(EditorTheme.panelRaised)
     }
 
     private func sidebarItem(_ section: AppSettingsSection) -> some View {
@@ -224,15 +228,14 @@ struct AppSettingsView: View {
 
     @ViewBuilder
     private var generalPage: some View {
-        SettingsPageHeader(title: "通用", lead: "语言、外观和文件放在哪里")
+        SettingsPageHeader(title: "通用", lead: "语言、外观和文件位置")
         SettingsGroup {
             SettingsRow("语言") { SettingsLanguageMenu() }
             SettingsRow("外观", last: true) {
-                AppSegmentedChoice(options: [.system, .light, .dark], selection: $appearancePreference,
-                                   label: { $0.label }, optionMinWidth: 64)
+                AppearanceChoices(preference: $appearancePreference)
             }
         }
-        SettingsGroup("文件") {
+        SettingsGroup("文件", icon: .folder) {
             SettingsRow("项目保存在", detail: "新录制自动存到这里") {
                 SettingsPathControl(url: projectsFolder, action: chooseProjectsFolder)
             }
@@ -246,7 +249,7 @@ struct AppSettingsView: View {
     @ViewBuilder
     private var editorPage: some View {
         SettingsPageHeader(title: "编辑与导出", lead: "编辑器的默认行为和导出位置")
-        SettingsGroup("编辑") {
+        SettingsGroup("编辑", icon: .scissors) {
             SettingsRow("默认预览画质", detail: "编辑器里也可以随时切换") {
                 AppSegmentedChoice(options: [.low, .full], selection: $previewResolutionMode,
                                    label: { $0.label }, optionMinWidth: 64)
@@ -264,7 +267,7 @@ struct AppSettingsView: View {
                 .disabled(didResetWindowState)
             }
         }
-        SettingsGroup("导出") {
+        SettingsGroup("导出", icon: .export) {
             SettingsRow("导出到") {
                 SettingsPathControl(url: exportFolder, action: chooseExportFolder)
             }
@@ -303,7 +306,7 @@ struct AppSettingsView: View {
 
     @ViewBuilder
     private var recordingPage: some View {
-        SettingsPageHeader(title: "录制", lead: "新录制默认带上哪些声音和画面")
+        SettingsPageHeader(title: "录制", lead: "下次开始录制时使用这些设置")
         SettingsGroup {
             SettingsRow("录制系统声音", detail: "电脑播放的声音") {
                 EditorToggle(isOn: $recordsSystemAudioByDefault)
@@ -334,7 +337,7 @@ struct AppSettingsView: View {
                     .accessibilityLabel(appLocalized("摄像头悬浮窗"))
             }
         }
-        SettingsGroup("画面") {
+        SettingsGroup("画面", icon: .display) {
             SettingsRow("录制帧率", detail: "30 帧节省空间，60 帧适合快速运动") {
                 AppSegmentedChoice(options: [OutputFrameRate.fps30.rawValue, OutputFrameRate.fps60.rawValue],
                                    selection: $recordingFrameRate, label: { "\($0)" }, optionMinWidth: 64)
@@ -365,8 +368,13 @@ struct AppSettingsView: View {
         let items = permissionItems
         ForEach(items) { item in
             SettingsPermissionRow(item: item, last: item.id == items.last?.id) {
-                openPrivacySettings(item.pane)
+                privacyLaunchFailed = !AppSettingsWindowController.shared.openPrivacySettings(item.pane)
             }
+        }
+        if privacyLaunchFailed {
+            Text(appLocalized("未能打开系统设置。请前往「隐私与安全性」手动开启权限。"))
+                .font(.appUI(size: 12.5))
+                .foregroundStyle(EditorTheme.destructiveText)
         }
     }
 
@@ -424,13 +432,6 @@ struct AppSettingsView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             isPlayingSoundPreview = false
         }
-    }
-
-    private func openPrivacySettings(_ section: String) {
-        guard let url = URL(
-            string: "x-apple.systempreferences:com.apple.preference.security?\(section)"
-        ) else { return }
-        NSWorkspace.shared.open(url)
     }
 
     private func refreshPermissionStates() {
@@ -505,25 +506,19 @@ private struct SettingsSidebarRow: View {
         let shape = RoundedRectangle(cornerRadius: EditorInterfaceRadius.row, style: .continuous)
         Button(action: action) {
             HStack(spacing: 9) {
-                Group {
-                    if let icon = section.icon {
-                        AppLineIcon(kind: icon, size: 16)
-                    } else {
-                        EditorSymbol("keyboard", size: 16).font(.system(size: 13))
-                    }
-                }
-                .frame(width: 16, height: 16)
+                AppLineIcon(kind: section.icon, size: 17)
+                    .frame(width: 18, height: 18)
                 Text(section.label)
                     .font(.appUI(size: 13.5, weight: .medium))
                 Spacer(minLength: 0)
                 if showsAlertDot {
-                    Circle().fill(EditorTheme.destructiveText).frame(width: 6, height: 6)
+                    Circle().fill(EditorTheme.accent).frame(width: 5, height: 5)
                         .accessibilityLabel(appLocalized("有权限未开启"))
                 }
             }
-            .foregroundStyle(selected || hovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
-            .padding(.horizontal, 9)
-            .frame(height: 32)
+            .foregroundStyle(selected ? EditorTheme.focus : (hovered ? EditorTheme.primaryText : EditorTheme.bodyText))
+            .padding(.horizontal, 11)
+            .frame(height: 37)
             .background {
                 shape.fill(EditorTheme.chrome(hovered ? EditorStateWash.hover : 0))
                     .animation(SpringMotion.micro, value: hovered)
@@ -532,10 +527,83 @@ private struct SettingsSidebarRow: View {
         }
         .buttonStyle(.plain)
         .appSelectionAnchor(selected)
+        .animation(SpringMotion.fade, value: selected)
         .appButtonKeyboardFocus(in: shape)
         .onHover { isHovered = $0 }
         .accessibilityLabel(section.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("settings.section.\(section.rawValue)")
+    }
+}
+
+/// Miniature working surfaces use the editor inks. The split sample belongs
+/// to Follow System and stays distinct regardless of the current scheme.
+private struct AppearanceChoices: View {
+    @Binding var preference: AppAppearancePreference
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(AppAppearancePreference.allCases) { option in
+                let selected = preference == option
+                Button { preference = option } label: {
+                    VStack(spacing: 6) {
+                        ZStack {
+                            illustration.environment(\.colorScheme, option == .dark ? .dark : .light)
+                            if option == .system {
+                                illustration.environment(\.colorScheme, .dark)
+                                    .mask(alignment: .trailing) { Rectangle().frame(width: 37) }
+                            }
+                        }
+                        .frame(width: 74, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(EditorTheme.hairline, lineWidth: 1)
+                        }
+                        .appSelectionAnchor(selected)
+                        Text(option.label)
+                            .lineLimit(1)
+                            .font(.appUI(size: 12, weight: .medium))
+                            .foregroundStyle(selected ? EditorTheme.focus : EditorTheme.bodyText)
+                    }
+                    .padding(4)
+                }
+                .buttonStyle(.editorToolbarPress)
+                .accessibilityLabel(option.label)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .appSelectionIndicator(preference) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .inset(by: -3)
+                .stroke(EditorTheme.accent, lineWidth: 2)
+        }
+    }
+
+    private var illustration: some View {
+        VStack(spacing: 3) {
+            HStack(spacing: 2) {
+                ForEach(0..<3, id: \.self) { _ in
+                    Circle().fill(EditorTheme.chrome(0.28)).frame(width: 3, height: 3)
+                }
+                Spacer()
+                Capsule().fill(EditorTheme.accent).frame(width: 12, height: 4)
+            }
+            HStack(spacing: 4) {
+                VStack(spacing: 3) {
+                    ForEach(0..<3, id: \.self) { index in
+                        Capsule().fill(index == 0 ? EditorTheme.accent : EditorTheme.chrome(0.16))
+                            .frame(width: 12, height: 3)
+                    }
+                    Spacer(minLength: 0)
+                }
+                RoundedRectangle(cornerRadius: 3).fill(EditorTheme.chrome(0.1))
+                RoundedRectangle(cornerRadius: 2).fill(EditorTheme.chrome(0.08)).frame(width: 12)
+            }
+            Capsule().fill(EditorTheme.chrome(0.15)).frame(height: 4)
+        }
+        .padding(5)
+        .background(EditorTheme.panelSurface)
+        .accessibilityHidden(true)
     }
 }

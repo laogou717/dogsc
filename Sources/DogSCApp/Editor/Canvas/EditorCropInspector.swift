@@ -36,7 +36,7 @@ struct EditorCropInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let scope {
-                EditorInspectorSection("范围") {
+                EditorInspectorSection("范围", icon: .fit) {
                     EditorSegmentedControl(
                         options: Choice.allCases,
                         title: { $0.title },
@@ -56,7 +56,7 @@ struct EditorCropInspector: View {
                 }
             }
 
-            EditorInspectorSection("比例") {
+            EditorInspectorSection("比例", icon: .aspect) {
                 EditorSegmentedControl(
                     options: EditorCropAspect.allCases,
                     title: { $0.title },
@@ -69,7 +69,7 @@ struct EditorCropInspector: View {
                 .accessibilityIdentifier("editor.crop.aspect")
             }
 
-            EditorInspectorSection("边距") {
+            EditorInspectorSection("边距", icon: .layout) {
                 marginRow("水平", first: ("左", .left), second: ("右", .right), pixels: sourcePixelSize.width)
                 marginRow("垂直", first: ("上", .top), second: ("下", .bottom), pixels: sourcePixelSize.height)
             }

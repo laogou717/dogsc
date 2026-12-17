@@ -82,58 +82,23 @@ struct EditorSettingsOverviewRow: Identifiable {
     var id: EditorSettingsPage { page }
 }
 
-/// The first page of the inspector: every whole-video setting with its
-/// current value, so the state of the project reads at a glance. Click a row
-/// to open it.
+/// Pages share their anchor points with the interactive back gesture. Keep
+/// the summary readable when the user is looking at one occurrence only.
 struct EditorSettingsOverview: View {
     let rows: [EditorSettingsOverviewRow]
     let locations: InspectorRowLocations
-    var isOverview = false
-    var compact = false
-    var separateGlobalSettings = false
+    var pages: [EditorSettingsPage] = EditorSettingsPage.allCases
+    var roomy = false
     let open: (EditorSettingsPage) -> Void
 
-    private static let groups: [[EditorSettingsPage]] = [
-        [.background, .layout, .mockup],
-        [.cursor, .camera, .sound],
-        [.opening, .motion],
-    ]
-
-    private var groups: [[EditorSettingsPage]] {
-        separateGlobalSettings
-            ? [[.background, .layout, .mockup], [.cursor, .camera, .motion], [.sound, .opening]]
-            : Self.groups
-    }
-
-    private func groupLabel(at index: Int) -> String? {
-        if separateGlobalSettings && index == groups.count - 1 { return "全片" }
-        guard isOverview, !compact else { return nil }
-        if separateGlobalSettings { return index == 0 ? "画面" : "当前片段" }
-        return ["画面", "录制", "动效"][index]
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
-                if index > 0 {
-                    Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.vertical, 6)
-                }
-                if let label = groupLabel(at: index) {
-                    Text(appLocalized(label))
-                        .font(.appUI(size: 12, weight: .medium))
-                        .foregroundStyle(EditorTheme.secondaryText)
-                        .padding(.top, index == 0 ? 9 : 0)
-                        .accessibilityAddTraits(.isHeader)
-                }
-                VStack(spacing: 1) {
-                    ForEach(group, id: \.self) { page in
-                        if let row = rows.first(where: { $0.page == page }) {
-                            EditorSettingsOverviewRowView(row: row, locations: locations, roomy: isOverview && !compact) {
-                                locations.press(page, down: false)
-                                locations.tapped = page
-                                open(page)
-                            }
-                        }
+        VStack(spacing: 1) {
+            ForEach(pages, id: \.self) { page in
+                if let row = rows.first(where: { $0.page == page }) {
+                    EditorSettingsOverviewRowView(row: row, locations: locations, roomy: roomy) {
+                        locations.press(page, down: false)
+                        locations.tapped = page
+                        open(page)
                     }
                 }
             }

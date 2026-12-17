@@ -43,7 +43,7 @@ struct RecordingSourceLibraryCard: View {
     /// The same set every media card shows: place it, keep it.
     private var actions: [EditorMediaCardActions.Item] {
         var items: [EditorMediaCardActions.Item] = []
-        if isHovered { items.append(.init(id: "insert", symbol: "plus", help: "插入到主轨", action: insert)) }
+        if showsList && isHovered { items.append(.init(id: "insert", symbol: "plus", help: "插入到主轨", action: insert)) }
         if isHovered || favorite {
             items.append(.init(id: "favorite", symbol: favorite ? "star.fill" : "star",
                                help: favorite ? "取消收藏" : "收藏，所有项目都能在素材库里找到它",
@@ -65,8 +65,10 @@ struct RecordingSourceLibraryCard: View {
             }
             HStack(spacing: 5) {
                 if let color { RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 8, height: 8) }
-                Text(name).font(.appUI(size: 12)).lineLimit(1)
-            }.foregroundStyle(EditorTheme.primaryText)
+                Text(name).font(.appUI(size: 12, weight: .medium)).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                MediaInsertButton(action: insert)
+            }.foregroundStyle(EditorTheme.bodyText)
         }
     }
 
@@ -99,10 +101,10 @@ struct RecordingSourceLibraryCard: View {
             if showsList { listRow } else { gridCard }
         }
         .onHover { inside in
-            withAnimation(.easeOut(duration: 0.12)) { isHovered = inside }
+            withAnimation(SpringMotion.fade) { isHovered = inside }
         }
-        .contentShape(Rectangle()).onTapGesture(count: 2, perform: insert)
-        .simultaneousGesture(TapGesture().onEnded { select() })
+        .contentShape(Rectangle())
+        .onTapGesture(perform: select)
         .onDrag { EditorMediaDrag.provider(for: .recording(source.id)) }
         .help(name)
         .accessibilityElement(children: .combine)
