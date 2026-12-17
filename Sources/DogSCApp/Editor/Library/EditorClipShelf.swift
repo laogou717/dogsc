@@ -6,6 +6,7 @@ import SwiftUI
 /// playback clock or any in-flight trim and never own duplicate clip data.
 enum EditorShelfCommand {
     case addSticker, addMask, addZoom, addAudio
+    case addTitle(TitleCard)
     case inspect(EditorSelection, at: TimeInterval? = nil)
 }
 
@@ -42,7 +43,8 @@ struct EditorClipShelf: View {
         switch page {
         case .layers:
             for clip in t.stickerClips {
-                clips.append(Entry(.sticker(clip.id), .image, name(clip.relativePath), clip.timing))
+                clips.append(Entry(.sticker(clip.id), clip.titleCard == nil ? .image : .text,
+                                   clip.titleCard?.text ?? name(clip.relativePath), clip.timing))
             }
             for clip in t.animationClips {
                 clips.append(Entry(.animation(clip.id), .sparkle, name(clip.sourcePath), clip.timing))
@@ -120,6 +122,9 @@ struct EditorClipShelf: View {
     @ViewBuilder private var tools: some View {
         switch page {
         case .layers:
+            tool("添加标题", .text, .addTitle(TitleCard(text: appLocalized("输入标题"))))
+            EditorTitleShelf { command(.addTitle($0)) }
+                .padding(.vertical, 5)
             tool("添加贴图", .photoAdd, .addSticker)
             tool("柔化或突出", .spotlight, .addMask)
         case .sound:
@@ -202,6 +207,13 @@ extension EditorView {
         guard !isCropping else { return }
         switch action {
         case .addSticker: addStickerAtPlayhead()
+        case let .addTitle(title):
+            do {
+                let clip = try editorStore.addTitle(title, at: overlayInsertionTime, duration: mediaSession.outputDuration)
+                EditorAssetMonitor.shared.returnToProgramme()
+                playbackController.pause(revealingPlayhead: false)
+                performShelfCommand(.inspect(.sticker(clip.id), at: clip.titlePreviewTime))
+            } catch { hostActions.reportError(appErrorDescription(error)) }
         case .addMask: addMosaicAtPlayhead()
         case .addAudio:
             EditorImportFilePicker.choose(directory: ProjectFiles.package?.deletingLastPathComponent(),

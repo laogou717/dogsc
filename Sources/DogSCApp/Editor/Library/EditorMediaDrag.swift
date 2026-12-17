@@ -16,6 +16,7 @@ enum EditorMediaDrag {
 
     enum Item: Codable, Sendable {
         case asset(UUID)
+        case title(TitleCard)
         case library(String)
         case recording(UUID)
         case file(URL)
@@ -127,7 +128,7 @@ enum EditorMediaDrag {
         case let .asset(id): return store.project.timeline.mediaAssets.first { $0.id == id }
         case let .library(path): return store.importMediaAssets([URL(fileURLWithPath: path)]).first
         case let .file(url): return store.importMediaAssets([url]).first
-        case .recording: return nil
+        case .recording, .title: return nil
         }
     }
 }

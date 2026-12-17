@@ -739,7 +739,10 @@ struct EditorInspectorView: View, Equatable {
         case let .mosaic(id):
             let style = editorStore.previewProject.timeline.mosaicClips.first(where: { $0.id == id })?.style
             return (style.map { $0 == .spotlight ? "突出" : "柔化" } ?? "区域效果", "选中区域")
-        case .sticker:
+        case let .sticker(id):
+            if editorStore.previewProject.timeline.stickerClips.first(where: { $0.id == id })?.titleCard != nil {
+                return ("标题", "选中文字")
+            }
             return ("贴图", "选中图片")
         case .animation:
             return ("动效", "选中动效")

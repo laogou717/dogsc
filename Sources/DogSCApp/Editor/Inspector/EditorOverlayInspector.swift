@@ -253,24 +253,30 @@ extension EditorInspectorView {
             where: { $0.id == id }
         ) {
             VStack(alignment: .leading, spacing: 0) {
+                if let title = clip.titleCard {
+                    EditorTitleInspector(store: editorStore, id: id, title: title, onError: onError)
+                        .id(id)
+                }
                 EditorInspectorSection("外观", icon: .halfCircle) {
-                    overlaySlider("圆角", value: stickerBinding(id: id, keyPath: \.cornerRadius, fallback: clip.cornerRadius), range: 0...160, format: .points)
                     overlaySlider("阴影", value: stickerBinding(id: id, keyPath: \.shadowOpacity, fallback: clip.shadowOpacity), range: 0...1, format: .percent)
-                    overlaySlider("描边", value: stickerBinding(id: id, keyPath: \.borderWidth, fallback: clip.borderWidth), range: 0...40, format: .points)
-                    if clip.borderWidth > 0 {
-                        EditorTransactionalColorInput(
-                            editorStore: editorStore,
-                            title: "描边颜色",
-                            value: stickerBinding(
-                                id: id,
-                                keyPath: \.borderColor,
-                                fallback: clip.borderColor
-                            ),
-                            commandScope: .selection,
-                            selection: .sticker(id),
-                            actionName: "调整贴图描边",
-                            onError: onError
-                        )
+                    if clip.titleCard == nil || clip.borderWidth > 0 || clip.cornerRadius > 0 {
+                        overlaySlider("圆角", value: stickerBinding(id: id, keyPath: \.cornerRadius, fallback: clip.cornerRadius), range: 0...160, format: .points)
+                        overlaySlider("描边", value: stickerBinding(id: id, keyPath: \.borderWidth, fallback: clip.borderWidth), range: 0...40, format: .points)
+                        if clip.borderWidth > 0 {
+                            EditorTransactionalColorInput(
+                                editorStore: editorStore,
+                                title: "描边颜色",
+                                value: stickerBinding(
+                                    id: id,
+                                    keyPath: \.borderColor,
+                                    fallback: clip.borderColor
+                                ),
+                                commandScope: .selection,
+                                selection: .sticker(id),
+                                actionName: "调整贴图描边",
+                                onError: onError
+                            )
+                        }
                     }
                     overlaySlider("透明度", value: stickerBinding(id: id, keyPath: \.opacity, fallback: clip.opacity), range: 0...1, format: .percent)
                 }
@@ -343,7 +349,7 @@ extension EditorInspectorView {
                     stickerDurationRow(id: id, clip: clip)
                 }
 
-                removeOverlayButton(title: "删除贴图")
+                removeOverlayButton(title: clip.titleCard == nil ? "删除贴图" : "删除标题")
                     .padding(.top, 14)
             }
         } else {

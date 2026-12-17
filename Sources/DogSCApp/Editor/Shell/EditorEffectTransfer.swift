@@ -255,6 +255,10 @@ final class EditorClipClipboard {
             copy.id = target.id
             copy.timing = target.timing
             copy.relativePath = target.relativePath
+            copy.titleCard = target.titleCard
+            copy.sourceStart = target.sourceStart
+            copy.playbackRate = target.playbackRate
+            copy.mainTrackStyle = target.mainTrackStyle
             copy.layerIndex = target.layerIndex
             timeline.stickerClips[index] = copy
         case let (.animation(source), .animation(id)):

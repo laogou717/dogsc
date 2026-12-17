@@ -200,6 +200,24 @@ public enum StickerAnimationPreset: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// A title keeps an editable description alongside its baked, transparent image.
+/// A reader without title support can still display the exact artwork.
+public struct TitleCard: Codable, Hashable, Sendable {
+    public enum Face: String, Codable, CaseIterable, Sendable {
+        case bold, spaced, chapter, serif
+    }
+
+    public var text: String
+    public var face: Face
+    public var ink: HexColor
+
+    public init(text: String, face: Face = .bold, ink: HexColor = .white) {
+        self.text = text
+        self.face = face
+        self.ink = ink
+    }
+}
+
 /// A package-owned still image placed above the composed recording.
 public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
     public var mainTrackStyle: MainTrackVisualStyle? = nil
@@ -208,6 +226,7 @@ public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var timing: OverlayTiming
     public var relativePath: String
+    public var titleCard: TitleCard?
     public var position: NormalizedPoint
     /// Width relative to the output canvas. Height follows the image aspect.
     public var width: Double
@@ -297,6 +316,7 @@ public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
         case id
         case timing
         case relativePath
+        case titleCard
         case position
         case width
         case rotationDegrees
@@ -363,6 +383,7 @@ public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
             ) ?? false,
             layerIndex: try container.decode(Int.self, forKey: .layerIndex)
         )
+        titleCard = try container.decodeIfPresent(TitleCard.self, forKey: .titleCard)
         mainTrackStyle = try container.decodeIfPresent(MainTrackVisualStyle.self, forKey: .mainTrackStyle)
         sourceStart = try container.decodeIfPresent(TimeInterval.self, forKey: .sourceStart) ?? 0
         playbackRate = try container.decodeIfPresent(Double.self, forKey: .playbackRate) ?? 1
@@ -374,6 +395,9 @@ public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
         try container.encode(id, forKey: .id)
         try container.encode(timing, forKey: .timing)
         try container.encode(relativePath, forKey: .relativePath)
+        try container.encodeIfPresent(titleCard, forKey: .titleCard)
+        if sourceStart != 0 { try container.encode(sourceStart, forKey: .sourceStart) }
+        if playbackRate != 1 { try container.encode(playbackRate, forKey: .playbackRate) }
         try container.encode(position, forKey: .position)
         try container.encode(width, forKey: .width)
         try container.encode(rotationDegrees, forKey: .rotationDegrees)

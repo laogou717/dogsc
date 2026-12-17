@@ -399,6 +399,7 @@ public struct FrameStickerScene: Equatable, Sendable {
     public var transitionProgress: Double
     public var layerIndex: Int
     public var sourceTime: TimeInterval = 0
+    public var shadowFollowsAlpha = false
 }
 
 public enum FrameLayerRole: String, Equatable, Sendable {
@@ -1416,7 +1417,8 @@ public enum FrameSceneEvaluator {
                 hidesCamera: clip.hidesCamera,
                 transitionProgress: visibility,
                 layerIndex: clip.layerIndex,
-                sourceTime: clip.sourceStart + max(time - clip.timing.startTime, 0) * clip.playbackRate
+                sourceTime: clip.sourceStart + max(time - clip.timing.startTime, 0) * clip.playbackRate,
+                shadowFollowsAlpha: clip.titleCard != nil
             )
         }
         return (stickers, sample.backdrop)

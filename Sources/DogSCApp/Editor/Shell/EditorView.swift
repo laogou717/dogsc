@@ -199,6 +199,10 @@ struct EditorView: View {
                                     }
                                     let imported = editorStore.importMediaAssets(urls)
                                     let local = items.first { if case .file = $0 { return false }; return true }
+                                    if case let .title(title) = local {
+                                        performShelfCommand(.addTitle(title))
+                                        return
+                                    }
                                     guard let asset = local.flatMap({ EditorMediaDrag.asset(for: $0, in: editorStore) })
                                         ?? imported.first else { return }
                                     place(EditorMediaPlacement(asset: asset))

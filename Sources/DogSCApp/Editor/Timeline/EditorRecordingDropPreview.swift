@@ -55,6 +55,7 @@ final class EditorRecordingDropPreview {
         let kind: MediaAssetKind
         var duration: TimeInterval?
         var splitsEffects = false
+        var isTitle = false
         var thumbnail: NSImage?
         var waveform: [Double] = []
         /// The bin supplies a coarse envelope for the entire file. The
@@ -87,7 +88,7 @@ final class EditorRecordingDropPreview {
     @ObservationIgnored private var metadata: Task<Void, Never>?
 
     var gap: TimelineInsertionGap? {
-        guard let location, location.lane == nil, let item, item.kind != .audio,
+        guard let location, location.lane == nil, let item, item.kind != .audio, !item.isTitle,
               let length = item.duration else { return nil }
         return TimelineInsertionGap(time: location.time, length: length, width: location.width,
                                     duration: location.duration, splitsEffects: item.splitsEffects)
@@ -107,6 +108,9 @@ final class EditorRecordingDropPreview {
         let asset: MediaAsset
         let cache = MediaThumbnailCache.shared
         switch value {
+        case let .title(card):
+            item = Item(name: card.text, kind: .image, duration: 3, isTitle: true)
+            return
         case let .recording(id):
             guard let source = project.source(id) else { return }
             let url = RecordingSourcePresentation.url(source)

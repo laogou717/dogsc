@@ -735,8 +735,8 @@ final class EditorStore {
             throw LockedTimelineEdit(track: track)
         }
 
-        // Cut may publish its pasteboard payload only once validation and
-        // linked-track checks succeed. Nothing below this point can throw.
+        // Publish external resources (clipboard or title art) after validation
+        // and track checks succeed. Nothing below this point can throw.
         try beforePublish()
 
         if !restoresSelection,
@@ -746,7 +746,7 @@ final class EditorStore {
            ),
            let updatedSticker = nextProject.timeline.stickerClips.first(
                where: { $0.id == id }
-           ) {
+           ), previousSticker.titleCard == nil, updatedSticker.titleCard == nil {
             AppPreferences.rememberStickerCreationDefaultsIfChanged(
                 before: previousSticker,
                 after: updatedSticker

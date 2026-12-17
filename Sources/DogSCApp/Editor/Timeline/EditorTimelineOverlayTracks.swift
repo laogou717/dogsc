@@ -79,7 +79,7 @@ extension EditorTimelineDerivedPresentationCache {
             TimelineOverlayClip(
                 id: sticker.id,
                 timing: sticker.timing,
-                title: names[sticker.relativePath] ?? (orderedStickers.count > 1
+                title: sticker.titleCard?.text ?? names[sticker.relativePath] ?? (orderedStickers.count > 1
                     ? String(format: appLocalized("贴图 · 层 %lld"), Int64(rank + 1))
                     : appLocalized("贴图")),
                 kind: .sticker,

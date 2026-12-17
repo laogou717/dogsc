@@ -122,8 +122,17 @@ enum SharedFrameOverlayRenderer {
         var card = image
         if scene.shadowOpacity > 0.001 {
             let scale = canvasRect.width / 1_920
+            // A title casts a shadow under its glyphs, including spaces inside
+            // the line. An ordinary sticker retains its authored card shadow.
+            let silhouette = scene.shadowFollowsAlpha
+                ? CIImage(color: .white).cropped(to: target).applyingFilter(
+                    "CIBlendWithAlphaMask", parameters: [
+                        kCIInputBackgroundImageKey: CIImage(color: .black).cropped(to: target),
+                        kCIInputMaskImageKey: image,
+                    ])
+                : mask
             let shadowMask = SharedFrameRenderer.blurredShadowMask(
-                mask,
+                silhouette,
                 radius: scene.shadowRadius * scale,
                 offset: CompositionPoint(
                     x: scene.shadowOffset.x * scale,

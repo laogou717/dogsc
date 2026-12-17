@@ -29,7 +29,8 @@ extension EditorTimelineView {
 
     func updateMediaDrop(at point: CGPoint, isRecording: Bool, width: CGFloat, duration: Double) -> Bool {
         if !timelineMediaDragActive { timelineMediaDragActive = true }
-        guard let target = mediaDropTarget(at: point), !isRecording || target.recordingLane != nil else {
+        guard let target = mediaDropTarget(at: point),
+              (!isRecording && recordingDropPreview.item?.isTitle != true) || target.recordingLane != nil else {
             mediaDropLane = nil
             recordingDropPreview.location = nil
             timelineSnap.reset()
@@ -42,7 +43,7 @@ extension EditorTimelineView {
         }
         if mediaDropLane != lane { mediaDropLane = lane }
         let raw = mainTrackDropTime(atX: point.x, width: width, duration: duration)
-        let time = lane == nil && recordingDropPreview.item?.kind != .audio
+        let time = lane == nil && recordingDropPreview.item?.kind != .audio && recordingDropPreview.item?.isTitle != true
             ? timelineMap.map { RecordingProjectImport.insertionTime(raw, map: $0) } ?? raw : raw
         let location = EditorRecordingDropPreview.Location(time: time, width: width, duration: duration, lane: lane)
         if recordingDropPreview.location != location { recordingDropPreview.location = location }
@@ -58,7 +59,8 @@ extension EditorTimelineView {
     }
 
     func prepareMediaDrop(at point: CGPoint, width: CGFloat, duration: TimeInterval, isRecording: Bool) -> (@MainActor ([EditorMediaDrag.Item]) -> Void)? {
-        guard let target = mediaDropTarget(at: point), !isRecording || target.recordingLane != nil else { return nil }
+        guard let target = mediaDropTarget(at: point),
+              (!isRecording && recordingDropPreview.item?.isTitle != true) || target.recordingLane != nil else { return nil }
         let time = mainTrackDropTime(atX: point.x, width: width, duration: duration)
         return { items in
             let drop = TimelineMediaDrop(items)
@@ -83,6 +85,19 @@ extension EditorTimelineView {
                 return
             }
             guard let item = drop.firstMedia else { return }
+            if case let .title(card) = item {
+                guard let lane = target.recordingLane else { return }
+                let layer: Int? = if case let .layer(index) = lane { index } else { nil }
+                do {
+                    let clip = try editorStore.addTitle(card, at: time, duration: duration, layer: layer)
+                    multiSelection = []
+                    selectedPrimarySegmentIDs = []
+                    EditorAssetMonitor.shared.returnToProgramme()
+                    revealTransferredOverlay()
+                    playbackController.seek(to: clip.titlePreviewTime, pausing: true)
+                } catch { onError(appErrorDescription(error)) }
+                return
+            }
             // A file dragged out of the monitor brings its in and out marks:
             // the drop lands the marked span at the point it was dropped on.
             if case let .recording(id) = item {
