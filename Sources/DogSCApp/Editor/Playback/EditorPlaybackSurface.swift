@@ -327,13 +327,15 @@ final class NativeTimelinePlayheadNSView: NSView {
             }
             if let documentView = scrollView?.documentView {
                 documentView.postsFrameChangedNotifications = true
-                scrollObservations.append(NotificationCenter.default.addObserver(
-                    forName: NSView.frameDidChangeNotification,
-                    object: documentView,
-                    queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.updateLayers() }
-                })
+                for name in [NSView.frameDidChangeNotification, NativeTimelineDocument.projectionChanged] {
+                    scrollObservations.append(NotificationCenter.default.addObserver(
+                        forName: name,
+                        object: documentView,
+                        queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.updateLayers() }
+                    })
+                }
             }
         }
         updateLayers()
@@ -353,7 +355,8 @@ final class NativeTimelinePlayheadNSView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let visible = trackedScrollView?.timelineVisibleMediaRect
-        let offset = documentWidth * CGFloat(fraction) - (visible?.minX ?? 0)
+        let width = (trackedScrollView?.documentView as? NativeTimelineDocument)?.mediaWidth ?? documentWidth
+        let offset = width * CGFloat(fraction) - (visible?.minX ?? 0)
         let x = leadingInset + offset
         let viewportWidth = visible?.width ?? max(bounds.width - leadingInset, 0)
         let hidden = offset < 0 || offset > viewportWidth

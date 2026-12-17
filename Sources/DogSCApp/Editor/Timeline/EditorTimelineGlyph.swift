@@ -150,18 +150,7 @@ struct TimelineGlyph: View {
                 p.move(to: CGPoint(x: 17.4, y: 18.4))
                 p.addLine(to: CGPoint(x: 21.4, y: 18.4))
             case .zoom:
-                p.move(to: CGPoint(x: 16.5, y: 10))
-                p.addCurve(to: CGPoint(x: 10, y: 3.5), control1: CGPoint(x: 16.5, y: 6.41), control2: CGPoint(x: 13.59, y: 3.5))
-                p.addCurve(to: CGPoint(x: 3.5, y: 10), control1: CGPoint(x: 6.41, y: 3.5), control2: CGPoint(x: 3.5, y: 6.41))
-                p.addCurve(to: CGPoint(x: 10, y: 16.5), control1: CGPoint(x: 3.5, y: 13.59), control2: CGPoint(x: 6.41, y: 16.5))
-                p.addCurve(to: CGPoint(x: 16.5, y: 10), control1: CGPoint(x: 13.59, y: 16.5), control2: CGPoint(x: 16.5, y: 13.59))
-                p.closeSubpath()
-                p.move(to: CGPoint(x: 14.5, y: 14.6))
-                p.addLine(to: CGPoint(x: 21, y: 21))
-                p.move(to: CGPoint(x: 7.2, y: 10))
-                p.addLine(to: CGPoint(x: 12.8, y: 10))
-                p.move(to: CGPoint(x: 10, y: 7.2))
-                p.addLine(to: CGPoint(x: 10, y: 12.8))
+                return Kind.focus.path
             case .music:
                 p.move(to: CGPoint(x: 9, y: 17))
                 p.addLine(to: CGPoint(x: 9, y: 5))
@@ -398,7 +387,7 @@ struct TimelineGlyph: View {
         }
     }
 
-    private static let paths = Dictionary(uniqueKeysWithValues: Kind.allCases.map { ($0, $0.path) })
+    static let paths = Dictionary(uniqueKeysWithValues: Kind.allCases.map { ($0, $0.path) })
     let kind: Kind
     var size: CGFloat = 15
 

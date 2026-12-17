@@ -13,27 +13,39 @@ struct TimelineZoomProfile: Equatable {
     }
 }
 
-private struct TimelineZoomLine: Shape {
-    let profile: TimelineZoomProfile
-    let closed: Bool
+/// Keep the focus, amount and easing legible as one quiet line. An
+/// extremely narrow clip shows just its motion; a long clip keeps the
+/// information near its visible leading edge instead of under the label.
+struct TimelineZoomDiagram {
+    let width: CGFloat
+    let extended: Bool
+    let selected: Bool
 
-    func path(in rect: CGRect) -> Path {
-        let low = rect.height * 0.82, high = rect.height * 0.46
-        let end = rect.width, exit = profile.returns ? min(end * 0.14, 18) : 0
-        let rise = min((end - exit) * profile.rise, end - exit)
-        var path = Path()
-        path.move(to: CGPoint(x: 0, y: low))
-        path.addCurve(to: CGPoint(x: rise, y: high), control1: CGPoint(x: rise * 0.48, y: low),
-                      control2: CGPoint(x: rise * 0.4, y: high))
-        path.addLine(to: CGPoint(x: end - exit, y: high))
+    var showLabel: Bool { width > 42 }
+    var showIcon: Bool { width > 68 }
+    var inset: CGFloat { selected ? 11 : (showIcon ? 9 : 5) }
+    var labelWidth: CGFloat { max(0, min(width - 2 * inset, (extended ? 121 : 57))) }
+
+    func path(in box: CGRect, profile: TimelineZoomProfile) -> CGPath {
+        let path = CGMutablePath()
+        let begin: CGFloat = showLabel ? inset + labelWidth + 8 : min(5, width * 0.18)
+        let span = min(width - begin - (showLabel ? 12 : begin), 316)
+        guard span >= (showLabel ? 24 : 5) else { return path }
+        let start = box.minX + begin
+        let low = box.minY + box.height * 0.69
+        let high = box.minY + box.height * 0.31
+        let end = start + span
+        let exit = profile.returns ? min(23, span * 0.32) : 0
+        let ramp = min(span - exit, max(min(span * 0.28, 16), (span - exit) * profile.rise))
+        path.move(to: .init(x: start, y: low))
+        path.addCurve(to: .init(x: start + ramp, y: high),
+                      control1: .init(x: start + ramp * 0.60, y: low),
+                      control2: .init(x: start + ramp * 0.40, y: high))
+        path.addLine(to: .init(x: end - exit, y: high))
         if exit > 0 {
-            path.addCurve(to: CGPoint(x: end, y: low), control1: CGPoint(x: end - exit * 0.4, y: high),
-                          control2: CGPoint(x: end - exit * 0.55, y: low))
-        }
-        if closed {
-            path.addLine(to: CGPoint(x: end, y: rect.height))
-            path.addLine(to: CGPoint(x: 0, y: rect.height))
-            path.closeSubpath()
+            path.addCurve(to: .init(x: end, y: low),
+                          control1: .init(x: end - exit * 0.40, y: high),
+                          control2: .init(x: end - exit * 0.60, y: low))
         }
         return path
     }
@@ -42,29 +54,34 @@ private struct TimelineZoomLine: Shape {
 struct TimelineZoomMark: View {
     let profile: TimelineZoomProfile
     let label: String
+    let extended: Bool
     let width: CGFloat
     let leading: CGFloat
     let emphasis: EditorTimelineClipEmphasis
 
     var body: some View {
         let hue = EditorTimelineHue.zoom
+        let diagram = TimelineZoomDiagram(width: width, extended: extended,
+                                          selected: emphasis == .selected || emphasis == .editing)
         ZStack(alignment: .leading) {
-            TimelineZoomLine(profile: profile, closed: true).fill(hue.solid.opacity(0.10))
-            TimelineZoomLine(profile: profile, closed: false).stroke(hue.solid.opacity(0.42), lineWidth: 1.25)
-            if width > 42 {
+            Canvas { context, size in
+                let path = diagram.path(in: CGRect(origin: .zero, size: size), profile: profile)
+                context.stroke(Path(path), with: .color(hue.solid.opacity(0.62)),
+                               style: .init(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+            }
+            if diagram.showLabel {
                 HStack(spacing: 4) {
-                    if width > 82 { TimelineGlyph(kind: .zoom, size: 12) }
+                    if diagram.showIcon { TimelineGlyph(kind: .zoom, size: 12) }
                     Text(label).lineLimit(1)
                 }
                 .font(.appUI(size: 11.5, weight: .semibold))
                 .foregroundStyle(hue.clipInk)
-                .padding(.horizontal, 4)
-                .background(hue.clipFill(emphasis), in: RoundedRectangle(cornerRadius: 4))
-                .padding(.horizontal, emphasis == .idle ? 5 : 8)
-                .frame(maxWidth: width, alignment: .leading)
-                .offset(x: leading)
+                .frame(maxWidth: diagram.labelWidth, alignment: .leading)
+                .padding(.leading, diagram.inset)
             }
         }
+        .frame(width: min(width, 470), alignment: .leading)
+        .offset(x: leading)
         .allowsHitTesting(false)
     }
 }
@@ -92,7 +109,10 @@ struct TimelineMotionMark: View {
                 }
                 .foregroundStyle(hue.clipInk)
                 .padding(.horizontal, 5)
-                .background(hue.clipFill(emphasis), in: RoundedRectangle(cornerRadius: 4))
+                .background {
+                    RoundedRectangle(cornerRadius: 4).fill(EditorTheme.panelRaised)
+                        .overlay { RoundedRectangle(cornerRadius: 4).fill(hue.clipFill(emphasis)) }
+                }
                 .frame(maxWidth: visible - 30, alignment: .leading)
                 .offset(x: max(labelWindow?.lowerBound ?? 0, emphasis == .idle ? 12 : 16))
             }

@@ -70,8 +70,9 @@ extension EditorTimelineView {
                         if let profile = key.profile {
                             let value = EditorSliderValueFormat.compact(segment.scale, unit: "×", digits: 2)
                             let labelWidth = key.labelWindow.map { $0.upperBound - $0.lowerBound } ?? segmentWidth
-                            let label = segment.target == .overlayVideo && labelWidth > 152 ? value + " · " + originTitle : value
-                            TimelineZoomMark(profile: profile, label: label, width: labelWidth,
+                            let extended = segment.target == .overlayVideo && labelWidth > 152
+                            TimelineZoomMark(profile: profile, label: extended ? value + " · " + originTitle : value,
+                                             extended: extended, width: labelWidth,
                                              leading: key.labelWindow?.lowerBound ?? 0, emphasis: emphasis)
                         }
                     }
@@ -483,6 +484,9 @@ extension EditorTimelineView {
             guard event.window?.identifier?.rawValue
                     == "cn.laogou.dogsc.editor-window" else { return event }
 
+            timelineZoomInputCoalescer.flush()
+            // Install the exact settled hit areas before the next edit.
+            (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection(flush: true)
             if event.type == .keyDown, event.targetsPresentedContent {
                 return event
             }
@@ -1319,15 +1323,14 @@ extension EditorTimelineView {
         }
     }
 
-    /// TLZ-001/PRE-005: resize the native document and move its clip view in
-    /// the same wheel event. Waiting for a later SwiftUI layout pass exposed
-    /// one frame at the new width with the old offset, so a continuous wheel
-    /// gesture visibly alternated between two positions.
+    /// TLZ-001/PRE-005: update scale and offset simultaneously. A frame at
+    /// the new width with the old origin moves the frame beneath the pointer.
     func zoomTimeline(to requestedZoom: Double, pointerViewportX: CGFloat?, leadingFraction: CGFloat? = nil) {
         let newZoom = EditorTimelineZoomPolicy.clamped(requestedZoom)
         guard newZoom != timelineZoom else { return }
         guard let scrollView = timelineScrollView else {
             timelineZoom = newZoom
+            settledZoom = newZoom
             scheduleTimelineZoomPersistence()
             return
         }
@@ -1336,7 +1339,7 @@ extension EditorTimelineView {
                                ?? timelineContentWidth, viewportWidth)
         // The same media span drives fit, zoom, ruler, playhead and overview.
         let targetContentWidth = viewportWidth * CGFloat(newZoom)
-        let currentOffset = scrollView.documentVisibleRect.origin.x
+        let currentOffset = scrollView.timelineDocumentRect.minX
         let resolvedViewportX = pointerViewportX.map { min(max($0 - TimelineAxis.inset, 0), viewportWidth) }
             ?? fallbackTimelineZoomViewportX(
                 contentWidth: currentWidth,
@@ -1356,36 +1359,44 @@ extension EditorTimelineView {
             targetOffset + viewportWidth + TimelineAxis.inset, targetContentWidth
         )
 
-        // Publish the matching viewport on the same coalesced display tick.
-        // Each lane lays out only its buffered items at the new time scale.
+        // During a continuous gesture the native document remains the source
+        // of truth for pointer, playhead and overview geometry. The editing
+        // tree only needs a new layout when the gesture comes to rest.
+        let document = scrollView.documentView as? NativeTimelineDocument
+        let shouldProject = document != nil && !isLayoutTransitioning && !hasTransientTimelineGesture
+            && !timelineMediaDragActive && !isRestoreCutMode && !showsCameraSyncTimeline
+            && !motionGroupFolded && timelineDuration > 0 && !primaryDisplaySegments.isEmpty
+        if shouldProject, let document {
+            document.startProjection(scene: scaleScene(width: currentWidth)) { width, visible in
+                commitTimelineScale(width: width, visible: visible)
+            }
+        } else {
+            document?.endProjection()
+        }
+        timelineZoom = newZoom
+        if !shouldProject { commitTimelineScale(width: targetContentWidth, visible: targetVisibleRange) }
+
+        document?.setViewport(width: targetContentWidth, offset: targetOffset)
+    }
+
+    private func commitTimelineScale(width: CGFloat, visible: ClosedRange<CGFloat>) {
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            timelineZoom = newZoom
-            timelineContentWidth = targetContentWidth
-            timelineVisibleDocumentRange = targetVisibleRange
+            settledZoom = timelineZoom
+            timelineContentWidth = width
+            timelineVisibleDocumentRange = visible
         }
         scheduleTimelineZoomPersistence()
-
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0
-            context.allowsImplicitAnimation = false
-            if let view = scrollView.documentView {
-                view.setFrameSize(NSSize(width: TimelineAxis.documentWidth(targetContentWidth), height: view.frame.height))
-            }
-            let currentY = scrollView.documentVisibleRect.origin.y
-            scrollView.contentView.scroll(to: NSPoint(x: targetOffset, y: currentY))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-        }
     }
 
     /// Timeline scale is workspace layout. Persist after the interaction has
     /// gone quiet instead of writing UserDefaults on every trackpad sample.
     func scheduleTimelineZoomPersistence() {
-        timelineZoomPersistenceTask?.cancel()
+        zoomControl.persistence?.cancel()
         let value = timelineZoom
         let project = editorStore.project
-        timelineZoomPersistenceTask = Task { @MainActor in
+        zoomControl.persistence = Task { @MainActor in
             do {
                 try await Task.sleep(for: .milliseconds(300))
             } catch {
@@ -1393,13 +1404,13 @@ extension EditorTimelineView {
             }
             guard !Task.isCancelled else { return }
             AppPreferences.rememberTimelineZoom(value, for: project)
-            timelineZoomPersistenceTask = nil
+            zoomControl.persistence = nil
         }
     }
 
     func persistTimelineZoomImmediately() {
-        timelineZoomPersistenceTask?.cancel()
-        timelineZoomPersistenceTask = nil
+        zoomControl.persistence?.cancel()
+        zoomControl.persistence = nil
         AppPreferences.rememberTimelineZoom(
             timelineZoom,
             for: editorStore.project

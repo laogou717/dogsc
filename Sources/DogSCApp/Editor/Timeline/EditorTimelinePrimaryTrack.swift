@@ -141,8 +141,8 @@ extension EditorTimelineView {
     /// per clip on every body pass, so the cost grew with the number of clips —
     /// which is why importing a second recording made dragging and zooming the
     /// timeline visibly worse.
-    func primarySegmentNameChip(index: Int, segment: ResolvedRecordingSegment,
-                                segmentsCount: Int, sourceOrdinal: Int?) -> some View {
+    func primaryTitle(index: Int, segment: ResolvedRecordingSegment,
+                      segmentsCount: Int, sourceOrdinal: Int?) -> (String, Color?) {
         let project = editorStore.previewProject
         let color = segment.media == nil ? RecordingSourcePresentation.color(segment.sourceID, in: project) : nil
         let title = segment.media?.name ?? (color == nil
@@ -150,6 +150,13 @@ extension EditorTimelineView {
             : String(format: appLocalized("%@ · 第 %ld 段"),
                      RecordingSourcePresentation.name(segment.sourceID, in: project),
                      Int64(sourceOrdinal ?? (index + 1))))
+        return (title, color)
+    }
+
+    func primarySegmentNameChip(index: Int, segment: ResolvedRecordingSegment,
+                                segmentsCount: Int, sourceOrdinal: Int?) -> some View {
+        let (title, color) = primaryTitle(index: index, segment: segment,
+                                          segmentsCount: segmentsCount, sourceOrdinal: sourceOrdinal)
         return HStack(spacing: 5) {
             if segment.media?.stillRole == .freeze {
                 AppLineIcon(kind: .freezeFrame, size: 11)

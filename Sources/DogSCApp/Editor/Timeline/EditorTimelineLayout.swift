@@ -149,12 +149,11 @@ extension EditorTimelineView {
         .foregroundStyle(EditorTheme.secondaryText)
     }
 
-    func timelineControls() -> some View {
+    private func zoomControls() -> some View {
         let maximumTimelineZoom = EditorTimelineZoomPolicy.maximum
         let zoomSliderPosition = Binding<Double>(
             get: {
-                let clampedZoom = min(max(timelineZoom, 1), maximumTimelineZoom)
-                return log(clampedZoom) / log(maximumTimelineZoom)
+                zoomControl.slider.fraction
             },
             set: { position in
                 let clampedPosition = min(max(position, 0), 1)
@@ -164,6 +163,49 @@ extension EditorTimelineView {
             }
         )
 
+        return HStack(spacing: 4) {
+            timelineBarButton("适应", icon: .fit, isOn: false) {
+                timelineZoomInputCoalescer.cancel()
+                zoomTimeline(to: 1, pointerViewportX: nil)
+            }
+            .disabled(settledZoom <= 1.01)
+            .help("适应窗口：显示完整时间线")
+            .accessibilityLabel("显示完整时间线")
+            .accessibilityIdentifier("editor.timeline.zoom-to-fit")
+
+            timelineCapsule {
+                Button { enqueueTimelineZoom(scaleBy: 1 / 1.5) } label: {
+                    TimelineGlyph(kind: .minus, size: 14).frame(width: 28, height: 28)
+                }
+                .buttonStyle(EditorTimelineControlButtonStyle())
+                .foregroundStyle(EditorTheme.secondaryText)
+                .disabled(settledZoom <= EditorTimelineZoomPolicy.minimum)
+                .help(settledZoom <= EditorTimelineZoomPolicy.minimum
+                    ? appLocalized("已显示完整时间线")
+                    : appLocalized("缩小时间线，显示更多内容"))
+                .accessibilityLabel("缩小时间线")
+                EditorSlider(value: zoomSliderPosition, range: 0...1, showsFloatingValue: false, livePosition: zoomControl.slider, onEditingChanged: { editing in
+                    if editing { timelineZoomInputCoalescer.cancel() }
+                })
+                    .frame(width: layout.compactTimelineControls ? 64 : 96)
+                    .help("向左显示更多内容，向右放大查看细节")
+                    .accessibilityLabel("时间线缩放")
+                    .accessibilityValue("\(Int((settledZoom * 100).rounded()))%")
+                Button { enqueueTimelineZoom(scaleBy: 1.5) } label: {
+                    TimelineGlyph(kind: .plus, size: 14).frame(width: 28, height: 28)
+                }
+                .buttonStyle(EditorTimelineControlButtonStyle())
+                .foregroundStyle(EditorTheme.secondaryText)
+                .disabled(settledZoom >= maximumTimelineZoom)
+                .help(settledZoom >= maximumTimelineZoom
+                    ? appLocalized("已达到最大缩放")
+                    : appLocalized("放大时间线，精确查看片段"))
+                .accessibilityLabel("放大时间线")
+            }
+        }
+    }
+
+    func timelineControls() -> some View {
         return HStack(spacing: 4) {
             timelineToolPicker
             controlDivider
@@ -218,44 +260,7 @@ extension EditorTimelineView {
                 .accessibilityIdentifier("editor.timeline.hover-preview-toggle")
 
                 controlDivider
-                timelineBarButton("适应", icon: .fit, isOn: false) {
-                    timelineZoomInputCoalescer.cancel()
-                    zoomTimeline(to: 1, pointerViewportX: nil)
-                }
-                .disabled(timelineZoom <= 1.01)
-                .help("适应窗口：显示完整时间线")
-                .accessibilityLabel("显示完整时间线")
-                .accessibilityIdentifier("editor.timeline.zoom-to-fit")
-
-                timelineCapsule {
-                    Button { enqueueTimelineZoom(scaleBy: 1 / 1.5) } label: {
-                        TimelineGlyph(kind: .minus, size: 14).frame(width: 28, height: 28)
-                    }
-                    .buttonStyle(EditorTimelineControlButtonStyle())
-                    .foregroundStyle(EditorTheme.secondaryText)
-                    .disabled(timelineZoom <= EditorTimelineZoomPolicy.minimum)
-                    .help(timelineZoom <= EditorTimelineZoomPolicy.minimum
-                        ? appLocalized("已显示完整时间线")
-                        : appLocalized("缩小时间线，显示更多内容"))
-                    .accessibilityLabel("缩小时间线")
-                    EditorSlider(value: zoomSliderPosition, range: 0...1, showsFloatingValue: false, onEditingChanged: { editing in
-                        if editing { timelineZoomInputCoalescer.cancel() }
-                    })
-                        .frame(width: layout.compactTimelineControls ? 64 : 96)
-                        .help("向左显示更多内容，向右放大查看细节")
-                        .accessibilityLabel("时间线缩放")
-                        .accessibilityValue("\(Int((timelineZoom * 100).rounded()))%")
-                    Button { enqueueTimelineZoom(scaleBy: 1.5) } label: {
-                        TimelineGlyph(kind: .plus, size: 14).frame(width: 28, height: 28)
-                    }
-                    .buttonStyle(EditorTimelineControlButtonStyle())
-                    .foregroundStyle(EditorTheme.secondaryText)
-                    .disabled(timelineZoom >= maximumTimelineZoom)
-                    .help(timelineZoom >= maximumTimelineZoom
-                        ? appLocalized("已达到最大缩放")
-                        : appLocalized("放大时间线，精确查看片段"))
-                    .accessibilityLabel("放大时间线")
-                }
+                EditorTimelineLaneContent { zoomControls() }
                 Button { EditorMenuBridge.shared.shortcutCheatsheetRequest.send() } label: {
                     AppLineIcon(kind: .keyboard, size: 17)
                         .frame(width: 28, height: 28).contentShape(Rectangle())
@@ -720,6 +725,10 @@ extension EditorTimelineView {
     }
 
     func updateTimelineVisibleDocumentRange(from scrollView: NSScrollView) {
+        if let document = scrollView.documentView as? NativeTimelineDocument, document.isProjecting {
+            document.presentProjection()
+            return
+        }
         let visible = scrollView.timelineVisibleMediaRect
         let width = max(timelineContentWidth, 1)
         let lower = min(max(visible.minX, 0), width)

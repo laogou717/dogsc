@@ -1565,7 +1565,8 @@ private struct OverlayCellLabel: View {
                     .padding(.vertical, audio ? 1 : 0)
                     .background {
                         if audio {
-                            RoundedRectangle(cornerRadius: 4).fill(hue.clipFill(key.emphasis).opacity(0.98))
+                            RoundedRectangle(cornerRadius: 4).fill(EditorTheme.panelRaised)
+                                .overlay { RoundedRectangle(cornerRadius: 4).fill(hue.clipFill(key.emphasis)) }
                         }
                     }
                     .padding(.leading, key.source != nil && !audio ? 1 : 7)
@@ -1702,35 +1703,42 @@ struct TimelineAudioClipWaveform: View, Equatable {
         return (lower..<upper, min(1, (length - sourceStart) / sourceDuration))
     }
 
+    /// Use the same peaks and source window in the live and settled timelines.
+    nonisolated func bars(in size: CGSize, data: EditorTimelineWaveformData) -> Path {
+        guard let window = sampleWindow(in: data) else { return Path() }
+        let startIdx = window.indices.lowerBound, endIdx = window.indices.upperBound
+        let span = window.indices.count
+        let width = size.width * window.fraction
+        let bars = min(span, max(Int(width / 3), 1), 1200)
+        let step = width / CGFloat(bars)
+        let barWidth = max(step - 1, 1)
+        var path = Path()
+        for bar in 0..<bars {
+            let lower = startIdx + bar * span / bars
+            let upper = min(max(startIdx + (bar + 1) * span / bars, lower + 1), endIdx)
+            var peak = 0.0
+            for idx in lower..<upper {
+                let v = data.samples[idx]
+                if v > peak { peak = v }
+            }
+            let height = max(size.height * CGFloat(min(peak, 1)), 1)
+            path.addRoundedRect(
+                in: CGRect(
+                    x: CGFloat(bar) * step,
+                    y: (size.height - height) / 2,
+                    width: barWidth,
+                    height: height
+                ),
+                cornerSize: CGSize(width: 0.5, height: 0.5)
+            )
+        }
+        return path
+    }
+
     var body: some View {
         Canvas(rendersAsynchronously: true) { context, size in
-            guard let data, let window = sampleWindow(in: data) else { return }
-            let startIdx = window.indices.lowerBound, endIdx = window.indices.upperBound
-            let span = window.indices.count
-            let width = size.width * window.fraction
-            let bars = min(span, max(Int(width / 3), 1), 1200)
-            let step = width / CGFloat(bars)
-            let barWidth = max(step - 1, 1)
-            var path = Path()
-            for bar in 0..<bars {
-                let lower = startIdx + bar * span / bars
-                let upper = min(max(startIdx + (bar + 1) * span / bars, lower + 1), endIdx)
-                var peak = 0.0
-                for idx in lower..<upper {
-                    let v = data.samples[idx]
-                    if v > peak { peak = v }
-                }
-                let height = max(size.height * CGFloat(min(peak, 1)), 1)
-                path.addRoundedRect(
-                    in: CGRect(
-                        x: CGFloat(bar) * step,
-                        y: (size.height - height) / 2,
-                        width: barWidth,
-                        height: height
-                    ),
-                    cornerSize: CGSize(width: 0.5, height: 0.5)
-                )
-            }
+            guard let data else { return }
+            let path = bars(in: size, data: data)
             context.fill(path, with: .color(ink))
         }
         .task(id: input.version) {
@@ -1747,6 +1755,10 @@ actor TimelineAudioWaveformCache {
     private var entries: [EditorMediaFileVersion: EditorTimelineWaveformData] = [:]
     private var loading: [EditorMediaFileVersion: Task<EditorTimelineWaveformData?, Never>] = [:]
     private var insertionOrder: [EditorMediaFileVersion] = []
+
+    /// Copy-on-write snapshot for a live zoom. Never start an audio read
+    /// from pointer movement, even if the user uncovers a new file.
+    func cached() -> [EditorMediaFileVersion: EditorTimelineWaveformData] { entries }
 
     func waveform(for input: EditorMediaInput) async -> EditorTimelineWaveformData? {
         let key = input.version

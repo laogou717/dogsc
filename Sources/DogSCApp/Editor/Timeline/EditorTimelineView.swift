@@ -724,8 +724,12 @@ struct EditorTimelineView: View {
     @Environment(\.editorIsActive) var editorIsActive
     @State private var lastHeightReportLayout: EditorWorkspaceLayout?
     @State var derivedPresentationCache: EditorTimelineDerivedPresentationCache
-    @State var timelineZoom: Double
-    @State var timelineZoomPersistenceTask: Task<Void, Never>?
+    @State var zoomControl: TimelineScaleControl
+    @State var settledZoom: Double
+    var timelineZoom: Double {
+        get { zoomControl.level }
+        nonmutating set { zoomControl.level = newValue }
+    }
     @State var timelineContentWidth: CGFloat = 1
     @State var timelineScrollView: NSScrollView?
     @State var timelineVisibleDocumentRange: ClosedRange<CGFloat> = 0...1
@@ -919,10 +923,9 @@ struct EditorTimelineView: View {
         self.canRedo = canRedo
         self.clipClipboard = clipClipboard
         self.onError = onError
-        _timelineZoom = State(
-            initialValue: AppPreferences.timelineZoom(for: editorStore.project)
-        )
-        _timelineZoomPersistenceTask = State(initialValue: nil)
+        let zoom = AppPreferences.timelineZoom(for: editorStore.project)
+        _zoomControl = State(initialValue: TimelineScaleControl(zoom))
+        _settledZoom = State(initialValue: zoom)
         _derivedPresentationCache = State(
             initialValue: EditorTimelineDerivedPresentationCache()
         )
@@ -1121,7 +1124,7 @@ struct EditorTimelineView: View {
                 .frame(height: timelineDividerHeight, alignment: .center)
             GeometryReader { geometry in
                 let viewportWidth = max(geometry.size.width - presentedLabelWidth, 1)
-                let contentWidth = TimelineAxis.mediaWidth(viewportWidth) * CGFloat(timelineZoom)
+                let contentWidth = TimelineAxis.mediaWidth(viewportWidth) * CGFloat(settledZoom)
                 // Freeze timeline canvas width during animated window zoom /
                 // workspace reflow so 50+ subtitles and clips don't re-layout
                 // on every intermediate animation tick. Pointer input uses that
@@ -1199,6 +1202,9 @@ struct EditorTimelineView: View {
                 }
                 }
                 .onAppear { timelineContentWidth = contentWidth }
+                .onChange(of: viewportWidth) { _, _ in
+                    (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection()
+                }
                 .onChange(of: contentWidth) { _, newValue in
                     guard !isLayoutTransitioning, abs(timelineContentWidth - newValue) > 0.5 else { return }
                     timelineContentWidth = newValue
@@ -1212,7 +1218,7 @@ struct EditorTimelineView: View {
             .frame(height: timelineViewportHeight)
             .background(EditorTheme.chrome(0.018))
             HStack(spacing: 0) {
-                timelineOverviewReadout.frame(width: presentedLabelWidth)
+                EditorTimelineLaneContent { timelineOverviewReadout }.frame(width: presentedLabelWidth)
                 NativeTimelineOverviewView(
                     scrollView: timelineScrollView,
                     playbackController: playbackController,
@@ -1223,7 +1229,7 @@ struct EditorTimelineView: View {
                     resize: resizeTimelineOverview
                 )
                 .accessibilityLabel("时间线总览")
-                .accessibilityValue(String(format: appLocalized("当前缩放 %@ 倍"), String(format: "%.1f", timelineZoom)))
+                .accessibilityValue(String(format: appLocalized("当前缩放 %@ 倍"), String(format: "%.1f", settledZoom)))
                 .help(appLocalized("拖动中间平移，拖动两端缩放，双击全览，按住 ⌥ 拖动定位播放头"))
             }
             .frame(height: timelineOverviewHeight)
@@ -1247,6 +1253,7 @@ struct EditorTimelineView: View {
         // The parent freezes the preview raster during workspace reflow; the
         // timeline may animate its layout without issuing intermediate renders.
         .onChange(of: editorStore.timelineRevision) { _, _ in
+            (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection()
             // A ripple edit can remove the SwiftUI view that owned the current
             // mouse sequence before `onEnded` arrives. End every local gesture
             // together with the structural timeline change; otherwise a dead
@@ -1387,6 +1394,7 @@ struct EditorTimelineView: View {
             multiSelection = []
             selectedCameraSyncAnchorID = nil
             UserDefaults.standard.set(usesWaveformClips, forKey: "cn.laogou.dogsc.editor.waveform-clips")
+            (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection()
             persistTimelineZoomImmediately()
             cancelActiveTimelineGesture()
             endPrimarySegmentDrag()

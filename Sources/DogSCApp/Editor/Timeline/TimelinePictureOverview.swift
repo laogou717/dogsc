@@ -48,21 +48,25 @@ struct TimelinePictureOverview {
         let x: CGFloat = segments[range.lowerBound].outputStart * scale
         let end: CGFloat = segments[range.upperBound - 1].outputEnd * scale
         guard x.isFinite, end.isFinite, end > x else { return }
-        // A document-anchored sampling grid keeps the same pictures under
-        // the pointer as the buffered viewport advances. Do one linear pass.
-        let pitch: CGFloat = 96
+        // Pick in media time, then convert to points. At a cut, computing
+        // a midpoint in points can round to different sides of the boundary
+        // during a fractional zoom, changing the picture on every frame.
+        let pitch = pow(2.0, (log2(96.0 / Double(scale))).rounded())
+        let limit = segments[range.upperBound - 1].outputEnd
         var tiles: [Tile] = []
-        var start = x
+        var start = segments[range.lowerBound].outputStart
         var index = range.lowerBound
-        while start < end {
-            var stop = min(end, (floor(start / pitch) + 1) * pitch)
-            // Avoid a minuscule first tile when a band starts just before
-            // the next grid line. Neighbouring samples must have distinct IDs.
-            if stop - start < pitch / 3 { stop = min(stop + pitch, end) }
-            if stop <= start || end - stop < pitch / 3 { stop = end }
+        while start < limit {
+            var stop = min(limit, (floor(start / pitch) + 1) * pitch)
+            // Merge a short first or last sample into its neighbour. This
+            // also keeps the selected clip identities unique inside a band.
+            if stop - start < pitch / 3 { stop = min(stop + pitch, limit) }
+            if stop <= start || limit - stop < pitch / 3 { stop = limit }
             let middle = (start + stop) * 0.5
-            while index + 1 < range.upperBound && segments[index].outputEnd * scale <= middle { index += 1 }
-            tiles.append(Tile(index: index, start: start - x, width: stop - start))
+            while index + 1 < range.upperBound && segments[index].outputEnd <= middle { index += 1 }
+            let left = CGFloat(start) * scale - x
+            let right = CGFloat(stop) * scale - x
+            tiles.append(Tile(index: index, start: left, width: right - left))
             start = stop
         }
         for index in range { compact.insert(segments[index].id) }

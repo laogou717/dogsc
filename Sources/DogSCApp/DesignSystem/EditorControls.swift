@@ -11,6 +11,7 @@ struct EditorSlider: View {
     var formatValue: ((Double) -> String)? = nil
     var showsFloatingValue = true
     var scale: EditorSliderScale = .linear
+    var livePosition: EditorSliderPosition? = nil
     var onEditingChanged: (Bool) -> Void = { _ in }
 
     @Environment(\.isEnabled) private var isEnabled
@@ -36,15 +37,20 @@ struct EditorSlider: View {
                 // The rail spans the full column so its ends line up with the
                 // title and readout above; the thumb travels inside it.
                 ZStack(alignment: .leading) {
-                    Capsule().fill(EditorTheme.sliderRail).frame(height: 3)
-                    Capsule().fill(EditorTheme.sliderInk)
-                        .frame(width: max(center, 3), height: 3)
-                    Circle().fill(EditorTheme.sliderThumb)
-                        .overlay { Circle().strokeBorder(EditorTheme.chrome(isFocused || engaged ? 0.28 : 0.12), lineWidth: 0.5) }
-                        .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
-                        .frame(width: 14, height: 14)
-                        .scaleEffect(isDragging ? 1.12 : 1)
-                        .offset(x: center - 7)
+                    if let livePosition {
+                        EditorLiveSliderTrack(position: livePosition, engaged: isFocused || engaged, dragging: isDragging)
+                            .allowsHitTesting(false)
+                    } else {
+                        Capsule().fill(EditorTheme.sliderRail).frame(height: 3)
+                        Capsule().fill(EditorTheme.sliderInk)
+                            .frame(width: max(center, 3), height: 3)
+                        Circle().fill(EditorTheme.sliderThumb)
+                            .overlay { Circle().strokeBorder(EditorTheme.chrome(isFocused || engaged ? 0.28 : 0.12), lineWidth: 0.5) }
+                            .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
+                            .frame(width: 14, height: 14)
+                            .scaleEffect(isDragging ? 1.12 : 1)
+                            .offset(x: center - 7)
+                    }
                 }
                 .frame(height: 28)
                 .animation(SpringMotion.micro, value: engaged)
@@ -55,7 +61,7 @@ struct EditorSlider: View {
                         guard isEnabled else { return }
                         if !isDragging {
                             isDragging = true
-                            if abs(drag.startLocation.x - center) <= 12 { dragStartValue = value }
+                            if abs(drag.startLocation.x - (inset + fraction * travel)) <= 12 { dragStartValue = value }
                             onEditingChanged(true)
                         }
                         let proposed: Double

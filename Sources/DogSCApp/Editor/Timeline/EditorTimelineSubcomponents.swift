@@ -171,7 +171,13 @@ struct InsertedMediaFrame: View {
             } else {
                 result = await cache.frame(path: path, time: time)
             }
-            if !Task.isCancelled { source = input.version; image = result }
+            if !Task.isCancelled {
+                source = input.version
+                image = result
+                if let result {
+                    TimelineInsertedPictures.shared.store(result, version: input.version, media: media, time: time)
+                }
+            }
         }
     }
 }

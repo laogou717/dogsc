@@ -11,17 +11,28 @@ enum TimelineAxis {
 }
 
 extension NSScrollView {
+    /// The displayed rectangle while a zoom is in flight. Keep AppKit's
+    /// layout stable until the gesture settles. Resizing the NSView hierarchy
+    /// per display frame recomputes drag regions for the whole editor window.
+    var timelineDocumentRect: CGRect {
+        var result = documentVisibleRect
+        if let offset = (documentView as? NativeTimelineDocument)?.projectedOffset {
+            result.origin.x = offset
+        }
+        return result
+    }
+
     /// May start at -12 at the first frame. Keep that offset for pointer math.
     var timelineVisibleMediaRect: CGRect {
         let inset = (documentView as? NativeTimelineDocument)?.mediaInset ?? 0
-        return documentVisibleRect.offsetBy(dx: -inset, dy: 0)
+        return timelineDocumentRect.offsetBy(dx: -inset, dy: 0)
     }
 
     /// The overview spans the distance between the two resting playhead
     /// positions. At fit it covers exactly the full edit, including at 4096×.
     var timelineOverviewRect: CGRect {
         let inset = (documentView as? NativeTimelineDocument)?.mediaInset ?? 0
-        var visible = documentVisibleRect
+        var visible = timelineDocumentRect
         visible.size.width = max(1, visible.width - 2 * inset)
         return visible
     }
@@ -33,7 +44,14 @@ final class NativeTimelineDocument: NSView {
     override var isFlipped: Bool { true }
     let host: NSView
     let mediaInset: CGFloat
-    var mediaWidth: CGFloat { max(1, bounds.width - 2 * mediaInset) }
+    static let projectionChanged = Notification.Name("DogSCTimelineProjectionChanged")
+    private var target: (width: CGFloat, offset: CGFloat)?
+    fileprivate var projectedOffset: CGFloat? { target?.offset }
+    private var projection: TimelineScaleProjection?
+    private var settleTask: Task<Void, Never>?
+    private var commit: ((CGFloat, ClosedRange<CGFloat>) -> Void)?
+    var isProjecting: Bool { projection != nil }
+    var mediaWidth: CGFloat { target?.width ?? max(1, bounds.width - 2 * mediaInset) }
 
     init(host: NSView, size: CGSize, mediaInset: CGFloat = 0) {
         self.host = host
@@ -46,9 +64,88 @@ final class NativeTimelineDocument: NSView {
 
     required init?(coder: NSCoder) { nil }
 
+    func startProjection(scene: @autoclosure () -> TimelineScaleScene,
+                         commit: @escaping (CGFloat, ClosedRange<CGFloat>) -> Void) {
+        if projection == nil {
+            let view = TimelineScaleProjection(scene: scene())
+            addSubview(view)
+            projection = view
+            host.alphaValue = 0
+            self.commit = commit
+        }
+        settleTask?.cancel()
+        settleTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(115)) } catch { return }
+            self?.endProjection()
+        }
+    }
+
+    /// Keep the projected origin and scale in one transaction for the filmstrip,
+    /// playhead, hover pointer and overview. Decouple the viewport from the
+    /// document, which can span millions of points at maximum zoom.
+    func setViewport(width: CGFloat, offset: CGFloat) {
+        if isProjecting {
+            target = (width, offset)
+            presentProjection()
+            NotificationCenter.default.post(name: Self.projectionChanged, object: self)
+        } else {
+            install(width: width, offset: offset)
+        }
+    }
+
+    func presentProjection() {
+        guard let projection, let target, let scroll = enclosingScrollView else { return }
+        projection.update(viewport: scroll.documentVisibleRect, mediaWidth: target.width,
+                          origin: mediaInset - target.offset)
+    }
+
+    private func install(width: CGFloat, offset: CGFloat) {
+        let size = CGSize(width: width + 2 * mediaInset, height: bounds.height)
+        if frame.size != size { setFrameSize(size) }
+        guard let scroll = enclosingScrollView else { return }
+        let clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: offset, y: clip.bounds.minY))
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    func endProjection(flush: Bool = false, discard: Bool = false) {
+        guard let projection else { return }
+        let visible = enclosingScrollView?.timelineVisibleMediaRect ?? bounds
+        let lower = min(max(visible.minX, 0), mediaWidth)
+        let upper = min(max(visible.maxX, lower), mediaWidth)
+        let destination = target
+        settleTask?.cancel()
+        settleTask = nil
+        self.projection = nil
+        target = nil
+        if !discard, let destination {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                context.allowsImplicitAnimation = false
+                commit?(destination.width, lower...upper)
+                install(width: destination.width, offset: destination.offset)
+                if flush { window?.contentView?.layoutSubtreeIfNeeded() }
+                // A gesture can finish back at precisely the initial width,
+                // with no bounds notification to reset the native readouts.
+                NotificationCenter.default.post(name: Self.projectionChanged, object: self)
+            }
+        }
+        commit = nil
+        host.alphaValue = 1
+        projection.removeFromSuperview()
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        if host.frame != bounds { host.frame = bounds }
+        if !isProjecting, host.frame != bounds { host.frame = bounds }
+    }
+}
+
+private final class TimelineViewportScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        // A wheel event that reaches AppKit is a pan, not a zoom.
+        (documentView as? NativeTimelineDocument)?.endProjection()
+        super.scrollWheel(with: event)
     }
 }
 
@@ -149,13 +246,14 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
                   outputTime.isFinite,
                   duration.isFinite,
                   duration > 0 else { return }
+            (scrollView.documentView as? NativeTimelineDocument)?.endProjection()
             let clipView = scrollView.contentView
             let viewportWidth = max(clipView.bounds.width, 1)
             let documentWidth = max(
                 scrollView.documentView?.bounds.width ?? viewportWidth,
                 viewportWidth
             )
-            let mediaWidth = max(mediaContentWidth, 1)
+            let mediaWidth = max((scrollView.documentView as? NativeTimelineDocument)?.mediaWidth ?? mediaContentWidth, 1)
             let progress = min(max(outputTime / duration, 0), 1)
             let inset = (scrollView.documentView as? NativeTimelineDocument)?.mediaInset ?? 0
             let playheadX = inset + mediaWidth * CGFloat(progress)
@@ -177,7 +275,7 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = TimelineViewportScrollView()
         scroll.drawsBackground = false
         scroll.hasHorizontalScroller = false
         scroll.hasVerticalScroller = false
@@ -211,6 +309,7 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
             return
         }
         guard let document = scroll.documentView as? NativeTimelineDocument,
+              !document.isProjecting,
               let host = document.host as? NSHostingView<NativeTimelineHostedContent<Content>> else { return }
         let size = CGSize(width: max(documentWidth, 1), height: max(documentHeight, 1))
         host.rootView = hostedContent(in: context)
@@ -218,6 +317,7 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        (scroll.documentView as? NativeTimelineDocument)?.endProjection(discard: true)
         coordinator.invalidate()
         scroll.documentView = nil
     }

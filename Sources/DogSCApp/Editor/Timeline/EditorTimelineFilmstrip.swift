@@ -28,7 +28,7 @@ struct EditorTimelineFilmstrip: View {
         let coverageTicks: Int64
     }
 
-    private struct Tile {
+    struct Tile {
         let index: Int
         let origin: CGFloat
         let width: CGFloat
@@ -109,12 +109,18 @@ struct EditorTimelineFilmstrip: View {
     }
 
     private func visibleTiles(size: CGSize) -> [Tile] {
+        Self.tiles(size: size, sourceSize: mediaSession.sourceDisplaySize(for: sourceID),
+                   sourceStart: sourceStart, sourceDuration: sourceDuration, visibleRange: visibleRange)
+    }
+
+    static func tiles(size: CGSize, sourceSize: CGSize?, sourceStart: Double, sourceDuration: Double,
+                      visibleRange: ClosedRange<CGFloat>?) -> [Tile] {
         guard size.width.isFinite, size.width > 0, size.height.isFinite, size.height > 0,
               sourceStart.isFinite, sourceDuration.isFinite, sourceDuration > 0
         else { return [] }
         let visibleRange = visibleRange ?? 0...size.width
         guard visibleRange.upperBound > 0, visibleRange.lowerBound < size.width else { return [] }
-        let sourceSize = mediaSession.sourceDisplaySize(for: sourceID) ?? CGSize(width: 1920, height: 1080)
+        let sourceSize = sourceSize ?? CGSize(width: 1920, height: 1080)
         let aspect = sourceSize.width.isFinite && sourceSize.height.isFinite
             && sourceSize.width > 0 && sourceSize.height > 0
             ? sourceSize.width / sourceSize.height : 16.0 / 9.0
@@ -135,7 +141,10 @@ struct EditorTimelineFilmstrip: View {
             let rawTime = sourceStart + sourceDuration * Double((origin + width / 2) / size.width)
             let rawTicks = Int64((rawTime * 600).rounded())
             let snappedTicks = Int64((Double(rawTicks) / Double(gridTicks)).rounded()) * gridTicks
-            let timeValue = min(max(snappedTicks, firstTimeValue), lastTimeValue)
+            // A single representative frame must not jump to the head or
+            // tail of its source as the zoom crosses a sampling threshold.
+            let requestedTicks = size.width <= tileWidth ? rawTicks : snappedTicks
+            let timeValue = min(max(requestedTicks, firstTimeValue), lastTimeValue)
             let time = Double(timeValue) / 600
             let tolerance = max(min(0.25, sourceDuration * Double(width / size.width) / 3,
                 time - sourceStart, sourceStart + sourceDuration - time), 0)

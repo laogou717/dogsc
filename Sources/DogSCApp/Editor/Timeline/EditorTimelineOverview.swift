@@ -181,13 +181,15 @@ final class NativeTimelineOverviewNSView: NSView {
         })
         if let documentView = scrollView.documentView {
             documentView.postsFrameChangedNotifications = true
-            observationTokens.append(NotificationCenter.default.addObserver(
-                forName: NSView.frameDidChangeNotification,
-                object: documentView,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updateLayers() }
-            })
+            for name in [NSView.frameDidChangeNotification, NativeTimelineDocument.projectionChanged] {
+                observationTokens.append(NotificationCenter.default.addObserver(
+                    forName: name,
+                    object: documentView,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.updateLayers() }
+                })
+            }
         }
     }
 
@@ -235,7 +237,7 @@ final class NativeTimelineOverviewNSView: NSView {
         let h = min(15, bounds.height)
         let track = CGRect(x: 0, y: ((bounds.height - h) / 2).rounded(), width: max(bounds.width, 1), height: h)
         let documentWidth = max(trackedScrollView?.documentView?.bounds.width ?? 1, 1)
-        let mediaWidth = max(contentWidth ?? documentWidth, 1)
+        let mediaWidth = max((trackedScrollView?.documentView as? NativeTimelineDocument)?.mediaWidth ?? contentWidth ?? documentWidth, 1)
         let visible = trackedScrollView?.timelineOverviewRect ?? CGRect(x: 0, y: 0, width: mediaWidth, height: h)
         let map = TimelineOverviewGeometry(track: track, visible: visible, mediaWidth: mediaWidth)
         let thumb = map.thumb
@@ -324,7 +326,7 @@ final class NativeTimelineOverviewNSView: NSView {
 
     private func pan(to start: CGFloat) {
         guard let scroll = trackedScrollView else { return }
-        let media = max(contentWidth ?? scroll.documentView?.bounds.width ?? 1, 1)
+        let media = max((scroll.documentView as? NativeTimelineDocument)?.mediaWidth ?? contentWidth ?? scroll.documentView?.bounds.width ?? 1, 1)
         let viewport = scroll.timelineOverviewRect
         let x = min(max(0, start * media), max(0, media - viewport.width))
         scroll.contentView.scroll(to: .init(x: x, y: viewport.minY))
@@ -478,14 +480,10 @@ struct EditorOverviewMarker: Equatable {
 
 extension EditorTimelineView {
     var timelineOverviewReadout: some View {
-        let label = timelineZoom < 1.005 ? appLocalized("全览") :
-            EditorSliderValueFormat.compact(timelineZoom, unit: "×", digits: timelineZoom < 10 ? 2 : 1)
-        return Text(label)
-            .font(.appUI(size: 11, weight: .medium)).monospacedDigit()
-            .lineLimit(1).minimumScaleFactor(0.75)
-            .foregroundStyle(EditorTheme.tertiaryText)
+        TimelineScaleReadout(control: zoomControl)
             .padding(.leading, timelineLabelsCollapsed ? 4 : EditorTimelineLabelMetrics.inset)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityHidden(true)
     }
 
     func resizeTimelineOverview(to span: ClosedRange<CGFloat>, final: Bool) {
@@ -494,5 +492,54 @@ extension EditorTimelineView {
             zoomTimeline(to: zoom, pointerViewportX: nil, leadingFraction: span.lowerBound)
         }
         if final { timelineZoomInputCoalescer.flush() }
+    }
+}
+
+struct TimelineScaleReadout: NSViewRepresentable {
+    let control: TimelineScaleControl
+    @Environment(\.colorScheme) private var scheme
+
+    func makeNSView(context: Context) -> Label { Label() }
+    func updateNSView(_ view: Label, context: Context) {
+        control.readout = view
+        view.setup(scheme)
+        view.show(control.level)
+    }
+
+    final class Label: NSView {
+        private let text = CATextLayer()
+        init() {
+            super.init(frame: .zero)
+            wantsLayer = true
+            text.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            text.fontSize = 11
+            text.alignmentMode = .left
+            layer?.addSublayer(text)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            text.frame = CGRect(x: 0, y: floor(bounds.midY) - 7, width: bounds.width, height: 14)
+            text.contentsScale = window?.backingScaleFactor ?? 2
+            CATransaction.commit()
+        }
+
+        func setup(_ scheme: ColorScheme) {
+            NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+                text.foregroundColor = NSColor(EditorTheme.tertiaryText).cgColor
+            }
+        }
+
+        func show(_ zoom: Double) {
+            let value = zoom < 1.005 ? appLocalized("全览") :
+                EditorSliderValueFormat.compact(zoom, unit: "×", digits: zoom < 10 ? 2 : 1)
+            guard (text.string as? String) != value else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            text.string = value
+            CATransaction.commit()
+        }
     }
 }

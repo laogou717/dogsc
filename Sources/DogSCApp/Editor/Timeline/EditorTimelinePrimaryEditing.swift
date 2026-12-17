@@ -432,7 +432,7 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
         outputDuration: TimeInterval,
         slots: [TimelineWaveformSlot]? = nil,
         sourceSegments: [ResolvedRecordingSegment]? = nil
-    ) -> some View {
+    ) -> EditorTimelineMergedWaveform {
         let segments = sourceSegments ?? primaryDisplaySegments
         let plan = waveformMediaPlan(for: segments)
         return EditorTimelineMergedWaveform(
@@ -446,7 +446,8 @@ var primarySegmentJunctions: [EditorTimelineSegmentJunction] {
             width: width, height: waveformContentHeight,
             outputStart: outputStart, outputDuration: outputDuration,
             expanded: usesWaveformClips, slots: slots,
-            reordering: primaryReorderDraft != nil && !RecorderMotion.reduces)
+            reordering: primaryReorderDraft != nil && !RecorderMotion.reduces,
+            timelineEnvelope: slots == nil ? nil : zoomControl.primaryWaveform)
     }
 
     private func waveformMediaPlan(for segments: [ResolvedRecordingSegment]) -> ProjectTimelineMediaPlan? {

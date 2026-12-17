@@ -37,8 +37,9 @@ struct EditorTimelineMergedWaveform: View {
     let expanded: Bool
     var slots: [TimelineWaveformSlot]? = nil
     var reordering = false
+    var timelineEnvelope: WaveformEnvelopeModel?
 
-    private var request: WaveformEnvelopeRequest {
+    var request: WaveformEnvelopeRequest {
         var channels: [WaveformEnvelopeChannel] = []
         if let systemPlan {
             for id in system.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
@@ -51,13 +52,13 @@ struct EditorTimelineMergedWaveform: View {
             }
         }
         channels.append(contentsOf: inserted)
-        return .init(channels: channels, count: min(max(Int(ceil(width / 2)), 2), 4096),
+        return .init(channels: channels, count: WaveformEnvelopeRequest.sampleCount(for: width),
                      start: outputStart, duration: outputDuration)
     }
 
     var body: some View {
         WaveformEnvelopeCanvas(request: request, slots: slots, reordering: reordering,
-                               expansion: expanded ? 1 : 0)
+                               expansion: expanded ? 1 : 0, timelineEnvelope: timelineEnvelope)
             .equatable()
             .frame(width: width, height: height)
             .animation(SpringMotion.fade, value: expanded)
@@ -68,7 +69,18 @@ struct EditorTimelineMergedWaveform: View {
 /// Drawing consumes a prepared envelope only. A compatible cached window is
 /// projected by media time during zoom/scroll while the worker refines it.
 private struct WaveformEnvelopeCanvas: View, @MainActor Animatable, @MainActor Equatable {
-    @StateObject private var envelope = WaveformEnvelopeModel()
+    @StateObject private var envelope: WaveformEnvelopeModel
+
+    init(request: WaveformEnvelopeRequest, slots: [TimelineWaveformSlot]?, reordering: Bool,
+         expansion: CGFloat, timelineEnvelope: WaveformEnvelopeModel?) {
+        self.request = request
+        self.slots = slots
+        self.reordering = reordering
+        self.expansion = expansion
+        // The main lane shares its last rendered peaks with live zoom. A
+        // lifted/reordered selection has a different time map and its own model.
+        _envelope = StateObject(wrappedValue: timelineEnvelope ?? WaveformEnvelopeModel())
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.request == rhs.request && lhs.expansion == rhs.expansion
@@ -173,6 +185,8 @@ struct WaveformEnvelopeChannel: Equatable, Sendable {
 }
 
 struct WaveformEnvelopeRequest: Equatable, Sendable {
+    static func sampleCount(for width: CGFloat) -> Int { min(max(Int(ceil(width / 2)), 2), 4096) }
+
     let channels: [WaveformEnvelopeChannel]
     let count: Int
     let start: TimeInterval
@@ -212,7 +226,7 @@ struct WaveformEnvelopeRequest: Equatable, Sendable {
     }
 }
 
-private struct WaveformEnvelopeShape: Shape {
+struct WaveformEnvelopeShape: Shape {
     let samples: [Double]
     var expansion: CGFloat
     var animatableData: CGFloat {

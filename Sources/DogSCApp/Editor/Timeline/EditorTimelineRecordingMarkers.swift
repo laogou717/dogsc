@@ -132,7 +132,7 @@ extension EditorTimelineView {
 
 /// A small ruler notch, not a toolbar button. The wider transparent hit area
 /// remains easy to click; its colour and shape leave the time labels readable.
-private struct TimelineRecordingBookmarkShape: Shape {
+struct TimelineRecordingBookmarkShape: Shape {
     func path(in rect: CGRect) -> Path {
         Path { path in
             path.move(to: CGPoint(x: rect.minX + 1, y: rect.minY))
