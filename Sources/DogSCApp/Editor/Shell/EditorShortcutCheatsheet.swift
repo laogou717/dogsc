@@ -20,6 +20,7 @@ struct EditorShortcutReference: View {
     private static let groups: [Group] = [
         Group(title: "剪辑", icon: .scissors, entries: [
             Entry(keys: "S", action: "在播放头切开片段"),
+            Entry(keys: "M", action: "在播放头添加或移除录制标记"),
             Entry(keys: "D / Delete", action: "删除当前选中项"),
             Entry(keys: "Q", action: "向前修剪，移除播放头前的部分"),
             Entry(keys: "W", action: "向后修剪，移除播放头后的部分"),

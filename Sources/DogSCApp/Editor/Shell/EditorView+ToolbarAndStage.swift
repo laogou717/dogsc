@@ -713,7 +713,7 @@ extension EditorView {
                 }
                 .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
                 .accessibilityIdentifier("editor.crop.begin")
-                .help("拖动边角裁剪录制画面，按 Esc 取消")
+                .help(appLocalized("拖动边角裁剪录制画面，按 Esc 取消"))
             }
         }
     }

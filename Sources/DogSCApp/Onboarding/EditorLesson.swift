@@ -18,8 +18,8 @@ struct EditorLesson: View {
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).help("重播小演示")
-        .accessibilityLabel("重播「\(title)」演示")
+        .buttonStyle(.plain).help(appLocalized("重播小演示"))
+        .accessibilityLabel(String(format: appLocalized("重播「%@」演示"), appLocalized(title)))
         .task(id: "\(run).\(reduceMotion)") {
             var tx = Transaction(animation: nil)
             tx.disablesAnimations = true

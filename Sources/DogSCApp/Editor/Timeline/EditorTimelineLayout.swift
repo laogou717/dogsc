@@ -614,7 +614,10 @@ extension EditorTimelineView {
             visibleRange: visibleRange
         )
         return ZStack(alignment: .topLeading) {
-            NativeTimelineRulerInput { phase, point in
+            NativeTimelineRulerInput(doubleClick: { point in
+                let time = rulerTime(atX: TimelineAxis.mediaPoint(point).x, width: width, duration: duration)
+                toggleRecordingMarker(at: time)
+            }) { phase, point in
                 handleRulerPointer(phase, at: TimelineAxis.mediaPoint(point), width: width, duration: duration)
             }
             .frame(width: TimelineAxis.documentWidth(width), height: timelineRulerHeight)

@@ -236,19 +236,29 @@ private struct NativeTimelineHostedContent<Content: View>: View {
 /// the live viewport (including zoom). A cancelled SwiftUI drag in another
 /// view must not consume the next press or the playhead's mouse-up.
 struct NativeTimelineRulerInput: NSViewRepresentable {
+    var doubleClick: ((CGPoint) -> Void)? = nil
     let onPointer: (NSEvent.EventType, CGPoint) -> Void
 
     func makeNSView(context: Context) -> InputView { InputView() }
 
     func updateNSView(_ view: InputView, context: Context) {
+        view.doubleClick = context.environment.isEnabled ? doubleClick : nil
         view.onPointer = context.environment.isEnabled ? onPointer : nil
     }
 
     final class InputView: NSView {
+        var doubleClick: ((CGPoint) -> Void)?
         var onPointer: ((NSEvent.EventType, CGPoint) -> Void)?
         override var isFlipped: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func mouseDown(with event: NSEvent) { forward(event) }
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2, event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty,
+               let doubleClick {
+                doubleClick(convert(event.locationInWindow, from: nil))
+                return
+            }
+            forward(event)
+        }
         override func mouseDragged(with event: NSEvent) { forward(event) }
         override func mouseUp(with event: NSEvent) { forward(event) }
 

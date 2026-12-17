@@ -212,20 +212,21 @@ struct PermissionDragAssistantView: View {
             .frame(width: 52, height: 52)
             VStack(alignment: strip.vertical ? .center : .leading, spacing: 3) {
                 if strip.ready {
-                    Text(permission.title + appLocalized("已允许"))
+                    Text(String(format: appLocalized("已允许%@"), permission.title))
                         .font(.appUI(size: 13.5, weight: .semibold))
                     Button {
                         if let next = strip.other { strip.onNext?(next) }
                         else { strip.onReturn?() }
                     } label: {
                         HStack(spacing: 5) {
-                            Text(strip.other.map { appLocalized("设置") + $0.title } ?? appLocalized("返回 DogSC"))
+                            Text(strip.other.map { String(format: appLocalized("设置%@"), $0.title) } ?? appLocalized("返回 DogSC"))
                             AppLineIcon(kind: .arrowRight, size: 13)
                         }
                         .foregroundStyle(EditorTheme.focus).font(.appUI(size: 12, weight: .medium))
                     }.buttonStyle(.editorToolbarPress)
                 } else {
-                    HStack(spacing: 5) {
+                    let heading = strip.vertical ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 5))
+                    heading {
                         Text(name).font(.appUI(size: 13, weight: .semibold))
                         Text(permission.title).font(.appUI(size: 11.5, weight: .medium))
                             .foregroundStyle(EditorTheme.focus)
@@ -241,10 +242,14 @@ struct PermissionDragAssistantView: View {
                 Button(action: strip.reveal) {
                     HStack(spacing: 4) {
                         AppLineIcon(kind: .folder, size: 13)
-                        Text(appLocalized("在 Finder 显示")).font(.appUI(size: 11.5, weight: .medium))
-                    }.padding(.horizontal, 5).frame(height: 25)
+                        if strip.vertical {
+                            Text(appLocalized("在 Finder 显示")).font(.appUI(size: 11.5, weight: .medium))
+                        }
+                    }
+                    .padding(.horizontal, 5).frame(minWidth: 26, minHeight: 26)
                 }.buttonStyle(.editorToolbarPress)
-                .help(strip.url.path)
+                .accessibilityLabel(appLocalized("在 Finder 显示"))
+                .help(appLocalized("在 Finder 显示") + " · " + strip.url.path)
             }
             if !strip.vertical { close }
         }

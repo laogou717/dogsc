@@ -14,15 +14,63 @@ struct EditorRecordingMarker: Identifiable {
     }
 }
 
+/// Editorial marks use the recording clock. A reused take shows the same
+/// source mark at each occurrence. A retime changes only its ruler position.
+struct RecordingMarkerTarget {
+    let position: RecordingSourcePosition
+    let current: UUID?
+
+    init?(map: TimelineMap?, at time: TimeInterval, frameDuration: TimeInterval, marks: [EditorRecordingMarker]) {
+        guard let map, map.outputDuration > 0 else { return nil }
+        let t = EditorPlaybackClockPolicy.frameLookupTime(time, duration: map.outputDuration)
+        guard let point = map.sourcePosition(atOutputTime: t) else { return nil }
+        position = point
+        current = marks.first {
+            $0.segmentID == point.segmentID && abs($0.outputTime - t) <= frameDuration * 0.5 + 0.000_001
+        }?.marker.id
+    }
+
+    @MainActor func toggle(in store: EditorStore) throws {
+        try store.commitInteraction()
+        var project = store.project
+        if let current {
+            project.recordingMarkers.removeAll { $0.id == current }
+        } else {
+            let last = project.recordingMarkers.map(\.number).max() ?? 0
+            let number = last < Int.max ? last + 1 : project.recordingMarkers.count + 1
+            project.recordingMarkers.append(RecordingMarker(sourceTime: position.time, number: number,
+                sourceID: position.sourceID == RecordingSource.primaryID ? nil : position.sourceID))
+        }
+        try store.replaceProject(with: project, actionName: current == nil ? "添加录制标记" : "删除录制标记")
+    }
+}
+
 extension EditorTimelineView {
     var recordingMarkers: [EditorRecordingMarker] {
         guard let timelineMap else { return [] }
         return derivedPresentationCache.recordingMarkers(editorStore.project.recordingMarkers, map: timelineMap)
     }
 
-    @ViewBuilder var recordingMarkerMenu: some View {
-        if !editorStore.project.recordingMarkers.isEmpty {
-            EditorMarkerListControl(markers: recordingMarkers, seek: seekRecordingMarker, remove: removeRecordingMarker)
+    private func markerTarget(at time: TimeInterval) -> RecordingMarkerTarget? {
+        RecordingMarkerTarget(map: timelineMap, at: time, frameDuration: timelineFrameDuration, marks: recordingMarkers)
+    }
+
+    func toggleRecordingMarker(at time: TimeInterval) {
+        guard gestureOwnership.activeIntent == nil, let target = markerTarget(at: time) else { return }
+        do { try target.toggle(in: editorStore) }
+        catch { onError(error.localizedDescription) }
+    }
+
+    var recordingMarkerMenu: some View {
+        EditorTimelineLaneContent {
+            // Keep time reads out of the timeline's view hierarchy during playback.
+            let _ = restingClock.time
+            let target = markerTarget(at: playbackTime)
+            EditorMarkerListControl(markers: recordingMarkers,
+                hasHidden: !editorStore.project.recordingMarkers.isEmpty,
+                canMark: target != nil, isMarked: target?.current != nil,
+                toggle: { toggleRecordingMarker(at: playbackTime) },
+                seek: seekRecordingMarker, remove: removeRecordingMarker)
         }
     }
 
@@ -34,9 +82,13 @@ extension EditorTimelineView {
                 in: markers, timeRange: visibleRange, time: \.outputTime)
             ForEach(indices, id: \.self) { index in
                 let item = markers[index]
-                Button { seekRecordingMarker(item) } label: {
+                Button {
+                    if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount == 2 {
+                        removeRecordingMarker(item.marker.id)
+                    } else { seekRecordingMarker(item) }
+                } label: {
                     TimelineRecordingBookmarkShape()
-                        .fill(Color(red: 0.65, green: 0.47, blue: 0.22))
+                        .fill(EditorTheme.bodyText)
                         .frame(width: 8, height: 10)
                         .frame(width: 18, height: 20)
                         .contentShape(Rectangle())
@@ -47,8 +99,8 @@ extension EditorTimelineView {
                 .accessibilityLabel(item.label)
                 .accessibilityValue(timelineTimestamp(item.outputTime))
                 .contextMenu {
-                    Button("跳转到标记") { seekRecordingMarker(item) }
-                    Button("删除录制标记", role: .destructive) { removeRecordingMarker(item.marker.id) }
+                    Button(appLocalized("跳转到标记")) { seekRecordingMarker(item) }
+                    Button(appLocalized("删除录制标记"), role: .destructive) { removeRecordingMarker(item.marker.id) }
                 }
                 .offset(x: CGFloat(item.outputTime / max(duration, 0.001)) * width - 9,
                         y: timelineRulerHeight - 21)

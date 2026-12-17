@@ -235,7 +235,7 @@ struct RecorderSavePopover: View {
                 showsFile = true
             }
             RecorderSaveActionRow(title: "提词器", symbol: "note.text",
-                                  detail: memo.isVisible ? "开启" : "关闭") {
+                                  detail: memo.isVisible ? "开关状态 · 开启" : "开关状态 · 关闭") {
                 RecorderPopoverPresenter.shared.dismissAndPerform { WindowCoordinator.toggleRecorderMemo() }
             }
             if mode != .device {
@@ -275,7 +275,7 @@ struct RecorderSavePopover: View {
                 } label: {
                     HStack(spacing: 5) {
                         AppLineIcon(kind: .chevronLeft, size: 12)
-                        Text(appLocalized("开场"))
+                        Text(appLocalized("主页"))
                     }.padding(.horizontal, 6).frame(height: 30)
                 }.buttonStyle(EditorToolbarPressButtonStyle())
                 Menu {
@@ -287,9 +287,9 @@ struct RecorderSavePopover: View {
                     Divider()
                     Button(appLocalized("退出DogSC")) { run { NSApplication.shared.terminate(nil) } }
                 } label: {
-                    Text(appLocalized("更多")).font(.appUI(size: 12)).foregroundStyle(RecorderStyle.muted)
+                    Text("•••").font(.appUI(size: 11, weight: .semibold)).foregroundStyle(RecorderStyle.muted)
                 }
-                .menuStyle(.borderlessButton).fixedSize().frame(minWidth: 36)
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(minWidth: 28)
                 .accessibilityLabel(appLocalized("更多操作"))
                 Spacer(minLength: 0)
                 Button { model.openProjectPicker() } label: {
@@ -459,7 +459,7 @@ private struct RecorderCadenceRow: View {
     var body: some View {
         HStack(spacing: EditorInterfaceSpacing.controlGap) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(appLocalized("录制帧率"))
+                Text(appLocalized("帧率"))
                     .font(.appUI(size: 13)).foregroundStyle(RecorderStyle.ink)
                 Text(String(format: appLocalized("按整屏约 %@/分钟"),
                     ByteCountFormatter.string(fromByteCount: estimate, countStyle: .file)))

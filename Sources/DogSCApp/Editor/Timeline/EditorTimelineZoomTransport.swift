@@ -564,6 +564,9 @@ extension EditorTimelineView {
                 return nil
             case 2 where !hasEditingModifier && !event.isARepeat: // D
                 return removeCurrentTimelineSelection() ? nil : event
+            case 46 where clipboardModifiers.isEmpty && !event.isARepeat: // M
+                toggleRecordingMarker(at: playbackTime)
+                return nil
             case 1 where !hasEditingModifier && !event.isARepeat: // S
                 splitCurrentTimelineSelectionAtPlayhead()
                 return nil
