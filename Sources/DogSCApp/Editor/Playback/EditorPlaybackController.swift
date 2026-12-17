@@ -335,6 +335,30 @@ final class EditorPlaybackController {
 
     // 以下传输与令牌成员的读写放宽到模块内，仅供给
     // `EditorPlaybackHoverPreview.swift` 扩展使用；其他代码不得触碰。
+    /// Review choices live for the editor session and stay out of authored
+    /// retiming, the audio mix and cached renders. Linked players follow the
+    /// master's effective clock, including stalls and mid-play speed changes.
+    enum ReviewSpeed: Int, CaseIterable {
+        case half = 50, threeQuarters = 75, normal = 100, brisk = 125, fast = 150, twice = 200
+        var rate: Float { Float(rawValue) / 100 }
+        var label: String { String(format: "%g×", Double(rawValue) / 100) }
+    }
+    private(set) var reviewSpeed = ReviewSpeed.normal
+    var repeatsPreview = false
+
+    func setReviewSpeed(_ speed: ReviewSpeed) {
+        guard speed != reviewSpeed else { return }
+        reviewSpeed = speed
+        guard let player = primaryPlayer as? AVPlayer else { return }
+        player.defaultRate = speed.rate
+        if isPlaying, !primarySeekIsPending, player.rate > 0 {
+            player.rate = speed.rate
+            synchronizeCamera(to: latestOutputTime)
+        } else if !isPlaying {
+            scheduleIdlePreroll()
+        }
+    }
+
     /// Listening level belongs to the player, never to the saved mix or export.
     /// A replaced composition inherits it even after a trim or an undo.
     @ObservationIgnored private(set) var monitorLevel: Float = 1
@@ -664,6 +688,7 @@ final class EditorPlaybackController {
         installedTimelineAudio = timelineAudio
         primaryPlayer = player
         (player as? AVPlayer)?.volume = monitorLevel
+        (player as? AVPlayer)?.defaultRate = reviewSpeed.rate
         self.cameraPlayer = cameraPlayer
         primarySeekIsPending = false
         preparedMedia = prepared
@@ -972,7 +997,7 @@ final class EditorPlaybackController {
                   self.seekToken == token, !self.scrubIsActive, self.hoverPreviewTime == nil,
                   self.hoverSeekInFlightCount == 0, self.hoverSeekTask == nil,
                   abs(player.currentTimeSeconds - self.outputTime) < 0.002 else { return }
-            _ = await player.prerollTransport(atRate: 1)
+            _ = await player.prerollTransport(atRate: self.reviewSpeed.rate)
             if !Task.isCancelled { self.idlePreroll = nil }
         }
     }
@@ -1080,7 +1105,7 @@ final class EditorPlaybackController {
                 return
             }
             if let camera, cameraNeedsSeek {
-                let cameraPrimed = await camera.prerollTransport(atRate: 1)
+                let cameraPrimed = await camera.prerollTransport(atRate: self.reviewSpeed.rate)
                 guard self.playbackStartToken == requestedStart,
                       self.seekToken == requestedSeek,
                       self.cameraSeekToken == requestedCameraSeek,
@@ -1410,8 +1435,13 @@ final class EditorPlaybackController {
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.seek(to: 0, pausing: true) }
+        ) { [weak self, weak item] _ in
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, self.primaryPlayer?.item === item,
+                      self.isPlaying, !self.primarySeekIsPending else { return }
+                let looping = self.repeatsPreview && self.activeCameraSyncAuditionID == nil
+                self.seek(to: 0, pausing: true, resumeAfterCompletion: looping)
+            }
         }
         failureObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemFailedToPlayToEndTime,

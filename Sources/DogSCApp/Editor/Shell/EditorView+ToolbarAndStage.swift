@@ -488,6 +488,7 @@ extension EditorView {
                         .accessibilityAddTraits(showsCompositionGrid ? .isSelected : [])
                         .accessibilityIdentifier("editor.monitor.grid")
                         Spacer(minLength: 5)
+                        EditorReviewTools(player: playbackController)
                         EditorPreviewQualityToggle(mode: $previewResolutionMode)
                     }
                 }
@@ -980,5 +981,46 @@ extension EditorView {
             guard visibility != timelineTrackVisibility else { return }
             performWorkspaceReflow { timelineTrackVisibility = visibility }
         })
+    }
+}
+
+/// Keep the controls independent of per-frame playhead observation.
+private struct EditorReviewTools: View {
+    let player: EditorPlaybackController
+
+    var body: some View {
+        let speed = player.reviewSpeed
+        let repeats = player.repeatsPreview
+        HStack(spacing: 1) {
+            EditorActionMenu(title: "预览倍速，不影响成片", items:
+                EditorPlaybackController.ReviewSpeed.allCases.map { choice in
+                    .action(choice.label, isOn: choice == speed) { player.setReviewSpeed(choice) }
+                }, arrowEdge: .top
+            ) {
+                Text(speed.label)
+                    .font(.appUI(size: 12.5, weight: .semibold))
+                    .monospacedDigit().contentTransition(.numericText())
+                    .foregroundStyle(speed == .normal ? EditorTheme.bodyText : EditorTheme.focus)
+                    .frame(minWidth: 39, minHeight: 29).contentShape(Rectangle())
+                    .animation(SpringMotion.fade, value: speed)
+            }
+            .accessibilityValue(speed.label)
+            .accessibilityIdentifier("editor.monitor.speed")
+            Button { player.repeatsPreview.toggle() } label: {
+                AppLineIcon(kind: .repeatPlayback, size: 16)
+                    .foregroundStyle(repeats ? EditorTheme.focus : EditorTheme.bodyText)
+                    .frame(width: 29, height: 29)
+                    .background(repeats ? EditorTheme.selectionWash : .clear,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(Rectangle())
+                    .animation(SpringMotion.fade, value: repeats)
+            }
+            .buttonStyle(.editorToolbarPress)
+            .help(appLocalized("循环播放"))
+            .accessibilityLabel(appLocalized("循环播放"))
+            .accessibilityAddTraits(repeats ? .isSelected : [])
+            .accessibilityIdentifier("editor.monitor.repeat")
+            Rectangle().fill(EditorTheme.hairline).frame(width: 1, height: 15).padding(.horizontal, 6)
+        }
     }
 }

@@ -3648,3 +3648,4 @@
 "在播放头添加或移除录制标记" = "Toggle a recording marker at the playhead";
 "双击时间尺或按 M 添加标记" = "Double-click the ruler or press M to mark a recording.";
 "移到录制片段上添加标记" = "Move to a recorded clip to mark it.";
+"预览倍速，不影响成片" = "Playback speed for preview only";

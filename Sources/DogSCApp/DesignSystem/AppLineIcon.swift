@@ -19,7 +19,7 @@ struct AppLineIcon: View {
         case play, pause, stop, previousFrame, nextFrame, scissors, minus
         case waveform, eye, eyeOff, fit, grid, crop, layout, film
         // Editor glyphs that used to fall back to system symbols.
-        case magnet, clock, cube, link, photoAdd, paste, expand, aspect, target, move
+        case magnet, clock, cube, link, repeatPlayback, photoAdd, paste, expand, aspect, target, move
         case pin, speed, drop, halfCircle, bookmark, swap, speakerOff, cameraOff
         case search, noSymbol, chevronLeft, chevronUp, noFrame, portrait, arrowRight
         case arrowUpLeft, arrowDownRight, deleteLeft, deleteRight, list, presets
@@ -174,6 +174,17 @@ struct AppLineIcon: View {
             case .fit:
                 line([(3.5, 5), (3.5, 15)]); line([(16.5, 5), (16.5, 15)])
                 line([(6.5, 10), (13.5, 10)]); line([(8.5, 8), (6.5, 10), (8.5, 12)]); line([(11.5, 8), (13.5, 10), (11.5, 12)])
+            case .repeatPlayback:
+                p.move(to: pt(3.5, 9.5))
+                p.addLine(to: pt(3.5, 8))
+                p.addQuadCurve(to: pt(6, 5.5), control: pt(3.5, 5.5))
+                p.addLine(to: pt(15.5, 5.5))
+                line([(13, 3), (15.5, 5.5), (13, 8)])
+                p.move(to: pt(16.5, 10.5))
+                p.addLine(to: pt(16.5, 12))
+                p.addQuadCurve(to: pt(14, 14.5), control: pt(16.5, 14.5))
+                p.addLine(to: pt(4.5, 14.5))
+                line([(7, 12), (4.5, 14.5), (7, 17)])
             case .swap:
                 line([(3.5, 10), (16.5, 10)]); line([(6, 7.5), (3.5, 10), (6, 12.5)]); line([(14, 7.5), (16.5, 10), (14, 12.5)])
             case .move:
