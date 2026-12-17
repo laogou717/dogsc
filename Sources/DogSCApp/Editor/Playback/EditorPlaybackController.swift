@@ -1439,8 +1439,17 @@ final class EditorPlaybackController {
             Task { @MainActor [weak self, weak item] in
                 guard let self, let item, self.primaryPlayer?.item === item,
                       self.isPlaying, !self.primarySeekIsPending else { return }
-                let looping = self.repeatsPreview && self.activeCameraSyncAuditionID == nil
-                self.seek(to: 0, pausing: true, resumeAfterCompletion: looping)
+                if self.repeatsPreview, self.activeCameraSyncAuditionID == nil,
+                   self.isPreviewActive, self.canPlay {
+                    // Stay in playback mode across a repeat. A pause would
+                    // tear down the render clock, refresh every filmstrip and
+                    // serialize the camera seek behind the master seek.
+                    self.latestOutputTime = 0
+                    self.advanceDiscontinuity()
+                    self.startPlaybackFromCurrentPosition()
+                } else {
+                    self.seek(to: 0, pausing: true)
+                }
             }
         }
         failureObserver = NotificationCenter.default.addObserver(
