@@ -164,7 +164,7 @@ extension AVPlayer: EditorPlaybackTransport {
     }
     func playTransportImmediately(atRate rate: Float) { playImmediately(atRate: rate) }
     func playTransport(at itemTime: CMTime, hostTime: CMTime, rate: Float) {
-        setRate(rate, time: itemTime, atHostTime: hostTime)
+        playAligned(rate, time: itemTime, host: hostTime)
     }
     func pauseTransport() {
         cancelPendingPrerolls()

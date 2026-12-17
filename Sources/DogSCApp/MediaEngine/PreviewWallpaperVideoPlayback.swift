@@ -167,7 +167,7 @@ final class PreviewWallpaperVideoPlayback: @unchecked Sendable {
         player.currentItem?.cancelPendingSeeks()
         let target = CMTime(seconds: max(time, 0), preferredTimescale: 600)
         let hostTime = CMClockGetTime(CMClockGetHostTimeClock())
-        player.setRate(1, time: target, atHostTime: hostTime)
+        player.playAligned(1, time: target, host: hostTime)
     }
 
     /// Stationary updates used to issue another zero-tolerance seek before the

@@ -216,7 +216,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             hasPendingSeek: cameraSeekPending, force: false)
         switch action {
         case let .matchRate(rate):
-            player.setRate(rate, time: clockTime, atHostTime: CMClockGetTime(CMClockGetHostTimeClock()))
+            player.playAligned(rate, time: clockTime, host: CMClockGetTime(CMClockGetHostTimeClock()))
         case let .seek(time, tolerance):
             cameraSeekPending = true; cameraSeekSerial &+= 1
             let serial = cameraSeekSerial, epoch = activeEpoch
@@ -227,8 +227,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
                     self.cameraSeekPending = false
                     guard finished, self.activeEpoch == epoch, self.presentationEpochID == epoch,
                           CMTimebaseGetEffectiveRate(source.clock) > 0 else { return }
-                    player.setRate(Float(CMTimebaseGetEffectiveRate(source.clock)), time: CMTimebaseGetTime(source.clock),
-                        atHostTime: CMClockGetTime(CMClockGetHostTimeClock()))
+                    player.playAligned(Float(CMTimebaseGetEffectiveRate(source.clock)), time: CMTimebaseGetTime(source.clock), host: CMClockGetTime(CMClockGetHostTimeClock()))
                 }
             }
         case .none, .waitForPendingSeek, .pauseAndHide: break

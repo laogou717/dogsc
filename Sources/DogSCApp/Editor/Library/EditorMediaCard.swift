@@ -184,6 +184,7 @@ final class EditorAssetPreviewPlayback: ObservableObject {
     private var motionRender: Task<Void, Never>?
     private var motionScene: FrameAnimationScene?
     private var loader: Task<Void, Never>?
+    private var readinessObservers: [NSKeyValueObservation] = []
 
     /// A still has no length, so it gets no transport.
     var hasTransport: Bool { kind != nil && kind != .image }
@@ -198,7 +199,7 @@ final class EditorAssetPreviewPlayback: ObservableObject {
             do {
                 let result = try await EditorRecordingAssetPreview.load(source, audio: audio)
                 try Task.checkCancellation()
-                guard let self, self.path == loadingPath else { return }
+                guard !Task.isCancelled, let self, self.path == loadingPath else { return }
                 recordingScreenSize = result.screenSize
                 recordingCameraSize = result.cameraSize
                 recordingCameraCrop = result.cameraCrop
@@ -208,7 +209,7 @@ final class EditorAssetPreviewPlayback: ObservableObject {
                 recordingCameraStyle = camera
             } catch is CancellationError { }
             catch {
-                guard let self, self.path == loadingPath else { return }
+                guard !Task.isCancelled, let self, self.path == loadingPath else { return }
                 loadError = appErrorDescription(error)
             }
         }
@@ -265,7 +266,11 @@ final class EditorAssetPreviewPlayback: ObservableObject {
             // it is and the bar can be dragged across all of it.
             loader = Task { [weak self] in
                 let seconds = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
-                guard let self, self.path == path, seconds.isFinite, seconds > 0 else { return }
+                guard !Task.isCancelled, let self, self.path == path else { return }
+                guard seconds.isFinite, seconds > 0 else {
+                    loadError = appLocalized("无法读取素材时长")
+                    return
+                }
                 duration = seconds
             }
         case .animation:
@@ -281,6 +286,7 @@ final class EditorAssetPreviewPlayback: ObservableObject {
 
     func unload() {
         loader?.cancel(); loader = nil
+        readinessObservers.removeAll()
         clock?.cancel(); clock = nil
         motionRender?.cancel(); motionRender = nil
         if let timeObserver, let player { player.removeTimeObserver(timeObserver) }
@@ -316,15 +322,49 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         // at the top of what is going to be added.
         if time >= end - 0.01 || time < start - 0.01 { seek(to: start) }
         isPlaying = true
-        if let player {
-            let hostTime = CMClockGetTime(CMClockGetHostTimeClock()) + CMTime(seconds: 0.05, preferredTimescale: 60000)
-            let itemTime = CMTime(seconds: time, preferredTimescale: 60000)
-            player.setRate(1, time: itemTime, atHostTime: hostTime)
-            cameraPlayer?.setRate(1, time: itemTime, atHostTime: hostTime)
-        } else { startClock() }
+        if player != nil { startWhenReady() } else { startClock() }
+    }
+
+    /// Prepare both tracks before starting either. The .initial callbacks run
+    /// through the main actor, closing the race with observer registration.
+    /// A pause, switch of source, or dismissal cancels the pending start.
+    private func startWhenReady() {
+        guard isPlaying, let player else { return }
+        let players = [player, cameraPlayer].compactMap { $0 }
+        if let failed = players.first(where: { $0.status == .failed || $0.currentItem?.status == .failed }) {
+            pause()
+            loadError = (failed.error ?? failed.currentItem?.error).map(appErrorDescription)
+                ?? appLocalized("无法播放素材")
+            return
+        }
+        guard players.allSatisfy(\.readyForHostClock) else {
+            guard readinessObservers.isEmpty else { return }
+            let retry: @Sendable () -> Void = { [weak self] in
+                Task { @MainActor in
+                    guard let self, !self.readinessObservers.isEmpty else { return }
+                    self.startWhenReady()
+                }
+            }
+            for track in players {
+                readinessObservers.append(track.observe(\.status, options: [.initial, .new]) { _, _ in retry() })
+                if let item = track.currentItem {
+                    readinessObservers.append(item.observe(\.status, options: [.initial, .new]) { _, _ in retry() })
+                }
+            }
+            return
+        }
+        readinessObservers.removeAll()
+        let hostTime = CMClockGetTime(CMClockGetHostTimeClock()) + CMTime(seconds: 0.05, preferredTimescale: 60000)
+        let itemTime = CMTime(seconds: time, preferredTimescale: 60000)
+        for track in players where !track.playAligned(1, time: itemTime, host: hostTime) {
+            pause()
+            loadError = appLocalized("无法播放素材")
+            break
+        }
     }
 
     func pause() {
+        readinessObservers.removeAll()
         isPlaying = false
         player?.pause()
         cameraPlayer?.pause()
@@ -364,7 +404,7 @@ final class EditorAssetPreviewPlayback: ObservableObject {
     }
 
     private func advanced(to seconds: TimeInterval) {
-        guard seconds.isFinite else { return }
+        guard readinessObservers.isEmpty, seconds.isFinite else { return }
         time = min(max(seconds, 0), max(duration, seconds))
         guard isPlaying, let end = markedRange?.upperBound, time >= end - 0.01 else { return }
         reachedEnd()
@@ -449,61 +489,13 @@ struct EditorAssetMonitorOverlay: View {
     }
 }
 
-private struct EditorAssetMonitorContent: View {
-    let previewing: EditorAssetMonitor.Previewing
-    @ObservedObject var playback: EditorAssetPreviewPlayback
-    @State private var image: NSImage?
-    @State private var waveform: [Double] = []
-
-    private var url: URL { URL(fileURLWithPath: previewing.path) }
+/// Both the capture review and the asset monitor render the full source
+/// clocks with the same camera framing, mirroring and content crop.
+struct RecordingSourcePicture: View {
+    let playback: EditorAssetPreviewPlayback
+    let style: CameraStyle
 
     var body: some View {
-        Group {
-            switch previewing.asset.kind {
-            case .video:
-                if let error = playback.loadError {
-                    Text(error).foregroundStyle(.white).padding()
-                } else if let style = playback.recordingCameraStyle {
-                    recordingVideo(style: style)
-                } else { EditorAssetPlayerLayer(player: playback.player) }
-            case .image:
-                if let image { picture(image) } else { missing }
-            case .animation:
-                // The first frame arrives from the renderer a moment later;
-                // the black stage is the right thing to show until it does.
-                if let frame = playback.motionFrame { picture(frame) } else { Color.clear }
-            case .audio:
-                EditorAssetAudioStage(samples: waveform, playback: playback)
-            }
-        }
-        .task(id: previewing.path) {
-            switch previewing.asset.kind {
-            case .image:
-                let imageURL = url
-                let decoded = await Task.detached(priority: .userInitiated) { () -> NSImage? in
-                    if let source = CGImageSourceCreateWithURL(imageURL as CFURL, nil),
-                       let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                           kCGImageSourceCreateThumbnailFromImageAlways: true,
-                           kCGImageSourceThumbnailMaxPixelSize: 2560,
-                           kCGImageSourceCreateThumbnailWithTransform: true,
-                       ] as CFDictionary) {
-                        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-                    }
-                    return NSImage(contentsOf: imageURL)
-                }.value
-                if !Task.isCancelled {
-                    image = decoded
-                }
-            case .audio:
-                waveform = await MediaThumbnailCache.shared.waveform(
-                    for: MediaAsset(path: previewing.path, kind: .audio, name: previewing.asset.name))
-            case .video, .animation:
-                break
-            }
-        }
-    }
-
-    private func recordingVideo(style: CameraStyle) -> some View {
         GeometryReader { geometry in
             let screen = playback.recordingScreenSize
             let scale = min(geometry.size.width / max(screen.width, 1), geometry.size.height / max(screen.height, 1))
@@ -540,6 +532,61 @@ private struct EditorAssetMonitorContent: View {
                 .offset(x: -(crop.x * size.width + fill.visibleSource.x) * scale,
                         y: -(crop.y * size.height + fill.visibleSource.y) * scale)
                 .frame(width: rect.width, height: rect.height, alignment: .topLeading).clipped()
+        }
+    }
+}
+
+private struct EditorAssetMonitorContent: View {
+    let previewing: EditorAssetMonitor.Previewing
+    @ObservedObject var playback: EditorAssetPreviewPlayback
+    @State private var image: NSImage?
+    @State private var waveform: [Double] = []
+
+    private var url: URL { URL(fileURLWithPath: previewing.path) }
+
+    var body: some View {
+        Group {
+            switch previewing.asset.kind {
+            case .video:
+                if let error = playback.loadError {
+                    Text(error).foregroundStyle(.white).padding()
+                } else if let style = playback.recordingCameraStyle {
+                    RecordingSourcePicture(playback: playback, style: style)
+                } else { EditorAssetPlayerLayer(player: playback.player) }
+            case .image:
+                if let image { picture(image) } else { missing }
+            case .animation:
+                // The first frame arrives from the renderer a moment later;
+                // the black stage is the right thing to show until it does.
+                if let frame = playback.motionFrame { picture(frame) } else { Color.clear }
+            case .audio:
+                EditorAssetAudioStage(samples: waveform, playback: playback)
+            }
+        }
+        .task(id: previewing.path) {
+            switch previewing.asset.kind {
+            case .image:
+                let imageURL = url
+                let decoded = await Task.detached(priority: .userInitiated) { () -> NSImage? in
+                    if let source = CGImageSourceCreateWithURL(imageURL as CFURL, nil),
+                       let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                           kCGImageSourceCreateThumbnailFromImageAlways: true,
+                           kCGImageSourceThumbnailMaxPixelSize: 2560,
+                           kCGImageSourceCreateThumbnailWithTransform: true,
+                       ] as CFDictionary) {
+                        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                    }
+                    return NSImage(contentsOf: imageURL)
+                }.value
+                if !Task.isCancelled {
+                    image = decoded
+                }
+            case .audio:
+                waveform = await MediaThumbnailCache.shared.waveform(
+                    for: MediaAsset(path: previewing.path, kind: .audio, name: previewing.asset.name))
+            case .video, .animation:
+                break
+            }
         }
     }
 
