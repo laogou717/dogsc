@@ -3749,3 +3749,11 @@
 "标题未能生成，请检查项目位置后重试。" = "Can’t create the title. Check the project location and try again.";
 "修改标题" = "Edit Title";
 "点按添加标题，或拖到时间线" = "Click to add a title, or drag it to the timeline";
+"无法试听这段音频，请检查素材文件。" = "Can’t play this audio. Check the source file.";
+"低空飞行" = "Low Flight";
+"夜间电台" = "Night Radio";
+"玻璃和弦" = "Glass Chord";
+"轻扫" = "Sweep";
+"原创配乐" = "Original music";
+"短音效" = "Sound effects";
+"点按试听，用加号插入或拖到时间线。" = "Click to listen. Use + to insert or drag to the timeline.";

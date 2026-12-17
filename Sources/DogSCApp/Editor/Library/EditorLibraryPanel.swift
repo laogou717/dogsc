@@ -1466,26 +1466,47 @@ final class MediaAudition: ObservableObject {
     @Published private(set) var playingPath: String?
     private var player: AVPlayer?
     private var endObserver: NSObjectProtocol?
+    private var statusObserver: NSKeyValueObservation?
+    private let makePlayer: (AVPlayerItem) -> AVPlayer
 
-    func toggle(_ path: String) {
+    init(makePlayer: @escaping (AVPlayerItem) -> AVPlayer = { AVPlayer(playerItem: $0) }) {
+        self.makePlayer = makePlayer
+    }
+
+    func toggle(_ path: String, failure: (@MainActor (String) -> Void)? = nil) {
         if playingPath == path { stop(); return }
         stop()
         let item = AVPlayerItem(url: URL(fileURLWithPath: path))
-        let player = AVPlayer(playerItem: item)
-        endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
-        ) { _ in Task { @MainActor in MediaAudition.shared.stop() } }
-        player.play()
+        let player = makePlayer(item)
         self.player = player
         playingPath = path
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { [weak self, weak item] _ in
+            Task { @MainActor [weak self, weak item] in
+                guard let item, self?.player?.currentItem === item else { return }
+                self?.stop()
+            }
+        }
+        statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+            guard observed.status == .failed else { return }
+            Task { @MainActor [weak self, weak observed] in
+                guard let observed, self?.player?.currentItem === observed else { return }
+                self?.stop()
+                failure?(appLocalized("无法试听这段音频，请检查素材文件。"))
+            }
+        }
+        player.play()
     }
 
     func stop() {
         guard player != nil || endObserver != nil || playingPath != nil else { return }
-        player?.pause()
-        player = nil
+        statusObserver?.invalidate()
+        statusObserver = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
+        player?.pause()
+        player = nil
         playingPath = nil
     }
 }
@@ -1606,6 +1627,7 @@ private struct MediaPreview: View {
 
 struct WaveformBars: View {
     let samples: [Double]
+    var ink: Color = .white.opacity(0.85)
     var body: some View {
         Canvas { context, size in
             guard !samples.isEmpty else { return }
@@ -1614,7 +1636,7 @@ struct WaveformBars: View {
                 let height = max(size.height * CGFloat(min(max(value, 0), 1)), 1.5)
                 let rect = CGRect(x: CGFloat(index) * step + step * 0.2, y: (size.height - height) / 2,
                                   width: max(step * 0.6, 1), height: height)
-                context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(.white.opacity(0.85)))
+                context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(ink))
             }
         }
     }

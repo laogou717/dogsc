@@ -7,6 +7,7 @@ import SwiftUI
 enum EditorShelfCommand {
     case addSticker, addMask, addZoom, addAudio
     case addTitle(TitleCard)
+    case audition(String), addScore(EditorSoundCue)
     case inspect(EditorSelection, at: TimeInterval? = nil)
 }
 
@@ -57,9 +58,10 @@ struct EditorClipShelf: View {
                 clips.append(Entry(.videoClip(clip.id), .film, name(clip.sourcePath), clip.timing))
             }
         case .sound:
+            let names = Dictionary(t.mediaAssets.map { ($0.path, $0.displayName) }, uniquingKeysWith: { first, _ in first })
             for clip in t.audioClips {
                 clips.append(Entry(.audioClip(clip.id), clip.isMuted ? .speakerOff : .waveform,
-                                   name(clip.sourcePath), clip.timing))
+                                   names[clip.sourcePath] ?? name(clip.sourcePath), clip.timing))
             }
         case .movement:
             for clip in t.zoomClips {
@@ -85,6 +87,7 @@ struct EditorClipShelf: View {
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 3) {
                 tools.padding(.bottom, 8)
+                if page == .sound { EditorSoundShelf(store: store, command: command) }
                 Rectangle().fill(EditorTheme.hairline).frame(height: 0.7)
                 HStack {
                     Text(appLocalized(page == .sound ? "音频片段" : "时间线"))
@@ -103,7 +106,6 @@ struct EditorClipShelf: View {
                 } else {
                     ForEach(clips) { row($0) }
                 }
-                if page == .sound { audioAssets }
             }
             .padding(.horizontal, 12).padding(.vertical, 14)
         }
@@ -114,7 +116,7 @@ struct EditorClipShelf: View {
     private var emptyHint: String {
         switch page {
         case .layers: "从素材库拖入图片、动效或视频，也可以直接在画面上添加柔化区域。"
-        case .sound: "导入音乐或音效，再点素材旁的加号放到播放头。"
+        case .sound: "点按试听，用加号插入或拖到时间线。"
         default: "在播放头添加缩放，也可以在运镜轨道上拖出一段范围。"
         }
     }
@@ -149,27 +151,6 @@ struct EditorClipShelf: View {
             .background(EditorTheme.cardFill, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control))
             .contentShape(Rectangle())
         }.buttonStyle(.editorToolbarPress)
-    }
-
-    @ViewBuilder private var audioAssets: some View {
-        let assets = store.projectBinAssets.filter { $0.kind == .audio }
-        if !assets.isEmpty {
-            Text(appLocalized("项目音频")).font(EditorTypography.caption)
-                .foregroundStyle(EditorTheme.secondaryText).padding(.top, 16).padding(.leading, 5)
-            ForEach(assets) { asset in
-                Button { store.placeMediaAsset(asset) } label: {
-                    HStack(spacing: 7) {
-                        AppLineIcon(kind: .waveform, size: 15)
-                        Text(asset.name).lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 0)
-                        AppLineIcon(kind: .plus, size: 13)
-                    }
-                    .font(EditorTypography.controlLabel)
-                    .padding(.horizontal, 6).frame(height: 32)
-                    .contentShape(Rectangle())
-                }.buttonStyle(.editorToolbarPress).help(appLocalized("在播放头添加"))
-            }
-        }
     }
 
     private func row(_ entry: Entry) -> some View {
@@ -215,6 +196,17 @@ extension EditorView {
                 performShelfCommand(.inspect(.sticker(clip.id), at: clip.titlePreviewTime))
             } catch { hostActions.reportError(appErrorDescription(error)) }
         case .addMask: addMosaicAtPlayhead()
+        case let .audition(path):
+            playbackController.pause(revealingPlayhead: false)
+            EditorAssetMonitor.shared.playback.pause()
+            MediaAudition.shared.toggle(path) { hostActions.reportError($0) }
+        case let .addScore(cue):
+            do {
+                MediaAudition.shared.stop()
+                let clip = try editorStore.addScore(cue, at: overlayInsertionTime, duration: mediaSession.outputDuration)
+                playbackController.pause(revealingPlayhead: false)
+                performShelfCommand(.inspect(.audioClip(clip.id), at: clip.timing.startTime))
+            } catch { hostActions.reportError(appErrorDescription(error)) }
         case .addAudio:
             EditorImportFilePicker.choose(directory: ProjectFiles.package?.deletingLastPathComponent(),
                                           extensions: EditorMediaLibrary.audioExtensions) { urls in

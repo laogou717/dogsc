@@ -414,7 +414,8 @@ struct EditorAudioClipInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
             if let clip {
-                Text(URL(fileURLWithPath: clip.sourcePath).lastPathComponent)
+                Text(verbatim: editorStore.previewProject.timeline.mediaAssets.first { $0.path == clip.sourcePath }?.displayName
+                     ?? URL(fileURLWithPath: clip.sourcePath).lastPathComponent)
                     .font(EditorTypography.helper).foregroundStyle(EditorTheme.tertiaryText)
                     .lineLimit(1).truncationMode(.middle)
                 EditorInspectorSection("类型", icon: .list) {

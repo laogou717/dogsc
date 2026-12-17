@@ -943,6 +943,7 @@ final class EditorPlaybackController {
     func play() {
         guard isPreviewActive else { return }
         guard canPlay else { return }
+        MediaAudition.shared.stop()
         if outputTime >= duration - 0.000_1 {
             seek(to: 0, pausing: true, resumeAfterCompletion: true)
             return

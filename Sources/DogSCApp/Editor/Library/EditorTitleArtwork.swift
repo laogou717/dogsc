@@ -108,16 +108,8 @@ enum EditorTitleArtwork {
     }
 
     static func write(_ card: TitleCard, in package: URL) throws {
-        let root = package.standardizedFileURL.resolvingSymlinksInPath()
-        let url = root.appendingPathComponent(path(for: card))
-        let folder = url.deletingLastPathComponent()
+        let url = try ProjectStore.destinationForArtwork(path(for: card), in: package)
         let fm = FileManager.default
-        guard fm.fileExists(atPath: root.path),
-              folder.resolvingSymlinksInPath().deletingLastPathComponent().path == root.path
-        else { throw TitleIssue.artwork }
-        if !fm.fileExists(atPath: folder.path) {
-            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
-        }
         if fm.fileExists(atPath: url.path), url.resolvingSymlinksInPath().path == url.path,
            let source = CGImageSourceCreateWithURL(url as CFURL, nil),
            CGImageSourceGetStatus(source) == .statusComplete { return }

@@ -199,6 +199,10 @@ struct EditorView: View {
                                     }
                                     let imported = editorStore.importMediaAssets(urls)
                                     let local = items.first { if case .file = $0 { return false }; return true }
+                                    if case let .score(cue) = local {
+                                        performShelfCommand(.addScore(cue))
+                                        return
+                                    }
                                     if case let .title(title) = local {
                                         performShelfCommand(.addTitle(title))
                                         return

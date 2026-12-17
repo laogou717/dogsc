@@ -108,6 +108,9 @@ final class EditorRecordingDropPreview {
         let asset: MediaAsset
         let cache = MediaThumbnailCache.shared
         switch value {
+        case let .score(cue):
+            guard let sound = cue.asset else { return }
+            asset = sound
         case let .title(card):
             item = Item(name: card.text, kind: .image, duration: 3, isTitle: true)
             return

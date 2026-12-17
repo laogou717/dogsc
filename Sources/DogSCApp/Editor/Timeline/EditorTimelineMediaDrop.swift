@@ -85,6 +85,19 @@ extension EditorTimelineView {
                 return
             }
             guard let item = drop.firstMedia else { return }
+            if case let .score(cue) = item {
+                let lane: Int? = if case let .overlay(.audio(n)) = target { n } else { nil }
+                do {
+                    MediaAudition.shared.stop()
+                    let clip = try editorStore.addScore(cue, at: time, duration: duration, lane: lane)
+                    multiSelection = []
+                    selectedPrimarySegmentIDs = []
+                    EditorAssetMonitor.shared.returnToProgramme()
+                    setPostLane(.audio, visible: true)
+                    playbackController.seek(to: clip.timing.startTime, pausing: true)
+                } catch { onError(appErrorDescription(error)) }
+                return
+            }
             if case let .title(card) = item {
                 guard let lane = target.recordingLane else { return }
                 let layer: Int? = if case let .layer(index) = lane { index } else { nil }

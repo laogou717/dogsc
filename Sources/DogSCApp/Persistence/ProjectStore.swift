@@ -360,6 +360,22 @@ enum ProjectStore {
         )
     }
 
+    /// Use only the existing package and its own assets folder. A deleted or
+    /// relocated project must not be recreated by a late artwork commit.
+    static func destinationForArtwork(_ path: String, in package: URL) throws -> URL {
+        let root = package.standardizedFileURL.resolvingSymlinksInPath()
+        let folder = root.appendingPathComponent("assets", isDirectory: true)
+        let fm = FileManager.default
+        guard path == "assets/" + (path as NSString).lastPathComponent,
+              fm.fileExists(atPath: root.path),
+              folder.resolvingSymlinksInPath().path == folder.path
+        else { throw CocoaError(.fileWriteInvalidFileName) }
+        if !fm.fileExists(atPath: folder.path) {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        }
+        return root.appendingPathComponent(path)
+    }
+
     static func importOverlayImage(
         from sourceURL: URL,
         session: RecordingSession

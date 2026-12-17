@@ -149,7 +149,7 @@ extension EditorView {
                     outputDuration: mediaSession.outputDuration, sourceRange: range)
             case .audio:
                 _ = try editorStore.addAudioClip(
-                    sourcePath: asset.path, kind: .music, at: insertionTime,
+                    sourcePath: asset.path, kind: EditorSoundCue.bundledCopy(at: asset.path)?.kind ?? .music, at: insertionTime,
                     outputDuration: mediaSession.outputDuration, sourceRange: range)
             case .image:
                 guard let relativePath = hostActions.importOverlayImage(from: ProjectFiles.url(asset.path)) else { return }
