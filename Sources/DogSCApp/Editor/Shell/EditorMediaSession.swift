@@ -317,9 +317,12 @@ struct EditorMediaRequest: Equatable, Sendable {
             && lhs.sourceSequence.matchesStructure(of: rhs.sourceSequence)
             && mediaManifestMatchesForPreparation(lhs.mediaManifest, rhs.mediaManifest)
             && pointersMatch
-            && lhs.audioClips.count == rhs.audioClips.count
-            && zip(lhs.audioClips, rhs.audioClips).allSatisfy { $0.matchesCompositionStructure(of: $1) }
+            && lhs.matchesAudioPlacement(rhs.audioClips)
             && lhs.additionalSources == rhs.additionalSources
+    }
+
+    func matchesAudioPlacement(_ clips: [AudioClip]) -> Bool {
+        audioClips.count == clips.count && zip(audioClips, clips).allSatisfy { $0.matchesCompositionStructure(of: $1) }
     }
 
     /// A title edit replaces the immutable context. Keep the live player
@@ -486,7 +489,9 @@ final class EditorMediaSession {
     /// silence the audio until the replacement generation is actually ready.
     /// `install` already early-returns when the generation matches, so keeping
     /// this value is enough to avoid tearing down the playing transport.
-    @ObservationIgnored private var lastReadyMedia: EditorPreparedMedia?
+    // Consumers of the last usable frame only need the replacement. Reading
+    // the progress state here made the entire workspace lay out twice.
+    private(set) var prepared: EditorPreparedMedia?
 
     // The same timeline is queried by canvas layout, inspector previews and
     // export sizing. Only keep the source membership. Crops and dimensions
@@ -549,11 +554,6 @@ final class EditorMediaSession {
         }
     }
 
-    var prepared: EditorPreparedMedia? {
-        if case let .ready(media) = state { return media }
-        return lastReadyMedia
-    }
-
     var primarySourceDisplaySize: CGSize { prepared?.primarySourceDisplaySize ?? CGSize(width: 1920, height: 1080) }
 
     var mediaPlan: ProjectTimelineMediaPlan? {
@@ -568,6 +568,8 @@ final class EditorMediaSession {
         prepared?.outputDuration ?? 0
     }
 
+    @ObservationIgnored private var pendingDuration: (generation: UInt64, sequence: SourceSequence, seconds: TimeInterval)?
+
     /// Use the same edit as the ruler while AVFoundation is still serving the
     /// previous composition. Keep the prepared duration for actual decoding.
     func displayDuration(for sequence: SourceSequence) -> TimeInterval {
@@ -575,8 +577,16 @@ final class EditorMediaSession {
         guard !prepared.request.sourceSequence.matchesStructure(of: sequence) else {
             return prepared.outputDuration
         }
-        return (try? TimelineMap(sourceSequence: sequence, sourceDurations: sourceDurations))?.outputDuration
+        // During a seek, the transport, time label and scrubber can ask
+        // for the pending edit repeatedly before its player is ready.
+        if let pendingDuration, pendingDuration.generation == prepared.generation,
+           pendingDuration.sequence.matchesStructure(of: sequence) {
+            return pendingDuration.seconds
+        }
+        let seconds = (try? TimelineMap(sourceSequence: sequence, sourceDurations: sourceDurations))?.outputDuration
             ?? prepared.outputDuration
+        pendingDuration = (prepared.generation, sequence, seconds)
+        return seconds
     }
 
     var errorMessage: String? {
@@ -702,7 +712,7 @@ final class EditorMediaSession {
         if let ready = prepared, request.onlyMovesPackage(from: ready.request) {
             let rebound = EditorPreparedMedia(generation: ready.generation, request: request, payload: ready.payload)
             currentRequest = request
-            lastReadyMedia = rebound
+            prepared = rebound
             state = .ready(rebound)
             return
         }
@@ -715,7 +725,7 @@ final class EditorMediaSession {
 
         do {
             let payload: EditorPreparedMediaPayload
-            if let previous = lastReadyMedia {
+            if let previous = prepared {
                 struct SendablePayloadBox: @unchecked Sendable {
                     let payload: EditorPreparedMediaPayload
                 }
@@ -745,7 +755,7 @@ final class EditorMediaSession {
                 request: request,
                 payload: payload
             )
-            lastReadyMedia = media
+            prepared = media
             state = .ready(media)
             if let latestCameraTimingRequest {
                 await updateCameraTiming(latestCameraTimingRequest)
@@ -772,7 +782,7 @@ final class EditorMediaSession {
     /// screen audio, microphone mix, waveforms and file analysis remain alive.
     func updateCameraTiming(_ request: EditorCameraTimingRequest) async {
         latestCameraTimingRequest = request
-        guard let ready = lastReadyMedia,
+        guard let ready = prepared,
               request.editorSessionID == ready.request.editorSessionID,
               ready.request.sourceSequence.matchesStructure(of: request.sourceSequence),
               ready.request.cameraReferences.mapValues(\.relativePath) == request.cameraReferences.mapValues(\.relativePath),
@@ -787,7 +797,7 @@ final class EditorMediaSession {
                 sources: tracks.recordings.compactMapValues(\.camera))
             try Task.checkCancellation()
             guard requestedGeneration == cameraTimingGeneration,
-                  lastReadyMedia?.generation == ready.generation else { return }
+                  prepared?.generation == ready.generation else { return }
             let old = ready.composition
             var composition = TimelineCompositionBundle(plan: plan,
                 primaryComposition: old.primaryComposition, primaryVideoTrack: old.primaryVideoTrack,
@@ -800,7 +810,7 @@ final class EditorMediaSession {
             let payload = EditorPreparedMediaPayload(composition: composition, sourceTracks: tracks,
                                                     inventoriesBySource: ready.payload.inventoriesBySource)
             let updated = EditorPreparedMedia(generation: ready.generation, request: updatedRequest, payload: payload)
-            lastReadyMedia = updated
+            prepared = updated
             state = .ready(updated)
             cameraTimingErrorMessage = nil
             cameraTimingRevision &+= 1
@@ -817,7 +827,8 @@ final class EditorMediaSession {
         cameraTimingGeneration &+= 1
         currentRequest = nil
         state = .empty
-        lastReadyMedia = nil
+        prepared = nil
+        pendingDuration = nil
         let decoders = Array(thumbnailDecoders.values) + filmstripCaches.values.map(\.decoder)
         thumbnailDecoders = [:]
         filmstripCaches = [:]

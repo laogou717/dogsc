@@ -4,12 +4,22 @@ import RecorderCore
 import SwiftUI
 
 extension RecordingSourcePresentation {
+    static func name(_ source: RecordingSource) -> String {
+        source.id == RecordingSource.primaryID ? appLocalized("本项目录制") : source.name
+    }
+
+    static func color(_ sourceID: UUID, among sources: [RecordingSource]) -> Color? {
+        guard sourceID != RecordingSource.primaryID, let index = sources.firstIndex(where: { $0.id == sourceID }) else { return nil }
+        let position = index - (sources.first?.id == RecordingSource.primaryID ? 1 : 0)
+        let palette = RecordingDesign.sourceColors
+        return palette[max(sources[index].colorIndex ?? position, 0) % palette.count]
+    }
+
     static func name(_ sourceID: UUID, in project: RecorderProject) -> String {
         sourceID == RecordingSource.primaryID ? appLocalized("本项目录制") : (project.source(sourceID)?.name ?? "—")
     }
     static func color(_ sourceID: UUID, in project: RecorderProject) -> Color? {
-        guard let index = project.additionalSources.firstIndex(where: { $0.id == sourceID }) else { return nil }
-        return RecordingDesign.sourceColors[max(project.additionalSources[index].colorIndex ?? index, 0) % 3]
+        color(sourceID, among: project.additionalSources)
     }
     static func segmentName(_ segment: ResolvedRecordingSegment, in project: RecorderProject, segments: [ResolvedRecordingSegment]) -> String {
         let ordinal = (segments.prefix { $0.id != segment.id }.filter { $0.media == nil && $0.sourceID == segment.sourceID }.count) + 1
@@ -25,7 +35,6 @@ struct RecordingSourceLibraryCard: View {
     let source: RecordingSource
     let name: String
     let color: Color?
-    let usage: Int
     var knownDuration: TimeInterval? = nil
     var selected = false
     /// Mirrors the bin's focus so an unfocused selection stops wearing the accent.

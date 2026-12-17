@@ -95,7 +95,6 @@ struct EditorLibraryPanel: View, Equatable {
                                            openFolderID: $openFolderID,
                                            searching: $searching,
                                            recordingSources: editorStore.project.sources,
-                                           recordingSequence: editorStore.project.timeline.sourceSequence,
                                            mediaRevealID: editorStore.mediaRevealID,
                                            isActive: page == .media,
                                            importDrop: importDrop,
@@ -295,7 +294,6 @@ struct EditorMediaLibrary: View, Equatable {
     @Binding var openFolderID: UUID?
     @Binding var searching: Bool
     let recordingSources: [RecordingSource]
-    let recordingSequence: SourceSequence
     let mediaRevealID: UUID?
     var isActive = true
     let importDrop: ([NSItemProvider], UUID?) -> Bool
@@ -304,7 +302,7 @@ struct EditorMediaLibrary: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.editorStore === rhs.editorStore
             && lhs.projectAssets == rhs.projectAssets && lhs.recordingSources == rhs.recordingSources
-            && lhs.recordingSequence == rhs.recordingSequence && lhs.mediaRevealID == rhs.mediaRevealID
+            && lhs.mediaRevealID == rhs.mediaRevealID
             && lhs.projectFolders == rhs.projectFolders
             && lhs.isActive == rhs.isActive
     }
@@ -373,7 +371,7 @@ struct EditorMediaLibrary: View, Equatable {
         let view = folderView
         return recordingSources.filter {
             view.includes($0.id) && (text.isEmpty ||
-                RecordingSourcePresentation.name($0.id, in: editorStore.project).localizedCaseInsensitiveContains(text))
+                RecordingSourcePresentation.name($0).localizedCaseInsensitiveContains(text))
         }
     }
 
@@ -687,9 +685,8 @@ struct EditorMediaLibrary: View, Equatable {
         let durations = editorStore.recordingDurations()
         return ForEach(recordings) { source in
             RecordingSourceLibraryCard(source: source,
-                name: RecordingSourcePresentation.name(source.id, in: editorStore.project),
-                color: RecordingSourcePresentation.color(source.id, in: editorStore.project),
-                usage: RecordingSourceEditing.usageCount(source.id, in: recordingSequence),
+                name: RecordingSourcePresentation.name(source),
+                color: RecordingSourcePresentation.color(source.id, among: recordingSources),
                 knownDuration: durations[source.id],
                 selected: selection.contains(source.id),
                 isFocused: editorStore.mediaLibraryHasKeyboardFocus,
@@ -1149,7 +1146,7 @@ struct EditorMediaLibrary: View, Equatable {
     /// even after this project goes.
     private func toggleRecordingFavorite(_ source: RecordingSource) {
         guard let url = RecordingSourcePresentation.url(source) else { return }
-        let name = RecordingSourcePresentation.name(source.id, in: editorStore.project)
+        let name = RecordingSourcePresentation.name(source)
         do { try library.toggleFavorite(path: url.path, kind: .video, name: name) }
         catch { editorStore.reportError?(appErrorDescription(error)) }
     }
@@ -1182,7 +1179,7 @@ struct EditorMediaLibrary: View, Equatable {
     }
 
     private func previewRecording(_ source: RecordingSource) {
-        monitor.previewRecording(source, name: RecordingSourcePresentation.name(source.id, in: editorStore.project),
+        monitor.previewRecording(source, name: RecordingSourcePresentation.name(source),
             audio: editorStore.project.audio, camera: editorStore.project.camera)
     }
 

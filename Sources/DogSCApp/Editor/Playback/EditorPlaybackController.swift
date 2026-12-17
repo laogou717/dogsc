@@ -400,6 +400,7 @@ final class EditorPlaybackController {
     @ObservationIgnored private var pauseAlignment: UInt64?
     @ObservationIgnored let outputWarmup = PreviewOutputWarmup()
     private var installedTimelineAudio: PreparedTimelineAudio?
+    @ObservationIgnored private var mixRevision: UInt64 = 0
     private var installedAudio = AudioStyle()
     private var installedAudioOverrides: [UUID: PrimarySegmentAudioOverrides] = [:]
     private var installedExternalClips: [AudioClip]?
@@ -597,6 +598,7 @@ final class EditorPlaybackController {
         }
         let item = AVPlayerItem(asset: timelineAudio.composition)
         item.videoComposition = bundle.primaryVideoComposition
+        let initialMixRevision = mixRevision
         item.audioMix = timelineAudio.mix(audio: installedAudio, overrides: installedAudioOverrides,
             externalClips: installedExternalClips, speech: installedSpeech)
         item.audioTimePitchAlgorithm = .spectral
@@ -698,6 +700,13 @@ final class EditorPlaybackController {
         self.cameraPlayer?.pauseTransport()
         primaryPlayer?.cancelPendingSeeks()
         self.cameraPlayer?.cancelPendingSeeks()
+        // The seek and first-frame decode can outlive a fader gesture.
+        // A pending item does not receive live updates until the swap.
+        if initialMixRevision != mixRevision,
+           installedExternalClips.map({ prepared.request.matchesAudioPlacement($0) }) ?? true {
+            item.audioMix = timelineAudio.mix(audio: installedAudio, overrides: installedAudioOverrides,
+                externalClips: installedExternalClips, speech: installedSpeech)
+        }
         installedTimelineAudio = timelineAudio
         primaryPlayer = player
         (player as? AVPlayer)?.volume = monitorLevel
@@ -743,12 +752,18 @@ final class EditorPlaybackController {
                      externalClips: [AudioClip]? = nil, speech: [OverlayTiming]? = nil) {
         guard installedAudio != audio || installedAudioOverrides != primarySegmentAudioOverrides
             || installedExternalClips != externalClips || installedSpeech != speech else { return }
+        mixRevision &+= 1
         installedAudio = audio
         installedAudioOverrides = primarySegmentAudioOverrides
         installedExternalClips = externalClips
         installedSpeech = speech
         guard let prepared = installedTimelineAudio else { return }
         discardRepeatHead()
+        // A reorder can retime every linked sound. Never apply the new
+        // automation to the old composition while its replacement loads.
+        // install() consumes the latest settings when it builds the new item.
+        if let externalClips, let request = preparedMedia?.request,
+           !request.matchesAudioPlacement(externalClips) { return }
         primaryPlayer?.item?.audioMix = prepared.mix(audio: audio, overrides: primarySegmentAudioOverrides,
             externalClips: externalClips, speech: speech)
         if !isPlaying { anticipatePlayback() }
