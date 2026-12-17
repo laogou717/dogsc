@@ -89,32 +89,44 @@ func editorStageScreenSize(in stage: CGSize, image: NSImage?, widthFraction: CGF
 
 // MARK: - Opening
 
-/// The opening choreography, replayed on the stage with the project's own
-/// order, stagger, duration and curve. Disabled openings stand still.
+/// A short example from the opening recording. Browsing another clip must
+/// never replace it. Each adjustment plays once, then the stage goes idle.
 struct EditorOpeningStage: View {
     let sequence: OpeningSequence
-    let screenImage: NSImage?
+    let mediaSession: EditorMediaSession
     let elements: [OpeningSequenceElement]
     var isPaused = false
-    var height: CGFloat = 158
+    var height: CGFloat = 146
     @Environment(\.editorIsActive) private var isEditorActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var startDate = Date()
 
-    private var animates: Bool {
-        sequence.isEnabled && isEditorActive && !reduceMotion && !isPaused
+    private struct Source: Equatable {
+        let generation: UInt64?
+        let cameraRevision: UInt64
+        let hasCamera: Bool
     }
+    private struct Artwork {
+        let source: Source
+        let screen: NSImage?
+        let camera: NSImage?
+    }
+    @State private var artwork: Artwork?
+    @State private var startDate: Date?
 
-    /// Long openings are compressed so the loop stays readable.
+    private var source: Source {
+        Source(generation: mediaSession.prepared?.generation, cameraRevision: mediaSession.cameraTimingRevision,
+               hasCamera: elements.contains(.camera))
+    }
+    private var preview: OpeningSequence? {
+        guard sequence.isEnabled, !isPaused, isEditorActive, !reduceMotion, artwork?.source == source else { return nil }
+        return sequence
+    }
     private var playScale: Double { min(1, 2.4 / max(sequence.duration, 0.01)) }
-    private var cycle: Double { 0.5 + sequence.duration * playScale + 1.3 }
 
     var body: some View {
         EditorInspectorStage(height: height) {
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animates)) { timeline in
-                let elapsed = animates
-                    ? timeline.date.timeIntervalSince(startDate).truncatingRemainder(dividingBy: cycle) - 0.5
-                    : .infinity
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: startDate == nil)) { timeline in
+                let elapsed = startDate.map { timeline.date.timeIntervalSince($0) } ?? .infinity
                 scene(time: elapsed / playScale)
             }
         }
@@ -133,10 +145,41 @@ struct EditorOpeningStage: View {
             }
         }
         .animation(SpringMotion.hover, value: sequence.isEnabled)
-        .onChange(of: sequence) { _, _ in startDate = Date() }
+        .task(id: source) { [source] in
+            guard let plan = mediaSession.mediaPlan, let first = plan.primary.slices.first else {
+                artwork = nil
+                return
+            }
+            func image(_ frame: CGImage?) -> NSImage? {
+                frame.map { NSImage(cgImage: $0, size: .zero) }
+            }
+            let screen = await mediaSession.thumbnail(atOutputTime: first.outputStart,
+                maximumSize: CGSize(width: 448, height: 244))
+            guard !Task.isCancelled else { return }
+            var camera: CGImage?
+            if source.hasCamera, let slice = plan.camera?.slices.first,
+               slice.sourceID == first.sourceID, slice.outputStart < first.outputEnd {
+                let time = slice.outputStart + min(0.05, (min(slice.outputEnd, first.outputEnd) - slice.outputStart) / 2)
+                camera = await mediaSession.cameraThumbnail(atOutputTime: time,
+                    maximumSize: CGSize(width: 128, height: 110))
+            }
+            guard !Task.isCancelled else { return }
+            artwork = Artwork(source: source, screen: image(screen), camera: image(camera))
+        }
+        .task(id: preview) { [preview] in
+            startDate = nil
+            guard let preview else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(130))
+                startDate = Date()
+                try await Task.sleep(for: .seconds(preview.duration * playScale))
+                startDate = nil
+            } catch { return }
+        }
     }
 
     private func scene(time: Double) -> some View {
+        let screenImage = artwork?.screen
         let included = elements.filter { sequence.includedElements.contains($0) }
         let stagger = min(sequence.stagger, sequence.maximumStagger(for: included.count))
         let elementDuration = max(
@@ -159,9 +202,8 @@ struct EditorOpeningStage: View {
 
                 if elements.contains(.stickers) {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(LinearGradient(colors: [Color(red: 1, green: 0.78, blue: 0.4), Color(red: 0.98, green: 0.5, blue: 0.45)],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .overlay { AppLineIcon(kind: .sparkle, size: 14).foregroundStyle(.white) }
+                        .fill(EditorTheme.accent)
+                        .overlay { AppLineIcon(kind: .sparkle, size: 14).foregroundStyle(EditorTheme.onAccentFill) }
                         .frame(width: 38, height: 30)
                         .rotationEffect(.degrees(-6))
                         .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
@@ -171,8 +213,14 @@ struct EditorOpeningStage: View {
 
                 if elements.contains(.camera) {
                     Circle()
-                        .fill(LinearGradient(colors: [Color(white: 0.85), Color(white: 0.62)], startPoint: .top, endPoint: .bottom))
-                        .overlay { AppLineIcon(kind: .person, size: 18).foregroundStyle(.white.opacity(0.9)) }
+                        .fill(EditorTheme.segmentThumb)
+                        .overlay {
+                            if let camera = artwork?.camera {
+                                Image(nsImage: camera).resizable().scaledToFill().clipShape(Circle())
+                            } else {
+                                AppLineIcon(kind: .person, size: 18).foregroundStyle(EditorTheme.secondaryText)
+                            }
+                        }
                         .overlay { Circle().strokeBorder(.white, lineWidth: 2) }
                         .frame(width: 42, height: 42)
                         .shadow(color: .black.opacity(0.3), radius: 5, y: 2)

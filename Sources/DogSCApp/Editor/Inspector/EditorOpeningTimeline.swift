@@ -102,13 +102,13 @@ struct EditorOpeningTimeline: View {
 
     private func bar(index: Int, interval: ClosedRange<Double>, width: CGFloat,
                      originX: CGFloat, inputWidth: CGFloat) -> some View {
-        let fill = EditorTheme.accent
-        let ink = EditorTheme.onAccentFill
         let active = activeIndex == index
         let hovered = hoveredIndex == index
+        let fill = active ? EditorTheme.accent : EditorTheme.accent.opacity(hovered ? 0.19 : 0.10)
+        let ink = active ? EditorTheme.onAccentFill : EditorTheme.focus
         return ZStack(alignment: .leading) {
             Capsule(style: .continuous).fill(fill)
-                .opacity(active ? 1 : hovered ? 0.97 : 0.92)
+                .animation(SpringMotion.hover, value: hovered)
             Text(rangeText(interval))
                 .font(.appUI(size: 11, weight: .semibold).monospacedDigit())
                 .foregroundStyle(ink)

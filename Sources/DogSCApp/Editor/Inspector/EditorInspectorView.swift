@@ -929,10 +929,10 @@ struct EditorInspectorView: View, Equatable {
         return EditorInspectorSection("全局开场", icon: .opening, showsTitle: false) {
             EditorOpeningStage(
                 sequence: sequence,
-                screenImage: playbackController.pausedScreenImage,
+                mediaSession: mediaSession,
                 elements: availableElements,
-                isPaused: playbackController.isPlaying,
-                height: 172
+                isPaused: playbackController.isPlaying || editorStore.interaction != nil,
+                height: 146
             )
 
             EditorToggle(
@@ -946,109 +946,108 @@ struct EditorInspectorView: View, Equatable {
 
             if sequence.isEnabled {
                 VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("方式")
-                        .font(EditorTypography.controlLabel)
-                        .foregroundStyle(EditorTheme.primaryText)
-                    EditorTileSelector(
-                        options: OpeningSequencePreset.allCases,
-                        title: { appLocalized($0.rawValue) },
-                        icon: openingPresetIcon,
-                        selection: openingBinding(\.preset, actionName: "更换开场方式"),
-                        columnCount: 3
-                    )
-                }
-
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("节奏")
-                        .font(EditorTypography.controlLabel)
-                        .foregroundStyle(EditorTheme.primaryText)
-                    EditorTileSelector(
-                        options: ElementMotionCurve.allCases,
-                        title: { $0.editorTitle },
-                        icon: { $0.editorSymbol },
-                        selection: openingBinding(
-                            \.motionCurve,
-                            actionName: "调整开场节奏"
-                        ),
-                        columnCount: 3
-                    )
-                }
-
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("时序")
-                        .font(EditorTypography.controlLabel)
-                        .foregroundStyle(EditorTheme.primaryText)
-                    EditorOpeningTimeline(
-                        editorStore: editorStore,
-                        sequence: sequence,
-                        elements: participants,
-                        stagger: openingBinding(\.stagger, actionName: "调整开场元素间隔"),
-                        duration: openingBinding(\.duration, actionName: "调整开场总时长"),
-                        title: { $0.rawValue },
-                        icon: openingElementIcon,
-                        onError: onError
-                    )
-                }
-
-                EditorDisclosure(
-                    "数值"
-                ) {
-                    VStack(spacing: 6) {
-                        sliderRow(
-                            "总时长",
-                            value: openingBinding(\.duration, actionName: "调整开场总时长"),
-                            range: 0.4...8,
-                            interactionScope: .project,
-                            format: .seconds
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("方式")
+                            .font(EditorTypography.controlLabel)
+                            .foregroundStyle(EditorTheme.primaryText)
+                        EditorSegmentedControl(
+                            options: OpeningSequencePreset.allCases,
+                            title: { $0.rawValue },
+                            icon: { openingPresetIcon($0) },
+                            selection: openingBinding(\.preset, actionName: "更换开场方式")
                         )
-                        if participants.count > 1 {
+                    }
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("节奏")
+                            .font(EditorTypography.controlLabel)
+                            .foregroundStyle(EditorTheme.primaryText)
+                        EditorSegmentedControl(
+                            options: ElementMotionCurve.allCases,
+                            title: { $0.editorTitle },
+                            icon: { $0.editorSymbol },
+                            selection: openingBinding(
+                                \.motionCurve,
+                                actionName: "调整开场节奏"
+                            )
+                        )
+                    }
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Text("时序")
+                                .font(EditorTypography.controlLabel)
+                                .foregroundStyle(EditorTheme.primaryText)
+                            Spacer()
+                            Button {
+                                playbackController.seek(to: 0, pausing: true, resumeAfterCompletion: true)
+                            } label: {
+                                EditorSymbolLabel("预览开场", systemImage: "play.fill")
+                                    .font(EditorTypography.helper)
+                                    .foregroundStyle(EditorTheme.focus)
+                                    .frame(minHeight: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!playbackController.canPlay)
+                            .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        }
+                        EditorOpeningTimeline(
+                            editorStore: editorStore,
+                            sequence: sequence,
+                            elements: participants,
+                            stagger: openingBinding(\.stagger, actionName: "调整开场元素间隔"),
+                            duration: openingBinding(\.duration, actionName: "调整开场总时长"),
+                            title: { $0.rawValue },
+                            icon: openingElementIcon,
+                            onError: onError
+                        )
+                    }
+
+                    EditorDisclosure(
+                        "数值"
+                    ) {
+                        VStack(spacing: 6) {
                             sliderRow(
-                                "元素间隔",
-                                value: openingBinding(\.stagger, actionName: "调整开场元素间隔"),
-                                range: 0...sequence.maximumStagger(
-                                    for: sequence.includedElements.count
-                                ),
+                                "总时长",
+                                value: openingBinding(\.duration, actionName: "调整开场总时长"),
+                                range: 0.4...8,
                                 interactionScope: .project,
                                 format: .seconds
                             )
-                        } else if participants.isEmpty {
-                            Text("无参与元素")
-                                .font(EditorTypography.helper)
-                                .foregroundStyle(EditorTheme.secondaryText)
-                                .fixedSize(horizontal: false, vertical: true)
+                            if participants.count > 1 {
+                                sliderRow(
+                                    "元素间隔",
+                                    value: openingBinding(\.stagger, actionName: "调整开场元素间隔"),
+                                    range: 0...sequence.maximumStagger(
+                                        for: sequence.includedElements.count
+                                    ),
+                                    interactionScope: .project,
+                                    format: .seconds
+                                )
+                            } else if participants.isEmpty {
+                                Text("无参与元素")
+                                    .font(EditorTypography.helper)
+                                    .foregroundStyle(EditorTheme.secondaryText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
-                }
 
-                EditorDisclosure(
-                    "元素与顺序",
-                    icon: "list.number"
-                ) {
-                    VStack(spacing: 7) {
-                        ForEach(sequence.elementOrder, id: \.self) { element in
-                            openingElementRow(
-                                element,
-                                order: sequence.elementOrder
-                            )
+                    EditorDisclosure(
+                        "元素与顺序",
+                        icon: "list.number"
+                    ) {
+                        VStack(spacing: 7) {
+                            ForEach(sequence.elementOrder, id: \.self) { element in
+                                openingElementRow(
+                                    element,
+                                    order: sequence.elementOrder
+                                )
+                            }
                         }
+                        .padding(.top, 10)
                     }
-                    .padding(.top, 10)
-                }
-
-                Button {
-                    playbackController.seek(
-                        to: 0,
-                        pausing: true,
-                        resumeAfterCompletion: true
-                    )
-                } label: {
-                    EditorSymbolLabel("预览开场", systemImage: "play.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.editorQuiet)
-                .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
-
                 }
                 .transition(.editorSwap(edge: .top))
             }
