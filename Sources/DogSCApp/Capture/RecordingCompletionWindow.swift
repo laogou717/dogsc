@@ -4,9 +4,8 @@ import QuartzCore
 import RecorderCore
 import SwiftUI
 
-/// One card: the take, Save / Edit, and a trash button. Closing keeps the
-/// take; deleting happens at once and can be undone for a few seconds. After
-/// Save or Delete the card shrinks to a strip that says what happened.
+/// Closing or preparing another take keeps this one. Only the trash action
+/// schedules deletion, after a short undo window.
 enum RecordingCompletionLayout {
     static let width: CGFloat = 464
     static let stripWidth: CGFloat = 288
@@ -74,6 +73,7 @@ final class RecordingCompletionWindowController {
         let view = RecordingCompletionCard(
             model: model, card: card, width: width,
             save: { [weak self] in self?.save() },
+            anotherTake: { [weak self] in self?.save(anotherTake: true) },
             edit: { [weak self] in self?.edit() },
             trash: { [weak self] in self?.trash() },
             undo: { [weak self] in self?.undoTrash() },
@@ -118,11 +118,21 @@ final class RecordingCompletionWindowController {
 
     // MARK: Actions
 
-    private func save() {
+    private func save(anotherTake: Bool = false) {
         guard let model, card.state == .take, !model.isResolvingCompletedRecording else { return }
         card.playback.unload()
+        let session = model.editorSessionID
+        let source = model.project.capture.source
         Task { @MainActor [weak self] in
-            guard await model.saveCompletedRecording(), let self, let url = model.lastSavedRecordingURL else { return }
+            guard let self, self.sessionID == session, self.card.state == .take,
+                  model.editorSessionID == session, await model.saveCompletedRecording(),
+                  model.phase == .setup, let url = model.lastSavedRecordingURL else { return }
+            if anotherTake {
+                // Saving resets the previous target. Go through the ordinary
+                // picker (or studio preview), even for a single display.
+                model.confirmRecorderChoice(source)
+                return
+            }
             self.showStrip(.saved(name: url.deletingPathExtension().lastPathComponent,
                                   folder: url.deletingLastPathComponent().lastPathComponent, url: url),
                            for: RecordingCompletionLayout.saveLinger)
@@ -335,6 +345,7 @@ private struct RecordingCompletionCard: View {
     @ObservedObject var card: RecordingCompletionCardModel
     let width: CGFloat
     let save: () -> Void
+    let anotherTake: () -> Void
     let edit: () -> Void
     let trash: () -> Void
     let undo: () -> Void
@@ -421,17 +432,38 @@ private struct RecordingCompletionCard: View {
                 }
                 .buttonStyle(CompletionIconButtonStyle())
                 .help(appLocalized("移到废纸篓")).accessibilityLabel(appLocalized("移到废纸篓"))
+                Button(action: anotherTake) {
+                    HStack(spacing: 6) {
+                        AppLineIcon(kind: .refresh, size: 14)
+                        if width >= 430 {
+                            Text(appLocalized("再录一段")).font(.appUI(size: 12, weight: .medium))
+                                .lineLimit(1).minimumScaleFactor(0.84)
+                        }
+                    }
+                    .padding(.horizontal, 8).frame(height: 32)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(CompletionIconButtonStyle())
+                .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 7))
+                .help(appLocalized("保留本次录制，再确认下一段的录制范围"))
+                .accessibilityLabel(appLocalized("再录一段"))
+                .accessibilityIdentifier("recording.completion.again")
                 Spacer(minLength: 4)
                 Button(action: save) {
-                    Text(model.recorderTransitionStage == .savingProject
-                        ? model.recorderTransitionStage.title : appLocalized("保存项目"))
-                        .lineLimit(1).padding(.horizontal, 14)
+                    if width < 370 {
+                        AppLineIcon(kind: .check, size: 15).frame(width: 36)
+                    } else {
+                        Text(model.recorderTransitionStage == .savingProject
+                            ? model.recorderTransitionStage.title : appLocalized("保存项目"))
+                            .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 14)
+                    }
                 }
                 .buttonStyle(CompletionButtonStyle(primary: false))
+                .help(appLocalized("保存并关闭")).accessibilityLabel(appLocalized("保存项目"))
                 .accessibilityIdentifier("recording.completion.save")
                 Button(action: edit) {
                     HStack(spacing: 6) {
-                        Text(appLocalized("进入剪辑台"))
+                        Text(appLocalized("进入剪辑台")).lineLimit(1).minimumScaleFactor(0.82)
                         AppLineIcon(kind: .arrowRight, size: 12)
                     }
                     .padding(.horizontal, 14)

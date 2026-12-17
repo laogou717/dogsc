@@ -3732,3 +3732,5 @@
 "录制时添加标记" = "Add a marker while recording";
 "打开相机预览" = "Open Camera Preview";
 "相机" = "Camera";
+"再录一段" = "Record Again";
+"保留本次录制，再确认下一段的录制范围" = "Keep this recording and choose what to capture next";
