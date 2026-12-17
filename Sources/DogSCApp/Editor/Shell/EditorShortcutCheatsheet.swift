@@ -45,7 +45,9 @@ struct EditorShortcutReference: View {
             Entry(keys: "滚轮 / 捏合", action: "以指针为锚缩放时间线"),
         ]),
         Group(title: "运镜与轨道", icon: .layers, entries: [
-            Entry(keys: "⌘C / ⌘V", action: "复制效果片段 / 在鼠标所指位置粘贴副本"),
+            Entry(keys: "⌘D", action: "在所选片段后制作副本"),
+            Entry(keys: "⌘C / ⌘X", action: "复制 / 剪切所选片段"),
+            Entry(keys: "⌘V", action: "在指针或播放头位置粘贴片段"),
             Entry(keys: "⌘⇧V", action: "向选中的同类组件粘贴属性，保留位置与时长"),
             Entry(keys: "拖动缩放轨空白", action: "创建缩放片段"),
             Entry(keys: "拖动运动轨空白", action: "创建屏幕 3D / 摄像运动"),

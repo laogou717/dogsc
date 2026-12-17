@@ -79,16 +79,10 @@ extension EditorTimelineView {
                 freezeAtPlayhead()
             }
         ]) {
-            HStack(spacing: 5) {
-                TimelineGlyph(kind: .plus)
-                if !layout.iconOnlyTimelineControls { Text(appLocalized("添加")).lineLimit(1).fixedSize() }
-                TimelineGlyph(kind: .down, size: 12)
-            }
-            .font(.appUI(size: 12.5, weight: .medium))
-            .foregroundStyle(EditorTheme.secondaryText)
-            .padding(.horizontal, 6)
-            .frame(height: 28)
-            .contentShape(Rectangle())
+            TimelineGlyph(kind: .plus, size: 16)
+                .foregroundStyle(EditorTheme.primaryText)
+                .frame(width: 29, height: 29)
+                .contentShape(Rectangle())
         }
         .disabled(timelineDuration <= 0)
         .accessibilityIdentifier("editor.timeline.add")
@@ -118,6 +112,8 @@ extension EditorTimelineView {
             .accessibilityLabel(appLocalized("重做"))
             .accessibilityIdentifier("editor.timeline.redo")
 
+            controlDivider
+
             EditorTimelineLaneContent {
                 // Read the resting clock in this small scope, never the playback clock
                 // in the track tree. Recheck at dispatch in case playback has moved.
@@ -131,6 +127,16 @@ extension EditorTimelineView {
                 .help(appLocalized(currentTimelineSplitHelp))
                 .accessibilityLabel(appLocalized(currentTimelineSplitAccessibilityLabel))
                 .accessibilityIdentifier("editor.timeline.split")
+            }
+
+            EditorTimelineLaneContent {
+                Button { duplicateTimelineClips() } label: {
+                    TimelineGlyph(kind: .duplicate, size: 16).frame(width: 29, height: 29)
+                }
+                .disabled(!canDuplicateTimelineClips)
+                .help(appLocalized("在所选片段后制作副本（⌘D）"))
+                .accessibilityLabel(appLocalized("制作副本"))
+                .accessibilityIdentifier("editor.timeline.duplicate")
             }
 
             EditorTimelineLaneContent {
@@ -207,13 +213,11 @@ extension EditorTimelineView {
 
     func timelineControls() -> some View {
         return HStack(spacing: 4) {
-            timelineToolPicker
-            controlDivider
+            timelineToolPicker.padding(.trailing, 6)
             timelineEditButtons
                 .firstUseTourTarget("editor.cuts", in: .editor, highlight: .rounded(7))
-            controlDivider
-            timelineAddMenu
             recordingMarkerMenu
+            timelineAddMenu
             if !layout.compactTimelineControls { controlDivider }
             Button { EditorMenuBridge.shared.quickPromptRequest.send() } label: {
                 HStack(spacing: 6) {
@@ -272,16 +276,11 @@ extension EditorTimelineView {
                 .accessibilityIdentifier("editor.timeline.keyboard")
             }
         }
-        .padding(.horizontal, layout.compactTimelineControls ? 10 : 18)
+        .padding(.horizontal, 10)
         .frame(height: timelineControlsHeight)
         .background { Color.clear.contentShape(Rectangle()).onTapGesture { clearTimelineSelection() } }
     }
 
-
-
-
-    /// Mockup `.tb`: a flat 28pt key, 12.5pt label beside a 16pt glyph. An
-    /// engaged toggle is told by its accent ink alone.
     private func timelineBarButton(
         _ title: String,
         icon: TimelineGlyph.Kind,
@@ -289,26 +288,18 @@ extension EditorTimelineView {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                TimelineGlyph(kind: icon, size: 16)
-                if !layout.iconOnlyTimelineControls {
-                    Text(appLocalized(title)).lineLimit(1).fixedSize()
-                }
-            }
-            .font(.appUI(size: 12.5, weight: .medium))
-            .foregroundStyle(timelineToggleInk(isOn))
-            .padding(.horizontal, layout.iconOnlyTimelineControls ? 6 : 9)
-            .frame(minWidth: 28)
-            .frame(height: 28)
-            .background(EditorTheme.focus.opacity(isOn ? 0.085 : 0),
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .animation(SpringMotion.micro, value: isOn)
-            .contentShape(Rectangle())
+            TimelineGlyph(kind: icon, size: 16)
+                .foregroundStyle(timelineToggleInk(isOn))
+                .frame(width: 29, height: 29)
+                .background(EditorTheme.focus.opacity(isOn ? 0.085 : 0),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .animation(SpringMotion.micro, value: isOn)
+                .contentShape(Rectangle())
         }
         .buttonStyle(EditorTimelineControlButtonStyle())
+        .accessibilityLabel(appLocalized(title))
     }
 
-    /// Mockup `.seg`: a 2pt well (fill) with a raised thumb for the choice.
     private func timelineSegment<Option: Equatable>(
         _ options: [(title: String, icon: TimelineGlyph.Kind, value: Option, help: String, id: String)],
         selection: Option,
@@ -323,30 +314,22 @@ extension EditorTimelineView {
                     guard !selected else { return }
                     select(option.value)
                 } label: {
-                    HStack(spacing: 6) {
-                        TimelineGlyph(kind: option.icon, size: 16)
-                        if !layout.iconOnlyTimelineControls {
-                            Text(appLocalized(option.title)).lineLimit(1).fixedSize()
+                    TimelineGlyph(kind: option.icon, size: 16)
+                        .foregroundStyle(selected ? EditorTheme.primaryText : EditorTheme.secondaryText)
+                        .frame(width: layout.compactTimelineControls ? 29 : 35, height: 27)
+                        .contentShape(Rectangle())
+                        .background {
+                            if selected {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(EditorTheme.segmentThumb)
+                                    .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(EditorTheme.chrome(0.075), lineWidth: 0.5)
+                                    )
+                                    .matchedGeometryEffect(id: namespaceID, in: displayModeSelection)
+                            }
                         }
-                    }
-                    .font(.appUI(size: 12.5, weight: .medium))
-                    .foregroundStyle(selected ? EditorTheme.primaryText : EditorTheme.secondaryText)
-                    .padding(.horizontal, layout.iconOnlyTimelineControls ? 6 : 10)
-                    .frame(minWidth: 28)
-                    .frame(height: 28)
-                    .contentShape(Rectangle())
-                    .background {
-                        if selected {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(EditorTheme.segmentThumb)
-                                .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(EditorTheme.chrome(0.075), lineWidth: 0.5)
-                                )
-                                .matchedGeometryEffect(id: namespaceID, in: displayModeSelection)
-                        }
-                    }
                 }
                 .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 7, showsHover: !selected))
                 .help(appLocalized(option.help))

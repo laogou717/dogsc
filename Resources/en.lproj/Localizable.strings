@@ -3696,3 +3696,9 @@
 "录下屏幕，或打开已有的项目。" = "Record your screen or open an existing project.";
 "在原位置找不到项目文件。若移动过项目，请从新位置重新打开。" = "This project file is missing. If you moved the project, open it from its new location.";
 "没有权限读取这个项目。请在访达中检查访问权限。" = "DogSC can’t read this project. Check its access permissions in Finder.";
+"所选片段已改变，请重新选择。" = "The selection changed. Select the clips again.";
+"制作副本" = "Duplicate";
+"在所选片段后制作副本" = "Duplicate after the selected clips";
+"复制 / 剪切所选片段" = "Copy / cut the selected clips";
+"在指针或播放头位置粘贴片段" = "Paste at the pointer or playhead";
+"在所选片段后制作副本（⌘D）" = "Duplicate after the selected clips (⌘D)";

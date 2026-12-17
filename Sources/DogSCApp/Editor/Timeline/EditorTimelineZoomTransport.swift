@@ -556,6 +556,16 @@ extension EditorTimelineView {
                 return event
             }
             if !event.isARepeat {
+                if clipboardModifiers == [.command], canDuplicateTimelineClips {
+                    if event.keyCode == 2 { // ⌘D
+                        duplicateTimelineClips()
+                        return nil
+                    }
+                    if event.keyCode == 7 { // ⌘X
+                        cutTimelineClips()
+                        return nil
+                    }
+                }
                 if event.keyCode == 8, clipboardModifiers == [.command] {
                     let targets = timelineCopyTargets()
                     guard !targets.isEmpty else { return event }

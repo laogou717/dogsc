@@ -7,7 +7,7 @@ struct TimelineGlyph: View {
         case pointer, cut, hand, undo, redo, trash, minus, plus, split
         case video, caption, spark, zoom, music, wave, picture, cube
         case motion, focus, eyeOff, sound, mute, fit, stack, magnet
-        case down, right, left, copy, eye, check
+        case down, right, left, copy, duplicate, eye, check
 
         fileprivate var path: Path {
             var p = Path()
@@ -374,6 +374,12 @@ struct TimelineGlyph: View {
                 p.move(to: CGPoint(x: 14.5, y: 6))
                 p.addLine(to: CGPoint(x: 8.5, y: 12))
                 p.addLine(to: CGPoint(x: 14.5, y: 18))
+            case .duplicate:
+                p = Kind.copy.path
+                p.move(to: CGPoint(x: 12.5, y: 15))
+                p.addLine(to: CGPoint(x: 17.5, y: 15))
+                p.move(to: CGPoint(x: 15, y: 12.5))
+                p.addLine(to: CGPoint(x: 15, y: 17.5))
             case .copy:
                 p.move(to: CGPoint(x: 11, y: 9))
                 p.addLine(to: CGPoint(x: 19, y: 9))

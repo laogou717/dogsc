@@ -63,8 +63,10 @@ private struct EditorCopiedSelection: Codable {
 
 private enum EditorClipPasteError: LocalizedError {
     case insufficientSpace, occupiedLane, unavailableImage, unavailableCamera, changedDuringImport, differentProject
+    case changedSelection
     var errorDescription: String? {
         switch self {
+        case .changedSelection: appLocalized("所选片段已改变，请重新选择。")
         case .insufficientSpace: appLocalized("此位置到片尾的时长不足，无法粘贴完整片段。请选择更靠前的位置。")
         case .occupiedLane: appLocalized("此处已有同轨道动画，无法粘贴完整片段。请在足够长的空白处粘贴。")
         case .unavailableImage: appLocalized("复制的贴图源文件已不可用，请重新复制该贴图。")
@@ -104,8 +106,12 @@ final class EditorClipClipboard {
         }
     }
 
-    func copy(from store: EditorStore, selections: Set<EditorSelection>, context: EditorSessionContext) throws {
+    /// Build the selection in memory. Duplicating may share all the same
+    /// source, timing and layer rules as Paste without touching NSPasteboard.
+    private func snapshot(from store: EditorStore, selections: Set<EditorSelection>,
+                          context: EditorSessionContext) throws -> (clips: EditorCopiedSelection, end: TimeInterval) {
         try store.commitInteraction()
+        var primaryEnd: TimeInterval = 0
         let timeline = store.project.timeline
         var items: [EditorCopiedSelection.Item] = []
         let primaryIDs = Set(selections.compactMap { selection -> UUID? in
@@ -123,6 +129,7 @@ final class EditorClipClipboard {
                     startsRun = primaryIDs.count != selections.count
                     continue
                 }
+                primaryEnd = max(primaryEnd, segment.outputEnd)
                 if startsRun || runs.isEmpty { runs.append([]) }
                 runs[runs.count - 1].append(segment)
                 startsRun = false
@@ -170,9 +177,22 @@ final class EditorClipClipboard {
             visuals.append((clip.layerIndex, 2, clip.id.uuidString, .init(start: clip.timing.startTime, payload: .animation(clip))))
         }
         items += visuals.sorted { ($0.layer, $0.rank, $0.id) < ($1.layer, $1.rank, $1.id) }.map(\.item)
-        guard !items.isEmpty else { return }
+        let count = items.reduce(0) { total, item in
+            if case let .primary(segments, _) = item.payload { return total + segments.count }
+            return total + 1
+        }
+        // Never remove part of a stale selection on Cut.
+        guard !items.isEmpty, count == selections.count else { throw EditorClipPasteError.changedSelection }
         let snapshot = EditorCopiedSelection(items: items, projectURL: context.hostActions.projectPackageURL()?.standardizedFileURL,
                                              sessionID: store.sessionID)
+        // Primary-only groups are packed. For non-adjacent cuts the insertion
+        // point is the end of the last original, not the end of the packed copy.
+        let end = items.reduce(primaryEnd) { max($0, $1.start + $1.payload.duration) }
+        return (snapshot, end)
+    }
+
+    func copy(from store: EditorStore, selections: Set<EditorSelection>, context: EditorSessionContext) throws {
+        let snapshot = try snapshot(from: store, selections: selections, context: context).clips
         let data = try JSONEncoder().encode(snapshot)
         guard data.count <= maximumPayloadSize else { throw CocoaError(.fileReadTooLarge) }
         pasteboard.clearContents()
@@ -260,16 +280,48 @@ final class EditorClipClipboard {
                    at proposedTime: TimeInterval, outputDuration: TimeInterval,
                    frameDuration: TimeInterval, edgeTolerance: TimeInterval) async throws
         -> (selections: [EditorSelection], startTime: TimeInterval)? {
-        guard let copied = copiedSelection(), let first = copied.items.min(by: { $0.start < $1.start }) else { return nil }
+        guard let copied = copiedSelection() else { return nil }
+        return try await place(copied, into: store, context: context, at: proposedTime, outputDuration: outputDuration,
+                               mode: .paste(frameDuration: frameDuration, tolerance: edgeTolerance))
+    }
+
+    func duplicate(_ selections: Set<EditorSelection>, in store: EditorStore, context: EditorSessionContext,
+                   outputDuration: TimeInterval) async throws
+        -> (selections: [EditorSelection], startTime: TimeInterval)? {
+        let source = try snapshot(from: store, selections: selections, context: context)
+        return try await place(source.clips, into: store, context: context, at: source.end,
+                               outputDuration: outputDuration, mode: .duplicate)
+    }
+
+    private enum Insertion {
+        case duplicate
+        case paste(frameDuration: TimeInterval, tolerance: TimeInterval)
+
+        var label: String {
+            switch self {
+            case .duplicate: appLocalized("制作副本")
+            case .paste: appLocalized("粘贴片段")
+            }
+        }
+    }
+
+    private func place(_ copied: EditorCopiedSelection, into store: EditorStore, context: EditorSessionContext,
+                       at proposedTime: TimeInterval, outputDuration: TimeInterval,
+                       mode: Insertion) async throws
+        -> (selections: [EditorSelection], startTime: TimeInterval)? {
+        guard let first = copied.items.min(by: { $0.start < $1.start }) else { return nil }
         try Task.checkCancellation()
         try store.commitInteraction()
         let before = store.project.timeline
         var timeline = before
         let includesPrimary = copied.items.contains { if case .primary = $0.payload { true } else { false } }
         let span = copied.items.reduce(0.0) { max($0, ($1.start - first.start) + $1.payload.duration) }
-        var start = insertionTime(for: first.payload, in: before, proposed: proposedTime, outputDuration: outputDuration,
+        var start = proposedTime
+        if case let .paste(frameDuration, tolerance) = mode {
+            start = insertionTime(for: first.payload, in: before, proposed: proposedTime, outputDuration: outputDuration,
                                   span: includesPrimary ? first.payload.duration : span,
-                                  frameDuration: frameDuration, edgeTolerance: edgeTolerance)
+                                  frameDuration: frameDuration, edgeTolerance: tolerance)
+        }
         var end = outputDuration
         var pasted: [EditorSelection] = []
         let sourceDurations = store.recordingDurations()
@@ -332,7 +384,7 @@ final class EditorClipClipboard {
             try finishPlacement(in: &timeline, selections: pasted, includePredecessor: true,
                                 defaultTransition: store.project.motion.defaultZoomTransitionDuration)
             guard store.project.timeline == before else { throw EditorClipPasteError.changedDuringImport }
-            try store.replaceTimeline(with: timeline, actionName: appLocalized("粘贴片段"))
+            try store.replaceTimeline(with: timeline, actionName: mode.label)
             store.selection = pasted.first
             return (pasted, start)
         } catch {
@@ -598,7 +650,37 @@ extension EditorTimelineView {
         catch { onError(error.localizedDescription) }
     }
 
+    var canDuplicateTimelineClips: Bool {
+        selectedCameraSyncAnchorID == nil && clipPasteTask == nil &&
+            (groupSelectionCount > 1 || EditorClipClipboard.isClip(editorStore.selection))
+    }
+
+    func duplicateTimelineClips(clicked: EditorSelection? = nil) {
+        let targets = timelineCopyTargets(clicked: clicked)
+        guard !targets.isEmpty else { return }
+        placeTimelineClips(.duplicate(targets))
+    }
+
+    func cutTimelineClips() {
+        let targets = timelineCopyTargets()
+        guard !targets.isEmpty, canRemoveCurrentTimelineSelection, selectedCameraSyncAnchorID == nil,
+              groupSelectionCount > 1 || editorStore.selection.map({ targets == [$0] }) == true else { return }
+        do {
+            try clipClipboard.copy(from: editorStore, selections: targets, context: context)
+            _ = removeCurrentTimelineSelection()
+        } catch { onError(error.localizedDescription) }
+    }
+
     func pasteTimelineClip(at time: TimeInterval) {
+        placeTimelineClips(.paste(time))
+    }
+
+    private enum Placement {
+        case paste(TimeInterval)
+        case duplicate(Set<EditorSelection>)
+    }
+
+    private func placeTimelineClips(_ placement: Placement) {
         guard clipPasteTask == nil else { return }
         let duration = timelineDuration
         let edgeTolerance = isSnappingEnabled ? 7 * duration / Double(max(timelineContentWidth, 1)) : 0
@@ -606,9 +688,17 @@ extension EditorTimelineView {
         clipPasteTask = Task { @MainActor in
             defer { clipPasteTask = nil }
             do {
-                guard let pasted = try await clipClipboard.pasteClip(
-                    into: editorStore, context: context, at: time, outputDuration: duration,
-                    frameDuration: timelineFrameDuration, edgeTolerance: edgeTolerance) else { return }
+                let result: (selections: [EditorSelection], startTime: TimeInterval)?
+                switch placement {
+                case .paste(let time):
+                    result = try await clipClipboard.pasteClip(
+                        into: editorStore, context: context, at: time, outputDuration: duration,
+                        frameDuration: timelineFrameDuration, edgeTolerance: edgeTolerance)
+                case .duplicate(let targets):
+                    result = try await clipClipboard.duplicate(
+                        targets, in: editorStore, context: context, outputDuration: duration)
+                }
+                guard let pasted = result else { return }
                 selectedPrimarySegmentIDs = Set(pasted.selections.compactMap {
                     if case let .primarySegment(id) = $0 { return id }
                     return nil
@@ -648,6 +738,8 @@ extension EditorTimelineView {
     @ViewBuilder func clipClipboardMenu(for selection: EditorSelection) -> some View {
         Button("复制片段") { copyTimelineClips(timelineCopyTargets(clicked: selection)) }
             .keyboardShortcut("c", modifiers: .command)
+        Button(appLocalized("制作副本")) { duplicateTimelineClips(clicked: selection) }
+            .keyboardShortcut("d", modifiers: .command)
         Button("粘贴片段") { pasteTimelineClip(at: clipboardContextTime ?? clipboardInsertionTime) }
             .keyboardShortcut("v", modifiers: .command)
             .disabled(!clipClipboard.hasClip)
