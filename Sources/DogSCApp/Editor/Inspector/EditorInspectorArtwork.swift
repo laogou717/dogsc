@@ -427,39 +427,60 @@ struct EditorSegmentMap: View {
     let selectedIndex: Int
     let totalDuration: TimeInterval
 
-    var body: some View {
-        GeometryReader { proxy in
-            let total = max(totalDuration, 0.001)
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(EditorTheme.chrome(0.06))
-                ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
-                    let x = proxy.size.width * CGFloat(segment.outputStart / total)
-                    let width = max(
-                        proxy.size.width * CGFloat(segment.outputDuration / total) - 2,
-                        3
-                    )
-                    Capsule()
-                        .fill(
-                            index == selectedIndex
-                                ? EditorTheme.accent
-                                : EditorTheme.chrome(0.17)
-                        )
-                        .frame(
-                            width: width,
-                            height: index == selectedIndex ? 12 : 7
-                        )
-                        .shadow(
-                            color: index == selectedIndex
-                                ? EditorTheme.accent.opacity(0.35)
-                                : .clear,
-                            radius: 3
-                        )
-                        .position(
-                            x: x + width / 2 + 1,
-                            y: proxy.size.height / 2
-                        )
+    /// A 280-point strip can show a few dozen separate cuts. Join adjacent
+    /// hairline spans, then paint the current segment last, even at an edge.
+    struct Marks {
+        var spans = [CGRect]()
+        var focus: CGRect?
+    }
+
+    func marks(in size: CGSize) -> Marks {
+        var result = Marks()
+        guard size.width > 0, totalDuration > 0 else { return result }
+        let scale = size.width / totalDuration
+        var runStart: CGFloat?
+        func finishRun(at end: CGFloat) {
+            if let start = runStart, end > start {
+                result.spans.append(CGRect(x: start, y: size.height / 2 - 3.5, width: end - start, height: 7))
+            }
+            runStart = nil
+        }
+        for (index, segment) in segments.enumerated() {
+            let left = segment.outputStart * scale
+            let width = segment.outputDuration * scale
+            if index == selectedIndex {
+                let length = min(size.width, max(width - 2, 4))
+                let x = min(size.width - length, max(0, left + (width - length) / 2))
+                result.focus = CGRect(x: x, y: size.height / 2 - 6, width: length, height: 12)
+            }
+            if width < 5 {
+                if runStart == nil { runStart = left }
+            } else {
+                finishRun(at: left)
+                if index != selectedIndex {
+                    result.spans.append(CGRect(x: left + 1, y: size.height / 2 - 3.5, width: width - 2, height: 7))
                 }
+            }
+        }
+        finishRun(at: size.width)
+        return result
+    }
+
+    var body: some View {
+        let track = EditorTheme.chrome(0.06)
+        let normal = EditorTheme.chrome(0.17)
+        let selected = EditorTheme.accent
+        Canvas { context, size in
+            let marks = marks(in: size)
+            context.fill(Capsule().path(in: CGRect(origin: .zero, size: size)), with: .color(track))
+            var path = Path()
+            for frame in marks.spans {
+                path.addPath(Capsule().path(in: frame))
+            }
+            context.fill(path, with: .color(normal))
+            if let frame = marks.focus {
+                context.addFilter(.shadow(color: selected.opacity(0.35), radius: 3))
+                context.fill(Capsule().path(in: frame), with: .color(selected))
             }
         }
         .frame(height: 14)
