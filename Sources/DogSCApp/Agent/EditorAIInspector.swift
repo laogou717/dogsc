@@ -394,19 +394,50 @@ private struct AgentConversationView: View {
     @ObservedObject var chat: AgentChatModel
     @State private var showsModelSettings = false
     @State private var showsHistory = false
-    @State private var followsLatest = true
-    @State private var hasNewOutput = false
-    @State private var viewportHeight: CGFloat = 0
-    @State private var followLatestUpdate = EditorMainAction()
-    @State private var scrollFollow = AIConversationFollowState()
-
-    private var threadResetKey: String {
-        "\(AgentBridgeServer.shared.workspaceURL?.path ?? "")::\(chat.currentThreadID ?? "")"
-    }
 
     var body: some View {
         VStack(spacing: 0) {
             threadHeader
+            if chat.messages.isEmpty && !chat.isRunning {
+                AssistantStartingPoints(context: chat.projectContext) { title, prepareSpeech in
+                    chat.send(title, prepareSpeech: prepareSpeech)
+                }
+            } else {
+                // Never reuse a long thread's lazy layout for a short or cleared
+                // conversation. Keep the composer and its focus outside this boundary.
+                Transcript(chat: chat, showsModelSettings: $showsModelSettings)
+                    .id(chat.transcriptID)
+            }
+            AgentComposerView(chat: chat, showsModelSettings: $showsModelSettings)
+        }
+        // History drops down from the header inside the panel, like a menu.
+        .overlay(alignment: .topTrailing) {
+            if showsHistory {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.opacity(0.001)
+                        .onTapGesture { withAnimation(SpringMotion.panel) { showsHistory = false } }
+                    ThreadHistoryPopover(chat: chat) {
+                        withAnimation(SpringMotion.panel) { showsHistory = false }
+                    }
+                    .padding(.top, 40).padding(.horizontal, 8)
+                    .transition(.opacity.combined(with: .offset(y: -6)))
+                }
+                .focusable(false)
+                .onExitCommand { withAnimation(SpringMotion.panel) { showsHistory = false } }
+            }
+        }
+    }
+
+    private struct Transcript: View {
+        @ObservedObject var chat: AgentChatModel
+        @Binding var showsModelSettings: Bool
+        @State private var followsLatest = true
+        @State private var hasNewOutput = false
+        @State private var viewportHeight: CGFloat = 0
+        @State private var followLatestUpdate = EditorMainAction()
+        @State private var scrollFollow = AIConversationFollowState()
+
+        var body: some View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
@@ -434,11 +465,23 @@ private struct AgentConversationView: View {
                         }
                         Color.clear.frame(height: 1).id("ai-bottom")
                     }
-                    .background {
-                        GeometryReader { geometry in
-                            Color.clear.preference(key: AIConversationBottomKey.self,
-                                value: AIConversationScrollMetrics(originY: geometry.frame(in: .named("ai-scroll")).minY,
-                                    height: geometry.size.height))
+                    .onGeometryChange(for: AIConversationScrollMetrics.self) { geometry in
+                        AIConversationScrollMetrics(
+                            originY: geometry.frame(in: .named("ai-scroll")).minY,
+                            height: geometry.size.height
+                        )
+                    } action: { metrics in
+                        let decision = scrollFollow.observe(metrics, viewportHeight: viewportHeight, following: followsLatest)
+                        switch decision {
+                        case .atBottom:
+                            if !followsLatest { followsLatest = true }
+                            if hasNewOutput { hasNewOutput = false }
+                        case .readingHistory:
+                            if followsLatest { followsLatest = false }
+                            followLatestUpdate.cancel()
+                        case .follow:
+                            scrollToLatest(using: proxy)
+                        case .none: break
                         }
                     }
                     .padding(.horizontal, 14)
@@ -448,30 +491,6 @@ private struct AgentConversationView: View {
                 .scrollIndicators(.never)
                 .coordinateSpace(name: "ai-scroll")
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
-                .onPreferenceChange(AIConversationBottomKey.self) { metrics in
-                    switch scrollFollow.observe(metrics, viewportHeight: viewportHeight, following: followsLatest) {
-                    case .atBottom:
-                        if !followsLatest { followsLatest = true }
-                        if hasNewOutput { hasNewOutput = false }
-                    case .readingHistory:
-                        if followsLatest { followsLatest = false }
-                        followLatestUpdate.cancel()
-                    case .follow:
-                        followLatestUpdate.submit {
-                            guard followsLatest else { return }
-                            proxy.scrollTo("ai-bottom", anchor: .bottom)
-                        }
-                    case .none: break
-                    }
-                }
-                .overlay {
-                    if chat.messages.isEmpty && !chat.isRunning {
-                        AssistantStartingPoints(context: chat.projectContext) { title, prepareSpeech in
-                            chat.send(title, prepareSpeech: prepareSpeech)
-                        }
-                        .transition(.opacity)
-                    }
-                }
                 .overlay(alignment: .bottom) {
                     if hasNewOutput {
                         Button {
@@ -493,39 +512,18 @@ private struct AgentConversationView: View {
                         .padding(.bottom, 8)
                     }
                 }
-                .onChange(of: threadResetKey) { _, _ in
-                    scrollFollow.reset()
-                    followsLatest = true
-                    hasNewOutput = false
-                    followLatestUpdate.submit {
-                        guard followsLatest else { return }
-                        proxy.scrollTo("ai-bottom", anchor: .bottom)
-                    }
-                }
-                .onChange(of: chat.messagesRevision) { _, _ in
+                .onDisappear { followLatestUpdate.cancel() }
+                .onChange(of: chat.messagesRevision, initial: true) { _, _ in
                     guard followsLatest else { hasNewOutput = true; return }
-                    followLatestUpdate.submit {
-                        guard followsLatest else { return }
-                        proxy.scrollTo("ai-bottom", anchor: .bottom)
-                    }
+                    scrollToLatest(using: proxy)
                 }
             }
-            AgentComposerView(chat: chat, showsModelSettings: $showsModelSettings)
         }
-        // History drops down from the header inside the panel, like a menu.
-        .overlay(alignment: .topTrailing) {
-            if showsHistory {
-                ZStack(alignment: .topTrailing) {
-                    Color.black.opacity(0.001)
-                        .onTapGesture { withAnimation(SpringMotion.panel) { showsHistory = false } }
-                    ThreadHistoryPopover(chat: chat) {
-                        withAnimation(SpringMotion.panel) { showsHistory = false }
-                    }
-                    .padding(.top, 40).padding(.horizontal, 8)
-                    .transition(.opacity.combined(with: .offset(y: -6)))
-                }
-                .focusable(false)
-                .onExitCommand { withAnimation(SpringMotion.panel) { showsHistory = false } }
+
+        private func scrollToLatest(using proxy: ScrollViewProxy) {
+            followLatestUpdate.submit {
+                guard followsLatest else { return }
+                proxy.scrollTo("ai-bottom", anchor: .bottom)
             }
         }
     }

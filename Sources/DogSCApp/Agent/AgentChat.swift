@@ -822,6 +822,17 @@ final class AgentChatModel: ObservableObject {
 
     var currentThreadID: String? { conversationURL?.deletingPathExtension().lastPathComponent }
 
+    /// A retry or clear can replace the entire transcript without changing
+    /// the history file. Appending messages and streaming text keep this stable.
+    struct TranscriptID: Hashable {
+        let conversation: URL?
+        let firstMessage: UUID?
+    }
+
+    var transcriptID: TranscriptID {
+        TranscriptID(conversation: conversationURL, firstMessage: messages.first?.id)
+    }
+
     /// The title of a thread is its first request.
     var threadTitle: String {
         messages.first(where: { $0.role == .user })?.text ?? appLocalized("新对话")

@@ -534,11 +534,6 @@ struct AIFoldableText: View {
 
 // MARK: - Scroll Follow State
 
-struct AIConversationBottomKey: PreferenceKey {
-    static let defaultValue = AIConversationScrollMetrics(originY: 0, height: 0)
-    static func reduce(value: inout AIConversationScrollMetrics, nextValue: () -> AIConversationScrollMetrics) { value = nextValue() }
-}
-
 struct AIConversationScrollMetrics: Equatable, Sendable {
     let originY: CGFloat
     let height: CGFloat
@@ -550,18 +545,17 @@ struct AIConversationScrollMetrics: Equatable, Sendable {
 @MainActor
 final class AIConversationFollowState {
     enum Decision: Equatable { case atBottom, follow, readingHistory, none }
-    private var previous = AIConversationBottomKey.defaultValue
-
-    func reset() { previous = AIConversationBottomKey.defaultValue }
+    private var previous: AIConversationScrollMetrics?
 
     func observe(_ next: AIConversationScrollMetrics, viewportHeight: CGFloat, following: Bool) -> Decision {
-        let resized = abs(next.height - previous.height) > 0.5
-        let scrolledUp = next.originY > previous.originY + 2.0
-        let moved = abs(next.originY - previous.originY) > 0.5
-        previous = next
+        defer { previous = next }
+        guard viewportHeight > 0 else { return .none }
         if next.bottom <= viewportHeight + 40 { return .atBottom }
-        if scrolledUp { return .readingHistory }
-        if resized { return following ? .follow : .none }
-        return moved ? .readingHistory : .none
+        guard following else { return .none }
+        // A new list starts at its top inset. As lazy rows are measured,
+        // scrolling to the last row can take more than one downward step.
+        guard let previous else { return .follow }
+        if next.originY > previous.originY + 2 { return .readingHistory }
+        return abs(next.height - previous.height) > 0.5 ? .follow : .none
     }
 }
