@@ -390,7 +390,7 @@ extension EditorView {
             HStack(spacing: 5) {
                 DogMark(size: 21)
                 HStack(spacing: 0) {
-                    titleEditor
+                    EditorViewScope { titleEditor }
                         .frame(maxWidth: compact ? 145 : min(width * 0.23, 370), alignment: .leading)
                         .fixedSize(horizontal: !isEditingTitle, vertical: false)
                     projectMenu
