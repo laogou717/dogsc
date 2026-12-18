@@ -100,6 +100,12 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
         dialog.show(.init(title: "更新提示", notes: details, primary: .init("好", acknowledgement), canAcknowledgeOnClose: true))
     }
 
+    // Only the local preview supplies a version without a Sparkle offer.
+    func showPreviewDownload(version: String, cancellation: @escaping () -> Void) {
+        versionLine = version
+        showDownloadInitiated(cancellation: cancellation)
+    }
+
     func showDownloadInitiated(cancellation: @escaping () -> Void) {
         acceptingReleaseNotes = false
         expectedBytes = 0
@@ -133,8 +139,9 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
 
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
         dialog.show(.init(title: "更新已就绪", version: versionLine,
+                          notes: appLocalized("下载已完成，可以安装更新了。"),
                           secondary: .init("稍后") { reply(.dismiss) },
-                          primary: .init("安装并重新启动") { reply(.install) }, showInSidebar: true))
+                          primary: .init("安装并重新启动") { reply(.install) }, showInSidebar: true, readyToInstall: true))
     }
 
     func showInstallingUpdate(withApplicationTerminated terminated: Bool, retryTerminatingApplication: @escaping () -> Void) {

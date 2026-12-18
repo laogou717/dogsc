@@ -187,7 +187,7 @@ struct RecorderLevelWave: View {
 }
 
 /// Everything that is not needed for every take: where it goes, how it is
-/// encoded, old projects, the memo, and the way out. Controls explain
+/// encoded, the memo, settings, and the way out. Controls explain
 /// themselves; there are no captions.
 struct RecorderSavePopover: View {
     private static var expand: Animation? {
@@ -306,37 +306,23 @@ struct RecorderSavePopover: View {
                         Text(appLocalized("主页"))
                     }.padding(.horizontal, 6).frame(height: 30)
                 }.buttonStyle(EditorToolbarPressButtonStyle())
-                Menu {
-                    if WindowCoordinator.activeEditorModel != nil || !model.recentProjects.isEmpty {
-                        Button(appLocalized("打开其他项目…")) { run { model.openProjectPicker() } }
-                    }
-                    if mode != .cameraOnly {
-                        Button(appLocalized("单独录制摄像头…")) { run { model.openCameraStudio() } }
-                    }
-                    Button(appLocalized("设置…")) { run { AppSettingsWindowController.shared.show() } }
-                    Divider()
-                    Button(appLocalized("退出DogSC")) { run { NSApplication.shared.terminate(nil) } }
-                } label: {
-                    Text("•••").font(.appUI(size: 11, weight: .semibold)).foregroundStyle(EditorTheme.secondaryText)
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(minWidth: 28)
-                .accessibilityLabel(appLocalized("更多操作"))
-                Spacer(minLength: 0)
-                let latest = WindowCoordinator.activeEditorModel?.currentSession?.packageURL ?? model.recentProjects.first
                 Button {
-                    run {
-                        if let latest { model.requestOpenProject(at: latest) }
-                        else { model.openProjectPicker() }
-                    }
+                    run { AppSettingsWindowController.shared.show() }
+                } label: {
+                    AppLineIcon(kind: .settings, size: 17).frame(width: 30, height: 30)
+                }
+                .buttonStyle(EditorToolbarPressButtonStyle())
+                .accessibilityLabel(appLocalized("设置")).help(appLocalized("设置"))
+                Spacer(minLength: 0)
+                Button {
+                    run { NSApplication.shared.terminate(nil) }
                 } label: {
                     HStack(spacing: 6) {
-                        AppLineIcon(kind: latest == nil ? .folder : .editorLayout, size: 14)
-                        Text(appLocalized(latest == nil ? "打开项目…" : "继续剪辑"))
-                            .lineLimit(1).minimumScaleFactor(0.84)
+                        Image(systemName: "power").font(.system(size: 12, weight: .medium))
+                        Text(appLocalized("退出DogSC")).lineLimit(1).minimumScaleFactor(0.84)
                     }
                 }
                 .buttonStyle(AppSheetButtonStyle())
-                .help(latest?.deletingPathExtension().lastPathComponent ?? appLocalized("打开项目…"))
             }
             .padding(.horizontal, 6).padding(.vertical, 2)
         }

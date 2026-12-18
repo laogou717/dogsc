@@ -62,7 +62,7 @@ struct RecorderSetupSurface: View {
             if storedMode != restored { storedMode = restored }
         }
         .background {
-            if let picker = mode.pickerMode { RecorderFramingTag(model: model, mode: picker) }
+            RecorderFramingTag(model: model, mode: mode.pickerMode)
         }
         .firstUseTour(.recorder, enabled: model.phase == .setup && !model.showsRequiredPermissionGate)
     }

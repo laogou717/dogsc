@@ -3944,3 +3944,7 @@
 "下载更新" = "Download Update";
 "无可用录制" = "Recording unavailable";
 "悬停预览原始录制。导入会将录制和标记复制到本项目素材中，不会改变时间线。" = "Hover to preview the original recording. Import copies the recording and its markers into this project without changing the timeline.";
+"演示下载更新" = "Preview Update Download";
+"演示，不会安装或重启" = "Preview only · No install or restart";
+"下载已完成，可以安装更新了。" = "Download complete. The update is ready to install.";
+"演示已结束，当前版本保持不变。" = "The preview is complete. Your version has not changed.";

@@ -202,9 +202,9 @@ struct EditorWindowButtons: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            dot("xmark", "关闭窗口") { window()?.performClose(nil) }
-            dot("minus", "最小化") { window()?.performMiniaturize(nil) }
-            dot("arrow.up.left.and.arrow.down.right", "切换全屏") {
+            dot(.close, "关闭窗口") { window()?.performClose(nil) }
+            dot(.minimize, "最小化") { window()?.performMiniaturize(nil) }
+            dot(.zoom, "切换全屏") {
                 guard let window = window() else { return }
                 if NSEvent.modifierFlags.contains(.option), !window.styleMask.contains(.fullScreen) {
                     EditorWindowTitlebarDoubleClickAction.performNativeZoom(on: window)
@@ -219,15 +219,45 @@ struct EditorWindowButtons: View {
         .frame(width: 80, height: 32)
     }
 
-    private func dot(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
+    // Mono's window marks use a 20-unit grid, including the two split arrows.
+    private enum WindowMark: Shape {
+        case close, minimize, zoom
+
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            func stroke(_ x: CGFloat, _ y: CGFloat, _ endX: CGFloat, _ endY: CGFloat) {
+                path.move(to: CGPoint(x: x, y: y))
+                path.addLine(to: CGPoint(x: endX, y: endY))
+            }
+            switch self {
+            case .close:
+                stroke(4.3, 4.3, 15.7, 15.7)
+                stroke(15.7, 4.3, 4.3, 15.7)
+            case .minimize:
+                stroke(3.2, 10, 16.8, 10)
+            case .zoom:
+                for sign: CGFloat in [-1, 1] {
+                    let x = 10 + sign * 6.7
+                    let y = 10 + sign * 1.7
+                    stroke(x, x, y, y)
+                    stroke(x, y, x, x)
+                    path.addLine(to: CGPoint(x: y, y: x))
+                }
+            }
+            return path.applying(CGAffineTransform(scaleX: rect.width / 20, y: rect.height / 20))
+        }
+    }
+
+    private func dot(_ symbol: WindowMark, _ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Circle()
-                .fill(hot ? EditorTheme.primaryText : EditorTheme.primaryText.opacity(active == .inactive ? 0.13 : 0.255))
+                .fill(hot ? EditorTheme.accent : EditorTheme.primaryText.opacity(active == .inactive ? 0.13 : 0.255))
                 .overlay { Circle().strokeBorder(EditorTheme.hairline, lineWidth: 0.5) }
                 .frame(width: 13, height: 13)
                 .overlay {
-                    Image(systemName: symbol).font(.system(size: 7.4, weight: .bold))
-                        .foregroundStyle(EditorTheme.chromeBar).opacity(hot ? 1 : 0)
+                    symbol.stroke(style: StrokeStyle(lineWidth: 1.075, lineCap: .round, lineJoin: .round))
+                        .frame(width: 7.4, height: 7.4)
+                        .foregroundStyle(EditorTheme.onAccentFill).opacity(hot ? 1 : 0)
                 }
                 .frame(width: 21, height: 30).contentShape(Rectangle())
         }

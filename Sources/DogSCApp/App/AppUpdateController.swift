@@ -80,14 +80,78 @@ final class AppUpdateController: ObservableObject {
         }
     }
 
+    // Dev drives the same presentation callbacks as Sparkle, with no
+    // updater, network request, file replacement or application relaunch.
+    private var previewTask: Task<Void, Never>?
+    private var previewVersion: String {
+        "\(AppIdentity.displayName) · \(shortVersion) · \(appLocalized("演示，不会安装或重启"))"
+    }
+
+    func openSidebarUpdate() {
+        if canPreview && updateDialog.page.title.isEmpty {
+            beginPreviewDownload()
+        } else {
+            updateDialog.focus()
+        }
+    }
+
     func previewUpdate() {
         guard canPreview else { return }
-        let dialog = updateDialog
+        guard updateDialog.page.title.isEmpty else { updateDialog.focus(); return }
         let notes = Bundle.main.url(forResource: "UpdatePreview", withExtension: "md")
             .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
-        let close: () -> Void = { [weak dialog] in dialog?.dismiss() }
-        dialog.show(.init(title: "发现新版本", version: "\(AppIdentity.displayName) · \(shortVersion)",
-                          notes: notes, secondary: .init("稍后", close), primary: .init("立即更新", close), showInSidebar: true))
+        updateDialog.show(.init(title: "发现新版本", version: previewVersion, notes: notes,
+            secondary: .init("稍后") { [weak self] in self?.endPreview() },
+            primary: .init("立即更新") { [weak self] in self?.beginPreviewDownload() }, showInSidebar: true))
+    }
+
+    private func endPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+        updateDialog.dismiss()
+    }
+
+    private func beginPreviewDownload() {
+        guard canPreview else { return }
+        previewTask?.cancel()
+        userDriver.showPreviewDownload(version: previewVersion) { [weak self] in self?.endPreview() }
+        userDriver.showDownloadDidReceiveExpectedContentLength(100)
+        previewTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                for _ in 1...50 {
+                    try await Task.sleep(for: .milliseconds(74))
+                    userDriver.showDownloadDidReceiveData(ofLength: 2)
+                }
+                try await Task.sleep(for: .milliseconds(250))
+                userDriver.showDownloadDidStartExtractingUpdate()
+                for step in 1...20 {
+                    try await Task.sleep(for: .milliseconds(55))
+                    userDriver.showExtractionReceivedProgress(Double(step) / 20)
+                }
+                userDriver.showReady { [weak self] choice in
+                    guard let self else { return }
+                    if choice == .install { self.previewInstall() }
+                    else { self.endPreview() }
+                }
+            } catch { /* Cancelled from the download panel. */ }
+        }
+    }
+
+    private func previewInstall() {
+        guard canPreview else { return }
+        userDriver.showInstallingUpdate(withApplicationTerminated: true) {}
+        previewTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(950))
+                guard let self else { return }
+                updateDialog.show(.init(title: "更新完成", version: previewVersion,
+                    notes: appLocalized("演示已结束，当前版本保持不变。"),
+                    primary: .init("完成") { [weak self] in self?.endPreview() }, canAcknowledgeOnClose: true))
+                try await Task.sleep(for: .seconds(2))
+                endPreview()
+            } catch { /* Dismissed early. */ }
+        }
     }
 
     func setAutomaticallyChecksForUpdates(_ enabled: Bool) {

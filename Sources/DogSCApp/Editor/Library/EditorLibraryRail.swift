@@ -89,23 +89,35 @@ struct EditorLibraryRail: View {
 private struct EditorShelfUtilities: View {
     @ObservedObject private var dialog = AppUpdateController.shared.updateDialog
 
+    private var showsUpdate: Bool {
+        dialog.page.showInSidebar || dialog.page.showsProgress ||
+            (AppUpdateController.shared.canPreview && dialog.page.title.isEmpty)
+    }
+
+    private var updateHint: String {
+        if dialog.page.title.isEmpty { return appLocalized("演示下载更新") }
+        return appLocalized(dialog.page.title) + " " + dialog.page.version
+    }
+
     var body: some View {
         VStack(spacing: 4) {
-            if dialog.page.showInSidebar || dialog.page.showsProgress {
-                Button { dialog.focus() } label: {
+            if showsUpdate {
+                Button { AppUpdateController.shared.openSidebarUpdate() } label: {
                     Group {
                         if dialog.page.showsProgress {
-                            ProgressView(value: dialog.progress).progressViewStyle(.circular).controlSize(.small)
+                            ProgressView(value: dialog.progress).progressViewStyle(.circular)
+                                .controlSize(.small).tint(EditorTheme.focus)
                         } else {
-                            AppLineIcon(kind: .download, size: 16)
+                            AppLineIcon(kind: dialog.page.readyToInstall ? .checkCircle : .download, size: 19)
                         }
                     }
                     .frame(width: 34, height: 34)
                     .background(EditorTheme.focus.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
                 }
                 .foregroundStyle(EditorTheme.focus)
-                .accessibilityLabel(appLocalized(dialog.page.showsProgress ? dialog.page.title : "下载更新"))
-                .help(appLocalized(dialog.page.title) + " " + dialog.page.version)
+                .accessibilityLabel(updateHint)
+                .help(updateHint)
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
             }
             Button { EditorMenuBridge.shared.returnToRecorderRequest.send() } label: {
                 AppLineIcon(kind: .record, size: 17).frame(width: 34, height: 34).contentShape(Rectangle())
@@ -113,12 +125,13 @@ private struct EditorShelfUtilities: View {
             .foregroundStyle(EditorTheme.focus)
             .help(appLocalized("打开录制条")).accessibilityLabel(appLocalized("打开录制条"))
             Button { EditorMenuBridge.shared.recentProjectsRequest.send() } label: {
-                AppLineIcon(kind: .stack, size: 16).frame(width: 34, height: 34).contentShape(Rectangle())
+                AppLineIcon(kind: .projects, size: 16).frame(width: 34, height: 34).contentShape(Rectangle())
             }
             .foregroundStyle(EditorTheme.bodyText)
             .help(appLocalized("最近项目")).accessibilityLabel(appLocalized("最近项目"))
         }
         .buttonStyle(.editorToolbarPress)
         .padding(.bottom, 8)
+        .animation(SpringMotion.fade, value: showsUpdate)
     }
 }

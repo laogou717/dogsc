@@ -13,7 +13,7 @@ struct AppLineIcon: View {
         case code, feedback, cup, external, chevron, person, close, arrowLeft
         // Editor tools and toolbar actions.
         case scene, opening, zoom, cursorMotion, undo, redo, plus, trash, pencil
-        case share, chevronDown, layers
+        case share, chevronDown, layers, projects
         case play, pause, stop, previousFrame, nextFrame, scissors, minus
         case waveform, eye, eyeOff, fit, grid, crop, layout, film
         // Editor glyphs that used to fall back to system symbols.
@@ -40,14 +40,14 @@ struct AppLineIcon: View {
         switch kind {
         case .moon, .sun: size * 1.76 / 20
         case .arrowUpRight: size * 2 / 20
-        case .sliders, .settings: max(min(1.18, size * 0.119), size * 1.72 / 20)
+        case .sliders, .settings, .projects, .record: max(min(1.18, size * 0.119), size * 1.72 / 20)
         default: Self.strokeWidth(for: size)
         }
     }
 
     private var faceOpacity: Double {
         switch kind {
-        case .settings, .sliders: 0.155
+        case .settings, .sliders, .projects: 0.155
         default: 0.18
         }
     }
@@ -135,7 +135,7 @@ struct AppLineIcon: View {
             case .stop:
                 box(3.4, 3.4, 13.2, 13.2, 3.3)
             case .record:
-                circle(10, 10, 6.5); circle(10, 10, 2.8)
+                circle(10, 10, 7.98)
 
             // MARK: Basic actions
             case .plus:
@@ -475,6 +475,10 @@ struct AppLineIcon: View {
                 circle(7.5, 8, 4); box(9, 9.5, 7.5, 7, 1.5)
             case .line:
                 line([(3.5, 10), (16.5, 10)])
+            case .projects:
+                closed([(1.7, 6), (10, 2), (18.3, 6), (10, 10)])
+                line([(2.2, 10.25), (10, 14.05), (17.8, 10.25)])
+                line([(3, 14.7), (10, 18.1), (17, 14.7)])
             case .layers, .stack:
                 closed([(10, 3.5), (17, 7.3), (10, 11.1), (3, 7.3)]); line([(3, 11.2), (10, 15), (17, 11.2)])
             case .layout, .box:
@@ -587,6 +591,8 @@ struct AppLineIcon: View {
                 if face { box(2.5, 4.5, 15, 11) }
             case .note, .paste:
                 if face { box(kind == .note ? 4 : 5, kind == .note ? 3.5 : 4.5, kind == .note ? 12 : 10, kind == .note ? 13 : 12) }
+            case .projects:
+                if face { poly([(1.7, 6), (10, 2), (18.3, 6), (10, 10)]) }
             case .layers, .stack:
                 if face { poly([(10, 3.5), (17, 7.3), (10, 11.1), (3, 7.3)]) }
             case .cube:
@@ -617,7 +623,7 @@ struct AppLineIcon: View {
             case .bookmark:
                 if face { poly([(5.5, 3.5), (14.5, 3.5), (14.5, 16.5), (10, 13), (5.5, 16.5)]) }
             case .record:
-                if !face { circle(10, 10, 3.2) }
+                if !face { circle(10, 10, 4.6) }
             case .target, .spotlight:
                 if face { box(3.5, 3.5, 13, 13, 1.5) } else { circle(10, 10, 1.4) }
             case .cursor, .select:

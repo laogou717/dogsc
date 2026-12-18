@@ -161,7 +161,7 @@ private struct RecentProjectTile: View {
     private var preview: some View {
         ZStack(alignment: .bottomTrailing) {
             RecordingSourceThumbnail(url: source?.url)
-            if let player { EditorAssetPlayerLayer(player: player).background(.black) }
+            if let player { EditorAssetPlayerLayer(player: player, overThumbnail: true).allowsHitTesting(false) }
             if let source {
                 Text(RecordingSourcePresentation.duration(source.duration)).monospacedDigit()
                     .font(.appUI(size: 11, weight: .semibold)).foregroundStyle(.white)

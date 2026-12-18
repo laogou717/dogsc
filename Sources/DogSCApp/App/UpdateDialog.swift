@@ -26,6 +26,7 @@ final class UpdateDialog: ObservableObject {
         var primary: Action?
         var canAcknowledgeOnClose = false
         var showInSidebar = false
+        var readyToInstall = false
     }
 
     @Published private(set) var page = Page(title: "")
@@ -164,8 +165,16 @@ struct UpdateDialogCard: View {
             .scrollBounceBehavior(.basedOnSize)
             .font(.appUI(size: 14))
             if page.showsProgress {
-                ProgressView(value: dialog.progress).progressViewStyle(.linear)
-                    .tint(EditorTheme.accent).padding(.vertical, 8)
+                HStack(spacing: 12) {
+                    ProgressView(value: dialog.progress).progressViewStyle(.linear)
+                        .tint(EditorTheme.accent)
+                    if let progress = dialog.progress {
+                        Text(progress, format: .percent.precision(.fractionLength(0)))
+                            .font(.appUI(size: 13, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(EditorTheme.focus).frame(minWidth: 42, alignment: .trailing)
+                            .contentTransition(.numericText(value: progress))
+                    }
+                }.padding(.vertical, 8)
             }
             Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.vertical, 12)
             HStack(spacing: 8) {

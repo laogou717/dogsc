@@ -7,7 +7,7 @@ struct TimelineGlyph: View {
         case pointer, cut, hand, undo, redo, trash, minus, plus, split
         case title, pictureTrack, layers, video, freezeFrame, caption, spark, zoom, music, wave, picture, cube
         case motion, focus, eyeOff, sound, mute, fit, stack, magnet, locked, unlocked
-        case down, right, left, copy, duplicate, eye, check, tracks
+        case down, right, left, copy, duplicate, eye, check
 
         fileprivate var path: Path {
             var p = Path()
@@ -364,13 +364,6 @@ struct TimelineGlyph: View {
                 p.move(to: CGPoint(x: 15, y: 9))
                 p.addLine(to: CGPoint(x: 18, y: 12))
                 p.addLine(to: CGPoint(x: 15, y: 15))
-            case .tracks:
-                for (y, start, width) in [(5.0, 8.0, 13.0), (12, 11, 10), (19, 8, 9)] {
-                    p.move(to: CGPoint(x: 3, y: y))
-                    p.addLine(to: CGPoint(x: 4, y: y))
-                    p.addRoundedRect(in: CGRect(x: start, y: y - 1.7, width: width, height: 3.4),
-                                     cornerSize: CGSize(width: 1.3, height: 1.3))
-                }
             case .stack:
                 p.move(to: CGPoint(x: 2, y: 7))
                 p.addLine(to: CGPoint(x: 12, y: 2.5))

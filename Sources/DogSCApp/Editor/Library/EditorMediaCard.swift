@@ -666,8 +666,13 @@ private struct EditorAssetAudioStage: View {
 /// none of its chrome: the transport underneath is the editor's own.
 struct EditorAssetPlayerLayer: NSViewRepresentable {
     let player: AVPlayer?
+    var overThumbnail = false
 
-    func makeNSView(context: Context) -> EditorAssetPlayerNSView { EditorAssetPlayerNSView() }
+    func makeNSView(context: Context) -> EditorAssetPlayerNSView {
+        let view = EditorAssetPlayerNSView()
+        if overThumbnail { view.revealOnFirstFrame() }
+        return view
+    }
 
     func updateNSView(_ view: EditorAssetPlayerNSView, context: Context) {
         view.player = player
@@ -681,10 +686,32 @@ struct EditorAssetPlayerLayer: NSViewRepresentable {
 @MainActor
 final class EditorAssetPlayerNSView: NSView {
     private let playerLayer = AVPlayerLayer()
+    private var readiness: NSKeyValueObservation?
+
+    // A playable item may still be waiting for its first decoded frame.
+    // Keep the poster underneath visible until the layer can present it.
+    func revealOnFirstFrame() {
+        playerLayer.opacity = 0
+        playerLayer.backgroundColor = NSColor.black.cgColor
+        readiness = playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] _, _ in
+            Task { @MainActor in self?.updateReadiness() }
+        }
+    }
+
+    private func updateReadiness() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        playerLayer.opacity = player != nil && playerLayer.isReadyForDisplay ? 1 : 0
+        CATransaction.commit()
+    }
 
     var player: AVPlayer? {
         get { playerLayer.player }
-        set { if playerLayer.player !== newValue { playerLayer.player = newValue } }
+        set {
+            guard playerLayer.player !== newValue else { return }
+            playerLayer.player = newValue
+            if readiness != nil { updateReadiness() }
+        }
     }
 
     override init(frame frameRect: NSRect) {

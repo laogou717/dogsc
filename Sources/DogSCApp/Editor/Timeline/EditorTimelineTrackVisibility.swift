@@ -119,7 +119,7 @@ extension EditorTimelineView {
             isTimelineTrackManagerPresented.toggle()
         } label: {
             HStack(spacing: 3) {
-                TimelineHeaderIconLabel(kind: .tracks, isPresented: isTimelineTrackManagerPresented)
+                TimelineHeaderIconLabel(kind: .stack, isPresented: isTimelineTrackManagerPresented)
                 Text(appLocalized("轨道"))
                     .font(.appUI(size: 11.5, weight: .medium))
                     .foregroundStyle(EditorTheme.secondaryText)
