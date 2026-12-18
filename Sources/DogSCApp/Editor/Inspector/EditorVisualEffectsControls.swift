@@ -415,10 +415,7 @@ struct EditorMockupCard: View {
         GeometryReader { proxy in
             let size = proxy.size
             ZStack {
-                LinearGradient(colors: [EditorStageBackdrop.top, EditorStageBackdrop.bottom],
-                               startPoint: .top, endPoint: .bottom)
-                RadialGradient(colors: [EditorStageBackdrop.glow, .clear],
-                               center: UnitPoint(x: 0.5, y: 0.3), startRadius: 0, endRadius: size.width * 0.7)
+                EditorTheme.inset
                 mockup(in: size)
                     .scaleEffect(isHovered && !RecorderMotion.reduces ? 1.035 : 1)
             }

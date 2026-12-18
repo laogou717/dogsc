@@ -43,7 +43,7 @@ final class NativeTimelineHoverGuideNSView: NSView, EditorTimelineHoverLocationO
     private var isEnabled = false
     private let guideLayer = CAShapeLayer()
     private let badgeBackground = CAGradientLayer()
-    private let labelLayer = CATextLayer()
+    private let labelLayer = CATextLayer.timelineReadout()
     private var lastCentiseconds: Int?
 
     override var isFlipped: Bool { true }

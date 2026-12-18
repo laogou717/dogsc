@@ -160,8 +160,10 @@ final class AgentTimelineOverlayView: NSView, AgentTimelineFeedback {
         // One edit can trigger several layout notifications. Reapplying the
         // same target without animation would cut the glide short.
         guard next != painted else { return }
-        ink?.present(cue, projection: projection, bounds: bounds, scale: next.scale,
-                     dark: next.dark, animate: !reduceMotion && cue != painted?.cue)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            ink?.present(cue, projection: projection, bounds: bounds, scale: next.scale,
+                         animate: !reduceMotion && cue != painted?.cue)
+        }
         painted = next
     }
 

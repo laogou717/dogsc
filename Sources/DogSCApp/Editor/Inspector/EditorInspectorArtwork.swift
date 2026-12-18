@@ -6,10 +6,7 @@ import SwiftUI
 // project's own paused frame on the user's desktop, like the settings pages.
 // Artwork is decorative: it never takes hits or enters the accessibility tree.
 
-/// A small studio backdrop the page stages its picture on. It is neutral on
-/// purpose: the user's own desktop photo often *is* the recording, and a
-/// window of the video floating on the same image read as a cropped slice.
-/// A soft lit gradient with a fine dot grid matches the workspace stage.
+/// Keep footage and effect examples on the same neutral well as the controls.
 struct EditorInspectorStage<Content: View>: View {
     var height: CGFloat = 148
     @ViewBuilder let content: () -> Content
@@ -17,7 +14,7 @@ struct EditorInspectorStage<Content: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: EditorInterfaceRadius.card, style: .continuous)
         ZStack {
-            EditorStageBackdrop.bottom
+            EditorTheme.inset
             content()
         }
         .frame(maxWidth: .infinity)
@@ -28,20 +25,6 @@ struct EditorInspectorStage<Content: View>: View {
         .accessibilityHidden(true)
     }
 }
-enum EditorStageBackdrop {
-    private static func adaptive(_ light: NSColor, _ dark: NSColor) -> Color {
-        Color(nsColor: SkyInk.adaptive(light, dark))
-    }
-    static let top = adaptive(NSColor(calibratedRed: 0.945, green: 0.949, blue: 0.960, alpha: 1),
-                              NSColor(calibratedRed: 0.135, green: 0.140, blue: 0.156, alpha: 1))
-    static let bottom = adaptive(NSColor(calibratedRed: 0.886, green: 0.893, blue: 0.910, alpha: 1),
-                                 NSColor(calibratedRed: 0.090, green: 0.093, blue: 0.104, alpha: 1))
-    static let glow = adaptive(NSColor(calibratedWhite: 1, alpha: 0.8),
-                               NSColor(calibratedWhite: 1, alpha: 0.06))
-    static let dot = adaptive(NSColor(calibratedWhite: 0, alpha: 0.08),
-                              NSColor(calibratedWhite: 1, alpha: 0.06))
-}
-
 /// The paused screen frame as a floating window, or a calm sheet before a
 /// frame is available.
 struct EditorStageScreen: View {

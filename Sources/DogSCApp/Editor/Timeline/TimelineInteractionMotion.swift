@@ -3,6 +3,17 @@ import QuartzCore
 import RecorderCore
 import SwiftUI
 
+extension CATextLayer {
+    /// The backing image can update after the transaction that set the
+    /// string. A default contents fade superimposes successive timecodes.
+    /// Keep the glyphs current even when their container is in motion.
+    static func timelineReadout() -> CATextLayer {
+        let layer = CATextLayer()
+        layer.actions = ["contents": NSNull()]
+        return layer
+    }
+}
+
 /// Pointer coordinates and draft values belong to a single press. Publishing
 /// these at mouse frequency would invalidate the document, filmstrip and audio
 /// cache even when only the trim handle moved by a pixel.
@@ -131,7 +142,7 @@ final class TimelineInteractionView: NSView {
         let grip = CALayer()
         let handle = CALayer()
         let notch = CALayer()
-        let chip = CATextLayer()
+        let chip = CATextLayer.timelineReadout()
         var subtitle: CATextLayer?
         var cropOffset: CGFloat = 0
         var destination: CGPoint?
@@ -324,7 +335,7 @@ final class TimelineInteractionView: NSView {
         if let current = item.subtitle {
             title = current
         } else {
-            title = CATextLayer()
+            title = CATextLayer.timelineReadout()
             title.contentsScale = item.chip.contentsScale
             title.truncationMode = .end
             title.foregroundColor = item.ink

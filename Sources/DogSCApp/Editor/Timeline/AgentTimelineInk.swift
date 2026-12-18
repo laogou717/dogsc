@@ -73,7 +73,7 @@ final class AgentTimelineInk {
     }
 
     func present(_ cue: AgentTimelineCue, projection: AgentTimelineLayout.Projection,
-                 bounds: CGRect, scale: CGFloat, dark: Bool, animate: Bool) {
+                 bounds: CGRect, scale: CGFloat, animate: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -88,18 +88,14 @@ final class AgentTimelineInk {
             if animate && !resume { root.tween("opacity", from: opacity, to: 1, duration: 0.15) }
         }
         let timing = hand.place(cue, projection: projection, bounds: bounds, scale: scale,
-                                continuing: visible || resume, animate: animate, dark: dark)
+                                continuing: visible || resume, animate: animate)
         visible = true
         stopBand()
         band.isHidden = projection.rects.isEmpty
         guard let first = projection.rects.first, let last = projection.rects.last else { return }
         let kind = cue.kind
         let height = first.height
-        let accent = kind.isCaption
-            ? (dark ? NSColor(srgbRed: 0.36, green: 0.88, blue: 0.79, alpha: 1)
-                    : NSColor(srgbRed: 0.00, green: 0.54, blue: 0.49, alpha: 1))
-            : (dark ? NSColor(srgbRed: 0.71, green: 0.65, blue: 1.00, alpha: 1)
-                    : NSColor(srgbRed: 0.36, green: 0.29, blue: 0.87, alpha: 1))
+        let accent = SkyInk.action
         band.frame = CGRect(x: 0, y: first.minY, width: bounds.width, height: height)
         for shape in [fill, marks, left, right] {
             shape.frame = band.bounds
@@ -231,10 +227,8 @@ private final class AgentTimelinePointer {
     private let ripple = CALayer()
     private let tag = CALayer()
     private let star = CAShapeLayer()
-    private let label = CATextLayer()
-    private var lastLabel = ""
+    private let label = CATextLayer.timelineReadout()
     private var wasPointer = false
-    private let indigo = NSColor(srgbRed: 0.33, green: 0.26, blue: 0.79, alpha: 1)
 
     func install(in layer: CALayer) {
         layer.addSublayer(ripple)
@@ -259,7 +253,6 @@ private final class AgentTimelinePointer {
         tip.addLine(to: CGPoint(x: -0.2, y: 1.5))
         tip.closeSubpath()
         arrow.path = tip
-        arrow.strokeColor = NSColor.white.cgColor
         arrow.lineWidth = 1.5
         arrow.lineJoin = .round
         arrow.shadowPath = tip
@@ -279,7 +272,6 @@ private final class AgentTimelinePointer {
             spark.addQuadCurve(to: point, control: CGPoint(x: 5, y: 5))
         }
         star.path = spark
-        star.fillColor = NSColor.white.cgColor
         star.frame = CGRect(x: 7, y: 5.5, width: 10, height: 10)
         label.alignmentMode = .center
         label.truncationMode = .end
@@ -295,7 +287,7 @@ private final class AgentTimelinePointer {
     }
 
     func place(_ cue: AgentTimelineCue, projection: AgentTimelineLayout.Projection,
-               bounds: CGRect, scale: CGFloat, continuing: Bool, animate: Bool, dark: Bool) -> Timing {
+               bounds: CGRect, scale: CGFloat, continuing: Bool, animate: Bool) -> Timing {
         let previous = cursor.presentation()?.position ?? cursor.position
         let previousTag = tag.presentation()?.position ?? tag.position
         stop()
@@ -306,17 +298,22 @@ private final class AgentTimelinePointer {
         }
         let edge = projection.edge
         let pointer = cue.kind != .prepare && edge == nil
-        let color = dark ? NSColor(srgbRed: 0.41, green: 0.33, blue: 0.85, alpha: 1) : indigo
-        tag.backgroundColor = color.cgColor
-        arrow.fillColor = color.cgColor
-        ripple.borderColor = (dark ? NSColor.white : color).cgColor
+        // Resolve the text now too. CATextLayer may rasterize outside the
+        // overlay's drawing appearance, for example after a theme change.
+        let ink = SkyInk.inverse.usingColorSpace(.sRGB) ?? SkyInk.inverse
+        let fill = SkyInk.action.cgColor
+        tag.backgroundColor = fill
+        arrow.fillColor = fill
+        arrow.strokeColor = ink.cgColor
+        star.fillColor = ink.cgColor
+        ripple.borderColor = fill
         arrow.contentsScale = scale
         star.contentsScale = scale
         label.contentsScale = scale
 
         let title = text(for: cue, edge: edge)
         let font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-        let attributed = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: NSColor.white])
+        let attributed = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: ink])
         let size = attributed.size()
         let width = min(ceil(size.width) + 30, max(bounds.width - 8, 30))
         tag.isHidden = bounds.width < 54
@@ -324,9 +321,8 @@ private final class AgentTimelinePointer {
         tag.shadowPath = CGPath(roundedRect: tag.bounds, cornerWidth: 10.5, cornerHeight: 10.5, transform: nil)
         label.frame = CGRect(x: 20, y: (21 - ceil(size.height)) / 2,
                              width: max(1, width - 28), height: ceil(size.height) + 1)
-        if lastLabel != title {
+        if (label.string as? NSAttributedString) != attributed {
             label.string = attributed
-            lastLabel = title
             // Leave the badge solid while the verb changes. Dimming the
             // whole badge flashes the timeline thumbnails through it.
             if animate && continuing { label.tween("opacity", from: 0.56, to: 1, duration: 0.13) }

@@ -1333,7 +1333,7 @@ private struct EditorCursorStylePreview: View {
     var body: some View {
         Button { replayID += 1 } label: {
             ZStack {
-                EditorStageBackdrop.bottom
+                EditorTheme.inset
                 if cursorIsHidden {
                     EditorSymbolLabel("光标已始终隐藏", systemImage: "eye.slash")
                         .font(.appUI(size: 11))
