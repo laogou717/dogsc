@@ -190,7 +190,7 @@ final class TimelineScaleProjection: TimelineFilmView {
                 film(index: i, frame: CGRect(x: left, y: y, width: box.width, height: filmHeight),
                      leading: true, trailing: true)
             }
-            if box.width >= 58 { badges(index: i, frame: box) }
+            if box.width >= TimelineFilmBadge.durationThreshold { badges(index: i, frame: box) }
         }
         fill(compactPeaks, panel.sound)
         fill(cuts, panel.cut)
@@ -200,7 +200,7 @@ final class TimelineScaleProjection: TimelineFilmView {
 
     private func badges(index: Int, frame: CGRect) {
         let segment = scene.segments[index]
-        if frame.width >= 116, titles[index] == nil { titles[index] = scene.label(index) }
+        if frame.width >= TimelineFilmBadge.nameThreshold, titles[index] == nil { titles[index] = scene.label(index) }
         let d = segment.outputDuration
         if lengths[d] == nil { lengths[d] = scene.length(d) }
         badges(frame: frame, start: max(0, frame.minX), waveformOnly: scene.layout.waveformOnly,

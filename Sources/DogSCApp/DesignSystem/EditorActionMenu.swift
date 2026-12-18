@@ -122,9 +122,11 @@ struct EditorActionMenu<Label: View>: View {
                 let detailWidth = item.detail.map {
                     AppTypography.regularTextWidth($0, size: 12)
                 } ?? 0
-                // Padding, the trailing checkmark and gaps stay aligned;
-                // rows with an icon also reserve its 22-point column.
-                return max(titleWidth, detailWidth) + 52 + (item.systemImage == nil ? 0 : 26)
+                // Include both insets, the spacer and both of its gaps. The
+                // checkmark reserves its column even on unselected actions.
+                let row: CGFloat = 8 + 16 + 12 + 2 * 8 + 13
+                let icon: CGFloat = item.systemImage == nil ? 0 : 18 + 8
+                return max(titleWidth, detailWidth) + row + icon
             }
         }.max() ?? 0
         return min(320, max(180, ceil(contentWidth) + 2))

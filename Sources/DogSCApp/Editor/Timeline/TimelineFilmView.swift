@@ -2,6 +2,34 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
+/// The row, its zoom projection and the individual SwiftUI clip take
+/// turns presenting the same labels. Reserve the same space on all three.
+enum TimelineFilmBadge {
+    static let durationThreshold: CGFloat = 58
+    static let nameThreshold: CGFloat = 116
+    static let trailingSpace: CGFloat = 64
+    static let inset: CGFloat = 6
+    static let height: CGFloat = 19
+    static let padding: CGFloat = 5
+    static let opacity = 0.55
+
+    enum Name {
+        case hidden, compact, full
+
+        init(width: CGFloat) {
+            // Keep two CJK characters plus an ellipsis before adding the media
+            // glyph and the source colour. A vacant nameplate looks like a button.
+            self = width < TimelineFilmBadge.nameThreshold ? .hidden : (width < 146 ? .compact : .full)
+        }
+    }
+
+    static func glyph(for segment: ResolvedRecordingSegment) -> TimelineGlyph.Kind {
+        if segment.media?.stillRole == .freeze { return .freezeFrame }
+        if segment.media?.motionPath != nil { return .spark }
+        return segment.media?.imagePath == nil ? .video : .picture
+    }
+}
+
 /// Both kinds of source use the same sampling grid here and in the individual
 /// filmstrip cells. Only a resting row is allowed to request missing samples.
 @MainActor
@@ -25,30 +53,34 @@ class TimelineFilmView: TimelineDrawingView {
 
     func badges(frame: CGRect, start: CGFloat, waveformOnly: Bool, segment: ResolvedRecordingSegment,
                 name: (String, Color?)?, length: String?) {
-        let header = frame.minY + 6
-        let durationWidth = length.map { labels.width($0, panel.length, panel.white) + 12 }
-        if !waveformOnly, frame.maxX - start >= max(116, (durationWidth ?? 0) + 60), let (title, tint) = name {
-            let w = min(frame.maxX - start - (durationWidth ?? 0) - 17,
-                        labels.width(title, panel.font, panel.white) + (tint == nil ? 31 : 43))
-            rect(CGRect(x: start + 6, y: header, width: w, height: 19), panel.badge, 5, tag: true)
-            let kind: TimelineGlyph.Kind = segment.media?.motionPath != nil ? .spark :
-                (segment.media?.imagePath != nil ? .picture : .video)
-            glyph(kind, x: start + 12, mid: header + 9.5, size: 12, color: panel.white)
-            if let tint {
-                rect(CGRect(x: start + 29, y: header + 6, width: 7, height: 7),
-                     NSColor(tint).cgColor, 2.5, tag: true)
+        let inset = TimelineFilmBadge.inset
+        let height = TimelineFilmBadge.height
+        let header = frame.minY + inset
+        let padding = TimelineFilmBadge.padding
+        let durationWidth = length.map { labels.width($0, panel.length, panel.white) + padding * 2 }
+        let style = TimelineFilmBadge.Name(width: frame.maxX - start)
+        if !waveformOnly, style != .hidden, let (title, tint) = name {
+            let x = start + inset
+            let indent = style == .compact ? inset : inset + 12 + padding + (tint == nil ? 0 : 7 + padding)
+            let trailing = max(TimelineFilmBadge.trailingSpace, (durationWidth ?? 0) + inset * 2)
+            let w = min(frame.maxX - x - trailing, labels.width(title, panel.font, panel.white) + indent + inset)
+            rect(CGRect(x: x, y: header, width: w, height: height), panel.badge, 5, tag: true)
+            if style == .full {
+                glyph(TimelineFilmBadge.glyph(for: segment), x: x + inset, mid: header + height / 2,
+                      size: 12, color: panel.white)
+                if let tint {
+                    rect(CGRect(x: x + indent - padding - 7, y: header + (height - 7) / 2, width: 7, height: 7),
+                         NSColor(tint).cgColor, 2.5, tag: true, stroke: panel.swatchEdge)
+                }
             }
-            let indent: CGFloat = tint == nil ? 23 : 35
-            if w - indent >= 16 {
-                text(title, x: start + 6 + indent, mid: header + 10, width: w - indent - 4,
-                     font: panel.font, color: panel.white)
-            }
+            text(title, x: x + indent, mid: header + 10, width: w - indent - inset,
+                 font: panel.font, color: panel.white)
         }
         if frame.maxX <= bounds.width + 70, let title = length, let w = durationWidth {
-            let left = frame.maxX - w - 6
-            rect(CGRect(x: left, y: header, width: w, height: 19),
+            let left = frame.maxX - w - inset
+            rect(CGRect(x: left, y: header, width: w, height: height),
                  waveformOnly ? panel.raised : panel.badge, 5, tag: true)
-            text(title, x: left + 5, mid: header + 10, width: w - 8, font: panel.length,
+            text(title, x: left + padding, mid: header + 10, width: w - padding * 2, font: panel.length,
                  color: waveformOnly ? panel.secondary : panel.white)
         }
     }

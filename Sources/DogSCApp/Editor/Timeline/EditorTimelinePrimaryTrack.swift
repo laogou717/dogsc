@@ -36,7 +36,7 @@ private struct PrimaryCellKey: Equatable {
     let index: Int
     let editing: Bool
     let moving: Bool
-    let showsName: Bool
+    let nameStyle: TimelineFilmBadge.Name
     let showsDuration: Bool
     let presetPreview: Bool
     let showsHandles: Bool
@@ -154,26 +154,27 @@ extension EditorTimelineView {
     }
 
     func primarySegmentNameChip(index: Int, segment: ResolvedRecordingSegment,
-                                segmentsCount: Int, sourceOrdinal: Int?) -> some View {
+                                segmentsCount: Int, sourceOrdinal: Int?,
+                                style: TimelineFilmBadge.Name) -> some View {
         let (title, color) = primaryTitle(index: index, segment: segment,
                                           segmentsCount: segmentsCount, sourceOrdinal: sourceOrdinal)
-        return HStack(spacing: 5) {
-            if segment.media?.stillRole == .freeze {
-                AppLineIcon(kind: .freezeFrame, size: 11)
-            } else {
-                TimelineGlyph(kind: segment.media?.motionPath != nil ? .spark :
-                              (segment.media?.imagePath != nil ? .picture : .video), size: 12)
-            }
-            if let color {
-                RoundedRectangle(cornerRadius: 2.5).fill(color).frame(width: 7, height: 7)
-                    .overlay { RoundedRectangle(cornerRadius: 2.5).strokeBorder(.white.opacity(0.55), lineWidth: 1) }
+        return HStack(spacing: TimelineFilmBadge.padding) {
+            if style == .full {
+                TimelineGlyph(kind: TimelineFilmBadge.glyph(for: segment), size: 12)
+                if let color {
+                    RoundedRectangle(cornerRadius: 2.5).fill(color).frame(width: 7, height: 7)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 2.5)
+                                .strokeBorder(.white.opacity(TimelineFilmBadge.opacity), lineWidth: 1)
+                        }
+                }
             }
             Text(title).lineLimit(1)
         }
         .font(.appUI(size: 11, weight: .medium)).foregroundStyle(.white)
-        .padding(.horizontal, 6).frame(height: 19)
-        .background(Color.black.opacity(0.53), in: RoundedRectangle(cornerRadius: 5))
-        .padding(.leading, 6).padding(.top, 6)
+        .padding(.horizontal, TimelineFilmBadge.inset).frame(height: TimelineFilmBadge.height)
+        .background(Color.black.opacity(TimelineFilmBadge.opacity), in: RoundedRectangle(cornerRadius: 5))
+        .padding([.leading, .top], TimelineFilmBadge.inset)
         .opacity(usesWaveformClips ? 0 : 1).allowsHitTesting(false).accessibilityHidden(true)
     }
 
@@ -184,8 +185,8 @@ extension EditorTimelineView {
             .font(.appUI(size: 11, weight: .semibold)).monospacedDigit()
             .lineLimit(1)
             .foregroundStyle(usesWaveformClips ? EditorTheme.secondaryText : .white)
-            .padding(.horizontal, 5).frame(height: 19)
-            .background(usesWaveformClips ? EditorTheme.panelRaised : .black.opacity(0.56), in: RoundedRectangle(cornerRadius: 5))
+            .padding(.horizontal, TimelineFilmBadge.padding).frame(height: TimelineFilmBadge.height)
+            .background(usesWaveformClips ? EditorTheme.panelRaised : .black.opacity(TimelineFilmBadge.opacity), in: RoundedRectangle(cornerRadius: 5))
             .animation(EditorSwapTiming.crossfade, value: usesWaveformClips)
             .accessibilityHidden(true)
     }
@@ -341,13 +342,13 @@ extension EditorTimelineView {
             .allowsHitTesting(false)
 
             let labelInset = max(0, key.priorityRange?.lowerBound ?? 0)
-            if key.showsName {
+            if key.nameStyle != .hidden {
                 primarySegmentNameChip(index: index, segment: segment,
-                                       segmentsCount: segmentsCount, sourceOrdinal: sourceOrdinal)
+                                       segmentsCount: segmentsCount, sourceOrdinal: sourceOrdinal, style: key.nameStyle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .clipped()
                     .padding(.leading, labelInset)
-                    .padding(.trailing, 64)
+                    .padding(.trailing, TimelineFilmBadge.trailingSpace)
             }
 
             if key.showsDuration {
@@ -360,7 +361,7 @@ extension EditorTimelineView {
                         primaryDurationBadge(segment.outputDuration)
                     }
                 }
-                .padding(.trailing, 6).padding(.top, 6)
+                .padding([.trailing, .top], TimelineFilmBadge.inset)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .allowsHitTesting(false)
             }
@@ -475,11 +476,11 @@ extension EditorTimelineView {
                 input = mediaSession.recordings.screens[clip.sourceID]
                 offset = mediaSession.recordings.ranges[clip.sourceID]?.videoRange.start ?? 0
             }
-            let name = showsLabels && box.width >= 116 ? primaryTitle(index: index, segment: clip,
+            let name = showsLabels && box.width >= TimelineFilmBadge.nameThreshold ? primaryTitle(index: index, segment: clip,
                 segmentsCount: segments.count, sourceOrdinal: ordinals[clip.id]) : nil
             return .init(index: index, segment: clip, frame: box, input: input, offset: offset,
                          name: name?.0, tint: name?.1,
-                         duration: showsLabels && box.width >= 58 ? timelineClipLength(clip.outputDuration) : nil)
+                         duration: showsLabels && box.width >= TimelineFilmBadge.durationThreshold ? timelineClipLength(clip.outputDuration) : nil)
         }
         // A narrow band and an individual cut are two sampling densities
         // of the same row. Crossing the threshold must not tear down dozens
@@ -527,8 +528,8 @@ extension EditorTimelineView {
                 priorityRange: clippedRange(viewport),
                 index: item.index, editing: reordered || trimming,
                 moving: reordered || draggedID == id,
-                showsName: !trimming && segmentWidth - max(0, viewport.lowerBound - startX - offset.width) >= 116,
-                showsDuration: !trimming && segmentWidth >= 58,
+                nameStyle: trimming ? .hidden : .init(width: segmentWidth - max(0, viewport.lowerBound - startX - offset.width)),
+                showsDuration: !trimming && segmentWidth >= TimelineFilmBadge.durationThreshold,
                 presetPreview: previewIDs?.contains(id) == true && segmentWidth > 80,
                 showsHandles: segmentWidth >= TimelineTrimGrip.minimumInsideWidth
             )

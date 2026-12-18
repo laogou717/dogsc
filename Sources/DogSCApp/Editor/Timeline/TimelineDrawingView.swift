@@ -121,7 +121,8 @@ class TimelineDrawingView: NSView {
         let major = NSColor(EditorTheme.chrome(0.20)).cgColor
         let minor = NSColor(EditorTheme.chrome(0.09)).cgColor
         let cut = NSColor(EditorTheme.panelSurface.opacity(0.90)).cgColor
-        let badge = NSColor.black.withAlphaComponent(0.55).cgColor
+        let badge = NSColor.black.withAlphaComponent(TimelineFilmBadge.opacity).cgColor
+        let swatchEdge = NSColor.white.withAlphaComponent(TimelineFilmBadge.opacity).cgColor
         let white = NSColor.white.cgColor
         let sound = NSColor(EditorTimelineHue.primary.solid.opacity(0.86)).cgColor
         let time = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
@@ -131,10 +132,15 @@ class TimelineDrawingView: NSView {
         let length = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
     }
 
-    func rect(_ frame: CGRect, _ color: CGColor, _ radius: CGFloat, tag: Bool = false) {
+    func rect(_ frame: CGRect, _ color: CGColor, _ radius: CGFloat, tag: Bool = false, stroke: CGColor? = nil) {
         let box = (tag ? tags : cells).next()
         box.frame = frame
         box.backgroundColor = color
+        if tag {
+            // Tag layers can be shared between source swatches and label backgrounds.
+            box.borderWidth = stroke == nil ? 0 : 1
+            box.borderColor = stroke
+        }
         box.cornerRadius = min(radius, frame.width * 0.5, frame.height * 0.5)
     }
 

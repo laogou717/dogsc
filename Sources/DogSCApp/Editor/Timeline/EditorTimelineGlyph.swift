@@ -5,7 +5,7 @@ import SwiftUI
 struct TimelineGlyph: View {
     enum Kind: CaseIterable {
         case pointer, cut, hand, undo, redo, trash, minus, plus, split
-        case video, caption, spark, zoom, music, wave, picture, cube
+        case video, freezeFrame, caption, spark, zoom, music, wave, picture, cube
         case motion, focus, eyeOff, sound, mute, fit, stack, magnet, locked, unlocked
         case down, right, left, copy, duplicate, eye, check
 
@@ -126,6 +126,17 @@ struct TimelineGlyph: View {
                 p.addLine(to: CGPoint(x: 7, y: 14))
                 p.move(to: CGPoint(x: 17, y: 10))
                 p.addLine(to: CGPoint(x: 17, y: 14))
+            case .freezeFrame:
+                p.addRoundedRect(in: CGRect(x: 3.5, y: 5.5, width: 17, height: 13),
+                                 cornerSize: CGSize(width: 2.5, height: 2.5))
+                for x in [CGFloat(10), 14] {
+                    p.move(to: CGPoint(x: x, y: 10))
+                    p.addLine(to: CGPoint(x: x, y: 14))
+                }
+                for y in [CGFloat(5.5), 18.5] {
+                    p.move(to: CGPoint(x: 12, y: y))
+                    p.addLine(to: CGPoint(x: 12, y: y + (y < 12 ? -2.5 : 2.5)))
+                }
             case .video:
                 p.move(to: CGPoint(x: 4.5, y: 5.5))
                 p.addLine(to: CGPoint(x: 14.5, y: 5.5))

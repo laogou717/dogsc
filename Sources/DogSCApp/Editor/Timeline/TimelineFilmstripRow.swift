@@ -162,7 +162,7 @@ struct TimelineFilmstripRow: NSViewRepresentable {
                     let visible = box.maxX > viewport.lowerBound && box.minX < viewport.upperBound
                     background(box)
                     if !content.waveformOnly { picture(cell) }
-                    if box.width >= 58 {
+                    if box.width >= TimelineFilmBadge.durationThreshold {
                         let start = visible ? max(box.minX, viewport.lowerBound) : box.minX
                         badges(frame: box, start: start, waveformOnly: content.waveformOnly, segment: cell.segment,
                                name: cell.name.map { ($0, cell.tint) }, length: cell.duration)

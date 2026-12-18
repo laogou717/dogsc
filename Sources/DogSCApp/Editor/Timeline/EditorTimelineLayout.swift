@@ -68,7 +68,7 @@ extension EditorTimelineView {
             .action("在播放头插入黑场", systemImage: "rectangle.fill", isEnabled: !sourceDurations.isEmpty) {
                 insertBlackAtPlayhead()
             },
-            .action("在播放头位置添加定格画面", systemImage: "pause.rectangle", isEnabled: canFreezeAtPlayhead) {
+            .action("在播放头定格", systemImage: "pause.rectangle", isEnabled: canFreezeAtPlayhead) {
                 freezeAtPlayhead()
             }
         ]) {
