@@ -97,11 +97,11 @@ final class AppUpdateController: ObservableObject {
             guard canPreview, page.title.isEmpty else { return }
             updateDialog.useSidebar()
             beginPreviewDownload()
-        case .offer, .ready, .complete, .failed:
+        case .offer, .complete, .failed:
             guard page.primary != nil else { return }
             updateDialog.useSidebar()
             updateDialog.choose(.primary, on: id)
-        case .downloading, .preparing, .installing:
+        case .downloading, .preparing, .waiting, .installing:
             break
         }
     }

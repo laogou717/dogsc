@@ -3396,8 +3396,6 @@
 "更新提示" = "Software Update";
 "正在下载更新" = "Downloading Update";
 "正在准备安装" = "Preparing Update";
-"更新已就绪" = "Update Ready";
-"安装并重新启动" = "Install and Relaunch";
 "正在安装更新" = "Installing Update";
 "重新尝试退出" = "Try Quitting Again";
 "预览更新弹窗" = "Preview Update Dialog";
@@ -3946,9 +3944,7 @@
 "悬停预览原始录制。导入会将录制和标记复制到本项目素材中，不会改变时间线。" = "Hover to preview the original recording. Import copies the recording and its markers into this project without changing the timeline.";
 "演示下载更新" = "Preview Update Download";
 "演示，不会安装或重启" = "Preview only · No install or restart";
-"下载已完成，可以安装更新了。" = "Download complete. The update is ready to install.";
 "演示已结束，当前版本保持不变。" = "The preview is complete. Your version has not changed.";
-"重启" = "Restart";
 "取消下载" = "Cancel Download";
-"演示重启更新" = "Preview Restart to Update";
-"请等录制、保存或导出完成后再重启。" = "Wait for recording, saving, or exporting to finish before restarting.";
+"等待当前任务完成后自动更新" = "Updating automatically when the current task finishes";
+"更新后自动重启" = "Update and restart automatically";

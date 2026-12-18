@@ -434,8 +434,12 @@ enum WindowCoordinator {
     }
 
     static var updateRequiresWaiting: Bool {
-        captureNeedsPriority || model?.phase == .recordingComplete ||
-            activeEditorModel?.exporter.isExporting == true || activeEditorModel?.isMediaExchangeRunning == true
+        if AppDialogPresenter.isPresenting || captureNeedsPriority || model?.phase == .recordingComplete ||
+            model?.isResolvingCompletedRecording == true { return true }
+        for session in [model, recordingProjectEditor.model].compactMap({ $0 }) {
+            if session.exporter.isExporting || session.isMediaExchangeRunning { return true }
+        }
+        return model != nil && AgentChatModel.shared.isRunning
     }
 
     static var hasRecordingProjectEditor: Bool { recordingProjectEditor.model != nil }

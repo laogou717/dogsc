@@ -2,6 +2,18 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
+enum EditorTitleMetrics {
+    // Leave one character of typing room. Replacing a selected name must
+    // not collapse the field and move the confirmation button to the left.
+    static func inputWidth(original: String, draft: String, limit: CGFloat) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        func width(_ text: String) -> CGFloat {
+            (text as NSString).size(withAttributes: [.font: font]).width
+        }
+        return min(limit, max(96, ceil(max(width(original), width(draft))) + 28))
+    }
+}
+
 extension EditorView {
     func editorStage(size: CGSize, layout: EditorWorkspaceLayout) -> some View {
         let inset = monitorFocused ? 12 : layout.value(regular: 22, compact: 12)
@@ -388,9 +400,7 @@ extension EditorView {
                 EditorWindowButtons { editorWindow }
                 DogMark(size: 21)
                 HStack(spacing: 0) {
-                    EditorViewScope { titleEditor }
-                        .frame(maxWidth: compact ? 145 : min(width * 0.23, 370), alignment: .leading)
-                        .fixedSize(horizontal: !isEditingTitle, vertical: false)
+                    EditorViewScope { titleEditor(compact: compact) }
                     projectMenu
                     Button {
                         if isEditingTitle { commitTitleEdit() } else { beginTitleEditing() }
@@ -696,12 +706,16 @@ extension EditorView {
     }
 
     @ViewBuilder
-    var titleEditor: some View {
+    private func titleEditor(compact: Bool) -> some View {
+        let limit: CGFloat = compact ? 145 : 240
         if isEditingTitle {
             TextField(appLocalized("项目名称"), text: $titleDraft)
                 .textFieldStyle(.plain).font(.appUI(size: 13, weight: .semibold))
-                .tint(nil)
-                .padding(.horizontal, 8).frame(height: 28)
+                .tint(EditorTheme.focus)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(width: EditorTitleMetrics.inputWidth(original: projectDisplayTitle, draft: titleDraft, limit: limit),
+                       height: 28)
                 .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
@@ -726,6 +740,8 @@ extension EditorView {
                     .contentShape(Rectangle())
             }
             .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
+            .frame(maxWidth: limit, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel("重命名项目").accessibilityValue(projectDisplayTitle)
             .help("点击重命名项目")
         }

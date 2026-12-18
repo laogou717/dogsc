@@ -11,10 +11,15 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
     private var receivedBytes: UInt64 = 0
     private var acceptingReleaseNotes = false
     private var checkCancellation: (() -> Void)?
+    private let shouldWaitForRestart: @MainActor () -> Bool
+    private var deferredInstall: Task<Void, Never>?
     private let checkStatus: (String?, Bool) -> Void
     private let permissionUI = SPUStandardUserDriver(hostBundle: .main, delegate: nil)
 
-    init(currentVersion: String, dialog: UpdateDialog = UpdateDialog(), checkStatus: @escaping (String?, Bool) -> Void) {
+    init(currentVersion: String, dialog: UpdateDialog = UpdateDialog(),
+         shouldWaitForRestart: @escaping @MainActor () -> Bool = { WindowCoordinator.updateRequiresWaiting },
+         checkStatus: @escaping (String?, Bool) -> Void) {
+        self.shouldWaitForRestart = shouldWaitForRestart
         self.currentVersion = currentVersion
         self.dialog = dialog
         self.checkStatus = checkStatus
@@ -47,21 +52,22 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
         checkStatus(nil, false)
         acceptingReleaseNotes = true
         versionLine = "\(AppIdentity.displayName) \(currentVersion) → \(item.displayVersionString)"
-        let installTitle = stage == .installing ? "安装并重新启动" : "立即更新"
         let infoURL = Self.webURL(item.infoURL)
         let primary: UpdateDialog.Action?
         if item.isInformationOnlyUpdate {
             primary = infoURL.map { url in .init("查看详情") { NSWorkspace.shared.open(url); reply(.dismiss) } }
+        } else if stage == .installing {
+            // A previously staged update can quit immediately on acceptance.
+            primary = .init("立即更新") { [weak self] in self?.showReady(toInstallAndRelaunch: reply) }
         } else {
-            primary = .init(installTitle) { reply(.install) }
+            primary = .init("立即更新") { reply(.install) }
         }
         let notesLink = Self.webURL(item.fullReleaseNotesURL) ?? Self.webURL(item.releaseNotesURL)
             ?? URL(string: "https://github.com/laogou717/dogsc/releases/tag/v" + item.displayVersionString)
         let textFormat = ["plain-text", "markdown"].contains(item.itemDescriptionFormat ?? "")
         // An automatic offer must stay quiet until explicitly opened in
         // Settings. Information-only releases have no download action.
-        let display: UpdateDialog.Stage = item.isInformationOnlyUpdate ? .none :
-            (stage == .installing ? .ready : .offer)
+        let display: UpdateDialog.Stage = item.isInformationOnlyUpdate ? .none : .offer
         if !inFront && display != .none { dialog.useSidebar() }
         dialog.show(.init(title: "发现新版本", version: versionLine, notes: textFormat ? item.itemDescription ?? "" : "",
                           notesLink: notesLink, secondary: .init("稍后") { reply(.dismiss) }, primary: primary, stage: display),
@@ -144,10 +150,33 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
     }
 
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        dialog.show(.init(title: "更新已就绪", version: versionLine,
-                          notes: appLocalized("下载已完成，可以安装更新了。"),
-                          secondary: .init("稍后") { reply(.dismiss) },
-                          primary: .init("安装并重新启动") { reply(.install) }, stage: .ready))
+        // The initial Update action already authorizes installation. Keep
+        // the reply in the driver so closing the sidebar cannot lose it.
+        acceptingReleaseNotes = false
+        deferredInstall?.cancel()
+        deferredInstall = nil
+        guard shouldWaitForRestart() else {
+            install(reply)
+            return
+        }
+        let waiting = UpdateDialog.Page(title: "等待当前任务完成后自动更新", version: versionLine, stage: .waiting)
+        dialog.show(waiting)
+        let id = waiting.id
+        deferredInstall = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard let self, self.dialog.page.id == id else { return }
+                if self.shouldWaitForRestart() { continue }
+                self.deferredInstall = nil
+                self.install(reply)
+                return
+            }
+        }
+    }
+
+    private func install(_ reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        dialog.show(.init(title: "正在安装更新", version: versionLine, stage: .installing))
+        reply(.install)
     }
 
     func showInstallingUpdate(withApplicationTerminated terminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
@@ -165,6 +194,8 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
     }
 
     func dismissUpdateInstallation() {
+        deferredInstall?.cancel()
+        deferredInstall = nil
         if checkCancellation != nil { checkStatus(nil, false) }
         checkCancellation = nil
         acceptingReleaseNotes = false

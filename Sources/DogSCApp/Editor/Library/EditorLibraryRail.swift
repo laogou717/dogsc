@@ -95,7 +95,7 @@ private struct EditorShelfUtilities: View {
         let visible = page.showInSidebar || (preview && page.title.isEmpty)
         VStack(spacing: 4) {
             if visible {
-                SidebarUpdateButton(page: page, progress: dialog.progress, preview: preview)
+                SidebarUpdateButton(page: page, progress: dialog.progress)
                     .transition(.scale(scale: 0.8).combined(with: .opacity))
             }
             Button { EditorMenuBridge.shared.returnToRecorderRequest.send() } label: {
@@ -119,17 +119,11 @@ private struct EditorShelfUtilities: View {
 private struct SidebarUpdateButton: View {
     let page: UpdateDialog.Page
     let progress: Double?
-    let preview: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var restartDeferred = false
 
     var body: some View {
         Button {
             guard !page.showsProgress else { return }
-            if page.readyToInstall && !preview && WindowCoordinator.updateRequiresWaiting {
-                restartDeferred = true
-                return
-            }
             AppUpdateController.shared.openSidebarUpdate(on: page.id)
         } label: {
             icon.id(page.stage)
@@ -149,12 +143,6 @@ private struct SidebarUpdateButton: View {
                 }
             }
         }
-        .task(id: restartDeferred) {
-            if restartDeferred {
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                restartDeferred = false
-            }
-        }
     }
 
     @ViewBuilder private var icon: some View {
@@ -166,7 +154,7 @@ private struct SidebarUpdateButton: View {
                         .background(Circle().fill(EditorTheme.panelRaised).padding(-1.5))
                         .offset(x: 2, y: -2)
                 }
-        case .downloading, .preparing, .installing:
+        case .downloading, .preparing, .waiting, .installing:
             if page.stage == .downloading, let progress, progress > 0 {
                 EditorProgressRing(fraction: progress)
             } else {
@@ -174,12 +162,6 @@ private struct SidebarUpdateButton: View {
                     let turns = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
                     EditorProgressRing(fraction: 0.29).rotationEffect(.degrees(360 * turns))
                 }
-            }
-        case .ready:
-            VStack(spacing: 1) {
-                AppLineIcon(kind: restartDeferred ? .clock : .refresh, size: 17)
-                Text(appLocalized(restartDeferred ? "稍后" : "重启"))
-                    .font(.appUI(size: 10, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.72)
             }
         case .complete:
             EditorProgressRing(fraction: 1).overlay { AppLineIcon(kind: .check, size: 12) }
@@ -189,11 +171,9 @@ private struct SidebarUpdateButton: View {
     }
 
     private var hint: String {
-        if restartDeferred { return appLocalized("请等录制、保存或导出完成后再重启。") }
         switch page.stage {
         case .none: return appLocalized("演示下载更新")
-        case .offer: return appLocalized("下载更新") + " " + page.version
-        case .ready: return appLocalized(preview ? "演示重启更新" : "安装并重新启动")
+        case .offer: return appLocalized("更新后自动重启") + " · " + page.version
         case .failed: return appLocalized("更新提示") + " · " + page.notes
         default:
             let percent = progress.map { " " + $0.formatted(.percent.precision(.fractionLength(0))) } ?? ""

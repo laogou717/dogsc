@@ -16,7 +16,7 @@ final class UpdateDialog: ObservableObject {
     }
 
     enum Stage {
-        case none, offer, downloading, preparing, ready, installing, complete, failed
+        case none, offer, downloading, preparing, waiting, installing, complete, failed
     }
 
     struct Page {
@@ -30,9 +30,8 @@ final class UpdateDialog: ObservableObject {
         var canAcknowledgeOnClose = false
         var stage: Stage = .none
 
-        var showsProgress: Bool { stage == .downloading || stage == .preparing || stage == .installing }
+        var showsProgress: Bool { stage == .downloading || stage == .preparing || stage == .waiting || stage == .installing }
         var showInSidebar: Bool { stage != .none }
-        var readyToInstall: Bool { stage == .ready }
     }
 
     @Published private(set) var page = Page(title: "")
