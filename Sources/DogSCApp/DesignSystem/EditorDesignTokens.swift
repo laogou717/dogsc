@@ -8,6 +8,7 @@ enum SkyInk {
     static let page      = pair(0xF2F2F2, 0x141414)
     static let sheet     = pair(0xFCFCFC, 0x1E1E1E)
     static let raised    = pair(0xFFFFFF, 0x2D2D2D)
+    static let inset     = pair(0xEBEBEB, 0x0F0F0F)
     static let title     = pair(0x181C24, 0xF4F6F9)
     static let body      = pair(0x3C424B, 0xCFD4DB)
     static let secondary = pair(0x5B626D, 0xAAB2BD)
@@ -59,6 +60,8 @@ public enum EditorTheme {
     public static let selectionWash = accent.opacity(0.10)
     public static let hairline = chrome(0.10)
     public static let controlWell = chrome(0.058)
+    // Recesses need an absolute tone in both appearances, including on floating panels.
+    static let inset = Color(nsColor: SkyInk.inset)
     public static let segmentThumb = panelRaised
     static let groupSurface = chrome(0.035)
     static let cardFill = chrome(0.045)

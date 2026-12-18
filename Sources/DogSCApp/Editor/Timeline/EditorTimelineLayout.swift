@@ -313,13 +313,7 @@ extension EditorTimelineView {
                         .contentShape(Rectangle())
                         .background {
                             if selected {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(EditorTheme.segmentThumb)
-                                    .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .strokeBorder(EditorTheme.chrome(0.075), lineWidth: 0.5)
-                                    )
+                                EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                     .matchedGeometryEffect(id: namespaceID, in: displayModeSelection)
                             }
                         }
@@ -333,7 +327,7 @@ extension EditorTimelineView {
         }
         .padding(2)
         .fixedSize()
-        .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 

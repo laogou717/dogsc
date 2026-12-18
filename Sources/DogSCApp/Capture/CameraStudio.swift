@@ -70,7 +70,6 @@ struct CameraResolutionChoices: View {
                 selection: Binding(get: { selected }, set: { choice in
                     if choice != selected { model.selectCameraCaptureResolution(choice) }
                 }))
-                .environment(\.recordingDesignControls, true)
         } else {
             ScrollView {
                 VStack(spacing: 0) {

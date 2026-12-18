@@ -74,13 +74,6 @@ extension AnyTransition {
 
 }
 
-/// The settings track: a recessed channel holding one raised thumb.
-enum EditorChoiceStyle {
-    static let track = EditorTheme.controlWell
-    static let thumb = EditorTheme.segmentThumb
-    static let hover = EditorTheme.primaryText.opacity(EditorStateWash.hover)
-}
-
 extension InspectorTab {
     /// Hand-drawn counterpart of `icon`, sharing the recorder's stroke.
     var lineIcon: AppLineIcon.Kind {

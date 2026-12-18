@@ -336,9 +336,7 @@ struct ProgrammeAspectStrip: View {
                     .frame(maxWidth: .infinity, minHeight: 42)
                     .background {
                         if selected {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(EditorTheme.panelRaised)
-                                .shadow(color: EditorTheme.chrome(0.10), radius: 2, y: 1)
+                            EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 .matchedGeometryEffect(id: "selection", in: motion)
                         }
                     }
@@ -351,7 +349,7 @@ struct ProgrammeAspectStrip: View {
         }
         .animation(SpringMotion.snappy, value: ratio)
         .padding(3)
-        .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(appLocalized("全片画布比例"))
         .help(appLocalized("设置全片画布比例，更多比例在监视器左上角"))

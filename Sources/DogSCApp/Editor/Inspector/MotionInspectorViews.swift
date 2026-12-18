@@ -975,9 +975,7 @@ struct CameraShapeIconPicker: View {
                         .frame(height: 28)
                         .background {
                             if isSelected {
-                                RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                                    .fill(EditorTheme.segmentThumb)
-                                    .shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
+                                EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
                                     .matchedGeometryEffect(id: "camera-shape", in: shapeSelection)
                             }
                         }
@@ -990,7 +988,7 @@ struct CameraShapeIconPicker: View {
             }
         }
         .padding(2)
-        .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control + 2, style: .continuous))
+        .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control + 2, style: .continuous))
         .animation(SpringMotion.standard, value: selection)
         .accessibilityElement(children: .contain)
     }

@@ -350,7 +350,7 @@ struct RecorderSavePopover: View {
             }
             TextField("自动命名", text: $model.recordingTitleDraft)
                 .textFieldStyle(.plain).padding(.horizontal, 12).frame(height: 34)
-                .background(EditorTheme.chrome(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .padding(.horizontal, 6).padding(.vertical, 4)
                 .accessibilityLabel(appLocalized("文件名"))
             if mode != .device {
@@ -364,8 +364,7 @@ struct RecorderSavePopover: View {
                                 .frame(maxWidth: .infinity).frame(height: 30)
                                 .background {
                                     if selected {
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(EditorTheme.panelRaised)
-                                            .shadow(color: .black.opacity(0.1), radius: 1, y: 0.5)
+                                        EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                             .matchedGeometryEffect(id: "codec", in: codecSelection)
                                     }
                                 }
@@ -377,7 +376,7 @@ struct RecorderSavePopover: View {
                     }
                 }
                 .padding(2)
-                .background(EditorTheme.chrome(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .padding(.horizontal, 6).padding(.vertical, 4)
                 .animation(RecorderMotion.quick, value: model.configuration.captureCodec)
 

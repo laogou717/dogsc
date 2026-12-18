@@ -233,7 +233,7 @@ struct StudioPrompter: View {
             }
             Text(appLocalized("显示行数")).font(.appUI(size: 12, weight: .medium))
             EditorSegmentedControl(options: [1, 2, 3], title: { String($0) }, selection: $store.lineCount)
-                .environment(\.recordingDesignControls, true).frame(width: 98)
+                .frame(width: 98)
                 .accessibilityElement(children: .contain).accessibilityLabel(appLocalized("显示行数"))
         }
         .fixedSize()

@@ -67,9 +67,7 @@ struct EditorFloatBarButtonSurface<Content: View>: View {
             .frame(height: EditorFloatBarMetrics.buttonHeight)
             .background {
                 if isOn, onStyle == .thumb {
-                    shape.fill(EditorTheme.segmentThumb)
-                        .overlay(shape.strokeBorder(EditorTheme.hairline, lineWidth: 0.5))
-                        .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
+                    EditorRaisedThumb(shape: shape)
                 } else {
                     shape.fill(EditorTheme.chrome(isOn ? 0.08 : hovered && isEnabled ? 0.045 : 0))
                 }
@@ -268,6 +266,7 @@ extension CanvasPreview {
                     replaceMosaic(id: clip.id, actionName: "切换区域效果") { $0.style = .spotlight }
                 }
             }
+            .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             EditorFloatBarSeparator()
             EditorFloatBarSlider(
                 title: editsSpotlight ? "暗度" : "强度",

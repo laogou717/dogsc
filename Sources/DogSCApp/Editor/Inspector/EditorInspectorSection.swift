@@ -75,17 +75,6 @@ struct EditorInspectorSection<Content: View>: View {
     }
 }
 
-/// A well (a segmented track, a bar's groove, a secondary button) inside a
-/// tile is cut out of that tile in the panel's own tone, rather than adding
-/// one more grey on top of its grey. Outside tiles the shared track grey stays.
-enum EditorWell {
-    /// Every segmented track is the same recessed well, inside a tile or not;
-    /// the white thumb on it marks the choice.
-    static func fill(insideTile: Bool) -> Color {
-        EditorTheme.controlWell
-    }
-}
-
 private struct EditorInsideTileKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -202,9 +191,7 @@ struct EditorSegmentedControl<Option: Hashable>: View {
     var accessibilityTitle: ((Option) -> String)? = nil
     var optionHelp: ((Option) -> String)? = nil
     @Binding var selection: Option
-    @Environment(\.recordingDesignControls) private var recordingColors
     @Namespace private var segmentNamespace
-    @Environment(\.editorInsideTile) private var insideTile
     @State private var hoveredOption: Option?
 
     var body: some View {
@@ -219,11 +206,7 @@ struct EditorSegmentedControl<Option: Hashable>: View {
                 } label: {
                     ZStack {
                         if isSelected {
-                            // The settings thumb: one raised slab travelling in a recessed track.
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill((recordingColors ? RecordingDesign.raised : EditorTheme.segmentThumb))
-                                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder((recordingColors ? RecordingDesign.line : EditorTheme.hairline), lineWidth: 0.5))
-                                .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
+                            EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 .matchedGeometryEffect(id: "segmentActiveIndicator", in: segmentNamespace)
                         } else if hoveredOption == option {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -255,12 +238,9 @@ struct EditorSegmentedControl<Option: Hashable>: View {
                             }
                         }
                         .modifier(AppChoiceContentFeedback())
-                        .font(.appUI(size: 12.5, weight: .medium))
-                        .foregroundStyle(
-                            isSelected
-                                ? (recordingColors ? RecordingDesign.ink : EditorTheme.primaryText)
-                                : hoveredOption == option ? (recordingColors ? RecordingDesign.ink : EditorTheme.primaryText) : (recordingColors ? RecordingDesign.secondary : EditorTheme.secondaryText)
-                        )
+                        .font(.appUI(size: 12.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected || hoveredOption == option
+                            ? EditorTheme.primaryText : EditorTheme.secondaryText)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .multilineTextAlignment(.center)
@@ -287,7 +267,7 @@ struct EditorSegmentedControl<Option: Hashable>: View {
             }
         }
         .padding(2)
-        .background((recordingColors ? RecordingDesign.fill : EditorWell.fill(insideTile: insideTile)),
+        .background(EditorTheme.inset,
                     in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .animation(SpringMotion.micro, value: hoveredOption)
         // Per-option exits can be missed when a page swap moves the control

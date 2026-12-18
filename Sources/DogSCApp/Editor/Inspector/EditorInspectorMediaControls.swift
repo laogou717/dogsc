@@ -1116,7 +1116,7 @@ struct CursorClickEffectStylePicker: View {
                                 EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: EditorInterfaceRadius.group, style: .continuous))
                             } else {
                                 RoundedRectangle(cornerRadius: EditorInterfaceRadius.group, style: .continuous)
-                                    .fill(hoveredStyle == style ? EditorChoiceStyle.hover : .clear)
+                                    .fill(hoveredStyle == style ? EditorTheme.chrome(EditorStateWash.hover) : .clear)
                             }
                         }
                         .animation(SpringMotion.settle, value: isSelected)
@@ -1132,7 +1132,7 @@ struct CursorClickEffectStylePicker: View {
                 }
             }
             .padding(3)
-            .background(EditorTheme.controlWell,
+            .background(EditorTheme.inset,
                         in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.group + 3, style: .continuous))
         }
         .accessibilityElement(children: .contain)

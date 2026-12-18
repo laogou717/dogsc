@@ -16,7 +16,7 @@ extension EditorInspectorView {
                 options: PictureColor.Look.allCases,
                 title: { choice in
                     switch choice {
-                    case .natural: "标准"
+                    case .natural: "原色"
                     case .vivid: "鲜明"
                     case .monochrome: "黑白"
                     }

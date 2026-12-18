@@ -189,7 +189,7 @@ struct EditorTiltPad: View {
             }
         }
         .padding(3)
-        .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .animation(SpringMotion.snappy, value: current)
     }
 

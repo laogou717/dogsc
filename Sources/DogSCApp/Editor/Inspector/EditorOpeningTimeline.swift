@@ -14,7 +14,6 @@ struct EditorOpeningTimeline: View {
     let icon: (OpeningSequenceElement) -> String
     let onError: (String) -> Void
 
-    @Environment(\.editorInsideTile) private var insideTile
     @Environment(\.isEnabled) private var isEnabled
     @State private var frozenDomain: Double?
     @State private var activeIndex: Int?
@@ -88,7 +87,7 @@ struct EditorOpeningTimeline: View {
             }
             .frame(width: labelWidth, alignment: .leading)
             ZStack(alignment: .leading) {
-                Capsule(style: .continuous).fill(EditorWell.fill(insideTile: insideTile))
+                Capsule(style: .continuous).fill(EditorTheme.controlWell)
                 bar(index: index, interval: interval, width: CGFloat(frame.width),
                     originX: labelWidth + 8 + railInset + CGFloat(frame.x),
                     inputWidth: trackWidth - railInset * 2)

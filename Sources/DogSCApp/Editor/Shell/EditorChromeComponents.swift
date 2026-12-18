@@ -239,11 +239,7 @@ struct EditorPreviewQualityToggle: View {
                         .frame(height: 24)
                         .background {
                             if selected {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(EditorTheme.segmentThumb)
-                                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(EditorTheme.hairline, lineWidth: 0.5))
-                                    .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
+                                EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                     .matchedGeometryEffect(id: "quality", in: thumb)
                             }
                         }
@@ -255,7 +251,7 @@ struct EditorPreviewQualityToggle: View {
             }
         }
         .padding(2)
-        .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(appLocalized("预览质量"))
     }

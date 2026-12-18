@@ -785,12 +785,10 @@ struct EditorMediaLibrary: View, Equatable {
             scopeButton(.library, "素材库", count: library.entries.count(where: \.favorite))
         }
         .appSelectionIndicator(scope) {
-            RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                .fill(EditorTheme.segmentThumb)
-                .shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
+            EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
         }
         .padding(2)
-        .background(RoundedRectangle(cornerRadius: EditorInterfaceRadius.control + 2, style: .continuous).fill(EditorTheme.controlWell))
+        .background(RoundedRectangle(cornerRadius: EditorInterfaceRadius.control + 2, style: .continuous).fill(EditorTheme.inset))
     }
 
     private func scopeButton(_ value: Scope, _ title: String, count: Int) -> some View {

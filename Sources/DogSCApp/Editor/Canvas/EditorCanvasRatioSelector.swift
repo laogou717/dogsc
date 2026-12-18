@@ -123,7 +123,7 @@ struct EditorCanvasRatioSelector: View {
                 orientationButton("竖屏", kind: .portrait, isPortrait: true)
             }
             .padding(2)
-            .background(EditorTheme.chrome(0.045), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .padding(.horizontal, 4)
             .padding(.top, 2)
             .padding(.bottom, 6)
@@ -239,7 +239,7 @@ struct EditorCanvasRatioSelector: View {
             .monospacedDigit()
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity, minHeight: EditorInterfaceHeight.compact)
-            .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
+            .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
             .focused($customField, equals: field)
             .appKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.compact, style: .continuous),
                               isFocused: customField == field)
@@ -283,10 +283,7 @@ struct EditorCanvasRatioSelector: View {
             .frame(maxWidth: .infinity).frame(height: 26)
             .background {
                 if on {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(EditorTheme.segmentThumb)
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(EditorTheme.hairline, lineWidth: 0.5))
-                        .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
+                    EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .matchedGeometryEffect(id: "orientationThumb", in: orientationThumb)
                 }
             }
