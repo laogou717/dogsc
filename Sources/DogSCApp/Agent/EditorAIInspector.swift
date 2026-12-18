@@ -461,7 +461,10 @@ private struct AgentConversationView: View {
                             .id(message.id)
                         }
                         if chat.isRunning {
-                            LiveActivityRow(activity: chat.activity, startedAt: chat.turnStartedAt).id("working")
+                            HStack(alignment: .top, spacing: 7) {
+                                if chat.streamingMessageID == nil { DogMark(size: 18) }
+                                LiveActivityRow(activity: chat.activity, startedAt: chat.turnStartedAt)
+                            }.id("working")
                         }
                         Color.clear.frame(height: 1).id("ai-bottom")
                     }
@@ -600,9 +603,8 @@ struct AssistantStartingPoints: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Spacer(minLength: 6)
-                    HStack(spacing: 8) {
-                        AppLineIcon(kind: .sparkle, size: 20)
-                            .foregroundStyle(EditorTheme.accent)
+                    VStack(alignment: .leading, spacing: 9) {
+                        DogMark(size: 43).padding(.bottom, 4)
                         Text(appLocalized("想怎么改这段视频？"))
                             .font(.appUI(size: 17, weight: .semibold))
                             .foregroundStyle(EditorTheme.primaryText)
@@ -930,31 +932,36 @@ private struct MessageRow: View, @MainActor Equatable {
     }
 
     private var assistantText: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            AgentMarkdownView(text: message.text, isStreaming: isStreaming)
-                .frame(maxWidth: 620, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let meta = message.meta {
-                HStack(spacing: 2) {
-                    Text(meta).font(.appUI(size: 12)).foregroundStyle(EditorTheme.tertiaryText)
-                        .padding(.trailing, 6)
-                    AIIconButton(icon: copied ? .check : .paste, help: copied ? "已复制" : "复制", size: 24) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(message.text, forType: .string)
-                        withAnimation(SpringMotion.micro) { copied = true }
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .seconds(1.6))
-                            withAnimation(SpringMotion.micro) { copied = false }
+        HStack(alignment: .top, spacing: 7) {
+            DogMark(size: 18).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 6) {
+                AgentMarkdownView(text: message.text, isStreaming: isStreaming)
+                    .frame(maxWidth: 620, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !isStreaming && !message.text.isEmpty {
+                    HStack(spacing: 2) {
+                        if let meta = message.meta {
+                            Text(meta).font(.appUI(size: 12)).foregroundStyle(EditorTheme.tertiaryText)
+                                .lineLimit(1).padding(.trailing, 6)
                         }
-                    }
-                    AIIconButton(icon: .refresh, help: "重新回答", size: 24) { chat.retry(message.id) }
-                        .disabled(isRunning)
-                    if copied {
-                        Text(appLocalized("已复制"))
-                            .font(.appUI(size: 12))
-                            .foregroundStyle(EditorTheme.tertiaryText)
-                            .padding(.leading, 4)
-                            .transition(.opacity)
+                        AIIconButton(icon: copied ? .check : .paste, help: copied ? "已复制" : "复制", size: 24) {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(message.text, forType: .string)
+                            withAnimation(SpringMotion.micro) { copied = true }
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .seconds(1.6))
+                                withAnimation(SpringMotion.micro) { copied = false }
+                            }
+                        }
+                        AIIconButton(icon: .refresh, help: "重新回答", size: 24) { chat.retry(message.id) }
+                            .disabled(isRunning)
+                        if copied {
+                            Text(appLocalized("已复制"))
+                                .font(.appUI(size: 12))
+                                .foregroundStyle(EditorTheme.tertiaryText)
+                                .padding(.leading, 4)
+                                .transition(.opacity)
+                        }
                     }
                 }
             }
@@ -1262,6 +1269,33 @@ private struct ElapsedText: View {
     }
 }
 
+/// Only the meter has a display clock. The conversation and timeline
+/// don't need to redraw at the rate of the five bars.
+private struct AssistantMeter: View {
+    @Environment(\.libraryPageActive) private var visible
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        let paused = !visible || reduce || phase == .background
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { tick in
+            Canvas { context, size in
+                let t = paused ? 0 : tick.date.timeIntervalSinceReferenceDate
+                let width = size.width / 5
+                for i in 0..<5 {
+                    let p = Double(i) / 5
+                    let wave = abs(sin(t * 3.6 + 2.3 * p)) * 0.44 + 0.3 + cos(t * 12.2 + Double(i) * 0.93) * 0.29
+                    let envelope = 0.42 + 0.58 * sin(p * .pi)
+                    let height = max(2.2, min(1, 0.8 * wave * envelope * 1.12) * size.height)
+                    let rect = CGRect(x: (Double(i) + 0.16) * width, y: (size.height - height) / 2,
+                                      width: width * 0.68, height: height)
+                    context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(EditorTheme.focus))
+                }
+            }
+        }.frame(width: 19, height: 18).accessibilityHidden(true)
+    }
+}
+
 /// The one "working" row of a turn: what it is doing now, its live thinking
 /// (folded to two lines, expandable), and a progress bar for long work.
 struct LiveActivityRow: View {
@@ -1272,22 +1306,16 @@ struct LiveActivityRow: View {
 
     var body: some View {
         let title = activity?.title ?? appLocalized("正在思考")
-        let initialOpacity = reduceMotion ? 1.0 : 0.72
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                StepSpinner()
+            HStack(spacing: 9) {
+                AssistantMeter()
                 Text(title)
                     .font(.appUI(size: 13, weight: .medium))
-                    .foregroundStyle(EditorTheme.secondaryText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .contentTransition(.identity)
-                    .keyframeAnimator(initialValue: 1.0, trigger: title) { text, opacity in
-                        text.opacity(opacity)
-                    } keyframes: { _ in
-                        MoveKeyframe(initialOpacity)
-                        CubicKeyframe(1.0, duration: 0.16)
-                    }
+                    .foregroundStyle(EditorTheme.focus)
+                    .lineLimit(2)
+                    .id(title)
+                    .transition(reduceMotion ? .identity : .monoReplacement)
+                    .animation(reduceMotion ? nil : SpringMotion.standard, value: title)
                 Spacer(minLength: 0)
                 if let startedAt { ElapsedText(since: startedAt).fixedSize() }
                 if let thought = activity?.thought, !thought.isEmpty {

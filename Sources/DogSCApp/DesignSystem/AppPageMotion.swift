@@ -123,3 +123,16 @@ private struct AppPageTransition: Transition {
             .accessibilityHidden(!phase.isIdentity)
     }
 }
+
+/// Match the Mono shelf's small, staggered replacement. Apply only to
+/// changing labels/pages, never to individual tokens in a live reply.
+extension AnyTransition {
+    static var monoReplacement: AnyTransition {
+        if SpringMotion.reducesMotion { return .identity }
+        let enter = Animation.timingCurve(0.19, 0.78, 0.22, 1, duration: 0.18).delay(0.065)
+        return .asymmetric(
+            insertion: .opacity.combined(with: .offset(y: 4)).animation(enter),
+            removal: .opacity.animation(.easeOut(duration: 0.075))
+        )
+    }
+}

@@ -25,6 +25,7 @@ final class UpdateDialog: ObservableObject {
         var secondary: Action?
         var primary: Action?
         var canAcknowledgeOnClose = false
+        var showInSidebar = false
     }
 
     @Published private(set) var page = Page(title: "")

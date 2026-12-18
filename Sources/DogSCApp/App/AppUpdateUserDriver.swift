@@ -4,7 +4,7 @@ import Sparkle
 /// Presents Sparkle's decisions without taking ownership of the install or its verification.
 @MainActor
 final class AppUpdateUserDriver: NSObject, SPUUserDriver {
-    let dialog = UpdateDialog()
+    let dialog: UpdateDialog
     let currentVersion: String
     private var versionLine = ""
     private var expectedBytes: UInt64 = 0
@@ -14,8 +14,9 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
     private let checkStatus: (String?, Bool) -> Void
     private let permissionUI = SPUStandardUserDriver(hostBundle: .main, delegate: nil)
 
-    init(currentVersion: String, checkStatus: @escaping (String?, Bool) -> Void) {
+    init(currentVersion: String, dialog: UpdateDialog = UpdateDialog(), checkStatus: @escaping (String?, Bool) -> Void) {
         self.currentVersion = currentVersion
+        self.dialog = dialog
         self.checkStatus = checkStatus
     }
 
@@ -58,7 +59,7 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
             ?? URL(string: "https://github.com/laogou717/dogsc/releases/tag/v" + item.displayVersionString)
         let textFormat = ["plain-text", "markdown"].contains(item.itemDescriptionFormat ?? "")
         dialog.show(.init(title: "发现新版本", version: versionLine, notes: textFormat ? item.itemDescription ?? "" : "",
-                          notesLink: notesLink, secondary: .init("稍后") { reply(.dismiss) }, primary: primary),
+                          notesLink: notesLink, secondary: .init("稍后") { reply(.dismiss) }, primary: primary, showInSidebar: true),
                     inFront: inFront)
     }
 
@@ -133,7 +134,7 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
         dialog.show(.init(title: "更新已就绪", version: versionLine,
                           secondary: .init("稍后") { reply(.dismiss) },
-                          primary: .init("安装并重新启动") { reply(.install) }))
+                          primary: .init("安装并重新启动") { reply(.install) }, showInSidebar: true))
     }
 
     func showInstallingUpdate(withApplicationTerminated terminated: Bool, retryTerminatingApplication: @escaping () -> Void) {

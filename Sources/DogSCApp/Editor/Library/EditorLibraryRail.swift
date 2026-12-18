@@ -12,31 +12,34 @@ struct EditorLibraryRail: View {
     @State private var hovered: Page?
 
     var body: some View {
-        GeometryReader { size in
-            let compact = size.size.height < 380
-            let interval: CGFloat = compact ? 4 : 8
-            let available = size.size.height - 18 - interval * CGFloat(Page.allCases.count - 1)
-            let cell = min(55, max(30, (available / CGFloat(Page.allCases.count)).rounded(.down)))
-            ScrollView(.vertical) {
-                VStack(spacing: interval) {
-                    ForEach(Page.allCases) { page in
-                        item(page, compact: compact, showsLabel: cell >= (compact ? 35 : 39))
-                            .frame(width: Self.width, height: cell)
-                    }
-                }
-                .appSelectionIndicator(selected) {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(EditorTheme.focus.opacity(scheme == .dark ? 0.123 : 0.081))
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(EditorTheme.focus)
-                                .frame(width: 2.5, height: 17)
-                                .offset(x: -4)
+        VStack(spacing: 0) {
+            GeometryReader { size in
+                let compact = size.size.height < 380
+                let interval: CGFloat = compact ? 4 : 8
+                let available = size.size.height - 18 - interval * CGFloat(Page.allCases.count - 1)
+                let cell = min(55, max(30, (available / CGFloat(Page.allCases.count)).rounded(.down)))
+                ScrollView(.vertical) {
+                    VStack(spacing: interval) {
+                        ForEach(Page.allCases) { page in
+                            item(page, compact: compact, showsLabel: cell >= (compact ? 35 : 39))
+                                .frame(width: Self.width, height: cell)
                         }
+                    }
+                    .appSelectionIndicator(selected) {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(EditorTheme.focus.opacity(scheme == .dark ? 0.123 : 0.081))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(EditorTheme.focus)
+                                    .frame(width: 2.5, height: 17)
+                                    .offset(x: -4)
+                            }
+                    }
+                    .padding(.vertical, 9)
                 }
-                .padding(.vertical, 9)
+                .scrollIndicators(.never)
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .scrollIndicators(.never)
-            .scrollBounceBehavior(.basedOnSize)
+            EditorShelfUtilities()
         }
         .frame(width: Self.width)
         .background(EditorTheme.panelRaised)
@@ -79,5 +82,43 @@ struct EditorLibraryRail: View {
         .onHover { inside in
             if inside { hovered = page } else if hovered == page { hovered = nil }
         }
+    }
+}
+
+/// Keep progress updates local to the footer, independent of shelf selection.
+private struct EditorShelfUtilities: View {
+    @ObservedObject private var dialog = AppUpdateController.shared.updateDialog
+
+    var body: some View {
+        VStack(spacing: 4) {
+            if dialog.page.showInSidebar || dialog.page.showsProgress {
+                Button { dialog.focus() } label: {
+                    Group {
+                        if dialog.page.showsProgress {
+                            ProgressView(value: dialog.progress).progressViewStyle(.circular).controlSize(.small)
+                        } else {
+                            AppLineIcon(kind: .download, size: 16)
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                    .background(EditorTheme.focus.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                }
+                .foregroundStyle(EditorTheme.focus)
+                .accessibilityLabel(appLocalized(dialog.page.showsProgress ? dialog.page.title : "下载更新"))
+                .help(appLocalized(dialog.page.title) + " " + dialog.page.version)
+            }
+            Button { EditorMenuBridge.shared.returnToRecorderRequest.send() } label: {
+                AppLineIcon(kind: .record, size: 17).frame(width: 34, height: 34).contentShape(Rectangle())
+            }
+            .foregroundStyle(EditorTheme.focus)
+            .help(appLocalized("打开录制条")).accessibilityLabel(appLocalized("打开录制条"))
+            Button { EditorMenuBridge.shared.recentProjectsRequest.send() } label: {
+                AppLineIcon(kind: .stack, size: 16).frame(width: 34, height: 34).contentShape(Rectangle())
+            }
+            .foregroundStyle(EditorTheme.bodyText)
+            .help(appLocalized("最近项目")).accessibilityLabel(appLocalized("最近项目"))
+        }
+        .buttonStyle(.editorToolbarPress)
+        .padding(.bottom, 8)
     }
 }

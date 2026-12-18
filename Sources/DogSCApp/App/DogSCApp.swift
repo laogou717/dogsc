@@ -741,6 +741,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
             defer: false
         )
         window.identifier = recorderEditorWindowIdentifier
+        window.hideStandardControls()
         window.title = "\(AppIdentity.displayName) \(appLocalized("编辑器"))"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -891,19 +892,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
            let hit = parent.hitTest(parent.convert(location, from: nil)),
            hit === content || hit.isDescendant(of: content) { return false }
 
-        let trafficLights: [NSWindow.ButtonType] = [
-            .closeButton,
-            .miniaturizeButton,
-            .zoomButton,
-        ]
-        for buttonType in trafficLights {
-            guard let button = window.standardWindowButton(buttonType),
-                  let container = button.superview else { continue }
-            let buttonFrameInWindow = container.convert(button.frame, to: nil)
-            if buttonFrameInWindow.insetBy(dx: -4, dy: -4).contains(location) {
-                return false
-            }
-        }
         return true
     }
 

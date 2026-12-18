@@ -119,7 +119,7 @@ extension EditorTimelineView {
             isTimelineTrackManagerPresented.toggle()
         } label: {
             HStack(spacing: 3) {
-                TimelineHeaderIconLabel(kind: .stack, isPresented: isTimelineTrackManagerPresented)
+                TimelineHeaderIconLabel(kind: .tracks, isPresented: isTimelineTrackManagerPresented)
                 Text(appLocalized("轨道"))
                     .font(.appUI(size: 11.5, weight: .medium))
                     .foregroundStyle(EditorTheme.secondaryText)
@@ -131,7 +131,7 @@ extension EditorTimelineView {
         }
         .editorPopover(
             isPresented: $isTimelineTrackManagerPresented,
-            arrowEdge: .top
+            arrowEdge: .leading, animatesEntrance: true
         ) {
             timelineTrackVisibilityPanel
         }

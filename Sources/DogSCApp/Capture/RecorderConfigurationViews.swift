@@ -216,6 +216,7 @@ struct RecorderSavePopover: View {
                         .accessibilityLabel(appLocalized("返回"))
                     }
                     Text(appLocalized(showsFile ? "文件与画质" : "录制设置"))
+                        .id(showsFile).transition(.monoReplacement)
                         .font(.appUI(size: 14, weight: .semibold))
                     Spacer()
                     RecorderTrayCloseButton()
@@ -224,8 +225,10 @@ struct RecorderSavePopover: View {
                 Group {
                     if showsFile { filePage } else { overview }
                 }
-                .transition(.opacity)
+                .id(showsFile)
+                .transition(.monoReplacement)
             }
+            .animation(RecorderMotion.reduces ? nil : RecorderMotion.settle, value: showsFile)
         }
     }
 

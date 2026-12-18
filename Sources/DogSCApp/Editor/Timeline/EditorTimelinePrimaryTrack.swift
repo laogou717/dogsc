@@ -644,7 +644,7 @@ extension EditorTimelineView {
                 .allowsHitTesting(false)
 
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, EditorTimelineClipGeometry.pictureInset)
         .frame(width: width, height: primaryTimelineHeight, alignment: .leading)
     }
 }

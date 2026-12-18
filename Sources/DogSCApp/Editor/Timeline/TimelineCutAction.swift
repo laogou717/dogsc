@@ -114,7 +114,7 @@ extension EditorTimelineView {
         let tipWidth = min(widthNeeded, max(visible.upperBound - visible.lowerBound, 1))
         let center = CGFloat(cut.time / max(duration, 0.001)) * width
         let x = min(max(center - tipWidth / 2, visible.lowerBound), visible.upperBound - tipWidth)
-        return CGRect(x: x, y: primaryLaneTop + 6 - 30, width: tipWidth, height: 24)
+        return CGRect(x: x, y: primaryLaneTop + EditorTimelineClipGeometry.pictureInset - 30, width: tipWidth, height: 24)
     }
 
     func updatePrimarySeamHover(at viewportPoint: CGPoint?) {
@@ -125,7 +125,7 @@ extension EditorTimelineView {
         let point = CGPoint(x: viewportPoint.x + (timelineScrollView?.timelineVisibleMediaRect.minX ?? 0),
                             y: viewportPoint.y)
         let width = primaryInteractionWidth, duration = max(timelineDuration, 0.001)
-        let top = primaryLaneTop + 6
+        let top = primaryLaneTop + EditorTimelineClipGeometry.pictureInset
         let next = (top...(top + primaryVideoHeight)).contains(point.y) ? TimelineCutAction.nearest(
             at: point.x, width: width, duration: duration, leading: primaryLeadingGap,
             junctions: primarySegmentJunctions, trailing: primaryTrailingGap

@@ -200,7 +200,7 @@ struct AgentTimelineLayout: Equatable {
     }
 
     func row(_ target: EditorSelection) -> ClosedRange<CGFloat>? {
-        if case .primarySegment = target { return (primaryTop + 6)...(primaryTop + primaryHeight - 6) }
+        if case .primarySegment = target { return (primaryTop + EditorTimelineClipGeometry.pictureInset)...(primaryTop + primaryHeight - EditorTimelineClipGeometry.pictureInset) }
         for track in tracks {
             if let range = track.range(for: target) { return range }
         }
@@ -225,12 +225,12 @@ struct AgentTimelineLayout: Equatable {
             let inset = TimelineRowMetrics.inset(for: subtitleHeight)
             return (top + inset)...(top + subtitleHeight - inset)
         }
-        let bottom = primaryTop + primaryHeight - 6
+        let bottom = primaryTop + primaryHeight - EditorTimelineClipGeometry.pictureInset
         if (kind == .listen || kind == .prepare) && !waveformOnly {
-            let band = EditorTimelineClipGeometry.waveformBand(in: CGRect(x: 0, y: primaryTop + 6, width: 1, height: primaryHeight - 12))
+            let band = EditorTimelineClipGeometry.waveformBand(in: CGRect(x: 0, y: primaryTop + EditorTimelineClipGeometry.pictureInset, width: 1, height: primaryHeight - 2 * EditorTimelineClipGeometry.pictureInset))
             return band.minY...band.maxY
         }
-        return (primaryTop + 6)...bottom
+        return (primaryTop + EditorTimelineClipGeometry.pictureInset)...bottom
     }
 }
 

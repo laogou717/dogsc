@@ -490,7 +490,7 @@ extension EditorTimelineView {
     }
 
     func primaryFrame(_ segment: ResolvedRecordingSegment, scale: CGFloat) -> CGRect {
-        CGRect(x: segment.outputStart * scale, y: primaryLaneTop + 6,
+        CGRect(x: segment.outputStart * scale, y: primaryLaneTop + EditorTimelineClipGeometry.pictureInset,
                width: max(1, segment.outputDuration * scale), height: primaryVideoHeight)
     }
 
@@ -972,7 +972,7 @@ extension EditorTimelineView {
         let pickedUp = draft.segmentIDs.count == 1 && interactionMotion.surface?.move(
             id: segmentID, frame: primaryFrame(segment, scale: scale), hue: .primary,
             offset: CGSize(width: translation, height: 0),
-            target: CGPoint(x: draft.insertionTime * scale, y: primaryLaneTop + 6),
+            target: CGPoint(x: draft.insertionTime * scale, y: primaryLaneTop + EditorTimelineClipGeometry.pictureInset),
             caption: "#\(draft.destination + 1)   \(timelineTimestamp(draft.insertionTime))",
             cursor: (primaryPointerSession?.startX ?? 0) + translation,
             shadeOrigin: primaryReorderDraft == nil && interactionMotion.reordering == nil) == true

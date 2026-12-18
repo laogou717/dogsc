@@ -116,6 +116,32 @@ private struct RecordingImportSelection {
 }
 
 enum RecordingProjectImporter {
+    struct RecentRecording: Sendable {
+        let url: URL
+        let duration: Double
+        let existingID: UUID?
+    }
+
+    /// Never open the source project in the editor or decode pointer streams
+    /// just to populate the shelf. Match the same tracks as the actual import.
+    static func recentRecording(at url: URL, in current: RecorderProject, destination: URL) async throws -> RecentRecording {
+        let loaded = try ProjectStore.loadProject(at: url, readOnly: true)
+        var project = loaded.project
+        guard let media = project.media else { throw RecordingImportError.missingRecording }
+        project.additionalSources = []
+        let file = project.capture.source == .cameraOnly ? (media.camera ?? media.screen) : media.screen
+        guard let movie = ProjectStore.resolveMediaPath(file.relativePath, session: loaded.session) else {
+            throw RecordingImportError.missingFile(file.relativePath)
+        }
+        let selection = try RecordingImportSelection(project, from: url, into: current, packageURL: destination)
+        try Task.checkCancellation()
+        let duration = try await AVURLAsset(url: movie).load(.duration).seconds
+        guard duration.isFinite, duration > 0 else { throw RecordingImportError.missingRecording }
+        return RecentRecording(url: movie, duration: duration,
+            existingID: selection.alreadyImported ? selection.ids[RecordingSource.primaryID] : nil)
+    }
+
+
     /// Prepare the complete batch before committing a single undoable edit.
     /// A failed or cancelled member removes every new directory in the batch.
     static func prepareBatch(_ previews: [RecordingImportPreview], into current: RecorderProject,

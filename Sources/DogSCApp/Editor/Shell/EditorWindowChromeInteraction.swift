@@ -97,7 +97,7 @@ enum EditorWindowTitlebarDoubleClickAction {
 
     /// Keep the editor in its current Space. Use an explicit restore rect
     /// because editors often open already filling the entire work area.
-    private static func performNativeZoom(on window: NSWindow) {
+    static func performNativeZoom(on window: NSWindow) {
         guard !window.styleMask.contains(.fullScreen) else { return }
         guard let visible = window.screen?.visibleFrame else {
             window.performZoom(nil)
@@ -190,5 +190,49 @@ private enum EditorTitlebarDoubleClickPreference {
         // AppKit's long-standing title-bar default is zoom. This fallback is
         // used only when neither the modern nor legacy preference is present.
         return .zoom
+    }
+}
+
+/// Mono's group has an 80 pt slot, independent of the system traffic-light
+/// spacing. All three actions still go through the owning editor window.
+struct EditorWindowButtons: View {
+    let window: () -> NSWindow?
+    @Environment(\.controlActiveState) private var active
+    @State private var hot = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            dot("xmark", "关闭窗口") { window()?.performClose(nil) }
+            dot("minus", "最小化") { window()?.performMiniaturize(nil) }
+            dot("arrow.up.left.and.arrow.down.right", "切换全屏") {
+                guard let window = window() else { return }
+                if NSEvent.modifierFlags.contains(.option), !window.styleMask.contains(.fullScreen) {
+                    EditorWindowTitlebarDoubleClickAction.performNativeZoom(on: window)
+                } else {
+                    window.toggleFullScreen(nil)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hot = $0 }
+        .animation(SpringMotion.fade, value: hot)
+        .frame(width: 80, height: 32)
+    }
+
+    private func dot(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Circle()
+                .fill(hot ? EditorTheme.primaryText : EditorTheme.primaryText.opacity(active == .inactive ? 0.13 : 0.255))
+                .overlay { Circle().strokeBorder(EditorTheme.hairline, lineWidth: 0.5) }
+                .frame(width: 13, height: 13)
+                .overlay {
+                    Image(systemName: symbol).font(.system(size: 7.4, weight: .bold))
+                        .foregroundStyle(EditorTheme.chromeBar).opacity(hot ? 1 : 0)
+                }
+                .frame(width: 21, height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(appLocalized(title))
+        .accessibilityLabel(appLocalized(title))
     }
 }

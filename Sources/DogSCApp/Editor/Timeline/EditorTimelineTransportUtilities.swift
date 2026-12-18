@@ -24,7 +24,10 @@ extension EditorTimelineView {
     static func resolvedTrackScale(natural: CGFloat, viewport: CGFloat, ruler: CGFloat) -> CGFloat {
         let available = viewport - ruler
         guard natural > 0, available > 0 else { return 1 }
-        return min(max((available - 12) / max(1, natural - 12), 0.86), 1.24)
+        // Extra panel space belongs below the last row. A change of
+        // visible lanes must not enlarge the picture or its waveform.
+        let padding = 2 * EditorTimelineClipGeometry.pictureInset
+        return min(max((available - padding) / max(1, natural - padding), 0.86), 1)
     }
 
     /// The monitor and ruler follow explicit track visibility, not the number
@@ -40,7 +43,7 @@ extension EditorTimelineView {
             motion: baseMotionHeight, overlays: derivedPresentationCache.overlayGeneration
         )
         return derivedPresentationCache.naturalTracksHeight(key: key) {
-            basePrimaryVideoHeight + 12
+            basePrimaryVideoHeight + 2 * EditorTimelineClipGeometry.pictureInset
                 + (motionGroupFolded || showsZoomTimeline ? baseMotionHeight : 0)
                 + (showsCameraSyncTimeline ? 62 : 0)
                 + (showsScreenMotionTimeline ? baseMotionHeight : 0)
@@ -50,7 +53,7 @@ extension EditorTimelineView {
     }
 
     var baseMotionHeight: CGFloat { layout.value(regular: 38, compact: 35) }
-    var basePrimaryVideoHeight: CGFloat { layout.value(regular: 88, compact: 80) }
+    var basePrimaryVideoHeight: CGFloat { layout.value(regular: 88, compact: 63) }
 
     var cameraSyncTimelineHeight: CGFloat { 62 * trackScale }
     var motionTimelineHeight: CGFloat { baseMotionHeight * trackScale }
@@ -73,7 +76,7 @@ extension EditorTimelineView {
             + layout.value(regular: 16, compact: 0)
     }
     // Compact windows use one row geometry for drawing, labels and hit testing.
-    var primaryTimelineHeight: CGFloat { primaryVideoHeight + 12 }
+    var primaryTimelineHeight: CGFloat { primaryVideoHeight + 2 * EditorTimelineClipGeometry.pictureInset }
     var waveformContentHeight: CGFloat { primaryVideoHeight }
     // Display mode changes the contents, never the workspace geometry.
     var primaryVideoHeight: CGFloat { basePrimaryVideoHeight * trackScale }

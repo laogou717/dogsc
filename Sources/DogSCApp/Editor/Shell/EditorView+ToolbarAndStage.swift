@@ -385,6 +385,7 @@ extension EditorView {
         return ZStack {
             EditorWindowChromeInteraction().accessibilityHidden(true)
             HStack(spacing: 5) {
+                EditorWindowButtons { editorWindow }
                 DogMark(size: 21)
                 HStack(spacing: 0) {
                     EditorViewScope { titleEditor }
@@ -461,7 +462,6 @@ extension EditorView {
                 .help(appLocalized(isCropping ? "请先完成或取消裁切" : "导出成片（⌘E）"))
                 .firstUseTourTarget("editor.export", in: .editor, highlight: .rounded(8))
             }
-            .padding(.leading, 78)
             .padding(.trailing, 12)
         }
         .frame(height: EditorChromeMetrics.titleBarHeight)

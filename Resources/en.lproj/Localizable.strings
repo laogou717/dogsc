@@ -3937,3 +3937,10 @@
 "缩放设置" = "Zoom Settings";
 "运镜参数" = "Motion Controls";
 "样机外框" = "Device frame";
+"切换全屏" = "Toggle Full Screen";
+"关闭窗口" = "Close Window";
+"当前项目" = "Current Project";
+"已导入" = "Imported";
+"下载更新" = "Download Update";
+"无可用录制" = "Recording unavailable";
+"悬停预览原始录制。导入会将录制和标记复制到本项目素材中，不会改变时间线。" = "Hover to preview the original recording. Import copies the recording and its markers into this project without changing the timeline.";

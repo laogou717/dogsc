@@ -102,6 +102,8 @@ struct EditorView: View {
     @State var isCameraSyncEditing = false
     @State var inspectorRoute = EditorInspectorRoute()
     @State var showsQuickPrompt = false
+    @State var showsRecentProjects = false
+    @State var selectedRecentProject: URL?
     @State var timelineTrackVisibility: EditorTimelineTrackVisibility
     @AppStorage(AppPreferences.audioLoudnessNormalizationEnabledKey)
     var normalizesAudioLoudness = true
@@ -376,6 +378,18 @@ struct EditorView: View {
             .animation(SpringMotion.fade, value: hostActions.errorRevision)
             .zIndex(20)
         }
+        .onReceive(EditorMenuBridge.shared.recentProjectsRequest) { _ in
+            guard !isCropping, !isEditingTitle, recordingImportTask == nil else { return }
+            playbackController.pause()
+            showsRecentProjects = true
+        }
+        .onReceive(EditorMenuBridge.shared.returnToRecorderRequest) { _ in
+            guard !isCropping, !isEditingTitle else { return }
+            WindowCoordinator.returnToRecorder(from: editorWindow)
+        }
+        .sheet(isPresented: $showsRecentProjects, onDismiss: openSelectedProject) {
+            recentProjectsPanel
+        }
         .sheet(item: $pendingRecordingImport) { batch in
             EditorRecordingImportSheet(previews: batch.previews) { options in
                 guard let package = hostActions.projectPackageURL() else { throw RecordingImportError.changed }
@@ -443,6 +457,13 @@ struct EditorView: View {
         .onReceive(EditorMenuBridge.shared.toggleLibraryRequest) { _ in
             guard !isCropping else { return }
             setBinVisible(editorStore.monitorMode.hidesSides || !currentPanels.hasBin)
+        }
+        .onReceive(EditorMenuBridge.shared.showAssistantRequest) { _ in
+            guard !isCropping else { return }
+            showsQuickPrompt = false
+            if monitorFocused { toggleFocusedMonitor() }
+            editorStore.libraryPage = .ai
+            setBinVisible(true)
         }
         .onReceive(EditorMenuBridge.shared.quickPromptRequest) { _ in
             guard !isCropping else { return }

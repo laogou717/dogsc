@@ -20,7 +20,8 @@ final class AppUpdateController: ObservableObject {
     @Published private(set) var isChecking = false
 
     private var updater: SPUUpdater?
-    private lazy var userDriver = AppUpdateUserDriver(currentVersion: shortVersion) { [weak self] status, checking in
+    let updateDialog = UpdateDialog()
+    private lazy var userDriver = AppUpdateUserDriver(currentVersion: shortVersion, dialog: updateDialog) { [weak self] status, checking in
         self?.statusMessage = status
         self?.isChecking = checking
     }
@@ -81,12 +82,12 @@ final class AppUpdateController: ObservableObject {
 
     func previewUpdate() {
         guard canPreview else { return }
-        let dialog = userDriver.dialog
+        let dialog = updateDialog
         let notes = Bundle.main.url(forResource: "UpdatePreview", withExtension: "md")
             .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
         let close: () -> Void = { [weak dialog] in dialog?.dismiss() }
         dialog.show(.init(title: "发现新版本", version: "\(AppIdentity.displayName) · \(shortVersion)",
-                          notes: notes, secondary: .init("稍后", close), primary: .init("立即更新", close)))
+                          notes: notes, secondary: .init("稍后", close), primary: .init("立即更新", close), showInSidebar: true))
     }
 
     func setAutomaticallyChecksForUpdates(_ enabled: Bool) {

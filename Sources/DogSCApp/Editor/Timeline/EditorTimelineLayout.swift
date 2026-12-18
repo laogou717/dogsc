@@ -2,6 +2,7 @@ import AVFoundation
 import AppKit
 import RecorderCore
 import SwiftUI
+import Combine
 
 fileprivate struct EditorTimelineControlButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> Body {
@@ -213,21 +214,7 @@ extension EditorTimelineView {
             recordingMarkerMenu
             timelineAddMenu
             if !layout.compactTimelineControls { controlDivider }
-            Button { EditorMenuBridge.shared.quickPromptRequest.send() } label: {
-                HStack(spacing: 6) {
-                    AppLineIcon(kind: .sparkle, size: 17).foregroundStyle(EditorTheme.focus)
-                    if !layout.iconOnlyTimelineControls {
-                        Text(appLocalized("AI 剪辑"))
-                            .font(.appUI(size: 12.5, weight: .semibold)).lineLimit(1)
-                            .foregroundStyle(EditorTheme.primaryText)
-                    }
-                }
-                .padding(.horizontal, 6).frame(height: 28).contentShape(Rectangle())
-            }
-            .buttonStyle(EditorTimelineControlButtonStyle())
-            .help(appLocalized("告诉助手你想怎么剪辑"))
-            .accessibilityLabel(appLocalized("AI 剪辑"))
-            .accessibilityIdentifier("editor.timeline.assistant")
+            TimelineAssistantButton(compact: layout.iconOnlyTimelineControls)
             Spacer(minLength: 8)
 
             HStack(spacing: 4) {
@@ -746,5 +733,53 @@ extension EditorTimelineView {
     private func rulerTime(atX x: CGFloat, width: CGFloat, duration: TimeInterval) -> TimeInterval {
         let time = EditorTimelineMath.clampedTime(atX: Double(x), width: Double(width), duration: duration)
         return magneticTime(snappedTimelineTime(time), width: width, duration: duration)
+    }
+}
+
+/// Keep token-by-token changes out of the timeline layout.
+private struct TimelineAssistantButton: View {
+    let compact: Bool
+    @State private var running = false
+    @State private var stopping = false
+    @State private var label = ""
+
+    var body: some View {
+        HStack(spacing: 1) {
+            Button { EditorMenuBridge.shared.showAssistantRequest.send() } label: {
+                HStack(spacing: 6) {
+                    AppLineIcon(kind: .sparkle, size: 17).foregroundStyle(EditorTheme.focus)
+                    if !compact {
+                        Text(running ? label : appLocalized("AI 剪辑"))
+                            .font(.appUI(size: 12.5, weight: .semibold)).lineLimit(1)
+                            .foregroundStyle(running ? EditorTheme.focus : EditorTheme.primaryText)
+                            .frame(maxWidth: running ? 118 : nil, alignment: .leading)
+                            .id(running ? label : "").transition(.monoReplacement)
+                    }
+                }
+                .padding(.horizontal, 6).frame(height: 28).contentShape(Rectangle())
+            }
+            .buttonStyle(EditorTimelineControlButtonStyle())
+            .help(running ? label : appLocalized("告诉助手你想怎么剪辑"))
+            .accessibilityLabel(appLocalized("AI 剪辑"))
+            .accessibilityIdentifier("editor.timeline.assistant")
+            if running {
+                Button { AgentChatModel.shared.stop() } label: {
+                    AppLineIcon(kind: .stop, size: 12).foregroundStyle(EditorTheme.focus)
+                        .frame(width: 24, height: 26).contentShape(Rectangle())
+                }
+                .buttonStyle(EditorTimelineControlButtonStyle())
+                .disabled(stopping)
+                .help(appLocalized("停止")).accessibilityLabel(appLocalized("停止"))
+                .transition(.scale(scale: 0.7).combined(with: .opacity))
+            }
+        }
+        .background(EditorTheme.focus.opacity(running ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 9))
+        .animation(SpringMotion.snappy, value: running)
+        .animation(SpringMotion.standard, value: label)
+        .onReceive(AgentChatModel.shared.$isRunning.removeDuplicates()) { running = $0 }
+        .onReceive(AgentChatModel.shared.$isStopping.removeDuplicates()) { stopping = $0 }
+        .onReceive(AgentChatModel.shared.$activity.map { $0?.title }.removeDuplicates()) {
+            label = $0 ?? appLocalized("正在思考")
+        }
     }
 }

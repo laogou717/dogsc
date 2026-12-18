@@ -227,3 +227,34 @@ extension EditorView {
     }
 
 }
+
+extension EditorView {
+    var recentProjectsPanel: some View {
+        EditorRecentProjects(destination: hostActions.projectPackageURL(), store: editorStore) { url in
+            selectedRecentProject = url
+            showsRecentProjects = false
+        } importRecording: { url in
+            guard let package = hostActions.projectPackageURL() else { throw RecordingImportError.changed }
+            let generation = editorStore.recordingImportGeneration
+            let current = editorStore.project
+            let candidate = try await RecordingProjectImporter.inspect(url, existingIn: current, destination: package)
+            try Task.checkCancellation()
+            guard generation == editorStore.recordingImportGeneration, current == editorStore.project,
+                  hostActions.projectPackageURL() == package else { throw RecordingImportError.changed }
+            switch candidate {
+            case .existing(let id):
+                editorStore.revealRecording(id)
+            case .new(let preview):
+                _ = try await editorStore.importRecordingProject(preview, into: package,
+                    sourceDurations: mediaSession.sourceDurations, options: RecordingProjectImportOptions())
+            }
+        }
+    }
+
+    func openSelectedProject() {
+        guard let url = selectedRecentProject else { return }
+        selectedRecentProject = nil
+        WindowCoordinator.prepareExternalProjectPresentation()
+        WindowCoordinator.activeEditorModel?.requestOpenProject(at: url)
+    }
+}

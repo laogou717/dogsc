@@ -102,7 +102,7 @@ final class TimelineScaleProjection: TimelineFilmView {
 
     var primaryBand: CGRect {
         let layout = scene.layout
-        return CGRect(x: 0, y: layout.primaryTop + 6, width: bounds.width, height: layout.primaryHeight - 12)
+        return CGRect(x: 0, y: layout.primaryTop + EditorTimelineClipGeometry.pictureInset, width: bounds.width, height: layout.primaryHeight - 2 * EditorTimelineClipGeometry.pictureInset)
     }
 
     private func primary() {

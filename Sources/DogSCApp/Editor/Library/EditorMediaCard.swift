@@ -664,7 +664,7 @@ private struct EditorAssetAudioStage: View {
 /// inside `_swift_initClassMetadataImpl` while its own generic metadata is
 /// built, which killed the app on the first preview, and the preview needs
 /// none of its chrome: the transport underneath is the editor's own.
-private struct EditorAssetPlayerLayer: NSViewRepresentable {
+struct EditorAssetPlayerLayer: NSViewRepresentable {
     let player: AVPlayer?
 
     func makeNSView(context: Context) -> EditorAssetPlayerNSView { EditorAssetPlayerNSView() }

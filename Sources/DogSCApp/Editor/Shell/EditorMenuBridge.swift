@@ -53,6 +53,9 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
     /// Opens the library on the remembered page (e.g. from a subtitle).
     let revealLibraryRequest = PassthroughSubject<Void, Never>()
     /// ⌘K: the one-line AI prompt over the canvas.
+    let showAssistantRequest = PassthroughSubject<Void, Never>()
+    let recentProjectsRequest = PassthroughSubject<Void, Never>()
+    let returnToRecorderRequest = PassthroughSubject<Void, Never>()
     let quickPromptRequest = PassthroughSubject<Void, Never>()
     /// AppKit cannot close the editor window while a SwiftUI sheet is still
     /// attached. Route Quit through the live editor once so it can dismiss

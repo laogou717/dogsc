@@ -2,6 +2,7 @@ import CoreGraphics
 
 /// The picture and compact waveform share one clip and one edit boundary.
 enum EditorTimelineClipGeometry {
+    static let pictureInset: CGFloat = 5
     static let contentInset: CGFloat = 0
     static let waveformBandFraction: CGFloat = 0.32
     static let corner: CGFloat = 6
