@@ -38,11 +38,11 @@ struct AgentProviderLogo: View {
                     .frame(width: iconSize, height: iconSize)
             case .claude:
                 ClaudeStarburstShape()
-                    .fill(Color(red: 0.85, green: 0.46, blue: 0.31))
+                    .fill(EditorTheme.primaryText)
                     .frame(width: iconSize, height: iconSize)
             case .gemini:
                 AntigravityMarkShape()
-                    .stroke(Color(red: 0.26, green: 0.52, blue: 0.96), style: StrokeStyle(lineWidth: max(1.35, size * 0.062), lineCap: .round, lineJoin: .round))
+                    .stroke(EditorTheme.primaryText, style: StrokeStyle(lineWidth: max(1.35, size * 0.062), lineCap: .round, lineJoin: .round))
                     .frame(width: iconSize, height: iconSize)
             }
         }
@@ -149,7 +149,7 @@ private struct AgentSetupView: View {
                     Text(appLocalized("连接剪辑助手"))
                         .font(EditorTypography.pageTitle)
                         .foregroundStyle(EditorTheme.primaryText)
-                    Text(appLocalized("选择一个本地 AI 助手开始剪辑、加字幕或做动效。"))
+                    Text(appLocalized("选择本机助手，剪辑、加字幕或做动效。"))
                         .font(EditorTypography.helper)
                         .foregroundStyle(EditorTheme.secondaryText)
                 }
@@ -165,7 +165,6 @@ private struct AgentSetupView: View {
                     }
                 }
 
-
                 if let notice = cliStatus.statusNotice {
                     Text(notice)
                         .font(.appUI(size: 11.5))
@@ -174,7 +173,7 @@ private struct AgentSetupView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(appLocalized("在其他 AI 工具中使用 DogSC"))
+                    Text(appLocalized("从其他应用编辑 DogSC"))
                         .font(.appUI(size: 11.5, weight: .medium))
                         .foregroundStyle(EditorTheme.tertiaryText)
                     Button {
@@ -185,15 +184,15 @@ private struct AgentSetupView: View {
                     } label: {
                         HStack(spacing: 5) {
                             AppLineIcon(kind: copiedPrompt ? .check : .duplicate, size: 13)
-                            Text(appLocalized(copiedPrompt ? "已复制接入提示词" : "复制给其他 AI 的接入提示词"))
+                            Text(appLocalized(copiedPrompt ? "已复制说明" : "复制接入说明"))
                         }
                         .font(.appUI(size: 11.5))
                         .foregroundStyle(EditorTheme.secondaryText)
                         .padding(.horizontal, 10).frame(height: 28)
                         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(EditorTheme.groupSurface))
                     }
-                    .buttonStyle(.plain)
-                    .help(appLocalized("发送给 Cursor、Claude Desktop、OpenCode 等支持 MCP 的 AI 即可自动配置"))
+                    .buttonStyle(AIPressStyle(radius: 7))
+                    .help(appLocalized("把说明发给支持 MCP 的助手，连接当前剪辑台。"))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -228,61 +227,88 @@ private struct AgentSetupView: View {
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(filled ? EditorTheme.accent : EditorTheme.chrome(0.07)))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AIPressStyle(radius: 7))
     }
 
-    /// One row per supported coding CLI: brand logo, version, clear readiness dot, and in-app install/update/use actions.
+    /// Updates are secondary to sign-in. Keep actions together and let them
+    /// move to the next line before they can squeeze the provider name.
     private func cliRow(_ candidate: AgentChatModel.Provider) -> some View {
         let executable = candidate.executable
         let info = cliStatus.info(for: executable)
-        let actionState = cliStatus.actionState(for: executable)
+        let state = cliStatus.actionState(for: executable)
         let installed = info.isInstalled || chat.isAvailable(candidate)
         let account = chat.account(for: candidate)
-        let dotColor = cliDotColor(installed: installed, account: account, actionState: actionState)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                AgentProviderLogo(provider: candidate, size: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(candidate.title)
-                            .font(.appUI(size: 13, weight: .semibold))
-                            .foregroundStyle(EditorTheme.primaryText)
-                        if let version = info.installedVersion {
-                            Text("v\(version)")
-                                .font(.appUI(size: 10.5).monospacedDigit())
-                                .foregroundStyle(info.hasUpdate ? EditorTheme.accent : EditorTheme.tertiaryText)
-                        }
-                    }
-                    HStack(spacing: 5) {
-                        Circle().fill(dotColor).frame(width: 6, height: 6)
-                        Text(cliStatusText(candidate, installed: installed, info: info, account: account, actionState: actionState))
-                            .font(.appUI(size: 11))
-                            .foregroundStyle(EditorTheme.secondaryText)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
-                Spacer(minLength: 4)
-                cliActionButtons(candidate, installed: installed, info: info, account: account, actionState: actionState)
+        let status = cliStatusText(candidate, installed: installed, account: account, actionState: state)
+        let version = info.installedVersion.map { value in
+            Text("v\(value)")
+                .font(.appUI(size: 10.5).monospacedDigit())
+                .foregroundStyle(EditorTheme.tertiaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help("v\(value)")
+        }
+        let compactStatus: Bool
+        if case .idle = state {
+            compactStatus = account == .signedIn || account == .signedOut
+        } else {
+            compactStatus = false
+        }
+        let details = VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Text(candidate.title)
+                    .font(.appUI(size: 13, weight: .semibold))
+                    .foregroundStyle(EditorTheme.primaryText)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                if !compactStatus { version }
             }
-            if case .failed(let message, let command) = actionState {
-                HStack(spacing: 6) {
-                    Text(message)
-                        .font(.appUI(size: 10.5))
-                        .foregroundStyle(EditorTheme.destructiveText)
-                        .lineLimit(2)
-                    Spacer(minLength: 4)
-                    Button(appLocalized("复制命令")) {
-                        cliStatus.copyCommand(command)
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(cliDotColor(installed: installed, account: account, actionState: state))
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+                Text(status)
+                    .font(EditorTypography.helper)
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .lineLimit(2)
+                    .layoutPriority(1)
+                    .help(status)
+                if compactStatus { version }
+            }
+        }
+        let controls = HStack(spacing: 6) {
+            cliActionButtons(candidate, installed: installed, info: info, account: account, actionState: state)
+        }.fixedSize()
+        return HStack(alignment: .top, spacing: 10) {
+            AgentProviderLogo(provider: candidate, size: 28).padding(.top, 1)
+            VStack(alignment: .leading, spacing: 7) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        details.fixedSize()
+                        Spacer(minLength: 8)
+                        controls
                     }
-                    .buttonStyle(.plain)
-                    .font(.appUI(size: 10.5, weight: .medium))
-                    .foregroundStyle(EditorTheme.accent)
+                    VStack(alignment: .leading, spacing: 8) {
+                        details
+                        controls
+                    }
                 }
-                .padding(.leading, 38)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if case .failed(let message, let command) = state {
+                    Text(message)
+                        .font(EditorTypography.helper)
+                        .foregroundStyle(EditorTheme.destructiveText)
+                        .lineLimit(3)
+                        .help(message)
+                    Button(appLocalized("复制命令")) { cliStatus.copyCommand(command) }
+                        .buttonStyle(.plain)
+                        .font(.appUI(size: 11, weight: .medium))
+                        .foregroundStyle(EditorTheme.focus)
+                }
             }
         }
         .padding(.vertical, 11)
+        .accessibilityElement(children: .contain)
         .onAppear { if installed, account == .unknown { chat.refreshAccount(candidate) } }
     }
 
@@ -310,15 +336,16 @@ private struct AgentSetupView: View {
                 cliStatus.install(executable)
             }
         } else {
-            if info.hasUpdate {
+            if info.hasUpdate, let latest = info.latestVersion {
                 pill(appLocalized("更新"), filled: false) {
                     cliStatus.update(executable)
                 }
+                .help(String(format: appLocalized("更新 v%@"), latest))
             }
             switch account {
             case .signedIn: pill(appLocalized("使用")) { chat.connect(candidate) }
             case .signedOut: pill(appLocalized("登录"), filled: false) { chat.signIn(candidate) }
-            case .signingIn: pill(appLocalized("已登录")) { chat.refreshAccount(candidate) }
+            case .signingIn: pill(appLocalized("检查登录")) { chat.refreshAccount(candidate) }
             case .checking, .unknown: ActivityRing()
             }
         }
@@ -331,16 +358,15 @@ private struct AgentSetupView: View {
         guard installed else { return EditorTheme.tertiaryText.opacity(0.45) }
         switch account {
         case .signedIn: return EditorTheme.success
-        case .signedOut: return EditorTheme.destructiveText
-        case .signingIn, .checking, .unknown: return EditorTheme.tertiaryText
+        case .signedOut, .signingIn, .checking, .unknown: return EditorTheme.tertiaryText
         }
     }
 
     private func cliStatusText(_ candidate: AgentChatModel.Provider, installed: Bool,
-                               info: AgentCLIStatusStore.Info, account: AgentChatModel.CodexAccount,
+                               account: AgentChatModel.CodexAccount,
                                actionState: AgentCLIStatusStore.ActionState) -> String {
         if case .running(_, let progress) = actionState {
-            return progress ?? appLocalized("正在后台执行，完成后自动刷新…")
+            return progress ?? appLocalized("完成后自动刷新")
         }
         if case .completed(let message) = actionState {
             return message
@@ -348,20 +374,12 @@ private struct AgentSetupView: View {
         if case .failed = actionState {
             return appLocalized("执行失败")
         }
-        guard installed else {
-            if case .openURL = AgentCLI.installPlan(for: candidate.executable) {
-                return appLocalized("未安装 · 点击前往下载")
-            }
-            return appLocalized("未安装 · 点击一键安装")
-        }
-        if info.hasUpdate, let latest = info.latestVersion {
-            return String(format: appLocalized("已就绪 · 有新版 v%@"), latest)
-        }
+        guard installed else { return appLocalized("未安装") }
         switch account {
-        case .signedIn: return appLocalized("已登录 · 可直接使用")
-        case .signedOut: return appLocalized("已安装 · 未登录")
-        case .signingIn: return candidate == .codex ? appLocalized("在浏览器中完成登录") : appLocalized("完成后点“已登录”")
-        case .checking, .unknown: return appLocalized("检查登录状态…")
+        case .signedIn: return appLocalized("已就绪")
+        case .signedOut: return appLocalized("未登录")
+        case .signingIn: return candidate == .codex ? appLocalized("在浏览器中完成登录") : appLocalized("在终端中完成登录")
+        case .checking, .unknown: return appLocalized("正在检查登录状态…")
         }
     }
 }
@@ -539,7 +557,7 @@ private struct AgentConversationView: View {
                 Button(appLocalized("打开 AI 工作区")) {
                     if let url = AgentBridgeServer.shared.workspaceURL { NSWorkspace.shared.open(url) }
                 }
-                Button(appLocalized("复制给其他 AI 的接入提示词")) {
+                Button(appLocalized("复制接入说明")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(AgentChatModel.installInstructions, forType: .string)
                 }
