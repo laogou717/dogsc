@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 enum FirstUseTourKind: String, CaseIterable {
@@ -15,7 +16,7 @@ enum FirstUseTourKind: String, CaseIterable {
         case .recorder:
             [
                 .init("recorder.source", "先选录制范围", "点按或滚动切换模式。选「窗口」或「区域」后，可先点取景按钮选好范围。拖动右侧手柄可移动录制条。", "viewfinder"),
-                .init("recorder.inputs", "选好声音和镜头", "点按图标打开对应的开关和设备列表。麦克风可以查看音量，摄像头可以预览取景。", "mic"),
+                .init("recorder.inputs", "选好声音和镜头", "点麦克风查看音量。旁边可调摄像头和声音。切到「相机」模式，后两项改为镜像和美颜。", "mic"),
                 .init("recorder.save", "准备好就开始", "在「···」里调整倒计时、画质和保存位置。点蓝色圆键开始录制。「相机」模式先点箭头预览，再录制。", "folder")
             ]
         case .editor:
@@ -66,7 +67,14 @@ extension View {
     }
 
     func firstUseTour(_ kind: FirstUseTourKind, enabled: Bool = true) -> some View {
-        background(FirstUseTourBridge(kind: kind, target: nil, enabled: enabled).allowsHitTesting(false))
+        // Share the window's real silhouette, including native title bar
+        // corners and full screen. Only the help card needs its own panel.
+        overlay {
+            FirstUseTourBridge(kind: kind, target: nil, enabled: enabled)
+                .ignoresSafeArea(.container, edges: .top)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -193,9 +201,11 @@ final class FirstUseTourController {
     private var updatePending = false
     private var observers: [NSObjectProtocol] = []
     private var keyMonitor: Any?
-    private var shadePanel: NSPanel?
+    private var shadeView: FirstUseTourShadeView?
     private var cardPanel: FirstUseTourPanel?
     private var startTask: Task<Void, Never>?
+    private var popoverObservation: AnyCancellable?
+    private var recorderPopoverIsOpen = false
     private var isSuspended = false
     private var isDismissing = false
     private var permissionFlow: PermissionTourFlow?
@@ -212,7 +222,7 @@ final class FirstUseTourController {
     var isPending: Bool { !completed }
     private var preferenceKey: String { "onboarding.tour.\(kind.rawValue).completed" }
     private var isBlockedByModalSurface: Bool {
-        Self.appDialogIsPresented
+        Self.appDialogIsPresented || recorderPopoverIsOpen
             || (kind != .permissions && Self.permissionPageIsPresented)
             || (kind == .permissions && Self.permissionIntroIsActive)
     }
@@ -220,6 +230,17 @@ final class FirstUseTourController {
     private init(kind: FirstUseTourKind) {
         self.kind = kind
         completed = UserDefaults.standard.bool(forKey: "onboarding.tour.\(kind.rawValue).completed")
+        if kind == .recorder {
+            // A nonactivating recorder can open a menu without any key-window
+            // change. Keep the current step and let the menu own the space.
+            popoverObservation = RecorderPopoverPresenter.shared.$identifier.sink { [weak self] id in
+                let isOpen = id != nil
+                guard let self, self.recorderPopoverIsOpen != isOpen else { return }
+                self.recorderPopoverIsOpen = isOpen
+                if isOpen { self.dismissGuide() }
+                else { self.requestUpdate() }
+            }
+        }
     }
 
     func configurePermissions(access: PermissionTourFlow.Access, isReview: Bool,
@@ -285,7 +306,7 @@ final class FirstUseTourController {
 
     /// Called before opening System Settings or a modal App surface. Never keep
     /// a tutorial panel above an OS permission/password dialog.
-    func suspend() { isSuspended = true; dismissPanels() }
+    func suspend() { isSuspended = true; dismissGuide() }
     func resume() {
         guard !isDismissing, !completed, !isBlockedByModalSurface else { return }
         if kind == .permissions, permissionFlow?.settingsStep != nil {
@@ -311,8 +332,11 @@ final class FirstUseTourController {
         if let target = view.target {
             if targets[target]?.view !== view { targets[target] = WeakAnchor(view) }
         } else {
+            if owner !== view.window {
+                if owner != nil { dismissGuide() }
+                observe(view.window)
+            }
             host = view
-            if owner !== view.window { observe(view.window) }
         }
         guard !completed else { return }
         requestUpdate()
@@ -322,7 +346,7 @@ final class FirstUseTourController {
         if host === view {
             host = nil
             observe(nil)
-            dismissPanels()
+            dismissGuide()
         }
         if let target = view.target, targets[target]?.view === view {
             targets.removeValue(forKey: target)
@@ -344,7 +368,7 @@ final class FirstUseTourController {
         }
         for name in [NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.dismissPanels() }
+                MainActor.assumeIsolated { self?.dismissGuide() }
             })
         }
         observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
@@ -357,13 +381,14 @@ final class FirstUseTourController {
         }
         for name in [NSApplication.didResignActiveNotification, NSApplication.didHideNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.dismissPanels() }
+                MainActor.assumeIsolated { self?.dismissGuide() }
             })
         }
         observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let next = NSApp.keyWindow,
                       next !== self.owner, next !== self.cardPanel else { return }
+                if self.recorderPopoverIsOpen, next.parent === self.owner { return }
                 self.suspend()
             }
         })
@@ -385,9 +410,9 @@ final class FirstUseTourController {
         guard !isSuspended, !isBlockedByModalSurface else { return }
         guard !completed, let host, host.enabled, let owner, owner.isVisible,
               !owner.isMiniaturized, NSApp.isActive, !NSApp.isHidden,
-              let screen = owner.screen else { dismissPanels(); return }
+              let screen = owner.screen else { dismissGuide(); return }
         guard NSApp.keyWindow == nil || NSApp.keyWindow === owner || NSApp.keyWindow === cardPanel else {
-            dismissPanels(); return
+            dismissGuide(); return
         }
         var step = kind.steps[index]
         if let flow = permissionFlow, flow.step != .ready, flow.access.grants(flow.step) {
@@ -404,7 +429,7 @@ final class FirstUseTourController {
         }) else {
             // A missing control must not leave a spotlight over a previous
             // layout. Attaching the next live anchor requests a fresh update.
-            if cardPanel != nil { dismissPanels() }
+            if cardPanel != nil { dismissGuide() }
             return
         }
         let target = owner.convertToScreen(anchor.convert(anchor.bounds, to: nil))
@@ -415,8 +440,8 @@ final class FirstUseTourController {
         if cardPanel == nil {
             if kind == .permissions {
                 // The permission window has already settled into place during the introduction handoff.
-                // Create panels immediately without the 350ms delay to eliminate the dimmer gap.
-                makePanels()
+                // Install the spotlight immediately to avoid a gap in the handoff.
+                installGuide()
             } else {
                 guard startTask == nil else { return }
                 startTask = Task { @MainActor [weak self] in
@@ -426,17 +451,17 @@ final class FirstUseTourController {
                     guard !self.isSuspended, !self.isBlockedByModalSurface,
                           self.host?.enabled == true, self.owner?.isVisible == true, NSApp.isActive,
                           NSApp.keyWindow == nil || NSApp.keyWindow === self.owner else { return }
-                    self.makePanels()
+                    self.installGuide()
                     self.requestUpdate()
                 }
                 return
             }
         }
-        guard let shadePanel, let cardPanel else { return }
+        guard let shadeView, let cardPanel else { return }
         let cardWidth = min(kind == .editor ? 316 : 302, visible.width)
         let changedStep = lastCardIndex >= 0 && index != lastCardIndex
         if index != lastCardIndex {
-            let content = FirstUseTourCard(step: step, index: index, count: kind.steps.count,
+            let content = FirstUseTourCard(kind: kind, step: step, index: index, count: kind.steps.count,
                                           onPrevious: { [weak self] in self?.move(-1) },
                                           onNext: { [weak self] in self?.move(1) },
                                           onSkip: { [weak self] in self?.finish() },
@@ -446,24 +471,21 @@ final class FirstUseTourController {
             lastCardIndex = index
         }
         let height = ceil(max(138, cardPanel.contentView?.fittingSize.height ?? 160))
-        var anchorRect = target
-        if kind == .recorder, let child = owner.childWindows?.first(where: {
-            $0.identifier == RecorderFramingTag.identifier && $0.isVisible
-        }) {
-            anchorRect = owner.frame.union(child.frame)
+        var obstacle: CGRect?
+        if kind == .recorder {
+            let tag = owner.childWindows?.first { $0.identifier == RecorderFramingTag.identifier && $0.isVisible }
+            obstacle = owner.frame.union(tag?.frame ?? .null)
         }
-        let cardFrame = Self.cardFrame(target: anchorRect, size: CGSize(width: cardWidth, height: height),
-                                      visible: visible, side: step.side)
-        let maskFrame = owner.frame
-        shadePanel.setFrame(maskFrame, display: false)
-        shadePanel.contentView?.layoutSubtreeIfNeeded()
+        let cardFrame = Self.cardFrame(target: target, size: CGSize(width: cardWidth, height: height),
+                                       visible: visible, side: step.side, avoiding: obstacle)
+        if shadeView.superview !== host {
+            shadeView.removeFromSuperview()
+            host.addSubview(shadeView)
+        }
+        if shadeView.frame != host.bounds { shadeView.frame = host.bounds }
         let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if let shade = shadePanel.contentView as? FirstUseTourShadeView {
-            // Between steps the spotlight glides to its next control; window
-            // moves and layout changes still track the live target exactly.
-            shade.show(target: target.offsetBy(dx: -maskFrame.minX, dy: -maskFrame.minY),
+        shadeView.show(target: shadeView.convert(anchor.bounds, from: anchor),
                        highlight: anchor.highlight, glides: changedStep && !reducesMotion)
-        }
         // Keep the real target aligned during window movement. Only a step
         // change gives the compact callout a short opacity transition.
         let didResize = cardPanel.frame.size != cardFrame.size
@@ -480,7 +502,6 @@ final class FirstUseTourController {
                 cardPanel.animator().alphaValue = 1
             }
         }
-        shadePanel.orderFront(nil)
         cardPanel.orderFront(nil)
         if isHandedOffFromIntro {
             isHandedOffFromIntro = false
@@ -498,13 +519,13 @@ final class FirstUseTourController {
         } else if needsEntrance {
             needsEntrance = false
             if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                shadePanel.alphaValue = 1
+                shadeView.alphaValue = 1
                 cardPanel.alphaValue = 1
             } else {
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0.3
                     context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    shadePanel.animator().alphaValue = 1
+                    shadeView.animator().alphaValue = 1
                     cardPanel.animator().alphaValue = 1
                 }
             }
@@ -515,36 +536,27 @@ final class FirstUseTourController {
         }
     }
 
-    private func makePanels() {
-        guard let owner else { return }
-        let maskFrame = owner.frame
-        let shade = NSPanel(contentRect: maskFrame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        shade.ignoresMouseEvents = true
-        shade.hasShadow = false
-        shade.contentView = FirstUseTourShadeView(frame: NSRect(origin: .zero, size: maskFrame.size))
+    private func installGuide() {
+        guard let owner, let host else { return }
+        let shade = FirstUseTourShadeView(frame: host.bounds, kind: kind)
+        shade.autoresizingMask = [.width, .height]
+        shade.alphaValue = isHandedOffFromIntro ? 1 : 0
+        host.addSubview(shade)
+        shadeView = shade
         let card = FirstUseTourPanel(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
         card.hasShadow = true
-        for (offset, panel) in [(2, shade), (3, card)] {
-            panel.sharingType = .readOnly
-            panel.isOpaque = false
-            panel.backgroundColor = .clear
-            panel.isReleasedWhenClosed = false
-            panel.hidesOnDeactivate = true
-            panel.level = NSWindow.Level(rawValue: owner.level.rawValue + offset)
-            panel.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
-            panel.animationBehavior = .none
-            owner.addChildWindow(panel, ordered: .above)
-        }
-        if isHandedOffFromIntro {
-            shade.alphaValue = 1
-            card.alphaValue = 0
-            needsEntrance = false
-        } else {
-            shade.alphaValue = 0
-            card.alphaValue = 0
-            needsEntrance = true
-        }
-        shadePanel = shade; cardPanel = card
+        card.sharingType = .readOnly
+        card.isOpaque = false
+        card.backgroundColor = .clear
+        card.isReleasedWhenClosed = false
+        card.hidesOnDeactivate = true
+        card.level = NSWindow.Level(rawValue: owner.level.rawValue + 3)
+        card.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
+        card.animationBehavior = .none
+        card.alphaValue = 0
+        owner.addChildWindow(card, ordered: .above)
+        needsEntrance = !isHandedOffFromIntro
+        cardPanel = card
         card.onSkip = { [weak self] in self?.finish() }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.canNavigate(event) else { return event }
@@ -600,11 +612,11 @@ final class FirstUseTourController {
         if kind == .editor { ExportPreferencesIntroduction.markSeen() }
         UserDefaults.standard.set(true, forKey: preferenceKey)
         let restoresKey = cardPanel?.isKeyWindow == true
-        dismissPanels()
+        dismissGuide()
         if restoresKey, NSApp.isActive, owner?.isVisible == true { owner?.makeKeyAndOrderFront(nil) }
     }
 
-    private func dismissPanels() {
+    private func dismissGuide() {
         guard !isDismissing else { return }
         isDismissing = true
         defer { isDismissing = false }
@@ -612,37 +624,50 @@ final class FirstUseTourController {
         permissionReturnTask?.cancel(); permissionReturnTask = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
-        let panels: [NSPanel?] = [cardPanel, shadePanel]
-        for case let panel? in panels {
-            panel.parent?.removeChildWindow(panel)
-            panel.orderOut(nil)
-            panel.contentView = nil
-            panel.close()
+        shadeView?.removeFromSuperview()
+        shadeView = nil
+        if let cardPanel {
+            cardPanel.parent?.removeChildWindow(cardPanel)
+            cardPanel.orderOut(nil)
+            cardPanel.contentView = nil
+            cardPanel.close()
         }
-        cardPanel = nil; shadePanel = nil
+        cardPanel = nil
         lastCardIndex = -1; lastTarget = .null
         isHandedOffFromIntro = false
     }
 
-    static func cardFrame(target: CGRect, size: CGSize, visible: CGRect, side: FirstUseTourStep.Side) -> CGRect {
+    /// Aim the card at the live control, but keep it clear of the whole bar
+    /// and any framing button. Try the other sides before sacrificing the gap.
+    static func cardFrame(target: CGRect, size: CGSize, visible: CGRect, side: FirstUseTourStep.Side,
+                          avoiding obstacle: CGRect? = nil) -> CGRect {
+        let anchor = obstacle ?? target
         let gap: CGFloat = 13
-        let below = CGRect(x: target.midX - size.width / 2, y: target.minY - gap - size.height, width: size.width, height: size.height)
-        let above = CGRect(x: target.midX - size.width / 2, y: target.maxY + gap, width: size.width, height: size.height)
-        let left = CGRect(x: target.minX - gap - size.width, y: target.midY - size.height / 2, width: size.width, height: size.height)
-        let right = CGRect(x: target.maxX + gap, y: target.midY - size.height / 2, width: size.width, height: size.height)
-        let candidates: [CGRect] = switch side {
+        let x = target.midX - size.width / 2
+        let y = target.midY - size.height / 2
+        let below = CGPoint(x: x, y: anchor.minY - gap - size.height)
+        let above = CGPoint(x: x, y: anchor.maxY + gap)
+        let left = CGPoint(x: anchor.minX - gap - size.width, y: y)
+        let right = CGPoint(x: anchor.maxX + gap, y: y)
+        let candidates: [CGPoint] = switch side {
         case .below: [below, above, left, right]
         case .above: [above, below, left, right]
         case .left: [left, right, above, below]
         case .right: [right, left, above, below]
         }
-        for candidate in candidates {
-            let result = CGRect(x: min(max(candidate.minX, visible.minX), visible.maxX - size.width),
-                                y: min(max(candidate.minY, visible.minY), visible.maxY - size.height),
-                                width: size.width, height: size.height)
-            if !result.intersects(target) { return result.integral }
+        // Allow for rounding the card's origin to whole points.
+        let minimumGap = gap - 1
+        let clearance = anchor.insetBy(dx: -minimumGap, dy: -minimumGap)
+        var fallback: CGRect?
+        for point in candidates {
+            let origin = CGPoint(x: min(max(point.x.rounded(), visible.minX), visible.maxX - size.width),
+                                 y: min(max(point.y.rounded(), visible.minY), visible.maxY - size.height))
+            let result = CGRect(origin: origin, size: size)
+            if !result.intersects(clearance) { return result }
+            if fallback == nil && !result.intersects(anchor) { fallback = result }
         }
-        return CGRect(x: visible.midX - size.width / 2, y: visible.minY, width: size.width, height: size.height).integral
+        return fallback ?? CGRect(x: (visible.midX - size.width / 2).rounded(), y: visible.minY,
+                                  width: size.width, height: size.height)
     }
 }
 
@@ -655,67 +680,113 @@ private final class FirstUseTourPanel: NSPanel {
 
 /// The dimmer never receives input, even inside its opaque region. The live
 /// permission button remains clickable; there is no synthetic forwarded click.
-/// Two shape layers draw the shade and the spotlight's edge, so moving between
-/// steps is a compositor animation rather than a full-screen redraw.
+/// The recorder only moves a focus ring, leaving the bar's fill and alpha
+/// untouched. Larger windows also dim the area outside that ring.
 final class FirstUseTourShadeView: NSView {
-    private let shade = CAShapeLayer()
+    private let shade: CAShapeLayer?
     private let edge = CAShapeLayer()
+    private let kind: FirstUseTourKind
 
-    override init(frame frameRect: NSRect) {
+    init(frame frameRect: NSRect, kind: FirstUseTourKind) {
+        self.kind = kind
+        shade = kind == .recorder ? nil : CAShapeLayer()
         super.init(frame: frameRect)
         wantsLayer = true
-        shade.fillRule = .evenOdd
-        shade.fillColor = NSColor(white: 0.025, alpha: 0.19).cgColor
+        if let shade {
+            shade.fillRule = .evenOdd
+            shade.fillColor = NSColor(white: 0.025, alpha: 0.19).cgColor
+            layer?.addSublayer(shade)
+        }
         edge.fillColor = nil
-        edge.strokeColor = SkyInk.action.cgColor
-        edge.lineWidth = 1.35
-        layer?.addSublayer(shade)
+        edge.lineWidth = kind == .recorder ? 1.6 : 1.35
         layer?.addSublayer(edge)
-        shade.frame = bounds
-        edge.frame = bounds
+        layoutLayers()
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
     override func layout() {
         super.layout()
-        shade.frame = bounds
+        layoutLayers()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        layoutLayers()
+    }
+
+    private func layoutLayers() {
+        let scale = window?.backingScaleFactor ?? 1
+        guard edge.frame != bounds || edge.contentsScale != scale else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shade?.contentsScale = scale
+        shade?.frame = bounds
+        edge.contentsScale = scale
         edge.frame = bounds
+        CATransaction.commit()
     }
 
     func show(target: CGRect, highlight: FirstUseTourHighlight, glides: Bool) {
-        let viewBounds = bounds.isEmpty ? CGRect(origin: .zero, size: window?.frame.size ?? .zero) : bounds
-        guard !viewBounds.isEmpty else { return }
-        let editor = window?.parent?.identifier == recorderEditorWindowIdentifier
-        let inset: CGFloat = editor ? 5 : 2
-        let available = target.intersection(viewBounds.insetBy(dx: inset, dy: inset))
-        guard !available.isNull, available.width > 3, available.height > 3 else { return }
-        let focus = highlight.radius == 0 ? FirstUseTourHighlight.rounded(10) : highlight
-        let outline = focus.path(in: available)
-        edge.strokeColor = SkyInk.action.cgColor
-        let cover = CGMutablePath()
-        cover.addRect(viewBounds)
-        cover.addPath(outline)
-        if glides, let previousCover = shade.path, let previousOutline = edge.path {
-            for (layer, from, to) in [(shade, previousCover, cover as CGPath), (edge, previousOutline, outline)] {
-                let glide = CABasicAnimation(keyPath: "path")
-                glide.fromValue = layer.presentation()?.path ?? from
-                glide.toValue = to
-                glide.duration = 0.36
-                glide.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0, 0.1, 1)
-                layer.add(glide, forKey: "glide")
-            }
+        guard !bounds.isEmpty else { return }
+        let frame: CGRect
+        switch kind {
+        case .recorder:
+            let expanded = target.insetBy(dx: -4, dy: -3)
+            let available = expanded.intersection(bounds.insetBy(dx: 3, dy: 3))
+            frame = available.insetBy(dx: edge.lineWidth / 2, dy: edge.lineWidth / 2)
+        case .editor:
+            frame = target.intersection(bounds.insetBy(dx: 5, dy: 5))
+        case .permissions:
+            frame = target.intersection(bounds.insetBy(dx: 2, dy: 2))
         }
+        guard !frame.isNull, frame.width > 3, frame.height > 3 else { return }
+        let outline = highlight.path(in: frame)
+        layoutLayers()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        shade.frame = viewBounds
-        edge.frame = viewBounds
-        shade.path = cover
-        edge.path = outline
+        if let shade {
+            let cover = CGMutablePath()
+            cover.addRect(bounds)
+            cover.addPath(outline)
+            setPath(cover, on: shade, glides: glides)
+        }
+        edge.strokeColor = SkyInk.action.withAlphaComponent(kind == .recorder ? 0.84 : 1).cgColor
+        setPath(outline, on: edge, glides: glides)
         CATransaction.commit()
+    }
+
+    private func setPath(_ path: CGPath, on layer: CAShapeLayer, glides: Bool) {
+        guard layer.path != path else { return }
+        if glides, let previous = layer.path {
+            let glide: CABasicAnimation
+            if kind == .recorder {
+                let motion = RecorderMotion.settleSpring
+                let spring = CASpringAnimation(keyPath: "path")
+                spring.mass = motion.mass
+                spring.stiffness = motion.stiffness
+                spring.damping = motion.damping
+                spring.duration = motion.settlingDuration
+                glide = spring
+            } else {
+                glide = CABasicAnimation(keyPath: "path")
+                glide.duration = 0.36
+                glide.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0, 0.1, 1)
+            }
+            glide.fromValue = layer.presentation()?.path ?? previous
+            glide.toValue = path
+            layer.add(glide, forKey: "glide")
+        } else {
+            // A resize or layout change can interrupt an in-flight step.
+            layer.removeAnimation(forKey: "glide")
+        }
+        layer.path = path
     }
 }
 
 struct FirstUseTourCard: View {
+    let kind: FirstUseTourKind
     let step: FirstUseTourStep
     let index: Int
     let count: Int
@@ -759,6 +830,9 @@ struct FirstUseTourCard: View {
             Text(appLocalized(step.detail))
                 .font(.appUI(size: 12.5, weight: .medium)).foregroundStyle(EditorTheme.bodyText)
                 .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                // Reserve three lines so advancing a recorder step keeps the
+                // buttons in place. Longer localized text can still expand.
+                .frame(minHeight: kind == .recorder ? 51 : nil, alignment: .topLeading)
             HStack(spacing: 6) {
                 Text("\(index + 1) / \(count)")
                     .font(.appUI(size: 11.5, weight: .medium)).monospacedDigit()

@@ -3612,9 +3612,9 @@
 "先选录制范围" = "Choose what to record";
 "点按或滚动切换屏幕、窗口、区域和设备。点蓝色录制键选择目标。按住右侧手柄可拖动录制条。" = "Click or scroll through Screen, Window, Area and Device. Click the blue button to choose a target. Drag the right handle to move the bar.";
 "选好声音和镜头" = "Check audio and camera";
-"点按图标打开对应的开关和设备列表。麦克风可以查看音量，摄像头可以预览取景。" = "Click an icon to choose a device or switch it on or off. Check your mic level and preview the camera.";
+"点麦克风查看音量。旁边可调摄像头和声音。切到「相机」模式，后两项改为镜像和美颜。" = "Check mic levels on the left. Next are camera and audio, or Mirror and Beauty in Camera mode.";
 "准备好就开始" = "Start when ready";
-"在「···」里调整倒计时、画质和保存位置。点蓝色圆键开始录制。「相机」模式先点箭头预览，再录制。" = "Use ··· to set the countdown, quality and folder. Click the blue record button. In Camera mode, click the arrow to preview first.";
+"在「···」里调整倒计时、画质和保存位置。点蓝色圆键开始录制。「相机」模式先点箭头预览，再录制。" = "Use ··· for countdown, quality and folder. Click Record. In Camera mode, click the arrow to preview first.";
 "把素材放进时间线" = "Add media to the timeline";
 "从左侧导入素材，双击插入或拖到目标位置。点按当前栏目可以收起面板。" = "Import on the left. Double-click to insert, or drag media into place. Click the active tab to hide the panel.";
 "在监视器里调整构图" = "Frame your shot";

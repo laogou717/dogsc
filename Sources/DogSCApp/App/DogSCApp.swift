@@ -152,7 +152,7 @@ struct RecorderMainWindowRoot: View {
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .recorderSurface(radius: RecorderStyle.islandRadius)
-        .contentShape(RoundedRectangle(cornerRadius: RecorderStyle.islandRadius, style: .continuous))
+        .contentShape(RecorderStyle.shell(radius: RecorderStyle.islandRadius))
         .modifier(RecorderSystemWindowDragModifier())
         .onPreferenceChange(RecorderBarSize.self) { [onWindowLayoutChange] size in
             Task { @MainActor in onWindowLayoutChange(size) }

@@ -7,6 +7,10 @@ enum RecorderStyle {
     static let islandRadius: CGFloat = 14
     static let cardRadius: CGFloat = 14
     static let controlRadius: CGFloat = 10
+
+    static func shell(radius: CGFloat) -> RoundedRectangle {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+    }
 }
 
 /// Shared timing. Shapes travel on a soft spring; content follows a beat later
@@ -30,7 +34,7 @@ struct RecorderSurface: ViewModifier {
     var castsShadow = false
 
     func body(content: Content) -> some View {
-        let shell = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let shell = RecorderStyle.shell(radius: radius)
         if castsShadow {
             content.background {
                 shell.fill(EditorTheme.panelRaised)

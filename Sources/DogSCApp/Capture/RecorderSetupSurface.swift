@@ -16,7 +16,7 @@ struct RecorderSetupSurface: View {
     var body: some View {
         RecorderBarRow(height: 56) {
             wheel
-                .firstUseTourTarget("recorder.source", in: .recorder, highlight: .rounded(RecorderStyle.controlRadius))
+                .firstUseTourTarget("recorder.source", in: .recorder, highlight: .recorderControl)
                 .padding(.leading, 8)
 
             Rectangle().fill(EditorTheme.hairline).frame(width: 1, height: 20).padding(.leading, 5)
@@ -44,14 +44,14 @@ struct RecorderSetupSurface: View {
                 }
             }
             .animation(RecorderMotion.fade, value: mode == .cameraOnly)
-            .firstUseTourTarget("recorder.inputs", in: .recorder, highlight: .recorderInputs)
+            .firstUseTourTarget("recorder.inputs", in: .recorder, highlight: .recorderControl)
 
             RecorderPopoverButton(id: "destination", title: "录制设置", width: 44, height: 44, panelWidth: 312) {
                 RecorderGlyph(.dots, 15)
                     .foregroundStyle(EditorTheme.secondaryText)
                     .frame(width: 44, height: 44)
             } panel: { RecorderSavePopover(model: model, mode: mode) }
-            .firstUseTourTarget("recorder.save", in: .recorder, highlight: .rounded(RecorderStyle.controlRadius))
+            .firstUseTourTarget("recorder.save", in: .recorder, highlight: .recorderControl)
         } trailing: {
             recordButton.padding(.leading, 8)
             RecorderDragGrip().padding(.trailing, 4)
