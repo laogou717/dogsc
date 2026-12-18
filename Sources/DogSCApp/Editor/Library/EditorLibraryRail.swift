@@ -89,35 +89,14 @@ struct EditorLibraryRail: View {
 private struct EditorShelfUtilities: View {
     @ObservedObject private var dialog = AppUpdateController.shared.updateDialog
 
-    private var showsUpdate: Bool {
-        dialog.page.showInSidebar || dialog.page.showsProgress ||
-            (AppUpdateController.shared.canPreview && dialog.page.title.isEmpty)
-    }
-
-    private var updateHint: String {
-        if dialog.page.title.isEmpty { return appLocalized("演示下载更新") }
-        return appLocalized(dialog.page.title) + " " + dialog.page.version
-    }
-
     var body: some View {
+        let page = dialog.page
+        let preview = AppUpdateController.shared.canPreview
+        let visible = page.showInSidebar || (preview && page.title.isEmpty)
         VStack(spacing: 4) {
-            if showsUpdate {
-                Button { AppUpdateController.shared.openSidebarUpdate() } label: {
-                    Group {
-                        if dialog.page.showsProgress {
-                            ProgressView(value: dialog.progress).progressViewStyle(.circular)
-                                .controlSize(.small).tint(EditorTheme.focus)
-                        } else {
-                            AppLineIcon(kind: dialog.page.readyToInstall ? .checkCircle : .download, size: 19)
-                        }
-                    }
-                    .frame(width: 34, height: 34)
-                    .background(EditorTheme.focus.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
-                }
-                .foregroundStyle(EditorTheme.focus)
-                .accessibilityLabel(updateHint)
-                .help(updateHint)
-                .transition(.scale(scale: 0.8).combined(with: .opacity))
+            if visible {
+                SidebarUpdateButton(page: page, progress: dialog.progress, preview: preview)
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
             }
             Button { EditorMenuBridge.shared.returnToRecorderRequest.send() } label: {
                 AppLineIcon(kind: .record, size: 17).frame(width: 34, height: 34).contentShape(Rectangle())
@@ -132,6 +111,93 @@ private struct EditorShelfUtilities: View {
         }
         .buttonStyle(.editorToolbarPress)
         .padding(.bottom, 8)
-        .animation(SpringMotion.fade, value: showsUpdate)
+        .animation(SpringMotion.fade, value: visible)
+    }
+}
+
+/// Keep the recorder and projects in the same positions throughout the update.
+private struct SidebarUpdateButton: View {
+    let page: UpdateDialog.Page
+    let progress: Double?
+    let preview: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var restartDeferred = false
+
+    var body: some View {
+        Button {
+            guard !page.showsProgress else { return }
+            if page.readyToInstall && !preview && WindowCoordinator.updateRequiresWaiting {
+                restartDeferred = true
+                return
+            }
+            AppUpdateController.shared.openSidebarUpdate(on: page.id)
+        } label: {
+            icon.id(page.stage)
+                .transition(.opacity)
+                .frame(width: 36, height: 36)
+                .background(EditorTheme.focus.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(EditorTheme.focus)
+        .animation(reduceMotion ? nil : SpringMotion.fade, value: page.stage)
+        .help(hint).accessibilityLabel(hint)
+        .accessibilityIdentifier("editor.sidebar.update")
+        .contextMenu {
+            if page.stage == .downloading, page.secondary != nil {
+                Button(appLocalized("取消下载")) {
+                    AppUpdateController.shared.updateDialog.choose(.secondary, on: page.id)
+                }
+            }
+        }
+        .task(id: restartDeferred) {
+            if restartDeferred {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                restartDeferred = false
+            }
+        }
+    }
+
+    @ViewBuilder private var icon: some View {
+        switch page.stage {
+        case .none, .offer:
+            AppLineIcon(kind: .download, size: 20)
+                .overlay(alignment: .topTrailing) {
+                    Circle().fill(EditorTheme.accent).frame(width: 6, height: 6)
+                        .background(Circle().fill(EditorTheme.panelRaised).padding(-1.5))
+                        .offset(x: 2, y: -2)
+                }
+        case .downloading, .preparing, .installing:
+            if page.stage == .downloading, let progress, progress > 0 {
+                EditorProgressRing(fraction: progress)
+            } else {
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || SpringMotion.reducesMotion)) { tick in
+                    let turns = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+                    EditorProgressRing(fraction: 0.29).rotationEffect(.degrees(360 * turns))
+                }
+            }
+        case .ready:
+            VStack(spacing: 1) {
+                AppLineIcon(kind: restartDeferred ? .clock : .refresh, size: 17)
+                Text(appLocalized(restartDeferred ? "稍后" : "重启"))
+                    .font(.appUI(size: 10, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.72)
+            }
+        case .complete:
+            EditorProgressRing(fraction: 1).overlay { AppLineIcon(kind: .check, size: 12) }
+        case .failed:
+            AppLineIcon(kind: .warning, size: 18).foregroundStyle(EditorTheme.destructiveText)
+        }
+    }
+
+    private var hint: String {
+        if restartDeferred { return appLocalized("请等录制、保存或导出完成后再重启。") }
+        switch page.stage {
+        case .none: return appLocalized("演示下载更新")
+        case .offer: return appLocalized("下载更新") + " " + page.version
+        case .ready: return appLocalized(preview ? "演示重启更新" : "安装并重新启动")
+        case .failed: return appLocalized("更新提示") + " · " + page.notes
+        default:
+            let percent = progress.map { " " + $0.formatted(.percent.precision(.fractionLength(0))) } ?? ""
+            return appLocalized(page.title) + percent
+        }
     }
 }

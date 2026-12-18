@@ -72,7 +72,9 @@ final class AppUpdateController: ObservableObject {
     func checkForUpdates() {
         guard isFormalRelease else { return }
         startIfEligible()
-        if isChecking {
+        if !updateDialog.page.title.isEmpty {
+            updateDialog.focus()
+        } else if isChecking {
             userDriver.cancelCheck()
         } else {
             NSApp.activate(ignoringOtherApps: true)
@@ -87,11 +89,20 @@ final class AppUpdateController: ObservableObject {
         "\(AppIdentity.displayName) · \(shortVersion) · \(appLocalized("演示，不会安装或重启"))"
     }
 
-    func openSidebarUpdate() {
-        if canPreview && updateDialog.page.title.isEmpty {
+    func openSidebarUpdate(on id: UUID) {
+        let page = updateDialog.page
+        guard id == page.id else { return }
+        switch page.stage {
+        case .none:
+            guard canPreview, page.title.isEmpty else { return }
+            updateDialog.useSidebar()
             beginPreviewDownload()
-        } else {
-            updateDialog.focus()
+        case .offer, .ready, .complete, .failed:
+            guard page.primary != nil else { return }
+            updateDialog.useSidebar()
+            updateDialog.choose(.primary, on: id)
+        case .downloading, .preparing, .installing:
+            break
         }
     }
 
@@ -102,7 +113,7 @@ final class AppUpdateController: ObservableObject {
             .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
         updateDialog.show(.init(title: "发现新版本", version: previewVersion, notes: notes,
             secondary: .init("稍后") { [weak self] in self?.endPreview() },
-            primary: .init("立即更新") { [weak self] in self?.beginPreviewDownload() }, showInSidebar: true))
+            primary: .init("立即更新") { [weak self] in self?.beginPreviewDownload() }, stage: .offer))
     }
 
     private func endPreview() {
@@ -134,7 +145,7 @@ final class AppUpdateController: ObservableObject {
                     if choice == .install { self.previewInstall() }
                     else { self.endPreview() }
                 }
-            } catch { /* Cancelled from the download panel. */ }
+            } catch { /* Download cancelled. */ }
         }
     }
 
@@ -147,7 +158,7 @@ final class AppUpdateController: ObservableObject {
                 guard let self else { return }
                 updateDialog.show(.init(title: "更新完成", version: previewVersion,
                     notes: appLocalized("演示已结束，当前版本保持不变。"),
-                    primary: .init("完成") { [weak self] in self?.endPreview() }, canAcknowledgeOnClose: true))
+                    primary: .init("完成") { [weak self] in self?.endPreview() }, canAcknowledgeOnClose: true, stage: .complete))
                 try await Task.sleep(for: .seconds(2))
                 endPreview()
             } catch { /* Dismissed early. */ }

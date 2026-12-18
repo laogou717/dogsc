@@ -47,6 +47,9 @@ extension SharedRenderedPreviewNSView {
         layer.displaySyncEnabled = true
         layer.presentsWithTransaction = false
         layer.allowsNextDrawableTimeout = true
+        // During a canvas shape change the old drawable may outlive its
+        // original bounds for a display interval. Preserve the source geometry.
+        layer.contentsGravity = .resizeAspect
         layer.isOpaque = false
         layer.backgroundColor = NSColor.clear.cgColor
     }

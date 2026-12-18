@@ -47,7 +47,10 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         if let configuration = work.configuration {
             let input = configuration.input
             pendingEffectPreparation = nil
-            if activeEpoch != configuration.epoch { resetMotionLookahead() }
+            if activeEpoch != configuration.epoch {
+                resetMotionLookahead()
+                lastSubmittedSignature = nil
+            }
             activeRevision = configuration.revision; activeEpoch = configuration.epoch
             isPointerPreview = input.isPointerPreview
             pausedRetryAttempt = 0
@@ -762,8 +765,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             || (usesPausedFrame && effectPrewarmPlans != lastSubmittedPrewarmPlans)
         else { return }
         resources.preparedStickers = stickerLayerCache.layers(for: renderPlan.scene, resources: resources)
-        lastSubmittedSignature = signature
-        lastSubmittedPrewarmPlans = effectPrewarmPlans
         let pass = usesPausedFrame ? nil : playbackSource?.preparation
         let picture = pass?.sample(at: semanticScene.time, raster: semanticScene.canvasSize,
             slice: renderTick?.sourceFrame?.screenSlice, cueID: semanticScene.subtitle?.cueID,
@@ -797,7 +798,18 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         let submitted = renderDrawable(for: job, renderCompletion: { [weak self] completed in
             self?.didCompleteRender(event, completed: completed)
         })
-        if !submitted { retryStationaryFrame(revision: job.generation, epoch: job.presentationEpochID) }
+        // A paused aspect change can receive two identical final layouts while
+        // the first is encoding. Only a committed present may suppress the next
+        // layout. Otherwise the last landscape drawable stays in portrait bounds.
+        switch submitted {
+        case .submitted:
+            lastSubmittedSignature = signature
+            lastSubmittedPrewarmPlans = effectPrewarmPlans
+        case .superseded:
+            break
+        case .retry:
+            retryStationaryFrame(revision: job.generation, epoch: job.presentationEpochID)
+        }
     }
 
     private func decodedFrame(

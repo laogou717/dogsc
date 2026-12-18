@@ -15,7 +15,7 @@ enum FirstUseTourKind: String, CaseIterable {
             ]
         case .recorder:
             [
-                .init("recorder.source", "先选录制范围", "点按或滚动切换模式。选「窗口」或「区域」后，可先点取景按钮选好范围。拖动右侧手柄可移动录制条。", "viewfinder"),
+                .init("recorder.source", "先选录制范围", "点按或滚动切换模式。选「窗口」或「区域」时，点蓝色录制键再选择范围。拖动右侧手柄可移动录制条。", "viewfinder"),
                 .init("recorder.inputs", "选好声音和镜头", "点麦克风查看音量。旁边可调摄像头和声音。切到「相机」模式，后两项改为镜像和美颜。", "mic"),
                 .init("recorder.save", "准备好就开始", "在「···」里调整倒计时、画质和保存位置。点蓝色圆键开始录制。「相机」模式先点箭头预览，再录制。", "folder")
             ]
@@ -473,7 +473,7 @@ final class FirstUseTourController {
         let height = ceil(max(138, cardPanel.contentView?.fittingSize.height ?? 160))
         var obstacle: CGRect?
         if kind == .recorder {
-            let tag = owner.childWindows?.first { $0.identifier == RecorderFramingTag.identifier && $0.isVisible }
+            let tag = owner.childWindows?.first { $0.identifier == RecorderEditorShortcut.identifier && $0.isVisible }
             obstacle = owner.frame.union(tag?.frame ?? .null)
         }
         let cardFrame = Self.cardFrame(target: target, size: CGSize(width: cardWidth, height: height),

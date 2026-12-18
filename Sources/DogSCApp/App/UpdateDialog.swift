@@ -15,28 +15,38 @@ final class UpdateDialog: ObservableObject {
         }
     }
 
+    enum Stage {
+        case none, offer, downloading, preparing, ready, installing, complete, failed
+    }
+
     struct Page {
         let id = UUID()
         var title: String
         var version = ""
         var notes = ""
         var notesLink: URL?
-        var showsProgress = false
         var secondary: Action?
         var primary: Action?
         var canAcknowledgeOnClose = false
-        var showInSidebar = false
-        var readyToInstall = false
+        var stage: Stage = .none
+
+        var showsProgress: Bool { stage == .downloading || stage == .preparing || stage == .installing }
+        var showInSidebar: Bool { stage != .none }
+        var readyToInstall: Bool { stage == .ready }
     }
 
     @Published private(set) var page = Page(title: "")
     @Published var progress: Double?
+    // A single Sparkle reply belongs to the current page. Moving between
+    // Settings and the rail must not dismiss the offer or start another check.
+    private(set) var usesSidebar = false
     private var window: KeyPanel?
     private var activation: NSObjectProtocol?
 
     func show(_ page: Page, inFront: Bool = true) {
         self.page = page
         progress = nil
+        guard !usesSidebar else { return }
         if inFront || NSApp.isActive {
             focus()
         } else if activation == nil {
@@ -65,8 +75,14 @@ final class UpdateDialog: ObservableObject {
         page.notes = notes
     }
 
+    func useSidebar() {
+        usesSidebar = true
+        hidePanel()
+    }
+
     func focus() {
         guard !page.title.isEmpty else { return }
+        usesSidebar = false
         stopWaitingForActivation()
         if window == nil {
             let owner = NSApp.keyWindow
@@ -102,12 +118,17 @@ final class UpdateDialog: ObservableObject {
         window?.makeKeyAndOrderFront(nil)
     }
 
-    func dismiss() {
+    private func hidePanel() {
         stopWaitingForActivation()
         window?.orderOut(nil)
         window?.contentViewController = nil
         window?.close()
         window = nil
+    }
+
+    func dismiss() {
+        hidePanel()
+        usesSidebar = false
         page = Page(title: "")
         progress = nil
     }

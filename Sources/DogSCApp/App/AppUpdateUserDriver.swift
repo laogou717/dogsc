@@ -58,8 +58,13 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
         let notesLink = Self.webURL(item.fullReleaseNotesURL) ?? Self.webURL(item.releaseNotesURL)
             ?? URL(string: "https://github.com/laogou717/dogsc/releases/tag/v" + item.displayVersionString)
         let textFormat = ["plain-text", "markdown"].contains(item.itemDescriptionFormat ?? "")
+        // An automatic offer must stay quiet until explicitly opened in
+        // Settings. Information-only releases have no download action.
+        let display: UpdateDialog.Stage = item.isInformationOnlyUpdate ? .none :
+            (stage == .installing ? .ready : .offer)
+        if !inFront && display != .none { dialog.useSidebar() }
         dialog.show(.init(title: "发现新版本", version: versionLine, notes: textFormat ? item.itemDescription ?? "" : "",
-                          notesLink: notesLink, secondary: .init("稍后") { reply(.dismiss) }, primary: primary, showInSidebar: true),
+                          notesLink: notesLink, secondary: .init("稍后") { reply(.dismiss) }, primary: primary, stage: display),
                     inFront: inFront)
     }
 
@@ -97,7 +102,8 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
         acceptingReleaseNotes = false
         let error = error as NSError
         let details = [error.localizedDescription, error.localizedRecoverySuggestion].compactMap { $0 }.joined(separator: "\n")
-        dialog.show(.init(title: "更新提示", notes: details, primary: .init("好", acknowledgement), canAcknowledgeOnClose: true))
+        dialog.show(.init(title: "更新提示", notes: details, primary: .init("好", acknowledgement),
+                          canAcknowledgeOnClose: true, stage: dialog.usesSidebar ? .failed : .none))
     }
 
     // Only the local preview supplies a version without a Sparkle offer.
@@ -110,8 +116,8 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
         acceptingReleaseNotes = false
         expectedBytes = 0
         receivedBytes = 0
-        dialog.show(.init(title: "正在下载更新", version: versionLine, showsProgress: true,
-                          secondary: .init("取消", cancellation)))
+        dialog.show(.init(title: "正在下载更新", version: versionLine,
+                          secondary: .init("取消", cancellation), stage: .downloading))
     }
 
     func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {
@@ -130,7 +136,7 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
 
     func showDownloadDidStartExtractingUpdate() {
         acceptingReleaseNotes = false
-        dialog.show(.init(title: "正在准备安装", version: versionLine, showsProgress: true))
+        dialog.show(.init(title: "正在准备安装", version: versionLine, stage: .preparing))
     }
 
     func showExtractionReceivedProgress(_ progress: Double) {
@@ -141,19 +147,22 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
         dialog.show(.init(title: "更新已就绪", version: versionLine,
                           notes: appLocalized("下载已完成，可以安装更新了。"),
                           secondary: .init("稍后") { reply(.dismiss) },
-                          primary: .init("安装并重新启动") { reply(.install) }, showInSidebar: true, readyToInstall: true))
+                          primary: .init("安装并重新启动") { reply(.install) }, stage: .ready))
     }
 
     func showInstallingUpdate(withApplicationTerminated terminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
-        dialog.show(.init(title: "正在安装更新", version: versionLine, showsProgress: true,
-                          primary: terminated ? nil : .init("重新尝试退出", repeatable: true, retryTerminatingApplication)))
+        dialog.show(.init(title: "正在安装更新", version: versionLine,
+                          primary: terminated ? nil : .init("重新尝试退出", repeatable: true, retryTerminatingApplication),
+                          stage: .installing))
     }
 
     func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {
         acknowledgement()
     }
 
-    func showUpdateInFocus() { dialog.focus() }
+    func showUpdateInFocus() {
+        if !dialog.usesSidebar { dialog.focus() }
+    }
 
     func dismissUpdateInstallation() {
         if checkCancellation != nil { checkStatus(nil, false) }

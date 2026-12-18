@@ -433,6 +433,11 @@ enum WindowCoordinator {
             || model.cameraStudioIsPresented
     }
 
+    static var updateRequiresWaiting: Bool {
+        captureNeedsPriority || model?.phase == .recordingComplete ||
+            activeEditorModel?.exporter.isExporting == true || activeEditorModel?.isMediaExchangeRunning == true
+    }
+
     static var hasRecordingProjectEditor: Bool { recordingProjectEditor.model != nil }
 
     /// Start the visual exit only after all user decisions. Saving runs

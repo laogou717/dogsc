@@ -62,6 +62,22 @@ private struct ExportPreferenceHelp: ViewModifier {
     }
 }
 
+/// Shared visual measure for movie preparation and app downloads.
+struct EditorProgressRing: View {
+    let fraction: Double
+
+    var body: some View {
+        ZStack {
+            Circle().strokeBorder(EditorTheme.chrome(0.14), lineWidth: 1.65)
+            Circle().inset(by: 0.825)
+                .trim(from: 0, to: fraction)
+                .stroke(EditorTheme.accent, style: StrokeStyle(lineWidth: 1.65, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(SpringMotion.progress, value: fraction)
+        }.frame(width: 18, height: 18)
+    }
+}
+
 private struct ExportPreferenceIndicator: View {
     let preparation: EditorExportPreparation
     let selected: Bool
@@ -76,12 +92,7 @@ private struct ExportPreferenceIndicator: View {
         let paused = enabled && !ready && (preparation.pause == .resources || preparation.waitingForSpace)
         return HStack(spacing: 6) {
             ZStack {
-                Circle().strokeBorder(EditorTheme.chrome(0.14), lineWidth: 1.65)
-                Circle().inset(by: 0.825)
-                    .trim(from: 0, to: fraction)
-                    .stroke(EditorTheme.accent, style: StrokeStyle(lineWidth: 1.65, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(SpringMotion.progress, value: fraction)
+                EditorProgressRing(fraction: fraction)
                 if ready { AppLineIcon(kind: .check, size: 12).foregroundStyle(EditorTheme.focus) }
                 else if !enabled { AppLineIcon(kind: .lightningOff, size: 11) }
                 else if paused { AppLineIcon(kind: .pause, size: 11) }

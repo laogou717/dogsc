@@ -238,19 +238,6 @@ struct RecorderSavePopover: View {
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if let mode = mode.pickerMode, mode.allowsFraming {
-                Button {
-                    RecorderPopoverPresenter.shared.dismissAndPerform {
-                        model.selectCaptureSource(mode, intent: .frame)
-                    }
-                } label: {
-                    RecorderFramingLabelView(label: RecorderFramingLabel(mode: mode, setup: model.captureSetup))
-                        .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(EditorToolbarPressButtonStyle())
-                rule
-            }
             RecorderSaveActionRow(title: "文件与画质", symbol: "folder",
                                   detail: mode == .device ? nil : model.configuration.captureCodec.rawValue) {
                 showsFile = true
@@ -309,7 +296,9 @@ struct RecorderSavePopover: View {
                 Button {
                     run { AppSettingsWindowController.shared.show() }
                 } label: {
-                    AppLineIcon(kind: .settings, size: 17).frame(width: 30, height: 30)
+                    Text("•••").font(.appUI(size: 11, weight: .semibold))
+                        .foregroundStyle(EditorTheme.secondaryText)
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
                 }
                 .buttonStyle(EditorToolbarPressButtonStyle())
                 .accessibilityLabel(appLocalized("设置")).help(appLocalized("设置"))
