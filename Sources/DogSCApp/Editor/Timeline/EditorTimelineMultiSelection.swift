@@ -125,7 +125,7 @@ extension EditorTimelineView {
     // pre-press selection so a click can still toggle the hit clip on mouse-up.
     func captureEffectPressSelection() {
         effectGripClickTarget = nil
-        let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+        let modifiers = timelinePressModifiers
         let items = itemsForExtendingSelection
         if items.count == 1 { rangeAnchor = items.first }
         effectPressSelection = modifiers.intersection([.shift, .command]).isEmpty
@@ -196,7 +196,7 @@ extension EditorTimelineView {
     func updateTimelineMarquee(from start: CGPoint, to location: CGPoint, width: CGFloat, duration: TimeInterval) {
         if !marqueeModel.isActive {
             guard Self.isTimelinePointerDrag(from: start, to: location), beginTimelineGesture(.marquee) else { return }
-            let additive = !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty
+            let additive = !timelinePressModifiers.intersection([.shift, .command]).isEmpty
             let baseItems = additive ? itemsForExtendingSelection : []
             playbackController.pause(revealingPlayhead: false)
             playbackController.endHoverPreview()
@@ -231,7 +231,7 @@ extension EditorTimelineView {
         guard gestureOwnership.activeIntent == nil, !Self.isTimelinePointerDrag(from: start, to: location) else { return }
         if let onClick {
             onClick(location)
-        } else if NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty, width > 0, duration > 0 {
+        } else if timelinePressModifiers.intersection([.shift, .command]).isEmpty, width > 0, duration > 0 {
             clearTimelineSelection()
             seekTimeline(to: TimeInterval(location.x / width) * duration)
         }

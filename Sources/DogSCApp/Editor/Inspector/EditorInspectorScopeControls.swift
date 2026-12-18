@@ -105,8 +105,12 @@ extension EditorInspectorView {
                 HStack(spacing: 5) {
                     if let label {
                         Text(label)
-                            .foregroundStyle(EditorTheme.primaryText)
+                            .font(.appUI(size: 11.5, weight: .semibold))
+                            .foregroundStyle(EditorTheme.focus)
                             .lineLimit(1)
+                            .padding(.horizontal, 7).frame(height: 24)
+                            .background(EditorTheme.selectionWash, in: RoundedRectangle(cornerRadius: 7))
+                            .padding(.trailing, 3)
                             .layoutPriority(1)
                     }
                     Text(span).monospacedDigit().lineLimit(1)
@@ -133,7 +137,6 @@ extension EditorInspectorView {
                 .help(status + " · " + appLocalized("调整仅作用于这一段"))
                 segmentCropScope(segmentID)
             }
-            .padding(.horizontal, 2)
             .padding(.vertical, 4)
         }
     }

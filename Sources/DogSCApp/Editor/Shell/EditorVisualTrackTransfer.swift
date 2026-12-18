@@ -65,7 +65,9 @@ extension EditorTimelineView {
         var hovered: TimelineLane?
         for lane in upperLanes where location.y >= laneTop(lane) && location.y < laneTop(lane) + laneHeight(lane) {
             switch lane {
-            case let .layer(n): target = .layer(n); hovered = lane
+            case let .layer(n), let .titles(n):
+                target = .layer(n)
+                hovered = laneSummary.destinationRow(layer: n, title: false)
             case .groupHeader(.layers), .moreLayers: hovered = lane
             default: break
             }

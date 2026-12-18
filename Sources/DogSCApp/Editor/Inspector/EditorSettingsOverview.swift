@@ -156,7 +156,7 @@ struct CanvasBackgroundWell: View {
     let locations: InspectorRowLocations
     let open: (EditorSettingsPage) -> Void
 
-    private var name: String {
+    static func title(for source: BackgroundSource) -> String {
         switch source {
         case let .pattern(preset): appLocalized(preset.displayName)
         case let .dynamicFlow(preset): appLocalized(preset.displayName)
@@ -164,6 +164,8 @@ struct CanvasBackgroundWell: View {
         case .projectVideo, .systemVideo: appLocalized("动态壁纸")
         }
     }
+
+    private var name: String { Self.title(for: source) }
 
     @ViewBuilder private var swatch: some View {
         switch source {
@@ -240,6 +242,57 @@ struct CanvasFrameTools: View {
             .frame(maxWidth: .infinity, minHeight: 31)
             .background(active ? EditorTheme.selectionWash : EditorTheme.controlWell,
                         in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
+        }
+        .help(appLocalized(page.title) + " · " + value)
+    }
+}
+
+/// Global controls stay together and remain reachable when long camera and
+/// pointer controls scroll past. These never inherit the clip under the head.
+struct InspectorProgrammeLinks: View {
+    let audio: String?
+    let opening: String
+    let locations: InspectorRowLocations
+    let open: (EditorSettingsPage) -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                Text(appLocalized("全片")).fixedSize()
+                Text(appLocalized("项目")).fixedSize()
+            }
+            .font(EditorTypography.caption)
+            .foregroundStyle(EditorTheme.secondaryText)
+            .frame(maxWidth: 48, alignment: .leading)
+            if let audio { link(.sound, value: audio) }
+            link(.opening, value: opening)
+        }
+        .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
+        .padding(.vertical, 8)
+        .background(EditorTheme.panelSurface)
+        .overlay(alignment: .top) { Rectangle().fill(EditorTheme.hairline).frame(height: 1) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(appLocalized("全片"))
+    }
+
+    private func link(_ page: EditorSettingsPage, value: String) -> some View {
+        InspectorPageButton(page: page, value: value, locations: locations, open: open) {
+            HStack(spacing: 5) {
+                AppLineIcon(kind: page.icon, size: 15)
+                Text(appLocalized(page.title)).font(EditorTypography.controlLabel)
+                    .lineLimit(1).minimumScaleFactor(0.84).layoutPriority(1)
+                Spacer(minLength: 0)
+                ViewThatFits(in: .horizontal) {
+                    Text(value).font(EditorTypography.caption).fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .foregroundStyle(EditorTheme.secondaryText)
+                AppLineIcon(kind: .chevron, size: 11).foregroundStyle(EditorTheme.tertiaryText)
+            }
+            .foregroundStyle(EditorTheme.bodyText)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 32)
+            .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control))
         }
         .help(appLocalized(page.title) + " · " + value)
     }

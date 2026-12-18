@@ -2561,6 +2561,7 @@
 "编码自动选择：%@（4K 以内 H.264，更大 HEVC）" = "Codec chosen automatically: %@ (H.264 up to 4K, HEVC above)";
 "画面和混音 · MP4" = "Video mix · MP4";
 "仅声音" = "Audio Only";
+"将时间线上启用的声音混合为一个 M4A 文件。" = "Mix all enabled timeline audio into one M4A file.";
 "剪辑后的混音 · M4A" = "Edited mix · M4A";
 "原始" = "Original";
 "更小" = "Smaller";
@@ -2667,8 +2668,10 @@
 "隐藏画面缩略图，仅显示波形" = "Hide thumbnails and show the waveform";
 "显示画面缩略图与波形" = "Show thumbnails and waveform";
 "图层顺序与显示" = "Layer order and visibility";
+"标题与叠加会一起调整层级" = "Titles and overlays move together in the stack";
 "音轨声音与显示" = "Audio track sound and visibility";
 "隐藏叠加轨道组" = "Hide overlay tracks";
+"隐藏标题轨道" = "Hide title tracks";
 "隐藏音频轨道组" = "Hide audio tracks";
 "将本轨所有片段静音" = "Mute all clips on this track";
 "取消本轨所有片段的静音" = "Unmute all clips on this track";

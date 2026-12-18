@@ -52,9 +52,20 @@ final class NativeTimelineDocument: NSView {
     var lettering: TimelineDrawingView.Lettering?
     private var projection: TimelineScaleProjection?
     private var settleTask: Task<Void, Never>?
+    private var adjustingSlider = false
     private var resizingWindow: (zoom: CGFloat, leadingFraction: CGFloat)?
     private var commit: ((CGFloat, ClosedRange<CGFloat>) -> Void)?
     var isProjecting: Bool { projection != nil }
+    enum Motion {
+        case pan
+        case zoom
+        case window(CGFloat)
+    }
+    private(set) var isPanning = false
+    var beginPan: ((NativeTimelineDocument) -> Void)?
+    var beginWindowZoom: ((NativeTimelineDocument) -> Void)?
+    private var initialWindowWidth: CGFloat?
+    var isZoomingWindow: Bool { initialWindowWidth != nil || resizingWindow != nil }
     var mediaWidth: CGFloat { target?.width ?? max(1, bounds.width - 2 * mediaInset) }
 
     init(host: NSView, size: CGSize, mediaInset: CGFloat = 0) {
@@ -68,26 +79,73 @@ final class NativeTimelineDocument: NSView {
 
     required init?(coder: NSCoder) { nil }
 
+    // A stationary thumb is still a drag. Keep its filmstrip and hit map
+    // until release, even if the user pauses and then changes direction.
+    func setSliderEditing(_ editing: Bool) {
+        guard adjustingSlider != editing else { return }
+        adjustingSlider = editing
+        if editing {
+            settleTask?.cancel()
+            settleTask = nil
+        } else if resizingWindow == nil {
+            endProjection()
+        }
+    }
+
     func startProjection(scene: @autoclosure () -> TimelineScaleScene,
-                         windowZoom: CGFloat? = nil,
+                         motion: Motion = .zoom,
                          commit: @escaping (CGFloat, ClosedRange<CGFloat>) -> Void) {
-        if projection == nil {
+        let continuing = projection != nil
+        if !continuing {
             let view = TimelineScaleProjection(scene: scene())
             addSubview(view)
             projection = view
             host.alphaValue = 0
             self.commit = commit
         }
-        settleTask?.cancel()
-        if let windowZoom {
+        isPanning = false
+        switch motion {
+        case .pan:
+            isPanning = true
+            presentProjection()
+            return
+        case .window(let windowZoom):
+            settleTask?.cancel()
             let offset = projectedOffset ?? enclosingScrollView?.documentVisibleRect.minX ?? 0
             resizingWindow = (windowZoom, offset / max(1, mediaWidth))
-            updateWindowViewport()
             return
+        case .zoom:
+            break
         }
+        guard !adjustingSlider else { return }
+        // At a reversal a wheel or pinch can stop producing deltas for
+        // several frames. Keep one scene across that gap, but let a single
+        // zoom step settle promptly. A press or pan still commits immediately.
+        settle(after: .milliseconds(continuing ? 190 : 115))
+    }
+
+    private func settle(after quietPeriod: Duration) {
+        settleTask?.cancel()
         settleTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(115)) } catch { return }
+            do { try await Task.sleep(for: quietPeriod) } catch { return }
             self?.endProjection()
+        }
+    }
+
+    // Start drawing at the first real width change. A title-bar double
+    // click need not first rebuild all the rows at their old width.
+    override func viewWillStartLiveResize() {
+        super.viewWillStartLiveResize()
+        guard let window, EditorWindowZoomState.activeTargetFrame(for: window) != nil else { return }
+        initialWindowWidth = enclosingScrollView?.contentView.bounds.width
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        initialWindowWidth = nil
+        if resizingWindow != nil {
+            updateWindowViewport()
+            endProjection()
         }
     }
 
@@ -95,7 +153,12 @@ final class NativeTimelineDocument: NSView {
     /// width. Use the actual clip bounds, including the first frame that is
     /// wider than the old document. Do not stretch text or waveform height.
     func updateWindowViewport() {
-        guard let resizingWindow, let clip = enclosingScrollView?.contentView else { return }
+        guard let clip = enclosingScrollView?.contentView else { return }
+        if let initialWindowWidth, initialWindowWidth != clip.bounds.width {
+            self.initialWindowWidth = nil
+            beginWindowZoom?(self)
+        }
+        guard let resizingWindow else { return }
         let width = TimelineAxis.mediaWidth(clip.bounds.width) * resizingWindow.zoom
         let offset = min(max(0, width * resizingWindow.leadingFraction),
                          max(0, TimelineAxis.documentWidth(width) - clip.bounds.width))
@@ -120,10 +183,29 @@ final class NativeTimelineDocument: NSView {
         }
     }
 
+    /// Only replace lanes when a horizontal scroll leaves their buffer.
+    /// The clamped range may omit one margin at either end of the edit.
+    func projectPan(from previous: ClosedRange<CGFloat>, to visible: CGRect) -> Bool {
+        guard !isProjecting, !isZoomingWindow, !adjustingSlider, window?.inLiveResize == false,
+              previous.lowerBound != max(0, visible.minX),
+              abs((previous.upperBound - previous.lowerBound) - visible.width) <= mediaInset + 0.5
+        else { return false }
+        beginPan?(self)
+        return isPanning
+    }
+
     func presentProjection() {
-        guard let projection, let target, let scroll = enclosingScrollView else { return }
-        projection.update(viewport: scroll.documentVisibleRect, mediaWidth: target.width,
-                          origin: mediaInset - target.offset)
+        guard let projection, let scroll = enclosingScrollView else { return }
+        let visible = scroll.documentVisibleRect
+        if isPanning {
+            // AppKit still owns the horizontal offset. Draw against the
+            // actual viewport so the first label stays pinned to its edge,
+            // matching the editing rows when the native scroll ends.
+            settle(after: .milliseconds(115))
+            projection.update(viewport: visible, mediaWidth: mediaWidth, origin: mediaInset - visible.minX)
+        } else if let target {
+            projection.update(viewport: visible, mediaWidth: target.width, origin: mediaInset - target.offset)
+        }
     }
 
     private func install(width: CGFloat, offset: CGFloat) {
@@ -139,28 +221,32 @@ final class NativeTimelineDocument: NSView {
     }
 
     func endProjection(flush: Bool = false, discard: Bool = false) {
+        adjustingSlider = false
         guard let projection else { return }
         let visible = enclosingScrollView?.timelineVisibleMediaRect ?? bounds
         let lower = min(max(visible.minX, 0), mediaWidth)
         let upper = min(max(visible.maxX, lower), mediaWidth)
         let destination = target
+        let wasPanning = isPanning
+        isPanning = false
         settleTask?.cancel()
         settleTask = nil
         self.projection = nil
         resizingWindow = nil
-        if !discard, let destination {
+        if !discard, wasPanning || destination != nil {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
                 context.allowsImplicitAnimation = false
-                commit?(destination.width, lower...upper)
-                install(width: destination.width, offset: destination.offset)
+                commit?(destination?.width ?? mediaWidth, lower...upper)
+                if let destination { install(width: destination.width, offset: destination.offset) }
                 if flush {
                     // Only the document's hit regions must settle before this
                     // mouse event. The rest of the editor can update normally.
                     host.layoutSubtreeIfNeeded()
                     // A layout queued before the gesture (e.g. focus loss)
                     // can clamp a fresh pointer-down to the old scroll limit.
-                    if let clip = enclosingScrollView?.contentView, abs(clip.bounds.minX - destination.offset) > 0.5 {
+                    if let destination, let clip = enclosingScrollView?.contentView,
+                       abs(clip.bounds.minX - destination.offset) > 0.5 {
                         install(width: destination.width, offset: destination.offset)
                     }
                 }
@@ -190,7 +276,9 @@ private final class TimelineViewportScrollView: NSScrollView {
 
     override func scrollWheel(with event: NSEvent) {
         // A wheel event that reaches AppKit is a pan, not a zoom.
-        (documentView as? NativeTimelineDocument)?.endProjection()
+        if let document = documentView as? NativeTimelineDocument, !document.isPanning {
+            document.endProjection()
+        }
         super.scrollWheel(with: event)
     }
 }
@@ -206,6 +294,8 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     let documentHeight: CGFloat
     typealias ZoomHandler = @MainActor (NSEvent, NSScrollView) -> NSEvent?
     let onZoomEvent: ZoomHandler
+    let onWindowZoom: (NativeTimelineDocument) -> Void
+    let onPan: (NativeTimelineDocument) -> Void
     let onResolve: (NSScrollView?) -> Void
     private let contentBuilder: () -> Content
     @Environment(\.colorScheme) private var colorScheme
@@ -225,6 +315,8 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
         duration: TimeInterval,
         documentHeight: CGFloat,
         onZoomEvent: @escaping ZoomHandler,
+        onWindowZoom: @escaping (NativeTimelineDocument) -> Void,
+        onPan: @escaping (NativeTimelineDocument) -> Void,
         onResolve: @escaping (NSScrollView?) -> Void,
         content: @autoclosure @escaping () -> Content
     ) {
@@ -233,6 +325,8 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
         self.duration = duration
         self.documentHeight = documentHeight
         self.onZoomEvent = onZoomEvent
+        self.onWindowZoom = onWindowZoom
+        self.onPan = onPan
         self.onResolve = onResolve
         self.contentBuilder = content
     }
@@ -322,6 +416,8 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
         scroll.documentView = NativeTimelineDocument(host: document,
             size: CGSize(width: max(documentWidth, 1), height: max(documentHeight, 1)),
             mediaInset: TimelineAxis.inset)
+        (scroll.documentView as? NativeTimelineDocument)?.beginWindowZoom = onWindowZoom
+        (scroll.documentView as? NativeTimelineDocument)?.beginPan = onPan
         context.coordinator.onZoomEvent = onZoomEvent
         context.coordinator.mediaContentWidth = mediaContentWidth
         context.coordinator.duration = duration
@@ -332,6 +428,8 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        (scroll.documentView as? NativeTimelineDocument)?.beginWindowZoom = onWindowZoom
+        (scroll.documentView as? NativeTimelineDocument)?.beginPan = onPan
         context.coordinator.onZoomEvent = onZoomEvent
         context.coordinator.mediaContentWidth = mediaContentWidth
         context.coordinator.duration = duration
@@ -349,6 +447,8 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        (scroll.documentView as? NativeTimelineDocument)?.beginWindowZoom = nil
+        (scroll.documentView as? NativeTimelineDocument)?.beginPan = nil
         (scroll.documentView as? NativeTimelineDocument)?.endProjection(discard: true)
         coordinator.invalidate()
         scroll.documentView = nil
@@ -368,30 +468,138 @@ private struct NativeTimelineHostedContent<Content: View>: View {
 /// the live viewport (including zoom). A cancelled SwiftUI drag in another
 /// view must not consume the next press or the playhead's mouse-up.
 struct NativeTimelineRulerInput: NSViewRepresentable {
-    let onPointer: (NSEvent, CGPoint) -> Void
+    let markers: ArraySlice<EditorRecordingMarker>
+    let scale: CGFloat
+    let onSeek: (EditorRecordingMarker) -> Void
+    let onRemove: (EditorRecordingMarker) -> Void
+    let onPointer: (NSEvent, CGPoint, EditorRecordingMarker?) -> Void
 
     func makeNSView(context: Context) -> InputView { InputView() }
 
     func updateNSView(_ view: InputView, context: Context) {
-        view.onPointer = context.environment.isEnabled ? onPointer : nil
+        view.update(self, enabled: context.environment.isEnabled)
     }
 
+    static func dismantleNSView(_ view: InputView, coordinator: ()) { view.input = nil }
+
     final class InputView: NSView {
-        var onPointer: ((NSEvent, CGPoint) -> Void)?
+        fileprivate var input: NativeTimelineRulerInput?
+        private var buttons = [String: MarkerButton]()
         override var isFlipped: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        // One ruler owns the visible controls. A zoom moves the surviving
+        // buttons without rebuilding a SwiftUI button, overlay and menu per
+        // occurrence. Repeated takes of the same mark need separate controls.
+        func update(_ next: NativeTimelineRulerInput, enabled: Bool) {
+            input = enabled ? next : nil
+            guard !buttons.isEmpty || !next.markers.isEmpty else { return }
+            var current = [String: MarkerButton]()
+            var ordered = [MarkerButton]()
+            for marker in next.markers {
+                let id = marker.id
+                let button = buttons.removeValue(forKey: id) ?? MarkerButton()
+                button.update(marker, x: TimelineAxis.inset + marker.outputTime * next.scale, enabled: enabled)
+                current[id] = button
+                ordered.append(button)
+            }
+            // Preserve front-to-back hit order for tightly spaced marks.
+            if !subviews.elementsEqual(ordered, by: { $0 === $1 }) { subviews = ordered }
+            buttons = current
+        }
+
         // Always deliver the second press. Until mouse-up it may become a
         // scrub, even if AppKit already counts it as part of a double-click.
         override func mouseDown(with event: NSEvent) { forward(event) }
         override func mouseDragged(with event: NSEvent) { forward(event) }
         override func mouseUp(with event: NSEvent) { forward(event) }
 
-        private func forward(_ event: NSEvent) {
-            onPointer?(event, convert(event.locationInWindow, from: nil))
+        fileprivate func forward(_ event: NSEvent, marker: EditorRecordingMarker? = nil) {
+            input?.onPointer(event, convert(event.locationInWindow, from: nil), marker)
+        }
+    }
+
+    /// Route pointer events to the same scrub gesture as the bare ruler,
+    /// while leaving keyboard and assistive activation to the native button.
+    final class MarkerButton: NSButton {
+        private var marker: EditorRecordingMarker?
+        private var ruler: InputView? { superview as? InputView }
+        private static let notch = TimelineRecordingBookmarkShape()
+            .path(in: CGRect(x: 5, y: 0, width: 8, height: 9)).cgPath
+
+        init() {
+            super.init(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
+            isBordered = false
+            title = ""
+            target = self
+            action = #selector(seek)
+            focusRingType = .exterior
+            setAccessibilityElement(true)
+            setAccessibilityRole(.button)
+        }
+
+        required init?(coder: NSCoder) { nil }
+        override var isFlipped: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        func update(_ next: EditorRecordingMarker, x: CGFloat, enabled: Bool) {
+            if marker?.marker.number != next.marker.number || marker?.outputTime != next.outputTime {
+                let label = next.label
+                let time = next.timestamp
+                setAccessibilityLabel(label)
+                setAccessibilityValue(time)
+                toolTip = label + " · " + time
+            }
+            marker = next
+            if isEnabled != enabled { isEnabled = enabled }
+            let left = x - bounds.midX
+            if frame.minX != left { setFrameOrigin(CGPoint(x: left, y: 0)) }
+        }
+
+        override func accessibilityPerformPress() -> Bool {
+            guard isEnabled, let marker, let input = ruler?.input else { return false }
+            input.onSeek(marker)
+            return true
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            needsDisplay = true
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let context = NSGraphicsContext.current?.cgContext else { return }
+            context.setFillColor(NSColor(EditorTheme.bodyText).cgColor)
+            context.setAlpha(isHighlighted ? 0.55 : 1)
+            context.addPath(Self.notch)
+            context.fillPath()
+        }
+
+        override var focusRingMaskBounds: NSRect { bounds }
+        override func drawFocusRingMask() {
+            NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
+        }
+
+        override func mouseDown(with event: NSEvent) { ruler?.forward(event, marker: marker) }
+        override func mouseDragged(with event: NSEvent) { ruler?.forward(event, marker: marker) }
+        override func mouseUp(with event: NSEvent) { ruler?.forward(event, marker: marker) }
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            guard isEnabled else { return nil }
+            let menu = NSMenu()
+            menu.addItem(withTitle: appLocalized("跳转到标记"), action: #selector(seek), keyEquivalent: "").target = self
+            menu.addItem(withTitle: appLocalized("删除录制标记"), action: #selector(remove), keyEquivalent: "").target = self
+            return menu
+        }
+
+        @objc private func seek() {
+            if let marker { ruler?.input?.onSeek(marker) }
+        }
+        @objc private func remove() {
+            if let marker { ruler?.input?.onRemove(marker) }
         }
     }
 }
-
 
 extension NSScrollView {
     func revealTimelinePlayhead(

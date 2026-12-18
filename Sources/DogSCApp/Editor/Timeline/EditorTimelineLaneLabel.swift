@@ -128,8 +128,9 @@ struct EditorTimelineLabelCount: View {
 
 extension EditorTimelineView {
     func timelineRowGrid(labelWidth: CGFloat) -> some View {
-        // Draw fine row guides in the viewport rather than building a
-        // document-sized bitmap when zoomed into a long recording.
+        // Only the visible viewport spans these rows. Keep guides as simple
+        // rectangles so resizing can stretch them without allocating a new
+        // viewport-sized render target on each frame.
         var guides: [CGFloat] = []
         var top = timelineRulerHeight
         func append(_ height: CGFloat) {
@@ -152,26 +153,26 @@ extension EditorTimelineView {
         if showsScreenMotionTimeline { append(motionTimelineHeight) }
         if showsCameraMotionTimeline { append(motionTimelineHeight) }
         post(lowerLanes)
-        return Canvas { context, size in
-            // Keep the neutral sheet continuous across the rail and the
-            // lanes. Only the picture row has a faint background.
-            context.fill(Path(CGRect(x: labelWidth, y: pictureY, width: max(0, size.width - labelWidth),
-                                     height: pictureHeight)), with: .color(EditorTheme.chrome(0.026)))
-            var lines = Path()
-            for y in guides {
-                lines.addRect(CGRect(x: 0, y: y - 0.5, width: size.width, height: 0.5))
+        return ZStack(alignment: .topLeading) {
+            Rectangle().fill(EditorTheme.chrome(0.026))
+                .frame(height: pictureHeight)
+                .padding(.leading, labelWidth)
+                .offset(y: pictureY)
+            ForEach(guides.indices, id: \.self) { index in
+                Rectangle().fill(EditorTheme.chrome(0.085))
+                    .frame(height: 0.5)
+                    .offset(y: guides[index] - 0.5)
             }
-            context.fill(lines, with: .color(EditorTheme.chrome(0.085)))
-            var labelDivider = Path()
-            labelDivider.move(to: CGPoint(x: labelWidth - 0.5, y: 0))
-            labelDivider.addLine(to: CGPoint(x: labelWidth - 0.5, y: size.height))
-            context.stroke(labelDivider, with: .color(EditorTheme.chrome(0.07)), lineWidth: 0.5)
+            Rectangle().fill(EditorTheme.chrome(0.07))
+                .frame(width: 0.5)
+                .offset(x: labelWidth - 0.5)
         }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
-/// SwiftUI frames, Canvas and native playhead layers must all see the same
+/// SwiftUI frames, lane dividers and native playhead layers must all see the same
 /// interpolated width. Animating only a frame leaves the latter two at the
 /// final position immediately, because time-bound geometry rejects implicit
 /// animation. Keep that protection and interpolate its input instead.

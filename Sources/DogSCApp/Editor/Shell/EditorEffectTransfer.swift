@@ -740,6 +740,7 @@ extension EditorTimelineView {
 
     func revealTimelineTracks(_ selections: [EditorSelection]) {
         var lanes: Set<TimelinePostLane> = []
+        var stickers = Set<UUID>()
         var motion: EditorTimelineTrackVisibility = []
         for selection in selections {
             switch selection {
@@ -747,14 +748,21 @@ extension EditorTimelineView {
             case .screenMotion, .screenMotionTrack: motion.insert(.screenMotion)
             case .cameraMotion: motion.insert(.cameraMotion)
             case .mosaic: lanes.insert(.effects)
-            case .sticker, .animation, .videoClip: lanes.insert(.layers)
+            case let .sticker(id): stickers.insert(id)
+            case .animation, .videoClip: lanes.insert(.layers)
             case .audioClip: lanes.insert(.audio)
             case .subtitle: lanes.insert(.subtitles)
             default: break
             }
         }
+        if !stickers.isEmpty {
+            for sticker in editorStore.project.timeline.stickerClips where stickers.contains(sticker.id) {
+                lanes.insert(sticker.titleCard == nil ? .layers : .titles)
+            }
+        }
         if lanes.contains(.effects) { motion.insert(.overlays) }
         var openGroups = Set(lanes.map(\.rawValue))
+        if lanes.contains(.titles) { openGroups.insert(TimelinePostLane.layers.rawValue) }
         if !motion.isEmpty { openGroups.insert(Self.motionGroupKey) }
         let folded = collapsedLaneGroups
         withAnimation(SpringMotion.settle) {
@@ -765,7 +773,7 @@ extension EditorTimelineView {
             if !folded.isDisjoint(with: openGroups) {
                 collapsedTimelineGroupsRaw = folded.subtracting(openGroups).sorted().joined(separator: ",")
             }
-            if lanes.contains(.layers) { showsAllOverlayLayers = true }
+            if lanes.contains(.layers) || lanes.contains(.titles) { showsAllOverlayLayers = true }
         }
     }
 

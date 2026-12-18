@@ -1,6 +1,55 @@
 import RecorderCore
 import SwiftUI
 
+/// Both export entry points show the same four controls. The popover edits a
+/// draft and the full sheet edits the project, so keep their bindings separate.
+struct ExportVideoChoices: View {
+    @Binding var resolution: CanvasResolution
+    @Binding var rate: OutputFrameRate
+    @Binding var codec: ExportVideoCodec
+    @Binding var quality: ExportQuality
+    let savedRate: OutputFrameRate
+    let compact: Bool
+
+    /// Preserve the original rate in a draft. Only show legacy choices for
+    /// documents already using them, never add them to a new project.
+    static func rates(including saved: OutputFrameRate) -> [OutputFrameRate] {
+        let choices = OutputFrameRate.exportProductChoices
+        return choices.contains(saved) ? choices : choices + [saved]
+    }
+
+    var body: some View {
+        VStack(spacing: compact ? 10 : 14) {
+            row("分辨率", CanvasResolution.allCases, $resolution) {
+                $0 == .source ? "原始" : $0.rawValue
+            }
+            row("帧率", Self.rates(including: savedRate), $rate, narrow: true) { "\($0.rawValue) fps" }
+                .help(appLocalized(rate == .fps30 ? "更小" : "更流畅"))
+            row("编码", ExportVideoCodec.allCases, $codec, narrow: true) { $0.displayName }
+                .help(appLocalized(codec == .hevc ? "更省空间" : "兼容好"))
+            row("画质", ExportQuality.allCases, $quality) { $0.displayName }
+                .help(appLocalized(quality.detail))
+        }
+    }
+
+    private func row<Value: Hashable>(_ title: String, _ options: [Value], _ value: Binding<Value>,
+                                      narrow: Bool = false, _ label: @escaping (Value) -> String) -> some View {
+        let english = AppLocalization.shared.locale.language.languageCode?.identifier == "en"
+        return HStack(spacing: compact ? 5 : 10) {
+            Text(appLocalized(title))
+                .font(.appUI(size: compact ? 12.5 : 13, weight: .medium))
+                .foregroundStyle(EditorTheme.primaryText)
+                .frame(width: english ? 74 : 48, alignment: .leading)
+            Spacer(minLength: 0)
+            AppSegmentedChoice(options: options, selection: value, label: label,
+                               optionMinWidth: nil, fillsWidth: true, compact: true)
+                .frame(maxWidth: compact || !narrow || options.count > 2 ? .infinity : 201)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(appLocalized(title))
+        }
+    }
+}
+
 struct EditorExportPreferencesPanel: View {
     let context: EditorSessionContext
     let store: EditorStore
@@ -18,15 +67,9 @@ struct EditorExportPreferencesPanel: View {
                                       playback: playback, draft: draft)
                 .padding(.top, 12).padding(.bottom, 13)
             divider
-            VStack(spacing: 10) {
-                option("分辨率", CanvasResolution.allCases, $draft.settings.resolution) {
-                    $0 == .source ? "原始" : $0.rawValue
-                }
-                option("帧率", frameRates, $draft.settings.frameRate) { $0.label }
-                option("编码", ExportVideoCodec.allCases, $draft.codec) { $0.displayName }
-                option("画质", ExportQuality.allCases, $draft.settings.quality) { $0.displayName }
-                    .help(appLocalized(draft.settings.quality.detail))
-            }
+            ExportVideoChoices(resolution: $draft.settings.resolution, rate: $draft.settings.frameRate,
+                               codec: $draft.codec, quality: $draft.settings.quality,
+                               savedRate: draft.original.frameRate, compact: true)
             .padding(.vertical, 15)
             divider
             actions.padding(.top, 13)
@@ -65,25 +108,6 @@ struct EditorExportPreferencesPanel: View {
     }
 
     private var divider: some View { Rectangle().fill(EditorTheme.hairline).frame(height: 1) }
-
-    private var frameRates: [OutputFrameRate] {
-        // Old 90/120 fps projects retain their choice until explicitly changed.
-        let rates = OutputFrameRate.exportProductChoices
-        return rates.contains(draft.original.frameRate) ? rates : rates + [draft.original.frameRate]
-    }
-
-    private func option<Value: Hashable>(_ title: String, _ options: [Value], _ value: Binding<Value>,
-                                         _ label: @escaping (Value) -> String) -> some View {
-        HStack(spacing: 5) {
-            Text(appLocalized(title))
-                .font(.appUI(size: 12.5, weight: .medium))
-                .frame(width: english ? 74 : 48, alignment: .leading)
-            AppSegmentedChoice(options: options, selection: value, label: label,
-                               optionMinWidth: nil, fillsWidth: true, compact: true)
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel(appLocalized(title))
-        }
-    }
 
     private var actions: some View {
         HStack(spacing: 10) {

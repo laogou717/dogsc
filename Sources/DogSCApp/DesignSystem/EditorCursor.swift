@@ -90,6 +90,41 @@ extension View {
 
 // MARK: - Drag updates at the display rate
 
+/// Asking AppKit for a window's screen may synchronously contact WindowServer.
+/// The window and display configuration change much less often than pointer
+/// samples. Share the answer across the drag and wheel paths for this window.
+@MainActor
+final class EditorInputDisplayCache: NSObject {
+    static let shared = EditorInputDisplayCache()
+    typealias Target = (screen: NSScreen, maximumRate: Int)
+    private weak var window: NSWindow?
+    private var target: Target?
+
+    override init() {
+        super.init()
+        for name in [NSWindow.didChangeScreenNotification, NSWindow.willCloseNotification,
+                     NSApplication.didChangeScreenParametersNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(displayChanged(_:)), name: name, object: nil)
+        }
+    }
+
+    func resolve(for window: NSWindow?) -> Target? {
+        // Floating panels can receive events without an AppKit key window.
+        // Reuse the main display then, too, until the screen configuration changes.
+        if self.window === window, let target { return target }
+        guard let screen = window?.screen ?? NSScreen.main else { return nil }
+        let next = (screen, max(screen.maximumFramesPerSecond, 1))
+        self.window = window
+        target = next
+        return next
+    }
+
+    @objc private func displayChanged(_ note: Notification) {
+        if let changed = note.object as? NSWindow, let window, changed !== window { return }
+        target = nil
+    }
+}
+
 /// Pointer drags can deliver 120–1000 events a second, and each one used to
 /// rebuild the editor's view graph (measured: ~65% of the main thread while
 /// dragging a clip). This leading-edge coalescer executes the first event in
@@ -106,13 +141,16 @@ final class EditorDragFrameCoalescer: NSObject {
     private weak var linkedScreen: NSScreen?
 
     func submit(file: String = #fileID, line: Int = #line, _ work: @escaping () -> Void) {
-        guard let screen = NSApp?.keyWindow?.screen ?? NSScreen.main else {
+        guard let (screen, maximumRate) = EditorInputDisplayCache.shared.resolve(for: NSApp?.keyWindow) else {
             work()
             return
         }
-        let rate = max(Double(screen.maximumFramesPerSecond), 60)
+        let rate = max(Double(maximumRate), 60)
         guard updates.enqueue(file: file, line: line, now: CACurrentMediaTime(), rate: rate, work) else { return }
-        if let link, linkedScreen === screen { link.isPaused = false; return }
+        if let link, linkedScreen === screen, link.preferredFrameRateRange.preferred == Float(rate) {
+            link.isPaused = false
+            return
+        }
         link?.invalidate()
         let link = screen.displayLink(target: self, selector: #selector(displayLinkDidFire(_:)))
         let frameRate = Float(rate)

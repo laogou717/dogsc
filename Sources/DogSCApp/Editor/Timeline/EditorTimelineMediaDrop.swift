@@ -9,7 +9,7 @@ extension EditorTimelineView {
         var recordingLane: EditorDropLane? {
             switch self {
             case .main: .mainTrack
-            case let .overlay(.layer(n)): .layer(n)
+            case let .overlay(.layer(n)), let .overlay(.titles(n)): .layer(n)
             case .overlay(.groupHeader(.layers)), .overlay(.moreLayers): .newLayer
             default: nil
             }
@@ -23,7 +23,9 @@ extension EditorTimelineView {
         if point.y >= primaryLaneTop && point.y < primaryLaneTop + primaryTimelineHeight { return .main }
         for lane in upperLanes + lowerLanes where point.y >= laneTop(lane) && point.y < laneTop(lane) + laneHeight(lane) {
             switch lane {
-            case .layer, .audio, .groupHeader(.layers), .moreLayers: return .overlay(lane)
+            case let .layer(index), let .titles(index):
+                return .overlay(laneSummary.destinationRow(layer: index, title: recordingDropPreview.item?.isTitle == true))
+            case .audio, .groupHeader(.layers), .moreLayers: return .overlay(lane)
             default: break
             }
         }
@@ -161,7 +163,7 @@ extension EditorTimelineView {
                 let destination: EditorDropLane
                 switch lane {
                 case let .audio(n) where asset.kind == .audio: destination = .audio(n)
-                case let .layer(n) where asset.kind != .audio: destination = .layer(n)
+                case let .layer(n) where asset.kind != .audio, let .titles(n) where asset.kind != .audio: destination = .layer(n)
                 default: destination = asset.kind == .audio ? .newAudio : .newLayer
                 }
                 editorStore.placeMediaAssetAt(asset.id, time, lane: destination, sourceRange: range)

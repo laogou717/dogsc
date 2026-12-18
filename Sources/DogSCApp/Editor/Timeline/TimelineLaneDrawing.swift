@@ -128,14 +128,14 @@ struct TimelineOverlayDrawing: TimelineLaneContent {
     }
 
     @MainActor func draw(in view: TimelineDrawingView) {
-        let compact = CGMutablePath()
+        let compact = TimelineDrawingView.CompactCues()
         for clip in clips {
             let frame = window.frame(start: clip.timing.startTime, duration: clip.timing.duration,
                                      minimum: 3, height: view.bounds.height)
             view.drawPost(clip, frame: frame, scale: window.scale, selected: false,
                           inputs: inputs, compactCues: compact, viewport: window.viewport)
         }
-        view.fill(compact, view.panel.dot)
+        view.draw(compact)
     }
 }
 

@@ -168,21 +168,32 @@ struct EditorMonitorMarkers: View {
                                        sourceDurations: media.sourceDurations) ?? media.mediaPlan?.timelineMap,
            map.outputDuration > 0 {
             let marks = cache.recordingMarkers(markers, map: map)
-            Canvas { context, size in
-                let width = max(0, size.width - 2)
-                var last = -CGFloat.infinity
-                var ticks = Path()
-                for mark in marks {
-                    let x = (width * mark.outputTime / map.outputDuration).rounded()
-                    guard x - last >= 3 else { continue }
-                    ticks.addRoundedRect(in: CGRect(x: x, y: floor(size.height * 0.5) - 3, width: 2, height: 6),
-                                         cornerSize: CGSize(width: 1, height: 1))
-                    last = x
-                }
-                context.fill(ticks, with: .color(EditorTheme.bodyText))
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            EditorMonitorMarkTicks(marks: marks, duration: map.outputDuration)
+                .fill(EditorTheme.bodyText)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
+    }
+}
+
+/// A single vector path keeps marker positions relative to the scrubber as
+/// its width changes without redrawing a wide bitmap for a handful of ticks.
+private struct EditorMonitorMarkTicks: Shape {
+    let marks: [EditorRecordingMarker]
+    let duration: TimeInterval
+
+    func path(in rect: CGRect) -> Path {
+        let width = max(0, rect.width - 2)
+        let y = floor(rect.midY) - 3
+        var last = -CGFloat.infinity
+        var ticks = Path()
+        for mark in marks {
+            let x = rect.minX + (width * mark.outputTime / duration).rounded()
+            guard x - last >= 3 else { continue }
+            ticks.addRoundedRect(in: CGRect(x: x, y: y, width: 2, height: 6),
+                                 cornerSize: CGSize(width: 1, height: 1))
+            last = x
+        }
+        return ticks
     }
 }

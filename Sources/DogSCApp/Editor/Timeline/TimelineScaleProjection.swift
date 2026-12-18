@@ -84,34 +84,15 @@ final class TimelineScaleProjection: TimelineFilmView {
             let color = band.hue == .primary ? panel.accent : panel.body
             rect(CGRect(x: left, y: h - 2, width: max(2, right - left), height: 2), color, 0)
         }
-        let duration = scene.layout.duration
-        let layers = EditorTimelineRulerPresentation.scaleLayers(duration: duration, width: width)
-        let step = layers.max { $0.opacity < $1.opacity }?.majorStep
         let left = max(0, -origin - 96)
         let range = left...max(left, min(width, bounds.width - origin + 80))
-        for level in layers where level.opacity > 0.001 {
-            let major = CGMutablePath(), minor = CGMutablePath()
-            let ticks = EditorTimelineRulerPresentation.visibleTicks(
-                majorStep: level.majorStep, duration: duration, width: width, visibleRange: range, guardBand: 0)
-            for tick in ticks {
-                let px = x(tick.time)
-                (tick.isMajor ? major : minor).addRect(
-                    CGRect(x: px, y: h - (tick.isMajor ? 10 : 6), width: 1, height: tick.isMajor ? 8 : 4))
-                if tick.isMajor, level.majorStep == step {
-                    if rulerLabels[tick.time] == nil { rulerLabels[tick.time] = EditorRulerTicks.label(tick.time) }
-                    let label = rulerLabels[tick.time] ?? ""
-                    let clearance = TimelinePlayheadGeometry.knobSize.width / 2 + 4
-                    var start = px + clearance
-                    if origin + width - start < 80 {
-                        let w = labels.width(label, panel.time, panel.muted)
-                        start = min(start, origin + width - clearance - w)
-                    }
-                    text(label, x: start + 0.5, mid: 16, width: 90, font: panel.time, color: panel.muted)
-                }
+        EditorRulerTicks(width: width, duration: scene.layout.duration, preparedRange: range)
+            .draw(in: self, origin: origin, height: h) { time in
+                if let cached = rulerLabels[time] { return cached }
+                let label = EditorRulerTicks.label(time)
+                rulerLabels[time] = label
+                return label
             }
-            fill(major, panel.major, opacity: level.opacity)
-            fill(minor, panel.minor, opacity: level.opacity)
-        }
         let marks = CGMutablePath()
         for time in scene.markers where visible.contains(time) {
             marks.addPath(TimelineRecordingBookmarkShape().path(in: CGRect(x: x(time) - 4, y: 0, width: 8, height: 9)).cgPath)
@@ -228,7 +209,7 @@ final class TimelineScaleProjection: TimelineFilmView {
 
     private func tracks() {
         let range = visible
-        let compactCues = CGMutablePath()
+        let compactCues = CompactCues()
         let zoomLines = CGMutablePath()
         let contours = CGMutablePath()
         for track in scene.layout.tracks {
@@ -246,10 +227,10 @@ final class TimelineScaleProjection: TimelineFilmView {
                         let identity = clip.kind.selection(id: clip.id)
                         let selected = reflow == nil && scene.active.contains(identity)
                         place(identity, at: frame.origin)
-                        let marks = reflow == nil ? compactCues : CGMutablePath()
+                        let marks = reflow == nil ? compactCues : CompactCues()
                         drawPost(clip, frame: frame, scale: scale, selected: selected,
                                  inputs: scene.inputs, compactCues: marks)
-                        if reflow != nil { fill(marks, panel.dot) }
+                        if reflow != nil { draw(marks) }
                         finishGroup()
                     }
                 }
@@ -282,7 +263,7 @@ final class TimelineScaleProjection: TimelineFilmView {
                 }
             }
         }
-        fill(compactCues, panel.dot)
+        draw(compactCues)
         strokeZoom(zoomLines)
         fill(contours, panel.curve)
     }

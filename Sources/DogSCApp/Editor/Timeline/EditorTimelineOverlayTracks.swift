@@ -59,7 +59,7 @@ extension EditorTimelineView {
 
 extension EditorTimelineDerivedPresentationCache {
     func buildOverlayTimelineClips(from timeline: ProjectTimeline, in base: RecorderProject) -> [TimelineOverlayClip] {
-        let names = Dictionary(timeline.mediaAssets.map { ($0.path, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+        let names = EditorClipNames(timeline.mediaAssets)
         let mosaics = timeline.mosaicClips.map {
             TimelineOverlayClip(
                 id: $0.id,
@@ -79,7 +79,7 @@ extension EditorTimelineDerivedPresentationCache {
             TimelineOverlayClip(
                 id: sticker.id,
                 timing: sticker.timing,
-                title: sticker.titleCard?.text ?? names[sticker.relativePath] ?? (orderedStickers.count > 1
+                title: sticker.titleCard?.text ?? names.image(sticker.relativePath, fallback: orderedStickers.count > 1
                     ? String(format: appLocalized("贴图 · 层 %lld"), Int64(rank + 1))
                     : appLocalized("贴图")),
                 kind: .sticker,
@@ -106,8 +106,7 @@ extension EditorTimelineDerivedPresentationCache {
             TimelineOverlayClip(
                 id: $0.id,
                 timing: $0.timing,
-                title: $0.videoOrigin.map { appLocalized($0.microphone ? "麦克风" : "视频原声") }
-                    ?? names[$0.sourcePath] ?? appLocalized($0.kind == .music ? "音乐" : "音效"),
+                title: names.audio($0),
                 kind: .audio,
                 layerIndex: 20_000,
                 sourcePath: $0.sourcePath,
@@ -131,8 +130,7 @@ extension EditorTimelineDerivedPresentationCache {
             TimelineOverlayClip(
                 id: $0.id,
                 timing: $0.timing,
-                title: $0.isFreezeFrame ? appLocalized("定格") : ($0.recordingSourceID.map { RecordingSourcePresentation.name($0, in: base) }
-                    ?? names[$0.sourcePath] ?? URL(fileURLWithPath: $0.sourcePath).deletingPathExtension().lastPathComponent),
+                title: names.video($0, in: base),
                 kind: .video,
                 layerIndex: -2,
                 sourcePath: $0.sourcePath,
@@ -215,13 +213,10 @@ extension EditorTimelineView {
 
     /// Clips a group's collapsed row draws as occupancy bands.
     func laneGroupClips(_ group: TimelinePostLane) -> [TimelineOverlayClip] {
-        overlayTimelineClips.filter { clip in
-            switch group {
-            case .layers: clip.kind == .video || clip.kind == .sticker || clip.kind == .animation
-            case .effects: clip.kind == .mosaic
-            case .audio: clip.kind == .audio
-            default: false
-            }
+        let hidden = derivedPresentationCache.hiddenPostLanes(hiddenPostLanesRaw)
+        return overlayTimelineClips.filter { clip in
+            let lane = clip.lane
+            return lane.group == group && !hidden.contains(lane.visibilityGroup.visibilityKey)
         }
     }
 
@@ -232,12 +227,12 @@ extension EditorTimelineView {
 
     func isPostLaneHidden(_ group: TimelinePostLane) -> Bool {
         group == .effects ? !showsOverlayTimeline
-            : derivedPresentationCache.hiddenPostLanes(hiddenPostLanesRaw).contains(group.rawValue)
+            : derivedPresentationCache.hiddenPostLanes(hiddenPostLanesRaw).contains(group.visibilityKey)
     }
 
     func setPostLane(_ group: TimelinePostLane, visible: Bool) {
-        var hidden = Set(hiddenPostLanesRaw.split(separator: ",").map(String.init))
-        if visible { hidden.remove(group.rawValue) } else { hidden.insert(group.rawValue) }
+        var hidden = derivedPresentationCache.hiddenPostLanes(hiddenPostLanesRaw)
+        if visible { hidden.remove(group.visibilityKey) } else { hidden.insert(group.visibilityKey) }
         withAnimation(SpringMotion.settle) { hiddenPostLanesRaw = hidden.sorted().joined(separator: ",") }
     }
 
@@ -258,18 +253,25 @@ extension EditorTimelineView {
     /// disclosure with its first row; a folded one occupies a single band.
     var upperLanes: [TimelineLane] {
         var lanes: [TimelineLane] = []
-        let layers = visualLayers.isEmpty && timelineMediaDragActive ? [0] : visualLayers
-        if (!isPostLaneHidden(.layers) || timelineMediaDragActive), !layers.isEmpty {
+        let titles = timelineMediaDragActive || !isPostLaneHidden(.titles)
+        let pictures = timelineMediaDragActive || !isPostLaneHidden(.layers)
+        let summary = laneSummary
+        let visible = summary.layers(showTitles: titles, showPictures: pictures)
+        let layers = visible.isEmpty && timelineMediaDragActive ? [0] : visible
+        if !layers.isEmpty {
             if isLaneGroupCollapsed(.layers) && !timelineMediaDragActive {
                 lanes.append(.groupHeader(.layers))
             } else {
-                let limit = Self.maximumVisibleOverlayLayers
-                if layers.count > limit, !showsAllOverlayLayers {
-                    lanes += layers.prefix(limit).map(TimelineLane.layer)
-                    lanes.append(.moreLayers(layers.count - limit))
-                } else {
-                    lanes += layers.map(TimelineLane.layer)
+                // Count actual compositing layers for disclosure, including
+                // both companion rows of the last visible layer.
+                let limit = showsAllOverlayLayers ? layers.count : Self.maximumVisibleOverlayLayers
+                for layer in layers.prefix(limit) {
+                    if titles && summary.contents[.titles(layer)] != nil { lanes.append(.titles(layer)) }
+                    if pictures && (summary.contents[.layer(layer)] != nil || visible.isEmpty) {
+                        lanes.append(.layer(layer))
+                    }
                 }
+                if layers.count > limit { lanes.append(.moreLayers(layers.count - limit)) }
             }
         }
         if !isPostLaneHidden(.subtitles) && postLaneClipCount(.subtitles) > 0 { lanes.append(.subtitles) }
@@ -303,9 +305,9 @@ extension EditorTimelineView {
         case .effects: return "柔化与突出"
         case let .groupHeader(group): return group.title
         case .moreLayers: return "画面叠加"
+        case .titles: return "标题"
         case .layer:
             switch laneHue(lane) {
-            case .title: return "标题"
             case .picture: return "图片"
             case .animation: return "动效"
             default: return "叠加"
@@ -336,12 +338,7 @@ extension EditorTimelineView {
     }
 
     func lane(of clip: TimelineOverlayClip) -> TimelineLane? {
-        switch clip.kind {
-        case .video, .sticker, .animation: .layer(clip.layer)
-        case .audio: .audio(clip.audioLane)
-        case .subtitle: .subtitles
-        case .mosaic: .effects
-        }
+        clip.lane
     }
 
     /// Where a clip moved vertically to document y would land: an existing
@@ -353,11 +350,11 @@ extension EditorTimelineView {
                 return canMoveVisualToMain(clip.id) && overlayGroupOriginals.isEmpty ? .mainTrack : nil
             }
             guard y < primaryLaneTop else { return nil }
-            let layers = upperLanes.filter { if case .layer = $0 { true } else { false } }
+            let layers = upperLanes.filter { $0.visualLayer != nil }
             guard let first = layers.first else { return nil }
             if y < laneTop(first) { return .newLayer }
             for lane in layers where y >= laneTop(lane) && y < laneTop(lane) + laneHeight(lane) {
-                if case let .layer(n) = lane { return .layer(n) }
+                if let n = lane.visualLayer { return .layer(n) }
             }
             return .newLayerBelow
         case .audio:
@@ -623,10 +620,10 @@ extension EditorTimelineView {
     @ViewBuilder
     func laneDropHighlight(_ lane: TimelineLane) -> some View {
         let hue = EditorTimelineHue.forLane(lane)
-        let layers = upperLanes.filter { if case .layer = $0 { true } else { false } }
+        let layers = upperLanes.filter { $0.visualLayer != nil }
         let audio = lowerLanes.filter { if case .audio = $0 { true } else { false } }
         ZStack(alignment: .top) {
-            if mediaDropLane == lane || overlayDragTarget == .layer(layerNumber(lane) ?? .min)
+            if mediaDropLane == lane || highlightsVisualDrop(on: lane)
                 || overlayDragTarget == .audio(audioNumber(lane) ?? .min) {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(hue.solid.opacity(0.08))
@@ -649,7 +646,14 @@ extension EditorTimelineView {
         .allowsHitTesting(false)
     }
 
-    private func layerNumber(_ lane: TimelineLane) -> Int? { if case let .layer(n) = lane { n } else { nil } }
+    private func highlightsVisualDrop(on lane: TimelineLane) -> Bool {
+        guard case let .layer(layer) = overlayDragTarget, lane.visualLayer == layer else { return false }
+        let title = overlayTimelineDrag.flatMap { drag in
+            drag.kind == .sticker ? editorStore.project.timeline.stickerClips.first { $0.id == drag.id }?.titleCard : nil
+        }
+        return lane == laneSummary.destinationRow(layer: layer, title: title != nil)
+    }
+
     private func audioNumber(_ lane: TimelineLane) -> Int? { if case let .audio(n) = lane { n } else { nil } }
 
     private func insertionLine(_ color: Color, label: String) -> some View {
@@ -1049,7 +1053,7 @@ extension EditorTimelineView {
                     let onGrip = gripRect.flatMap { TimelineTrimGrip.leadingEdge(at: value.startLocation, in: $0) } != nil
                     let selected = hit ?? (onGrip ? grip : nil)
                     overlayPointerPress = EditorOverlayPointerPress(
-                        selection: selected.map { $0.kind.selection(id: $0.id) }, modifiers: NSEvent.modifierFlags,
+                        selection: selected.map { $0.kind.selection(id: $0.id) }, modifiers: timelinePressModifiers,
                         grip: onGrip ? grip : nil)
                 }
                 guard var press = overlayPointerPress else { return }
@@ -1236,7 +1240,7 @@ extension EditorTimelineView {
         if drag.mode == .move, drag.kind.changesLaneByDrag, let clip, let origin = overlayDragOriginY {
             let target = abs(vertical) > 8 ? laneDropTarget(for: clip, atY: origin + vertical) : nil
             let next = target.flatMap { target -> EditorDropLane? in
-                if case let .layer(n) = target, lane(of: clip) == .layer(n) { return nil }
+                if case let .layer(n) = target, clip.lane.visualLayer == n { return nil }
                 if case let .audio(n) = target, lane(of: clip) == .audio(n) { return nil }
                 return target
             }
@@ -1694,7 +1698,7 @@ struct TimelineOverlayClip: Identifiable, Equatable {
     var lane: TimelineLane {
         switch kind {
         case .subtitle: .subtitles
-        case .sticker, .animation, .video: .layer(layer)
+        case .sticker, .animation, .video: isTitle ? .titles(layer) : .layer(layer)
         case .audio: .audio(audioLane)
         case .mosaic: .effects
         }
@@ -1703,10 +1707,15 @@ struct TimelineOverlayClip: Identifiable, Equatable {
 
 /// EDT-054: visibility groups of the added-material lanes (track menu).
 enum TimelinePostLane: String, CaseIterable {
-    case subtitles, layers, effects, audio
+    case titles, layers, subtitles, effects, audio
+
+    // Older preferences use "layers" for the whole compositing stack.
+    // Keep that key for folding, with distinct keys for the two eye buttons.
+    var visibilityKey: String { self == .layers ? "pictures" : rawValue }
 
     var title: String {
         switch self {
+        case .titles: "标题"
         case .subtitles: "字幕"
         case .layers: "画面层"
         case .effects: "柔化与突出"
@@ -1716,6 +1725,7 @@ enum TimelinePostLane: String, CaseIterable {
 
     var symbol: String {
         switch self {
+        case .titles: "textformat"
         case .subtitles: "captions.bubble"
         case .layers: "square.3.layers.3d"
         case .effects: "circle.dotted"
@@ -1728,6 +1738,9 @@ enum TimelinePostLane: String, CaseIterable {
 /// when something is on them and disappear when emptied.
 enum TimelineLane: Hashable {
     case subtitles
+    /// Titles and pictures can share the same compositing layer. Give each
+    /// its own edit row without changing a single saved layer index.
+    case titles(Int)
     case layer(Int)
     case effects
     case audio(Int)
@@ -1736,10 +1749,22 @@ enum TimelineLane: Hashable {
     /// "还有 N 层 · 展开" below the third visible picture layer.
     case moreLayers(Int)
 
+    var visualLayer: Int? {
+        switch self {
+        case let .titles(index), let .layer(index): index
+        default: nil
+        }
+    }
+
+    var visibilityGroup: TimelinePostLane {
+        if case .titles = self { return .titles }
+        return group
+    }
+
     var group: TimelinePostLane {
         switch self {
         case .subtitles: .subtitles
-        case .layer, .moreLayers: .layers
+        case .layer, .titles, .moreLayers: .layers
         case .effects: .effects
         case .audio: .audio
         case let .groupHeader(group): group
@@ -1755,13 +1780,7 @@ enum TimelineLane: Hashable {
     }
 
     func contains(_ clip: TimelineOverlayClip) -> Bool {
-        switch self {
-        case .groupHeader, .moreLayers: false
-        case .subtitles: clip.kind == .subtitle
-        case let .layer(layer): (clip.kind == .video || clip.kind == .sticker || clip.kind == .animation) && clip.layer == layer
-        case .effects: clip.kind == .mosaic
-        case let .audio(lane): clip.kind == .audio && clip.audioLane == lane
-        }
+        self == clip.lane
     }
 }
 
@@ -1802,25 +1821,43 @@ struct TimelineAudioClipWaveform: View, Equatable {
         return (lower..<upper, min(1, (length - sourceStart) / sourceDuration))
     }
 
+    // A slice used repeatedly in the score (music, drum hits) has the
+    // same peaks until its sample range or on-screen column count changes.
+    nonisolated struct Contour: Hashable {
+        let version: EditorMediaFileVersion
+        let indices: Range<Int>
+        let count: Int
+        let height: CGFloat
+    }
+
+    nonisolated func contour(in size: CGSize, data: EditorTimelineWaveformData) -> (key: Contour, width: CGFloat)? {
+        guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite,
+              let window = sampleWindow(in: data) else { return nil }
+        let width = size.width * window.fraction
+        let count = min(window.indices.count, max(Int(min(width.rounded(.up), 2400)), 1))
+        return (Contour(version: input.version, indices: window.indices, count: count, height: size.height), width)
+    }
+
     /// Use the same peaks and source window in the live and settled timelines.
     nonisolated func bars(in size: CGSize, data: EditorTimelineWaveformData, origin: CGPoint = .zero) -> CGPath {
+        guard let slice = contour(in: size, data: data) else { return CGMutablePath() }
+        return Self.path(for: slice.key, width: slice.width, data: data, origin: origin)
+    }
+
+    nonisolated static func path(for slice: Contour, width: CGFloat, data: EditorTimelineWaveformData,
+                                 origin: CGPoint = .zero) -> CGPath {
         let path = CGMutablePath()
-        guard size.width > 0, size.height > 0, let window = sampleWindow(in: data) else { return path }
-        let startIdx = window.indices.lowerBound, endIdx = window.indices.upperBound
-        let span = window.indices.count
-        let width = size.width * window.fraction
-        // One closed silhouette per visible slice. Read each peak once
-        // and mirror the upper contour, including the last partial sample.
-        let count = min(span, max(Int(width.rounded(.up)), 1), 2400)
+        let startIdx = slice.indices.lowerBound, endIdx = slice.indices.upperBound
+        let span = slice.indices.count, count = slice.count
         let step = width / CGFloat(count)
-        let center = origin.y + size.height * 0.5
+        let center = origin.y + slice.height * 0.5
         var points = [CGPoint](repeating: .zero, count: 2 * (count + 2))
         for i in 0..<count {
             let lower = startIdx + i * span / count
             let upper = min(max(startIdx + (i + 1) * span / count, lower + 1), endIdx)
             var peak: Double = 0
             for j in lower..<upper { peak = max(peak, data.samples[j]) }
-            let height = max(size.height * 0.46 * CGFloat(min(peak, 1)), 0.32)
+            let height = max(slice.height * 0.46 * CGFloat(min(peak * data.displayGain, 1)), 0.32)
             let x = origin.x + (CGFloat(i) + 0.5) * step
             points[i + 1] = CGPoint(x: x, y: center - height)
             points[points.count - i - 2] = CGPoint(x: x, y: center + height)
@@ -2117,6 +2154,7 @@ enum TimelineRowMetrics {
     static func pitch(for lane: TimelineLane, contents: Set<EditorTimelineHue>) -> CGFloat {
         switch lane {
         case .subtitles: 42
+        case .titles: 41
         case .layer: contents.contains(.overlay) || contents.contains(.picture) ? 50 : 41
         case .audio: contents == [.soundEffect] ? 41 : 52
         case .effects: 38

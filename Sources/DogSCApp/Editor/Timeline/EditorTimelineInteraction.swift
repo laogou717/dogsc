@@ -596,7 +596,8 @@ final class EditorTimelineZoomInputCoalescer: NSObject {
 
     private func scheduleFlush() {
         guard !fallbackIsScheduled else { return }
-        guard let screen = NSApp?.keyWindow?.screen ?? NSApp?.mainWindow?.screen ?? NSScreen.main else {
+        let window = NSApp?.keyWindow ?? NSApp?.mainWindow
+        guard let (screen, maximumRate) = EditorInputDisplayCache.shared.resolve(for: window) else {
             fallbackIsScheduled = true
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.fallbackIsScheduled else { return }
@@ -604,7 +605,8 @@ final class EditorTimelineZoomInputCoalescer: NSObject {
             }
             return
         }
-        if let displayLink, linkedScreen === screen {
+        let rate = Float(maximumRate)
+        if let displayLink, linkedScreen === screen, displayLink.preferredFrameRateRange.preferred == rate {
             displayLink.isPaused = false
             return
         }
@@ -614,7 +616,6 @@ final class EditorTimelineZoomInputCoalescer: NSObject {
         // same refresh. Share one common-mode display callback for the burst,
         // leaving the preview's frame callback time to run between layouts.
         let link = screen.displayLink(target: self, selector: #selector(displayLinkDidFire(_:)))
-        let rate = Float(max(screen.maximumFramesPerSecond, 1))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
         link.add(to: .main, forMode: .common)
         displayLink = link

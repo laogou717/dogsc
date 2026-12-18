@@ -91,7 +91,7 @@ extension EditorView {
                     EditorQuickPrompt(
                         onSend: {
                             showsQuickPrompt = false
-                            EditorLibraryPanel.remember(.ai)
+                            editorStore.libraryPage = .ai
                             setBinVisible(true)
                         },
                         onClose: { withAnimation(SpringMotion.fade) { showsQuickPrompt = false } }
@@ -180,8 +180,9 @@ extension EditorView {
                 }
                 .frame(height: EditorCanvasBarMetrics.progressHitHeight)
                 .padding(.horizontal, inset)
-                canvasBar(width: availableWidth, stacked: stacked)
-                    .frame(minWidth: 0, maxWidth: .infinity)
+                // The video keeps its backing size during a window zoom. Its
+                // controls must still fit the live space between the columns.
+                monitorFooter
                     .padding(.horizontal, inset)
                     .firstUseTourTarget("editor.canvasbar", in: .editor, highlight: .rounded(EditorInterfaceRadius.group))
                     .zIndex(1)
@@ -435,7 +436,7 @@ extension EditorView {
                 .accessibilityIdentifier("editor.inspector.toggle")
                 .firstUseTourTarget("editor.inspector.button", in: .editor, highlight: .rounded(7))
                 Button { AppSettingsWindowController.shared.show(relativeTo: editorWindow) } label: {
-                    AppLineIcon(kind: .settings, size: 16)
+                    AppLineIcon(kind: .settings, size: 15)
                         .foregroundStyle(EditorTheme.bodyText)
                         .frame(width: 30, height: 30).contentShape(Rectangle())
                 }
@@ -497,8 +498,39 @@ extension EditorView {
         }
     }
 
-    // Keep the scrub target adjacent to the image. On narrow monitors the
-    // secondary groups move together below the centered transport.
+    @ViewBuilder private var monitorFooter: some View {
+        if isCropping || assetMonitor.isPreviewing || monitorFocused {
+            constrainedFooter
+        } else {
+            ViewThatFits(in: .horizontal) {
+                EditorProgrammeBarLayout {
+                    transportTime(compact: false)
+                    transportButtons
+                    EditorListeningLevel(playback: playbackController, compact: false)
+                    framingTools
+                    reviewTools(width: .infinity)
+                    Rectangle().fill(EditorTheme.hairline).accessibilityHidden(true)
+                    Rectangle().fill(EditorTheme.hairline).accessibilityHidden(true)
+                }
+                .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: clearStageSelection) }
+                constrainedFooter
+            }
+            .clipped()
+        }
+    }
+
+    private var constrainedFooter: some View {
+        EditorMonitorFooterLayout(focused: monitorFocused) {
+            GeometryReader { area in
+                canvasBar(
+                    width: area.size.width,
+                    stacked: EditorCanvasBarMetrics.stacked(width: area.size.width, focused: monitorFocused)
+                )
+                .frame(minWidth: 0, maxWidth: .infinity)
+            }
+        }
+    }
+
     private func canvasBar(width: CGFloat, stacked: Bool) -> some View {
         let height = EditorCanvasBarMetrics.height
         return VStack(spacing: EditorCanvasBarMetrics.gap) {
@@ -521,24 +553,10 @@ extension EditorView {
                     }
                 }
             } else {
-                let inline = !stacked && !monitorFocused
-                // The regular transport fits without a scrolling container.
-                // Size its three groups in Layout so the preview and play
-                // button keep the same centre throughout a window zoom.
                 let controls = EditorMonitorBarLayout(width: width) {
-                    HStack(spacing: 6) {
-                        transportTime(compact: width < 438)
-                        if inline {
-                            EditorToolbarDivider()
-                            framingTools
-                        }
-                    }
+                    transportTime(compact: width < 438)
                     transportButtons
                     HStack(spacing: 6) {
-                        if inline {
-                            reviewTools(width: width)
-                            EditorToolbarDivider()
-                        }
                         EditorListeningLevel(playback: playbackController, compact: width < 390)
                         if monitorFocused { leaveScreeningButton }
                     }
@@ -801,7 +819,7 @@ extension EditorView {
             session: context.id, store: ObjectIdentifier(editorStore), media: ObjectIdentifier(mediaSession),
             playback: ObjectIdentifier(playbackController), cameraSync: isCameraSyncEditing && selectedInspector == .camera,
             deactivation: windowDeactivationRevision, height: panelHeight, layout: layout,
-            tracks: timelineTrackVisibility, history: ObjectIdentifier(history), resizing: isWorkspaceReflowing || isWindowResizing
+            tracks: timelineTrackVisibility, history: ObjectIdentifier(history), resizing: isResizingMonitor
         )
         return EditorTimelineCell(key: inputs) {
             EditorTimelineView(

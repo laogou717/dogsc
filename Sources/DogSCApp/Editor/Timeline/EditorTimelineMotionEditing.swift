@@ -373,7 +373,7 @@ extension EditorTimelineView {
             itemsAreOrdered: true
         )
         // Alt+单击快捷裁剪：切分运动片段（与主片段同一快捷逻辑），不进入拖拽。
-        if NSEvent.modifierFlags.contains(.option) {
+        if timelinePressModifiers.contains(.option) {
             switch zone {
             case let .move(id), let .resize(id, _):
                 let time = EditorTimelineMath.clampedTime(

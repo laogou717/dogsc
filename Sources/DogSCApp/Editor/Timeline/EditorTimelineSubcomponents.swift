@@ -3,60 +3,44 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// The ruler's ticks and labels as an Equatable value view: only a zoom,
-/// scroll or length change redraws it, never a clip drag.
-struct EditorRulerTicks: View, Equatable {
+/// The resting ruler and the temporary zoom surface use identical label
+/// metrics, ink and tick placement. Only the visible document range changes.
+struct EditorRulerTicks: TimelineLaneContent {
     let width: CGFloat
     let duration: TimeInterval
     let preparedRange: ClosedRange<CGFloat>
-    let scaleLayers: [EditorTimelineRulerScaleLayer]
-    let labelStep: TimeInterval?
 
-    var body: some View {
-        // The ruler is a small, viewport-bounded drawing. Rendering it in
-        // the current display pass avoids the blank asynchronous frame
-        // that used to appear while its size changed during zoom.
-        Canvas(opaque: false, rendersAsynchronously: false) { context, size in
-            let safeDuration = max(duration, 0.001)
-            for layer in scaleLayers where layer.opacity > 0.001 {
-                let ticks = EditorTimelineRulerPresentation.visibleTicks(
-                    majorStep: layer.majorStep,
-                    duration: duration,
-                    width: width,
-                    visibleRange: preparedRange,
-                    guardBand: 0
-                )
-                var majorPath = Path()
-                var minorPath = Path()
-                var layerContext = context
-                layerContext.opacity = layer.opacity
-                for tick in ticks {
-                    let rawX = width * CGFloat(tick.time / safeDuration) - preparedRange.lowerBound
-                    let x = min(max(rawX, 0), max(size.width - 0.5, 0)) + 0.5
-                    if tick.isMajor {
-                        majorPath.move(to: CGPoint(x: x, y: size.height - 10))
-                        majorPath.addLine(to: CGPoint(x: x, y: size.height - 2))
-                        if layer.majorStep == labelStep {
-                            let label = context.resolve(Text(Self.label(tick.time))
-                                .font(.appUI(size: 10.5, weight: .medium)).monospacedDigit()
-                                .foregroundStyle(EditorTheme.tertiaryText))
-                            let clearance = TimelinePlayheadGeometry.knobSize.width / 2 + 4
-                            var labelX = x + clearance
-                            let end = width - preparedRange.lowerBound
-                            if end - labelX < 80 {
-                                let measured = label.measure(in: CGSize(width: 120, height: size.height))
-                                labelX = min(labelX, end - clearance - measured.width)
-                            }
-                            context.draw(label, at: CGPoint(x: max(0, labelX), y: 9), anchor: .topLeading)
-                        }
-                    } else {
-                        minorPath.move(to: CGPoint(x: x, y: size.height - 6))
-                        minorPath.addLine(to: CGPoint(x: x, y: size.height - 2))
-                    }
+    @MainActor func draw(in view: TimelineDrawingView) {
+        draw(in: view, origin: -preparedRange.lowerBound, height: view.bounds.height, label: Self.label)
+    }
+
+    @MainActor func draw(in view: TimelineDrawingView, origin: CGFloat, height: CGFloat,
+                         label: (TimeInterval) -> String) {
+        let layers = EditorTimelineRulerPresentation.scaleLayers(duration: duration, width: width)
+        let step = layers.max { $0.opacity < $1.opacity }?.majorStep
+        let scale = width / max(duration, 0.001)
+        let clearance = TimelinePlayheadGeometry.knobSize.width / 2 + 4
+        guard let panel = view.panel else { return }
+        for level in layers where level.opacity > 0.001 {
+            let major = CGMutablePath(), minor = CGMutablePath()
+            let ticks = EditorTimelineRulerPresentation.visibleTicks(
+                majorStep: level.majorStep, duration: duration, width: width,
+                visibleRange: preparedRange, guardBand: 0)
+            for tick in ticks {
+                let x = origin + tick.time * scale
+                (tick.isMajor ? major : minor).addRect(
+                    CGRect(x: x, y: height - (tick.isMajor ? 10 : 6), width: 1, height: tick.isMajor ? 8 : 4))
+                guard tick.isMajor, level.majorStep == step else { continue }
+                let title = label(tick.time)
+                var start = x + clearance
+                if origin + width - start < 80 {
+                    let measured = view.labels.width(title, panel.time, panel.muted)
+                    start = min(start, origin + width - clearance - measured)
                 }
-                layerContext.stroke(majorPath, with: .color(EditorTheme.chrome(0.20)), lineWidth: 1)
-                layerContext.stroke(minorPath, with: .color(EditorTheme.chrome(0.09)), lineWidth: 1)
+                view.text(title, x: max(origin, start + 0.5), mid: 16, width: 90, font: panel.time, color: panel.muted)
             }
+            view.fill(major, panel.major, opacity: level.opacity)
+            view.fill(minor, panel.minor, opacity: level.opacity)
         }
     }
 

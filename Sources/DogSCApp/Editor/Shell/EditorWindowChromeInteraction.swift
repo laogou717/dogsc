@@ -57,9 +57,24 @@ enum EditorWindowZoomState {
 
     static func resize(_ window: NSWindow, to target: NSRect) {
         guard activeTargetFrame(for: window) == nil else { return }
+        guard window.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            window.setFrame(target, display: true)
+            return
+        }
+
+        // setFrame(... animate: true) enters a nested event loop. It can
+        // keep the window moving while starving the editor clock and input
+        // for the entire zoom. Animate the actual frame on the normal loop.
         targets.setObject(NSValue(rect: target), forKey: window)
-        defer { targets.removeObject(forKey: window) }
-        window.setFrame(target, display: true, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        NSAnimationContext.runAnimationGroup { animation in
+            animation.duration = 0.275
+            animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.42, 0.04, 0.34, 1)
+            window.animator().setFrame(target, display: true)
+        } completionHandler: { [weak window] in
+            MainActor.assumeIsolated {
+                if let window { targets.removeObject(forKey: window) }
+            }
+        }
     }
 }
 
@@ -111,8 +126,12 @@ enum EditorWindowTitlebarDoubleClickAction {
         }
 
         EditorWindowZoomState.resize(window, to: targetFrame)
-        let filled = isFrameFilled(window.frame, in: visible)
-        if AppPreferences.editorWindowPrefersFilled != filled { AppPreferences.editorWindowPrefersFilled = filled }
+        // Animated resizes persist the actual final frame in the window
+        // delegate. Reduced motion takes the direct path without a live resize.
+        if EditorWindowZoomState.activeTargetFrame(for: window) == nil {
+            let filled = isFrameFilled(window.frame, in: visible)
+            if AppPreferences.editorWindowPrefersFilled != filled { AppPreferences.editorWindowPrefersFilled = filled }
+        }
     }
 
     private static func defaultRestoredFrame(in visible: NSRect) -> NSRect {

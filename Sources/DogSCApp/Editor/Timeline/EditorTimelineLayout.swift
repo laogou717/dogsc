@@ -185,6 +185,7 @@ extension EditorTimelineView {
                 .accessibilityLabel("缩小时间线")
                 EditorSlider(value: zoomSliderPosition, range: 0...1, showsFloatingValue: false, livePosition: zoomControl.slider, onEditingChanged: { editing in
                     if editing { timelineZoomInputCoalescer.cancel() }
+                    (timelineScrollView?.documentView as? NativeTimelineDocument)?.setSliderEditing(editing)
                 })
                     .frame(width: layout.compactTimelineControls ? 64 : 96)
                     .help("向左显示更多内容，向右放大查看细节")
@@ -576,23 +577,15 @@ extension EditorTimelineView {
             documentWidth: width,
             visibleRange: visibleRange
         )
-        let scaleLayers = EditorTimelineRulerPresentation.scaleLayers(
-            duration: duration,
-            width: width
-        )
-        let labelStep = scaleLayers.max { $0.opacity < $1.opacity }?.majorStep
         let visibleTimeRange = EditorTimelineViewportPresentation.bufferedTimeRange(
             documentWidth: width,
             duration: duration,
             visibleRange: visibleRange
         )
         return ZStack(alignment: .topLeading) {
-            NativeTimelineRulerInput { event, point in
-                handleRulerPointer(event, at: TimelineAxis.mediaPoint(point), width: width, duration: duration)
-            }
-            .frame(width: TimelineAxis.documentWidth(width), height: timelineRulerHeight)
-            .frame(width: width)
-            .accessibilityHidden(true)
+            rulerInput(width: width, duration: duration, visibleRange: visibleTimeRange)
+                .frame(width: TimelineAxis.documentWidth(width), height: timelineRulerHeight)
+                .frame(width: width)
             EditorViewScope {
                 TimelineRulerSelection(bands: rulerSelection(), viewport: preparedRange,
                                        pointsPerSecond: width / max(duration, 0.001))
@@ -601,10 +594,8 @@ extension EditorTimelineView {
             // The ruler is a small, viewport-bounded drawing. Rendering it in
             // the current display pass avoids the blank asynchronous frame
             // that used to appear while its size changed during zoom.
-            EditorRulerTicks(
-                width: width, duration: duration, preparedRange: preparedRange,
-                scaleLayers: scaleLayers, labelStep: labelStep
-            )
+            TimelineLaneDrawing(content: EditorRulerTicks(
+                width: width, duration: duration, preparedRange: preparedRange))
             .equatable()
             .frame(width: max(preparedRange.upperBound - preparedRange.lowerBound, 1), height: timelineRulerHeight)
             .offset(x: preparedRange.lowerBound)
@@ -621,12 +612,6 @@ extension EditorTimelineView {
             }
         }
         .frame(width: width, height: timelineRulerHeight)
-        .overlay(alignment: .topLeading) {
-            ZStack(alignment: .topLeading) {
-                recordingMarkerRuler(width: width, duration: duration, visibleRange: visibleTimeRange)
-            }
-            .frame(width: width, height: timelineRulerHeight, alignment: .topLeading)
-        }
     }
 
     func clampedTimelineVisibleDocumentRange(width: CGFloat) -> ClosedRange<CGFloat> {
@@ -683,14 +668,12 @@ extension EditorTimelineView {
             documentWidth: width,
             visibleRange: next
         )
-        // Native scrolling moves already-rendered document layers smoothly.
-        // The buffered viewport already owns enough labels, clips and waveform
-        // on both sides. Publishing SwiftUI state every 40 points only creates
-        // a periodic hitch during play/pause searching, so advance presentation
-        // state solely when that prepared viewport bucket changes.
-        if currentBucket != nextBucket {
-            timelineVisibleDocumentRange = next
-        }
+        // The native clip view can move within the existing buffer for free.
+        // Beyond it, defer rebuilding interactive rows until scrolling stops.
+        guard currentBucket != nextBucket else { return }
+        if let document = scrollView.documentView as? NativeTimelineDocument,
+           document.projectPan(from: timelineVisibleDocumentRange, to: visible) { return }
+        timelineVisibleDocumentRange = next
     }
 
     func removeTimelineBoundsObservation() {

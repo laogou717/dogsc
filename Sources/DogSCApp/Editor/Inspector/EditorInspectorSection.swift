@@ -6,15 +6,17 @@ struct EditorInspectorSection<Content: View>: View {
     let title: String
     let icon: AppLineIcon.Kind?
     let detail: String?
+    let collapsedDetail: String?
     let showsTitle: Bool
     let content: Content
     @State private var expanded = true
 
     init(_ title: String, icon: AppLineIcon.Kind? = nil, detail: String? = nil,
-         showsTitle: Bool = true, @ViewBuilder content: () -> Content) {
+         collapsedDetail: String? = nil, showsTitle: Bool = true, @ViewBuilder content: () -> Content) {
         self.title = title
         self.icon = icon
         self.detail = detail
+        self.collapsedDetail = collapsedDetail
         self.showsTitle = showsTitle
         self.content = content()
     }
@@ -33,8 +35,8 @@ struct EditorInspectorSection<Content: View>: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .layoutPriority(1)
                             Spacer(minLength: 0)
-                            if let detail {
-                                Text(detail)
+                            if let summary = expanded ? detail : collapsedDetail ?? detail {
+                                Text(summary)
                                     .font(.appUI(size: 11, weight: .medium))
                                     .foregroundStyle(EditorTheme.secondaryText)
                                     .lineLimit(1)

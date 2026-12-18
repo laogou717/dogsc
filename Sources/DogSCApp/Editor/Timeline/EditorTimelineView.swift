@@ -790,6 +790,12 @@ struct EditorTimelineView: View {
         var local: Any?
         var global: Any?
         var pressID: UInt64 = 0
+        var modifiers: NSEvent.ModifierFlags?
+    }
+    /// The mouse event owns selection, even when the user releases a key
+    /// before SwiftUI delivers the gesture. Live snapping still reads live keys.
+    var timelinePressModifiers: NSEvent.ModifierFlags {
+        dragMonitors.modifiers ?? NSEvent.modifierFlags
     }
     @State var dragMonitors = DragMonitors()
     var primaryPointerSession: PrimarySegmentPointerSession? {
@@ -1047,7 +1053,8 @@ struct EditorTimelineView: View {
     /// reveal themselves only when the playhead is outside their authored
     /// interval, so an intentional frame inside the clip is never disturbed.
     func activateTimelineSelection(_ selection: EditorSelection,
-                                   extendingWith modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags) {
+                                   extendingWith flags: NSEvent.ModifierFlags? = nil) {
+        let modifiers = flags ?? timelinePressModifiers
         // A pending mouse-up can outlive the clip hit on mouse-down.
         guard EditorTimelineSelectionPresentation.reconcilingSelection(
             selection, in: editorStore.project.timeline
@@ -1127,7 +1134,7 @@ struct EditorTimelineView: View {
         }
         // Selecting something outside the group (e.g. on the canvas)
         // ends the group selection.
-        let modifiers = NSEvent.modifierFlags
+        let modifiers = timelinePressModifiers
         if !multiSelection.isEmpty, !marqueeModel.isActive,
            !modifiers.contains(.shift), !modifiers.contains(.command) {
             let kept: Bool = switch selection {
@@ -1146,11 +1153,15 @@ struct EditorTimelineView: View {
         }
     }
 
+    private var holdsTimelineLayout: Bool {
+        isLayoutTransitioning || (timelineScrollView?.documentView as? NativeTimelineDocument)?.isZoomingWindow == true
+    }
+
     /// Resolve the timeline's media width only inside consumers that lay out
     /// clips. Keeping this inside the document avoids invalidating unrelated
     /// track labels or the surrounding vertical scroll layout on zoom.
     private func mediaWidth(for viewportWidth: CGFloat, canvas: Bool = false) -> CGFloat {
-        if isLayoutTransitioning && timelineContentWidth > 1 { return timelineContentWidth }
+        if holdsTimelineLayout && timelineContentWidth > 1 { return timelineContentWidth }
         // The AppKit scroll view already tracks live zoom. Rebuilding it
         // on release would force a second, window-wide layout. Its hosted
         // content observes only the committed zoom for hit-testing.
@@ -1158,7 +1169,7 @@ struct EditorTimelineView: View {
     }
 
     func reconcileViewport(_ viewportWidth: CGFloat) {
-        guard !isLayoutTransitioning else { return }
+        guard !holdsTimelineLayout else { return }
         let next = mediaWidth(for: viewportWidth)
         if abs(timelineContentWidth - next) > 0.5 { timelineContentWidth = next }
     }
@@ -1172,7 +1183,7 @@ struct EditorTimelineView: View {
             EditorFadingHairline(opacity: 0.08)
                 .frame(height: timelineDividerHeight, alignment: .center)
             GeometryReader { geometry in
-                let viewportWidth = isLayoutTransitioning && timelineContentWidth > 1
+                let viewportWidth = holdsTimelineLayout && timelineContentWidth > 1
                     ? TimelineAxis.documentWidth(timelineContentWidth / CGFloat(max(1, timelineZoom)))
                     : max(geometry.size.width - presentedLabelWidth, 1)
                 ScrollView(.vertical, showsIndicators: true) {
@@ -1186,6 +1197,8 @@ struct EditorTimelineView: View {
                         duration: duration,
                         documentHeight: timelineDocumentHeight,
                         onZoomEvent: handleTimelineZoomEvent,
+                        onWindowZoom: beginWindowZoom,
+                        onPan: beginTimelinePan,
                         onResolve: { resolved in
                             guard timelineScrollView !== resolved else { return }
                             timelineScrollView = resolved
@@ -1255,7 +1268,7 @@ struct EditorTimelineView: View {
                 }
                 .onAppear { reconcileViewport(viewportWidth) }
                 .onChange(of: viewportWidth) { _, newWidth in
-                    guard !isLayoutTransitioning else { return }
+                    guard !holdsTimelineLayout else { return }
                     (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection()
                     reconcileViewport(newWidth)
                 }
@@ -1264,7 +1277,9 @@ struct EditorTimelineView: View {
                     (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection()
                 }
                 .onChange(of: isLayoutTransitioning) { _, transitioning in
-                    updateResizePresentation(transitioning: transitioning, width: viewportWidth)
+                    guard !transitioning else { return }
+                    (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection()
+                    reconcileViewport(viewportWidth)
                 }
             }
             .frame(height: timelineViewportHeight)
@@ -1428,6 +1443,7 @@ struct EditorTimelineView: View {
             persistTimelineZoomImmediately()
         }
         .onChange(of: windowDeactivationRevision) { _, _ in
+            (timelineScrollView?.documentView as? NativeTimelineDocument)?.setSliderEditing(false)
             // EDT-015/016: store-owned drafts were already cancelled at this
             // boundary, but the timeline's own drag and sync states were not.
             // End them together so no marker remains focused and no segment

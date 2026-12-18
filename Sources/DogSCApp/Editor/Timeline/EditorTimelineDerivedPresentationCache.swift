@@ -104,9 +104,31 @@ final class EditorTimelineDerivedPresentationCache {
     struct LaneSummary {
         let counts: [TimelinePostLane: Int]
         let visualLayers: [Int]
+        let titleLayers: [Int]
+        let pictureLayers: [Int]
+
+        func layers(showTitles: Bool, showPictures: Bool) -> [Int] {
+            switch (showTitles, showPictures) {
+            case (true, true): visualLayers
+            case (true, false): titleLayers
+            case (false, true): pictureLayers
+            case (false, false): []
+            }
+        }
+
         let audioLanes: [Int]
         let audibleLanes: Set<Int>
         let contents: [TimelineLane: Set<EditorTimelineHue>]
+
+        func rows(forLayer index: Int) -> [TimelineLane] {
+            guard contents[.titles(index)] != nil else { return [.layer(index)] }
+            return contents[.layer(index)] == nil ? [.titles(index)] : [.titles(index), .layer(index)]
+        }
+
+        func destinationRow(layer: Int, title: Bool) -> TimelineLane {
+            let desired: TimelineLane = title ? .titles(layer) : .layer(layer)
+            return contents[desired] != nil ? desired : rows(forLayer: layer)[0]
+        }
     }
     private var cachedLaneSummary: LaneSummary?
 
@@ -118,6 +140,10 @@ final class EditorTimelineDerivedPresentationCache {
         if raw == hiddenLanesRaw { return hiddenLanes }
         hiddenLanesRaw = raw
         hiddenLanes = Set(raw.split(separator: ",").map(String.init))
+        if hiddenLanes.remove(TimelinePostLane.layers.rawValue) != nil {
+            hiddenLanes.insert(TimelinePostLane.layers.visibilityKey)
+            hiddenLanes.insert(TimelinePostLane.titles.visibilityKey)
+        }
         return hiddenLanes
     }
 
@@ -149,13 +175,15 @@ final class EditorTimelineDerivedPresentationCache {
         var contents = [TimelineLane: Set<EditorTimelineHue>]()
         for clip in clips {
             let lane = clip.lane
-            counts[lane.group, default: 0] += 1
+            counts[lane.visibilityGroup, default: 0] += 1
             contents[lane, default: []].insert(clip.hue)
             if case let .audio(index) = lane, !clip.isMuted { audible.insert(index) }
         }
-        let visual = contents.keys.compactMap { if case let .layer(i) = $0 { i } else { nil } }
+        let visual = Set(contents.keys.compactMap(\.visualLayer)).sorted(by: >)
         let audio = contents.keys.compactMap { if case let .audio(i) = $0 { i } else { nil } }
-        let summary = LaneSummary(counts: counts, visualLayers: visual.sorted(by: >),
+        let summary = LaneSummary(counts: counts, visualLayers: visual,
+                                  titleLayers: visual.filter { contents[.titles($0)] != nil },
+                                  pictureLayers: visual.filter { contents[.layer($0)] != nil },
                                   audioLanes: audio.sorted(), audibleLanes: audible, contents: contents)
         cachedLaneSummary = summary
         return summary

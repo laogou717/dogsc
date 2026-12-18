@@ -9,14 +9,16 @@ struct SettingsPageLead: View {
 
     var body: some View {
         Text(appLocalized(text))
-            .font(.appUI(size: 13))
+            .padding(.top, 10)
+            .font(.appUI(size: 12.5))
             .foregroundStyle(EditorTheme.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// A run of rows with an optional quiet heading.
+/// Detail pages share the overview surface and its 23-point margins.
+/// Separate groups, not every setting, so labels and controls line up.
 struct SettingsGroup<Content: View>: View {
     var header: String?
     var icon: AppLineIcon.Kind?
@@ -29,27 +31,27 @@ struct SettingsGroup<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 5) {
             if let header {
                 HStack(spacing: 7) {
                     if let icon { AppLineIcon(kind: icon, size: 17) }
                     Text(appLocalized(header))
                 }
                 .font(.appUI(size: 14, weight: .semibold))
-                .foregroundStyle(EditorTheme.bodyText)
-                .padding(.leading, 2)
+                .foregroundStyle(EditorTheme.primaryText)
+                .frame(minHeight: 24)
                 .accessibilityAddTraits(.isHeader)
             }
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
             VStack(alignment: .leading, spacing: 0) {
                 content()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 18)
-            .background(EditorTheme.panelRaised, in: shape)
-            .overlay { shape.strokeBorder(EditorTheme.chrome(0.08), lineWidth: 1).allowsHitTesting(false) }
         }
-        .padding(.top, 22)
+        .padding(.top, header == nil ? 5 : 14)
+        .padding(.bottom, 6)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(EditorTheme.chrome(0.10)).frame(height: 0.5).allowsHitTesting(false)
+        }
     }
 }
 
@@ -96,17 +98,15 @@ struct SettingsLineLayout: Layout {
 
 extension View {
     func settingsLineStyle(last: Bool) -> some View {
-        padding(.vertical, 12)
-            .frame(minHeight: 56)
-            .overlay(alignment: .bottom) {
-                if !last { Rectangle().fill(EditorTheme.chrome(0.075)).frame(height: 1) }
-            }
+        padding(.top, 9)
+            .padding(.bottom, last ? 8 : 9)
+            .frame(minHeight: 48)
             .accessibilityElement(children: .contain)
     }
 }
 
 /// One setting: its name (and a quiet second line) on the left, the control
-/// on the right, a hairline beneath unless it closes its group.
+/// on the right, stacked once the control would crowd its label.
 struct SettingsRow<Control: View>: View {
     let title: String
     var detail: String? = nil
@@ -125,11 +125,11 @@ struct SettingsRow<Control: View>: View {
         SettingsLineLayout {
             VStack(alignment: .leading, spacing: 4) {
                 Text(appLocalized(title))
-                    .font(.appUI(size: 14, weight: .medium))
-                    .foregroundStyle(EditorTheme.primaryText)
+                    .font(.appUI(size: 13, weight: .semibold))
+                    .foregroundStyle(EditorTheme.bodyText)
                 if let detail, !detail.isEmpty {
                     Text(appLocalized(detail))
-                        .font(.appUI(size: 12.5))
+                        .font(.appUI(size: 12))
                         .lineSpacing(2)
                         .foregroundStyle(EditorTheme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)

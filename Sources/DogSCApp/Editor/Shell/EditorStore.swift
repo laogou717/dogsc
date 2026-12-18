@@ -72,6 +72,9 @@ final class EditorStore {
     /// which owns playback time, media duration and project file import.
     var mediaRevealID: UUID?
     let mediaSelection = EditorMediaSelection()
+    // Page changes belong to this window. Persist on departure so the
+    // preferences of unrelated panels are not refreshed on every click.
+    var libraryPage = EditorLibraryPanel.lastPage()
     /// Ephemeral feedback belongs to this editor, never the saved project.
     let agentTimelineActivity = AgentTimelineActivity()
     /// Explicit reveals (library, inspector, paste) open the relevant

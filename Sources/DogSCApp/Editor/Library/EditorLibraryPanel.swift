@@ -45,18 +45,29 @@ struct EditorLibraryPanel: View, Equatable {
     }
 
     static let pageKey = "editor.libraryPanel.page"
-    static func remember(_ page: Page) { UserDefaults.standard.set(page.rawValue, forKey: pageKey) }
+    static func lastPage(in defaults: UserDefaults = .standard) -> Page {
+        let raw = defaults.string(forKey: pageKey) ?? ""
+        // Older projects used 文本 for the subtitle editor.
+        return raw == "文本" ? .subtitles : Page(rawValue: raw) ?? .media
+    }
+
+    static func remember(_ page: Page, in defaults: UserDefaults = .standard) {
+        guard defaults.string(forKey: pageKey) != page.rawValue else { return }
+        defaults.set(page.rawValue, forKey: pageKey)
+    }
 
     let editorStore: EditorStore
     var mediaSession: EditorMediaSession?
     var restingClock: EditorPlaybackRestingClock?
     let command: (EditorShelfCommand) -> Void
     let onCollapse: () -> Void
-    @AppStorage(EditorLibraryPanel.pageKey) private var pageRaw = Page.media.rawValue
     @State private var isDropTargeted = false
     @State private var openFolderID: UUID?
     @State private var searching = false
-    @State private var visitedPages: Set<Page> = []
+    // An already visible page does not need a second layout to record
+    // its first visit. Consult the set next time the selection changes.
+    private final class Visits { var pages: Set<Page> = [] }
+    @State private var visits = Visits()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
 
@@ -67,15 +78,12 @@ struct EditorLibraryPanel: View, Equatable {
         return MediaThumbnailCache.motionSize(canvas: project.canvas, source: source)
     }
 
-    private var page: Page {
-        // "文本" was this page's earlier stored name.
-        pageRaw == "文本" ? .subtitles : Page(rawValue: pageRaw) ?? .media
-    }
+    private var page: Page { editorStore.libraryPage }
 
     var body: some View {
         HStack(spacing: 0) {
             EditorLibraryRail(selected: page) { item in
-                if item == page { onCollapse() } else { pageRaw = item.rawValue }
+                if item == page { onCollapse() } else { editorStore.libraryPage = item }
             }
             Rectangle().fill(EditorTheme.hairline).frame(width: 1)
             pageContent
@@ -115,7 +123,7 @@ struct EditorLibraryPanel: View, Equatable {
                 }
                 pageLayer(.subtitles) {
                     ScrollView {
-                        EditorTextLibrary(editorStore: editorStore) { pageRaw = Page.ai.rawValue }.padding(12)
+                        EditorTextLibrary(editorStore: editorStore) { editorStore.libraryPage = .ai }.padding(12)
                     }
                     .scrollIndicators(.never)
                 }
@@ -177,17 +185,18 @@ struct EditorLibraryPanel: View, Equatable {
         // Only the page inside it is lazy. Never animate the grid or scroll layout.
         return Color.clear
             .overlay(alignment: .topLeading) {
-                if active || visitedPages.contains(item) {
+                if active || visits.pages.contains(item) {
                     content()
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .environment(\.libraryPageActive, active)
                         .transition(.identity)
-                        .onAppear { visitedPages.insert(item) }
+                        .onAppear { visits.pages.insert(item) }
                 }
             }
+            .geometryGroup()
             .animation(reduceMotion ? nil : AppPageMotion.animation) { layer in
-                layer.modifier(AppPageMotion(visibility: active ? 1 : 0,
-                                                 shift: active || reduceMotion ? 0 : shift))
+                layer.offset(x: active || reduceMotion ? 0 : shift)
+                    .opacity(active ? 1 : 0)
             }
             .allowsHitTesting(active)
             .accessibilityHidden(!active)
@@ -254,7 +263,7 @@ struct EditorLibraryPanel: View, Equatable {
 
     private func importIntoBin(_ urls: [URL], destination: UUID?) {
         let assets = editorStore.importMediaAssets(urls, into: destination)
-        pageRaw = Page.media.rawValue
+        editorStore.libraryPage = .media
         if let asset = assets.first {
             UserDefaults.standard.set("project", forKey: "editor.mediaLibrary.scope")
             if let filter = UserDefaults.standard.string(forKey: "editor.mediaLibrary.filter"),
@@ -1539,7 +1548,11 @@ private struct MediaPreview: View {
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .clipped()
                 } else if asset.kind == .audio {
-                    WaveformBars(samples: waveform.isEmpty ? (MediaThumbnailCache.shared.cachedWaveform(for: asset) ?? []) : waveform).padding(.horizontal, 8).padding(.vertical, 10)
+                    WaveformBars(
+                        samples: waveform.isEmpty ? (MediaThumbnailCache.shared.cachedWaveform(for: asset) ?? []) : waveform,
+                        ink: EditorTheme.accent.opacity(0.76)
+                    )
+                    .padding(.horizontal, 9).padding(.vertical, 12)
                 }
                 if asset.kind == .video, let skim, isHovered {
                     Rectangle().fill(.white).frame(width: 1.5)
@@ -1589,7 +1602,7 @@ private struct MediaPreview: View {
 
     private var background: some View {
         switch asset.kind {
-        case .audio: AnyView(EditorTheme.chrome(0.08))
+        case .audio: AnyView(EditorTheme.selectionWash)
         case .animation: AnyView(EditorTheme.chrome(0.06))
         default: AnyView(EditorTheme.chrome(0.08))
         }
@@ -1625,16 +1638,41 @@ private struct MediaPreview: View {
 struct WaveformBars: View {
     let samples: [Double]
     var ink: Color = .white.opacity(0.85)
+
     var body: some View {
-        Canvas { context, size in
-            guard !samples.isEmpty else { return }
-            let step = size.width / CGFloat(samples.count)
-            for (index, value) in samples.enumerated() {
-                let height = max(size.height * CGFloat(min(max(value, 0), 1)), 1.5)
-                let rect = CGRect(x: CGFloat(index) * step + step * 0.2, y: (size.height - height) / 2,
-                                  width: max(step * 0.6, 1), height: height)
-                context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(ink))
+        Bars(samples: samples).fill(ink).accessibilityHidden(true)
+    }
+
+    // Keep transients when fitting an entire song in a small tile. The
+    // monitor, drag preview and shelf all use the same underlying samples.
+    nonisolated static func peaks(_ values: [Double], columns: Int) -> [Double] {
+        guard columns > 0, !values.isEmpty else { return [] }
+        guard columns < values.count else { return values }
+        return (0..<columns).map { index in
+            let lo = index * values.count / columns
+            let hi = (index + 1) * values.count / columns
+            return values[lo..<hi].max() ?? 0
+        }
+    }
+
+    private struct Bars: Shape {
+        let samples: [Double]
+
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            guard !samples.isEmpty, rect.width.isFinite, rect.width > 0, rect.height > 0 else { return path }
+            let values = WaveformBars.peaks(samples, columns: max(1, Int(rect.width / 3)))
+            let step = rect.width / CGFloat(values.count)
+            let bar = min(step * 0.62, 2.5)
+            let gain = EditorTimelineWaveformPresentation.displayAmplitudeGain(samples: samples)
+            for (index, value) in values.enumerated() {
+                let level = value.isFinite ? min(max(value * gain, 0), 1) : 0
+                let height = max(1, rect.height * level)
+                let box = CGRect(x: rect.minX + (CGFloat(index) + 0.5) * step - bar / 2,
+                                 y: rect.midY - height / 2, width: bar, height: height)
+                path.addRoundedRect(in: box, cornerSize: CGSize(width: bar / 2, height: bar / 2))
             }
+            return path
         }
     }
 }
@@ -1877,7 +1915,11 @@ actor MediaThumbnailCache {
         if let cached = metadataLock.withLock({ $0.waveforms[url.path] }), cached.version == version {
             return cached.samples
         }
-        let samples = (try? await MediaAnalyzer.waveform(url, sampleCount: 48)) ?? []
+        // Reuse any active timeline read. Keep only a small envelope in
+        // the library so scrolling through a large bin stays inexpensive.
+        guard !Task.isCancelled, let input = EditorMediaInput(url),
+              let data = await TimelineAudioWaveformCache.shared.waveform(for: input) else { return [] }
+        let samples = WaveformBars.peaks(data.samples, columns: 200)
         if !Task.isCancelled { metadataLock.withLock { $0.waveforms[url.path] = (version, samples) } }
         return samples
     }

@@ -40,8 +40,15 @@ struct AppLineIcon: View {
         switch kind {
         case .moon, .sun: size * 1.76 / 20
         case .arrowUpRight: size * 2 / 20
-        case .sliders, .settings: size * 1.65 / 20
+        case .sliders, .settings: max(min(1.18, size * 0.119), size * 1.72 / 20)
         default: Self.strokeWidth(for: size)
+        }
+    }
+
+    private var faceOpacity: Double {
+        switch kind {
+        case .settings, .sliders: 0.155
+        default: 0.18
         }
     }
 
@@ -60,7 +67,7 @@ struct AppLineIcon: View {
             if isSolid {
                 Drawing(kind: kind, layer: .outline).fill()
             } else {
-                Drawing(kind: kind, layer: .face).fill(.foreground.opacity(0.18))
+                Drawing(kind: kind, layer: .face).fill(.foreground.opacity(faceOpacity))
                 Drawing(kind: kind, layer: .accent).fill()
                 Drawing(kind: kind, layer: .outline)
                     .stroke(style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
@@ -73,6 +80,9 @@ struct AppLineIcon: View {
     enum Layer { case outline, face, accent }
 
     private struct Drawing: Shape {
+        private static let knobs: [(CGFloat, CGFloat)] = [(7, 4.1), (13, 10), (7, 15.9)]
+        private static let knobRadius: CGFloat = 2.05
+
         let kind: Kind
         var layer: Layer = .outline
 
@@ -260,10 +270,10 @@ struct AppLineIcon: View {
 
             // MARK: App and settings
             case .settings, .sliders:
-                for (x, y): (CGFloat, CGFloat) in [(6.5, 3.8), (13.5, 10), (6.5, 16.2)] {
-                    line([(1.65, y), (x - 2.25, y)])
-                    line([(x + 2.25, y), (18.35, y)])
-                    circle(x, y, 2.1)
+                for (x, y) in Self.knobs {
+                    line([(1.65, y), (x - 2.2, y)])
+                    line([(x + 2.2, y), (18.35, y)])
+                    circle(x, y, Self.knobRadius)
                 }
             case .shield:
                 p.move(to: pt(10, 3)); p.addLine(to: pt(16, 5.5)); p.addLine(to: pt(16, 10))
@@ -528,6 +538,10 @@ struct AppLineIcon: View {
             }
             let face = layer == .face
             switch kind {
+            case .settings, .sliders:
+                if face {
+                    for (x, y) in knobs { circle(x, y, knobRadius) }
+                }
             case .magnet:
                 if face {
                     p.move(to: pt(3.5, 7)); p.addLine(to: pt(8.5, 7)); p.addLine(to: pt(8.5, 10.5))

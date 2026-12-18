@@ -14,7 +14,6 @@ struct AppSettingsAIPage: View {
     private static let cliProviders: [AgentChatModel.Provider] = [.codex, .claude, .gemini]
 
     var body: some View {
-        SettingsPageLead(text: "选择剪辑助手，管理登录和连接")
         SettingsGroup {
             SettingsRow("默认 AI", detail: "对话里也可以随时切换", last: chat.provider == nil) {
                 SettingsMenu(chat.provider?.title ?? appLocalized("未选择")) {

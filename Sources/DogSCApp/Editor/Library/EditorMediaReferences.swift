@@ -1,6 +1,39 @@
 import AVFoundation
 import RecorderCore
 
+/// The bin, clip list and timeline should refer to the same take by the same
+/// name. Build the index once for a batch, never while drawing individual cells.
+@MainActor
+struct EditorClipNames {
+    private let names: [String: String]
+
+    init(_ assets: [MediaAsset]) {
+        names = Dictionary(assets.lazy.map { ($0.path, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func video(_ clip: VideoClip, in project: RecorderProject) -> String {
+        if clip.isFreezeFrame { return appLocalized("定格") }
+        if let recording = clip.recordingSourceID { return RecordingSourcePresentation.name(recording, in: project) }
+        return names[clip.sourcePath] ?? filename(clip.sourcePath)
+    }
+
+    func audio(_ clip: AudioClip) -> String {
+        if let origin = clip.videoOrigin { return appLocalized(origin.microphone ? "麦克风" : "视频原声") }
+        if let name = names[clip.sourcePath] { return name }
+        let name = filename(clip.sourcePath)
+        if !name.isEmpty && UUID(uuidString: name) == nil { return name }
+        return appLocalized(clip.kind == .music ? "音乐" : "音效")
+    }
+
+    func image(_ path: String, fallback: @autoclosure () -> String? = nil) -> String {
+        names[path] ?? fallback() ?? filename(path)
+    }
+
+    private func filename(_ path: String) -> String {
+        path.isEmpty ? "" : URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+    }
+}
+
 extension RecorderProject {
     /// Earlier recording imports cloned the source bin alongside the recording.
     /// Only set aside old, unfiled copies whose import no longer has a recording.

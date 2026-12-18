@@ -37,34 +37,32 @@ struct EditorClipShelf: View {
         }
     }
 
-    private func name(_ path: String) -> String {
-        URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
-    }
-
     private var entries: [Entry] {
         let t = store.project.timeline
         var clips = [Entry]()
         switch page {
         case .layers:
+            let names = EditorClipNames(t.mediaAssets)
             for clip in t.stickerClips {
                 clips.append(Entry(.sticker(clip.id), clip.titleCard == nil ? .image : .text,
-                                   clip.titleCard?.text ?? name(clip.relativePath), clip.timing))
+                                   clip.titleCard?.text ?? names.image(clip.relativePath), clip.timing))
             }
+            let motions = HTMLMotionEditing.DisplayNames(assets: t.mediaAssets)
             for clip in t.animationClips {
-                clips.append(Entry(.animation(clip.id), .sparkle, name(clip.sourcePath), clip.timing))
+                clips.append(Entry(.animation(clip.id), .sparkle, motions.name(for: clip.sourcePath), clip.timing))
             }
             for clip in t.mosaicClips {
                 let spot = clip.style == .spotlight
                 clips.append(Entry(.mosaic(clip.id), spot ? .spotlight : .regionBlur, appLocalized(spot ? "突出" : "柔化"), clip.timing))
             }
             for clip in t.videoClips {
-                clips.append(Entry(.videoClip(clip.id), .film, name(clip.sourcePath), clip.timing))
+                clips.append(Entry(.videoClip(clip.id), .film, names.video(clip, in: store.project), clip.timing))
             }
         case .sound:
-            let names = Dictionary(t.mediaAssets.map { ($0.path, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+            let names = EditorClipNames(t.mediaAssets)
             for clip in t.audioClips {
                 clips.append(Entry(.audioClip(clip.id), clip.isMuted ? .speakerOff : .waveform,
-                                   names[clip.sourcePath] ?? name(clip.sourcePath), clip.timing))
+                                   names.audio(clip), clip.timing))
             }
         case .movement:
             for clip in t.zoomClips {
@@ -151,7 +149,11 @@ struct EditorClipShelf: View {
             HStack(spacing: 9) {
                 AppLineIcon(kind: icon, size: 16).foregroundStyle(EditorTheme.bodyText)
                 Text(appLocalized(title)).font(EditorTypography.controlLabel).lineLimit(1)
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
+                if case .inspect = action {
+                    AppLineIcon(kind: .chevron, size: 12).foregroundStyle(EditorTheme.secondaryText)
+                        .accessibilityHidden(true)
+                }
             }
             .padding(.horizontal, 10).frame(height: 34)
             .foregroundStyle(EditorTheme.primaryText)

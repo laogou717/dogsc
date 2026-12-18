@@ -7,6 +7,8 @@ struct EditorLibraryRail: View {
     static let width: CGFloat = 60
     var selected: Page?
     let onOpen: (Page) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
     @Namespace private var motion
     @State private var hovered: Page?
 
@@ -19,12 +21,12 @@ struct EditorLibraryRail: View {
             ScrollView(.vertical) {
                 VStack(spacing: interval) {
                     ForEach(Page.allCases) { page in
-                        item(page, compact: compact, showsLabel: cell >= 39)
+                        item(page, compact: compact, showsLabel: cell >= (compact ? 35 : 39))
                             .frame(width: Self.width, height: cell)
                     }
                 }
                 .padding(.vertical, 9)
-                .animation(SpringMotion.standard, value: selected)
+                .animation(reduceMotion ? nil : SpringMotion.standard, value: selected)
             }
             .scrollIndicators(.never)
             .scrollBounceBehavior(.basedOnSize)
@@ -38,23 +40,23 @@ struct EditorLibraryRail: View {
         let hot = hovered == page
         return Button { onOpen(page) } label: {
             VStack(spacing: compact ? 2 : 4) {
-                EditorShelfSymbol(shelf: page, amount: active ? 1 : (hot ? 0.55 : 0))
+                EditorShelfSymbol(shelf: page, amount: active ? 1 : 0)
                     .stroke(style: StrokeStyle(lineWidth: active ? 1.8 : 1.55, lineCap: .round, lineJoin: .round))
                     .frame(width: compact ? 18 : 21, height: compact ? 18 : 21)
-                    .animation(SpringMotion.snappy, value: hot)
+                    .animation(reduceMotion ? nil : SpringMotion.snappy, value: active)
                 if showsLabel {
                     Text(page.title)
                         .font(.appUI(size: 10.5, weight: active ? .semibold : .medium))
                         .minimumScaleFactor(0.78).lineLimit(1)
                 }
             }
-            .foregroundStyle(active ? EditorTheme.focus : (hot ? EditorTheme.primaryText : EditorTheme.bodyText))
+            .foregroundStyle(active ? EditorTheme.focus : EditorTheme.bodyText)
             .frame(width: 46)
             .frame(maxHeight: .infinity)
             .background {
                 if active {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(EditorTheme.selectionWash)
+                        .fill(EditorTheme.focus.opacity(scheme == .dark ? 0.123 : 0.081))
                         .matchedGeometryEffect(id: "item", in: motion)
                 } else if hot {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)

@@ -153,7 +153,7 @@ extension EditorTimelineView {
     /// Keep the body hit for a click, but use the displayed handle on drag.
     func effectDragTarget(hit: ZoomTrackHitZone, grip: ZoomTrackHitZone?,
                           selection: (UUID) -> EditorSelection) -> ZoomTrackHitZone {
-        guard let grip, !NSEvent.modifierFlags.contains(.option) else { return hit }
+        guard let grip, !timelinePressModifiers.contains(.option) else { return hit }
         switch hit {
         case .empty: break
         case let .move(id), let .resize(id, _): effectGripClickTarget = selection(id)

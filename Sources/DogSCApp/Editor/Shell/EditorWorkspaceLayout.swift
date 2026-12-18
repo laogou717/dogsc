@@ -16,7 +16,10 @@ struct EditorWorkspaceLayout: Equatable {
     let iconOnlyTimelineControls: Bool
 
     init(size: CGSize, screenSize: CGSize? = nil) {
-        let windowPressure = max((1440 - size.width) / 360, (820 - size.height) / 220)
+        // A full-size toolbar already fits at 1320 pt. Keep the same row
+        // metrics up to that breakpoint so a window zoom or an edge drag
+        // stays a horizontal timeline resize on regular desktops.
+        let windowPressure = max((1320 - size.width) / 240, (820 - size.height) / 220)
         let screenPressure = screenSize.map {
             max((2048 - $0.width) / 640, (1200 - $0.height) / 260)
         } ?? 0
@@ -35,13 +38,24 @@ struct EditorWorkspaceLayout: Equatable {
         regular + (compact - regular) * compression
     }
 
+    /// Reserve room for a picture above the two-row transport and for
+    /// all six shelf labels. A tall timeline saved on a large display is
+    /// limited only in this window, never written back on a resize.
+    func maximumTimelineHeight(availableHeight: CGFloat) -> CGFloat {
+        // At the minimum window height, leave enough room to see the
+        // primary filmstrip below titles, overlays and subtitles as well.
+        max(150, availableHeight - 338, min(302, availableHeight - 252))
+    }
+
     func timelineHeight(preferred: CGFloat?, availableHeight: CGFloat) -> CGFloat {
         let surrounding = timelineGap + outerInset
         let budget = max(availableHeight - value(regular: 320, compact: 260) - surrounding, 170)
         // Compact tracks must not displace the whole monitor/inspector when
         // several lanes are visible. The existing desktop budget is untouched.
-        let compactBudget = max(min(budget, availableHeight * 0.44), 170)
-        return min((preferred ?? value(regular: 300, compact: 228)).rounded(.up),
+        let maximum = maximumTimelineHeight(availableHeight: availableHeight)
+        let compactBudget = max(min(budget, availableHeight * 0.44), min(maximum, 302))
+        return min(maximum,
+                   (preferred ?? value(regular: 300, compact: 228)).rounded(.up),
                    value(regular: budget, compact: compactBudget))
     }
 }

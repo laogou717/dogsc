@@ -15,30 +15,35 @@ struct SettingsOverview: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            AppKeyboardFocusScrollView {
-                VStack(spacing: 15) {
-                    identity
-                    rule
-                    row("倒计时") {
-                        CountdownChoice(optionMinWidth: 71)
+            GeometryReader { viewport in
+                let compact = viewport.size.height < 274
+                let spacing = compact ? min(12, max(7, (viewport.size.height - 176) / 6))
+                                      : min(15, max(8, (viewport.size.height - 239) / 6))
+                AppKeyboardFocusScrollView {
+                    VStack(spacing: spacing) {
+                        identity(compact: compact)
+                        rule
+                        row("倒计时") {
+                            CountdownChoice(optionMinWidth: 71)
+                        }
+                        row("预览画质", detail: "只影响预览，导出画质不变。", compact: compact) {
+                            AppSegmentedChoice(options: [.low, .full], selection: $previewResolution,
+                                               label: { $0.label }, optionMinWidth: 81)
+                        }
+                        row("录完直接进入剪辑台") { EditorToggle(isOn: $opensEditor) }
+                        row("时间线吸附", detail: "拖动时吸附到播放头和片段边缘", compact: compact) {
+                            EditorToggle(isOn: $snapping)
+                        }
+                        row("悬停扫视", detail: "鼠标经过片段时临时预览对应画面。", compact: compact) {
+                            EditorToggle(isOn: $skimming)
+                        }
                     }
-                    row("预览画质", detail: "只影响预览，导出画质不变。") {
-                        AppSegmentedChoice(options: [.low, .full], selection: $previewResolution,
-                                           label: { $0.label }, optionMinWidth: 81)
-                    }
-                    row("录完直接进入剪辑台") { EditorToggle(isOn: $opensEditor) }
-                    row("时间线吸附", detail: "拖动时吸附到播放头和片段边缘") {
-                        EditorToggle(isOn: $snapping)
-                    }
-                    row("悬停扫视", detail: "鼠标经过片段时临时预览对应画面。") {
-                        EditorToggle(isOn: $skimming)
-                    }
+                    .padding(.top, compact ? 9 : min(19, spacing + 4))
+                    .padding(.bottom, compact ? 9 : min(14, spacing))
+                    .padding(.horizontal, 23)
                 }
-                .padding(.top, 19)
-                .padding(.bottom, 14)
-                .padding(.horizontal, 23)
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .scrollBounceBehavior(.basedOnSize)
             footer.padding(.horizontal, 23)
         }
         .frame(maxWidth: 710, maxHeight: 472)
@@ -49,9 +54,9 @@ struct SettingsOverview: View {
         Rectangle().fill(EditorTheme.chrome(0.10)).frame(height: 0.5)
     }
 
-    private var identity: some View {
+    private func identity(compact: Bool) -> some View {
         HStack(spacing: 12) {
-            DogMark(size: 46)
+            DogMark(size: compact ? 40 : 46)
             VStack(alignment: .leading, spacing: 4) {
                 Text(AppIdentity.displayName)
                     .font(.appUI(size: 17, weight: .semibold))
@@ -74,14 +79,14 @@ struct SettingsOverview: View {
         }
     }
 
-    private func row<Control: View>(_ title: String, detail: String? = nil,
+    private func row<Control: View>(_ title: String, detail: String? = nil, compact: Bool = false,
                                     @ViewBuilder control: () -> Control) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(appLocalized(title))
                     .font(.appUI(size: 13, weight: .semibold))
                     .foregroundStyle(EditorTheme.bodyText)
-                if let detail {
+                if let detail, !compact {
                     Text(appLocalized(detail))
                         .font(.appUI(size: 11.5))
                         .foregroundStyle(EditorTheme.secondaryText)
@@ -90,7 +95,9 @@ struct SettingsOverview: View {
             }
             Spacer(minLength: 0)
             control().fixedSize().accessibilityLabel(appLocalized(title))
+                .accessibilityHint(detail.map { appLocalized($0) } ?? "")
         }
+        .help(detail.map { appLocalized($0) } ?? appLocalized(title))
     }
 
     private var footer: some View {

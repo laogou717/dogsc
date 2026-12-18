@@ -62,6 +62,7 @@ enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
     static func forLane(_ lane: TimelineLane) -> Self {
         switch lane.group {
         case .subtitles: .subtitle
+        case .titles: .title
         case .layers: .overlay
         case .effects: .region
         case .audio: .audio

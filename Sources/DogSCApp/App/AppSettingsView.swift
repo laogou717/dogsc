@@ -130,7 +130,7 @@ struct AppSettingsView: View {
                         }
                         .frame(maxWidth: 710, alignment: .leading)
                         .padding(.horizontal, 23)
-                        .padding(.top, 16)
+                        .padding(.top, 6)
                         .padding(.bottom, 24)
                         .frame(maxWidth: .infinity)
                     }
@@ -141,7 +141,7 @@ struct AppSettingsView: View {
         }
         .frame(idealWidth: AppSettingsWindowController.preferredSize.width,
                idealHeight: AppSettingsWindowController.preferredSize.height)
-        .background(section == .overview ? EditorTheme.panelRaised : EditorTheme.panelSurface)
+        .background(EditorTheme.panelRaised)
         .ignoresSafeArea(.container, edges: .top)
         .appControlFocusAppearance()
         .onChange(of: appearancePreference) { _, _ in
@@ -238,7 +238,6 @@ struct AppSettingsView: View {
 
     @ViewBuilder
     private var generalPage: some View {
-        SettingsPageLead(text: "语言、外观和文件位置")
         SettingsGroup {
             SettingsRow("语言") { SettingsLanguageMenu() }
             SettingsRow("外观", last: true) {
@@ -258,7 +257,6 @@ struct AppSettingsView: View {
 
     @ViewBuilder
     private var editorPage: some View {
-        SettingsPageLead(text: "编辑器的默认行为和导出位置")
         SettingsGroup("编辑", icon: .scissors) {
             SettingsRow("默认预览画质", detail: "编辑器里也可以随时切换") {
                 AppSegmentedChoice(options: [.low, .full], selection: $previewResolutionMode,

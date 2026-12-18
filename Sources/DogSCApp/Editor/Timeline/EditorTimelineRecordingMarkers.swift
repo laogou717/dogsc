@@ -74,41 +74,17 @@ extension EditorTimelineView {
         }
     }
 
-    @ViewBuilder func recordingMarkerRuler(width: CGFloat, duration: TimeInterval,
-                                           visibleRange: ClosedRange<TimeInterval>) -> some View {
-        if gestureOwnership.primaryEdgeID == nil && primaryReorderDraft == nil {
-            let markers = recordingMarkers
-            let indices = EditorTimelineViewportPresentation.visiblePointIndices(
-                in: markers, timeRange: visibleRange, time: \.outputTime)
-            ForEach(indices, id: \.self) { index in
-                let item = markers[index]
-                let left = CGFloat(item.outputTime / max(duration, 0.001)) * width - 9
-                Button { seekRecordingMarker(item) } label: {
-                    TimelineRecordingBookmarkShape()
-                        .fill(EditorTheme.bodyText)
-                        .frame(width: 8, height: 9)
-                        .frame(width: 18, height: 18, alignment: .top)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(TimelineRecordingBookmarkButtonStyle())
-                .appKeyboardFocus(in: RoundedRectangle(cornerRadius: 4))
-                .help(item.label + " · " + timelineTimestamp(item.outputTime))
-                .accessibilityLabel(item.label)
-                .accessibilityValue(timelineTimestamp(item.outputTime))
-                // Keep the button for keyboard and VoiceOver activation.
-                // Its pointer surface shares the ruler’s drag arbitration.
-                .overlay {
-                    NativeTimelineRulerInput { event, point in
-                        handleRulerPointer(event, at: CGPoint(x: left + point.x, y: point.y),
-                                           width: width, duration: duration, marker: item)
-                    }.accessibilityHidden(true)
-                }
-                .contextMenu {
-                    Button(appLocalized("跳转到标记")) { seekRecordingMarker(item) }
-                    Button(appLocalized("删除录制标记"), role: .destructive) { removeRecordingMarker(item.marker.id) }
-                }
-                .offset(x: left)
-            }
+    func rulerInput(width: CGFloat, duration: TimeInterval,
+                    visibleRange: ClosedRange<TimeInterval>) -> some View {
+        let markers = gestureOwnership.primaryEdgeID == nil && primaryReorderDraft == nil ? recordingMarkers : []
+        let indices = EditorTimelineViewportPresentation.visiblePointIndices(
+            in: markers, timeRange: visibleRange, time: \.outputTime)
+        return NativeTimelineRulerInput(
+            markers: markers[indices], scale: width / max(duration, 0.001),
+            onSeek: seekRecordingMarker, onRemove: { removeRecordingMarker($0.marker.id) }
+        ) { event, point, marker in
+            handleRulerPointer(event, at: TimelineAxis.mediaPoint(point), width: width, duration: duration,
+                               marker: marker)
         }
     }
 
@@ -149,13 +125,5 @@ struct TimelineRecordingBookmarkShape: Shape {
             path.addQuadCurve(to: CGPoint(x: rect.minX + 1, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
             path.closeSubpath()
         }
-    }
-}
-
-private struct TimelineRecordingBookmarkButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.55 : 1)
-            .contentShape(Rectangle())
     }
 }

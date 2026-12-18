@@ -63,20 +63,13 @@ struct EditorSlider: View {
                             isDragging = true
                             if abs(drag.startLocation.x - (inset + fraction * travel)) <= 12 { dragStartValue = value }
                             onEditingChanged(true)
+                            if dragStartValue != nil && drag.translation.width == 0 { return }
                         }
-                        let proposed: Double
-                        if let dragStartValue {
-                            proposed = scale.fraction(dragStartValue, in: range) + Double(drag.translation.width / travel)
-                        } else { proposed = Double((drag.location.x - inset) / travel) }
-                        let next = scale.value(proposed, in: range)
-                        let span = max(range.upperBound - range.lowerBound, 1e-6)
-                        guard abs(next - value) > span * 1e-5 else { return }
-                        EditorDragFrameCoalescer.shared.submit {
-                            value = next
-                        }
+                        submitDrag(drag, inset: inset, travel: travel)
                     }
-                    .onEnded { _ in
+                    .onEnded { drag in
                         guard isDragging else { return }
+                        if isEnabled { submitDrag(drag, inset: inset, travel: travel) }
                         EditorDragFrameCoalescer.shared.flush()
                         isDragging = false; dragStartValue = nil; onEditingChanged(false)
                     })
@@ -97,6 +90,25 @@ struct EditorSlider: View {
         }
         .onDisappear {
             if isDragging { isDragging = false; dragStartValue = nil; onEditingChanged(false) }
+        }
+    }
+
+    // Release may carry a newer position than the last drag event. Submit
+    // both at the same queue site so the release replaces any pending move,
+    // even if it returns to the value already on screen.
+    private func submitDrag(_ drag: DragGesture.Value, inset: CGFloat, travel: CGFloat) {
+        let proposed: Double
+        if let dragStartValue {
+            proposed = scale.fraction(dragStartValue, in: range) + Double(drag.translation.width / travel)
+        } else {
+            proposed = Double((drag.location.x - inset) / travel)
+        }
+        let next = scale.value(proposed, in: range)
+        let span = max(range.upperBound - range.lowerBound, 1e-6)
+        let tolerance = span * (livePosition == nil ? 1e-5 : 1e-10)
+        EditorDragFrameCoalescer.shared.submit {
+            let current = livePosition.map { scale.value($0.fraction, in: range) } ?? value
+            if abs(next - current) > tolerance { value = next }
         }
     }
 

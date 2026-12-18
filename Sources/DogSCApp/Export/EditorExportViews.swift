@@ -136,14 +136,14 @@ struct ExportSheet: View {
                     case .done: doneColumn
                     }
                 }
-                .frame(width: 316, height: 416)
+                .frame(width: 358, height: 400)
             }
             .padding(.horizontal, 22)
             .padding(.top, 16)
             .padding(.bottom, 6)
             footer
         }
-        .frame(width: 796)
+        .frame(width: 820)
         .fixedSize(horizontal: false, vertical: true)
         .background(EditorTheme.panelSurface)
         .appControlFocusAppearance()
@@ -214,7 +214,7 @@ struct ExportSheet: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            AppLineIcon(kind: .external, size: 18).foregroundStyle(EditorTheme.focus)
+            AppLineIcon(kind: .arrowUpRight, size: 18).foregroundStyle(EditorTheme.focus)
             Text(appLocalized(exportScope.outputRange == nil || phase != .options ? "导出" : "导出选区"))
                 .font(.appUI(size: 17, weight: .semibold))
                 .foregroundStyle(EditorTheme.primaryText)
@@ -226,7 +226,9 @@ struct ExportSheet: View {
                 .help(appLocalized(exporter.isExporting ? "关闭，导出在后台继续 (Esc)" : "关闭 (Esc)"))
                 .accessibilityLabel(appLocalized("关闭导出面板"))
         }
-        .padding(.leading, 22).padding(.trailing, 16).padding(.top, 16)
+        .padding(.leading, 22).padding(.trailing, 16)
+        .frame(height: 60)
+        .overlay(alignment: .bottom) { Rectangle().fill(EditorTheme.hairline).frame(height: 1) }
     }
 
     private var footer: some View {
@@ -235,15 +237,13 @@ struct ExportSheet: View {
             case .options:
                 if let range = exportScope.outputRange {
                     rangeTag(range)
-                } else if selectedOutputKind == .video {
-                    ExportPreparationSummary(preparation: exporter.preparation)
                 }
                 Spacer(minLength: 10)
                 Button { dismiss() } label: { Text("取消") }
                     .buttonStyle(.appSheet(.ghost, large: true))
                 Button { startExport() } label: {
                     HStack(spacing: 6) {
-                        AppLineIcon(kind: .export, size: 16)
+                        AppLineIcon(kind: .arrowUpRight, size: 16)
                         Text("导出")
                     }
                 }
@@ -333,6 +333,9 @@ struct ExportSheet: View {
             facts.padding(.top, 12).padding(.leading, 2)
             if phase == .options, let message = statusMessage {
                 exportNotice(message.text, isError: message.isError)
+                    .padding(.top, 16)
+            } else if phase == .options, exportScope.outputRange == nil, selectedOutputKind == .video {
+                ExportPreparationSummary(preparation: exporter.preparation)
                     .padding(.top, 16)
             }
         }
@@ -512,80 +515,33 @@ struct ExportSheet: View {
     private var outputDetails: some View {
         VStack(alignment: .leading, spacing: 14) {
             if selectedOutputKind == .video {
-                option("分辨率") {
-                    AppSegmentedChoice(
-                        options: CanvasResolution.allCases,
-                        selection: resolutionBinding,
-                        label: { $0 == .source ? "原始" : $0.rawValue },
-                        optionMinWidth: nil, fillsWidth: true
-                    )
-                }
-                HStack(alignment: .top, spacing: 10) {
-                    compactOption("帧率", note: outputFrameRate == .fps60 ? "更流畅" : "更小") {
-                        AppSegmentedChoice(
-                            options: OutputFrameRate.exportProductChoices,
-                            selection: frameRateBinding,
-                            label: { "\($0.rawValue)" },
-                            optionMinWidth: nil, fillsWidth: true
-                        )
-                    }.frame(width: 122)
-                    compactOption("编码", note: selectedVideoCodec == .hevc ? "更省空间" : "兼容好") {
-                        AppSegmentedChoice(
-                            options: ExportVideoCodec.allCases,
-                            selection: videoCodecBinding,
-                            label: { $0.displayName },
-                            optionMinWidth: nil, fillsWidth: true
-                        )
-                    }
-                }
-                option("画质", showsEstimate: true) {
-                    AppSegmentedChoice(
-                        options: ExportQuality.allCases,
-                        selection: qualityBinding,
-                        label: { $0.displayName },
-                        optionMinWidth: nil, fillsWidth: true
-                    )
-                    Text(appLocalized(selectedQuality.detail))
-                        .font(.appUI(size: 11.5))
-                        .foregroundStyle(EditorTheme.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            option("文件", showsEstimate: selectedOutputKind == .audio) {
-                VStack(alignment: .leading, spacing: 6) {
-                    fileNameField
-                    placeRow
-                }
-            }
-        }
-    }
-
-    private func compactOption<Content: View>(_ title: String, note: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(appLocalized(title)).font(.appUI(size: 12.5, weight: .medium))
-                Spacer(minLength: 0)
-                Text(appLocalized(note)).font(.appUI(size: 11.5))
-            }
-            .foregroundStyle(EditorTheme.secondaryText)
-            content()
-        }
-    }
-
-    private func option<Content: View>(_ title: String, showsEstimate: Bool = false,
-                                       @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(appLocalized(title))
-                    .font(.appUI(size: 12.5, weight: .medium))
+                ExportVideoChoices(resolution: resolutionBinding, rate: frameRateBinding,
+                                   codec: videoCodecBinding, quality: qualityBinding,
+                                   savedRate: outputFrameRate, compact: false)
+                Text(appLocalized(selectedQuality.detail))
+                    .font(.appUI(size: 12, weight: .regular))
                     .foregroundStyle(EditorTheme.secondaryText)
-                    .accessibilityAddTraits(.isHeader)
-                if showsEstimate, let estimate = outputEstimate {
-                    Spacer(minLength: 0)
-                    exportEstimate(estimate)
-                }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(appLocalized("将时间线上启用的声音混合为一个 M4A 文件。"))
+                    .font(.appUI(size: 13))
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            content()
+            Rectangle().fill(EditorTheme.hairline).frame(height: 1)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(appLocalized("文件"))
+                        .font(.appUI(size: 13, weight: .medium))
+                        .foregroundStyle(EditorTheme.primaryText)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    if let estimate = outputEstimate { exportEstimate(estimate) }
+                }
+                fileNameField
+                placeRow
+            }
         }
     }
 

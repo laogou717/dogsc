@@ -101,7 +101,7 @@ class TimelineDrawingView: NSView {
         CATransaction.commit()
     }
 
-    struct Ink {
+    final class Ink {
         let base = NSColor(EditorTimelineHue.primary.clipFill(.idle)).cgColor
         let subtitle = NSColor(EditorTimelineHue.subtitle.clipFill(.idle)).cgColor
         let focus = NSColor(EditorTimelineHue.primary.clipFill(.selected)).cgColor
@@ -217,8 +217,21 @@ class TimelineDrawingView: NSView {
         layer.lineWidth = TimelineGlyph.stroke(for: size)
     }
 
+    // At fit-to-window scale hundreds of captions can be narrower than
+    // one character. Keep every cut, but draw their bodies together. During
+    // a reorder each independently moving group still owns its own paths.
+    final class CompactCues {
+        var plates = [EditorTimelineHue: CGMutablePath]()
+        let marks = CGMutablePath()
+    }
+
+    func draw(_ cues: CompactCues) {
+        for (hue, path) in cues.plates { fill(path, panel.plate[hue] ?? panel.base) }
+        fill(cues.marks, panel.dot)
+    }
+
     func drawPost(_ clip: TimelineOverlayClip, frame: CGRect, scale: CGFloat, selected: Bool,
-                  inputs: [String: EditorMediaInput], compactCues: CGMutablePath,
+                  inputs: [String: EditorMediaInput], compactCues: CompactCues,
                   viewport: ClosedRange<CGFloat>? = nil) {
         let face = EditorTimelineClipGeometry.face(frame)
         let live = viewport ?? (0...bounds.width)
@@ -230,7 +243,12 @@ class TimelineDrawingView: NSView {
         let label = selected ? panel.inverse : panel.text
         let source = available >= 14 ? clip.sourcePath.flatMap { inputs[$0] } : nil
         let film = clip.isFilm && source != nil
-        rect(face, selected ? panel.focus : (panel.plate[hue] ?? panel.base), radius)
+        if !selected && frame.width < 14 {
+            if compactCues.plates[hue] == nil { compactCues.plates[hue] = CGMutablePath() }
+            compactCues.plates[hue]?.addRoundedRect(in: face, cornerWidth: radius, cornerHeight: radius)
+        } else {
+            rect(face, selected ? panel.focus : (panel.plate[hue] ?? panel.base), radius)
+        }
         if selected { outline(frame, radius: radius, film: film) }
         guard available > 0 else { return }
         if let source, film {
@@ -265,9 +283,14 @@ class TimelineDrawingView: NSView {
         } else {
             let dot = CGRect(x: frame.midX - 0.875, y: frame.midY - 5, width: 1.75, height: 10)
             if selected { rect(dot, panel.inverse, 0.875, tag: true) }
-            else { compactCues.addRoundedRect(in: dot, cornerWidth: 0.875, cornerHeight: 0.875) }
+            else { compactCues.marks.addRoundedRect(in: dot, cornerWidth: 0.875, cornerHeight: 0.875) }
         }
     }
+
+    // Retain only local silhouettes, never project-sized images. A zoom
+    // moves the same columns to fractional x positions many times before a
+    // new column appears. Keep cache keys independent of the viewport.
+    private var contours = [TimelineAudioClipWaveform.Contour: CGPath]()
 
     private func sound(for clip: TimelineOverlayClip, input: EditorMediaInput, frame: CGRect,
                        leading: CGFloat, width: CGFloat, scale: CGFloat, selected: Bool) {
@@ -277,7 +300,26 @@ class TimelineDrawingView: NSView {
         part.timing.duration = width / scale
         let peaks = TimelineAudioClipWaveform(input: input, clip: part, ink: .clear)
         let area = TimelineSoundBand.waveRect(in: CGRect(x: leading, y: frame.minY, width: width, height: frame.height))
-        fill(peaks.bars(in: area.size, data: data, origin: area.origin), selected ? panel.inverse : panel.sound)
+        guard let slice = peaks.contour(in: area.size, data: data) else { return }
+        let color = selected ? panel.inverse : panel.sound
+        // A long, detailed clip seldom repeats in a single viewport. Skip
+        // the cache to keep it under 96 × 256 peak pairs per drawing view.
+        guard slice.key.count <= 256 else {
+            fill(TimelineAudioClipWaveform.path(for: slice.key, width: slice.width, data: data, origin: area.origin), color)
+            return
+        }
+        let shape: CGPath
+        if let cached = contours[slice.key] {
+            shape = cached
+        } else {
+            shape = TimelineAudioClipWaveform.path(for: slice.key, width: 1, data: data)
+            if contours.count >= 96 { contours.removeAll(keepingCapacity: true) }
+            contours[slice.key] = shape
+        }
+        var position = CGAffineTransform(a: slice.width, b: 0, c: 0, d: 1, tx: area.minX, ty: area.minY)
+        if let placed = shape.copy(using: &position) {
+            fill(placed, color)
+        }
     }
 
     /// Sample the same grid as the individual filmstrip. This path is

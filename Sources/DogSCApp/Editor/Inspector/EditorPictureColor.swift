@@ -11,16 +11,17 @@ extension EditorInspectorView {
                 value.wrappedValue.look = next
             }
         )
-        return EditorInspectorSection("画面色彩", icon: .halfCircle) {
+        let title: (PictureColor.Look) -> String = { choice in
+            switch choice {
+            case .natural: "原色"
+            case .vivid: "鲜明"
+            case .monochrome: "黑白"
+            }
+        }
+        return EditorInspectorSection("画面色彩", icon: .halfCircle, collapsedDetail: appLocalized(title(look.wrappedValue))) {
             EditorSegmentedControl(
                 options: PictureColor.Look.allCases,
-                title: { choice in
-                    switch choice {
-                    case .natural: "原色"
-                    case .vivid: "鲜明"
-                    case .monochrome: "黑白"
-                    }
-                },
+                title: title,
                 selection: look
             )
             .accessibilityIdentifier("editor.picture.look")

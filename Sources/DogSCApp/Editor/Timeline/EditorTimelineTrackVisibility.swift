@@ -152,6 +152,11 @@ extension EditorTimelineView {
         return count
     }
 
+    // A temporarily offline camera must not strand existing motion clips.
+    private var cameraTrackAvailable: Bool {
+        !editorStore.previewProject.timeline.cameraMotionClips.isEmpty || mediaSession.hasCameraVideo
+    }
+
     /// True when some available lane is hidden, so "全部显示" has work to do.
     private var hasHiddenAvailableTrack: Bool {
         if motionGroupFolded || upperLanes.contains(.groupHeader(.layers))
@@ -159,7 +164,7 @@ extension EditorTimelineView {
         let tl = editorStore.previewProject.timeline
         if !visibleTracks.contains(.zoom) { return true }
         if !visibleTracks.contains(.screenMotion) { return true }
-        if mediaSession.hasCameraVideo, !visibleTracks.contains(.cameraMotion) { return true }
+        if cameraTrackAvailable, !visibleTracks.contains(.cameraMotion) { return true }
         if !tl.mosaicClips.isEmpty, visibleTracks.intersection(.overlays).isEmpty { return true }
         return TimelinePostLane.allCases.contains {
             $0 != .effects && postLaneClipCount($0) > 0 && isPostLaneHidden($0)
@@ -173,7 +178,7 @@ extension EditorTimelineView {
             collapsedTimelineGroupsRaw = ""
             visibleTracks.insert(.zoom)
             visibleTracks.insert(.screenMotion)
-            if mediaSession.hasCameraVideo { visibleTracks.insert(.cameraMotion) }
+            if cameraTrackAvailable { visibleTracks.insert(.cameraMotion) }
             if !tl.mosaicClips.isEmpty { visibleTracks.formUnion(.overlays) }
         }
         for lane in TimelinePostLane.allCases where lane != .effects && postLaneClipCount(lane) > 0 {
@@ -203,7 +208,7 @@ extension EditorTimelineView {
             timelineTrackVisibilityRow(
                 "镜头", hue: .cameraMotion, track: .cameraMotion,
                 clipCount: editorStore.previewProject.timeline.cameraMotionClips.count,
-                isEnabled: mediaSession.hasCameraVideo,
+                isEnabled: cameraTrackAvailable,
                 disabledDetail: "无摄像头素材"
             )
             timelineTrackVisibilityRow(
@@ -275,10 +280,11 @@ extension EditorTimelineView {
         let count = postLaneClipCount(lane)
         let available = count > 0
         let visible = available && !isPostLaneHidden(lane)
-        let localizedTitle = appLocalized(lane.title)
+        let title = lane == .layers ? "叠加" : lane.title
+        let localizedTitle = appLocalized(title)
         let tone = EditorTimelineHue.forLane(.groupHeader(lane))
         return TimelineTrackMenuRow(
-            title: lane.title, symbol: lane == .layers ? .stack : tone.glyph, hue: tone.solid, count: count,
+            title: title, symbol: lane == .layers ? .stack : tone.glyph, hue: tone.solid, count: count,
             isOn: visible, isEnabled: available,
             help: available
                 ? String(format: appLocalized(visible ? "隐藏“%@”轨道" : "显示“%@”轨道"), localizedTitle)
@@ -307,7 +313,7 @@ extension EditorTimelineView {
             let hide: (() -> Void)? = switch lane {
             case .subtitles: { setPostLane(.subtitles, visible: false) }
             case .effects: { setTimelineTrack(.overlays, visible: false) }
-            case .layer where !reorder: { setPostLane(.layers, visible: false) }
+            case .layer where !reorder, .titles where !reorder: { setPostLane(lane.visibilityGroup, visible: false) }
             default: nil
             }
             EditorTimelineLaneLabel(title: laneTitle(lane), symbol: hue.glyph, tint: hue.solid,
@@ -330,14 +336,19 @@ extension EditorTimelineView {
     @ViewBuilder
     private func laneControls(_ lane: TimelineLane, reorder: Bool) -> some View {
         switch lane {
-        case let .layer(layer) where reorder:
+        case let .layer(layer) where reorder, let .titles(layer) where reorder:
             TimelineLaneMenu(symbol: .eye, hint: "图层顺序与显示") {
+                if laneSummary.rows(forLayer: layer).count > 1 {
+                    Text(appLocalized("标题与叠加会一起调整层级"))
+                }
                 Button(appLocalized("移到上一层（显示在前面）")) { moveLayer(layer, toward: 1) }
                     .disabled(layer == visualLayers.first)
                 Button(appLocalized("移到下一层（显示在后面）")) { moveLayer(layer, toward: -1) }
                     .disabled(layer == visualLayers.last)
                 Divider()
-                Button(appLocalized("隐藏叠加轨道组")) { setPostLane(.layers, visible: false) }
+                Button(appLocalized(lane.visibilityGroup == .titles ? "隐藏标题轨道" : "隐藏叠加轨道组")) {
+                    setPostLane(lane.visibilityGroup, visible: false)
+                }
             }
         case let .audio(index):
             let muted = !laneSummary.audibleLanes.contains(index)

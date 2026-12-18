@@ -474,12 +474,34 @@ struct ExportPreparationSummary: View {
 
     var body: some View {
         if enabled, let coverage = preparation.coverage, coverage.count > 0 {
-            Text(coverage.movieReady ? appLocalized("成片已就绪") :
-                    String(format: appLocalized("画面已准备 %@"), coverage.displayPercentage))
-                .monospacedDigit()
-                .font(.appUI(size: 12))
-                .foregroundStyle(EditorTheme.secondaryText)
-                .accessibilityIdentifier("editor.export.prepared")
+            let label = coverage.movieReady ? appLocalized("成片已就绪") :
+                String(format: appLocalized("画面已准备 %@"), coverage.displayPercentage)
+            HStack(spacing: 12) {
+                // The playhead can prepare a span in the middle first.
+                // Show cached ranges at their real positions, including gaps.
+                GeometryReader { geometry in
+                    let step = geometry.size.width / CGFloat(coverage.total)
+                    Path { path in
+                        for range in coverage.ranges {
+                            path.addRect(CGRect(x: CGFloat(range.lowerBound) * step, y: 0,
+                                                width: CGFloat(range.count) * step, height: geometry.size.height))
+                        }
+                    }
+                    .fill(EditorTheme.accent)
+                }
+                .frame(height: 6)
+                .background(EditorTheme.chrome(0.08))
+                .clipShape(Capsule())
+                Text(label).monospacedDigit()
+                    .font(.appUI(size: 12, weight: .medium))
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 12).frame(height: 36)
+            .background(EditorTheme.chrome(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier("editor.export.prepared")
         }
     }
 }

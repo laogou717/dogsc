@@ -323,7 +323,7 @@ extension EditorTimelineView {
                     let intent = EditorTimelineGestureIntent.zoomMove(id)
                     guard gestureOwnership.activeIntent == intent else { return }
                     if let origin,
-                       NSEvent.modifierFlags.contains(.option),
+                       timelinePressModifiers.contains(.option),
                        abs(value.translation.width) < 5 {
                         editorStore.cancelInteraction()
                         let clipWidth = max(
@@ -1222,6 +1222,7 @@ extension EditorTimelineView {
                 scheduleTimelineReleaseCleanup()
             case .leftMouseDown:
                 dragMonitors.pressID &+= 1
+                dragMonitors.modifiers = nil
                 // A new physical press proves any still-active semantic drag
                 // belongs to an older session. Clear it before SwiftUI routes
                 // this same event to the newly pressed clip.
@@ -1229,6 +1230,7 @@ extension EditorTimelineView {
                 // Only a press in the tracks can start a timeline gesture.
                 // Preserve outside-window release recovery for that press.
                 if isTimelinePress(event) {
+                    dragMonitors.modifiers = event.modifierFlags
                     interactionMotion.surface?.cancel()
                     installPrimarySegmentDragGlobalCompletionMonitorIfNeeded()
                 } else {
@@ -1269,6 +1271,7 @@ extension EditorTimelineView {
     }
 
     func removePrimarySegmentDragGlobalCompletionMonitor() {
+        dragMonitors.modifiers = nil
         guard let monitor = dragMonitors.global else { return }
         NSEvent.removeMonitor(monitor)
         dragMonitors.global = nil
@@ -1378,9 +1381,7 @@ extension EditorTimelineView {
         // of truth for pointer, playhead and overview geometry. The editing
         // tree only needs a new layout when the gesture comes to rest.
         let document = scrollView.documentView as? NativeTimelineDocument
-        let shouldProject = document != nil && !isLayoutTransitioning && !hasTransientTimelineGesture
-            && !timelineMediaDragActive && !showsCameraSyncTimeline
-            && !motionGroupFolded && timelineDuration > 0 && !primaryDisplaySegments.isEmpty
+        let shouldProject = document != nil && canProjectTimeline
         // Commit the overview, slider, content and cursor in a single frame.
         if shouldProject {
             CATransaction.begin()
@@ -1400,21 +1401,25 @@ extension EditorTimelineView {
         document?.setViewport(width: targetContentWidth, offset: targetOffset)
     }
 
+    private var canProjectTimeline: Bool {
+        !isLayoutTransitioning && !hasTransientTimelineGesture && !timelineMediaDragActive
+            && !showsCameraSyncTimeline && !motionGroupFolded
+            && timelineDuration > 0 && !primaryDisplaySegments.isEmpty
+    }
+
+    func beginTimelinePan(_ document: NativeTimelineDocument) {
+        guard canProjectTimeline else { return }
+        document.startProjection(scene: scaleScene(width: document.mediaWidth), motion: .pan) { width, visible in
+            commitTimelineScale(width: width, visible: visible)
+        }
+    }
+
     /// Window zoom shares the continuous scale renderer with the zoom
     /// control. Its lifetime follows AppKit, not a gesture timeout.
-    func updateResizePresentation(transitioning: Bool, width: CGFloat) {
-        let document = timelineScrollView?.documentView as? NativeTimelineDocument
-        if !transitioning {
-            document?.endProjection()
-            reconcileViewport(width)
-            return
-        }
-        guard let document, let window = document.window,
-              EditorWindowZoomState.activeTargetFrame(for: window) != nil,
-              !hasTransientTimelineGesture, !timelineMediaDragActive, !showsCameraSyncTimeline,
-              !motionGroupFolded, timelineDuration > 0, !primaryDisplaySegments.isEmpty else { return }
+    func beginWindowZoom(_ document: NativeTimelineDocument) {
+        guard canProjectTimeline else { return }
         document.endProjection()
-        document.startProjection(scene: scaleScene(width: document.mediaWidth), windowZoom: CGFloat(timelineZoom)) { width, visible in
+        document.startProjection(scene: scaleScene(width: document.mediaWidth), motion: .window(CGFloat(timelineZoom))) { width, visible in
             commitTimelineScale(width: width, visible: visible)
         }
     }

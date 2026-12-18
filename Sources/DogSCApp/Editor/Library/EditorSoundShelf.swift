@@ -106,7 +106,7 @@ struct EditorSoundShelf: View {
 
     var body: some View {
         let assets = store.projectBinAssets.filter { $0.kind == .audio && EditorSoundCue.bundledCopy(at: $0.path) == nil }
-        LazyVStack(alignment: .leading, spacing: 3) {
+        LazyVStack(alignment: .leading, spacing: 10) {
             if !assets.isEmpty {
                 section("项目音频")
                 ForEach(assets) { asset in
@@ -130,7 +130,7 @@ struct EditorSoundShelf: View {
     private func section(_ title: String) -> some View {
         Text(appLocalized(title)).font(EditorTypography.caption)
             .foregroundStyle(EditorTheme.secondaryText)
-            .padding(.vertical, 6).padding(.leading, 5)
+            .padding(.top, 4).padding(.leading, 2)
     }
 
     private func sounds(_ kind: AudioClipKind) -> some View {
@@ -157,12 +157,12 @@ private struct EditorSoundTile: View {
     private var playing: Bool { audition.playingPath == path }
 
     var body: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 7) {
             HStack(spacing: 7) {
                 Button { command(.audition(path)) } label: {
-                    AppLineIcon(kind: playing ? .stop : .play, size: 13)
+                    AppLineIcon(kind: playing ? .stop : .play, size: 11)
                         .foregroundStyle(playing ? EditorTheme.onAccentFill : EditorTheme.accent)
-                        .frame(width: 25, height: 25)
+                        .frame(width: 26, height: 26)
                         .background(playing ? EditorTheme.accent : EditorTheme.selectionWash, in: Circle())
                         .contentShape(Circle())
                 }
@@ -178,20 +178,23 @@ private struct EditorSoundTile: View {
                 }
                 Button(action: add) {
                     AppLineIcon(kind: .plus, size: 14)
-                        .frame(width: 24, height: 25).contentShape(Rectangle())
+                        .foregroundStyle(EditorTheme.bodyText)
+                        .frame(width: 24, height: 24)
+                        .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.editorToolbarPress)
                 .accessibilityLabel(appLocalized("在播放头添加") + " " + asset.displayName)
                 .help(appLocalized("在播放头添加"))
             }
-            WaveformBars(samples: samples, ink: playing ? EditorTheme.accent : EditorTheme.secondaryText.opacity(0.68))
-                .frame(height: 18)
+            WaveformBars(samples: samples, ink: EditorTheme.accent.opacity(playing ? 1 : 0.68))
+                .frame(height: 21)
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(playing ? EditorTheme.selectionWash : EditorTheme.cardFill, in: RoundedRectangle(cornerRadius: 10))
+        .padding(10)
+        .background(playing ? EditorTheme.selectionWash : EditorTheme.cardFill,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(Rectangle())
         .onDrag { EditorMediaDrag.provider(for: item) }
-        .padding(.bottom, 4)
         .task(id: active ? path : nil) {
             guard active else { return }
             let cache = MediaThumbnailCache.shared

@@ -497,7 +497,7 @@ extension EditorTimelineView {
     private func primaryOutsideGrip(at point: CGPoint, laneWidth: CGFloat, duration: TimeInterval)
         -> (segment: ResolvedRecordingSegment, edge: RecordingSegmentTrimEdge)? {
         guard let selected = selectedPrimarySegmentID, selectedPrimarySegmentIDs.count <= 1,
-              !NSEvent.modifierFlags.contains(.option),
+              !timelinePressModifiers.contains(.option),
               let segment = primaryDisplaySegments.first(where: { $0.id == selected }) else { return nil }
         let scale = laneWidth / max(duration, 0.001)
         let rect = primaryFrame(segment, scale: scale)
@@ -543,7 +543,7 @@ extension EditorTimelineView {
                         cellID: cell?.id, pressedID: segment.id,
                         segment: grip?.segment ?? segment,
                         edge: edge,
-                        modifiers: NSEvent.modifierFlags, junction: junction,
+                        modifiers: timelinePressModifiers, junction: junction,
                         laneWidth: laneWidth, duration: duration, startX: value.startLocation.x
                     )
                 }

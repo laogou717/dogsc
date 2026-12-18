@@ -423,7 +423,11 @@ struct EditorInspectorView: View, Equatable {
                 .scrollIndicators(.hidden)
             }
             .modifier(InspectorControlsReveal(motion: inspectorMotion, enabled: stackLevel == .settings))
-            if showsBackgroundFooter {
+            if stackLevel == .overview {
+                InspectorProgrammeLinks(
+                    audio: projectHasSystemAudio || projectHasMicrophoneAudio ? programmeAudioSummary : nil,
+                    opening: openingSummary, locations: rowLocations, open: openSettingsPage)
+            } else if showsBackgroundFooter {
                 backgroundBlurSection
                     .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
                     .padding(.top, 4)
@@ -450,7 +454,9 @@ struct EditorInspectorView: View, Equatable {
             } else if let id = segmentCropScopeID {
                 segmentCropScopeNote(id)
             }
-            EditorInspectorSection(framed ? "背景与边距" : "显示方式", icon: .overlayStack) {
+            let background = editorStore.sceneEditingPreviewProject.canvas.backgroundSource
+            EditorInspectorSection(framed ? "背景与边距" : "显示方式", icon: .overlayStack,
+                                   collapsedDetail: framed ? CanvasBackgroundWell.title(for: background) : appLocalized("全屏")) {
                 if tools?.offersFrameChoice == true, let id {
                     EditorSegmentedControl(
                         options: [false, true],
@@ -464,8 +470,7 @@ struct EditorInspectorView: View, Equatable {
                     )
                 }
                 if framed {
-                    CanvasBackgroundWell(source: editorStore.sceneEditingPreviewProject.canvas.backgroundSource,
-                                         locations: rowLocations, open: openSettingsPage)
+                    CanvasBackgroundWell(source: background, locations: rowLocations, open: openSettingsPage)
                     screenSurfaceSliders
                 }
                 CanvasFrameTools(canvas: screenAppearanceCanvas, showsFrame: framed,
@@ -480,16 +485,6 @@ struct EditorInspectorView: View, Equatable {
                 .padding(.vertical, 6)
                 .overlay(alignment: .bottom) { Rectangle().fill(EditorTheme.hairline).frame(height: 1) }
             }
-            if !presentsClipCanvas {
-                EditorInspectorSection("全片", icon: .film) {
-                    VStack(spacing: 1) {
-                        if projectHasSystemAudio || projectHasMicrophoneAudio {
-                            detailRow(.sound, value: programmeAudioSummary)
-                        }
-                        detailRow(.opening, value: openingSummary)
-                    }
-                }
-            }
         }
     }
 
@@ -498,11 +493,13 @@ struct EditorInspectorView: View, Equatable {
     }
 
     private var programmeFraming: some View {
-        EditorInspectorSection("画布比例", icon: .aspect, detail: appLocalized("全片")) {
-            ProgrammeAspectStrip(ratio: editorStore.project.canvas.aspectRatio,
-                                 custom: editorStore.project.canvas.customAspectRatio) { ratio, custom in
-                performEditorCommand { try editorStore.changeProgrammeAspect(ratio, custom: custom) }
-            }
+        let canvas = editorStore.project.canvas
+        let strip = ProgrammeAspectStrip(ratio: canvas.aspectRatio, custom: canvas.customAspectRatio) { ratio, custom in
+            performEditorCommand { try editorStore.changeProgrammeAspect(ratio, custom: custom) }
+        }
+        return EditorInspectorSection("画布比例", icon: .aspect, detail: appLocalized("全片"),
+                                      collapsedDetail: appLocalized("全片") + " · " + strip.title(for: canvas.aspectRatio)) {
+            strip
             HStack(spacing: 10) {
                 EditorToggle(isOn: $showsCompositionGrid, title: "构图参考线")
                     .help(appLocalized("构图参考线，仅预览"))
@@ -2067,8 +2064,8 @@ struct EditorInspectorView: View, Equatable {
 
                 EditorInspectorSection("缩放曲线", icon: .speed) {
                     EditorSegmentedControl(
-                        options: ZoomPaceMode.allCases,
-                        title: { appLocalized($0.rawValue) },
+                        options: [ZoomPaceMode.slowPush, .pullBack, .hold],
+                        title: { $0.libraryTitle },
                         selection: Binding(
                             get: { animation.paceMode },
                             set: { mode in

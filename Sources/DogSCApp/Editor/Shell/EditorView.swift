@@ -118,11 +118,11 @@ struct EditorView: View {
     @State var reflowGeneration = 0
     @State var prefersBin = false
     @State var isWindowResizing = false
-    @State private var windowZoom: EditorWindowZoomLayout?
+    @StateObject private var zoomSession = EditorWindowZoomSession()
 
     // The monitor itself retains its dimensions during a double-click.
     // Leave the selection and overlay hierarchy mounted until it settles.
-    var isResizingMonitor: Bool { isWorkspaceReflowing || (isWindowResizing && windowZoom == nil) }
+    var isResizingMonitor: Bool { isWorkspaceReflowing || isWindowResizing }
 
     /// Preview-only canvas shape transition (ratio / orientation changes).
     @State var canvasAspectMorph: EditorCanvasAspectMorph?
@@ -175,7 +175,9 @@ struct EditorView: View {
             // Native window zoom changes the proposed size every display tick.
             // Keep the expensive contents of each column at one layout until
             // AppKit finishes. Interactive edge drags still reflow normally.
-            let base = windowZoom?.source ?? window.size
+            let windowZoom = zoomSession.layout
+            let size = window.size
+            let base = windowZoom?.source ?? size
             let layout = EditorWorkspaceLayout(size: base, screenSize: workspaceScreenSize)
             let panels = panelLayout(width: base.width)
             let mode = editorStore.monitorMode
@@ -196,7 +198,7 @@ struct EditorView: View {
                         preferred: preferredTimelineHeight,
                         availableHeight: availableHeight
                     )
-                    let maximumHeight = max(availableHeight - 220, 150)
+                    let maximumHeight = layout.maximumTimelineHeight(availableHeight: availableHeight)
                     let activeTimelineHeight = timelineHeightDraft ?? userTimelineHeight
                     let timelineHeight = activeTimelineHeight > 0
                         ? min(max(CGFloat(activeTimelineHeight), 150), maximumHeight) : automaticHeight
@@ -221,7 +223,7 @@ struct EditorView: View {
                                     .transition(.opacity)
                                 } else {
                                     EditorLibraryRail { page in
-                                        EditorLibraryPanel.remember(page)
+                                        editorStore.libraryPage = page
                                         setBinVisible(true)
                                     }
                                     .transition(.opacity)
@@ -332,6 +334,7 @@ struct EditorView: View {
                         if isCropping, editorWindow?.childWindows?.contains(where: {
                             $0.identifier?.rawValue == "editor.content-sized-popover"
                         }) == true { return }
+                        EditorLibraryPanel.remember(editorStore.libraryPage)
                         resolveExternalAction(.windowDeactivation)
                         windowDeactivationRevision &+= 1
                     },
@@ -342,12 +345,13 @@ struct EditorView: View {
                     },
                     onScreenSizeChanged: { workspaceScreenSize = $0 },
                     onWindowResizingChanged: { active in
-                        isWindowResizing = active
                         if active, let editorWindow,
                            let target = EditorWindowZoomState.activeTargetFrame(for: editorWindow) {
-                            windowZoom = EditorWindowZoomLayout(source: editorWindow.frame.size, target: target.size)
+                            zoomSession.layout = EditorWindowZoomLayout(source: editorWindow.frame.size, target: target.size)
+                        } else if !active, zoomSession.layout != nil {
+                            zoomSession.finish()
                         } else {
-                            windowZoom = nil
+                            isWindowResizing = active
                         }
                     }
                 )
@@ -515,7 +519,7 @@ struct EditorView: View {
             }
             editorStore.cropRecording = { id in beginCrop(sourceID: id) }
             editorStore.revealRecording = { id in
-                EditorLibraryPanel.remember(.media)
+                editorStore.libraryPage = .media
                 UserDefaults.standard.set("project", forKey: "editor.mediaLibrary.scope")
                 UserDefaults.standard.set("recording", forKey: "editor.mediaLibrary.filter")
                 editorStore.mediaRevealID = id
@@ -815,6 +819,19 @@ private struct EditorZoomColumn: ViewModifier {
             content.frame(height: height)
         }
         .clipped()
+    }
+}
+
+/// The first new geometry reads the source size directly. Publishing at
+/// willStartLiveResize would lay out the whole workspace twice before the
+/// window has moved a single point. Publish once when AppKit lets go.
+private final class EditorWindowZoomSession: ObservableObject {
+    let objectWillChange = ObservableObjectPublisher()
+    @MainActor var layout: EditorWindowZoomLayout?
+
+    @MainActor func finish() {
+        objectWillChange.send()
+        layout = nil
     }
 }
 

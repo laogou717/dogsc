@@ -15,6 +15,7 @@ extension EditorView {
     }
 
     func handleEditorDisappear() {
+        EditorLibraryPanel.remember(editorStore.libraryPage)
         recordingImportTask?.cancel()
         editorStore.recordingImportGeneration &+= 1
         editorStore.requestRecordingImports = { _, _ in }
