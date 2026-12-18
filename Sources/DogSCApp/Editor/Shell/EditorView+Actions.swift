@@ -455,7 +455,7 @@ extension EditorView {
                         stylePresetControl(compact: !overview)
                         if overview {
                             Button(action: toggleInspector) {
-                                AppLineIcon(kind: .sidebar, size: 15)
+                                AppLineIcon(kind: .sidebarRight, size: 15)
                                     .foregroundStyle(EditorTheme.bodyText)
                                     .frame(width: 26, height: 28).contentShape(Rectangle())
                             }

@@ -1493,10 +1493,7 @@ extension EditorTimelineView {
 
     /// A clip's length as people say it: "4.7s", "12s", "1:05".
     func timelineClipLength(_ duration: TimeInterval) -> String {
-        if duration < 10 { return String(format: "%.1fs", duration) }
-        if duration < 60 { return String(format: "%.0fs", duration.rounded()) }
-        let total = Int(duration.rounded())
-        return String(format: "%d:%02d", total / 60, total % 60)
+        TimelineFilmBadge.duration(duration)
     }
 
     func timelineTimestamp(_ time: TimeInterval) -> String {

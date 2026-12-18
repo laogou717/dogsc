@@ -8,12 +8,15 @@ struct TimelineWaveformSlot: Identifiable, Equatable {
     let x: CGFloat
     let width: CGFloat
     let sourceOffset: CGFloat
+    var selected = false
 
     /// Leave the grip and the clip's coloured edge clear of the waveform.
-    func mask(height: CGFloat, origin: CGFloat) -> Path {
-        let inset = min(5, width * 0.22)
-        let rect = CGRect(x: origin + inset, y: 3, width: max(width - 2 * inset, 1),
-                          height: max(height - 5, 1))
+    func mask(height: CGFloat, origin: CGFloat, expanded: Bool = false) -> Path {
+        let clearGrip = expanded && selected && width >= TimelineTrimGrip.minimumInsideWidth
+        let desired: CGFloat = clearGrip ? 9 : selected ? 3.1 : EditorTimelineClipGeometry.halfGap
+        let inset = min(desired, max(0, (width - 0.5) / 2))
+        let rect = CGRect(x: origin + inset, y: 2, width: max(width - 2 * inset, 0.5),
+                          height: max(height - (selected ? 4.5 : 3), 1))
         return Path(roundedRect: rect, cornerRadius: 4)
     }
 }
@@ -96,7 +99,9 @@ private struct WaveformEnvelopeCanvas: View, @MainActor Animatable, @MainActor E
         set { expansion = newValue }
     }
     var body: some View {
-        let ink = EditorTimelineHue.primary.solid.opacity(0.86)
+        let ink = EditorTheme.secondaryText
+        let inverted = EditorTheme.onAccentFill
+        let expanded = expansion > 0.01
         let prepared = envelope.displayed
         // Keep the worker and its previous samples alive across a drag. Even
         // with many visible clips the envelope is built once, not per clip.
@@ -106,9 +111,9 @@ private struct WaveformEnvelopeCanvas: View, @MainActor Animatable, @MainActor E
             if let slots, reordering, !path.isEmpty {
                 ForEach(slots) { slot in
                     Canvas { context, _ in
-                        context.clip(to: slot.mask(height: size.height, origin: 0))
+                        context.clip(to: slot.mask(height: size.height, origin: 0, expanded: expanded))
                         context.translateBy(x: -(slot.x + slot.sourceOffset), y: 0)
-                        context.fill(path, with: .color(ink))
+                        context.fill(path, with: .color(slot.selected ? inverted : ink))
                     }
                     .frame(width: slot.width, height: size.height)
                     .timelineSlotOffset(x: slot.x, reordering: true)
@@ -116,14 +121,26 @@ private struct WaveformEnvelopeCanvas: View, @MainActor Animatable, @MainActor E
                 }
             } else {
                 Canvas { context, _ in
-                    if let slots {
-                        var mask = Path()
-                        for slot in slots {
-                            mask.addPath(slot.mask(height: size.height, origin: slot.x))
-                        }
-                        context.clip(to: mask)
+                    guard !path.isEmpty else { return }
+                    guard let slots else {
+                        // Only the lifted group paints without slots.
+                        context.fill(path, with: .color(inverted))
+                        return
                     }
-                    context.fill(path, with: .color(ink))
+                    var normal = Path(), selected = Path()
+                    for slot in slots {
+                        let mask = slot.mask(height: size.height, origin: slot.x, expanded: expanded)
+                        if slot.selected { selected.addPath(mask) } else { normal.addPath(mask) }
+                    }
+                    if !normal.isEmpty {
+                        var unselected = context
+                        unselected.clip(to: normal)
+                        unselected.fill(path, with: .color(ink))
+                    }
+                    if !selected.isEmpty {
+                        context.clip(to: selected)
+                        context.fill(path, with: .color(inverted))
+                    }
                 }
             }
         }
@@ -274,6 +291,13 @@ struct WaveformEnvelopeShape: Shape {
             path.addLine(to: CGPoint(x: x, y: center - peakHeight(at: index)))
         }
         if runStart != nil { closeRun(at: samples.count - 1) }
+        // The compact strip has a continuous zero line through rests, even
+        // between decaying peaks. No channels means no path (guard above).
+        // Keep silence empty in the expanded waveform editor.
+        if progress < 1 {
+            let half = band.height * 0.009 * (1 - progress)
+            path.addRect(CGRect(x: 0, y: center - half, width: rect.width, height: 2 * half))
+        }
         return path
     }
 }

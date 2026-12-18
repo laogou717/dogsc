@@ -58,7 +58,7 @@ final class EditorTimelineDerivedPresentationCache {
         let mosaics: [MosaicClip]
         let stickers: [StickerClip]
         let animations: [AnimationClip]
-        let animationAssets: [MediaAsset]
+        let assets: [MediaAsset]
         let audio: [AudioClip]
         let subtitles: [SubtitleCue]
         let videos: [VideoClip]
@@ -75,14 +75,17 @@ final class EditorTimelineDerivedPresentationCache {
     func overlayClips(for store: EditorStore, reordering: ProjectTimeline? = nil) -> [TimelineOverlayClip] {
         // A reorder is read by many labels, heights and lanes in the same
         // layout pass. Different slots share a base revision but not a draft.
-        let base = store.interactionBaseProject
-        let revision = (store.sessionID, store.interactionBaseRevision, reordering)
+        // Pack committed rows only. The live timing is overlaid in viewportClips.
+        // Observing interaction here would replace the entire scroll document
+        // when a caption is picked up, even if no row has changed.
+        let revision = (store.sessionID, store.projectRevision, reordering)
         if let overlayRevision, overlayRevision == revision { return cachedOverlayClips }
         overlayRevision = revision
+        let base = store.project
         let timeline = reordering ?? base.timeline
         let key = OverlayKey(
             mosaics: timeline.mosaicClips, stickers: timeline.stickerClips, animations: timeline.animationClips,
-            animationAssets: timeline.mediaAssets.filter { $0.kind == .animation },
+            assets: timeline.mediaAssets,
             audio: timeline.audioClips, subtitles: timeline.subtitleCues, videos: timeline.videoClips,
             recordingNames: Dictionary(uniqueKeysWithValues: base.additionalSources.map { ($0.id, $0.name) })
         )
@@ -102,6 +105,8 @@ final class EditorTimelineDerivedPresentationCache {
         let counts: [TimelinePostLane: Int]
         let visualLayers: [Int]
         let audioLanes: [Int]
+        let audibleLanes: Set<Int>
+        let contents: [TimelineLane: Set<EditorTimelineHue>]
     }
     private var cachedLaneSummary: LaneSummary?
 
@@ -139,20 +144,19 @@ final class EditorTimelineDerivedPresentationCache {
     func laneSummary(for clips: [TimelineOverlayClip]) -> LaneSummary {
         if let cachedLaneSummary { return cachedLaneSummary }
         var counts: [TimelinePostLane: Int] = [:]
-        var layers = Set<Int>()
-        var audio = Set<Int>()
+        // Resolve mixed rows, ordering and counts together, once per edit.
+        var audible = Set<Int>()
+        var contents = [TimelineLane: Set<EditorTimelineHue>]()
         for clip in clips {
-            switch clip.kind {
-            case .subtitle: counts[.subtitles, default: 0] += 1
-            case .video, .sticker, .animation: counts[.layers, default: 0] += 1
-            case .mosaic: counts[.effects, default: 0] += 1
-            case .audio:
-                counts[.audio, default: 0] += 1
-                audio.insert(clip.audioLane)
-            }
-            if TimelineLane.layer(clip.layer).contains(clip) { layers.insert(clip.layer) }
+            let lane = clip.lane
+            counts[lane.group, default: 0] += 1
+            contents[lane, default: []].insert(clip.hue)
+            if case let .audio(index) = lane, !clip.isMuted { audible.insert(index) }
         }
-        let summary = LaneSummary(counts: counts, visualLayers: layers.sorted(by: >), audioLanes: audio.sorted())
+        let visual = contents.keys.compactMap { if case let .layer(i) = $0 { i } else { nil } }
+        let audio = contents.keys.compactMap { if case let .audio(i) = $0 { i } else { nil } }
+        let summary = LaneSummary(counts: counts, visualLayers: visual.sorted(by: >),
+                                  audioLanes: audio.sorted(), audibleLanes: audible, contents: contents)
         cachedLaneSummary = summary
         return summary
     }
@@ -422,7 +426,8 @@ final class EditorTimelineDerivedPresentationCache {
                         id: $0.id,
                         timing: $0.timing,
                         track: .camera,
-                        groupID: $0.groupID
+                        groupID: $0.groupID,
+                        cameraTarget: $0.target
                     )
                 }
                 .filter { $0.timing.endTime > 0 && $0.timing.startTime < duration }

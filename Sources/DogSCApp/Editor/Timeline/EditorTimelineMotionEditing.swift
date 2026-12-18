@@ -90,7 +90,7 @@ extension EditorTimelineView {
                 }
 
                 let hue: EditorTimelineHue = track == .screen ? .motion3D : .cameraMotion
-                let label = String(format: appLocalized(track == .screen ? "3D %lld" : "运镜 %lld"), Int64(index + 1))
+                let label = clip.trackLabel(index: index)
                 TimelineMotionMark(hue: hue, label: label, width: clipWidth,
                                    labelWindow: placement.labelWindow(in: viewport), emphasis: emphasis)
                 .frame(width: clipWidth, height: motionClipHeight, alignment: .leading)

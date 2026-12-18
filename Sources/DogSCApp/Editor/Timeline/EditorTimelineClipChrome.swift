@@ -8,6 +8,11 @@ enum EditorTimelineClipEmphasis: Equatable {
     case selected
     case editing
 
+    var active: Bool { self == .selected || self == .editing }
+    var label: Color { active ? EditorTheme.onAccentFill : EditorTheme.primaryText }
+    var wave: Color { active ? EditorTheme.onAccentFill : EditorTheme.secondaryText }
+    var detail: Color { active ? EditorTheme.onAccentFill : EditorTheme.bodyText }
+
     static func resolve(
         isEditing: Bool,
         isSelected: Bool,

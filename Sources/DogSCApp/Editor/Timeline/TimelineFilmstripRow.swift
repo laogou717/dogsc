@@ -127,7 +127,7 @@ struct TimelineFilmstripRow: NSViewRepresentable {
             let height = bounds.height * (content.hasWaveform ? 1 - EditorTimelineClipGeometry.waveformBandFraction : 1)
             var buffer: [Sample] = []
             func picture(_ cell: Cell, leading: Bool = true, trailing: Bool = true) {
-                let box = cell.frame
+                let box = leading && trailing ? EditorTimelineClipGeometry.face(cell.frame) : cell.frame
                 let visible = box.maxX > viewport.lowerBound && box.minX < viewport.upperBound
                 let target: ((Sample) -> Void)? = if visible || missing == nil { missing } else { { buffer.append($0) } }
                 drawFilm(segment: cell.segment, input: cell.input, session: session,
@@ -135,7 +135,7 @@ struct TimelineFilmstripRow: NSViewRepresentable {
                          leading: leading, trailing: trailing, roundedBottom: !content.hasWaveform, missing: target)
             }
             func background(_ box: CGRect) {
-                rect(box, panel.base, min(8, box.width / 4))
+                rect(box, panel.base, min(EditorTimelineClipGeometry.corner, box.width / 4))
                 if content.waveformOnly && !content.hasWaveform && box.width > 106 {
                     text(appLocalized("没有声音"), x: box.midX - 25, mid: box.midY,
                          width: 64, font: panel.font, color: panel.secondary)
@@ -160,7 +160,7 @@ struct TimelineFilmstripRow: NSViewRepresentable {
                 for cell in content.cells {
                     let box = cell.frame
                     let visible = box.maxX > viewport.lowerBound && box.minX < viewport.upperBound
-                    background(box)
+                    background(EditorTimelineClipGeometry.face(box))
                     if !content.waveformOnly { picture(cell) }
                     if box.width >= TimelineFilmBadge.durationThreshold {
                         let start = visible ? max(box.minX, viewport.lowerBound) : box.minX

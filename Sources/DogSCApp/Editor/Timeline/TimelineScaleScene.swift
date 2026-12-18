@@ -144,8 +144,14 @@ struct TimelineScalePictures {
     }
 
     func nearest(_ time: Int64, in segment: ResolvedRecordingSegment) -> (key: Int64, value: CGImage)? {
+        nearest(time, start: segment.sourceStart, duration: segment.sourceDuration,
+                still: segment.media?.stillRole != nil)
+    }
+
+    func nearest(_ time: Int64, start sourceStart: Double, duration: Double,
+                 still: Bool) -> (key: Int64, value: CGImage)? {
         guard !frames.isEmpty else { return nil }
-        if segment.media?.stillRole != nil { return frames.first }
+        if still { return frames.first }
         var low = 0, high = frames.count
         while low < high {
             let middle = (low + high) / 2
@@ -153,8 +159,8 @@ struct TimelineScalePictures {
         }
         let a = max(low - 1, 0)
         let b = min(low, frames.count - 1)
-        let start = segment.sourceStart * 600
-        let end = (segment.sourceStart + segment.sourceDuration) * 600
+        let start = sourceStart * 600
+        let end = (sourceStart + duration) * 600
         func valid(_ i: Int) -> Bool { Double(frames[i].key) >= start && Double(frames[i].key) < end }
         if valid(a), !valid(b) || time - frames[a].key <= frames[b].key - time { return frames[a] }
         return valid(b) ? frames[b] : nil

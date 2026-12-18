@@ -56,11 +56,7 @@ final class AppSettingsNavigation: ObservableObject {
 struct AppSettingsView: View {
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
     @ObservedObject private var updateController = AppUpdateController.shared
-    /// The tallest the window may become on this screen.
-    var contentHeight: CGFloat = AppSettingsWindowController.contentHeight
     @ObservedObject var navigation = AppSettingsNavigation()
-    /// The window reports the content height it needs.
-    var onPreferredHeightChange: (CGFloat) -> Void = { _ in }
 
     @AppStorage(AppPreferences.exportCompletionSoundEnabledKey)
     private var exportCompletionSoundEnabled = true
@@ -116,29 +112,33 @@ struct AppSettingsView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar
-            Rectangle().fill(EditorTheme.chrome(0.075)).frame(width: 1)
-            let section = navigation.selectedSection
-            AppPageSwap(id: section, from: navigation.entryEdge) {
-                AppKeyboardFocusScrollView(savedPosition: scrollPositions.position(for: section)) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        pageContent(for: section)
+        GeometryReader { geometry in
+            let compact = geometry.size.width < 800
+            HStack(spacing: 0) {
+                sidebar
+                    .frame(width: compact ? 182 : 192)
+                    .background(EditorTheme.backgroundDeep)
+                Rectangle().fill(EditorTheme.chrome(0.075)).frame(width: 1)
+                let section = navigation.selectedSection
+                AppPageSwap(id: section, from: navigation.entryEdge) {
+                    AppKeyboardFocusScrollView(savedPosition: scrollPositions.position(for: section)) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            pageContent(for: section)
+                        }
+                        .frame(maxWidth: 710, alignment: .leading)
+                        .padding(.horizontal, compact ? 20 : 34)
+                        .padding(.vertical, 32)
+                        .frame(maxWidth: .infinity)
                     }
-                    .padding(.horizontal, 34)
-                    .padding(.top, 28)
-                    .padding(.bottom, 30)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .scrollIndicators(.automatic)
                 }
-                .scrollIndicators(.automatic)
             }
-            .background(EditorTheme.panelSurface)
         }
-        .frame(width: AppSettingsWindowController.contentWidth, height: contentHeight)
+        .frame(idealWidth: AppSettingsWindowController.preferredSize.width,
+               idealHeight: AppSettingsWindowController.preferredSize.height)
         .background(EditorTheme.panelSurface)
         .ignoresSafeArea(.container, edges: .top)
         .appControlFocusAppearance()
-        .onAppear { onPreferredHeightChange(AppSettingsWindowController.contentHeight) }
         .onChange(of: appearancePreference) { _, _ in
             AppPreferences.applyAppearancePreferenceToOpenWindows()
         }
@@ -178,8 +178,17 @@ struct AppSettingsView: View {
     // MARK: - Sidebar
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Color.clear.frame(height: 46) // traffic lights
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                DogMark(size: 26)
+                    .accessibilityHidden(true)
+                Text(appLocalized("设置"))
+                    .font(.appUI(size: 17, weight: .semibold))
+                    .foregroundStyle(EditorTheme.primaryText)
+            }
+            .padding(.leading, 11)
+            .padding(.top, 42)
+            .padding(.bottom, 14)
             ForEach(AppSettingsSection.allCases.filter { $0 != .about }) { section in
                 sidebarItem(section)
             }
@@ -189,14 +198,12 @@ struct AppSettingsView: View {
         .appSelectionIndicator(navigation.selectedSection) {
             RoundedRectangle(cornerRadius: 10, style: .continuous).fill(EditorTheme.selectionWash)
                 .overlay(alignment: .leading) {
-                    Capsule().fill(EditorTheme.accent).frame(width: 2.5, height: 18).offset(x: -7)
+                    Capsule().fill(EditorTheme.accent).frame(width: 2.5, height: 18).offset(x: -9)
                 }
         }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 12)
-        .frame(width: 182)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(EditorTheme.panelRaised)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func sidebarItem(_ section: AppSettingsSection) -> some View {
@@ -307,7 +314,7 @@ struct AppSettingsView: View {
     @ViewBuilder
     private var recordingPage: some View {
         SettingsPageHeader(title: "录制", lead: "下次开始录制时使用这些设置")
-        SettingsGroup {
+        SettingsGroup("声音与镜头", icon: .waveform) {
             SettingsRow("录制系统声音", detail: "电脑播放的声音") {
                 EditorToggle(isOn: $recordsSystemAudioByDefault)
                     .accessibilityLabel(appLocalized("录制系统声音"))
@@ -337,16 +344,18 @@ struct AppSettingsView: View {
                     .accessibilityLabel(appLocalized("摄像头悬浮窗"))
             }
         }
-        SettingsGroup("画面", icon: .display) {
+        SettingsGroup("录制选项", icon: .record) {
             SettingsRow("录制帧率", detail: "30 帧节省空间，60 帧适合快速运动") {
                 AppSegmentedChoice(options: [OutputFrameRate.fps30.rawValue, OutputFrameRate.fps60.rawValue],
                                    selection: $recordingFrameRate, label: { "\($0)" }, optionMinWidth: 64)
             }
             SettingsRow("倒计时") { CountdownChoice() }
-            SettingsRow("录完直接进入剪辑台") {
+            SettingsRow("录完直接进入剪辑台", last: true) {
                 EditorToggle(isOn: $opensEditorAfterTake)
                     .accessibilityLabel(appLocalized("录完直接进入剪辑台"))
             }
+        }
+        SettingsGroup("桌面与指针", icon: .display) {
             SettingsRow("显示鼠标与点击", detail: "仍保留指针轨迹，可在剪辑台更改显示方式。") {
                 RecordingPointerChoice()
             }
@@ -369,9 +378,14 @@ struct AppSettingsView: View {
     private var permissionsPage: some View {
         SettingsPageHeader(title: "权限", lead: "录屏需要两项权限，其余按需开启")
         let items = permissionItems
-        ForEach(items) { item in
-            SettingsPermissionRow(item: item, last: item.id == items.last?.id) {
-                privacyLaunchFailed = !AppSettingsWindowController.shared.openPrivacySettings(item.pane)
+        ForEach([true, false], id: \.self) { required in
+            let rows = items.filter { $0.required == required }
+            SettingsGroup(required ? "必需" : "可选", icon: required ? .shield : .sliders) {
+                ForEach(rows) { item in
+                    SettingsPermissionRow(item: item, last: item.id == rows.last?.id) {
+                        privacyLaunchFailed = !AppSettingsWindowController.shared.openPrivacySettings(item.pane)
+                    }
+                }
             }
         }
         if privacyLaunchFailed {
@@ -512,7 +526,9 @@ private struct SettingsSidebarRow: View {
                 AppLineIcon(kind: section.icon, size: 17)
                     .frame(width: 18, height: 18)
                 Text(section.label)
-                    .font(.appUI(size: 13.5, weight: .medium))
+                    .font(.appUI(size: 13.5, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.92)
                 Spacer(minLength: 0)
                 if showsAlertDot {
                     Circle().fill(EditorTheme.accent).frame(width: 5, height: 5)
@@ -521,7 +537,7 @@ private struct SettingsSidebarRow: View {
             }
             .foregroundStyle(selected ? EditorTheme.focus : (hovered ? EditorTheme.primaryText : EditorTheme.bodyText))
             .padding(.horizontal, 11)
-            .frame(height: 37)
+            .frame(height: 40)
             .background {
                 shape.fill(EditorTheme.chrome(hovered ? EditorStateWash.hover : 0))
                     .animation(SpringMotion.micro, value: hovered)

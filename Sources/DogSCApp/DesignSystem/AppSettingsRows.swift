@@ -3,22 +3,23 @@ import SwiftUI
 
 // MARK: - Page structure
 
-/// A page's title and its one-line lead, above the first group.
+/// The page lead can wrap independently of control alignment below.
 struct SettingsPageHeader: View {
     let title: String
     let lead: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(appLocalized(title))
                 .font(.appUI(size: 22, weight: .semibold))
                 .foregroundStyle(EditorTheme.primaryText)
                 .accessibilityAddTraits(.isHeader)
             Text(appLocalized(lead))
                 .font(.appUI(size: 13))
-                .foregroundStyle(EditorTheme.tertiaryText)
+                .foregroundStyle(EditorTheme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.bottom, 18)
+        .padding(.bottom, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -36,20 +37,79 @@ struct SettingsGroup<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 10) {
             if let header {
-                HStack(spacing: 6) {
-                    if let icon { AppLineIcon(kind: icon, size: 16) }
+                HStack(spacing: 7) {
+                    if let icon { AppLineIcon(kind: icon, size: 17) }
                     Text(appLocalized(header))
                 }
-                    .font(.appUI(size: 13, weight: .semibold))
-                    .foregroundStyle(EditorTheme.bodyText)
-                    .padding(.top, 17)
-                    .padding(.bottom, 4)
-                    .accessibilityAddTraits(.isHeader)
+                .font(.appUI(size: 14, weight: .semibold))
+                .foregroundStyle(EditorTheme.bodyText)
+                .padding(.leading, 2)
+                .accessibilityAddTraits(.isHeader)
             }
-            content()
+            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+            VStack(alignment: .leading, spacing: 0) {
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .background(EditorTheme.panelRaised, in: shape)
+            .overlay { shape.strokeBorder(EditorTheme.chrome(0.08), lineWidth: 1).allowsHitTesting(false) }
         }
+        .padding(.top, 22)
+    }
+}
+
+/// Measure the actual controls, including any device name or translated
+/// actions. When the text column would collapse, place the controls below
+/// without rebuilding the buttons or losing keyboard focus.
+struct SettingsLineLayout: Layout {
+    private struct Line {
+        let width: CGFloat
+        let label: CGSize
+        let controls: CGSize
+        let stacked: Bool
+
+        var height: CGFloat {
+            stacked ? label.height + 10 + controls.height : max(label.height, controls.height)
+        }
+    }
+
+    private func measure(_ width: CGFloat?, _ views: Subviews) -> Line {
+        let label = views[0].sizeThatFits(.unspecified)
+        let controls = views[1].sizeThatFits(.unspecified)
+        let available = width ?? (label.width + 20 + controls.width)
+        let remaining = available - 20 - controls.width
+        let stacked = remaining < min(label.width, 204)
+        let fittedLabel = views[0].sizeThatFits(.init(width: stacked ? available : remaining, height: nil))
+        let fittedControls = controls.width > available
+            ? views[1].sizeThatFits(.init(width: available, height: nil)) : controls
+        return Line(width: available, label: fittedLabel, controls: fittedControls, stacked: stacked)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let line = measure(proposal.width, subviews)
+        return CGSize(width: line.width, height: line.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let line = measure(bounds.width, subviews)
+        let labelY = line.stacked ? bounds.minY : bounds.midY - line.label.height / 2
+        let controlsY = line.stacked ? bounds.maxY - line.controls.height : bounds.midY - line.controls.height / 2
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: labelY), proposal: .init(line.label))
+        subviews[1].place(at: CGPoint(x: bounds.maxX - line.controls.width, y: controlsY), proposal: .init(line.controls))
+    }
+}
+
+extension View {
+    func settingsLineStyle(last: Bool) -> some View {
+        padding(.vertical, 12)
+            .frame(minHeight: 56)
+            .overlay(alignment: .bottom) {
+                if !last { Rectangle().fill(EditorTheme.chrome(0.075)).frame(height: 1) }
+            }
+            .accessibilityElement(children: .contain)
     }
 }
 
@@ -70,27 +130,22 @@ struct SettingsRow<Control: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 1) {
+        SettingsLineLayout {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(appLocalized(title))
                     .font(.appUI(size: 14, weight: .medium))
                     .foregroundStyle(EditorTheme.primaryText)
                 if let detail, !detail.isEmpty {
                     Text(appLocalized(detail))
                         .font(.appUI(size: 12.5))
-                        .foregroundStyle(EditorTheme.tertiaryText)
+                        .lineSpacing(2)
+                        .foregroundStyle(EditorTheme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 12)
-            HStack(spacing: 8) { control() }
+            HStack(spacing: 10) { control() }
         }
-        .padding(.vertical, 8)
-        .frame(minHeight: 52)
-        .overlay(alignment: .bottom) {
-            if showsDivider { Rectangle().fill(EditorTheme.chrome(0.075)).frame(height: 1) }
-        }
-        .accessibilityElement(children: .contain)
+        .settingsLineStyle(last: !showsDivider)
     }
 }
 
@@ -242,6 +297,7 @@ struct SettingsMenu<Items: View>: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
+        .help(title)
     }
 }
 
@@ -271,30 +327,31 @@ private struct SettingsMenuLabel: View {
     }
 }
 
-/// A folder path in monospaced type beside its 更改 button.
+/// The path and folder glyph are one Finder target. The full path remains
+/// available on hover and to VoiceOver even when the middle is abbreviated.
 struct SettingsPathControl: View {
     let url: URL
     let action: () -> Void
 
     var body: some View {
-        Text((url.path as NSString).abbreviatingWithTildeInPath)
-            .font(.system(size: 12.5, design: .monospaced))
-            .foregroundStyle(EditorTheme.secondaryText)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .frame(maxWidth: 200, alignment: .trailing)
-            .help(url.path)
-        Button {
-            AppPreferences.openFolderInFinder(url)
-        } label: {
-            AppLineIcon(kind: .folder, size: 13)
-                .foregroundStyle(EditorTheme.secondaryText)
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
+        Button { AppPreferences.openFolderInFinder(url) } label: {
+            HStack(spacing: 6) {
+                AppLineIcon(kind: .folder, size: 15)
+                Text((url.path as NSString).abbreviatingWithTildeInPath)
+                    .font(.appUI(size: 12.5))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 202, alignment: .leading)
+            }
+            .foregroundStyle(EditorTheme.bodyText)
+            .padding(.horizontal, 6)
+            .frame(height: 30)
+            .contentShape(Rectangle())
         }
         .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
-        .help(appLocalized("在访达中打开"))
+        .help(url.path)
         .accessibilityLabel(appLocalized("在访达中打开"))
+        .accessibilityValue(url.path)
         Button(appLocalized("更改"), action: action)
             .buttonStyle(.appSheet)
     }
@@ -395,32 +452,28 @@ struct SettingsPermissionItem: Identifiable {
     var id: String { pane }
 }
 
-/// A permission: icon tile, name with 必需 / 可选, what it is for, and
-/// its state with the way to turn it on.
+/// Permissions are grouped by requirement rather than repeating a badge on every row.
 struct SettingsPermissionRow: View {
     let item: SettingsPermissionItem
     var last = false
     let enable: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            AppLineIcon(kind: item.icon, size: 16)
-                .foregroundStyle(item.status == .granted ? EditorTheme.focus : EditorTheme.bodyText)
-                .frame(width: 26, height: 32)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+        SettingsLineLayout {
+            HStack(spacing: 12) {
+                AppLineIcon(kind: item.icon, size: 20)
+                    .foregroundStyle(item.status == .granted ? EditorTheme.focus : EditorTheme.bodyText)
+                    .frame(width: 26, height: 32)
+                VStack(alignment: .leading, spacing: 4) {
                     Text(appLocalized(item.title))
                         .font(.appUI(size: 14, weight: .medium))
                         .foregroundStyle(EditorTheme.primaryText)
-                    Text(appLocalized(item.required ? "必需" : "可选"))
-                        .font(.appUI(size: 11.5))
-                        .foregroundStyle(EditorTheme.tertiaryText)
+                    Text(appLocalized(item.detail))
+                        .font(.appUI(size: 12.5))
+                        .foregroundStyle(EditorTheme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(appLocalized(item.detail))
-                    .font(.appUI(size: 12.5))
-                    .foregroundStyle(EditorTheme.tertiaryText)
             }
-            Spacer(minLength: 12)
             HStack(spacing: 8) {
                 switch item.status {
                 case .granted:
@@ -437,10 +490,6 @@ struct SettingsPermissionRow: View {
                 }
             }
         }
-        .padding(.vertical, 12)
-        .overlay(alignment: .bottom) {
-            if !last { Rectangle().fill(EditorTheme.chrome(0.075)).frame(height: 1) }
-        }
-        .accessibilityElement(children: .contain)
+        .settingsLineStyle(last: last)
     }
 }

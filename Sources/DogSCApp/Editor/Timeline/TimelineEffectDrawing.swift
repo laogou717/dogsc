@@ -43,8 +43,8 @@ struct TimelineEffectDrawing: TimelineLaneContent {
                            lines: curves, viewport: window.viewport)
             case let .motion(clip, joined):
                 let camera = clip.track == .camera
-                let label = String(format: appLocalized(camera ? "运镜 %lld" : "3D %lld"), Int64(item.index + 1))
-                view.motion(frame: item.frame, selected: false, title: label, kind: camera ? .motion : .cube,
+                let label = clip.trackLabel(index: item.index)
+                view.motion(frame: item.frame, selected: false, title: label, kind: camera ? .video : .cube,
                             contours: keys, viewport: window.viewport)
                 if joined {
                     let divider = CGRect(x: item.frame.minX - 0.75, y: item.frame.height * 0.17,
@@ -83,8 +83,7 @@ extension EditorTimelineView {
                         .padding(.horizontal, 0.75)
                         .overlay {
                             EditorTimelineClipSelectionChrome(cornerRadius: 6, emphasis: .hovered,
-                                showsHandles: hovered.frame.width >= TimelineTrimGrip.minimumInsideWidth,
-                                tint: EditorTheme.bodyText)
+                                showsHandles: hovered.frame.width >= TimelineTrimGrip.minimumInsideWidth)
                         }
                         .frame(width: hovered.frame.width, height: height)
                         .offset(x: hovered.frame.minX)

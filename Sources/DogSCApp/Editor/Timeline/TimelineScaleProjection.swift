@@ -141,12 +141,13 @@ final class TimelineScaleProjection: TimelineFilmView {
         let cuts = CGMutablePath()
         let compactPeaks = CGMutablePath()
         let slots = CGMutablePath()
+        let highlighted = CGMutablePath()
         let frames = !layout.waveformOnly
         for band in overview.bands {
             let left = origin + band.start
             guard left < bounds.width, left + band.width > 0 else { continue }
             let rect = CGRect(x: left, y: y, width: band.width, height: height)
-            self.rect(rect, panel.base, 8)
+            self.rect(rect, panel.base, EditorTimelineClipGeometry.corner)
             if frames {
                 for tile in band.tiles {
                     let box = CGRect(x: left + tile.start, y: y, width: tile.width, height: filmHeight)
@@ -178,16 +179,27 @@ final class TimelineScaleProjection: TimelineFilmView {
                                         envelope: scene.currentEnvelope, scale: scale, expanded: !frames) {
                 if compact { compactPeaks.addPath(peaks) } else { fill(peaks, panel.sound) }
             }
-            if waveform != nil {
-                let clip = TimelineWaveformSlot(id: segment.id, x: left, width: max(right - left, 1), sourceOffset: 0)
-                slots.addPath(clip.mask(height: height, origin: left).cgPath)
-            }
             let selected = reflow == nil && scene.primarySelection.contains(segment.id)
-            if selected { outline(box, radius: min(8, box.width / 4)) }
-            if compact { continue }
-            rect(box, selected ? panel.focus : panel.base, 8)
+            if waveform != nil {
+                let clip = TimelineWaveformSlot(id: segment.id, x: left, width: max(right - left, 1),
+                                                sourceOffset: 0, selected: selected)
+                (selected ? highlighted : slots).addPath(clip.mask(height: height, origin: left, expanded: !frames).cgPath)
+            }
+            let face = EditorTimelineClipGeometry.face(box)
+            if selected {
+                outline(box, radius: min(EditorTimelineClipGeometry.corner, face.width / 3), film: true,
+                        primary: true, handles: !compact || scene.primarySelection.count == 1)
+            }
+            if compact {
+                if selected {
+                    let area = frames ? EditorTimelineClipGeometry.waveformBand(in: face) : face
+                    if !frames || scene.waveform != nil { rect(area, panel.focus, 0) }
+                }
+                continue
+            }
+            rect(face, selected ? panel.focus : panel.base, EditorTimelineClipGeometry.corner)
             if frames {
-                film(index: i, frame: CGRect(x: left, y: y, width: box.width, height: filmHeight),
+                film(index: i, frame: CGRect(x: face.minX, y: y, width: face.width, height: filmHeight),
                      leading: true, trailing: true)
             }
             if box.width >= TimelineFilmBadge.durationThreshold { badges(index: i, frame: box) }
@@ -195,7 +207,8 @@ final class TimelineScaleProjection: TimelineFilmView {
         fill(compactPeaks, panel.sound)
         fill(cuts, panel.cut)
         waveform?.show(in: CGRect(x: 0, y: y, width: bounds.width, height: height), slots: slots,
-                       origin: origin, width: width, expanded: !frames, color: panel.sound)
+                       highlighted: highlighted, origin: origin, width: width, expanded: !frames,
+                       color: panel.sound, inverse: panel.inverse)
     }
 
     private func badges(index: Int, frame: CGRect) {
@@ -263,8 +276,8 @@ final class TimelineScaleProjection: TimelineFilmView {
                     let frame = CGRect(x: x(clip.timing.startTime), y: y, width: max(7, clip.timing.duration * scale), height: h)
                     place(identity, at: frame.origin)
                     motion(frame: frame, selected: reflow == nil && scene.active.contains(identity),
-                           title: String(format: appLocalized(camera ? "运镜 %lld" : "3D %lld"), Int64(index + 1)),
-                           kind: camera ? .motion : .cube, contours: lines)
+                           title: clip.trackLabel(index: index),
+                           kind: camera ? .video : .cube, contours: lines)
                     if reflow != nil { fill(lines, panel.curve) }
                     finishGroup()
                 }

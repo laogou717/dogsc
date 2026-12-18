@@ -928,6 +928,9 @@
 
 /* Inspector summaries and product-owned overlay labels */
 "系统声音" = "System Audio";
+"声音与镜头" = "Audio & Camera";
+"录制选项" = "Recording Options";
+"桌面与指针" = "Desktop & Pointer";
 "录屏中的应用与系统声音" = "Audio from recorded apps and system";
 "独立录制的人声轨道" = "A separate recorded voice track";
 "%@启用" = "%@ enabled";
@@ -2334,7 +2337,7 @@
 "请作者喝杯咖啡" = "Buy the Author a Coffee";
 "赞赏…" = "Support…";
 "语言" = "Language";
-"编辑与导出" = "Editing & Export";
+"编辑与导出" = "Edit & Export";
 "开发版不检查更新" = "Development builds do not check for updates";
 "已修改 %lld 处" = "%lld changes";
 "%lld 秒" = "%lld s";
@@ -2661,6 +2664,14 @@
 "吸附已关闭，点击开启" = "Snapping is off; click to turn it on";
 "主轨道" = "Main Track";
 "画面叠加" = "Overlays";
+"隐藏画面缩略图，仅显示波形" = "Hide thumbnails and show the waveform";
+"显示画面缩略图与波形" = "Show thumbnails and waveform";
+"图层顺序与显示" = "Layer order and visibility";
+"音轨声音与显示" = "Audio track sound and visibility";
+"隐藏叠加轨道组" = "Hide overlay tracks";
+"隐藏音频轨道组" = "Hide audio tracks";
+"将本轨所有片段静音" = "Mute all clips on this track";
+"取消本轨所有片段的静音" = "Unmute all clips on this track";
 "还有 %lld 层 · 展开" = "%lld more layers · Expand";
 "展开这一组" = "Expand this group";
 "折叠这一组" = "Collapse this group";
@@ -3552,7 +3563,7 @@
 "调整饱和度" = "Adjust Saturation";
 "恢复原色" = "Reset Color";
 "全片画布比例" = "Canvas Ratio";
-"设置全片画布比例，更多比例在监视器左上角" = "Sets the ratio for the project. Find more ratios above the preview.";
+"设置全片画布比例，更多比例在监视器进度条下方" = "Sets the ratio for the project. Find more ratios below the seek bar.";
 "音频片段" = "Audio Clips";
 "从素材库拖入图片、动效或视频，也可以直接在画面上添加柔化区域。" = "Drag an image, animation or video from Media, or blur an area on the canvas.";
 "导入音乐或音效，再点素材旁的加号放到播放头。" = "Import music or sound effects. Click + on a track to add it at the playhead.";
@@ -3607,7 +3618,7 @@
 "把素材放进时间线" = "Add media to the timeline";
 "从左侧导入素材，双击插入或拖到目标位置。点按当前栏目可以收起面板。" = "Import on the left. Double-click to insert, or drag media into place. Click the active tab to hide the panel.";
 "在监视器里调整构图" = "Frame your shot";
-"拖动画面里的镜头或图层调整位置。左上角可改全片比例，点裁剪后拖动边角，回车完成。" = "Drag layers on the canvas. Change the ratio at top left. To crop, drag the handles and press Return.";
+"拖动画面里的镜头或图层调整位置。在进度条下方更改全片比例，点裁剪后拖动边角，回车完成。" = "Drag layers on the canvas. Change the ratio below the seek bar. To crop, drag the handles and press Return.";
 "看清正在调整的范围" = "Check what will change";
 "右上角会标明当前片段或全片。调整边距和圆角后，点外观菜单可将效果应用到其他片段。" = "The label at top right shows the scope. Set padding and corners, then use the appearance menu to apply them to other clips.";
 "安排片段的顺序" = "Arrange your clips";
@@ -3909,3 +3920,8 @@
 "预处理期间素材已变化" = "Media changed during preparation.";
 "在终端中完成登录" = "Finish in Terminal";
 "检查登录" = "Check Sign-In";
+"镜头 · %@" = "Camera · %@";
+"上方" = "Top";
+"下方" = "Bottom";
+"左侧" = "Left";
+"右侧" = "Right";

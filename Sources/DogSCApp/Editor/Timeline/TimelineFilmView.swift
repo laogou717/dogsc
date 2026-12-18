@@ -9,9 +9,16 @@ enum TimelineFilmBadge {
     static let nameThreshold: CGFloat = 116
     static let trailingSpace: CGFloat = 64
     static let inset: CGFloat = 6
-    static let height: CGFloat = 19
+    static let height: CGFloat = 18
     static let padding: CGFloat = 5
     static let opacity = 0.55
+
+    static func duration(_ seconds: TimeInterval) -> String {
+        if seconds < 10 { return String(format: "%.1fs", seconds) }
+        if seconds < 60 { return String(format: "%.0fs", seconds.rounded()) }
+        let total = Int(seconds.rounded())
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
 
     enum Name {
         case hidden, compact, full
@@ -61,11 +68,12 @@ class TimelineFilmView: TimelineDrawingView {
         let style = TimelineFilmBadge.Name(width: frame.maxX - start)
         if !waveformOnly, style != .hidden, let (title, tint) = name {
             let x = start + inset
-            let indent = style == .compact ? inset : inset + 12 + padding + (tint == nil ? 0 : 7 + padding)
+            let showMark = style == .full && (tint != nil || segment.media?.stillRole == .freeze)
+            let indent = !showMark ? inset : inset + 12 + padding + (tint == nil ? 0 : 7 + padding)
             let trailing = max(TimelineFilmBadge.trailingSpace, (durationWidth ?? 0) + inset * 2)
             let w = min(frame.maxX - x - trailing, labels.width(title, panel.font, panel.white) + indent + inset)
             rect(CGRect(x: x, y: header, width: w, height: height), panel.badge, 5, tag: true)
-            if style == .full {
+            if showMark {
                 glyph(TimelineFilmBadge.glyph(for: segment), x: x + inset, mid: header + height / 2,
                       size: 12, color: panel.white)
                 if let tint {
@@ -73,14 +81,14 @@ class TimelineFilmView: TimelineDrawingView {
                          NSColor(tint).cgColor, 2.5, tag: true, stroke: panel.swatchEdge)
                 }
             }
-            text(title, x: x + indent, mid: header + 10, width: w - indent - inset,
+            text(title, x: x + indent, mid: header + height / 2, width: w - indent - inset,
                  font: panel.font, color: panel.white)
         }
         if frame.maxX <= bounds.width + 70, let title = length, let w = durationWidth {
             let left = frame.maxX - w - inset
             rect(CGRect(x: left, y: header, width: w, height: height),
                  waveformOnly ? panel.raised : panel.badge, 5, tag: true)
-            text(title, x: left + padding, mid: header + 10, width: w - padding * 2, font: panel.length,
+            text(title, x: left + padding, mid: header + height / 2, width: w - padding * 2, font: panel.length,
                  color: waveformOnly ? panel.secondary : panel.white)
         }
     }
@@ -113,7 +121,7 @@ class TimelineFilmView: TimelineDrawingView {
                 mask.insert(.layerMaxXMinYCorner)
                 if roundedBottom { mask.insert(.layerMaxXMaxYCorner) }
             }
-            tile.cornerRadius = mask.isEmpty ? 0 : min(8, frame.width / 2)
+            tile.cornerRadius = mask.isEmpty ? 0 : min(EditorTimelineClipGeometry.corner, tile.frame.width / 2)
             tile.maskedCorners = mask
         }
         if let media = segment.media {

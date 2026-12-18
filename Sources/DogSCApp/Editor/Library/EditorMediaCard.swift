@@ -736,7 +736,7 @@ struct EditorAssetPreviewBarButton: View {
 
 /// What is in the monitor, named in the bar's left group — the one place a
 /// preview says it is a preview, where the canvas controls would otherwise be.
-struct EditorAssetPreviewBarLeading: View {
+private struct EditorAssetPreviewBarLeading: View {
     let previewing: EditorAssetMonitor.Previewing
 
     var body: some View {
@@ -758,67 +758,116 @@ struct EditorAssetPreviewBarLeading: View {
 /// The preview's transport, in the bar's centre group: the same play disc as
 /// the programme, with the in and out marks standing where the frame steps do
 /// — the picture is a file being auditioned, not a cut being trimmed.
-struct EditorAssetPreviewBarCenter: View {
+private struct EditorAssetPreviewBarCenter: View {
     @ObservedObject var playback: EditorAssetPreviewPlayback
 
     var body: some View {
-        if playback.hasTransport {
-            HStack(spacing: 6) {
-                EditorAssetPreviewBarButton(title: "入点", help: "设为入点（I）") { playback.markInHere() }
-                Button { playback.toggle() } label: {
-                    AppLineIcon(kind: playback.isPlaying ? .pause : .play, size: 18)
-                        .foregroundStyle(EditorTheme.panelSurface)
-                        .frame(width: 40, height: 40)
-                        .background(EditorTheme.primaryText, in: Circle())
-                }
-                .buttonStyle(EditorMonitorPlayButtonStyle())
-                .disabled(playback.duration <= 0)
-                .help(appLocalized(playback.isPlaying ? "暂停（空格）" : "播放（空格）"))
-                .accessibilityLabel(appLocalized(playback.isPlaying ? "暂停" : "播放"))
-                EditorAssetPreviewBarButton(title: "出点", help: "设为出点（O）") { playback.markOutHere() }
+        HStack(spacing: 6) {
+            EditorAssetPreviewBarButton(title: "入点", help: "设为入点（I）") { playback.markInHere() }
+            Button { playback.toggle() } label: {
+                AppLineIcon(kind: playback.isPlaying ? .pause : .play, size: 18)
+                    .foregroundStyle(EditorTheme.panelSurface)
+                    .frame(width: 36, height: 36)
+                    .background(EditorTheme.primaryText, in: Circle())
             }
+            .buttonStyle(EditorMonitorPlayButtonStyle())
+            .disabled(playback.duration <= 0)
+            .help(appLocalized(playback.isPlaying ? "暂停（空格）" : "播放（空格）"))
+            .accessibilityLabel(appLocalized(playback.isPlaying ? "暂停" : "播放"))
+            EditorAssetPreviewBarButton(title: "出点", help: "设为出点（O）") { playback.markOutHere() }
         }
     }
 }
 
-/// The bar's right group while a file is in the monitor: how much of it is
-/// marked, where it is, the loop switch, and the way back to the programme.
-struct EditorAssetPreviewBarTrailing: View {
+/// A preview borrows the same clock, playback and tool positions as the edit.
+/// Keep the file name flexible and the sole Escape target visible at all sizes.
+struct EditorAssetPreviewControls: View {
+    let previewing: EditorAssetMonitor.Previewing
     @ObservedObject var playback: EditorAssetPreviewPlayback
+    let width: CGFloat
+    let stacked: Bool
     let onReturn: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
+        VStack(spacing: EditorCanvasBarMetrics.gap) {
             if playback.hasTransport {
-                if let range = playback.markedRange {
-                    Text(String(format: appLocalized("选区 %@"),
-                                EditorView.transportTimestamp(range.upperBound - range.lowerBound)))
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .foregroundStyle(EditorTheme.accent)
-                        .fixedSize()
-                    EditorAssetPreviewBarButton(title: "清除", help: "清除入出点") { playback.clearMarks() }
-                }
-                HStack(spacing: 4) {
-                    Text(EditorView.transportTimestamp(playback.time))
-                        .foregroundStyle(EditorTheme.primaryText)
-                    Text("/ " + EditorView.transportTimestamp(playback.duration))
-                        .foregroundStyle(EditorTheme.tertiaryText)
-                }
-                .font(.system(size: 14, weight: .medium, design: .monospaced))
-                .fixedSize()
-                Button { playback.loops.toggle() } label: {
-                    EditorMonitorBarButtonSurface(accessibilityTitle: "循环播放",
-                                                  isActive: playback.loops, iconOnly: true) {
-                        AppLineIcon(kind: .refresh, size: 15)
+                EditorMonitorBarLayout(width: width) {
+                    HStack(spacing: 6) {
+                        clock
+                        if !stacked {
+                            EditorToolbarDivider()
+                            name.frame(maxWidth: max(100, width / 2 - 270))
+                        }
+                    }
+                    EditorAssetPreviewBarCenter(playback: playback)
+                    HStack(spacing: 6) {
+                        repeatButton
+                        if !stacked { actions }
                     }
                 }
-                .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
-                .help(appLocalized("循环播放"))
+            }
+            if stacked || !playback.hasTransport {
+                HStack(spacing: 6) {
+                    name
+                    Spacer(minLength: 0)
+                    actions.fixedSize()
+                }
+                .frame(width: width, height: EditorCanvasBarMetrics.tools)
+            }
+        }
+    }
+
+    private var name: some View {
+        EditorAssetPreviewBarLeading(previewing: previewing)
+            .help(previewing.asset.displayName)
+    }
+
+    private var clock: some View {
+        HStack(spacing: 4) {
+            Text(EditorView.transportTimestamp(playback.time))
+                .foregroundStyle(EditorTheme.primaryText)
+            if width >= 500 {
+                Text("/ " + EditorView.transportTimestamp(playback.duration))
+                    .foregroundStyle(EditorTheme.secondaryText)
+            }
+        }
+        .font(.system(size: 14, weight: .medium, design: .monospaced))
+        .fixedSize()
+    }
+
+    private var repeatButton: some View {
+        Button { playback.loops.toggle() } label: {
+            EditorMonitorBarButtonSurface(accessibilityTitle: "循环播放", isActive: playback.loops, iconOnly: true) {
+                AppLineIcon(kind: .repeatPlayback, size: 16)
+                    .foregroundStyle(playback.loops ? EditorTheme.focus : EditorTheme.bodyText)
+            }
+        }
+        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
+        .help(appLocalized("循环播放"))
+        .accessibilityAddTraits(playback.loops ? .isSelected : [])
+    }
+
+    private var actions: some View {
+        HStack(spacing: 4) {
+            if let range = playback.markedRange {
+                let time = EditorView.transportTimestamp(range.upperBound - range.lowerBound)
+                let label = String(format: appLocalized("选区 %@"), time)
+                Text(width < 500 ? time : label)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(EditorTheme.focus)
+                    .accessibilityLabel(label)
+                Button { playback.clearMarks() } label: {
+                    AppLineIcon(kind: .close, size: 13)
+                        .frame(width: 26, height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.editorToolbarPress)
+                .help(appLocalized("清除入出点"))
+                .accessibilityLabel(appLocalized("清除入出点"))
+                EditorToolbarDivider()
             }
             EditorAssetPreviewBarButton(title: "返回成片",
                                         help: "返回成片（Esc，或点击画布外的空白处、时间线）",
-                                        shortcut: .escape,
-                                        action: onReturn)
+                                        shortcut: .escape, action: onReturn)
         }
     }
 }

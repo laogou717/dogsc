@@ -468,7 +468,7 @@ struct EditorOverviewMarker: Equatable {
         let y: Double
         switch hue {
         case .subtitle: y = 1
-        case .overlay, .picture, .animation: y = 3
+        case .overlay, .picture, .animation, .title: y = 3
         case .primary: y = 5
         case .zoom, .motion3D, .cameraMotion, .region: y = 10
         case .audio, .soundEffect: y = 12

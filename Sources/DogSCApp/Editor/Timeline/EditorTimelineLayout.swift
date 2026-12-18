@@ -361,13 +361,15 @@ extension EditorTimelineView {
             ],
             selection: usesWaveformClips,
             namespaceID: "display-mode"
-        ) { waveform in
-            if gestureOwnership.activeIntent != nil || editorStore.interaction != nil {
-                cancelActiveTimelineGesture()
-            }
-            withAnimation(SpringMotion.snappy) { usesWaveformClips = waveform }
-        }
+        ) { setWaveformDisplay($0) }
         .accessibilityLabel("片段显示方式")
+    }
+
+    private func setWaveformDisplay(_ waveform: Bool) {
+        if gestureOwnership.activeIntent != nil || editorStore.interaction != nil {
+            cancelActiveTimelineGesture()
+        }
+        withAnimation(SpringMotion.snappy) { usesWaveformClips = waveform }
     }
 
     var timelineLabels: some View {
@@ -377,11 +379,8 @@ extension EditorTimelineView {
                 .timelineRowDivider(strong: true)
             ForEach(upperLanes, id: \.self) { lane in postLaneLabel(lane) }
                 .transaction { $0.animation = nil }
-            VStack(spacing: 0) {
-                timelineLabel("主轨道", symbol: .video, tint: EditorTimelineHue.primary.solid,
-                    height: primaryTimelineHeight, count: primaryDisplaySegments.count, emphasized: true)
-            }
-            .mainTrackHairlines()
+            timelineLabel("画面", symbol: .pictureTrack, tint: EditorTimelineHue.primary.solid,
+                          height: primaryTimelineHeight, emphasized: true)
             if showsCameraSyncTimeline {
                 timelineLabel(
                     "摄像同步",
@@ -395,7 +394,7 @@ extension EditorTimelineView {
             }
             if showsZoomTimeline {
                 optionalTimelineLabel(
-                    "缩放",
+                    "运镜",
                     tint: EditorTimelineHue.zoom.solid,
                     height: zoomTimelineHeight,
                     track: .zoom
@@ -403,7 +402,7 @@ extension EditorTimelineView {
             }
             if showsScreenMotionTimeline {
                 optionalTimelineLabel(
-                    "3D 运镜",
+                    "3D",
                     tint: EditorTimelineHue.motion3D.solid,
                     height: motionTimelineHeight,
                     track: .screenMotion
@@ -411,7 +410,7 @@ extension EditorTimelineView {
             }
             if showsCameraMotionTimeline {
                 optionalTimelineLabel(
-                    "摄像运动",
+                    "镜头",
                     tint: EditorTimelineHue.cameraMotion.solid,
                     height: motionTimelineHeight,
                     track: .cameraMotion
@@ -428,11 +427,12 @@ extension EditorTimelineView {
         symbol: TimelineGlyph.Kind,
         tint: Color,
         height: CGFloat,
-        count: Int? = nil,
         emphasized: Bool = false) -> some View {
         EditorTimelineLaneLabel(title: title, symbol: symbol, tint: tint,
-                                collapsed: timelineLabelsCollapsed, count: count,
-                                emphasized: emphasized, lock: emphasized ? lockBinding(for: .primary) : nil)
+                                onHide: emphasized ? { setWaveformDisplay(!usesWaveformClips) } : nil,
+                                collapsed: timelineLabelsCollapsed, emphasized: emphasized,
+                                lock: emphasized ? lockBinding(for: .primary) : nil,
+                                showsFilm: emphasized ? !usesWaveformClips : nil)
             .frame(height: height)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(String(format: appLocalized("%@轨道"), appLocalized(title)))
@@ -447,10 +447,10 @@ extension EditorTimelineView {
                 .contentShape(Rectangle())
                 .gesture(timelineMarqueeGesture(width: width, duration: duration))
             VStack(spacing: 0) {
-                timelineRuler(width: width, duration: duration, cutX: cutX)
+                EditorViewScope { timelineRuler(width: width, duration: duration, cutX: cutX) }
                     .timelineRowDivider(strong: true)
                 ForEach(upperLanes, id: \.self) { lane in
-                    addedLaneTimeline(lane, width: width, duration: duration)
+                    EditorViewScope { addedLaneTimeline(lane, width: width, duration: duration) }
                         .editorTimelineEdits()
                 }
                 .transaction { $0.animation = nil }
@@ -460,7 +460,6 @@ extension EditorTimelineView {
                     EditorViewScope { mainClipTimeline(width: width, duration: duration) }
                         .editorTimelineEdits()
                 }
-                    .mainTrackHairlines()
                     .zIndex(primaryVisualTransferTarget == nil ? 0 : 10)
                 if showsCameraSyncTimeline {
                     EditorViewScope { cameraSyncTimeline(width: width, duration: duration) }
@@ -501,7 +500,7 @@ extension EditorTimelineView {
                     .transition(.timelineLane)
                 }
                 ForEach(lowerLanes, id: \.self) { lane in
-                    addedLaneTimeline(lane, width: width, duration: duration)
+                    EditorViewScope { addedLaneTimeline(lane, width: width, duration: duration) }
                         .editorTimelineEdits()
                 }
                 .transaction { $0.animation = nil }

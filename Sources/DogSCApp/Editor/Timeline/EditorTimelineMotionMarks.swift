@@ -69,13 +69,12 @@ struct TimelineZoomMark: View {
     let emphasis: EditorTimelineClipEmphasis
 
     var body: some View {
-        let hue = EditorTimelineHue.zoom
         let diagram = TimelineZoomDiagram(width: width, extended: extended,
                                           selected: emphasis == .selected || emphasis == .editing)
         ZStack(alignment: .leading) {
             Canvas { context, size in
                 let path = diagram.path(in: CGRect(origin: .zero, size: size), profile: profile)
-                context.stroke(Path(path), with: .color(hue.solid.opacity(0.62)),
+                context.stroke(Path(path), with: .color(emphasis.detail.opacity(emphasis.active ? 0.88 : 0.62)),
                                style: .init(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
             }
             if diagram.showLabel {
@@ -84,7 +83,7 @@ struct TimelineZoomMark: View {
                     Text(label).lineLimit(1)
                 }
                 .font(.appUI(size: 11.5, weight: .semibold))
-                .foregroundStyle(hue.clipInk)
+                .foregroundStyle(emphasis.label)
                 .frame(maxWidth: diagram.labelWidth, alignment: .leading)
                 .padding(.leading, diagram.inset)
             }
@@ -104,33 +103,46 @@ struct TimelineMotionMark: View {
 
     var body: some View {
         let visible = labelWindow.map { $0.upperBound - $0.lowerBound } ?? width
-        HStack(spacing: 0) {
-            diamond
-            Rectangle().fill(hue.solid.opacity(0.42)).frame(height: 1)
-            diamond
-        }
-        .padding(.horizontal, width < 24 ? 2 : emphasis == .idle ? 6 : 10)
-        .overlay(alignment: .leading) {
-            if visible > 68 {
-                HStack(spacing: 4) {
-                    if visible > 96 { TimelineGlyph(kind: hue.glyph, size: 12) }
+        if hue == .cameraMotion {
+            HStack(spacing: 5) {
+                if visible >= 28 { TimelineGlyph(kind: .video, size: 13) }
+                if visible >= 60 {
                     Text(label).font(.appUI(size: 11.5, weight: .medium)).lineLimit(1)
                 }
-                .foregroundStyle(hue.clipInk)
-                .padding(.horizontal, 5)
-                .background {
-                    RoundedRectangle(cornerRadius: 4).fill(EditorTheme.panelRaised)
-                        .overlay { RoundedRectangle(cornerRadius: 4).fill(hue.clipFill(emphasis)) }
-                }
-                .frame(maxWidth: visible - 30, alignment: .leading)
-                .offset(x: max(labelWindow?.lowerBound ?? 0, emphasis == .idle ? 12 : 16))
             }
+            .foregroundStyle(emphasis.label)
+            .padding(.horizontal, emphasis.active ? 11 : 10)
+            .frame(width: visible, alignment: .leading)
+            .offset(x: labelWindow?.lowerBound ?? 0)
+            .allowsHitTesting(false)
+        } else {
+            HStack(spacing: 0) {
+                diamond
+                Rectangle().fill(emphasis.detail.opacity(0.42)).frame(height: 1)
+                diamond
+            }
+            .padding(.horizontal, width < 24 ? 2 : emphasis == .idle ? 6 : 10)
+            .overlay(alignment: .leading) {
+                if visible > 68 {
+                    HStack(spacing: 4) {
+                        if visible > 96 { TimelineGlyph(kind: hue.glyph, size: 12) }
+                        Text(label).font(.appUI(size: 11.5, weight: .medium)).lineLimit(1)
+                    }
+                    .foregroundStyle(emphasis.label)
+                    .padding(.horizontal, 5)
+                    .background {
+                        RoundedRectangle(cornerRadius: 4).fill(hue.clipFill(emphasis))
+                    }
+                    .frame(maxWidth: visible - 30, alignment: .leading)
+                    .offset(x: max(labelWindow?.lowerBound ?? 0, emphasis == .idle ? 12 : 16))
+                }
+            }
+            .allowsHitTesting(false)
         }
-        .allowsHitTesting(false)
     }
 
     private var diamond: some View {
-        Rectangle().fill(hue.solid.opacity(0.64))
+        Rectangle().fill(emphasis.detail.opacity(0.64))
             .frame(width: width > 25 ? 5 : 2.5, height: width > 25 ? 5 : 2.5)
             .rotationEffect(.degrees(45))
     }

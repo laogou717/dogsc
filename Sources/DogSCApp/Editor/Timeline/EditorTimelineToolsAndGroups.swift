@@ -368,21 +368,6 @@ extension EditorTimelineView {
     }
 }
 
-extension View {
-    /// Mockup: no grid lines between lanes; only the main track carries a
-    /// hairline above and below so it reads as the spine.
-    func mainTrackHairlines() -> some View {
-        overlay {
-            VStack(spacing: 0) {
-                Rectangle().fill(EditorTheme.chrome(0.075)).frame(height: 0.5)
-                Spacer(minLength: 0)
-                Rectangle().fill(EditorTheme.chrome(0.075)).frame(height: 0.5)
-            }
-            .allowsHitTesting(false)
-        }
-    }
-}
-
 // MARK: - Folded tracks
 
 extension EditorTimelineView {

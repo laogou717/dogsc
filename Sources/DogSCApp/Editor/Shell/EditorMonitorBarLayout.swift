@@ -1,22 +1,15 @@
 import SwiftUI
 
-/// The three groups share a row under the monitor. Let the row grow beyond a
-/// narrow picture before moving the transport away from the picture's centre.
+/// Keep playback at the physical centre, allowing only the minimum shift
+/// needed to fit a wider side group. The caller handles very narrow widths.
 struct EditorMonitorBarLayout: Layout {
-    let canvasWidth: CGFloat
-    let availableWidth: CGFloat
+    let width: CGFloat
     var height: CGFloat = EditorCanvasBarMetrics.height
     private let gap: CGFloat = 12
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let leading = subviews[0].sizeThatFits(.unspecified).width
-        let transport = subviews[1].sizeThatFits(.unspecified).width
-        let trailing = subviews[2].sizeThatFits(.unspecified).width
-        let middle = transport + 2 * gap
-        let centeredWidth = 2 * max(leading, trailing) + middle
-        let minimumWidth = leading + middle + trailing
-        let width = max(minimumWidth, min(availableWidth, max(canvasWidth, centeredWidth)))
-        return CGSize(width: width, height: height)
+        let controls = subviews.reduce(CGFloat.zero) { $0 + $1.sizeThatFits(.unspecified).width }
+        return CGSize(width: max(width, controls + 2 * gap), height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

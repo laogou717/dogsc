@@ -298,6 +298,7 @@ extension EditorTimelineView {
             if draft.destination > draft.originalIndex, right < width, visible.upperBound + delta > right { return nil }
             return draft
         }()
+        let selected = editorStore.scenePresetPreviewSegmentIDs ?? selectedPrimarySegmentIDs
         let slots = primaryDisplaySegments.enumerated().compactMap { index, segment -> TimelineWaveformSlot? in
             guard !flying.contains(segment.id) else { return nil }
             let x = segment.outputStart * scale - window.documentOriginX
@@ -305,7 +306,8 @@ extension EditorTimelineView {
             let end = min(x + max(segment.outputDuration * scale, 1), window.width)
             guard end > start else { return nil }
             return TimelineWaveformSlot(id: segment.id, x: start, width: max(1, end - start),
-                                        sourceOffset: (reuse?.waveformSourceOffset(at: index) ?? 0) * scale)
+                                        sourceOffset: (reuse?.waveformSourceOffset(at: index) ?? 0) * scale,
+                                        selected: selected.contains(segment.id) || gestureOwnership.primaryEdgeID == segment.id)
         }
         return clipWaveforms(width: window.width, outputStart: window.outputStart,
                              outputDuration: window.outputDuration, slots: slots, sourceSegments: reuse?.originalSegments)

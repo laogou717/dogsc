@@ -352,6 +352,6 @@ struct ProgrammeAspectStrip: View {
         .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(appLocalized("全片画布比例"))
-        .help(appLocalized("设置全片画布比例，更多比例在监视器左上角"))
+        .help(appLocalized("设置全片画布比例，更多比例在监视器进度条下方"))
     }
 }

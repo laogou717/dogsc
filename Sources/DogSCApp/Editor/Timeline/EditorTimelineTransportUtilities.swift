@@ -24,7 +24,7 @@ extension EditorTimelineView {
     static func resolvedTrackScale(natural: CGFloat, viewport: CGFloat, ruler: CGFloat) -> CGFloat {
         let available = viewport - ruler
         guard natural > 0, available > 0 else { return 1 }
-        return min(max((available - 12) / max(1, natural - 12), 0.8), 1.32)
+        return min(max((available - 12) / max(1, natural - 12), 0.86), 1.24)
     }
 
     /// The monitor and ruler follow explicit track visibility, not the number
@@ -45,12 +45,12 @@ extension EditorTimelineView {
                 + (showsCameraSyncTimeline ? 62 : 0)
                 + (showsScreenMotionTimeline ? baseMotionHeight : 0)
                 + (showsCameraMotionTimeline ? baseMotionHeight : 0)
-                + (upperLanes + lowerLanes).reduce(0) { $0 + TimelineRowMetrics.pitch(for: $1) }
+                + (upperLanes + lowerLanes).reduce(0) { $0 + baseRowPitch(for: $1) }
         }
     }
 
-    var baseMotionHeight: CGFloat { layout.value(regular: 38, compact: 32) }
-    var basePrimaryVideoHeight: CGFloat { layout.value(regular: 94, compact: 82) }
+    var baseMotionHeight: CGFloat { layout.value(regular: 38, compact: 35) }
+    var basePrimaryVideoHeight: CGFloat { layout.value(regular: 88, compact: 80) }
 
     var cameraSyncTimelineHeight: CGFloat { 62 * trackScale }
     var motionTimelineHeight: CGFloat { baseMotionHeight * trackScale }
@@ -61,7 +61,9 @@ extension EditorTimelineView {
     var timelineOverviewHeight: CGFloat { layout.value(regular: 30, compact: 26) }
     var timelineDividerHeight: CGFloat { 1 }
     var timelineLabelWidth: CGFloat {
-        timelineLabelsCollapsed ? 52 : (AppLocalization.shared.locale.language.languageCode?.identifier == "en" ? 146 : 122)
+        if timelineLabelsCollapsed { return 52 }
+        if AppLocalization.shared.locale.language.languageCode?.identifier == "en" { return 146 }
+        return (hasEffectsLane || showsCameraSyncTimeline) ? 128 : 106
     }
     /// What the tracks need at their natural size (never the scaled size,
     /// which depends on the panel and would feed back into it).

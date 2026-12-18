@@ -677,6 +677,33 @@ struct EditorMotionTimelineClip: Equatable, Identifiable {
     let track: EditorMotionTimelineTrack
     /// 跨轨道配对 ID（组合布局预设成对插入）；拖动/缩放时同组片段跟随。
     var groupID: UUID? = nil
+    var cameraTarget: CameraMotionState?
+
+    func trackLabel(index: Int) -> String {
+        guard track == .camera, let cameraTarget else {
+            return String(format: appLocalized(track == .screen ? "3D %lld" : "运镜 %lld"), Int64(index + 1))
+        }
+        let position: String
+        if cameraTarget.opacity <= 0 {
+            position = "隐藏"
+        } else if cameraTarget.layout == .fullscreen {
+            position = "全屏"
+        } else {
+            func third(_ v: Double) -> Int { v < 1.0 / 3 ? -1 : v > 2.0 / 3 ? 1 : 0 }
+            position = switch (third(cameraTarget.position.x), third(cameraTarget.position.y)) {
+            case (-1, -1): "左上"
+            case (0, -1): "上方"
+            case (1, -1): "右上"
+            case (-1, 0): "左侧"
+            case (1, 0): "右侧"
+            case (-1, 1): "左下"
+            case (0, 1): "下方"
+            case (1, 1): "右下"
+            default: "居中"
+            }
+        }
+        return String(format: appLocalized("镜头 · %@"), appLocalized(position))
+    }
 }
 
 struct EditorMotionTimelineBounds: Equatable {
@@ -1014,6 +1041,10 @@ struct EditorTimelineRulerPress {
 /// does not change the size, environment or content root of the timeline.
 @MainActor @Observable
 final class EditorTimelineGestureOwnership {
+    // Only the ruler and the affected lane need to follow a lifted overlay.
+    var overlayDrag: EditorOverlayTimelineDrag?
+    var overlayUsesSurface = false
+    var hoveredOverlay: EditorSelection?
     private(set) var activeIntent: EditorTimelineGestureIntent? {
         didSet {
             let edge: UUID? = switch activeIntent {

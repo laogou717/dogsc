@@ -63,8 +63,7 @@ extension EditorTimelineView {
         let bandHeight = showsClipWaveforms
             ? contentHeight * EditorTimelineClipGeometry.waveformBandFraction : 0
         return ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(EditorTimelineHue.primary.clipFill(emphasis))
+            EditorTimelineHue.primary.clipFill(emphasis)
             VStack(spacing: 0) {
                 // Keep the filmstrip's identity and decoded frames across
                 // mode changes. The audio band never covers the picture.
@@ -109,29 +108,21 @@ extension EditorTimelineView {
                     Text("没有声音")
                         .font(.appUI(size: 12, weight: .medium))
                 }
-                .foregroundStyle(EditorTheme.secondaryText)
+                .foregroundStyle(emphasis.wave)
                 .lineLimit(1)
                 .transition(.opacity)
                 .allowsHitTesting(false)
             }
         }
             .animation(EditorSwapTiming.crossfade, value: usesWaveformClips)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .padding(EditorTimelineClipGeometry.contentInset)
+            .clipShape(TimelineClipFace())
             .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                TimelineClipFace()
                     .fill(Color.white.opacity(emphasis == .hovered ? 0.065 : 0))
                     .animation(SpringMotion.contact, value: emphasis)
-                EditorTimelineClipSelectionChrome(cornerRadius: 8, emphasis: emphasis, showsHandles: showsHandles,
-                                                  primary: true)
-            }
-            .background {
-                // Thin layers give the raised edge depth without filtering a
-                // filmstrip which can be many thousands of pixels wide.
-                if emphasis == .selected || emphasis == .editing {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(EditorTheme.chrome(0.08)).offset(y: 1.5)
-                }
+                EditorTimelineClipSelectionChrome(cornerRadius: EditorTimelineClipGeometry.corner,
+                                                  emphasis: emphasis, showsHandles: showsHandles, primary: true)
+                    .padding(.horizontal, EditorTimelineClipGeometry.halfGap)
             }
     }
 
@@ -143,7 +134,7 @@ extension EditorTimelineView {
     /// timeline visibly worse.
     func primaryTitle(index: Int, segment: ResolvedRecordingSegment,
                       segmentsCount: Int, sourceOrdinal: Int?) -> (String, Color?) {
-        let project = editorStore.previewProject
+        let project = editorStore.project
         let color = segment.media == nil ? RecordingSourcePresentation.color(segment.sourceID, in: project) : nil
         let title = segment.media?.name ?? (color == nil
             ? (segmentsCount == 1 ? appLocalized("屏幕录制") : String(format: appLocalized("第 %lld 段"), Int64(index + 1)))
@@ -159,7 +150,7 @@ extension EditorTimelineView {
         let (title, color) = primaryTitle(index: index, segment: segment,
                                           segmentsCount: segmentsCount, sourceOrdinal: sourceOrdinal)
         return HStack(spacing: TimelineFilmBadge.padding) {
-            if style == .full {
+            if style == .full && (color != nil || segment.media?.stillRole == .freeze) {
                 TimelineGlyph(kind: TimelineFilmBadge.glyph(for: segment), size: 12)
                 if let color {
                     RoundedRectangle(cornerRadius: 2.5).fill(color).frame(width: 7, height: 7)
@@ -171,7 +162,7 @@ extension EditorTimelineView {
             }
             Text(title).lineLimit(1)
         }
-        .font(.appUI(size: 11, weight: .medium)).foregroundStyle(.white)
+        .font(.appUI(size: 10.5, weight: .semibold)).foregroundStyle(.white)
         .padding(.horizontal, TimelineFilmBadge.inset).frame(height: TimelineFilmBadge.height)
         .background(Color.black.opacity(TimelineFilmBadge.opacity), in: RoundedRectangle(cornerRadius: 5))
         .padding([.leading, .top], TimelineFilmBadge.inset)
@@ -247,23 +238,48 @@ extension EditorTimelineView {
         return ZStack(alignment: .topLeading) {
             if let hovered, !selected.contains(segments[hovered].id) {
                 let box = frame(hovered)
-                RoundedRectangle(cornerRadius: min(8, box.width / 4), style: .continuous)
+                TimelineClipFace()
                     .fill(Color.white.opacity(0.18))
                     .overlay {
-                        EditorTimelineClipSelectionChrome(cornerRadius: 8, emphasis: .hovered,
+                        EditorTimelineClipSelectionChrome(cornerRadius: EditorTimelineClipGeometry.corner, emphasis: .hovered,
                             showsHandles: box.width >= TimelineTrimGrip.minimumInsideWidth, primary: true)
                     }
                     .frame(width: box.width, height: box.height)
                     .offset(x: box.minX)
                     .allowsHitTesting(false)
             }
-            let selection = Path { path in
-                for id in selected where shared.contains(id) {
-                    if let index = positions[id] { path.addRect(frame(index)) }
+            // Hundreds of selected cuts share three paths, while their
+            // pictures stay in the existing row of cached film tiles.
+            if !selected.isEmpty {
+                let visible = clampedTimelineVisibleDocumentRange(width: width)
+                let windowStart = max(0, visible.lowerBound - 100)
+                let windowWidth = max(1, min(width, visible.upperBound + 100) - windowStart)
+                Canvas { context, _ in
+                    var faces = Path(), rims = Path(), inner = Path()
+                    for id in selected where shared.contains(id) {
+                        guard let index = positions[id] else { continue }
+                        let box = EditorTimelineClipGeometry.face(frame(index)).offsetBy(dx: -windowStart, dy: 0)
+                        let radius = min(EditorTimelineClipGeometry.corner, box.width / 3)
+                        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        if lane.waveform {
+                            faces.addPath(shape.path(in: box))
+                        } else if lane.showsWaveforms {
+                            let band = EditorTimelineClipGeometry.waveformBand(in: box)
+                            faces.addPath(Path(roundedRect: band, cornerRadii: .init(bottomLeading: radius, bottomTrailing: radius)))
+                        }
+                        rims.addPath(shape.inset(by: TimelineTrimGrip.rim / 2).path(in: box))
+                        if box.width > 8 {
+                            inner.addPath(shape.inset(by: TimelineTrimGrip.rim + TimelineTrimGrip.inner / 2).path(in: box))
+                        }
+                    }
+                    context.fill(faces, with: .color(EditorTheme.accent))
+                    context.stroke(rims, with: .color(EditorTheme.accent), lineWidth: TimelineTrimGrip.rim)
+                    context.stroke(inner, with: .color(EditorTheme.onAccentFill.opacity(0.94)), lineWidth: TimelineTrimGrip.inner)
                 }
+                .frame(width: windowWidth, height: lane.height)
+                .offset(x: windowStart)
+                .allowsHitTesting(false)
             }
-            selection.fill(EditorTheme.accent.opacity(0.42))
-            selection.stroke(EditorTheme.accent, lineWidth: 1)
         }
         .frame(width: width, height: lane.height, alignment: .topLeading)
         .contentShape(.interaction, hit)
@@ -332,7 +348,7 @@ extension EditorTimelineView {
                 picture: key.picture,
                 height: primaryVideoHeight,
                 showsHandles: key.showsHandles,
-                emphasis: key.editing && !key.moving ? .idle : emphasis,
+                emphasis: emphasis,
                 usesWaveformClips: key.layout.waveform, showsClipWaveforms: key.layout.showsWaveforms,
                 enablesFrames: key.layout.enablesFrames,
                 filmstripVisibleRange: filmstripVisibleRange,
@@ -417,7 +433,13 @@ extension EditorTimelineView {
         // Splitting selects the new right-hand piece. Keep that target alive
         // even while the native viewport is attaching or changing bounds.
         let trimmedID = gestureOwnership.primaryEdgeID
-        let retainedIDs = Set([offscreenPrimaryID, draggedPrimarySegmentID, trimmedID]
+        // Keep the pressed filmstrip and its gesture alive while the native
+        // resize surface follows the pointer. Mount the individual cut at
+        // release, including when trimming leaves the viewport.
+        let trimmingInRow = trimmedID != nil && primaryPointerSession?.cellID == nil
+            && primaryPointerSession?.pressedID == trimmedID
+        let retainedIDs = Set([editorStore.timelineFocus.offscreenPrimaryID, draggedPrimarySegmentID,
+                               trimmingInRow ? nil : trimmedID]
             .compactMap { $0 }).union(primaryReorderDraft?.segmentIDs ?? [])
         let retainedSegmentIndices = retainedIDs.compactMap { id in
             index.positions[id]
@@ -464,7 +486,7 @@ extension EditorTimelineView {
         let many = segments.count >= 12 && movingIDs == nil && draggedID == nil && recordingDropPreview.gap == nil
         // Multiple selected cuts only need the shared outline while idle.
         // Keep an individually selected clip and live trim targets editable.
-        let active = many && selectedPrimarySegmentIDs.count == 1 ? selectedPrimarySegmentIDs : []
+        let active = many && !trimmingInRow && selectedPrimarySegmentIDs.count == 1 ? selectedPrimarySegmentIDs : []
         func filmCell(at index: Int, frame box: CGRect, showsLabels: Bool) -> TimelineFilmstripRow.Cell {
             let clip = segments[index]
             let input: EditorMediaInput?
@@ -501,7 +523,7 @@ extension EditorTimelineView {
                                    minimum: 1, height: primaryVideoHeight)
             // Keep exceptionally long cuts on their own clipped filmstrips.
             guard box.width <= max(4096, window.width) else { return nil }
-            return filmCell(at: item.index, frame: box, showsLabels: true)
+            return filmCell(at: item.index, frame: box, showsLabels: clip.id != trimmedID)
         }
         let drawnIDs = Set(drawn.map(\.index))
         let cells = visibleSegments.compactMap { item -> PrimaryCellPlacement? in
@@ -549,7 +571,9 @@ extension EditorTimelineView {
                 }
                 timelineLaneSurface(isFocused: selectedCameraSyncAnchorID == nil && focusedID != nil)
                     .onChange(of: outside, initial: true) { _, id in
-                        if offscreenPrimaryID != id { offscreenPrimaryID = id }
+                        if editorStore.timelineFocus.offscreenPrimaryID != id {
+                            editorStore.timelineFocus.offscreenPrimaryID = id
+                        }
                     }
             }
             if let draft = primaryReorderDraft, primaryVisualTransferTarget == nil {
@@ -591,7 +615,7 @@ extension EditorTimelineView {
             }
 
             if showsClipWaveforms {
-                clipAudioWaveformOverlay(width: width, duration: duration)
+                EditorViewScope { clipAudioWaveformOverlay(width: width, duration: duration) }
                     .allowsHitTesting(false)
                     .zIndex(15)
                 if !primaryPickedUp {

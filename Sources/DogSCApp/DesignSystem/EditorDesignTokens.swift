@@ -6,10 +6,12 @@ import SwiftUI
 /// of the interface palette. Resolve to CGColor in the owning view's appearance.
 enum SkyInk {
     static let page      = pair(0xF2F2F2, 0x141414)
-    static let sheet     = pair(0xFCFCFC, 0x1E1E1E)
+    private static let lightSheet = rgb(0xFCFCFC), darkSheet = rgb(0x1E1E1E)
+    private static let lightTitle = rgb(0x181C24), darkTitle = rgb(0xF4F6F9)
+    static let sheet     = adaptive(lightSheet, darkSheet)
     static let raised    = pair(0xFFFFFF, 0x2D2D2D)
     static let inset     = pair(0xEBEBEB, 0x0F0F0F)
-    static let title     = pair(0x181C24, 0xF4F6F9)
+    static let title     = adaptive(lightTitle, darkTitle)
     static let body      = pair(0x3C424B, 0xCFD4DB)
     static let secondary = pair(0x5B626D, 0xAAB2BD)
     static let mark      = pair(0x68717D, 0x939DAA)
@@ -31,6 +33,14 @@ enum SkyInk {
 
     static func pair(_ light: UInt32, _ dark: UInt32) -> NSColor {
         adaptive(rgb(light), rgb(dark))
+    }
+
+    /// Opaque tones stay constant across row separators and overlapping
+    /// clips. Mix just once per tone, including the higher night contrast.
+    static func sheetTone(_ amount: CGFloat) -> Color {
+        let day = lightSheet.blended(withFraction: amount, of: lightTitle) ?? lightSheet
+        let night = darkSheet.blended(withFraction: amount * 1.3, of: darkTitle) ?? darkSheet
+        return Color(nsColor: adaptive(day, night))
     }
 
     static func shadow(_ day: CGFloat, _ night: CGFloat) -> Color {

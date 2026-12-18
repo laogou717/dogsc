@@ -766,7 +766,6 @@ struct EditorTimelineView: View {
     @State var scrollWheelMonitor: Any?
     @State var hoverTrackingMonitor: Any?
     @State var hoverPreviewGate = EditorTimelineHoverPreviewGate()
-    @State var offscreenPrimaryID: UUID?
     @State var primaryHover = EditorClipMembership()
     @State private var primaryHoverID: UUID?
     var hoveredPrimarySegmentID: UUID? {
@@ -835,19 +834,31 @@ struct EditorTimelineView: View {
     @State var motionGestureOrigin: EditorMotionTimelineGestureOrigin?
     @State var motionTrackDrag: MotionTrackDrag?
     @State var motionCreateDrag: MotionCreateDragState?
-    @State var hoveredOverlaySelection: EditorSelection?
+    var hoveredOverlaySelection: EditorSelection? {
+        get { gestureOwnership.hoveredOverlay }
+        nonmutating set { gestureOwnership.hoveredOverlay = newValue }
+    }
     var overlayPointerPress: EditorOverlayPointerPress? {
         get { interactionMotion.overlayPointerPress }
         nonmutating set { interactionMotion.overlayPointerPress = newValue }
     }
-    @State var overlayTimelineDrag: EditorOverlayTimelineDrag?
-    @State var overlayUsesSurface = false
+    var overlayTimelineDrag: EditorOverlayTimelineDrag? {
+        get { gestureOwnership.overlayDrag }
+        nonmutating set { gestureOwnership.overlayDrag = newValue }
+    }
+    var overlayUsesSurface: Bool {
+        get { gestureOwnership.overlayUsesSurface }
+        nonmutating set { gestureOwnership.overlayUsesSurface = newValue }
+    }
     @State var overlayCreateStart: TimeInterval?
     @State var overlayCreateRange: ClosedRange<TimeInterval>?
     @State var subtitleCreateRange: ClosedRange<TimeInterval>?
     /// Vertical follow and target track while a clip is dragged across tracks.
     @State var overlayDragOffsetY: CGFloat = 0
-    @State var overlayDragOriginY: CGFloat?
+    var overlayDragOriginY: CGFloat? {
+        get { interactionMotion.overlayOriginY }
+        nonmutating set { interactionMotion.overlayOriginY = newValue }
+    }
     @State var overlayDragTarget: EditorDropLane?
     /// Track under a media item dragged in from the library.
     @State var mediaDropLane: TimelineLane?
@@ -859,7 +870,9 @@ struct EditorTimelineView: View {
     /// their own set). The inspector follows `editorStore.selection`.
     var multiSelection: Set<EditorSelection> {
         get { editorStore.timelineGroupDraft }
-        nonmutating set { editorStore.timelineGroupDraft = newValue }
+        nonmutating set {
+            if editorStore.timelineGroupDraft != newValue { editorStore.timelineGroupDraft = newValue }
+        }
     }
     @State var rangeAnchor: EditorSelection?
     @State var effectGripClickTarget: EditorSelection?
@@ -870,7 +883,11 @@ struct EditorTimelineView: View {
     @State var overlayGroupOriginals: [EditorSelection: OverlayTiming] = [:]
     /// Lanes the user hid from the track menu (presentation only).
     @AppStorage("editor.timeline.hiddenPostLanes") var hiddenPostLanesRaw = ""
-    @State var timelineInteractionID: UUID?
+    // The ownership check is consumed by event handlers, never drawn.
+    var timelineInteractionID: UUID? {
+        get { interactionMotion.interactionID }
+        nonmutating set { interactionMotion.interactionID = newValue }
+    }
     @State var emptyClickClearsSelection = false
     @State var pressHadMediaSelection = false
     @State var primarySeamCue: TimelineSeamCue?
@@ -1243,7 +1260,7 @@ struct EditorTimelineView: View {
                 }
             }
             .frame(height: timelineViewportHeight)
-            .background(EditorTheme.chrome(0.018))
+            .background(EditorTheme.chromeBar)
             HStack(spacing: 0) {
                 EditorViewScope { timelineOverviewReadout }.frame(width: presentedLabelWidth)
                 EditorViewScope {
@@ -1343,9 +1360,13 @@ struct EditorTimelineView: View {
         // The inspector's multi-select page ("3 个柔化") reads the group.
         // Defer publishing onto `editorStore.groupSelection` until marquee ends
         // so sweeping across 50 clips does not rebuild the whole EditorView per clip.
-        .onChange(of: multiSelection, initial: true) { _, group in
-            guard !marqueeModel.isActive else { return }
-            if editorStore.groupSelection != group { editorStore.groupSelection = group }
+        .background {
+            EditorViewScope {
+                Color.clear.onChange(of: multiSelection, initial: true) { _, group in
+                    guard !marqueeModel.isActive else { return }
+                    if editorStore.groupSelection != group { editorStore.groupSelection = group }
+                }
+            }
         }
         .onChange(of: selectedCameraSyncAnchorID) { old, new in
             if old != nil, new == nil {

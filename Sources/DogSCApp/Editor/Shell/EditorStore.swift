@@ -29,6 +29,8 @@ final class EditorClipMembership {
 /// workspace selection itself, even when another lane changes every click.
 @MainActor @Observable
 final class EditorTimelineFocus {
+    // Updated by the filmstrip when the selected segment leaves the viewport.
+    var offscreenPrimaryID: UUID?
     private(set) var primaryID: UUID?
     private(set) var zoom: EditorSelection?
     private(set) var screenMotion: EditorSelection?
@@ -219,8 +221,8 @@ final class EditorStore {
     }
     let timelinePreview = EditorTimelineInteractionState()
     var trackLocks: TimelineTrackLocks { timelinePreview.locks }
-    // Keys the base used for lane packing. Live drag frames are applied
-    // separately to visible clips and do not change this snapshot.
+    // Diagnostics can distinguish a replaced interaction base from the
+    // live frames applied to visible clips. Lane packing uses the commit.
     @ObservationIgnored private(set) var interactionBaseRevision: UInt64 = 0
     /// Bumps only when `project.timeline` structurally changes on commit/load,
     /// letting `EditorTimelineView` skip O(N) deep timeline equality checks.

@@ -5,7 +5,7 @@ import SwiftUI
 struct TimelineGlyph: View {
     enum Kind: CaseIterable {
         case pointer, cut, hand, undo, redo, trash, minus, plus, split
-        case video, freezeFrame, caption, spark, zoom, music, wave, picture, cube
+        case title, pictureTrack, layers, video, freezeFrame, caption, spark, zoom, music, wave, picture, cube
         case motion, focus, eyeOff, sound, mute, fit, stack, magnet, locked, unlocked
         case down, right, left, copy, duplicate, eye, check
 
@@ -137,6 +137,27 @@ struct TimelineGlyph: View {
                     p.move(to: CGPoint(x: 12, y: y))
                     p.addLine(to: CGPoint(x: 12, y: y + (y < 12 ? -2.5 : 2.5)))
                 }
+            case .pictureTrack:
+                p.addRoundedRect(in: CGRect(x: 2, y: 4.4, width: 20, height: 15.2), cornerSize: CGSize(width: 3.6, height: 3.6))
+                p.move(to: CGPoint(x: 10, y: 9))
+                p.addLine(to: CGPoint(x: 15, y: 12))
+                p.addLine(to: CGPoint(x: 10, y: 15))
+                p.closeSubpath()
+            case .layers:
+                p.addRoundedRect(in: CGRect(x: 7, y: 7, width: 14, height: 14), cornerSize: CGSize(width: 3, height: 3))
+                p.move(to: CGPoint(x: 3, y: 16))
+                p.addLine(to: CGPoint(x: 3, y: 6))
+                p.addQuadCurve(to: CGPoint(x: 6, y: 3), control: CGPoint(x: 3, y: 3))
+                p.addLine(to: CGPoint(x: 15, y: 3))
+            case .title:
+                p.move(to: CGPoint(x: 3.5, y: 7))
+                p.addLine(to: CGPoint(x: 3.5, y: 4))
+                p.addLine(to: CGPoint(x: 20.5, y: 4))
+                p.addLine(to: CGPoint(x: 20.5, y: 7))
+                p.move(to: CGPoint(x: 12, y: 4))
+                p.addLine(to: CGPoint(x: 12, y: 20))
+                p.move(to: CGPoint(x: 8, y: 20))
+                p.addLine(to: CGPoint(x: 16, y: 20))
             case .video:
                 p.move(to: CGPoint(x: 4.5, y: 5.5))
                 p.addLine(to: CGPoint(x: 14.5, y: 5.5))
@@ -439,6 +460,8 @@ struct TimelineGlyph: View {
         }
     }
 
+    static func stroke(for size: CGFloat) -> CGFloat { max(1.1, 1.92 * size / 24) }
+
     static let paths = Dictionary(uniqueKeysWithValues: Kind.allCases.map { ($0, $0.path) })
     let kind: Kind
     var size: CGFloat = 15
@@ -447,7 +470,7 @@ struct TimelineGlyph: View {
         let scale = size / 24
         Self.paths[kind, default: Path()]
             .applying(CGAffineTransform(scaleX: scale, y: scale))
-            .stroke(style: StrokeStyle(lineWidth: max(1, 1.8 * scale), lineCap: .round, lineJoin: .round))
+            .stroke(style: StrokeStyle(lineWidth: Self.stroke(for: size), lineCap: .round, lineJoin: .round))
             .frame(width: size, height: size)
             .accessibilityHidden(true)
     }

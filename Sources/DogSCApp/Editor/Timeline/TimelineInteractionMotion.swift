@@ -22,6 +22,8 @@ final class TimelineInteractionMotion {
     var primaryPointerSession: PrimarySegmentPointerSession?
     var pickup: PrimarySegmentReorderDraft?
     var overlayPointerPress: EditorOverlayPointerPress?
+    var overlayOriginY: CGFloat?
+    var interactionID: UUID?
     var trim: PrimarySegmentTrimDraft?
     var retime: PrimarySegmentRetimeDraft?
     var overlayTiming: OverlayTiming?
@@ -131,14 +133,12 @@ final class TimelineInteractionView: NSView {
 
     private final class Feedback {
         let id: UUID
-        let original: CGRect
-        let ink: CGColor
         let root = CALayer()
-        let band = CAGradientLayer()
+        let band = CALayer()
         let dim = CALayer()
         let body = CALayer()
         let picture = CALayer()
-        let baseline = CALayer()
+        let rim = CALayer()
         let grip = CALayer()
         let handle = CALayer()
         let notch = CALayer()
@@ -147,15 +147,13 @@ final class TimelineInteractionView: NSView {
         var cropOffset: CGFloat = 0
         var destination: CGPoint?
 
-        init(id: UUID, original: CGRect, ink: CGColor) {
+        init(id: UUID) {
             self.id = id
-            self.original = original
-            self.ink = ink
             root.addSublayer(band)
             root.addSublayer(dim)
             root.addSublayer(body)
             body.addSublayer(picture)
-            body.addSublayer(baseline)
+            body.addSublayer(rim)
             root.addSublayer(grip)
             root.addSublayer(handle)
             handle.addSublayer(notch)
@@ -178,26 +176,27 @@ final class TimelineInteractionView: NSView {
         CATransaction.commit()
     }
 
-    private func feedback(id: UUID, frame: CGRect, hue: EditorTimelineHue) -> Feedback {
+    private func feedback(id: UUID) -> Feedback {
         if let active, active.id == id { return active }
         cancel()
-        let item = Feedback(id: id, original: frame, ink: color(hue.solid))
+        let item = Feedback(id: id)
         item.root.frame = bounds
-        let source = hue == .primary ? EditorTheme.accent : hue.solid
-        let tint = color(source)
-        let stop = NSNumber(value: Double(1 - 2 / max(2, rulerHeight)))
-        item.band.colors = [color(source, 0), color(source, 0.12), tint, tint]
-        item.band.locations = [0, stop, stop, 1]
-        item.baseline.backgroundColor = item.ink
-        item.baseline.cornerRadius = 1
-        item.grip.cornerRadius = 1
-        item.handle.cornerRadius = 3
-        item.handle.backgroundColor = color(EditorTheme.panelRaised)
-        item.handle.shadowOpacity = 0.2
-        item.handle.shadowRadius = 1.5
-        item.handle.shadowOffset = CGSize(width: 0, height: 0.75)
-        item.notch.cornerRadius = 1
-        item.notch.backgroundColor = item.ink
+        let accent = color(EditorTheme.accent)
+        let inverse = color(EditorTheme.onAccentFill)
+        item.band.backgroundColor = color(EditorTheme.focus)
+        item.band.cornerRadius = 1.25
+        item.rim.borderColor = accent
+        item.rim.borderWidth = TimelineTrimGrip.rim
+        item.rim.cornerCurve = .continuous
+        item.rim.cornerRadius = EditorTimelineClipGeometry.corner
+        item.grip.backgroundColor = accent
+        item.grip.cornerRadius = TimelineTrimGrip.rim / 2
+        item.handle.cornerRadius = TimelineTrimGrip.outsideWidth / 2
+        item.handle.backgroundColor = accent
+        item.handle.borderColor = inverse
+        item.handle.borderWidth = TimelineTrimGrip.border
+        item.notch.cornerRadius = TimelineTrimGrip.lineWidth / 2
+        item.notch.backgroundColor = inverse
         item.chip.backgroundColor = NSColor(white: 0.15, alpha: 1).cgColor
         item.chip.foregroundColor = NSColor.white.cgColor
         item.chip.alignmentMode = .center
@@ -211,7 +210,7 @@ final class TimelineInteractionView: NSView {
     private func highlight(_ item: Feedback, from x: CGFloat, to end: CGFloat) {
         let left = max(0, x - visibleX)
         let right = min(bounds.width, end - visibleX)
-        item.band.frame = CGRect(x: left, y: 0, width: max(0, right - left), height: rulerHeight)
+        item.band.frame = CGRect(x: left, y: rulerHeight - 2.5, width: max(0, right - left), height: 2.5)
     }
 
     private static let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
@@ -287,12 +286,12 @@ final class TimelineInteractionView: NSView {
         let photo = pickup ? snapshot(frame) : nil
         if pickup && photo == nil { return false }
         immediate {
-            let item = feedback(id: id, frame: frame, hue: hue)
+            let item = feedback(id: id)
             let card = item.body
             if let (image, crop) = photo {
                 item.cropOffset = crop.minX - frame.minX
                 card.bounds.size = crop.size
-                let radius = min(7, crop.width / 2)
+                let radius = min(EditorTimelineClipGeometry.corner, crop.width / 2)
                 card.shadowOpacity = 0.24
                 card.shadowRadius = 7
                 card.shadowOffset = CGSize(width: 0, height: 3)
@@ -301,7 +300,8 @@ final class TimelineInteractionView: NSView {
                 item.picture.cornerRadius = radius
                 item.picture.masksToBounds = true
                 item.picture.contents = image
-                item.baseline.frame = CGRect(x: 2, y: crop.height - 2, width: max(0, crop.width - 4), height: 2)
+                item.rim.frame = card.bounds
+                item.rim.cornerRadius = radius
             }
             if shadeOrigin {
                 item.dim.frame = CGRect(x: frame.minX + item.cropOffset - visibleX, y: frame.minY,
@@ -338,7 +338,7 @@ final class TimelineInteractionView: NSView {
             title = CATextLayer.timelineReadout()
             title.contentsScale = item.chip.contentsScale
             title.truncationMode = .end
-            title.foregroundColor = item.ink
+            title.foregroundColor = color(EditorTheme.onAccentFill)
             title.font = AppTypography.mediumLabel(size: 12)
             title.fontSize = 12
             title.string = text
@@ -361,7 +361,7 @@ final class TimelineInteractionView: NSView {
     func resize(id: UUID, frame: CGRect, hue: EditorTimelineHue, leading: Bool, edge: CGFloat,
                 length: TimeInterval, delta: TimeInterval, subtitle: String? = nil) {
         immediate {
-            let item = feedback(id: id, frame: frame, hue: hue)
+            let item = feedback(id: id)
             highlight(item, from: leading ? edge : frame.minX, to: leading ? frame.maxX : edge)
             let oldEdge = leading ? frame.minX : frame.maxX
             let shrinking = leading ? edge > oldEdge : edge < oldEdge
@@ -376,17 +376,20 @@ final class TimelineInteractionView: NSView {
                 let area = CGRect(x: start, y: frame.minY, width: max(0, end - start), height: frame.height)
                 resizeSubtitle(item, text: subtitle, visible: area, leading: leading)
             }
-            item.baseline.frame = CGRect(x: start + 1, y: frame.maxY - 2, width: max(0, end - start - 2), height: 2)
             let x = edge - visibleX
-            item.grip.backgroundColor = item.ink
-            item.grip.frame = CGRect(x: x - 1, y: frame.minY, width: 2, height: frame.height)
-            let w: CGFloat = hue == .primary ? 8 : 6
-            let h = frame.height * (hue == .primary ? 0.44 : 0.68)
+            let inside = end - start >= TimelineTrimGrip.minimumInsideWidth
+            let w = TimelineTrimGrip.outsideWidth
+            let h = inside ? TimelineTrimGrip.bodyHeight(frame.height)
+                : TimelineTrimGrip.outsideHeight(frame.height, primary: hue == .primary)
             let side: CGFloat = leading ? 1 : -1
-            let direction = (end - start) < TimelineTrimGrip.minimumInsideWidth ? -side : side
+            let offset = EditorTimelineClipGeometry.halfGap + (inside ? w : -w) / 2
+            let mark = TimelineTrimGrip.markHeight(h)
+            let edgeWidth = TimelineTrimGrip.rim
+            item.grip.frame = CGRect(x: x - edgeWidth / 2, y: frame.minY, width: edgeWidth, height: frame.height)
             item.handle.bounds.size = CGSize(width: w, height: h)
-            item.handle.position = CGPoint(x: x + direction * (w / 2 + 1), y: frame.midY)
-            item.notch.frame = CGRect(x: w / 2 - 1, y: h * 0.26, width: 2, height: h * 0.48)
+            item.handle.position = CGPoint(x: x + side * offset, y: frame.midY)
+            item.notch.bounds.size = CGSize(width: TimelineTrimGrip.lineWidth, height: mark)
+            item.notch.position = CGPoint(x: w / 2, y: h / 2)
             let change = abs(delta) < 0.005 ? "" : String(format: "   %+.2f s", delta)
             label(item, text: String(format: "%.2f s", length) + change, x: x, above: frame.minY)
         }

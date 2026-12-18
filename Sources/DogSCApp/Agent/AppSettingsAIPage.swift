@@ -162,22 +162,23 @@ struct AppSettingsAIPage: View {
         let account = chat.account(for: candidate)
         let isCurrent = chat.provider == candidate
         let detail = connectionDetail(candidate, installed: installed, info: info, account: account, actionState: actionState)
-        return HStack(spacing: 12) {
-            AgentProviderLogo(provider: candidate, size: 28)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(candidate.title)
-                    .font(.appUI(size: 14, weight: .medium))
-                    .foregroundStyle(EditorTheme.primaryText)
-                if let detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(.appUI(size: 12.5))
-                        .foregroundStyle(detailColor(for: actionState))
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .help(detail)
+        return SettingsLineLayout {
+            HStack(spacing: 12) {
+                AgentProviderLogo(provider: candidate, size: 28)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(candidate.title)
+                        .font(.appUI(size: 14, weight: .medium))
+                        .foregroundStyle(EditorTheme.primaryText)
+                    if let detail, !detail.isEmpty {
+                        Text(detail)
+                            .font(.appUI(size: 12.5))
+                            .foregroundStyle(detailColor(for: actionState))
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .help(detail)
+                    }
                 }
             }
-            Spacer(minLength: 12)
             HStack(spacing: 8) {
                 if case .running(let label, _) = actionState {
                     ActivityRing(12)
@@ -230,19 +231,14 @@ struct AppSettingsAIPage: View {
             }
             .fixedSize()
         }
-        .padding(.vertical, 8)
-        .frame(minHeight: 52)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(EditorTheme.chrome(0.075)).frame(height: 1)
-        }
-        .accessibilityElement(children: .contain)
+        .settingsLineStyle(last: false)
     }
 
     private func detailColor(for state: AgentCLIStatusStore.ActionState) -> Color {
         switch state {
         case .failed: return EditorTheme.destructiveText
         case .completed: return EditorTheme.success
-        case .idle, .running: return EditorTheme.tertiaryText
+        case .idle, .running: return EditorTheme.secondaryText
         }
     }
 

@@ -9,6 +9,8 @@ final class TimelineScaleWaveform {
     private let source: WaveformEnvelopeRequest
     private let wave = CAShapeLayer()
     private let mask = CAShapeLayer()
+    private let selected = CAShapeLayer()
+    private let selectedMask = CAShapeLayer()
     private var rendered: WaveformEnvelopeResult?
     private var requested: WaveformEnvelopeRequest?
     private var worker: WaveformEnvelopeWork?
@@ -22,6 +24,9 @@ final class TimelineScaleWaveform {
         wave.zPosition = 3
         wave.mask = mask
         layer.addSublayer(wave)
+        selected.zPosition = wave.zPosition
+        selected.mask = selectedMask
+        layer.addSublayer(selected)
     }
 
     func cancel() {
@@ -30,8 +35,8 @@ final class TimelineScaleWaveform {
         requested = nil
     }
 
-    func show(in frame: CGRect, slots: CGPath, origin: CGFloat, width: CGFloat,
-              expanded: Bool, color: CGColor) {
+    func show(in frame: CGRect, slots: CGPath, highlighted: CGPath, origin: CGFloat, width: CGFloat,
+              expanded: Bool, color: CGColor, inverse: CGColor) {
         guard source.duration > 0 else { return }
         self.origin = origin
         self.expanded = expanded
@@ -40,6 +45,13 @@ final class TimelineScaleWaveform {
         wave.fillColor = color
         mask.frame = wave.bounds
         mask.path = slots
+        selected.isHidden = highlighted.isEmpty
+        if !highlighted.isEmpty {
+            selected.frame = frame
+            selected.fillColor = inverse
+            selectedMask.frame = selected.bounds
+            selectedMask.path = highlighted
+        }
         draw()
 
         let left = min(max(0, -origin), width)
@@ -80,10 +92,14 @@ final class TimelineScaleWaveform {
         let end = min(rendered.samples.count - 1, Int(ceil((wave.bounds.width - x) / step)) + 1)
         guard end > start else {
             wave.path = nil
+            selected.path = nil
             return
         }
         let shape = WaveformEnvelopeShape(samples: Array(rendered.samples[start...end]), expansion: expanded ? 1 : 0)
         let frame = CGRect(x: 0, y: 0, width: CGFloat(end - start) * step, height: wave.bounds.height)
         wave.path = shape.path(in: frame).offsetBy(dx: x + CGFloat(start) * step, dy: 0).cgPath
+        // One sampled contour, two complementary regions. Selecting a
+        // different cut never requests or resamples any audio.
+        selected.path = selected.isHidden ? nil : wave.path
     }
 }

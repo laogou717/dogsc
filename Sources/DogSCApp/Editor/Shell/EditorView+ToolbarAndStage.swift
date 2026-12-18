@@ -5,8 +5,7 @@ import SwiftUI
 extension EditorView {
     func editorStage(size: CGSize, layout: EditorWorkspaceLayout) -> some View {
         let inset = monitorFocused ? 12 : layout.value(regular: 22, compact: 12)
-        let barHeight: CGFloat = EditorCanvasBarMetrics.height + EditorCanvasBarMetrics.progressHitHeight
-        let barGap: CGFloat = EditorCanvasBarMetrics.gap * 3 + (monitorFocused ? 0 : EditorCanvasBarMetrics.tools)
+        let stacked = EditorCanvasBarMetrics.stacked(width: size.width - inset * 2, focused: monitorFocused)
         var workspaceCanvas = editorStore.previewProject.canvas
         if isCropping {
             workspaceCanvas.aspectRatio = .adaptive
@@ -35,8 +34,7 @@ extension EditorView {
             editorStageContent(
                 size: size,
                 inset: inset,
-                barHeight: barHeight,
-                barGap: barGap,
+                stacked: stacked,
                 ratio: ratio,
                 transientAspect: ratio == targetRatio ? nil : ratio
             )
@@ -74,13 +72,13 @@ extension EditorView {
     func editorStageContent(
         size: CGSize,
         inset: CGFloat,
-        barHeight: CGFloat,
-        barGap: CGFloat,
+        stacked: Bool,
         ratio: CGFloat,
         transientAspect: CGFloat?
     ) -> some View {
         let availableWidth = max(size.width - inset * 2, 0)
-        let availableHeight = max(size.height - 8 - barHeight - barGap, 40)
+        let footerHeight = EditorCanvasBarMetrics.footerHeight(stacked: stacked)
+        let availableHeight = max(size.height - (monitorFocused ? 8 : 20) - footerHeight, 40)
         let canvasWidth = min(max(availableWidth, 1), availableHeight * ratio)
         let canvasHeight = canvasWidth / ratio
         return ZStack {
@@ -105,13 +103,6 @@ extension EditorView {
                 .zIndex(3)
             }
             VStack(spacing: EditorCanvasBarMetrics.gap) {
-                monitorTools(width: max(size.width - 20, 1))
-                    .frame(height: EditorCanvasBarMetrics.tools)
-                    .frame(height: monitorFocused ? 0 : EditorCanvasBarMetrics.tools)
-                    .opacity(monitorFocused ? 0 : 1)
-                    .allowsHitTesting(!monitorFocused)
-                    .accessibilityHidden(monitorFocused)
-                    .firstUseTourTarget("editor.canvasbar", in: .editor, highlight: .rounded(EditorInterfaceRadius.group))
                 previewArea(transientAspect: transientAspect)
                     .frame(width: canvasWidth, height: canvasHeight)
                     .clipped()
@@ -187,7 +178,8 @@ extension EditorView {
                     }
                 }
                 .frame(width: availableWidth, height: EditorCanvasBarMetrics.progressHitHeight)
-                canvasBar(canvasWidth: availableWidth, availableWidth: availableWidth)
+                canvasBar(width: availableWidth, stacked: stacked)
+                    .firstUseTourTarget("editor.canvasbar", in: .editor, highlight: .rounded(EditorInterfaceRadius.group))
                     .zIndex(1)
             }
             .frame(width: size.width, height: size.height)
@@ -471,108 +463,109 @@ extension EditorView {
         .background(EditorTheme.chromeBar)
     }
 
-    /// Keep framing at the top and playback below, even during a crop.
-    @ViewBuilder
-    private func monitorTools(width: CGFloat) -> some View {
-        if cropPresentation.toolbarMode == .cropControls {
-            ScrollView(.horizontal) {
-                EditorCropTransportControls(
-                    store: editorStore, draft: cropDraftBinding, width: width, onReset: resetCrop,
-                    onCancel: discardCrop, onConfirm: confirmCrop)
-            }
-            .scrollIndicators(.never)
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            .frame(width: width)
-        } else if assetMonitor.isPreviewing {
-            Button { assetMonitor.returnToProgramme() } label: {
-                HStack(spacing: 5) {
-                    AppLineIcon(kind: .arrowLeft, size: 15)
-                    Text(appLocalized("返回时间线")).font(EditorTypography.controlLabel)
-                }
-                .padding(.horizontal, 7).frame(height: 28)
+    private var framingTools: some View {
+        HStack(spacing: 3) {
+            programmeBarLeading
+            Button {
+                withAnimation(SpringMotion.fade) { showsCompositionGrid.toggle() }
+            } label: {
+                AppLineIcon(kind: .grid, size: 16)
+                    .foregroundStyle(showsCompositionGrid ? EditorTheme.focus : EditorTheme.bodyText)
+                    .frame(width: 29, height: 29)
+                    .background(showsCompositionGrid ? EditorTheme.selectionWash : .clear,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.editorToolbarPress)
-            .frame(width: width, alignment: .leading)
-        } else {
-            ScrollView(.horizontal) {
-                HStack(spacing: 3) {
-                    programmeBarLeading
-                    Button {
-                        withAnimation(SpringMotion.fade) { showsCompositionGrid.toggle() }
-                    } label: {
-                        AppLineIcon(kind: .grid, size: 16)
-                            .foregroundStyle(showsCompositionGrid ? EditorTheme.focus : EditorTheme.bodyText)
-                            .frame(width: 29, height: 29)
-                            .background(showsCompositionGrid ? EditorTheme.selectionWash : .clear,
-                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.editorToolbarPress)
-                    .help(appLocalized("构图参考线，仅预览"))
-                    .accessibilityLabel(appLocalized("构图参考线"))
-                    .accessibilityAddTraits(showsCompositionGrid ? .isSelected : [])
-                    .accessibilityIdentifier("editor.monitor.grid")
-                    Spacer(minLength: 5)
-                    EditorReviewTools(player: playbackController)
-                    EditorPreviewQualityToggle(compact: width < 475, mode: $previewResolutionMode)
-                    if width >= 452 { EditorToolbarDivider() }
-                    monitorSizeControls
-                }
-                .frame(minWidth: width, idealWidth: width, minHeight: 34, alignment: .leading)
-            }
-            .scrollIndicators(.never)
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            .frame(width: width)
+            .help(appLocalized("构图参考线，仅预览"))
+            .accessibilityLabel(appLocalized("构图参考线"))
+            .accessibilityAddTraits(showsCompositionGrid ? .isSelected : [])
+            .accessibilityIdentifier("editor.monitor.grid")
         }
     }
 
-    func canvasBar(canvasWidth: CGFloat, availableWidth: CGFloat) -> some View {
-        let layout = EditorMonitorBarLayout(canvasWidth: canvasWidth, availableWidth: availableWidth)
-        return ScrollView(.horizontal) {
-            Group {
-                if isCropping {
-                    let session = editorStore.cropSession
-                    layout {
-                        transportTime(compact: availableWidth < (session.offersChoice ? 510 : 455),
+    private func reviewTools(width: CGFloat) -> some View {
+        HStack(spacing: 3) {
+            EditorReviewTools(player: playbackController)
+            EditorPreviewQualityToggle(compact: width < 480, mode: $previewResolutionMode)
+            if width >= 452 { EditorToolbarDivider() }
+            monitorSizeControls
+        }
+    }
+
+    // Keep the scrub target adjacent to the image. On narrow monitors the
+    // secondary groups move together below the centered transport.
+    private func canvasBar(width: CGFloat, stacked: Bool) -> some View {
+        let layout = EditorMonitorBarLayout(width: width)
+        let height = EditorCanvasBarMetrics.height
+        return VStack(spacing: EditorCanvasBarMetrics.gap) {
+            if isCropping {
+                let session = editorStore.cropSession
+                monitorStrip(width: width) {
+                    EditorCropTransportControls(
+                        store: editorStore, draft: cropDraftBinding, width: width, stacked: stacked,
+                        onReset: resetCrop, onCancel: discardCrop, onConfirm: confirmCrop
+                    ) {
+                        transportTime(compact: width < (session.offersChoice ? 510 : 455),
                                       clipStart: session.start, clipDuration: session.duration)
-                        EditorCropPreviewButton(session: session, compact: availableWidth < 400)
-                        HStack(spacing: 0) {
-                            if session.offersChoice {
-                                EditorCropScopeControl(store: editorStore)
-                                    .frame(width: availableWidth < 510 ? 145 : 172)
-                            } else {
-                                EditorCropFollowControl(session: session, compact: availableWidth < 360)
+                    }
+                }
+            } else if let previewing = assetMonitor.previewing {
+                monitorStrip(width: width) {
+                    EditorAssetPreviewControls(previewing: previewing, playback: assetMonitor.playback,
+                                               width: width, stacked: stacked) {
+                        assetMonitor.returnToProgramme()
+                    }
+                }
+            } else {
+                let inline = !stacked && !monitorFocused
+                monitorStrip(width: width) {
+                    layout {
+                        HStack(spacing: 6) {
+                            transportTime(compact: width < 438)
+                            if inline {
+                                EditorToolbarDivider()
+                                framingTools
                             }
                         }
-                    }
-                } else if let previewing = assetMonitor.previewing {
-                    layout {
-                        EditorAssetPreviewBarLeading(previewing: previewing)
-                        HStack(spacing: 0) {
-                            // Still images leave the transport slot empty.
-                            EditorAssetPreviewBarCenter(playback: assetMonitor.playback)
-                        }
-                        EditorAssetPreviewBarTrailing(playback: assetMonitor.playback) {
-                            assetMonitor.returnToProgramme()
-                        }
-                    }
-                } else {
-                    layout {
-                        transportTime(compact: availableWidth < 438)
                         transportButtons
-                        HStack(spacing: 8) {
-                            EditorListeningLevel(playback: playbackController, compact: availableWidth < 390)
+                        HStack(spacing: 6) {
+                            if inline {
+                                reviewTools(width: width)
+                                EditorToolbarDivider()
+                            }
+                            EditorListeningLevel(playback: playbackController, compact: width < 390)
                             if monitorFocused { leaveScreeningButton }
                         }
                     }
                 }
+                .frame(height: height)
+                if stacked {
+                    monitorStrip(width: width) {
+                        HStack(spacing: 0) {
+                            framingTools
+                            Spacer(minLength: 4)
+                            reviewTools(width: width)
+                        }
+                        .frame(minWidth: width, idealWidth: width)
+                    }
+                    .frame(height: EditorCanvasBarMetrics.tools)
+                }
             }
-            .frame(minWidth: availableWidth)
-            .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: clearStageSelection) }
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .frame(width: availableWidth, height: EditorCanvasBarMetrics.height)
+        .frame(width: width, height: height + (stacked ? EditorCanvasBarMetrics.tools + EditorCanvasBarMetrics.gap : 0))
         .transaction(value: isCropping) { $0.animation = nil }
+    }
+
+    private func monitorStrip<Content: View>(width: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        ScrollView(.horizontal) {
+            content()
+                .frame(minWidth: width)
+                .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: clearStageSelection) }
+        }
+        .scrollIndicators(.never)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .frame(width: width)
     }
 
     var programmeBarLeading: some View {
@@ -606,7 +599,7 @@ extension EditorView {
         HStack(spacing: 6) {
             Button { stepTransport(byFrames: -1) } label: {
                 EditorMonitorBarButtonSurface(accessibilityTitle: "上一帧", iconOnly: true) {
-                    AppLineIcon(kind: .previousFrame, size: 16)
+                    AppLineIcon(kind: .previousFrame, size: 13.2)
                 }
             }
             .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
@@ -628,7 +621,7 @@ extension EditorView {
             .accessibilityLabel(appLocalized(playbackController.isPlaying ? "暂停" : "播放"))
             Button { stepTransport(byFrames: 1) } label: {
                 EditorMonitorBarButtonSurface(accessibilityTitle: "下一帧", iconOnly: true) {
-                    AppLineIcon(kind: .nextFrame, size: 16)
+                    AppLineIcon(kind: .nextFrame, size: 13.2)
                 }
             }
             .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))

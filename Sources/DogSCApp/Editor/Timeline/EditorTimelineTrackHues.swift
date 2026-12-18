@@ -4,17 +4,19 @@ import SwiftUI
 /// Lane identity is conveyed by its glyph, content and label. The same
 /// blue always identifies the active edit, even across different lanes.
 enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
-    case primary, subtitle, overlay, picture, animation, zoom, motion3D, cameraMotion, region, audio, soundEffect
+    case primary, title, subtitle, overlay, picture, animation, zoom, motion3D, cameraMotion, region, audio, soundEffect
 
     var glyph: TimelineGlyph.Kind {
         switch self {
-        case .primary, .overlay: .video
+        case .primary: .pictureTrack
+        case .overlay: .layers
+        case .title: .title
         case .subtitle: .caption
         case .picture: .picture
         case .animation: .spark
         case .zoom: .zoom
         case .motion3D: .cube
-        case .cameraMotion: .motion
+        case .cameraMotion: .video
         case .region: .focus
         case .audio: .music
         case .soundEffect: .wave
@@ -22,16 +24,28 @@ enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
     }
 
     var solid: Color { EditorTheme.bodyText }
-    var clipInk: Color { EditorTheme.primaryText }
     var occupancy: Color { solid.opacity(0.42) }
 
-    func clipFill(_ emphasis: EditorTimelineClipEmphasis) -> Color {
-        switch emphasis {
-        case .idle: EditorTheme.chrome(self == .subtitle ? 0.070 : 0.046)
-        case .hovered: EditorTheme.chrome(0.11)
-        case .selected: EditorTheme.accent.opacity(0.14)
-        case .editing: EditorTheme.accent.opacity(0.20)
+    private enum Tone {
+        static let title = SkyInk.sheetTone(0.185)
+        static let picture = SkyInk.sheetTone(0.108)
+        static let caption = SkyInk.sheetTone(0.079)
+        static let effect = SkyInk.sheetTone(0.046)
+        static let audio = SkyInk.sheetTone(0.125)
+    }
+
+    var plate: Color {
+        switch self {
+        case .title: Tone.title
+        case .subtitle: Tone.caption
+        case .primary, .overlay, .picture: Tone.picture
+        case .animation, .zoom, .motion3D, .cameraMotion, .region: Tone.effect
+        case .audio, .soundEffect: Tone.audio
         }
+    }
+
+    func clipFill(_ emphasis: EditorTimelineClipEmphasis) -> Color {
+        emphasis.active ? EditorTheme.accent : plate
     }
 
     static func forKind(_ kind: EditorOverlayTimelineKind, isEffect: Bool = false) -> Self {
@@ -55,7 +69,7 @@ enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
     }
 }
 
-/// The two timeline tools: Select (A) and Cut (B).
+/// Pointer modes share the same layout and exact hit positions.
 enum EditorTimelineTool: Equatable {
     case select
     case cut
@@ -91,59 +105,58 @@ enum EditorTimelineScissorsCursor {
     }
 }
 
-/// Selection never changes a clip's proposal or scales its contents. The
-/// bottom edge carries the ink. Short clips keep the centre free to move.
+/// A selected film keeps its frames unfiltered. The keyline separates
+/// the blue rim from any footage, even when the image itself is blue.
 struct EditorTimelineClipSelectionChrome: View {
     let cornerRadius: CGFloat
     let emphasis: EditorTimelineClipEmphasis
     let showsHandles: Bool
-    var tint: Color = EditorTheme.accent
     var primary = false
-
-    private var active: Bool { emphasis == .selected || emphasis == .editing }
+    var hasFilm = false
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            if active {
-                Capsule().fill(tint)
-                    .frame(height: primary ? 2.5 : 1.75)
-                    .padding(.horizontal, showsHandles ? cornerRadius * 0.5 : 0)
-                    .transition(.opacity)
+        let active = emphasis.active
+        let film = primary || hasFilm
+        ZStack {
+            if active && film {
+                let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                shape.strokeBorder(EditorTheme.accent, lineWidth: TimelineTrimGrip.rim)
+                shape.inset(by: TimelineTrimGrip.rim)
+                    .strokeBorder(EditorTheme.onAccentFill.opacity(0.94), lineWidth: TimelineTrimGrip.inner)
             }
             if active || (emphasis == .hovered && showsHandles) {
                 GeometryReader { proxy in
-                    let width: CGFloat = showsHandles ? (primary ? 8 : 6) : 6
-                    let inset: CGFloat = showsHandles ? 2 : -TimelineTrimGrip.outsideWidth
-                    let height = showsHandles ? proxy.size.height * (primary ? 0.44 : 0.68)
+                    let width = TimelineTrimGrip.outsideWidth
+                    let height = showsHandles ? TimelineTrimGrip.bodyHeight(proxy.size.height)
                         : TimelineTrimGrip.outsideHeight(proxy.size.height, primary: primary)
-                    let x = inset + width / 2
+                    let x = showsHandles ? width / 2 : -width / 2
                     Group {
-                        handle(width: width, height: height)
+                        handle(height: height, rim: film || !showsHandles || !active)
                             .position(x: x, y: proxy.size.height / 2)
-                        handle(width: width, height: height)
+                        handle(height: height, rim: film || !showsHandles || !active)
                             .position(x: proxy.size.width - x, y: proxy.size.height / 2)
                     }
-                    .opacity(active ? 1 : 0.68)
+                    .opacity(active ? 1 : 0.72)
                 }
                 .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .animation(SpringMotion.fade, value: active)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityHidden(true)
         .allowsHitTesting(false)
     }
 
-    private func handle(width: CGFloat, height: CGFloat) -> some View {
-        let outside = !showsHandles
-        return RoundedRectangle(cornerRadius: 3, style: .continuous)
-            .fill(outside ? tint : EditorTheme.panelRaised.opacity(0.97))
-            .shadow(color: .black.opacity(primary ? 0.26 : 0.12), radius: 1.5, y: 0.75)
+    private func handle(height: CGFloat, rim: Bool) -> some View {
+        Capsule()
+            .fill(EditorTheme.accent)
             .overlay {
-                Capsule().fill(outside ? .white : primary ? EditorTheme.primaryText : tint)
-                    .frame(width: primary ? 2 : 1.5, height: height * 0.48)
+                if rim {
+                    Capsule().strokeBorder(EditorTheme.onAccentFill.opacity(0.92), lineWidth: TimelineTrimGrip.border)
+                }
+                Capsule().fill(EditorTheme.onAccentFill)
+                    .frame(width: TimelineTrimGrip.lineWidth, height: TimelineTrimGrip.markHeight(height))
             }
-            .frame(width: width, height: height)
+            .frame(width: TimelineTrimGrip.outsideWidth, height: height)
     }
 }
 
@@ -163,32 +176,40 @@ extension View {
         _ hue: EditorTimelineHue,
         emphasis: EditorTimelineClipEmphasis,
         showsHandles: Bool,
-        cornerRadius: CGFloat = 6
+        hasFilm: Bool = false,
+        cornerRadius: CGFloat = EditorTimelineClipGeometry.corner
     ) -> some View {
-        background {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(hue.clipFill(emphasis))
-                .padding(.horizontal, 0.75)
-                .animation(SpringMotion.contact, value: emphasis)
-        }
-        .overlay {
-            EditorTimelineClipSelectionChrome(cornerRadius: cornerRadius, emphasis: emphasis,
-                showsHandles: showsHandles, tint: hue.solid)
-        }
+        let shape = TimelineClipFace(radius: cornerRadius)
+        return self
+            .background(shape.fill(hue.clipFill(emphasis)))
+            .clipShape(shape)
+            .overlay {
+                shape.fill(EditorTheme.chrome(emphasis == .hovered ? 0.065 : 0))
+                    .animation(SpringMotion.contact, value: emphasis)
+                EditorTimelineClipSelectionChrome(cornerRadius: cornerRadius, emphasis: emphasis,
+                    showsHandles: showsHandles, hasFilm: hasFilm)
+                    .padding(.horizontal, EditorTimelineClipGeometry.halfGap)
+            }
     }
 }
 
-/// A drawn range shares the selected clip's ink and baseline, but has no
-/// handles of its own while the user is still dragging out the endpoint.
+/// Inset the paint only. Preserve the whole clip for gestures and timing.
+struct TimelineClipFace: Shape {
+    var radius: CGFloat = EditorTimelineClipGeometry.corner
+
+    func path(in rect: CGRect) -> Path {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .path(in: EditorTimelineClipGeometry.face(rect))
+    }
+}
+
+/// A range in progress has no handles until the endpoint is committed.
 struct TimelineRangePreview: View {
     let hue: EditorTimelineHue
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
+        RoundedRectangle(cornerRadius: EditorTimelineClipGeometry.corner, style: .continuous)
             .fill(hue.clipFill(.selected))
-            .overlay(alignment: .bottom) {
-                Capsule().fill(hue.solid).frame(height: 2).padding(.horizontal, 2)
-            }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }

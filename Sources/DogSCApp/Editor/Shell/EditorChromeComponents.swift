@@ -169,6 +169,16 @@ enum EditorCanvasBarMetrics {
     static let height: CGFloat = 42
     static let progressHitHeight: CGFloat = 14
     static let gap: CGFloat = 3
+
+    // Reserve space from the monitor width alone. Crop, playback, and source
+    // preview must not move the picture when switching at the same width.
+    static func stacked(width: CGFloat, focused: Bool) -> Bool {
+        !focused && width < 940
+    }
+
+    static func footerHeight(stacked: Bool) -> CGFloat {
+        progressHitHeight + height + gap * 2 + (stacked ? tools + gap : 0)
+    }
 }
 
 /// The transport row's quiet button (`.tbtn`): transparent, 30 high, 13-pt

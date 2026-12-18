@@ -61,12 +61,8 @@ struct TimelineRulerSelection: View {
                     let left = max(0, band.start * pointsPerSecond - viewport.lowerBound)
                     let right = min(size.width, band.end * pointsPerSecond - viewport.lowerBound)
                     guard right > left else { continue }
-                    let tint = band.hue == .primary ? EditorTheme.accent : band.hue.solid
-                    let edge = CGRect(x: left, y: size.height - 2, width: max(2, right - left), height: 2)
-                    context.fill(Path(edge), with: .color(tint))
-                    context.fill(Path(CGRect(x: left, y: 0, width: edge.width, height: edge.minY)),
-                        with: .linearGradient(Gradient(colors: [tint.opacity(0), tint.opacity(0.12)]),
-                                              startPoint: .init(x: 0, y: 8), endPoint: .init(x: 0, y: size.height)))
+                    let edge = CGRect(x: left, y: size.height - 2.5, width: max(2, right - left), height: 2.5)
+                    context.fill(Path(roundedRect: edge, cornerRadius: 1.25), with: .color(EditorTheme.focus))
                 }
             }
             .frame(width: max(1, viewport.upperBound - viewport.lowerBound))

@@ -3,7 +3,13 @@ import CoreGraphics
 /// The picture and compact waveform share one clip and one edit boundary.
 enum EditorTimelineClipGeometry {
     static let contentInset: CGFloat = 0
-    static let waveformBandFraction: CGFloat = 0.36
+    static let waveformBandFraction: CGFloat = 0.32
+    static let corner: CGFloat = 6
+    static let halfGap: CGFloat = 1
+
+    static func face(_ frame: CGRect) -> CGRect {
+        frame.insetBy(dx: min(halfGap, max(0, (frame.width - 1) / 2)), dy: 0)
+    }
 
     /// Local coordinates of the part of a clip that can receive pointer input.
     /// A long clip can be tens of thousands of points wide when zoomed in;
@@ -33,6 +39,18 @@ enum EditorTimelineClipGeometry {
 enum TimelineTrimGrip {
     static let minimumInsideWidth: CGFloat = 36
     static let outsideWidth: CGFloat = 7
+    static let lineWidth: CGFloat = 1.6
+    static let border: CGFloat = 0.8
+    static let rim: CGFloat = 1.2
+    static let inner: CGFloat = 0.9
+
+    static func bodyHeight(_ height: CGFloat) -> CGFloat {
+        min(30, max(1, height - 5))
+    }
+
+    static func markHeight(_ height: CGFloat) -> CGFloat {
+        min(13, max(2, height * 0.44))
+    }
 
     static func outsideHeight(_ height: CGFloat, primary: Bool = false) -> CGFloat {
         min(height * 0.75, primary ? 30 : 22)

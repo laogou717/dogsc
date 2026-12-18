@@ -1,9 +1,7 @@
 import SwiftUI
 
-/// DogSC's one icon set (EDT-078, the 编辑器第二版 sheet): a 20-unit grid with
-/// content inside the middle 15 units, 1.5 strokes with round caps and
-/// joins, 2-unit corners on boxes, open line drawings. Only play, pause and
-/// stop are solid. The line weight stays the same at every size.
+/// Shared 20-unit glyphs. Rounded ink strokes, a soft inset face and solid
+/// accents for small, high-contrast shapes such as the transport and moon.
 struct AppLineIcon: View {
     enum Kind: Equatable {
         case settings, sliders, mirror, record, shield, info, appearance, sun, moon, globe
@@ -25,7 +23,7 @@ struct AppLineIcon: View {
         case search, noSymbol, chevronLeft, chevronUp, noFrame, portrait, arrowRight
         case arrowUpLeft, arrowDownRight, deleteLeft, deleteRight, list, presets
         // EDT-078 additions.
-        case ellipsis, sidebar, star, starFilled, export, wand, clear, text, image
+        case ellipsis, sidebar, sidebarRight, star, starFilled, export, wand, clear, text, image
         case shape, line, subtitle, select, spotlight, duplicate, radius, rotate, note, stack, eyedropper, keyboard, editorLayout, lens, overlayStack, regionBlur, freezeFrame
     }
 
@@ -38,7 +36,12 @@ struct AppLineIcon: View {
         size >= 28 ? size * 1.5 / 20 : min(max(size * 1.5 / 20, 1.25), 1.6)
     }
 
-    private var isSolid: Bool { kind == .play || kind == .pause || kind == .stop || kind == .starFilled }
+    private var isSolid: Bool {
+        switch kind {
+        case .play, .pause, .previousFrame, .nextFrame, .stop, .starFilled: true
+        default: false
+        }
+    }
 
     /// EDT-080: two-tone. A soft face (16 % ink) gives each glyph a body,
     /// the outline draws it, and small solid accents (magnet poles, a pupil,
@@ -51,7 +54,7 @@ struct AppLineIcon: View {
                 Drawing(kind: kind, layer: .face).fill(.foreground.opacity(0.18))
                 Drawing(kind: kind, layer: .accent).fill()
                 Drawing(kind: kind, layer: .outline)
-                    .stroke(style: StrokeStyle(lineWidth: Self.strokeWidth(for: size), lineCap: .round, lineJoin: .round))
+                    .stroke(style: StrokeStyle(lineWidth: kind == .moon || kind == .sun ? size * 1.76 / 20 : Self.strokeWidth(for: size), lineCap: .round, lineJoin: .round))
             }
         }
         .frame(width: size, height: size)
@@ -89,19 +92,29 @@ struct AppLineIcon: View {
 
             switch kind {
             // MARK: Transport (solid where weight matters)
-            case .play:
-                p.move(to: pt(6.5, 4.6)); p.addLine(to: pt(6.5, 15.4))
-                p.addQuadCurve(to: pt(7.4, 15.9), control: pt(6.5, 16.4))
-                p.addLine(to: pt(16, 10.5)); p.addQuadCurve(to: pt(16, 9.5), control: pt(16.8, 10))
-                p.addLine(to: pt(7.4, 4.1)); p.addQuadCurve(to: pt(6.5, 4.6), control: pt(6.5, 3.6)); p.closeSubpath()
+            case .play, .previousFrame, .nextFrame:
+                let skip = kind != .play
+                let half: CGFloat = skip ? 6 : 7.85
+                let radius = half * 0.32
+                let x: CGFloat = skip ? 2.9 : 4.9
+                let tip = x + 1.56 * half
+                p.move(to: pt(x, 10 - half + radius))
+                p.addQuadCurve(to: pt(x + radius, 10 - half + radius * 0.43),
+                               control: pt(x, 10 - half - radius * 0.27))
+                p.addLine(to: pt(tip - radius * 0.4, 10 - radius * 0.67))
+                p.addQuadCurve(to: pt(tip - radius * 0.4, 10 + radius * 0.67), control: pt(tip + radius * 0.68, 10))
+                p.addLine(to: pt(x + radius, 10 + half - radius * 0.43))
+                p.addQuadCurve(to: pt(x, 10 + half - radius), control: pt(x, 10 + half + radius * 0.27))
+                p.closeSubpath()
+                if skip { box(14.3, 4.1, 2.35, 11.8, 1.07) }
+                if kind == .previousFrame {
+                    p = p.applying(CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 20, ty: 0))
+                }
             case .pause:
-                box(5.5, 4.5, 3, 11, 1); box(11.5, 4.5, 3, 11, 1)
+                box(4.4, 3.3, 3.65, 13.4, 1.2)
+                box(11.95, 3.3, 3.65, 13.4, 1.2)
             case .stop:
-                box(5, 5, 10, 10, 2)
-            case .previousFrame:
-                closed([(14.5, 5.5), (14.5, 14.5), (8, 10)]); line([(5.5, 5), (5.5, 15)])
-            case .nextFrame:
-                closed([(5.5, 5.5), (5.5, 14.5), (12, 10)]); line([(14.5, 5), (14.5, 15)])
+                box(3.4, 3.4, 13.2, 13.2, 3.3)
             case .record:
                 circle(10, 10, 6.5); circle(10, 10, 2.8)
 
@@ -194,16 +207,14 @@ struct AppLineIcon: View {
                 line([(3.5, 5), (3.5, 15)]); line([(16.5, 5), (16.5, 15)])
                 line([(6.5, 10), (13.5, 10)]); line([(8.5, 8), (6.5, 10), (8.5, 12)]); line([(11.5, 8), (13.5, 10), (11.5, 12)])
             case .repeatPlayback:
-                p.move(to: pt(3.5, 9.5))
-                p.addLine(to: pt(3.5, 8))
-                p.addQuadCurve(to: pt(6, 5.5), control: pt(3.5, 5.5))
-                p.addLine(to: pt(15.5, 5.5))
-                line([(13, 3), (15.5, 5.5), (13, 8)])
-                p.move(to: pt(16.5, 10.5))
-                p.addLine(to: pt(16.5, 12))
-                p.addQuadCurve(to: pt(14, 14.5), control: pt(16.5, 14.5))
-                p.addLine(to: pt(4.5, 14.5))
-                line([(7, 12), (4.5, 14.5), (7, 17)])
+                line([(2.35, 9), (2.35, 8)])
+                p.addQuadCurve(to: pt(5.5, 5.1), control: pt(2.35, 5.1))
+                p.addLine(to: pt(16.4, 5.1))
+                line([(13.4, 2.1), (16.4, 5.1), (13.4, 8.1)])
+                line([(17.65, 11), (17.65, 12)])
+                p.addQuadCurve(to: pt(14.5, 14.9), control: pt(17.65, 14.9))
+                p.addLine(to: pt(3.6, 14.9))
+                line([(6.6, 11.9), (3.6, 14.9), (6.6, 17.9)])
             case .swap:
                 line([(3.5, 10), (16.5, 10)]); line([(6, 7.5), (3.5, 10), (6, 12.5)]); line([(14, 7.5), (16.5, 10), (14, 12.5)])
             case .move:
@@ -220,8 +231,10 @@ struct AppLineIcon: View {
             case .arrowRight: line([(4, 10), (16, 10)]); line([(11.5, 5.5), (16, 10), (11.5, 14.5)])
             case .arrowUpLeft: line([(15, 15), (5, 5)]); line([(5, 11), (5, 5), (11, 5)])
             case .arrowDownRight: line([(5, 5), (15, 15)]); line([(15, 9), (15, 15), (9, 15)])
-            case .sidebar:
-                box(3, 4, 14, 12); line([(8, 4), (8, 16)])
+            case .sidebar, .sidebarRight:
+                let x: CGFloat = kind == .sidebar ? 6.85 : 13.15
+                box(1.65, 3.4, 16.7, 13.2, 2.75)
+                line([(x, 3.85), (x, 16.15)])
             case .deleteLeft, .deleteRight:
                 var q = Path()
                 q.move(to: pt(7, 4.5)); q.addLine(to: pt(15.5, 4.5)); q.addQuadCurve(to: pt(17, 6), control: pt(17, 4.5))
@@ -231,8 +244,11 @@ struct AppLineIcon: View {
 
             // MARK: App and settings
             case .settings, .sliders:
-                line([(4, 6), (12, 6)]); line([(15, 6), (16, 6)]); circle(13.5, 6, 1.6)
-                line([(4, 14), (5, 14)]); line([(8, 14), (16, 14)]); circle(6.5, 14, 1.6)
+                for (x, y): (CGFloat, CGFloat) in [(7, 4.1), (13, 10), (7, 15.9)] {
+                    line([(1.65, y), (x - 2.2, y)])
+                    line([(x + 2.2, y), (18.35, y)])
+                    circle(x, y, 2.05)
+                }
             case .shield:
                 p.move(to: pt(10, 3)); p.addLine(to: pt(16, 5.5)); p.addLine(to: pt(16, 10))
                 p.addCurve(to: pt(10, 17), control1: pt(16, 13.5), control2: pt(13.4, 16)); p.addCurve(to: pt(4, 10), control1: pt(6.6, 16), control2: pt(4, 13.5))
@@ -250,18 +266,13 @@ struct AppLineIcon: View {
                 circle(10, 10, 6.5)
                 p.move(to: pt(10, 3.5)); p.addArc(center: pt(10, 10), radius: 6.5, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: true); p.closeSubpath()
             case .sun:
-                circle(10, 10, 3.2)
+                p.addPath(DaylightFace.path(phase: 0))
                 for i in 0..<8 {
                     let a = CGFloat(i) * .pi / 4
-                    line([(10 + cos(a) * 5.6, 10 + sin(a) * 5.6), (10 + cos(a) * 7.2, 10 + sin(a) * 7.2)])
+                    line([(10 + cos(a) * 6.86, 10 + sin(a) * 6.86), (10 + cos(a) * 8.8, 10 + sin(a) * 8.8)])
                 }
             case .moon:
-                // Crescent: an outer arc of a 6.5 circle, closed by an inner
-                // arc that bulges the same way (a bite out of the top right).
-                p.move(to: pt(12.4, 3.9))
-                p.addCurve(to: pt(16.1, 12.4), control1: pt(9.4, 6.2), control2: pt(11.4, 12.6))
-                p.addCurve(to: pt(3.5, 10), control1: pt(14.2, 17.6), control2: pt(4.6, 16.8))
-                p.addCurve(to: pt(12.4, 3.9), control1: pt(3.2, 6.3), control2: pt(7.6, 3.2))
+                p.addPath(DaylightFace.path(phase: 1))
             case .bell:
                 p.move(to: pt(4.5, 14)); p.addLine(to: pt(5.5, 12.5)); p.addLine(to: pt(5.5, 9))
                 p.addArc(center: pt(10, 9), radius: 4.5, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
@@ -351,12 +362,17 @@ struct AppLineIcon: View {
                 box(2.5, 5, 11, 10); closed([(13.5, 9), (17.5, 6.5), (17.5, 13.5), (13.5, 11)])
             case .cameraOff:
                 box(2.5, 5, 11, 10); closed([(13.5, 9), (17.5, 6.5), (17.5, 13.5), (13.5, 11)]); line([(3, 3), (17, 17)])
-            case .speaker:
-                closed([(3.5, 8), (6.5, 8), (10.5, 5), (10.5, 15), (6.5, 12), (3.5, 12)])
-                p.move(to: pt(13.5, 7.5)); p.addArc(center: pt(13.5, 10), radius: 2.5, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
-            case .speakerOff:
-                closed([(3.5, 8), (6.5, 8), (10.5, 5), (10.5, 15), (6.5, 12), (3.5, 12)])
-                line([(13, 8), (17, 12)]); line([(17, 8), (13, 12)])
+            case .speaker, .speakerOff:
+                closed([(1.45, 7.3), (5.65, 7.3), (10, 3.5), (10, 16.5), (5.65, 12.7), (1.45, 12.7)])
+                if kind == .speakerOff {
+                    line([(13.5, 7.7), (18, 12.2)])
+                    line([(18, 7.7), (13.5, 12.2)])
+                } else {
+                    p.move(to: pt(13.35, 7.4))
+                    p.addQuadCurve(to: pt(13.35, 12.6), control: pt(15.55, 10))
+                    p.move(to: pt(16, 4.8))
+                    p.addQuadCurve(to: pt(16, 15.2), control: pt(20.1, 10))
+                }
             case .cursor, .select:
                 closed([(5, 3.5), (15.5, 9), (10.9, 10.2), (8.8, 15)])
             case .cursorMotion:
@@ -372,9 +388,18 @@ struct AppLineIcon: View {
             case .noFrame:
                 box(3, 5, 14, 10); line([(4, 16.5), (16, 3.5)])
             case .aspect:
-                box(3, 5.5, 14, 9)
+                box(1.75, 3.6, 16.5, 12.8, 2.74)
+                line([(4.8, 9.25), (4.8, 6.75), (8.35, 6.75)])
+                line([(11.65, 13.25), (15.2, 13.25), (15.2, 10.75)])
             case .crop:
-                line([(6, 2.5), (6, 14), (17.5, 14)]); line([(2.5, 6), (14, 6), (14, 17.5)])
+                line([(4.95, 1.3), (4.95, 12.85)])
+                p.addQuadCurve(to: pt(7.15, 15.05), control: pt(4.95, 15.05))
+                p.addLine(to: pt(18.7, 15.05))
+                line([(1.3, 4.95), (2.05, 4.95)])
+                line([(8, 4.95), (12.85, 4.95)])
+                p.addQuadCurve(to: pt(15.05, 7.15), control: pt(15.05, 4.95))
+                p.addLine(to: pt(15.05, 12))
+                line([(15.05, 15.1), (15.05, 18.7)])
 
             // MARK: Editor objects
             case .film:
@@ -429,7 +454,10 @@ struct AppLineIcon: View {
             case .layout, .box:
                 box(3, 4, 14, 12); box(6, 7, 8, 6, 1)
             case .grid:
-                box(3, 3, 14, 14); line([(7.7, 3), (7.7, 17)]); line([(12.3, 3), (12.3, 17)]); line([(3, 7.7), (17, 7.7)]); line([(3, 12.3), (17, 12.3)])
+                for v: CGFloat in [7.1, 12.9] {
+                    line([(v, 2.3), (v, 17.7)])
+                    line([(2.3, v), (17.7, v)])
+                }
             case .zoom:
                 circle(8.5, 8.5, 5); line([(12.3, 12.3), (16.5, 16.5)]); line([(8.5, 6.5), (8.5, 10.5)]); line([(6.5, 8.5), (10.5, 8.5)])
             case .cube:
@@ -541,7 +569,7 @@ struct AppLineIcon: View {
             case .globe:
                 if face { circle(10, 10, 7) }
             case .speaker, .speakerOff:
-                if face { poly([(3.5, 8), (6.5, 8), (10.5, 5), (10.5, 15), (6.5, 12), (3.5, 12)]) }
+                if face { poly([(1.45, 7.3), (5.65, 7.3), (10, 3.5), (10, 16.5), (5.65, 12.7), (1.45, 12.7)]) }
             case .bell:
                 if face { p.move(to: pt(4.5, 14)); p.addLine(to: pt(5.5, 12.5)); p.addLine(to: pt(5.5, 9))
                     p.addArc(center: pt(10, 9), radius: 4.5, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
@@ -590,12 +618,9 @@ struct AppLineIcon: View {
             case .appearance, .halfCircle:
                 if !face { p.move(to: pt(10, 3.5)); p.addArc(center: pt(10, 10), radius: 6.5, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: true); p.closeSubpath() }
             case .sun:
-                if face { circle(10, 10, 3.2) }
+                if face { p.addPath(DaylightFace.path(phase: 0)) }
             case .moon:
-                if face { p.move(to: pt(12.4, 3.9))
-                    p.addCurve(to: pt(16.1, 12.4), control1: pt(9.4, 6.2), control2: pt(11.4, 12.6))
-                    p.addCurve(to: pt(3.5, 10), control1: pt(14.2, 17.6), control2: pt(4.6, 16.8))
-                    p.addCurve(to: pt(12.4, 3.9), control1: pt(3.2, 6.3), control2: pt(7.6, 3.2)) }
+                if !face { p.addPath(DaylightFace.path(phase: 1)) }
             case .sparkle:
                 if face { p.move(to: pt(10, 3.5)); p.addCurve(to: pt(16.5, 10), control1: pt(10.6, 6.8), control2: pt(13.2, 9.4))
                     p.addCurve(to: pt(10, 16.5), control1: pt(13.2, 10.6), control2: pt(10.6, 13.2))
@@ -628,17 +653,15 @@ struct AppLineIcon: View {
             case .pencil:
                 if face { poly([(12.5, 4.5), (15.5, 7.5), (8, 15), (5, 15), (5, 12)]) }
             case .settings, .sliders:
-                if !face { circle(13.5, 6, 1.6); circle(6.5, 14, 1.6) }
+                if face { circle(7, 4.1, 2.05); circle(13, 10, 2.05); circle(7, 15.9, 2.05) }
             case .portrait:
                 if face { box(6, 3, 8, 14) }
             case .shapeRounded:
                 if face { box(3.5, 3.5, 13, 13, 4) }
-            case .shapeWide, .aspect:
-                if face { box(kind == .aspect ? 3 : 2.5, 5.5, kind == .aspect ? 14 : 15, 9) }
-            case .sidebar:
-                if face { p.addPath(Path(roundedRect: CGRect(x: 3, y: 4, width: 5, height: 12), cornerRadii: RectangleCornerRadii(topLeading: 2, bottomLeading: 2, bottomTrailing: 0, topTrailing: 0))) }
-            case .grid:
-                if face { box(3, 3, 4.7, 4.7, 2) }
+            case .shapeWide:
+                if face { box(2.5, 5.5, 15, 9) }
+            case .sidebar, .sidebarRight:
+                if face { box(kind == .sidebar ? 2 : 13.3, 3.85, 4.7, 12.3, 1.8) }
             case .external:
                 if face { box(4, 7, 9, 9, 1.5) }
             case .code, .text, .line, .waveform, .list, .chevron, .chevronLeft, .chevronDown, .chevronUp:

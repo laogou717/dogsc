@@ -17,7 +17,8 @@ struct EditorTimelineLaneLabel: View {
     var fold: (() -> Void)?
     var folded = false
     var lock: Binding<Bool>?
-    var hasLayerOrder = false
+    var reservesMenu = false
+    var showsFilm: Bool?
     @State private var isHovered = false
 
     var body: some View {
@@ -29,8 +30,8 @@ struct EditorTimelineLaneLabel: View {
                 .accessibilityHidden(true)
             if !collapsed {
                 Text(appLocalized(title))
-                    .font(.appUI(size: 12, weight: emphasized ? .semibold : .medium))
-                    .foregroundStyle(emphasized || isHovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
+                    .font(.appUI(size: 11.5, weight: emphasized ? .semibold : .medium))
+                    .foregroundStyle(EditorTheme.primaryText)
                     .lineLimit(1)
                     .minimumScaleFactor(0.86)
                     .allowsTightening(true)
@@ -42,7 +43,7 @@ struct EditorTimelineLaneLabel: View {
                         let label = String(format: appLocalized(locked ? "解锁“%@”" : "锁定“%@”"), appLocalized(title))
                         Button { lock.wrappedValue.toggle() } label: {
                             TimelineGlyph(kind: locked ? .locked : .unlocked, size: 14)
-                                .foregroundStyle(locked ? EditorTheme.focus : EditorTheme.tertiaryText)
+                                .foregroundStyle(locked ? EditorTheme.focus : EditorTheme.secondaryText.opacity(isHovered ? 1 : 0.74))
                                 .frame(width: 20, height: 22)
                                 .contentShape(Rectangle())
                         }
@@ -53,16 +54,18 @@ struct EditorTimelineLaneLabel: View {
                         .accessibilityValue(appLocalized(locked ? "已锁定" : "未锁定"))
                     }
                     if let onHide {
+                        let hint = showsFilm.map { appLocalized($0 ? "隐藏画面缩略图，仅显示波形" : "显示画面缩略图与波形") }
+                            ?? String(format: appLocalized("隐藏“%@”轨道；效果仍然生效"), appLocalized(title))
                         Button(action: onHide) {
-                            TimelineGlyph(kind: .eye, size: 14)
+                            TimelineGlyph(kind: showsFilm == false ? .eyeOff : .eye, size: 15)
                                 .foregroundStyle(EditorTheme.secondaryText)
                                 .frame(width: 20, height: 22)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
-                        .help(String(format: appLocalized("隐藏“%@”轨道；效果仍然生效"), appLocalized(title)))
-                        .accessibilityLabel(String(format: appLocalized("隐藏“%@”轨道"), appLocalized(title)))
-                    } else if hasLayerOrder {
+                        .help(hint)
+                        .accessibilityLabel(hint)
+                    } else if reservesMenu {
                         Color.clear.frame(width: 20, height: 1)
                     } else if let count, count > 0 {
                         EditorTimelineLabelCount(count: count)
@@ -72,7 +75,7 @@ struct EditorTimelineLaneLabel: View {
             }
         }
         .padding(.leading, collapsed ? EditorTimelineLabelMetrics.collapsedInset : horizontalInset)
-        .padding(.trailing, collapsed ? 0 : 6)
+        .padding(.trailing, collapsed ? 0 : 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .clipped()
         .overlay(alignment: .leading) {
@@ -100,9 +103,9 @@ struct EditorTimelineLaneLabel: View {
 /// One geometry for every row in the label column, so icons, chevrons,
 /// names and counts sit on the same verticals whatever the row kind.
 enum EditorTimelineLabelMetrics {
-    static let inset: CGFloat = 14
+    static let inset: CGFloat = 12
     static let icon: CGFloat = 15
-    static let spacing: CGFloat = 5
+    static let spacing: CGFloat = 4
     /// Where names start: sub-rows (layer numbers) indent to this column.
     static var nameColumn: CGFloat { inset + icon + spacing }
     /// Centres a 15 pt glyph in the 52 pt icon-only column.
@@ -130,8 +133,8 @@ extension EditorTimelineView {
         var guides: [CGFloat] = []
         var top = timelineRulerHeight
         func append(_ height: CGFloat) {
-            guides.append(top + height / 2)
             top += height
+            guides.append(top)
         }
         func post(_ lanes: [TimelineLane]) {
             for lane in lanes {
@@ -141,23 +144,24 @@ extension EditorTimelineView {
             }
         }
         post(upperLanes)
-        top += primaryTimelineHeight
+        let pictureY = top
+        let pictureHeight = primaryTimelineHeight
+        append(pictureHeight)
         if showsCameraSyncTimeline { append(cameraSyncTimelineHeight) }
         if showsZoomTimeline || motionGroupFolded { append(zoomTimelineHeight) }
         if showsScreenMotionTimeline { append(motionTimelineHeight) }
         if showsCameraMotionTimeline { append(motionTimelineHeight) }
         post(lowerLanes)
         return Canvas { context, size in
-            context.fill(
-                Path(CGRect(x: 0, y: 0, width: labelWidth, height: size.height)),
-                with: .color(EditorTheme.chromeBar)
-            )
+            // Keep the neutral sheet continuous across the rail and the
+            // lanes. Only the picture row has a faint background.
+            context.fill(Path(CGRect(x: labelWidth, y: pictureY, width: max(0, size.width - labelWidth),
+                                     height: pictureHeight)), with: .color(EditorTheme.chrome(0.026)))
             var lines = Path()
             for y in guides {
-                lines.move(to: CGPoint(x: labelWidth, y: y))
-                lines.addLine(to: CGPoint(x: size.width, y: y))
+                lines.addRect(CGRect(x: 0, y: y - 0.5, width: size.width, height: 0.5))
             }
-            context.stroke(lines, with: .color(EditorTheme.chrome(0.055)), lineWidth: 0.5)
+            context.fill(lines, with: .color(EditorTheme.chrome(0.085)))
             var labelDivider = Path()
             labelDivider.move(to: CGPoint(x: labelWidth - 0.5, y: 0))
             labelDivider.addLine(to: CGPoint(x: labelWidth - 0.5, y: size.height))

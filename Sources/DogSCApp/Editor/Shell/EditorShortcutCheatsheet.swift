@@ -124,18 +124,21 @@ struct EditorShortcutReference: View {
             }
             ForEach(matches, id: \.title) { group in
                 SettingsGroup(group.title, icon: group.icon) {
-                    ForEach(group.entries) { entry in
-                        HStack(spacing: 12) {
-                            Text(appLocalized(entry.action))
-                                .font(.appUI(size: 13))
-                                .foregroundStyle(EditorTheme.bodyText)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                            SettingsKeyCap(key: entry.keys)
+                    VStack(spacing: 0) {
+                        ForEach(group.entries) { entry in
+                            HStack(spacing: 12) {
+                                Text(appLocalized(entry.action))
+                                    .font(.appUI(size: 13))
+                                    .foregroundStyle(EditorTheme.bodyText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                                SettingsKeyCap(key: entry.keys)
+                            }
+                            .frame(minHeight: 34)
+                            .accessibilityElement(children: .combine)
                         }
-                        .frame(minHeight: 31)
-                        .accessibilityElement(children: .combine)
                     }
+                    .padding(.vertical, 8)
                 }
             }
         }

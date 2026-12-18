@@ -87,7 +87,8 @@ extension EditorTimelineDerivedPresentationCache {
                 sourcePath: sticker.relativePath,
                 sourceStart: sticker.sourceStart,
                 playbackRate: sticker.playbackRate,
-                layer: sticker.layerIndex
+                layer: sticker.layerIndex,
+                isTitle: sticker.titleCard != nil
             )
         }
         let motionNames = HTMLMotionEditing.DisplayNames(assets: timeline.mediaAssets)
@@ -113,7 +114,8 @@ extension EditorTimelineDerivedPresentationCache {
                 sourceStart: $0.sourceStart,
                 playbackRate: $0.playbackRate,
                 isEffect: $0.kind == .effect,
-                audioLane: $0.lane
+                audioLane: $0.lane,
+                isMuted: $0.isMuted
             )
         }
         let subtitles = timeline.subtitleCues.map {
@@ -170,13 +172,17 @@ extension EditorTimelineDerivedPresentationCache {
 }
 
 extension EditorTimelineView {
+    func baseRowPitch(for lane: TimelineLane) -> CGFloat {
+        TimelineRowMetrics.pitch(for: lane, contents: laneSummary.contents[lane] ?? [])
+    }
+
     func baseLaneHeight(_ lane: TimelineLane) -> CGFloat {
         let count = lane.holdsClips ? max(laneRows(lane).count, 1) : 1
-        return CGFloat(count) * TimelineRowMetrics.pitch(for: lane)
+        return CGFloat(count) * baseRowPitch(for: lane)
     }
 
     func laneHeight(_ lane: TimelineLane) -> CGFloat { baseLaneHeight(lane) * trackScale }
-    func rowPitch(for lane: TimelineLane) -> CGFloat { TimelineRowMetrics.pitch(for: lane) * trackScale }
+    func rowPitch(for lane: TimelineLane) -> CGFloat { baseRowPitch(for: lane) * trackScale }
     func rowInset(for lane: TimelineLane) -> CGFloat { TimelineRowMetrics.inset(for: rowPitch(for: lane)) }
 
     // MARK: Groups (画面叠加 / 柔化与突出)
@@ -239,7 +245,7 @@ extension EditorTimelineView {
         laneSummary.counts[group] ?? 0
     }
 
-    private var laneSummary: EditorTimelineDerivedPresentationCache.LaneSummary {
+    var laneSummary: EditorTimelineDerivedPresentationCache.LaneSummary {
         derivedPresentationCache.laneSummary(for: overlayTimelineClips)
     }
 
@@ -298,39 +304,23 @@ extension EditorTimelineView {
         case let .groupHeader(group): return group.title
         case .moreLayers: return "画面叠加"
         case .layer:
-            var singleKind: EditorOverlayTimelineKind?
-            for clip in overlayTimelineClips where lane.contains(clip) {
-                if let existing = singleKind, existing != clip.kind { return "画面" }
-                singleKind = clip.kind
-            }
-            switch singleKind {
-            case .video: return "画中画"
-            case .sticker: return "图片"
+            switch laneHue(lane) {
+            case .title: return "标题"
+            case .picture: return "图片"
             case .animation: return "动效"
-            default: return "画面"
+            default: return "叠加"
             }
         case .audio:
-            var hasMusic = false
-            var hasEffect = false
-            for clip in overlayTimelineClips where lane.contains(clip) {
-                if clip.isEffect { hasEffect = true } else { hasMusic = true }
-                if hasMusic && hasEffect { return "音频" }
-            }
-            if hasEffect && !hasMusic { return "音效" }
-            return "音乐"
+            let kinds = laneSummary.contents[lane]
+            if kinds?.count ?? 0 > 1 { return "音频" }
+            return kinds?.contains(.soundEffect) == true ? "音效" : "音乐"
         }
     }
 
     func laneHue(_ lane: TimelineLane) -> EditorTimelineHue {
-        let rows = laneRows(lane)
-        guard let first = rows.first?.first else { return .forLane(lane) }
-        let hue = EditorTimelineHue.forKind(first.kind, isEffect: first.isEffect)
-        if case .layer = lane {
-            for row in rows where row.contains(where: { $0.kind != first.kind }) { return .overlay }
-        } else if case .audio = lane {
-            for row in rows where row.contains(where: { $0.isEffect != first.isEffect }) { return .audio }
-        }
-        return hue
+        guard let kinds = laneSummary.contents[lane], kinds.count == 1,
+              let first = kinds.first else { return .forLane(lane) }
+        return first
     }
 
     /// Document y of a lane's top edge.
@@ -887,7 +877,7 @@ extension EditorTimelineView {
                 || drag?.id == clip.id || overlayGroupOriginals[selection] != nil
                 // While playing we only display previously decoded posters.
                 // Mount an image loader if one is needed when playback stops.
-                || (allowsImages && clip.sourcePath != nil && clip.kind != .audio && clip.timing.duration * scale >= 112)
+                || (allowsImages && clip.isFilm && clip.sourcePath != nil && clip.timing.duration * scale >= 24)
         }
         let grip: TimelineOverlayClip? = selected.count <= 1 ? visibleClips.first(where: {
             $0.kind.selection(id: $0.id) == focused && $0.timing.duration / max(duration, 0.001) * width < TimelineTrimGrip.minimumInsideWidth
@@ -943,7 +933,7 @@ extension EditorTimelineView {
                     isSelected: isSelected,
                     isHovered: isHovered
                 )
-                let hue = EditorTimelineHue.forKind(clip.kind, isEffect: clip.isEffect)
+                let hue = clip.hue
                 let isFollowingPrimary = following
                     && reorder?.attachedOverlayOwners[clip.id] != nil
                 let isOverlayMoving = isHeld && drag?.mode == .move
@@ -956,13 +946,20 @@ extension EditorTimelineView {
                                          files: files, allowsImages: allowsImages)
                 EditorTimelineCell(key: key) {
                     Color.clear
+                        .overlay {
+                            if clip.isFilm, let input = key.source {
+                                InsertedMediaFilmstrip(media: clip.filmSource(input), input: input,
+                                    sourceStart: clip.sourceStart, sourceDuration: clip.timing.duration * clip.playbackRate,
+                                    visibleRange: key.filmRange, priorityRange: key.filmRange, isEnabled: key.loadsImage)
+                            }
+                        }
                         .overlay(alignment: .leading) {
                             OverlayCellLabel(key: key, hue: hue)
                                 .frame(width: key.visibleWidth)
                                 .offset(x: key.leading)
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .editorTimelineHueClip(hue, emphasis: key.emphasis, showsHandles: key.showsHandles)
+                        .editorTimelineHueClip(hue, emphasis: key.emphasis, showsHandles: key.showsHandles,
+                                               hasFilm: clip.isFilm && key.source != nil)
                         .contentShape(Rectangle())
                         .editorClipDragFeedback(key.moving)
                         .accessibilityElement(children: .ignore)
@@ -1229,7 +1226,7 @@ extension EditorTimelineView {
             let frame = CGRect(x: drag.original.startTime * scale, y: rowTop,
                                width: max(drag.mode == .move ? 3 : 0, drag.original.duration * scale), height: rowHeight)
             presented = surface.present(id: drag.id, frame: frame,
-                hue: .forKind(drag.kind, isEffect: clip.isEffect), mode: drag.mode,
+                hue: clip.hue, mode: drag.mode,
                 start: timing.startTime * scale, end: timing.endTime * scale, scale: scale,
                 yOffset: vertical, cursor: value.location.x, caption: timelineTimestamp(timing.startTime),
                 subtitle: clip.kind == .subtitle ? clip.title : nil)
@@ -1319,9 +1316,12 @@ extension EditorTimelineView {
             if modifiers.contains(.shift) || modifiers.contains(.command) { toggleInMultiSelection(selection, modifiers: modifiers) }
             else { multiSelection = [] }
         }
-        overlayGroupOriginals = mode == .move && multiSelection.contains(selection)
-            ? groupOverlayTimings(excluding: selection) : [:]
-        overlayDragOriginY = clipCenterY(clip)
+        if mode == .move && multiSelection.contains(selection) {
+            overlayGroupOriginals = groupOverlayTimings(excluding: selection)
+        } else if !overlayGroupOriginals.isEmpty {
+            overlayGroupOriginals = [:]
+        }
+        overlayDragOriginY = mode == .move && clip.kind.changesLaneByDrag ? clipCenterY(clip) : nil
         editorStore.beginInteraction(tool: .select, selection: selection)
         timelineInteractionID = editorStore.interaction?.id
         var drag = EditorOverlayTimelineDrag(
@@ -1530,6 +1530,7 @@ private struct OverlayCellKey: Equatable {
     let showsSymbol: Bool
     let source: EditorMediaInput?
     let loadsImage: Bool
+    let filmRange: ClosedRange<CGFloat>?
     let leading: CGFloat
     let visibleWidth: CGFloat?
 
@@ -1557,11 +1558,28 @@ private struct OverlayCellKey: Equatable {
             }
         }
         clip = displayed
-        showsTitle = width >= (audio ? 82 : 42)
+        showsTitle = width >= (audio ? TimelineSoundBand.titleThreshold : 42)
         compact = width >= 16
-        showsSymbol = width >= 96 && original.kind != .subtitle
-        source = (audio ? width >= 14 : width >= 112) ? original.sourcePath.flatMap { files?[$0] } : nil
-        loadsImage = allowsImages && (original.kind == .video || original.kind == .sticker) && source != nil
+        showsSymbol = original.kind != .subtitle && width >= (original.isTitle ? 60 : 96)
+        let hasSource = audio ? width >= 14 : original.isFilm && width >= 14
+        source = hasSource ? original.sourcePath.flatMap { files?[$0] } : nil
+        loadsImage = allowsImages && original.isFilm && source != nil
+        filmRange = original.isFilm ? EditorTimelineClipGeometry.interactionRange(
+            segmentOriginX: placement.x, segmentWidth: placement.width, documentRange: viewport) : nil
+    }
+}
+
+/// The two audio lanes reserve their top line for the actual media name.
+/// A short sound still has its full waveform when the name cannot fit.
+enum TimelineSoundBand {
+    static let titleThreshold: CGFloat = 48
+    static let labelHeight: CGFloat = 16
+    static let inset: CGFloat = 10
+
+    static func waveRect(in box: CGRect) -> CGRect {
+        let header = box.width >= titleThreshold ? labelHeight : 0
+        return CGRect(x: box.minX + 1, y: box.minY + header, width: max(0, box.width - 2),
+                      height: max(1, box.height - header - 2))
     }
 }
 
@@ -1570,57 +1588,77 @@ private struct OverlayCellLabel: View {
     let key: OverlayCellKey
     let hue: EditorTimelineHue
 
-    var body: some View {
+    @ViewBuilder var body: some View {
         let clip = key.clip
-        let audio = clip.kind == .audio
-        Color.clear
-            .overlay {
-                if audio, let input = key.source {
-                    TimelineAudioClipWaveform(input: input, clip: clip, ink: hue.clipInk)
-                        .equatable().padding(.horizontal, 3).padding(.vertical, 3)
-                        .opacity(key.showsTitle ? 0.66 : 0.8)
+        if clip.isFilm, key.source != nil {
+            GeometryReader { geometry in
+                let wide = geometry.size.width >= TimelineFilmBadge.nameThreshold
+                if geometry.size.width >= TimelineFilmBadge.durationThreshold {
+                    HStack(spacing: 4) {
+                        if wide {
+                            filmBadge(clip.title)
+                            Spacer(minLength: 2)
+                        } else {
+                            Spacer(minLength: 0)
+                        }
+                        filmBadge(TimelineFilmBadge.duration(clip.timing.duration))
+                            .fixedSize()
+                    }
+                    .padding(.horizontal, TimelineFilmBadge.inset)
+                    .padding(.top, min(TimelineFilmBadge.inset, max(0, (geometry.size.height - TimelineFilmBadge.height) / 2)))
                 }
             }
-            .overlay(alignment: key.showsTitle ? .leading : .center) {
+        } else if clip.kind == .audio, let input = key.source {
+            GeometryReader { geometry in
+                let rect = TimelineSoundBand.waveRect(in: CGRect(origin: .zero, size: geometry.size))
+                TimelineAudioClipWaveform(input: input, clip: clip, ink: key.emphasis.wave)
+                    .equatable()
+                    .frame(width: rect.width, height: rect.height)
+                    .offset(x: rect.minX, y: rect.minY)
                 if key.showsTitle {
-                    HStack(spacing: 5) {
-                        if !audio, let input = key.source {
-                            let path = input.url.path
-                            InsertedMediaFrame(media: .init(path: path, fileDuration: clip.timing.duration,
-                                name: clip.title, imagePath: clip.kind == .sticker ? path : nil),
-                                input: input, time: clip.sourceStart, isEnabled: key.loadsImage, prioritized: false)
-                                .frame(width: 38)
-                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        } else if key.showsSymbol {
-                            TimelineGlyph(kind: hue.glyph, size: 13)
-                        }
-                        Text(clip.title)
-                            .font(.appUI(size: 12, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(hue.clipInk)
-                    .padding(.horizontal, audio ? 5 : 0)
-                    .padding(.vertical, audio ? 1 : 0)
-                    .background {
-                        if audio {
-                            RoundedRectangle(cornerRadius: 4).fill(EditorTheme.panelRaised)
-                                .overlay { RoundedRectangle(cornerRadius: 4).fill(hue.clipFill(key.emphasis)) }
-                        }
-                    }
-                    .padding(.leading, key.source != nil && !audio ? 1 : 7)
-                    .padding(.trailing, 7)
-                } else if key.compact && (!audio || key.source == nil) {
+                    Text(clip.title)
+                        .font(.appUI(size: 10.5, weight: .medium))
+                        .foregroundStyle(key.emphasis.label)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: TimelineSoundBand.labelHeight)
+                        .padding(.horizontal, TimelineSoundBand.inset)
+                }
+            }
+        } else if key.showsTitle {
+            HStack(spacing: 5) {
+                if key.showsSymbol { TimelineGlyph(kind: hue.glyph, size: 13) }
+                Text(clip.title)
+                    .font(.appUI(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(key.emphasis.label)
+            .padding(.horizontal, key.emphasis.active ? 11 : 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            ZStack {
+                if key.compact {
                     if clip.kind == .subtitle {
                         Text(String(clip.title.prefix(1))).font(.appUI(size: 11, weight: .medium))
-                            .foregroundStyle(hue.clipInk).lineLimit(1)
                     } else {
-                        TimelineGlyph(kind: hue.glyph, size: 12).foregroundStyle(hue.clipInk)
+                        TimelineGlyph(kind: hue.glyph, size: 12)
                     }
-                } else if !audio || key.source == nil {
-                    Capsule().fill(hue.solid.opacity(0.52)).frame(width: 1.75, height: 10)
+                } else {
+                    Capsule().fill(key.emphasis.detail.opacity(0.52)).frame(width: 1.75, height: 10)
                 }
             }
-            .allowsHitTesting(false)
+            .foregroundStyle(key.emphasis.label)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func filmBadge(_ name: String) -> some View {
+        Text(name).lineLimit(1)
+            .font(.appUI(size: 10.5, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, TimelineFilmBadge.padding)
+            .frame(height: TimelineFilmBadge.height)
+            .background(Color.black.opacity(TimelineFilmBadge.opacity), in: RoundedRectangle(cornerRadius: 5))
     }
 }
 
@@ -1638,6 +1676,29 @@ struct TimelineOverlayClip: Identifiable, Equatable {
     var layer = 0
     /// Audio row for music and effects.
     var audioLane = 0
+    var isMuted = false
+    var isTitle = false
+
+    var hue: EditorTimelineHue {
+        isTitle ? .title : .forKind(kind, isEffect: isEffect)
+    }
+
+    var isFilm: Bool { kind == .video || (kind == .sticker && !isTitle) }
+
+    func filmSource(_ input: EditorMediaInput) -> InsertedMedia {
+        let path = input.url.path
+        return InsertedMedia(path: path, fileDuration: sourceStart + timing.duration * playbackRate,
+                             name: title, imagePath: kind == .sticker ? path : nil)
+    }
+
+    var lane: TimelineLane {
+        switch kind {
+        case .subtitle: .subtitles
+        case .sticker, .animation, .video: .layer(layer)
+        case .audio: .audio(audioLane)
+        case .mosaic: .effects
+        }
+    }
 }
 
 /// EDT-054: visibility groups of the added-material lanes (track menu).
@@ -1748,26 +1809,28 @@ struct TimelineAudioClipWaveform: View, Equatable {
         let startIdx = window.indices.lowerBound, endIdx = window.indices.upperBound
         let span = window.indices.count
         let width = size.width * window.fraction
-        let bars = min(span, max(Int(width / 3), 1), 1200)
-        let step = width / CGFloat(bars)
-        let barWidth = max(step - 1, 1)
-        var columns = [CGRect]()
-        columns.reserveCapacity(bars)
-        for bar in 0..<bars {
-            let lower = startIdx + bar * span / bars
-            let upper = min(max(startIdx + (bar + 1) * span / bars, lower + 1), endIdx)
-            var peak = 0.0
-            for idx in lower..<upper {
-                let v = data.samples[idx]
-                if v > peak { peak = v }
-            }
-            let height = max(size.height * CGFloat(min(peak, 1)), 1)
-            columns.append(CGRect(x: origin.x + CGFloat(bar) * step,
-                                  y: origin.y + (size.height - height) / 2,
-                                  width: min(width, barWidth), height: height))
+        // One closed silhouette per visible slice. Read each peak once
+        // and mirror the upper contour, including the last partial sample.
+        let count = min(span, max(Int(width.rounded(.up)), 1), 2400)
+        let step = width / CGFloat(count)
+        let center = origin.y + size.height * 0.5
+        var points = [CGPoint](repeating: .zero, count: 2 * (count + 2))
+        for i in 0..<count {
+            let lower = startIdx + i * span / count
+            let upper = min(max(startIdx + (i + 1) * span / count, lower + 1), endIdx)
+            var peak: Double = 0
+            for j in lower..<upper { peak = max(peak, data.samples[j]) }
+            let height = max(size.height * 0.46 * CGFloat(min(peak, 1)), 0.32)
+            let x = origin.x + (CGFloat(i) + 0.5) * step
+            points[i + 1] = CGPoint(x: x, y: center - height)
+            points[points.count - i - 2] = CGPoint(x: x, y: center + height)
         }
-        // One contiguous path, no per-peak Bezier curves or second copy for translation.
-        path.addRects(columns)
+        points[0] = CGPoint(x: origin.x, y: points[1].y)
+        points[count + 1] = CGPoint(x: origin.x + width, y: points[count].y)
+        points[count + 2] = CGPoint(x: origin.x + width, y: points[count + 3].y)
+        points[points.count - 1] = CGPoint(x: origin.x, y: points[points.count - 2].y)
+        path.addLines(between: points)
+        path.closeSubpath()
         return path
     }
 
@@ -2045,12 +2108,14 @@ enum EditorSubtitleTrackPlacement {
 /// Document pitch includes both gutters. Every pointer action, AI mark,
 /// and layer uses this same geometry at the current panel density.
 enum TimelineRowMetrics {
-    static func pitch(for lane: TimelineLane) -> CGFloat {
+    // The picture and sound rows need room for two pieces of information.
+    // Keep the same pitch for every overlapping row of one lane.
+    static func pitch(for lane: TimelineLane, contents: Set<EditorTimelineHue>) -> CGFloat {
         switch lane {
-        case .subtitles: 38
-        case .layer: 34
-        case .audio: 40
-        case .effects: 30
+        case .subtitles: 42
+        case .layer: contents.contains(.overlay) || contents.contains(.picture) ? 50 : 41
+        case .audio: contents == [.soundEffect] ? 41 : 52
+        case .effects: 38
         case .groupHeader, .moreLayers: 28
         }
     }

@@ -119,7 +119,8 @@ enum EditorSymbolCatalog {
         case "square.2.layers.3d.top.filled": .layerUp
         case "square.3.layers.3d.top.filled": .layerTop
         case "ellipsis", "ellipsis.circle": .ellipsis
-        case "sidebar.left", "sidebar.right": .sidebar
+        case "sidebar.left": .sidebar
+        case "sidebar.right": .sidebarRight
         case "star": .star
         case "star.fill": .starFilled
         case "square.and.arrow.up": .export
