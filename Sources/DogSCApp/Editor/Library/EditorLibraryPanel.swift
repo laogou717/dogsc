@@ -26,6 +26,26 @@ extension EnvironmentValues {
     }
 }
 
+/// Match the sample's shelf replacement without rebuilding the cached scroll views.
+/// The departing page stays put until invisible. Only the arriving page moves.
+private struct LibraryPageReveal: ViewModifier {
+    let active: Bool
+    let reduced: Bool
+    private static let enter = Animation.timingCurve(0.19, 0.78, 0.22, 1, duration: 0.18).delay(0.065)
+    private static let leave = Animation.easeOut(duration: 0.075)
+    private static let reset = Animation.linear(duration: 0).delay(0.075)
+
+    func body(content: Content) -> some View {
+        content
+            .animation(reduced ? nil : (active ? Self.enter : Self.reset)) { layer in
+                layer.offset(y: active || reduced ? 0 : 4)
+            }
+            .animation(reduced ? nil : (active ? Self.enter : Self.leave)) { layer in
+                layer.opacity(active ? 1 : 0)
+            }
+    }
+}
+
 /// The left library keeps each page's scroll position and draft after its first visit.
 struct EditorLibraryPanel: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -69,7 +89,6 @@ struct EditorLibraryPanel: View, Equatable {
     private final class Visits { var pages: Set<Page> = [] }
     @State private var visits = Visits()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.layoutDirection) private var layoutDirection
 
     private var motionSize: CGSize {
         let project = editorStore.project
@@ -179,8 +198,6 @@ struct EditorLibraryPanel: View, Equatable {
 
     private func pageLayer<Content: View>(_ item: Page, @ViewBuilder content: () -> Content) -> some View {
         let active = item == page
-        let precedes = Page.allCases.prefix { $0 != page }.contains(item)
-        let shift: CGFloat = precedes == (layoutDirection == .leftToRight) ? -12 : 12
         // Keep the animated viewport in the hierarchy even before the first visit.
         // Only the page inside it is lazy. Never animate the grid or scroll layout.
         return Color.clear
@@ -194,10 +211,7 @@ struct EditorLibraryPanel: View, Equatable {
                 }
             }
             .geometryGroup()
-            .animation(reduceMotion ? nil : AppPageMotion.animation) { layer in
-                layer.offset(x: active || reduceMotion ? 0 : shift)
-                    .opacity(active ? 1 : 0)
-            }
+            .modifier(LibraryPageReveal(active: active, reduced: reduceMotion))
             .allowsHitTesting(active)
             .accessibilityHidden(!active)
     }
@@ -206,6 +220,8 @@ struct EditorLibraryPanel: View, Equatable {
         HStack(spacing: 5) {
             Text(page.title)
                 .font(EditorTypography.pageTitle)
+                .contentTransition(.opacity)
+                .animation(reduceMotion ? nil : SpringMotion.fade, value: page)
                 .foregroundStyle(EditorTheme.primaryText)
                 .lineLimit(1)
             Spacer(minLength: 0)
@@ -244,6 +260,7 @@ struct EditorLibraryPanel: View, Equatable {
             .help(appLocalized("收起（⌥⌘L）"))
             .accessibilityLabel(appLocalized("收起素材面板"))
         }
+        .animation(reduceMotion ? nil : SpringMotion.fade, value: page == .media)
         .padding(.leading, 14)
         .padding(.trailing, 10)
         .frame(height: 48)

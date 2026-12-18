@@ -132,7 +132,9 @@ struct EditorClipShelf: View {
             tool("柔化或突出", .spotlight, .addMask)
         case .sound:
             tool("导入音频", .plus, .addAudio)
-            tool("混音与音量", .sliders, .inspect(.audio(.system)))
+            if let session, session.hasSystemAudio || session.hasMicrophoneAudio {
+                tool("混音与音量", .sliders, .inspect(.audio(session.hasSystemAudio ? .system : .microphone)))
+            }
         case .movement:
             EditorMovementShelf(store: store, session: session, clock: clock, command: command)
             tool("缩放设置", .sliders, .inspect(.zoomTrack))

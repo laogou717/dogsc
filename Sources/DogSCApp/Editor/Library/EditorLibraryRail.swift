@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The rail persists when the library is folded. Only the two material
-/// surfaces travel between cells. Labels stay in place during a quick reversal.
+/// Keep a single moving highlight behind the buttons. Its background and
+/// leading tick share the same geometry, including during rapid reversals.
 struct EditorLibraryRail: View {
     typealias Page = EditorLibraryPanel.Page
     static let width: CGFloat = 60
@@ -9,7 +9,6 @@ struct EditorLibraryRail: View {
     let onOpen: (Page) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
-    @Namespace private var motion
     @State private var hovered: Page?
 
     var body: some View {
@@ -25,8 +24,16 @@ struct EditorLibraryRail: View {
                             .frame(width: Self.width, height: cell)
                     }
                 }
+                .appSelectionIndicator(selected) {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(EditorTheme.focus.opacity(scheme == .dark ? 0.123 : 0.081))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(EditorTheme.focus)
+                                .frame(width: 2.5, height: 17)
+                                .offset(x: -4)
+                        }
+                }
                 .padding(.vertical, 9)
-                .animation(reduceMotion ? nil : SpringMotion.standard, value: selected)
             }
             .scrollIndicators(.never)
             .scrollBounceBehavior(.basedOnSize)
@@ -51,27 +58,17 @@ struct EditorLibraryRail: View {
                 }
             }
             .foregroundStyle(active ? EditorTheme.focus : EditorTheme.bodyText)
+            .animation(reduceMotion ? nil : SpringMotion.fade, value: active)
             .frame(width: 46)
             .frame(maxHeight: .infinity)
             .background {
-                if active {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(EditorTheme.focus.opacity(scheme == .dark ? 0.123 : 0.081))
-                        .matchedGeometryEffect(id: "item", in: motion)
-                } else if hot {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(EditorTheme.controlWell)
-                }
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(EditorTheme.controlWell)
+                    .opacity(hot && !active ? 1 : 0)
+                    .animation(reduceMotion ? nil : SpringMotion.contact, value: hot && !active)
             }
+            .appSelectionAnchor(active)
             .frame(width: Self.width)
-            .overlay(alignment: .leading) {
-                if active {
-                    Capsule().fill(EditorTheme.focus)
-                        .frame(width: 2.5, height: 17)
-                        .matchedGeometryEffect(id: "edge", in: motion)
-                        .padding(.leading, 3)
-                }
-            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

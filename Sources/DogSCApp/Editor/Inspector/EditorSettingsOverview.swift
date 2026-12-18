@@ -247,36 +247,67 @@ struct CanvasFrameTools: View {
     }
 }
 
-/// Global controls stay together and remain reachable when long camera and
-/// pointer controls scroll past. These never inherit the clip under the head.
-struct InspectorProgrammeLinks: View {
+/// Keep the controls anchored to the bottom, outside the canvas scroll view.
+/// Opening a drawer never pushes an inspector page or changes the selection.
+struct InspectorProgrammeLinks<Audio: View, Opening: View>: View {
     let audio: String?
     let opening: String
-    let locations: InspectorRowLocations
-    let open: (EditorSettingsPage) -> Void
+    @Binding var request: EditorSettingsPage?
+    @ViewBuilder let audioRows: () -> Audio
+    @ViewBuilder let openingRows: () -> Opening
+    @State private var localPanel: EditorSettingsPage?
+    private var expanded: EditorSettingsPage? {
+        request == .sound ? .sound : localPanel
+    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 10) {
-            ViewThatFits(in: .horizontal) {
-                Text(appLocalized("全片")).fixedSize()
-                Text(appLocalized("项目")).fixedSize()
+        VStack(spacing: 0) {
+            if let expanded {
+                Group {
+                    if expanded == .sound, audio != nil {
+                        audioRows()
+                    } else if expanded == .opening {
+                        openingRows()
+                    }
+                }
+                .padding(.top, 10)
+                .padding(.bottom, 4)
+                .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 4)))
             }
-            .font(EditorTypography.caption)
-            .foregroundStyle(EditorTheme.secondaryText)
-            .frame(maxWidth: 48, alignment: .leading)
-            if let audio { link(.sound, value: audio) }
-            link(.opening, value: opening)
+            HStack(spacing: 10) {
+                ViewThatFits(in: .horizontal) {
+                    Text(appLocalized("全片")).fixedSize()
+                    Text(appLocalized("项目")).fixedSize()
+                }
+                .font(EditorTypography.caption)
+                .foregroundStyle(EditorTheme.secondaryText)
+                .frame(maxWidth: 48, alignment: .leading)
+                if let audio { link(.sound, value: audio) }
+                link(.opening, value: opening)
+            }
+            .padding(.vertical, 8)
+            .background(EditorTheme.panelSurface)
         }
         .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
-        .padding(.vertical, 8)
         .background(EditorTheme.panelSurface)
         .overlay(alignment: .top) { Rectangle().fill(EditorTheme.hairline).frame(height: 1) }
+        .clipped()
+        .onChange(of: audio == nil) { _, missing in
+            if missing && localPanel == .sound { localPanel = nil }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(appLocalized("全片"))
     }
 
     private func link(_ page: EditorSettingsPage, value: String) -> some View {
-        InspectorPageButton(page: page, value: value, locations: locations, open: open) {
+        let active = expanded == page
+        return Button {
+            withAnimation(reduceMotion ? nil : SpringMotion.snappy) {
+                if request == .sound { request = nil }
+                localPanel = active ? nil : page
+            }
+        } label: {
             HStack(spacing: 5) {
                 AppLineIcon(kind: page.icon, size: 15)
                 Text(appLocalized(page.title)).font(EditorTypography.controlLabel)
@@ -286,15 +317,24 @@ struct InspectorProgrammeLinks: View {
                     Text(value).font(EditorTypography.caption).fixedSize()
                     Color.clear.frame(width: 0, height: 0)
                 }
-                .foregroundStyle(EditorTheme.secondaryText)
-                AppLineIcon(kind: .chevron, size: 11).foregroundStyle(EditorTheme.tertiaryText)
+                .foregroundStyle(active ? EditorTheme.focus : EditorTheme.secondaryText)
+                AppLineIcon(kind: .chevronUp, size: 11)
+                    .rotationEffect(.degrees(active ? 180 : 0))
+                    .foregroundStyle(active ? EditorTheme.focus : EditorTheme.tertiaryText)
             }
-            .foregroundStyle(EditorTheme.bodyText)
+            .foregroundStyle(active ? EditorTheme.focus : EditorTheme.bodyText)
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, minHeight: 32)
-            .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control))
+            .background(active ? EditorTheme.selectionWash : EditorTheme.controlWell,
+                        in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
+            .contentShape(Rectangle())
         }
-        .help(appLocalized(page.title) + " · " + value)
+        .buttonStyle(.editorToolbarPress)
+        .accessibilityLabel(appLocalized(page.title))
+        .accessibilityValue(value)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("editor.programme.\(page.rawValue)")
+        .help(appLocalized(active ? "收起" : "展开") + " · " + appLocalized(page.title) + " · " + value)
     }
 }
 

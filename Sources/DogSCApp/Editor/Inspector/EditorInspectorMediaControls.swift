@@ -781,6 +781,33 @@ extension EditorInspectorView {
         }
     }
 
+    /// Read the programme inventory even when the playhead is over a silent insert.
+    /// The compact footer only exposes channels that can be adjusted.
+    func programmeAudioRows(showsMissing: Bool = false) -> some View {
+        EditorParameterGroup {
+            if projectHasSystemAudio {
+                audioVolumeRow(
+                    "系统声音", icon: .speaker, detail: "录屏中的应用与系统声音",
+                    value: audioBinding(\.systemVolume, actionName: "调整系统声音音量"),
+                    isMuted: audioBinding(\.isSystemMuted, actionName: "切换系统声音"),
+                    accessibilityStem: "editor.audio.system"
+                )
+            } else if showsMissing {
+                audioGhostStrip("系统声音", icon: .speaker)
+            }
+            if projectHasMicrophoneAudio {
+                audioVolumeRow(
+                    "麦克风", icon: .microphone, detail: "独立录制的人声轨道",
+                    value: audioBinding(\.microphoneVolume, actionName: "调整麦克风音量"),
+                    isMuted: audioBinding(\.isMicrophoneMuted, actionName: "切换麦克风"),
+                    accessibilityStem: "editor.audio.microphone"
+                )
+            } else if showsMissing {
+                audioGhostStrip("麦克风", icon: .microphone)
+            }
+        }
+    }
+
     var audioInspector: some View {
         VStack(alignment: .leading, spacing: usesCompactSelectedAudioLayout ? 8 : 14) {
             if let segmentID = selectedPrimarySegmentForAudio {
@@ -833,41 +860,8 @@ extension EditorInspectorView {
                     }
                 }
             } else if projectHasSystemAudio || projectHasMicrophoneAudio {
-                // 这一支是全片音量，可用性按项目素材判断：播放头停在插入
-                // 片段上时，项目里的声音并没有消失。
                 EditorInspectorSection("音量", icon: .speaker) {
-                    VStack(alignment: .leading, spacing: 4) {
-                    if projectHasSystemAudio {
-                        audioVolumeRow(
-                            "系统声音",
-                            icon: .speaker,
-                            detail: "录屏中的应用与系统声音",
-                            value: audioBinding(\.systemVolume, actionName: "调整系统声音音量"),
-                            isMuted: audioBinding(\.isSystemMuted, actionName: "切换系统声音"),
-                            accessibilityStem: "editor.audio.system"
-                        )
-                    } else {
-                        audioGhostStrip(
-                            "系统声音",
-                            icon: .speaker
-                        )
-                    }
-                    if projectHasMicrophoneAudio {
-                        audioVolumeRow(
-                            "麦克风",
-                            icon: .microphone,
-                            detail: "独立录制的人声轨道",
-                            value: audioBinding(\.microphoneVolume, actionName: "调整麦克风音量"),
-                            isMuted: audioBinding(\.isMicrophoneMuted, actionName: "切换麦克风"),
-                            accessibilityStem: "editor.audio.microphone"
-                        )
-                    } else {
-                        audioGhostStrip(
-                            "麦克风",
-                            icon: .microphone
-                        )
-                    }
-                    }
+                    programmeAudioRows(showsMissing: true)
                 }
             }
             if let segmentID = selectedPrimarySegmentForAudio {

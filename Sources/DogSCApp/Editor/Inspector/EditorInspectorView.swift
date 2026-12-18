@@ -329,11 +329,19 @@ struct EditorInspectorView: View, Equatable {
         return true
     }
 
+    // Track selection and the sound shelf can request the same mixer as
+    // the footer. Only a clip needs its own sound editor and edit commands.
+    private var inlineSoundRequest: Bool {
+        guard settingsPage == .sound, case .audio = editorStore.selection else { return false }
+        return projectHasSystemAudio || projectHasMicrophoneAudio
+    }
+
     /// Which level of the stack is showing. Objects selected on the canvas or
     /// timeline always win; otherwise a pushed settings page, else the overview.
     var stackLevel: EditorInspectorStackLevel {
         if isCropping { return .object }
         if isGroupSelection { return .object }
+        if inlineSoundRequest { return .overview }
         switch editorStore.selection {
         case .canvas, .screen, nil, .cursor, .camera, .audio, .zoomTrack, .screenMotionTrack:
             return settingsPage == nil ? .overview : .settings
@@ -383,7 +391,8 @@ struct EditorInspectorView: View, Equatable {
     /// scope. Only an inactive surface needs a projected navigation state.
     private func navigationSurface(_ page: EditorSettingsPage?) -> some View {
         var layer = self
-        if page != settingsPage, stackLevel != .object || returnsToSegment {
+        let detail = inlineSoundRequest ? nil : settingsPage
+        if page != detail, stackLevel != .object || returnsToSegment {
             layer._settingsPage = .constant(page)
         }
         if let page, page.tab != selectedInspector {
@@ -426,7 +435,11 @@ struct EditorInspectorView: View, Equatable {
             if stackLevel == .overview {
                 InspectorProgrammeLinks(
                     audio: projectHasSystemAudio || projectHasMicrophoneAudio ? programmeAudioSummary : nil,
-                    opening: openingSummary, locations: rowLocations, open: openSettingsPage)
+                    opening: openingSummary,
+                    request: $settingsPage,
+                    audioRows: { programmeAudioRows() },
+                    openingRows: { programmeOpeningRows }
+                )
             } else if showsBackgroundFooter {
                 backgroundBlurSection
                     .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
@@ -927,9 +940,74 @@ struct EditorInspectorView: View, Equatable {
         }
     }
 
-    /// Project-wide choreography is a distinct authoring task. Keeping it in
-    /// its own rail destination makes the Canvas page begin with the visual
-    /// background controls while preserving the same opening data and renderer.
+    private var openingSwitch: some View {
+        EditorToggle(
+            isOn: openingBinding(
+                \.isEnabled,
+                actionName: editorStore.previewProject.openingSequence.isEnabled ? "关闭全局开场" : "启用全局开场"
+            ),
+            title: "启用开场"
+        )
+        .frame(minHeight: EditorPropertyRowMetrics.height)
+    }
+
+    private var openingPresets: some View {
+        EditorSegmentedControl(
+            options: OpeningSequencePreset.allCases,
+            title: { $0.rawValue },
+            icon: { openingPresetIcon($0) },
+            selection: openingBinding(\.preset, actionName: "更换开场方式")
+        )
+        .accessibilityLabel(appLocalized("开场方式"))
+    }
+
+    private var previewOpening: some View {
+        Button {
+            playbackController.seek(to: 0, pausing: true, resumeAfterCompletion: true)
+        } label: {
+            EditorSymbolLabel("预览开场", systemImage: "play.fill")
+                .font(EditorTypography.helper)
+                .foregroundStyle(EditorTheme.focus)
+                .frame(minWidth: 28, minHeight: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!playbackController.canPlay)
+        .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+
+    private var programmeOpeningRows: some View {
+        let enabled = editorStore.previewProject.openingSequence.isEnabled
+        return VStack(spacing: 6) {
+            HStack(spacing: 12) {
+                openingSwitch
+                InspectorPageButton(page: .opening, value: openingSummary, locations: rowLocations, open: openSettingsPage) {
+                    HStack(spacing: 4) {
+                        Text(appLocalized("调整开场")).font(EditorTypography.controlLabel)
+                        AppLineIcon(kind: .chevron, size: 11)
+                    }
+                    .foregroundStyle(EditorTheme.focus)
+                    .padding(.horizontal, 5).frame(minHeight: 28)
+                }
+                .fixedSize()
+                .accessibilityLabel(appLocalized("调整开场"))
+            }
+            if enabled {
+                openingPresets
+                HStack(spacing: 8) {
+                    sliderRow(
+                        "总时长", label: "时长",
+                        value: openingBinding(\.duration, actionName: "调整开场总时长"),
+                        range: 0.4...8, interactionScope: .project, format: .seconds
+                    )
+                    previewOpening
+                        .labelStyle(.iconOnly)
+                        .help(appLocalized("预览开场"))
+                }
+            }
+        }
+    }
+
     var openingInspector: some View {
         VStack(alignment: .leading, spacing: 14) {
             openingSequenceSection
@@ -960,14 +1038,7 @@ struct EditorInspectorView: View, Equatable {
                 height: 146
             )
 
-            EditorToggle(
-                isOn: openingBinding(
-                    \.isEnabled,
-                    actionName: sequence.isEnabled ? "关闭全局开场" : "启用全局开场"
-                ),
-                title: "启用开场"
-            )
-            .frame(minHeight: EditorPropertyRowMetrics.height)
+            openingSwitch
 
             if sequence.isEnabled {
                 VStack(alignment: .leading, spacing: 14) {
@@ -975,12 +1046,7 @@ struct EditorInspectorView: View, Equatable {
                         Text("方式")
                             .font(EditorTypography.controlLabel)
                             .foregroundStyle(EditorTheme.primaryText)
-                        EditorSegmentedControl(
-                            options: OpeningSequencePreset.allCases,
-                            title: { $0.rawValue },
-                            icon: { openingPresetIcon($0) },
-                            selection: openingBinding(\.preset, actionName: "更换开场方式")
-                        )
+                        openingPresets
                     }
 
                     VStack(alignment: .leading, spacing: 7) {
@@ -1004,18 +1070,7 @@ struct EditorInspectorView: View, Equatable {
                                 .font(EditorTypography.controlLabel)
                                 .foregroundStyle(EditorTheme.primaryText)
                             Spacer()
-                            Button {
-                                playbackController.seek(to: 0, pausing: true, resumeAfterCompletion: true)
-                            } label: {
-                                EditorSymbolLabel("预览开场", systemImage: "play.fill")
-                                    .font(EditorTypography.helper)
-                                    .foregroundStyle(EditorTheme.focus)
-                                    .frame(minHeight: 24)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!playbackController.canPlay)
-                            .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            previewOpening
                         }
                         EditorOpeningTimeline(
                             editorStore: editorStore,
