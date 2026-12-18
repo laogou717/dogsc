@@ -732,6 +732,7 @@ struct EditorTimelineView: View {
 
     @Environment(\.undoManager) var undoManager
     @Environment(\.editorIsActive) var editorIsActive
+    @Environment(\.displayScale) var displayScale
     @State private var lastHeightReportLayout: EditorWorkspaceLayout?
     @State var derivedPresentationCache: EditorTimelineDerivedPresentationCache
     @State var zoomControl: TimelineScaleControl
@@ -763,7 +764,6 @@ struct EditorTimelineView: View {
     @State var timelineZoomInputCoalescer = EditorTimelineZoomInputCoalescer()
     @State var isOptionHeld = false
     @State var modifierFlagsMonitor: Any?
-    @State var scrollWheelMonitor: Any?
     @State var hoverTrackingMonitor: Any?
     @State var hoverPreviewGate = EditorTimelineHoverPreviewGate()
     @State var primaryHover = EditorClipMembership()
@@ -1157,7 +1157,7 @@ struct EditorTimelineView: View {
         return TimelineAxis.mediaWidth(viewportWidth) * CGFloat(canvas ? settledZoom : timelineZoom)
     }
 
-    private func reconcileViewport(_ viewportWidth: CGFloat) {
+    func reconcileViewport(_ viewportWidth: CGFloat) {
         guard !isLayoutTransitioning else { return }
         let next = mediaWidth(for: viewportWidth)
         if abs(timelineContentWidth - next) > 0.5 { timelineContentWidth = next }
@@ -1172,7 +1172,9 @@ struct EditorTimelineView: View {
             EditorFadingHairline(opacity: 0.08)
                 .frame(height: timelineDividerHeight, alignment: .center)
             GeometryReader { geometry in
-                let viewportWidth = max(geometry.size.width - presentedLabelWidth, 1)
+                let viewportWidth = isLayoutTransitioning && timelineContentWidth > 1
+                    ? TimelineAxis.documentWidth(timelineContentWidth / CGFloat(max(1, timelineZoom)))
+                    : max(geometry.size.width - presentedLabelWidth, 1)
                 ScrollView(.vertical, showsIndicators: true) {
                 HStack(alignment: .top, spacing: 0) {
                     timelineLabels
@@ -1183,6 +1185,7 @@ struct EditorTimelineView: View {
                         mediaContentWidth: mediaWidth(for: viewportWidth),
                         duration: duration,
                         documentHeight: timelineDocumentHeight,
+                        onZoomEvent: handleTimelineZoomEvent,
                         onResolve: { resolved in
                             guard timelineScrollView !== resolved else { return }
                             timelineScrollView = resolved
@@ -1201,7 +1204,7 @@ struct EditorTimelineView: View {
                 }
                 .frame(height: timelineDocumentHeight, alignment: .top)
                 .background { timelineRowGrid(labelWidth: presentedLabelWidth).allowsHitTesting(false) }
-                .frame(minHeight: geometry.size.height, alignment: .top)
+                .frame(minHeight: timelineViewportHeight, alignment: .top)
                 .background { Color.clear.contentShape(Rectangle()).onTapGesture { clearTimelineSelection() } }
                 .overlay(alignment: .topLeading) {
                     EditorViewScope {
@@ -1252,11 +1255,16 @@ struct EditorTimelineView: View {
                 }
                 .onAppear { reconcileViewport(viewportWidth) }
                 .onChange(of: viewportWidth) { _, newWidth in
+                    guard !isLayoutTransitioning else { return }
                     (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection()
                     reconcileViewport(newWidth)
                 }
+                .onChange(of: timelineViewportHeight) { _, _ in
+                    timelineZoomInputCoalescer.cancel()
+                    (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection()
+                }
                 .onChange(of: isLayoutTransitioning) { _, transitioning in
-                    if !transitioning { reconcileViewport(viewportWidth) }
+                    updateResizePresentation(transitioning: transitioning, width: viewportWidth)
                 }
             }
             .frame(height: timelineViewportHeight)
@@ -1355,7 +1363,7 @@ struct EditorTimelineView: View {
             }
         }
         .background {
-            EditorSelectionObserver(store: editorStore, changed: handleTimelineSelection)
+            EditorSelectionObserver(store: editorStore) { _, selection in handleTimelineSelection(selection) }
         }
         // The inspector's multi-select page ("3 个柔化") reads the group.
         // Defer publishing onto `editorStore.groupSelection` until marquee ends
@@ -1404,7 +1412,6 @@ struct EditorTimelineView: View {
         }
         .onAppear(perform: installDeleteKeyMonitor)
         .onAppear(perform: installTimelineToolKeyMonitor)
-        .onAppear(perform: installScrollWheelMonitor)
         .onAppear(perform: installHoverTrackingMonitor)
         .onAppear(perform: installModifierFlagsMonitor)
         .onAppear(perform: installPrimarySegmentDragCompletionMonitors)
@@ -1458,7 +1465,6 @@ struct EditorTimelineView: View {
             timelineZoomInputCoalescer.cancel()
             removeDeleteKeyMonitor()
             removeTimelineToolKeyMonitor()
-            removeScrollWheelMonitor()
             removeHoverTrackingMonitor()
             removeModifierFlagsMonitor()
             removePrimarySegmentDragCompletionMonitors()

@@ -1067,58 +1067,33 @@ extension EditorTimelineView {
         self.deleteKeyMonitor = nil
     }
 
-    /// 滚轮缩放：悬停在时间线上时把纵向滚轮拦截为时间跨度缩放（正常剪辑
-    /// 软件习惯），并以指针位置为锚点保持其时间不动。触控板双指捏合走
-    /// magnify 手势，同样以指针为锚。返回 nil 吞掉事件，不再触发横向滚动。
-    func installScrollWheelMonitor() {
-        guard scrollWheelMonitor == nil else { return }
-        scrollWheelMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.scrollWheel, .magnify]
-        ) { event in
-            guard !editorStore.monitorMode.focused else { return event }
-            guard event.window?.identifier?.rawValue == "cn.laogou.dogsc.editor-window",
-                  let scrollView = timelineScrollView,
-                  event.window === scrollView.window else { return event }
-            playbackController.noteEditorInput()
-            let point = scrollView.convert(event.locationInWindow, from: nil)
-            let bounds = scrollView.bounds
-            guard scrollView.visibleRect.contains(point), point.x >= bounds.minX, point.x <= bounds.maxX,
-                  point.y >= bounds.minY, point.y <= bounds.maxY else { return event }
-
-            let viewportX = point.x - bounds.origin.x
-
-            switch event.type {
-            case .scrollWheel:
-                // When tracks overflow, an ordinary wheel scrolls the track
-                // viewport. Command-wheel retains time zoom; pinch always zooms.
-                if timelineCanvasHeight > timelineViewportHeight,
-                   !event.modifierFlags.contains(.command) { return event }
-                let delta = event.deltaY
-                guard delta.isFinite, abs(delta) > 0.01 else { return event }
-                guard EditorTimelineScrollWheelPolicy.intent(
-                    deltaX: event.deltaX,
-                    deltaY: delta
-                ) == .zoom else { return event }
-                setTimelineHoverLocation(CGPoint(x: viewportX, y: hoveredTimelineViewportY ?? 0))
-                enqueueTimelineZoomWithWheel(deltaY: delta, at: viewportX)
-                return nil
-            case .magnify:
-                let delta = event.magnification
-                guard delta.isFinite, abs(delta) > 0.001 else { return event }
-                setTimelineHoverLocation(CGPoint(x: viewportX, y: hoveredTimelineViewportY ?? 0))
-                enqueueTimelineZoomWithWheel(deltaY: delta * 5, at: viewportX)
-                return nil
-            default:
-                return event
-            }
+    /// The native viewport routes wheel and pinch to the current layout.
+    /// Both use the same scale scene as the slider and overview grips.
+    func handleTimelineZoomEvent(_ event: NSEvent, in scroll: NSScrollView) -> NSEvent? {
+        guard !editorStore.monitorMode.focused, scroll === timelineScrollView else { return event }
+        let point = scroll.convert(event.locationInWindow, from: nil)
+        guard scroll.visibleRect.contains(point) else { return event }
+        playbackController.noteEditorInput()
+        let delta: CGFloat
+        switch event.type {
+        case .scrollWheel:
+            // Preserve ordinary vertical scrolling in tall multi-track projects.
+            if timelineCanvasHeight > timelineViewportHeight,
+               !event.modifierFlags.contains(.command) { return event }
+            delta = event.deltaY
+            guard delta.isFinite, abs(delta) > 0.01,
+                  EditorTimelineScrollWheelPolicy.intent(deltaX: event.deltaX, deltaY: delta) == .zoom
+            else { return event }
+        case .magnify:
+            guard event.magnification.isFinite, abs(event.magnification) > 0.001 else { return event }
+            delta = event.magnification * 5
+        default:
+            return event
         }
-    }
-
-    func removeScrollWheelMonitor() {
-        guard let scrollWheelMonitor else { return }
-        NSEvent.removeMonitor(scrollWheelMonitor)
-        self.scrollWheelMonitor = nil
-        timelineZoomInputCoalescer.cancel()
+        let viewportX = point.x - scroll.bounds.minX
+        setTimelineHoverLocation(CGPoint(x: viewportX, y: hoveredTimelineViewportY ?? 0))
+        enqueueTimelineZoomWithWheel(deltaY: delta, at: viewportX)
+        return nil
     }
 
     /// 悬浮定位与预览轴驱动。AppKit 的 mouse-moved 只投递给指针下最上层
@@ -1423,6 +1398,25 @@ extension EditorTimelineView {
         if !shouldProject { commitTimelineScale(width: targetContentWidth, visible: targetVisibleRange) }
 
         document?.setViewport(width: targetContentWidth, offset: targetOffset)
+    }
+
+    /// Window zoom shares the continuous scale renderer with the zoom
+    /// control. Its lifetime follows AppKit, not a gesture timeout.
+    func updateResizePresentation(transitioning: Bool, width: CGFloat) {
+        let document = timelineScrollView?.documentView as? NativeTimelineDocument
+        if !transitioning {
+            document?.endProjection()
+            reconcileViewport(width)
+            return
+        }
+        guard let document, let window = document.window,
+              EditorWindowZoomState.activeTargetFrame(for: window) != nil,
+              !hasTransientTimelineGesture, !timelineMediaDragActive, !showsCameraSyncTimeline,
+              !motionGroupFolded, timelineDuration > 0, !primaryDisplaySegments.isEmpty else { return }
+        document.endProjection()
+        document.startProjection(scene: scaleScene(width: document.mediaWidth), windowZoom: CGFloat(timelineZoom)) { width, visible in
+            commitTimelineScale(width: width, visible: visible)
+        }
     }
 
     private func commitTimelineScale(width: CGFloat, visible: ClosedRange<CGFloat>) {

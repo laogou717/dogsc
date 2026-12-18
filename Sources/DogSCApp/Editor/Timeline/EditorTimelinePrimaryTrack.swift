@@ -60,8 +60,8 @@ extension EditorTimelineView {
         filmstripPriorityRange: ClosedRange<CGFloat>?
     ) -> some View {
         let contentHeight = max(height - EditorTimelineClipGeometry.contentInset * 2, 1)
-        let bandHeight = showsClipWaveforms
-            ? contentHeight * EditorTimelineClipGeometry.waveformBandFraction : 0
+        let filmHeight = EditorTimelineClipGeometry.filmHeight(height, hasWaveform: showsClipWaveforms, scale: displayScale)
+        let bandHeight = max(0, contentHeight - filmHeight)
         return ZStack {
             EditorTimelineHue.primary.clipFill(emphasis)
             VStack(spacing: 0) {
@@ -83,7 +83,10 @@ extension EditorTimelineView {
                             isEnabled: enablesFrames)
                     }
                 }
-                .frame(height: max(contentHeight - bandHeight, 1))
+                .frame(height: filmHeight)
+                // Match the film origin of the live projection and grouped
+                // row without changing the clip's hit area or cut times.
+                .padding(.horizontal, EditorTimelineClipGeometry.halfGap)
                 if showsClipWaveforms {
                     Rectangle()
                         .fill(Color.clear)
@@ -338,7 +341,7 @@ extension EditorTimelineView {
             isEditing: key.editing, isSelected: isSelected, isHovered: primaryHover[segment.id]
         )
         let hitStart = key.hitRange?.lowerBound ?? 0
-        let inset = EditorTimelineClipGeometry.contentInset
+        let inset = EditorTimelineClipGeometry.halfGap
         let filmstripVisibleRange = key.hitRange.map { ($0.lowerBound - inset)...($0.upperBound - inset) }
         let filmstripPriorityRange = key.priorityRange.map { ($0.lowerBound - inset)...($0.upperBound - inset) }
         let hitWidth = key.hitRange.map { $0.upperBound - $0.lowerBound }

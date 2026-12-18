@@ -14,6 +14,7 @@ struct EditorTimelineFilmstrip: View {
     let visibleRange: ClosedRange<CGFloat>?
     let priorityRange: ClosedRange<CGFloat>?
     let isEnabled: Bool
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.editorIsActive) private var isEditorActive
     @State private var frameSource: SourceIdentity?
     @State private var frames: [Int64: CGImage] = [:]
@@ -58,7 +59,7 @@ struct EditorTimelineFilmstrip: View {
     var body: some View {
         GeometryReader { geometry in
             let tiles = visibleTiles(size: geometry.size)
-            let drawingOrigin = tiles.first?.origin ?? 0
+            let drawingOrigin = ((tiles.first?.origin ?? 0) * displayScale).rounded() / displayScale
             let drawingEnd = tiles.last.map { $0.origin + $0.width } ?? drawingOrigin
             let source = sourceIdentity
             let cached = availableFrames(for: source)
@@ -257,12 +258,14 @@ struct EditorTimelineFilmstrip: View {
 
     private func draw(_ frame: CGImage, tile: Tile, origin: CGFloat,
                       height: CGFloat, context: GraphicsContext) {
-        let scale = height / CGFloat(frame.height)
-        let pictureSize = CGSize(width: CGFloat(frame.width) * scale, height: CGFloat(frame.height) * scale)
-        let rect = CGRect(x: tile.origin - origin + (tile.width - pictureSize.width) / 2,
-            y: (height - pictureSize.height) / 2, width: pictureSize.width, height: pictureSize.height)
+        let box = EditorTimelineClipGeometry.filmTile(x: tile.origin - origin, width: tile.width,
+                                                      height: height, scale: displayScale)
+        let scale = max(box.height / CGFloat(frame.height), box.width / CGFloat(frame.width))
+        let size = CGSize(width: CGFloat(frame.width) * scale, height: CGFloat(frame.height) * scale)
+        let rect = CGRect(x: box.midX - size.width / 2, y: box.midY - size.height / 2,
+                          width: size.width, height: size.height)
         var layer = context
-        layer.clip(to: Path(CGRect(x: tile.origin - origin, y: 0, width: tile.width, height: height)))
+        layer.clip(to: Path(box), style: FillStyle(antialiased: false))
         layer.draw(Image(decorative: frame, scale: 1), in: rect)
     }
 

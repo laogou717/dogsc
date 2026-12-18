@@ -815,7 +815,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         hostingView?.rootView = AnyView(EmptyView())
         hostingView?.layoutSubtreeIfNeeded()
         if let window = controller.window {
-            EditorWindowZoomState.forget(window)
             persistWindowFrameState(window)
             CaptureEditorWindows.shared.unregister(window)
             window.delegate = nil
@@ -883,6 +882,11 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         // contentLayoutRect excludes AppKit's native title-bar safe area even
         // when the content view itself extends beneath that area.
         guard location.y >= window.contentLayoutRect.maxY else { return false }
+        // A hosting-view hit belongs to a SwiftUI control (e.g. settings).
+        // Empty chrome already receives mouseDown in EditorWindowChromeView.
+        if let content = window.contentView, let parent = content.superview,
+           let hit = parent.hitTest(parent.convert(location, from: nil)),
+           hit === content || hit.isDescendant(of: content) { return false }
 
         let trafficLights: [NSWindow.ButtonType] = [
             .closeButton,
@@ -958,7 +962,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
     func windowDidMove(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
               !window.inLiveResize,
-              !EditorWindowZoomState.isAnimating(window) else { return }
+              EditorWindowZoomState.activeTargetFrame(for: window) == nil else { return }
         // Debounce UserDefaults frame writes while dragging the window across displays.
         framePersistTask?.cancel()
         framePersistTask = Task { @MainActor [weak self, weak window] in
@@ -977,6 +981,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         )
         AppPreferences.editorWindowPrefersFilled = filled
         if !filled {
+            EditorWindowZoomState.rememberNonFilledFrame(window.frame, for: window)
             window.saveFrame(usingName: AppPreferences.editorWindowFrameAutosaveName)
         }
     }

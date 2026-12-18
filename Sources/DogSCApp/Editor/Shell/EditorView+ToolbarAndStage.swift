@@ -158,7 +158,8 @@ extension EditorView {
                     // Clipping trims pixels, not the hit regions of enlarged
                     // screen/camera overlays. Fence them inside the monitor.
                     .contentShape(Rectangle())
-                    .frame(width: availableWidth, height: availableHeight)
+                    .modifier(EditorMonitorFit(width: canvasWidth, height: canvasHeight))
+                    .padding(.horizontal, inset)
                 // The one thin progress line between the picture and the
                 // transport: the accent shows what has played; drag to seek.
                 Group {
@@ -177,12 +178,15 @@ extension EditorView {
                         .help(appLocalized(isCropping ? "在当前片段内定位" : "拖动定位"))
                     }
                 }
-                .frame(width: availableWidth, height: EditorCanvasBarMetrics.progressHitHeight)
+                .frame(height: EditorCanvasBarMetrics.progressHitHeight)
+                .padding(.horizontal, inset)
                 canvasBar(width: availableWidth, stacked: stacked)
+                    .frame(minWidth: 0, maxWidth: .infinity)
+                    .padding(.horizontal, inset)
                     .firstUseTourTarget("editor.canvasbar", in: .editor, highlight: .rounded(EditorInterfaceRadius.group))
                     .zIndex(1)
             }
-            .frame(width: size.width, height: size.height)
+            .padding(.vertical, monitorFocused ? 4 : 10)
         }
     }
 
@@ -430,8 +434,8 @@ extension EditorView {
                 .accessibilityValue(appLocalized(inspectorShown ? "显示" : "收起"))
                 .accessibilityIdentifier("editor.inspector.toggle")
                 .firstUseTourTarget("editor.inspector.button", in: .editor, highlight: .rounded(7))
-                Button { AppSettingsWindowController.shared.show() } label: {
-                    AppLineIcon(kind: .sliders, size: 18)
+                Button { AppSettingsWindowController.shared.show(relativeTo: editorWindow) } label: {
+                    AppLineIcon(kind: .settings, size: 16)
                         .foregroundStyle(EditorTheme.bodyText)
                         .frame(width: 30, height: 30).contentShape(Rectangle())
                 }
@@ -496,7 +500,6 @@ extension EditorView {
     // Keep the scrub target adjacent to the image. On narrow monitors the
     // secondary groups move together below the centered transport.
     private func canvasBar(width: CGFloat, stacked: Bool) -> some View {
-        let layout = EditorMonitorBarLayout(width: width)
         let height = EditorCanvasBarMetrics.height
         return VStack(spacing: EditorCanvasBarMetrics.gap) {
             if isCropping {
@@ -519,27 +522,36 @@ extension EditorView {
                 }
             } else {
                 let inline = !stacked && !monitorFocused
-                monitorStrip(width: width) {
-                    layout {
-                        HStack(spacing: 6) {
-                            transportTime(compact: width < 438)
-                            if inline {
-                                EditorToolbarDivider()
-                                framingTools
-                            }
-                        }
-                        transportButtons
-                        HStack(spacing: 6) {
-                            if inline {
-                                reviewTools(width: width)
-                                EditorToolbarDivider()
-                            }
-                            EditorListeningLevel(playback: playbackController, compact: width < 390)
-                            if monitorFocused { leaveScreeningButton }
+                // The regular transport fits without a scrolling container.
+                // Size its three groups in Layout so the preview and play
+                // button keep the same centre throughout a window zoom.
+                let controls = EditorMonitorBarLayout(width: width) {
+                    HStack(spacing: 6) {
+                        transportTime(compact: width < 438)
+                        if inline {
+                            EditorToolbarDivider()
+                            framingTools
                         }
                     }
+                    transportButtons
+                    HStack(spacing: 6) {
+                        if inline {
+                            reviewTools(width: width)
+                            EditorToolbarDivider()
+                        }
+                        EditorListeningLevel(playback: playbackController, compact: width < 390)
+                        if monitorFocused { leaveScreeningButton }
+                    }
                 }
-                .frame(height: height)
+                if stacked {
+                    monitorStrip(width: width) { controls }
+                        .frame(height: height)
+                } else {
+                    controls
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                        .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: clearStageSelection) }
+                        .clipped()
+                }
                 if stacked {
                     monitorStrip(width: width) {
                         HStack(spacing: 0) {
@@ -553,7 +565,7 @@ extension EditorView {
                 }
             }
         }
-        .frame(width: width, height: height + (stacked ? EditorCanvasBarMetrics.tools + EditorCanvasBarMetrics.gap : 0))
+        .frame(height: EditorCanvasBarMetrics.controlsHeight(stacked: stacked))
         .transaction(value: isCropping) { $0.animation = nil }
     }
 
@@ -745,7 +757,7 @@ extension EditorView {
                 transientAspectRatio: transientAspect,
                 previewResolutionMode: $previewResolutionMode,
                 isCropping: cropPresentation.canvasMode == .cropEditor,
-                isSplitterResizing: isWorkspaceReflowing || isWindowResizing,
+                isSplitterResizing: isResizingMonitor,
                 showsEditingControls: !monitorFocused,
                 cropDraft: cropDraftBinding,
                 wallpaperURLResolver: context.wallpaperURL,
@@ -897,6 +909,22 @@ private struct EditorReviewTools: View {
             .accessibilityAddTraits(repeats ? .isSelected : [])
             .accessibilityIdentifier("editor.monitor.repeat")
             Rectangle().fill(EditorTheme.hairline).frame(width: 1, height: 15).padding(.horizontal, 6)
+        }
+    }
+}
+
+/// During title-bar zoom only this outer fit changes. The renderer, grid,
+/// crop handles and other overlays keep a single source aspect and centre.
+private struct EditorMonitorFit: ViewModifier {
+    let width: CGFloat
+    let height: CGFloat
+
+    func body(content: Content) -> some View {
+        GeometryReader { area in
+            let scale = min(area.size.width / max(width, 1), area.size.height / max(height, 1))
+            content
+                .scaleEffect(scale)
+                .position(x: area.size.width / 2, y: area.size.height / 2)
         }
     }
 }

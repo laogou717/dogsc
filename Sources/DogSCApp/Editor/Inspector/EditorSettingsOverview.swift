@@ -1,8 +1,36 @@
 import RecorderCore
 import SwiftUI
 
-/// One page of the 全片设置 stack. Each opens what used to be a tab or a
-/// frame sub-tab; their controls are unchanged, only how you reach them.
+/// A flat insert can be moved and tinted but cannot display a background
+/// or device frame. Use the same capabilities when selecting a neighbour
+/// while a detail page is open as when opening the canvas directly.
+struct EditorClipCanvasTools {
+    let offersFrameChoice: Bool
+    let hasFrame: Bool
+    let hasPointer: Bool
+    let hasCamera: Bool
+
+    init(segment: RecordingSegment, project: RecorderProject) {
+        offersFrameChoice = segment.media != nil && segment.media?.imagePath == nil
+        hasFrame = !offersFrameChoice || segment.media?.usesFrameStyle == true
+        let source = segment.media == nil ? project.source(segment.sourceID ?? RecordingSource.primaryID) : nil
+        hasPointer = source?.media.pointerEvents != nil
+        hasCamera = source?.media.camera != nil
+    }
+
+    func supports(_ page: EditorSettingsPage) -> Bool {
+        switch page {
+        case .mockup, .background: hasFrame
+        case .camera: hasCamera
+        case .cursor: hasPointer
+        case .layout, .sound: true
+        case .opening, .motion: false
+        }
+    }
+}
+
+/// Only tools with a dedicated editing surface push a page. The canvas
+/// itself and clip controls keep their own state when navigating back.
 enum EditorSettingsPage: String, CaseIterable, Identifiable {
     case background, layout, mockup, cursor, camera, sound, opening, motion
 
@@ -11,13 +39,13 @@ enum EditorSettingsPage: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .background: "背景"
-        case .layout: "布局"
-        case .mockup: "样机"
+        case .layout: "位置与大小"
+        case .mockup: "样机外框"
         case .cursor: "光标"
         case .camera: "摄像头"
         case .sound: "声音"
         case .opening: "开场"
-        case .motion: "运镜"
+        case .motion: "运镜参数"
         }
     }
 
@@ -44,7 +72,7 @@ enum EditorSettingsPage: String, CaseIterable, Identifiable {
     var icon: AppLineIcon.Kind {
         switch self {
         case .background: .layers
-        case .layout: .layout
+        case .layout: .move
         case .mockup: .display
         case .cursor: .cursor
         case .camera: .camera
@@ -75,34 +103,34 @@ enum EditorInspectorStackLevel: Equatable {
     case overview, settings, object
 }
 
-struct EditorSettingsOverviewRow: Identifiable {
+/// A single press/return anchor for the background well, frame tools
+/// and detail rows. The title moves from the point the user actually hit.
+struct InspectorPageButton<Label: View>: View {
     let page: EditorSettingsPage
-    var value: String
-    var isAvailable = true
-    var id: EditorSettingsPage { page }
-}
-
-/// Pages share their anchor points with the interactive back gesture. Keep
-/// the summary readable when the user is looking at one occurrence only.
-struct EditorSettingsOverview: View {
-    let rows: [EditorSettingsOverviewRow]
+    let value: String
     let locations: InspectorRowLocations
-    var pages: [EditorSettingsPage] = EditorSettingsPage.allCases
-    var roomy = false
     let open: (EditorSettingsPage) -> Void
+    @ViewBuilder var label: () -> Label
 
     var body: some View {
-        VStack(spacing: 1) {
-            ForEach(pages, id: \.self) { page in
-                if let row = rows.first(where: { $0.page == page }) {
-                    EditorSettingsOverviewRowView(row: row, locations: locations, roomy: roomy) {
-                        locations.press(page, down: false)
-                        locations.tapped = page
-                        open(page)
-                    }
+        Button {
+            locations.press(page, down: false)
+            locations.tapped = page
+            open(page)
+        } label: {
+            label()
+                .contentShape(Rectangle())
+                .onGeometryChange(for: CGPoint.self) { proxy in
+                    let rect = proxy.frame(in: .named(InspectorRowLocations.space))
+                    return CGPoint(x: rect.minX, y: rect.midY)
+                } action: { point in
+                    locations.centers[page] = point
                 }
-            }
         }
+        .buttonStyle(InspectorRowPressStyle(page: page, locations: locations))
+        .accessibilityLabel(appLocalized(page.title))
+        .accessibilityValue(value)
+        .accessibilityIdentifier("editor.settings.\(page.rawValue)")
     }
 }
 
@@ -121,146 +149,162 @@ private struct InspectorRowPressStyle: ButtonStyle {
     }
 }
 
-private struct EditorSettingsOverviewRowView: View {
-    let row: EditorSettingsOverviewRow
+/// Use the same paint as the background browser. An imported asset gets
+/// a type glyph so scrolling this panel never opens a movie or reads a file.
+struct CanvasBackgroundWell: View {
+    let source: BackgroundSource
     let locations: InspectorRowLocations
-    let roomy: Bool
-    @State private var hovered = false
-    let action: () -> Void
+    let open: (EditorSettingsPage) -> Void
 
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                AppLineIcon(kind: row.page.icon, size: roomy ? 17 : 16)
-                    .foregroundStyle(EditorTheme.secondaryText)
-                Text(appLocalized(row.page.title))
-                    .font(.appUI(size: roomy ? 13 : 12.5, weight: .medium))
-                    .onGeometryChange(for: CGPoint.self) { proxy in
-                        let rect = proxy.frame(in: .named(InspectorRowLocations.space))
-                        return CGPoint(x: rect.minX, y: rect.midY)
-                    } action: { point in
-                        locations.centers[row.page] = point
-                    }
-                    .foregroundStyle(row.isAvailable ? EditorTheme.primaryText : EditorTheme.tertiaryText)
-                Spacer(minLength: 8)
-                Text(row.value)
-                    .font(.appUI(size: 12.5))
-                    .foregroundStyle(row.isAvailable ? EditorTheme.secondaryText : EditorTheme.tertiaryText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                AppLineIcon(kind: .chevron, size: 12)
-                    .foregroundStyle(hovered ? EditorTheme.accent : EditorTheme.tertiaryText)
-                    .offset(x: hovered && !SpringMotion.reducesMotion ? 2 : 0)
-                    .animation(SpringMotion.snappy, value: hovered)
-            }
-            .padding(.horizontal, 8)
-            .frame(minHeight: roomy ? 37 : 33)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(InspectorRowPressStyle(page: row.page, locations: locations))
-        .padding(.horizontal, -8)
-        .onHover { hovered = $0 && row.isAvailable }
-        .disabled(!row.isAvailable)
-        .accessibilityLabel(appLocalized(row.page.title))
-        .accessibilityValue(row.value)
-        .accessibilityIdentifier("editor.settings.\(row.page.rawValue)")
-    }
-}
-
-extension EditorInspectorView {
-    /// Current values for the overview, in the user's terms.
-    var overviewRows: [EditorSettingsOverviewRow] {
-        let project = editorStore.sceneEditingPreviewProject
-        let canvas = screenAppearanceCanvas
-        let camera = project.camera
-        let cursor = project.cursorStyle
-        let audio = project.audio
-        let backgroundValue: String = switch canvas.backgroundSource {
+    private var name: String {
+        switch source {
         case let .pattern(preset): appLocalized(preset.displayName)
         case let .dynamicFlow(preset): appLocalized(preset.displayName)
         case .projectImage, .systemImage: appLocalized("图片")
         case .projectVideo, .systemVideo: appLocalized("动态壁纸")
         }
-        let frameValue: String = switch canvas.screenFrame {
+    }
+
+    @ViewBuilder private var swatch: some View {
+        switch source {
+        case let .pattern(preset): PatternMiniatureView(preset: preset)
+        case let .dynamicFlow(preset): DynamicFlowMiniatureView(preset: preset).allowsHitTesting(false)
+        case .projectImage, .systemImage: AppLineIcon(kind: .image, size: 15)
+        case .projectVideo, .systemVideo: AppLineIcon(kind: .film, size: 15)
+        }
+    }
+
+    var body: some View {
+        InspectorPageButton(page: .background, value: name, locations: locations, open: open) {
+            HStack(spacing: 8) {
+                Text(appLocalized("背景")).foregroundStyle(EditorTheme.bodyText)
+                Spacer(minLength: 0)
+                HStack(spacing: 7) {
+                    swatch.frame(width: 16, height: 16).clipShape(Circle())
+                        .overlay { Circle().strokeBorder(EditorTheme.hairline, lineWidth: 0.5) }
+                    Text(name).lineLimit(1)
+                    AppLineIcon(kind: .chevron, size: 11).foregroundStyle(EditorTheme.secondaryText)
+                }
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+                .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+            .font(EditorTypography.controlLabel)
+            .foregroundStyle(EditorTheme.primaryText)
+            .padding(.horizontal, 6)
+            .frame(minHeight: 30)
+        }
+        .padding(.horizontal, -6)
+    }
+}
+
+struct CanvasFrameTools: View {
+    let canvas: CanvasStyle
+    let showsFrame: Bool
+    let locations: InspectorRowLocations
+    let open: (EditorSettingsPage) -> Void
+
+    private var frameName: String {
+        switch canvas.screenFrame {
         case .none: appLocalized("无边框")
         case .windowLight, .windowDark: appLocalized("macOS 窗口")
         case .browserLight, .browserDark: appLocalized("浏览器")
         case .devicePhone, .devicePhonePortrait, .devicePhoneLandscape: "iPhone"
         case .deviceTablet, .deviceTabletPortrait, .deviceTabletLandscape: "iPad"
         }
-        let cursorName = cursorAssets.first(where: { $0.id == cursor.assetID })?.displayName ?? "系统"
-        let cursorValue = cursor.assetID == .hidden
-            ? appLocalized("隐藏")
-            : String(format: appLocalized("%@ · %@ 倍"), appLocalized(cursorName), Self.number(cursor.size))
-        let cameraValue = camera.isHidden
-            ? appLocalized("已隐藏")
-            : String(format: appLocalized("%@ · %lld%%"), appLocalized(camera.shape.rawValue), Int64((camera.size * 100).rounded()))
-        var soundParts: [String] = []
-        if projectHasSystemAudio {
-            soundParts.append(audio.isSystemMuted ? appLocalized("系统静音") : "\(Int((audio.systemVolume * 100).rounded()))%")
-        }
-        if projectHasMicrophoneAudio {
-            soundParts.append(audio.isMicrophoneMuted ? appLocalized("麦克风静音") : "\(Int((audio.microphoneVolume * 100).rounded()))%")
-        }
-        let openingValue = project.openingSequence.isEnabled
-            ? String(format: appLocalized("%@ · %@ 秒"), appLocalized(project.openingSequence.preset.rawValue),
-                     Self.number(project.openingSequence.duration))
-            : appLocalized("未启用")
-        let zoomCount = project.zoomAnimations.count
-        let motionCount = project.timeline.screenMotionClips.count
-        let motionValue: String = {
-            var parts: [String] = []
-            if zoomCount > 0 { parts.append(String(format: appLocalized("缩放 %lld 处"), Int64(zoomCount))) }
-            if motionCount > 0 { parts.append(String(format: appLocalized("3D %lld 处"), Int64(motionCount))) }
-            return parts.isEmpty ? appLocalized("无") : parts.joined(separator: " · ")
-        }()
-        return [
-            .init(page: .background, value: backgroundValue),
-            .init(page: .layout, value: String(format: appLocalized("边距 %lld · 圆角 %lld"),
-                                               Int64(canvas.padding.rounded()), Int64(canvas.cornerRadius.rounded()))),
-            .init(page: .mockup, value: frameValue),
-            // 这一层描述整段视频：可用性按项目里有没有这类素材判断，
-            // 不看播放头此刻停在哪个片段上。
-            .init(page: .cursor, value: cursorValue, isAvailable: projectHasPointerEvents),
-            .init(page: .camera, value: projectHasCameraVideo ? cameraValue : appLocalized("没有摄像头"),
-                  isAvailable: projectHasCameraVideo),
-            .init(page: .sound, value: soundParts.isEmpty ? appLocalized("没有声音") : soundParts.joined(separator: " · "),
-                  isAvailable: projectHasSystemAudio || projectHasMicrophoneAudio),
-            .init(page: .opening, value: openingValue),
-            .init(page: .motion, value: motionValue),
-        ]
     }
 
-    /// 片段页用的同一组行：值已经由 `sceneEditingPreviewProject` 解析到这一段，
-    /// 这里只把可用性改成看这一段自己的录制。开场属于整片，不在片段这一层
-    /// 出现；插入素材的声音有自己的控件，不重复给一行。
-    func segmentOverviewRows(_ segment: ResolvedRecordingSegment) -> [EditorSettingsOverviewRow] {
-        let isInserted = segment.media != nil
-        let source = isInserted ? nil : editorStore.project.source(segment.sourceID)
-        return overviewRows.compactMap { row in
-            var row = row
-            switch row.page {
-            case .opening:
-                return nil
-            case .sound:
-                if isInserted {
-                    guard let summary = insertedSegmentSoundSummary(segment) else { return nil }
-                    row.value = summary
-                    row.isAvailable = true
-                } else {
-                    row.isAvailable = sourceHasAudio || microphoneHasAudio
-                }
-            case .cursor:
-                row.isAvailable = source?.media.pointerEvents != nil
-            case .camera:
-                let hasCamera = source?.media.camera != nil
-                row.isAvailable = hasCamera
-                if !hasCamera { row.value = appLocalized("没有摄像头") }
-            default:
-                break
+    var body: some View {
+        HStack(spacing: 8) {
+            tool(.layout, value: "\(Int((canvas.contentScale * 100).rounded()))%",
+                 active: canvas.contentScale != 1 || canvas.contentPosition != NormalizedPoint(x: 0.5, y: 0.5))
+            if showsFrame {
+                tool(.mockup, value: frameName, active: canvas.screenFrame != .none)
             }
-            return row
         }
+    }
+
+    private func tool(_ page: EditorSettingsPage, value: String, active: Bool) -> some View {
+        InspectorPageButton(page: page, value: value, locations: locations, open: open) {
+            HStack(spacing: 4) {
+                AppLineIcon(kind: page.icon, size: 15)
+                Text(appLocalized(page.title))
+                    .font(EditorTypography.controlLabel)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.86)
+                Spacer(minLength: 0)
+                AppLineIcon(kind: .chevron, size: 11).foregroundStyle(EditorTheme.secondaryText)
+            }
+            .foregroundStyle(active ? EditorTheme.focus : EditorTheme.bodyText)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 31)
+            .background(active ? EditorTheme.selectionWash : EditorTheme.controlWell,
+                        in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
+        }
+        .help(appLocalized(page.title) + " · " + value)
+    }
+}
+
+struct InspectorDetailRow: View {
+    let page: EditorSettingsPage
+    let value: String
+    let locations: InspectorRowLocations
+    let open: (EditorSettingsPage) -> Void
+
+    var body: some View {
+        InspectorPageButton(page: page, value: value, locations: locations, open: open) {
+            HStack(spacing: 8) {
+                AppLineIcon(kind: page.icon, size: 16)
+                Text(appLocalized(page.title))
+                    .font(.appUI(size: 13, weight: .medium))
+                    .foregroundStyle(EditorTheme.primaryText)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Spacer(minLength: 4)
+                Text(value).font(EditorTypography.controlLabel).lineLimit(1)
+                AppLineIcon(kind: .chevron, size: 12).foregroundStyle(EditorTheme.tertiaryText)
+            }
+            .foregroundStyle(EditorTheme.secondaryText)
+            .padding(.horizontal, 6)
+            .frame(minHeight: 34)
+        }
+        .padding(.horizontal, -6)
+    }
+}
+
+extension EditorInspectorView {
+    var cursorSummary: String {
+        let cursor = editorStore.sceneEditingPreviewProject.cursorStyle
+        let name = cursorAssets.first(where: { $0.id == cursor.assetID })?.displayName ?? "系统"
+        return cursor.assetID == .hidden
+            ? appLocalized("隐藏")
+            : String(format: appLocalized("%@ · %@ 倍"), appLocalized(name), Self.number(cursor.size))
+    }
+
+    var cameraSummary: String {
+        let camera = editorStore.sceneEditingPreviewProject.camera
+        return camera.isHidden
+            ? appLocalized("已隐藏")
+            : String(format: appLocalized("%@ · %lld%%"), appLocalized(camera.shape.rawValue), Int64((camera.size * 100).rounded()))
+    }
+
+    var programmeAudioSummary: String {
+        let audio = editorStore.previewProject.audio
+        var parts: [String] = []
+        if projectHasSystemAudio {
+            parts.append(audio.isSystemMuted ? appLocalized("系统静音") : "\(Int((audio.systemVolume * 100).rounded()))%")
+        }
+        if projectHasMicrophoneAudio {
+            parts.append(audio.isMicrophoneMuted ? appLocalized("麦克风静音") : "\(Int((audio.microphoneVolume * 100).rounded()))%")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var openingSummary: String {
+        let opening = editorStore.previewProject.openingSequence
+        return opening.isEnabled
+            ? String(format: appLocalized("%@ · %@ 秒"), appLocalized(opening.preset.rawValue), Self.number(opening.duration))
+            : appLocalized("未启用")
     }
 
     static func number(_ value: Double) -> String {

@@ -257,10 +257,10 @@ struct DeliveryActionLabel: View {
     private var background: Bool { exporter.delivery.continuedInBackground }
 
     private var icon: AppLineIcon.Kind {
-        guard background else { return .external }
+        guard background else { return .arrowUpRight }
         if exporter.isExporting { return .export }
         if exporter.failure != nil { return .warning }
-        return exporter.lastExportURL == nil ? .external : .check
+        return exporter.lastExportURL == nil ? .arrowUpRight : .check
     }
 
     private var label: String {

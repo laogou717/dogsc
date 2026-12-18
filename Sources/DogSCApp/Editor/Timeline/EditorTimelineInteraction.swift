@@ -1029,8 +1029,17 @@ struct EditorTimelineRulerPress {
     let start: CGPoint
     let playheadOffset: CGFloat?
 
-    init(start: CGPoint, playheadX: CGFloat, visibleRange: ClosedRange<CGFloat>) {
+    let marker: EditorRecordingMarker?
+    let canToggleMarker: Bool
+    let extendsSelection: Bool
+
+    init(start: CGPoint, playheadX: CGFloat, visibleRange: ClosedRange<CGFloat>,
+         marker: EditorRecordingMarker?, event: NSEvent) {
         self.start = start
+        self.marker = marker
+        canToggleMarker = event.clickCount == 2 &&
+            event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty
+        extendsSelection = !event.modifierFlags.intersection([.shift, .command]).isEmpty
         let hitsKnob = visibleRange.contains(playheadX)
             && TimelinePlayheadGeometry.knobHitArea(centerX: playheadX).contains(start)
         playheadOffset = hitsKnob ? playheadX - start.x : nil

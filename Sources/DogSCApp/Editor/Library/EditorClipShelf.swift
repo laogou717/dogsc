@@ -137,10 +137,10 @@ struct EditorClipShelf: View {
             tool("混音与音量", .sliders, .inspect(.audio(.system)))
         case .movement:
             EditorMovementShelf(store: store, session: session, clock: clock, command: command)
-            tool("运镜设置", .sliders, .inspect(.zoomTrack))
+            tool("缩放设置", .sliders, .inspect(.zoomTrack))
             tool("屏幕 3D", .cube, .inspect(.screenMotionTrack))
             if session?.hasCameraVideo == true {
-                tool("镜头", .camera, .inspect(.camera))
+                tool("摄像头", .camera, .inspect(.camera))
             }
         default: EmptyView()
         }
@@ -231,9 +231,10 @@ extension EditorView {
             editorStore.clearWorkspaceSelection()
             if let time { editorStore.seekPlayhead(time) }
             editorStore.trackReveal.send(selection)
-            if !currentPanels.hasInspector { toggleInspector() }
             inspectorRoute.explicitTab = nil
+            inspectorRoute.page = EditorInspectorRouting.page(for: selection)
             editorStore.selection = selection
+            if !currentPanels.hasInspector { toggleInspector() }
         }
     }
 }

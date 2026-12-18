@@ -118,14 +118,9 @@ final class WindowObservationView: NSView {
             object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateScreenSize() }
             })
-        for name in [NSWindow.willStartLiveResizeNotification, .dogscEditorWindowWillResize] {
+        for name in [NSWindow.willStartLiveResizeNotification, NSWindow.didEndLiveResizeNotification] {
             observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.setWindowResizing(true) }
-            })
-        }
-        for name in [NSWindow.didEndLiveResizeNotification, .dogscEditorWindowDidResize] {
-            observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.setWindowResizing(false) }
+                MainActor.assumeIsolated { self?.setWindowResizing(name == NSWindow.willStartLiveResizeNotification) }
             })
         }
         for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification,

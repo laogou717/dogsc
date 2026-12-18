@@ -65,7 +65,7 @@ struct TimelineLaneDrawing<Content: TimelineLaneContent>: NSViewRepresentable, E
                 if !missing.isEmpty {
                     loading = Task { @MainActor [weak self] in
                         let cache = TimelineAudioWaveformCache.shared
-                        let existing = await cache.cached()
+                        let existing = cache.cached()
                         guard !Task.isCancelled else { return }
                         self?.audio.merge(existing.filter { active.contains($0.key) }) { _, v in v }
                         self?.redraw()

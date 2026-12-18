@@ -587,11 +587,8 @@ extension EditorTimelineView {
             visibleRange: visibleRange
         )
         return ZStack(alignment: .topLeading) {
-            NativeTimelineRulerInput(doubleClick: { point in
-                let time = rulerTime(atX: TimelineAxis.mediaPoint(point).x, width: width, duration: duration)
-                toggleRecordingMarker(at: time)
-            }) { phase, point in
-                handleRulerPointer(phase, at: TimelineAxis.mediaPoint(point), width: width, duration: duration)
+            NativeTimelineRulerInput { event, point in
+                handleRulerPointer(event, at: TimelineAxis.mediaPoint(point), width: width, duration: duration)
             }
             .frame(width: TimelineAxis.documentWidth(width), height: timelineRulerHeight)
             .frame(width: width)
@@ -704,45 +701,62 @@ extension EditorTimelineView {
         }
     }
 
-    private func handleRulerPointer(
-        _ phase: NSEvent.EventType, at point: CGPoint, width: CGFloat, duration: TimeInterval
+    func handleRulerPointer(
+        _ event: NSEvent, at point: CGPoint, width: CGFloat, duration: TimeInterval,
+        marker: EditorRecordingMarker? = nil
     ) {
-        if phase == .leftMouseDown {
+        if event.type == .leftMouseDown {
             let progress = min(max(playbackController.outputTime / max(duration, 0.001), 0), 1)
             // The drawing range can still be on its initial bucket during attachment.
             let visibleRange = timelineScrollView.flatMap { scroll -> ClosedRange<CGFloat>? in
                 let bounds = scroll.timelineVisibleMediaRect
                 return bounds.width > 1 ? bounds.minX...bounds.maxX : nil
             } ?? (0...width)
-            rulerPress = EditorTimelineRulerPress(start: point, playheadX: CGFloat(progress) * width,
-                                                visibleRange: visibleRange)
+            rulerPress = EditorTimelineRulerPress(
+                start: point, playheadX: CGFloat(progress) * width, visibleRange: visibleRange,
+                marker: marker, event: event
+            )
             return
         }
 
         // A structural edit, Escape or deactivation can retire this press.
         guard let press = rulerPress else { return }
-        let ended = phase == .leftMouseUp
+        let ended = event.type == .leftMouseUp
         defer { if ended { rulerPress = nil } }
-        if let offset = press.playheadOffset {
-            guard gestureOwnership.activeIntent == .scrub || Self.isTimelinePointerDrag(from: press.start, to: point),
-                  beginTimelineGesture(.scrub) else { return }
-            // The native playhead follows every movement. The transport coalesces the seeks.
-            playbackController.updateScrubbing(to: rulerTime(atX: point.x + offset, width: width, duration: duration))
-            if ended {
-                playbackController.endScrubbing()
+        let intent = gestureOwnership.activeIntent
+        if intent == nil && !Self.isTimelinePointerDrag(from: press.start, to: point) {
+            guard ended else { return }
+            if press.canToggleMarker {
+                if let marker = press.marker { removeRecordingMarker(marker.marker.id) }
+                else { toggleRecordingMarker(at: rulerTime(atX: press.start.x, width: width, duration: duration)) }
+            } else if let marker = press.marker {
+                seekRecordingMarker(marker)
+            } else if press.playheadOffset == nil, beginTimelineGesture(.scrub) {
+                if !press.extendsSelection { clearTimelineSelection() }
+                playbackController.seek(to: rulerTime(atX: point.x, width: width, duration: duration), pausing: true)
                 endTimelineGesture(.scrub)
             }
-        } else if ended {
-            finishTimelineBackgroundPress(from: press.start, to: point, width: width, duration: duration) { location in
-                guard beginTimelineGesture(.scrub) else { return }
-                if NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty {
-                    clearTimelineSelection()
-                }
-                playbackController.seek(to: rulerTime(atX: location.x, width: width, duration: duration), pausing: true)
-                endTimelineGesture(.scrub)
-            }
-        } else {
-            updateTimelineMarquee(from: press.start, to: point, width: width, duration: duration)
+            return
+        }
+
+        // Dragging along the ruler always previews. Keep a downward pull
+        // into the tracks (or a selection modifier) for box selection. Once
+        // a drag has started, returning to the origin stays a drag.
+        let pullsDown = point.y - press.start.y > abs(point.x - press.start.x)
+        let startsBox = press.playheadOffset == nil && press.marker == nil && !press.canToggleMarker
+            && (press.extendsSelection || pullsDown)
+        if intent == .marquee || (intent == nil && startsBox) {
+            if ended { finishTimelineBackgroundPress(from: press.start, to: point, width: width, duration: duration) }
+            else { updateTimelineMarquee(from: press.start, to: point, width: width, duration: duration) }
+            return
+        }
+
+        guard beginTimelineGesture(.scrub) else { return }
+        let x = point.x + (press.playheadOffset ?? 0)
+        playbackController.updateScrubbing(to: rulerTime(atX: x, width: width, duration: duration))
+        if ended {
+            playbackController.endScrubbing()
+            endTimelineGesture(.scrub)
         }
     }
 

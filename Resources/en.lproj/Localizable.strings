@@ -257,7 +257,7 @@
 "贴图录屏虚化" = "Sticker Screen Blur";
 "贴图退场方式" = "Sticker Exit";
 "叠加" = "Overlays";
-"在“缩放”轨道拖动创建；选中片段后在这里调整" = "Drag on the Zoom track to create one, then select the clip to adjust it here.";
+"在左侧「运镜」添加缩放，或在运镜轨道上拖出一段范围。" = "Add a zoom from Motion on the left, or drag a range on the Motion track.";
 "屏幕 3D" = "Screen 3D";
 "当前 Mac 没有可读的本地屏保视频；下载后会自动出现在这里。" = "No readable screen saver videos are installed on this Mac. Downloaded videos will appear here automatically.";
 "当前项目仍保留旧版移动设备样机；选择上方任一样式即可替换。" = "This project still uses a retired mobile-device mockup. Choose any style above to replace it.";
@@ -818,8 +818,8 @@
 "取景位置" = "Framing position";
 
 /* Hidden Zoom track guidance */
-"缩放轨道已隐藏" = "The Zoom track is hidden";
-"显示缩放轨道" = "Show Zoom Track";
+"运镜轨道已隐藏" = "The Motion track is hidden";
+"显示运镜轨道" = "Show Motion Track";
 
 /* Editor controls and track localization — 2026-10-04 */
 "自动跟随" = "Auto Follow";
@@ -3620,7 +3620,7 @@
 "在监视器里调整构图" = "Frame your shot";
 "拖动画面里的镜头或图层调整位置。在进度条下方更改全片比例，点裁剪后拖动边角，回车完成。" = "Drag layers on the canvas. Change the ratio below the seek bar. To crop, drag the handles and press Return.";
 "看清正在调整的范围" = "Check what will change";
-"右上角会标明当前片段或全片。调整边距和圆角后，点外观菜单可将效果应用到其他片段。" = "The label at top right shows the scope. Set padding and corners, then use the appearance menu to apply them to other clips.";
+"选中画面段，切到「画布」调整这一段的背景和边距。画布比例会应用到全片。" = "Select a video clip and open Canvas to adjust its background and padding. The aspect ratio applies to the entire video.";
 "安排片段的顺序" = "Arrange your clips";
 "拖动片段重新排序，拖两端修剪。点时间尺定位播放头，空格播放或暂停。" = "Drag clips to reorder or drag their edges to trim. Click the ruler to seek. Press Space to play or pause.";
 "留下需要的部分" = "Keep the best parts";
@@ -3925,3 +3925,6 @@
 "下方" = "Bottom";
 "左侧" = "Left";
 "右侧" = "Right";
+"缩放设置" = "Zoom Settings";
+"运镜参数" = "Motion Controls";
+"样机外框" = "Device frame";

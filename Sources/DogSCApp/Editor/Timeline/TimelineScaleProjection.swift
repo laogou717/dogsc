@@ -27,12 +27,7 @@ final class TimelineScaleProjection: TimelineFilmView {
         self.scene = scene
         super.init(frame: .zero)
         if scene.layout.tracks.contains(where: { if case .post(.audio) = $0.kind { true } else { false } }) {
-            Task { @MainActor [weak self] in
-                let audio = await TimelineAudioWaveformCache.shared.cached()
-                guard let self, !audio.isEmpty, self.superview != nil else { return }
-                self.audio = audio
-                self.redraw()
-            }
+            audio = TimelineAudioWaveformCache.shared.cached()
         }
         if reflow == nil, let layer, let request = scene.waveform, !request.channels.isEmpty {
             waveform = TimelineScaleWaveform(layer: layer, request: request, last: scene.currentEnvelope)
@@ -124,12 +119,16 @@ final class TimelineScaleProjection: TimelineFilmView {
         fill(marks, panel.body)
     }
 
+    var primaryBand: CGRect {
+        let layout = scene.layout
+        return CGRect(x: 0, y: layout.primaryTop + 6, width: bounds.width, height: layout.primaryHeight - 12)
+    }
+
     private func primary() {
         let layout = scene.layout
-        let y = layout.primaryTop + 6
-        let height = layout.primaryHeight - 12
-        let fraction = scene.waveform == nil ? 0 : EditorTimelineClipGeometry.waveformBandFraction
-        let filmHeight = height * (1 - fraction)
+        let y = primaryBand.minY
+        let height = primaryBand.height
+        let filmHeight = EditorTimelineClipGeometry.filmHeight(height, hasWaveform: scene.waveform != nil, scale: drawingScale)
         let segments = scene.segments
         let buffer = EditorTimelineViewportPresentation.bufferedTimeRange(
             documentWidth: width, duration: layout.duration,

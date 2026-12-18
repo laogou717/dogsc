@@ -12,17 +12,18 @@ struct EditorLibraryRail: View {
 
     var body: some View {
         GeometryReader { size in
-            let compact = size.size.height < 340
-            let cell: CGFloat = compact ? 31 : 55
-            let interval: CGFloat = compact ? 3 : 5
+            let compact = size.size.height < 380
+            let interval: CGFloat = compact ? 4 : 8
+            let available = size.size.height - 18 - interval * CGFloat(Page.allCases.count - 1)
+            let cell = min(55, max(30, (available / CGFloat(Page.allCases.count)).rounded(.down)))
             ScrollView(.vertical) {
                 VStack(spacing: interval) {
                     ForEach(Page.allCases) { page in
-                        item(page, compact: compact)
+                        item(page, compact: compact, showsLabel: cell >= 39)
                             .frame(width: Self.width, height: cell)
                     }
                 }
-                .padding(.vertical, 8)
+                .padding(.vertical, 9)
                 .animation(SpringMotion.standard, value: selected)
             }
             .scrollIndicators(.never)
@@ -32,31 +33,31 @@ struct EditorLibraryRail: View {
         .background(EditorTheme.panelRaised)
     }
 
-    private func item(_ page: Page, compact: Bool) -> some View {
+    private func item(_ page: Page, compact: Bool, showsLabel: Bool) -> some View {
         let active = page == selected
         let hot = hovered == page
         return Button { onOpen(page) } label: {
-            VStack(spacing: 5) {
-                EditorShelfSymbol(shelf: page, amount: active || hot ? 1 : 0)
-                    .stroke(style: StrokeStyle(lineWidth: active ? 1.95 : 1.67, lineCap: .round, lineJoin: .round))
-                    .frame(width: compact ? 19 : 21, height: compact ? 19 : 21)
+            VStack(spacing: compact ? 2 : 4) {
+                EditorShelfSymbol(shelf: page, amount: active ? 1 : (hot ? 0.55 : 0))
+                    .stroke(style: StrokeStyle(lineWidth: active ? 1.8 : 1.55, lineCap: .round, lineJoin: .round))
+                    .frame(width: compact ? 18 : 21, height: compact ? 18 : 21)
                     .animation(SpringMotion.snappy, value: hot)
-                if !compact {
+                if showsLabel {
                     Text(page.title)
-                        .font(.appUI(size: 10.5, weight: .semibold))
+                        .font(.appUI(size: 10.5, weight: active ? .semibold : .medium))
                         .minimumScaleFactor(0.78).lineLimit(1)
                 }
             }
             .foregroundStyle(active ? EditorTheme.focus : (hot ? EditorTheme.primaryText : EditorTheme.bodyText))
-            .frame(width: 47)
+            .frame(width: 46)
             .frame(maxHeight: .infinity)
             .background {
                 if active {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(EditorTheme.accent.opacity(0.085))
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(EditorTheme.selectionWash)
                         .matchedGeometryEffect(id: "item", in: motion)
                 } else if hot {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(EditorTheme.controlWell)
                 }
             }

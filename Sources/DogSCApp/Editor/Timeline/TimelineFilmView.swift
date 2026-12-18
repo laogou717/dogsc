@@ -98,6 +98,7 @@ class TimelineFilmView: TimelineDrawingView {
                   missing: ((Sample) -> Void)? = nil) {
         guard frame.maxX > 0, frame.minX < bounds.width, frame.height > 0 else { return }
         let viewport = max(0, -frame.minX)...min(frame.width, bounds.width - frame.minX)
+        let density = drawingScale
         let samples: TimelineScalePictures
         func draw(origin: CGFloat, width: CGFloat, time: Int64, tolerance: Int64 = 0, coverage: Int64 = 0) {
             let picture = samples.nearest(time, in: segment)
@@ -106,9 +107,8 @@ class TimelineFilmView: TimelineDrawingView {
             }
             guard let image = picture?.value else { return }
             let tile = pictures.next()
-            let start = round((frame.minX + origin) * 2) / 2
-            let end = round((frame.minX + origin + width) * 2) / 2
-            tile.frame = CGRect(x: start, y: frame.minY, width: max(0.5, end - start), height: frame.height)
+            tile.frame = EditorTimelineClipGeometry.filmTile(x: frame.minX + origin, y: frame.minY,
+                                                            width: width, height: frame.height, scale: density)
             if (tile.contents as? NSObject) !== image { tile.contents = image }
             tile.contentsGravity = .resizeAspectFill
             tile.masksToBounds = true

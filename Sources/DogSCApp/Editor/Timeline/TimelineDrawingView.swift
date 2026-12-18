@@ -44,6 +44,7 @@ class TimelineDrawingView: NSView {
     }
 
     private var lettering: Lettering?
+    var drawingScale: CGFloat { lettering?.scale ?? window?.backingScaleFactor ?? 2 }
 
     private func prepareText() {
         let name = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])

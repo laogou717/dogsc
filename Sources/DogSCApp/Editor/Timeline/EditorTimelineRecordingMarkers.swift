@@ -82,11 +82,8 @@ extension EditorTimelineView {
                 in: markers, timeRange: visibleRange, time: \.outputTime)
             ForEach(indices, id: \.self) { index in
                 let item = markers[index]
-                Button {
-                    if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount == 2 {
-                        removeRecordingMarker(item.marker.id)
-                    } else { seekRecordingMarker(item) }
-                } label: {
+                let left = CGFloat(item.outputTime / max(duration, 0.001)) * width - 9
+                Button { seekRecordingMarker(item) } label: {
                     TimelineRecordingBookmarkShape()
                         .fill(EditorTheme.bodyText)
                         .frame(width: 8, height: 9)
@@ -98,11 +95,19 @@ extension EditorTimelineView {
                 .help(item.label + " · " + timelineTimestamp(item.outputTime))
                 .accessibilityLabel(item.label)
                 .accessibilityValue(timelineTimestamp(item.outputTime))
+                // Keep the button for keyboard and VoiceOver activation.
+                // Its pointer surface shares the ruler’s drag arbitration.
+                .overlay {
+                    NativeTimelineRulerInput { event, point in
+                        handleRulerPointer(event, at: CGPoint(x: left + point.x, y: point.y),
+                                           width: width, duration: duration, marker: item)
+                    }.accessibilityHidden(true)
+                }
                 .contextMenu {
                     Button(appLocalized("跳转到标记")) { seekRecordingMarker(item) }
                     Button(appLocalized("删除录制标记"), role: .destructive) { removeRecordingMarker(item.marker.id) }
                 }
-                .offset(x: CGFloat(item.outputTime / max(duration, 0.001)) * width - 9)
+                .offset(x: left)
             }
         }
     }
@@ -119,7 +124,7 @@ extension EditorTimelineView {
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
-    private func removeRecordingMarker(_ id: UUID) {
+    func removeRecordingMarker(_ id: UUID) {
         do {
             try editorStore.commitInteraction()
             var project = editorStore.project

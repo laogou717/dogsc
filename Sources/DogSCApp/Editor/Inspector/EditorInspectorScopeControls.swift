@@ -92,7 +92,7 @@ extension EditorInspectorView {
     /// while the page still reads as whole-video. Name the clip the controls
     /// are editing and offer the way back, exactly as per-clip sound does.
     @ViewBuilder
-    func sceneScopeContext(_ segmentID: UUID) -> some View {
+    func sceneScopeContext(_ segmentID: UUID, label: String? = nil) -> some View {
         if let resolved = sceneScopeSegment(segmentID) {
             let segment = editorStore.previewProject.timeline.recordingSegment(id: segmentID)
             let isInserted = segment?.media != nil
@@ -103,8 +103,15 @@ extension EditorInspectorView {
             let span = "\(segmentTimestamp(resolved.outputStart)) – \(segmentTimestamp(resolved.outputEnd))"
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
+                    if let label {
+                        Text(label)
+                            .foregroundStyle(EditorTheme.primaryText)
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    }
                     Text(span).monospacedDigit().lineLimit(1)
                         .foregroundStyle(EditorTheme.secondaryText)
+                        .minimumScaleFactor(0.85)
                     Spacer(minLength: 0)
                     if !isInserted || overridden {
                         EditorActionMenu(title: "片段外观",

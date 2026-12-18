@@ -124,10 +124,12 @@ struct TimelineFilmstripRow: NSViewRepresentable {
             renderedSize = bounds.size
             discardSamples()
             let viewport = content.window.viewport
-            let height = bounds.height * (content.hasWaveform ? 1 - EditorTimelineClipGeometry.waveformBandFraction : 1)
             var buffer: [Sample] = []
             func picture(_ cell: Cell, leading: Bool = true, trailing: Bool = true) {
                 let box = leading && trailing ? EditorTimelineClipGeometry.face(cell.frame) : cell.frame
+                // Use the unrounded layout height for the sampling pitch.
+                // AppKit can round the row bounds to a different pixel.
+                let height = EditorTimelineClipGeometry.filmHeight(box.height, hasWaveform: content.hasWaveform, scale: drawingScale)
                 let visible = box.maxX > viewport.lowerBound && box.minX < viewport.upperBound
                 let target: ((Sample) -> Void)? = if visible || missing == nil { missing } else { { buffer.append($0) } }
                 drawFilm(segment: cell.segment, input: cell.input, session: session,

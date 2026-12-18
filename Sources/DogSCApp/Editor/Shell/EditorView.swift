@@ -12,6 +12,24 @@ import UniformTypeIdentifiers
 final class EditorInspectorRoute {
     var explicitTab: InspectorTab?
     var page: EditorSettingsPage?
+    var showsClipCanvas = false
+
+    /// Routing lives with the workspace so hiding the column, including in
+    /// compact windows, does not discard a clip's task or skip a selection.
+    func followSelection(from previous: EditorSelection?, to next: EditorSelection?, in project: RecorderProject) {
+        explicitTab = EditorInspectorRouting.explicitTabAfterSelectionChange(next, current: explicitTab)
+        if case .primarySegment = previous, case let .primarySegment(id) = next {
+            if let page, let segment = project.timeline.recordingSegment(id: id),
+               !EditorClipCanvasTools(segment: segment, project: project).supports(page) {
+                self.page = nil
+            }
+            return
+        }
+        if showsClipCanvas { showsClipCanvas = false }
+        if next == .canvas, page == .opening, explicitTab == .opening { return }
+        let destination = EditorInspectorRouting.page(for: next)
+        if page != destination { page = destination }
+    }
 }
 
 /// The history buttons can change without rebuilding the monitor, inspector
@@ -100,6 +118,12 @@ struct EditorView: View {
     @State var reflowGeneration = 0
     @State var prefersBin = false
     @State var isWindowResizing = false
+    @State private var windowZoom: EditorWindowZoomLayout?
+
+    // The monitor itself retains its dimensions during a double-click.
+    // Leave the selection and overlay hierarchy mounted until it settles.
+    var isResizingMonitor: Bool { isWorkspaceReflowing || (isWindowResizing && windowZoom == nil) }
+
     /// Preview-only canvas shape transition (ratio / orientation changes).
     @State var canvasAspectMorph: EditorCanvasAspectMorph?
     @State var settledStageAspect: EditorStageAspectInput?
@@ -148,8 +172,12 @@ struct EditorView: View {
 
     var body: some View {
         GeometryReader { window in
-            let layout = EditorWorkspaceLayout(size: window.size, screenSize: workspaceScreenSize)
-            let panels = panelLayout(width: window.size.width)
+            // Native window zoom changes the proposed size every display tick.
+            // Keep the expensive contents of each column at one layout until
+            // AppKit finishes. Interactive edge drags still reflow normally.
+            let base = windowZoom?.source ?? window.size
+            let layout = EditorWorkspaceLayout(size: base, screenSize: workspaceScreenSize)
+            let panels = panelLayout(width: base.width)
             let mode = editorStore.monitorMode
             // Docked studio layout: a slim title bar, the stage with its
             // transport HUD, the inspector docked to the right edge, and the
@@ -157,20 +185,26 @@ struct EditorView: View {
             VStack(spacing: 0) {
                 ZStack {
                     if mode.focused { screeningTitle.transition(.opacity) }
-                    else { editorToolbar(layout: layout, width: window.size.width).transition(.opacity) }
+                    else { editorToolbar(layout: layout, width: base.width).transition(.opacity) }
                 }
                 .zIndex(1)
                 Rectangle().fill(mode.focused ? EditorTheme.stage : EditorTheme.hairline).frame(height: 1)
                     .environment(\.colorScheme, mode.focused ? .dark : workspaceColorScheme)
                 GeometryReader { geometry in
+                    let availableHeight = windowZoom?.bodyHeight ?? geometry.size.height
                     let automaticHeight = layout.timelineHeight(
                         preferred: preferredTimelineHeight,
-                        availableHeight: geometry.size.height
+                        availableHeight: availableHeight
                     )
-                    let maximumHeight = max(geometry.size.height - 220, 150)
+                    let maximumHeight = max(availableHeight - 220, 150)
                     let activeTimelineHeight = timelineHeightDraft ?? userTimelineHeight
                     let timelineHeight = activeTimelineHeight > 0
                         ? min(max(CGFloat(activeTimelineHeight), 150), maximumHeight) : automaticHeight
+                    let bottomHeight = mode.focused ? 0 : 1 + timelineHeight
+                    let sideHeight = windowZoom.map { max(1, $0.maximumBodyHeight - bottomHeight) }
+                    let stageSize = windowZoom.map {
+                        $0.stageSize(panels: panels, hidesSides: mode.hidesSides, bottomHeight: bottomHeight)
+                    }
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
                             // Keep one tour anchor while startup sizing or a live
@@ -193,12 +227,13 @@ struct EditorView: View {
                                     .transition(.opacity)
                                 }
                             }
+                            .modifier(EditorZoomColumn(height: sideHeight))
                             .frame(width: panels.leading)
                             .monitorPane(hidden: mode.hidesSides, width: panels.leading)
                             .firstUseTourTarget("editor.library", in: .editor, highlight: .rounded(0))
                             Rectangle().fill(EditorTheme.hairline).frame(width: mode.hidesSides ? 0 : 1)
                             GeometryReader { stage in
-                                editorStage(size: stage.size, layout: layout)
+                                editorStage(size: stageSize ?? stage.size, layout: layout)
                             }
                             .background(EditorTheme.stage)
                             .environment(\.colorScheme, mode.focused ? .dark : workspaceColorScheme)
@@ -235,6 +270,8 @@ struct EditorView: View {
                                     .overlay { if !mode.hidesSides { inspectorResizeHandle } }
                                     .zIndex(2)
                                 editorInspectorColumn(width: panels.trailing)
+                                    .modifier(EditorZoomColumn(height: sideHeight))
+                                    .frame(width: panels.trailing)
                                     .monitorPane(hidden: mode.hidesSides, width: panels.trailing)
                                     .transition(.opacity)
                             }
@@ -256,7 +293,7 @@ struct EditorView: View {
                             .allowsHitTesting(!mode.focused && !isCropping)
                             .firstUseTourTarget("editor.timeline", in: .editor, highlight: .rounded(0))
                     }
-                    .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
         }
@@ -279,10 +316,9 @@ struct EditorView: View {
             isWorkspaceReflowing = false
         }
         .background {
-            EditorSelectionObserver(store: editorStore) { selection in
-                synchronizePrimarySegmentSelection(with: selection)
-                inspectorRoute.explicitTab = EditorInspectorRouting.explicitTabAfterSelectionChange(
-                    selection, current: inspectorRoute.explicitTab)
+            EditorSelectionObserver(store: editorStore, initial: true) { previous, selection in
+                if previous != selection { synchronizePrimarySegmentSelection(with: selection) }
+                inspectorRoute.followSelection(from: previous, to: selection, in: editorStore.previewProject)
             }
         }
         .background {
@@ -305,7 +341,15 @@ struct EditorView: View {
                         playbackController.setPreviewActive(active)
                     },
                     onScreenSizeChanged: { workspaceScreenSize = $0 },
-                    onWindowResizingChanged: { isWindowResizing = $0 }
+                    onWindowResizingChanged: { active in
+                        isWindowResizing = active
+                        if active, let editorWindow,
+                           let target = EditorWindowZoomState.activeTargetFrame(for: editorWindow) {
+                            windowZoom = EditorWindowZoomLayout(source: editorWindow.frame.size, target: target.size)
+                        } else {
+                            windowZoom = nil
+                        }
+                    }
                 )
                 .frame(width: 0, height: 0)
                 .onChange(of: editorStore.revision) { _, _ in refreshUndoAvailability() }
@@ -662,11 +706,12 @@ private struct EditorLiveAudioMixSyncView: View {
 /// Keep selection routing outside the workspace layout's dependency graph.
 struct EditorSelectionObserver: View {
     let store: EditorStore
-    let changed: (EditorSelection?) -> Void
+    var initial = false
+    let changed: (EditorSelection?, EditorSelection?) -> Void
 
     var body: some View {
         Color.clear.frame(width: 0, height: 0)
-            .onChange(of: store.selection) { _, next in changed(next) }
+            .onChange(of: store.selection, initial: initial, changed)
     }
 }
 
@@ -757,5 +802,31 @@ struct EditorMediaSessionSync: View, Equatable {
         } onCancel: {
             worker.cancel()
         }
+    }
+}
+
+/// Keep both columns at least as tall as the larger window. Reveal the
+/// existing rows from the top instead of resizing two scrolling trees.
+private struct EditorZoomColumn: ViewModifier {
+    let height: CGFloat?
+
+    func body(content: Content) -> some View {
+        EditorTheme.panelSurface.overlay(alignment: .topLeading) {
+            content.frame(height: height)
+        }
+        .clipped()
+    }
+}
+
+private struct EditorWindowZoomLayout {
+    let source: CGSize
+    let target: CGSize
+    private var chromeHeight: CGFloat { EditorChromeMetrics.titleBarHeight + 1 }
+    var bodyHeight: CGFloat { max(1, source.height - chromeHeight) }
+    var maximumBodyHeight: CGFloat { max(bodyHeight, target.height - chromeHeight) }
+
+    func stageSize(panels: EditorPanelLayout, hidesSides: Bool, bottomHeight: CGFloat) -> CGSize {
+        let sides = hidesSides ? 0 : panels.leading + panels.trailing + (panels.hasInspector ? 2 : 1)
+        return CGSize(width: max(1, source.width - sides), height: max(1, bodyHeight - bottomHeight))
     }
 }

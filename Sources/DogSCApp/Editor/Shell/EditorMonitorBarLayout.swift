@@ -9,7 +9,8 @@ struct EditorMonitorBarLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let controls = subviews.reduce(CGFloat.zero) { $0 + $1.sizeThatFits(.unspecified).width }
-        return CGSize(width: max(width, controls + 2 * gap), height: height)
+        let available = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? width
+        return CGSize(width: max(available, controls + 2 * gap), height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

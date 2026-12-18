@@ -22,7 +22,7 @@ enum FirstUseTourKind: String, CaseIterable {
             [
                 .init("editor.library", "把素材放进时间线", "从左侧导入素材，双击插入或拖到目标位置。点按当前栏目可以收起面板。", "square.grid.2x2", side: .right),
                 .init("editor.canvasbar", "在监视器里调整构图", "拖动画面里的镜头或图层调整位置。在进度条下方更改全片比例，点裁剪后拖动边角，回车完成。", "play.rectangle"),
-                .init("editor.inspector", "看清正在调整的范围", "右上角会标明当前片段或全片。调整边距和圆角后，点外观菜单可将效果应用到其他片段。", "slider.horizontal.3", side: .left),
+                .init("editor.inspector", "看清正在调整的范围", "选中画面段，切到「画布」调整这一段的背景和边距。画布比例会应用到全片。", "slider.horizontal.3", side: .left),
                 .init("editor.timeline", "安排片段的顺序", "拖动片段重新排序，拖两端修剪。点时间尺定位播放头，空格播放或暂停。", "film", side: .above),
                 .init("editor.cuts", "留下需要的部分", "S 在播放头切开，D 删除选中内容。Q 向前修剪，W 向后修剪。按 ⌘Z 撤销。", "scissors", side: .above),
                 .init(ExportPreferencesIntroduction.target, "提前准备导出", "在这里设置画质和编码，查看预渲染进度。可存为新项目的默认值，也可直接导出。", "bolt.circle"),

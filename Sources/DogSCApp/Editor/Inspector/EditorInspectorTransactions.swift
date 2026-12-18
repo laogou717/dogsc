@@ -213,7 +213,9 @@ func updateEditorContinuousInteraction(
 /// Repositioning (not replacing) keeps an active text draft alive.
 enum EditorPropertyRowMetrics {
     /// EDT-079 (界面细则): one line — name, track, number.
-    static let labelWidth: CGFloat = 64
+    static var labelWidth: CGFloat {
+        AppLocalization.shared.locale.language.languageCode?.identifier == "en" ? 88 : 64
+    }
     static let valueWidth: CGFloat = 52
     static let gap: CGFloat = 10
     static let height: CGFloat = 30
@@ -225,6 +227,10 @@ enum EditorPropertyRowMetrics {
 /// the middle, and the editable number at the right (52). The thumb travels
 /// inside the track, so nothing reaches the panel's edge.
 struct EditorSliderRowLayout: Layout {
+    // Resolve in the parent's body so a language switch also relays out
+    // existing slider rows without rebuilding the inspector.
+    private let preferredLabelWidth = EditorPropertyRowMetrics.labelWidth
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         CGSize(width: proposal.width ?? 320, height: EditorPropertyRowMetrics.height)
     }
@@ -232,16 +238,17 @@ struct EditorSliderRowLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard subviews.count == 3 else { return }
         let m = EditorPropertyRowMetrics.self
+        let labelWidth = min(preferredLabelWidth, max(0, bounds.width - m.valueWidth - m.gap * 2 - 40))
         subviews[0].place(
             at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
-            proposal: ProposedViewSize(width: m.labelWidth, height: m.height)
+            proposal: ProposedViewSize(width: labelWidth, height: m.height)
         )
         subviews[1].place(
             at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
             proposal: ProposedViewSize(width: m.valueWidth, height: m.headHeight)
         )
-        let trackX = bounds.minX + m.labelWidth + m.gap
-        let trackWidth = max(bounds.width - m.labelWidth - m.valueWidth - m.gap * 2, 40)
+        let trackX = bounds.minX + labelWidth + m.gap
+        let trackWidth = max(bounds.width - labelWidth - m.valueWidth - m.gap * 2, 40)
         subviews[2].place(
             at: CGPoint(x: trackX, y: bounds.midY), anchor: .leading,
             proposal: ProposedViewSize(width: trackWidth, height: m.height)

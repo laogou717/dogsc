@@ -79,6 +79,7 @@ enum EditorSymbolCatalog {
         case "person", "person.fill": .person
         case "link.badge.plus": .link
         case "arrow.up.left": .arrowUpLeft
+        case "arrow.up.right": .arrowUpRight
         case "arrow.down.right": .arrowDownRight
         case "delete.left": .deleteLeft
         case "delete.right": .deleteRight

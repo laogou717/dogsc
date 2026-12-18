@@ -2,7 +2,7 @@ import RecorderCore
 import SwiftUI
 
 extension EditorInspectorView {
-    func pictureColorSection(scope: String?) -> some View {
+    var pictureColorSection: some View {
         let value = canvasBinding(\.pictureColor, actionName: "调整画面色彩")
         let look = Binding<PictureColor.Look>(
             get: { value.wrappedValue.look },
@@ -11,7 +11,7 @@ extension EditorInspectorView {
                 value.wrappedValue.look = next
             }
         )
-        return EditorInspectorSection("画面色彩", icon: .halfCircle, detail: scope) {
+        return EditorInspectorSection("画面色彩", icon: .halfCircle) {
             EditorSegmentedControl(
                 options: PictureColor.Look.allCases,
                 title: { choice in

@@ -132,7 +132,7 @@ final class SharedRenderedPreviewNSView: NSView {
     private var windowResizeObservers: [NSObjectProtocol] = []
     private var isWindowLiveResizingOrZooming: Bool {
         guard let window else { return false }
-        return window.inLiveResize || EditorWindowZoomState.isAnimating(window)
+        return window.inLiveResize
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -150,8 +150,7 @@ final class SharedRenderedPreviewNSView: NSView {
         if let window {
             MotionElementEditor.onLiveDragChange = { [weak self] in self?.renderCurrentFrame() }
             let center = NotificationCenter.default
-            for name in [NSWindow.didEndLiveResizeNotification, .dogscEditorWindowDidResize,
-                         NSWindow.didChangeScreenNotification] {
+            for name in [NSWindow.didEndLiveResizeNotification, NSWindow.didChangeScreenNotification] {
                 windowResizeObservers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.renderCurrentFrame() }
                 })

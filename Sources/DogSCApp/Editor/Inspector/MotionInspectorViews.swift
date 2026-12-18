@@ -59,7 +59,7 @@ struct MotionInspectorScopeHeader: View {
 
 // MARK: - Screen motion
 
-struct ScreenMotionTargetInspector<ModeSelector: View>: View {
+struct ScreenMotionTargetInspector: View {
     @State private var referenceFrame: NSImage?
     let editorStore: EditorStore
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
@@ -69,7 +69,6 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
     let hasPointerEvents: Bool
     let clipID: UUID
     let onError: (String) -> Void
-    @ViewBuilder let motionTypeSelector: () -> ModeSelector
 
     init(
         editorStore: EditorStore,
@@ -78,8 +77,7 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
         sourcePixelSize: CGSize,
         hasPointerEvents: Bool,
         clipID: UUID,
-        onError: @escaping (String) -> Void,
-        @ViewBuilder motionTypeSelector: @escaping () -> ModeSelector
+        onError: @escaping (String) -> Void
     ) {
         self.editorStore = editorStore
         _timelinePreview = ObservedObject(wrappedValue: editorStore.timelinePreview)
@@ -89,7 +87,6 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
         self.hasPointerEvents = hasPointerEvents
         self.clipID = clipID
         self.onError = onError
-        self.motionTypeSelector = motionTypeSelector
     }
 
     private var clip: ScreenMotionClip? {
@@ -200,8 +197,6 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
                         .disabled(!hasPointerEvents)
                         .help(appLocalized("开启后，3D 倾斜角度会随鼠标焦点轻微摆动"))
                 }
-
-                motionTypeSelector()
 
                 EditorInspectorSection("构图", icon: .grid) {
                     MotionValueSlider(

@@ -52,6 +52,7 @@ final class NativeTimelineDocument: NSView {
     var lettering: TimelineDrawingView.Lettering?
     private var projection: TimelineScaleProjection?
     private var settleTask: Task<Void, Never>?
+    private var resizingWindow: (zoom: CGFloat, leadingFraction: CGFloat)?
     private var commit: ((CGFloat, ClosedRange<CGFloat>) -> Void)?
     var isProjecting: Bool { projection != nil }
     var mediaWidth: CGFloat { target?.width ?? max(1, bounds.width - 2 * mediaInset) }
@@ -68,6 +69,7 @@ final class NativeTimelineDocument: NSView {
     required init?(coder: NSCoder) { nil }
 
     func startProjection(scene: @autoclosure () -> TimelineScaleScene,
+                         windowZoom: CGFloat? = nil,
                          commit: @escaping (CGFloat, ClosedRange<CGFloat>) -> Void) {
         if projection == nil {
             let view = TimelineScaleProjection(scene: scene())
@@ -77,9 +79,31 @@ final class NativeTimelineDocument: NSView {
             self.commit = commit
         }
         settleTask?.cancel()
+        if let windowZoom {
+            let offset = projectedOffset ?? enclosingScrollView?.documentVisibleRect.minX ?? 0
+            resizingWindow = (windowZoom, offset / max(1, mediaWidth))
+            updateWindowViewport()
+            return
+        }
         settleTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(115)) } catch { return }
             self?.endProjection()
+        }
+    }
+
+    /// The controller keeps the same time scale while the window changes
+    /// width. Use the actual clip bounds, including the first frame that is
+    /// wider than the old document. Do not stretch text or waveform height.
+    func updateWindowViewport() {
+        guard let resizingWindow, let clip = enclosingScrollView?.contentView else { return }
+        let width = TimelineAxis.mediaWidth(clip.bounds.width) * resizingWindow.zoom
+        let offset = min(max(0, width * resizingWindow.leadingFraction),
+                         max(0, TimelineAxis.documentWidth(width) - clip.bounds.width))
+        if target?.width != width || target?.offset != offset {
+            if frame.width < clip.bounds.width {
+                setFrameSize(CGSize(width: clip.bounds.width, height: frame.height))
+            }
+            setViewport(width: width, offset: offset)
         }
     }
 
@@ -105,6 +129,9 @@ final class NativeTimelineDocument: NSView {
     private func install(width: CGFloat, offset: CGFloat) {
         let size = CGSize(width: width + 2 * mediaInset, height: bounds.height)
         if frame.size != size { setFrameSize(size) }
+        // A widening window can reach this size before the projection
+        // commits. The hosted hit regions still have the original width.
+        if host.frame != bounds { host.frame = bounds }
         guard let scroll = enclosingScrollView else { return }
         let clip = scroll.contentView
         clip.scroll(to: NSPoint(x: offset, y: clip.bounds.minY))
@@ -120,6 +147,7 @@ final class NativeTimelineDocument: NSView {
         settleTask?.cancel()
         settleTask = nil
         self.projection = nil
+        resizingWindow = nil
         if !discard, let destination {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
@@ -155,6 +183,11 @@ final class NativeTimelineDocument: NSView {
 }
 
 private final class TimelineViewportScrollView: NSScrollView {
+    override func layout() {
+        super.layout()
+        (documentView as? NativeTimelineDocument)?.updateWindowViewport()
+    }
+
     override func scrollWheel(with event: NSEvent) {
         // A wheel event that reaches AppKit is a pan, not a zoom.
         (documentView as? NativeTimelineDocument)?.endProjection()
@@ -171,6 +204,8 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     private var documentWidth: CGFloat { TimelineAxis.documentWidth(mediaContentWidth) }
     let duration: TimeInterval
     let documentHeight: CGFloat
+    typealias ZoomHandler = @MainActor (NSEvent, NSScrollView) -> NSEvent?
+    let onZoomEvent: ZoomHandler
     let onResolve: (NSScrollView?) -> Void
     private let contentBuilder: () -> Content
     @Environment(\.colorScheme) private var colorScheme
@@ -189,6 +224,7 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
         mediaContentWidth: @autoclosure @escaping () -> CGFloat,
         duration: TimeInterval,
         documentHeight: CGFloat,
+        onZoomEvent: @escaping ZoomHandler,
         onResolve: @escaping (NSScrollView?) -> Void,
         content: @autoclosure @escaping () -> Content
     ) {
@@ -196,6 +232,7 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
         resolveMediaWidth = mediaContentWidth
         self.duration = duration
         self.documentHeight = documentHeight
+        self.onZoomEvent = onZoomEvent
         self.onResolve = onResolve
         self.contentBuilder = content
     }
@@ -216,11 +253,26 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
             playbackController.addNativeTimelineObserver(self)
         }
 
-        func resolve(_ scrollView: NSScrollView?) {
+        // An onAppear monitor captures the first panel height forever. Keep
+        // one monitor per viewport, but refresh its handler on every update
+        // (including a resize while the document is not being laid out).
+        private var monitor: Any?
+        var onZoomEvent: ZoomHandler?
+
+        func resolve(_ scrollView: NSScrollView) {
             resolvedScrollView = scrollView
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { [weak self] event in
+                guard let self, let scroll = self.resolvedScrollView,
+                      let window = scroll.window, event.window === window,
+                      let handle = self.onZoomEvent else { return event }
+                return handle(event, scroll)
+            }
         }
 
         func invalidate() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            onZoomEvent = nil
             playbackController?.removeNativeTimelineObserver(self)
             playbackController = nil
             resolvedScrollView = nil
@@ -270,6 +322,7 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
         scroll.documentView = NativeTimelineDocument(host: document,
             size: CGSize(width: max(documentWidth, 1), height: max(documentHeight, 1)),
             mediaInset: TimelineAxis.inset)
+        context.coordinator.onZoomEvent = onZoomEvent
         context.coordinator.mediaContentWidth = mediaContentWidth
         context.coordinator.duration = duration
         context.coordinator.configure(playbackController: playbackController)
@@ -279,16 +332,11 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.onZoomEvent = onZoomEvent
         context.coordinator.mediaContentWidth = mediaContentWidth
         context.coordinator.duration = duration
         context.coordinator.configure(playbackController: playbackController)
-        if let window = scroll.window,
-           window.inLiveResize || EditorWindowZoomState.isAnimating(window) {
-            // Keep the existing timeline document live while the NSScrollView
-            // viewport resizes smoothly at 0 ms; do not evaluate `content()`
-            // until the resize finishes.
-            return
-        }
+        if scroll.window?.inLiveResize == true { return }
         guard let document = scroll.documentView as? NativeTimelineDocument,
               !document.isProjecting,
               let host = document.host as? NSHostingView<NativeTimelineHostedContent<Content>> else { return }
@@ -320,34 +368,26 @@ private struct NativeTimelineHostedContent<Content: View>: View {
 /// the live viewport (including zoom). A cancelled SwiftUI drag in another
 /// view must not consume the next press or the playhead's mouse-up.
 struct NativeTimelineRulerInput: NSViewRepresentable {
-    var doubleClick: ((CGPoint) -> Void)? = nil
-    let onPointer: (NSEvent.EventType, CGPoint) -> Void
+    let onPointer: (NSEvent, CGPoint) -> Void
 
     func makeNSView(context: Context) -> InputView { InputView() }
 
     func updateNSView(_ view: InputView, context: Context) {
-        view.doubleClick = context.environment.isEnabled ? doubleClick : nil
         view.onPointer = context.environment.isEnabled ? onPointer : nil
     }
 
     final class InputView: NSView {
-        var doubleClick: ((CGPoint) -> Void)?
-        var onPointer: ((NSEvent.EventType, CGPoint) -> Void)?
+        var onPointer: ((NSEvent, CGPoint) -> Void)?
         override var isFlipped: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func mouseDown(with event: NSEvent) {
-            if event.clickCount == 2, event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty,
-               let doubleClick {
-                doubleClick(convert(event.locationInWindow, from: nil))
-                return
-            }
-            forward(event)
-        }
+        // Always deliver the second press. Until mouse-up it may become a
+        // scrub, even if AppKit already counts it as part of a double-click.
+        override func mouseDown(with event: NSEvent) { forward(event) }
         override func mouseDragged(with event: NSEvent) { forward(event) }
         override func mouseUp(with event: NSEvent) { forward(event) }
 
         private func forward(_ event: NSEvent) {
-            onPointer?(event.type, convert(event.locationInWindow, from: nil))
+            onPointer?(event, convert(event.locationInWindow, from: nil))
         }
     }
 }

@@ -434,6 +434,7 @@ extension EditorView {
             selectedInspector: selectedInspectorBinding,
             isCameraSyncEditing: $isCameraSyncEditing,
             settingsPage: $route.page,
+            showsClipCanvas: $route.showsClipCanvas,
             visibleTimelineTracks: timelineTrackVisibilityBinding,
             isCropping: cropPresentation.inspectorMode == .cropInspector,
             cropDraft: cropDraftBinding,

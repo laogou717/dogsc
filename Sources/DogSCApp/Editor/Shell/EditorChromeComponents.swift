@@ -45,10 +45,21 @@ enum EditorInspectorRouting {
         }
     }
 
-    /// A primary clip is often selected only to move the editing cursor to the
-    /// next piece of content. Keep the inspector task the user explicitly chose
-    /// (audio, cursor, camera, motion or opening) instead of treating
-    /// every primary-clip click as a request to open the frame inspector.
+    /// Resolve the page before revealing a hidden column. A clip has its own
+    /// inspector. Selecting a track opens the controls for creating clips.
+    static func page(for selection: EditorSelection?) -> EditorSettingsPage? {
+        switch selection {
+        case .screen: .layout
+        case .camera: .camera
+        case .cursor: .cursor
+        case .audio: .sound
+        case .zoomTrack, .screenMotionTrack: .motion
+        default: nil
+        }
+    }
+
+    /// A primary clip starts in its own overview. Pushed pages on that clip
+    /// use the page's tab without changing the clip selection.
     static func explicitTabAfterSelectionChange(
         _ selection: EditorSelection?,
         current: InspectorTab?
@@ -176,8 +187,12 @@ enum EditorCanvasBarMetrics {
         !focused && width < 940
     }
 
+    static func controlsHeight(stacked: Bool) -> CGFloat {
+        height + (stacked ? tools + gap : 0)
+    }
+
     static func footerHeight(stacked: Bool) -> CGFloat {
-        progressHitHeight + height + gap * 2 + (stacked ? tools + gap : 0)
+        progressHitHeight + gap * 2 + controlsHeight(stacked: stacked)
     }
 }
 

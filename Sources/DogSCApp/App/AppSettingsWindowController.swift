@@ -14,7 +14,7 @@ final class AppSettingsWindowController {
     /// the window or restarts the layout of a page already in motion.
     static func contentSize(preferred: NSSize, available: NSSize) -> NSSize {
         func fitted(_ value: CGFloat, _ minimum: CGFloat, _ limit: CGFloat) -> CGFloat {
-            min(value, max(minimum, limit - 48), limit)
+            min(max(value, minimum), max(minimum, limit - 48), limit)
         }
         return NSSize(width: fitted(preferred.width, minimumSize.width, available.width),
                       height: fitted(preferred.height, minimumSize.height, available.height))
@@ -98,12 +98,15 @@ final class AppSettingsWindowController {
         }
     }
 
-    func show(section: AppSettingsSection? = nil) {
+    func show(section: AppSettingsSection? = nil, relativeTo source: NSWindow? = nil) {
         if let section { navigation.selectedSection = section }
-        let screen = NSApp.keyWindow?.screen ?? NSScreen.main
+        // A click that activates the editor can arrive before AppKit has
+        // moved its key window to the editor's display.
+        let screen = source?.screen ?? NSApp.keyWindow?.screen ?? NSScreen.main
         let controller = controller ?? makeController()
         let isOpening = controller.window?.isVisible != true
-        if let window = controller.window, !window.isVisible, let screen {
+        if let window = controller.window, let screen,
+           isOpening || window.screen !== screen || !screen.visibleFrame.intersects(window.frame) {
             let bounds = screen.visibleFrame
             let size = Self.contentSize(preferred: window.frame.size, available: bounds.size)
             window.contentMinSize = NSSize(width: min(size.width, Self.minimumSize.width),
@@ -129,7 +132,7 @@ final class AppSettingsWindowController {
         controller?.window?.orderOut(nil)
     }
 
-    private func makeController() -> NSWindowController {
+    func makeController() -> NSWindowController {
         let applicationName = AppIdentity.displayName
         let window = EscapeDismissibleWindow(
             contentRect: NSRect(origin: .zero, size: Self.preferredSize),
@@ -158,8 +161,15 @@ final class AppSettingsWindowController {
         window.level = .normal
         window.hidesOnDeactivate = true
         window.contentMinSize = Self.minimumSize
-        window.collectionBehavior = [.fullScreenNone]
+        // Allow the preferences to appear in the editor’s Space, including a
+        // full-screen editor, without making the settings window full-screen.
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.standardWindowButton(.zoomButton)?.isEnabled = false
+        // Attaching a geometry-driven NSHostingController may replace the
+        // original content rect with its 1 pt fitting size. Give the window
+        // its own initial size *after* attachment. Subsequent opens preserve
+        // the last user size and fit it to the active display in show().
+        window.setContentSize(Self.preferredSize)
         window.center()
         return NSWindowController(window: window)
     }

@@ -11,6 +11,23 @@ enum EditorTimelineClipGeometry {
         frame.insetBy(dx: min(halfGap, max(0, (frame.width - 1) / 2)), dy: 0)
     }
 
+    // The sampling pitch depends on the film height. Snap once, before
+    // computing tile counts, so a fractional point cannot add or lose a tile.
+    static func filmHeight(_ rowHeight: CGFloat, hasWaveform: Bool, scale: CGFloat) -> CGFloat {
+        let content = max(1, rowHeight - contentInset * 2)
+        let film = hasWaveform ? content * (1 - waveformBandFraction) : content
+        return max(1, (film * scale).rounded() / scale)
+    }
+
+    // Snap the same two edges in the live layers and the resting canvas.
+    // Rounding widths individually leaves a hairline at fractional zooms.
+    static func filmTile(x: CGFloat, y: CGFloat = 0, width: CGFloat, height: CGFloat, scale: CGFloat) -> CGRect {
+        let left = (x * scale).rounded()
+        let right = ((x + width) * scale).rounded()
+        return CGRect(x: left / scale, y: (y * scale).rounded() / scale,
+                      width: max(1, right - left) / scale, height: max(1, (height * scale).rounded()) / scale)
+    }
+
     /// Local coordinates of the part of a clip that can receive pointer input.
     /// A long clip can be tens of thousands of points wide when zoomed in;
     /// its visual frame must not also become one enormous gesture surface.

@@ -1849,7 +1849,11 @@ struct TimelineAudioClipWaveform: View, Equatable {
 }
 /// Each audio file is decoded once for the timeline, however often its clip
 /// views are rebuilt (scrolling, zooming, re-rendering).
-actor TimelineAudioWaveformCache {
+/// Keep the small index on the UI actor. AppKit can run an entire window
+/// zoom synchronously before a queued read of the cache would get a turn.
+/// File access and analysis stay on a background task.
+@MainActor
+final class TimelineAudioWaveformCache {
     static let shared = TimelineAudioWaveformCache()
     private var entries: [EditorMediaFileVersion: EditorTimelineWaveformData] = [:]
     private var loading: [EditorMediaFileVersion: Task<EditorTimelineWaveformData?, Never>] = [:]
@@ -1863,7 +1867,7 @@ actor TimelineAudioWaveformCache {
         let key = input.version
         if let cached = entries[key] { return cached }
         if let task = loading[key] { return await task.value }
-        let task = Task(priority: .utility) { () -> EditorTimelineWaveformData? in
+        let task = Task.detached(priority: .utility) { () -> EditorTimelineWaveformData? in
             guard let audio = try? await MediaAnalyzer.waveformWithRange(input.url, sampleCount: 1200),
                   !audio.samples.isEmpty, EditorMediaFileVersion(url: input.url) == key else { return nil }
             return EditorTimelineWaveformData(version: key, sourceRange: audio.range, samples: audio.samples)

@@ -21,7 +21,7 @@ struct AppLineIcon: View {
         case contract, wideMonitor, narrowMonitor
         case pin, speed, drop, halfCircle, bookmark, swap, speakerOff, cameraOff
         case search, noSymbol, chevronLeft, chevronUp, noFrame, portrait, arrowRight
-        case arrowUpLeft, arrowDownRight, deleteLeft, deleteRight, list, presets
+        case arrowUpLeft, arrowUpRight, arrowDownRight, deleteLeft, deleteRight, list, presets
         // EDT-078 additions.
         case ellipsis, sidebar, sidebarRight, star, starFilled, export, wand, clear, text, image
         case shape, line, subtitle, select, spotlight, duplicate, radius, rotate, note, stack, eyedropper, keyboard, editorLayout, lens, overlayStack, regionBlur, freezeFrame
@@ -34,6 +34,15 @@ struct AppLineIcon: View {
     /// display icons keep their proportion.
     static func strokeWidth(for size: CGFloat) -> CGFloat {
         size >= 28 ? size * 1.5 / 20 : min(max(size * 1.5 / 20, 1.25), 1.6)
+    }
+
+    private var lineWidth: CGFloat {
+        switch kind {
+        case .moon, .sun: size * 1.76 / 20
+        case .arrowUpRight: size * 2 / 20
+        case .sliders, .settings: size * 1.65 / 20
+        default: Self.strokeWidth(for: size)
+        }
     }
 
     private var isSolid: Bool {
@@ -54,7 +63,7 @@ struct AppLineIcon: View {
                 Drawing(kind: kind, layer: .face).fill(.foreground.opacity(0.18))
                 Drawing(kind: kind, layer: .accent).fill()
                 Drawing(kind: kind, layer: .outline)
-                    .stroke(style: StrokeStyle(lineWidth: kind == .moon || kind == .sun ? size * 1.76 / 20 : Self.strokeWidth(for: size), lineCap: .round, lineJoin: .round))
+                    .stroke(style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
             }
         }
         .frame(width: size, height: size)
@@ -230,6 +239,9 @@ struct AppLineIcon: View {
             case .arrowLeft: line([(16, 10), (4, 10)]); line([(8.5, 5.5), (4, 10), (8.5, 14.5)])
             case .arrowRight: line([(4, 10), (16, 10)]); line([(11.5, 5.5), (16, 10), (11.5, 14.5)])
             case .arrowUpLeft: line([(15, 15), (5, 5)]); line([(5, 11), (5, 5), (11, 5)])
+            case .arrowUpRight:
+                line([(4, 16), (15.9, 4.1)])
+                line([(5.7, 4.1), (15.9, 4.1), (15.9, 14.3)])
             case .arrowDownRight: line([(5, 5), (15, 15)]); line([(15, 9), (15, 15), (9, 15)])
             case .sidebar, .sidebarRight:
                 let x: CGFloat = kind == .sidebar ? 6.85 : 13.15
@@ -244,10 +256,10 @@ struct AppLineIcon: View {
 
             // MARK: App and settings
             case .settings, .sliders:
-                for (x, y): (CGFloat, CGFloat) in [(7, 4.1), (13, 10), (7, 15.9)] {
-                    line([(1.65, y), (x - 2.2, y)])
-                    line([(x + 2.2, y), (18.35, y)])
-                    circle(x, y, 2.05)
+                for (x, y): (CGFloat, CGFloat) in [(6.5, 3.8), (13.5, 10), (6.5, 16.2)] {
+                    line([(1.65, y), (x - 2.25, y)])
+                    line([(x + 2.25, y), (18.35, y)])
+                    circle(x, y, 2.1)
                 }
             case .shield:
                 p.move(to: pt(10, 3)); p.addLine(to: pt(16, 5.5)); p.addLine(to: pt(16, 10))
@@ -652,8 +664,6 @@ struct AppLineIcon: View {
                 if face { poly([(11, 5), (15, 9), (8, 16), (4, 16), (4, 12)]) }
             case .pencil:
                 if face { poly([(12.5, 4.5), (15.5, 7.5), (8, 15), (5, 15), (5, 12)]) }
-            case .settings, .sliders:
-                if face { circle(7, 4.1, 2.05); circle(13, 10, 2.05); circle(7, 15.9, 2.05) }
             case .portrait:
                 if face { box(6, 3, 8, 14) }
             case .shapeRounded:

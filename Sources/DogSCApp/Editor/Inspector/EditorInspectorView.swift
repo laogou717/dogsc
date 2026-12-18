@@ -33,6 +33,7 @@ private enum EditorInspectorSelectionKind: Hashable {
 
 private enum EditorInspectorScrollContext: Hashable {
     case overview
+    case clipCanvas
     case crop
     case selection(EditorInspectorSelectionKind)
     case tab(InspectorTab)
@@ -67,7 +68,13 @@ struct EditorInspectorView: View, Equatable {
     @State var isNamingLayoutPreset = false
     @State var layoutPresetName = ""
     @State var isCameraMaskFramingExpanded = false
-    @State var motionInspectorMode = EditorMotionInspectorMode.zoom
+    private var motionInspectorMode: EditorMotionInspectorMode {
+        switch editorStore.selection {
+        case .screenMotionTrack, .screenMotion: .screen3D
+        default: .zoom
+        }
+    }
+    @Binding private var showsClipCanvas: Bool
     /// Restoring a settings page and opening it interactively must resolve
     /// the same controls, including on a fresh inspector instance.
     var selectedFrameInspectorTab: FrameInspectorTab {
@@ -91,6 +98,7 @@ struct EditorInspectorView: View, Equatable {
                 && lhs.selectedInspector == rhs.selectedInspector
                 && lhs.isCameraSyncEditing == rhs.isCameraSyncEditing
                 && lhs.settingsPage == rhs.settingsPage
+                && lhs.showsClipCanvas == rhs.showsClipCanvas
                 && lhs.visibleTimelineTracks == rhs.visibleTimelineTracks
                 && lhs.isCropping == rhs.isCropping
                 && lhs.cropDraft == rhs.cropDraft
@@ -108,6 +116,7 @@ struct EditorInspectorView: View, Equatable {
         selectedInspector: Binding<InspectorTab>,
         isCameraSyncEditing: Binding<Bool>,
         settingsPage: Binding<EditorSettingsPage?>,
+        showsClipCanvas: Binding<Bool> = .constant(false),
         visibleTimelineTracks: Binding<EditorTimelineTrackVisibility>,
         isCropping: Bool,
         cropDraft: Binding<NormalizedCrop>,
@@ -128,6 +137,7 @@ struct EditorInspectorView: View, Equatable {
         _selectedInspector = selectedInspector
         _isCameraSyncEditing = isCameraSyncEditing
         _settingsPage = settingsPage
+        _showsClipCanvas = showsClipCanvas
         _visibleTimelineTracks = visibleTimelineTracks
         self.isCropping = isCropping
         _cropDraft = cropDraft
@@ -236,7 +246,7 @@ struct EditorInspectorView: View, Equatable {
         }
         guard let candidate,
               editorStore.previewProject.timeline.recordingSegment(id: candidate)?.crop != nil else { return nil }
-        if stackLevel == .settings, let page = settingsPage, page == .sound || page == .opening { return nil }
+        if stackLevel == .settings, let page = settingsPage, page == .sound || page == .opening || page == .motion { return nil }
         if stackLevel == .object, selectedInspector == .audio || selectedInspector == .opening { return nil }
         return candidate
     }
@@ -249,7 +259,7 @@ struct EditorInspectorView: View, Equatable {
         case .overview:
             return id
         case .settings:
-            guard let page = settingsPage, page != .sound, page != .opening else { return nil }
+            guard let page = settingsPage, page != .sound, page != .opening, page != .motion else { return nil }
             return id
         case .object:
             guard case .primarySegment = editorStore.selection else { return nil }
@@ -286,35 +296,8 @@ struct EditorInspectorView: View, Equatable {
                 editorStore.sceneEditingSegmentID = sceneEditingCandidateID
             }
         }
-        .onChange(of: editorStore.selection) { previous, selection in
-            // Selecting a whole-video object on the canvas or timeline (the
-            // camera bubble, the zoom track…) opens its settings page.
-            let page: EditorSettingsPage? = switch selection {
-            case .screen: .layout
-            case .camera: .camera
-            case .cursor: .cursor
-            case .audio: .sound
-            case .zoomTrack, .screenMotionTrack: .motion
-            default: nil
-            }
-            if let page, settingsPage != page {
-                rowLocations.tapped = nil
-                settingsPage = page
-            }
-            // Entering a clip shows what that clip has, not whichever page the
-            // programme was left on. Hopping between clips keeps the page, so
-            // tuning the same setting clip by clip stays one click each.
-            if case .primarySegment = selection, settingsPage != nil {
-                if case .primarySegment = previous {} else { settingsPage = nil }
-            }
-            switch selection {
-            case .screenMotionTrack, .screenMotion:
-                motionInspectorMode = .screen3D
-            case .zoom, .zoomTrack:
-                motionInspectorMode = .zoom
-            default:
-                break
-            }
+        .onChange(of: editorStore.selection) { _, _ in
+            rowLocations.tapped = nil
         }
     }
 
@@ -354,8 +337,8 @@ struct EditorInspectorView: View, Equatable {
         switch editorStore.selection {
         case .canvas, .screen, nil, .cursor, .camera, .audio, .zoomTrack, .screenMotionTrack:
             return settingsPage == nil ? .overview : .settings
-        // A clip is a scope, not a leaf: its own page lists the same settings
-        // rows, and opening one pushes that page scoped to this clip.
+        // Switching between clip and canvas keeps the selected occurrence.
+        // A pushed detail returns to the same pane and scroll position.
         case .primarySegment:
             return settingsPage == nil ? .object : .settings
         default:
@@ -389,6 +372,12 @@ struct EditorInspectorView: View, Equatable {
 
     private var returnsToSegment: Bool { navigationSegmentID != nil }
 
+    private var offersClipPanes: Bool {
+        stackLevel == .object && returnsToSegment && MotionElementEditor.shared.selected.isEmpty
+    }
+
+    private var presentsClipCanvas: Bool { offersClipPanes && showsClipCanvas }
+
     /// Previewing the destination of a gesture must not write to the editor.
     /// The interactive surface keeps the real bindings, including undo and
     /// scope. Only an inactive surface needs a projected navigation state.
@@ -410,15 +399,16 @@ struct EditorInspectorView: View, Equatable {
             GeometryReader { viewport in
                 AppKeyboardFocusScrollView(savedPosition: scrollPositions.position(for: inspectorScrollContext)) {
                     VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
-                        if stackLevel != .overview {
-                            if let id = sceneScopeContextSegmentID { sceneScopeContext(id) }
-                            else if let id = segmentCropScopeID { segmentCropScopeNote(id) }
-                        }
-                        if stackLevel == .overview {
-                            canvasOverview(roomy: viewport.size.height >= 470)
+                        if stackLevel == .overview || presentsClipCanvas {
+                            canvasOverview
+                                .id(inspectorScrollContext)
                         } else if isGroupSelection {
                             EditorGroupInspector(editorStore: editorStore, items: editorStore.groupSelection)
                         } else {
+                            if stackLevel == .settings {
+                                if let id = sceneScopeContextSegmentID { sceneScopeContext(id) }
+                                else if let id = segmentCropScopeID { segmentCropScopeNote(id) }
+                            }
                             inspectorContent
                                 .id(inspectorScrollContext)
                         }
@@ -442,48 +432,90 @@ struct EditorInspectorView: View, Equatable {
         }
     }
 
-    private func canvasOverview(roomy: Bool) -> some View {
-        let rows = overviewRows
-        let currentID = sceneScopeContextSegmentID
-        let localScope = currentID != nil ? sceneScopeLabel ?? appLocalized("当前片段") : nil
-        func links(_ pages: [EditorSettingsPage]) -> some View {
-            EditorSettingsOverview(rows: rows, locations: rowLocations,
-                                   pages: pages, roomy: roomy, open: openSettingsPage)
-        }
+    /// Programme aspect is shared by every cut. Below it a single scope
+    /// row covers framing, colour and whichever recorded layers exist.
+    private var canvasOverview: some View {
+        let id = sceneScopeContextSegmentID
+        let project = editorStore.previewProject
+        let tools = id.flatMap { project.timeline.recordingSegment(id: $0) }
+            .map { EditorClipCanvasTools(segment: $0, project: project) }
+        let hasPointer = tools?.hasPointer ?? projectHasPointerEvents
+        let hasCamera = tools?.hasCamera ?? projectHasCameraVideo
+        let framed = tools?.hasFrame ?? true
         return VStack(alignment: .leading, spacing: 0) {
-            EditorInspectorSection("画布比例", icon: .aspect, detail: appLocalized("全片")) {
-                ProgrammeAspectStrip(ratio: editorStore.project.canvas.aspectRatio,
-                                     custom: editorStore.project.canvas.customAspectRatio) { ratio, custom in
-                    performEditorCommand { try editorStore.changeProgrammeAspect(ratio, custom: custom) }
+            programmeFraming
+            if let id {
+                sceneScopeContext(id, label: presentsClipCanvas ? nil : sceneScopeLabel)
+                    .padding(.top, 5)
+            } else if let id = segmentCropScopeID {
+                segmentCropScopeNote(id)
+            }
+            EditorInspectorSection(framed ? "背景与边距" : "显示方式", icon: .overlayStack) {
+                if tools?.offersFrameChoice == true, let id {
+                    EditorSegmentedControl(
+                        options: [false, true],
+                        title: { $0 ? "套用画面样式" : "全屏" },
+                        optionHelp: { $0 ? "和录屏一样显示在背景上，带边距、圆角和阴影。"
+                                         : "铺满整个画面，不带背景和边框，适合开场、标题和黑场。" },
+                        selection: Binding(
+                            get: { insertedUsesFrameStyle(id) },
+                            set: { editorStore.setInsertedSegmentUsesFrameStyle(id, $0) }
+                        )
+                    )
                 }
-                HStack(spacing: 10) {
-                    EditorToggle(isOn: $showsCompositionGrid, title: "构图参考线")
-                        .help(appLocalized("构图参考线，仅预览"))
-                    Rectangle().fill(EditorTheme.hairline).frame(width: 1, height: 15)
-                    Button(action: startCrop) {
-                        AppLineIcon(kind: .crop, size: 16)
-                            .foregroundStyle(EditorTheme.bodyText)
-                            .frame(width: 26, height: 26)
-                            .contentShape(Rectangle())
+                if framed {
+                    CanvasBackgroundWell(source: editorStore.sceneEditingPreviewProject.canvas.backgroundSource,
+                                         locations: rowLocations, open: openSettingsPage)
+                    screenSurfaceSliders
+                }
+                CanvasFrameTools(canvas: screenAppearanceCanvas, showsFrame: framed,
+                                 locations: rowLocations, open: openSettingsPage)
+            }
+            pictureColorSection
+            if hasPointer || hasCamera {
+                VStack(spacing: 1) {
+                    if hasPointer { detailRow(.cursor, value: cursorSummary) }
+                    if hasCamera { detailRow(.camera, value: cameraSummary) }
+                }
+                .padding(.vertical, 6)
+                .overlay(alignment: .bottom) { Rectangle().fill(EditorTheme.hairline).frame(height: 1) }
+            }
+            if !presentsClipCanvas {
+                EditorInspectorSection("全片", icon: .film) {
+                    VStack(spacing: 1) {
+                        if projectHasSystemAudio || projectHasMicrophoneAudio {
+                            detailRow(.sound, value: programmeAudioSummary)
+                        }
+                        detailRow(.opening, value: openingSummary)
                     }
-                    .buttonStyle(.editorToolbarPress)
-                    .accessibilityLabel(appLocalized("裁切"))
-                    .help(appLocalized("拖动边角裁剪录制画面，按 Esc 取消"))
                 }
             }
-            EditorInspectorSection("背景与边距", icon: .layers, detail: localScope) {
-                if let id = currentID { sceneScopeContext(id) }
-                else if let id = segmentCropScopeID { segmentCropScopeNote(id) }
-                links([.background])
-                screenSurfaceSliders(overview: true)
-                links([.layout, .mockup])
+        }
+    }
+
+    private func detailRow(_ page: EditorSettingsPage, value: String) -> some View {
+        InspectorDetailRow(page: page, value: value, locations: rowLocations, open: openSettingsPage)
+    }
+
+    private var programmeFraming: some View {
+        EditorInspectorSection("画布比例", icon: .aspect, detail: appLocalized("全片")) {
+            ProgrammeAspectStrip(ratio: editorStore.project.canvas.aspectRatio,
+                                 custom: editorStore.project.canvas.customAspectRatio) { ratio, custom in
+                performEditorCommand { try editorStore.changeProgrammeAspect(ratio, custom: custom) }
             }
-            pictureColorSection(scope: localScope)
-            EditorInspectorSection("录制与运镜", icon: .lens, detail: localScope) {
-                links([.cursor, .camera, .motion])
-            }
-            EditorInspectorSection("声音与开场", icon: .waveform, detail: appLocalized("全片")) {
-                links([.sound, .opening])
+            HStack(spacing: 10) {
+                EditorToggle(isOn: $showsCompositionGrid, title: "构图参考线")
+                    .help(appLocalized("构图参考线，仅预览"))
+                Rectangle().fill(EditorTheme.hairline).frame(width: 1, height: 15)
+                Button(action: startCrop) {
+                    AppLineIcon(kind: .crop, size: 16)
+                        .foregroundStyle(EditorTheme.bodyText)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.editorToolbarPress)
+                .accessibilityLabel(appLocalized("裁切"))
+                .help(appLocalized("拖动边角裁剪录制画面，按 Esc 取消"))
             }
         }
     }
@@ -492,6 +524,7 @@ struct EditorInspectorView: View, Equatable {
     /// Sound on a selected clip has its own routing, separate from appearance.
     private var headerScope: String? {
         guard stackLevel == .settings else { return nil }
+        if settingsPage == .motion { return nil }
         if sceneScopeContextSegmentID != nil {
             return String(format: appLocalized("画面 · %@"), sceneScopeLabel ?? appLocalized("当前片段"))
         }
@@ -539,12 +572,13 @@ struct EditorInspectorView: View, Equatable {
                     .accessibilityAddTraits(.isHeader)
                     .modifier(InspectorMovingTitle(motion: inspectorMotion, enabled: stackLevel == .settings))
                 Spacer(minLength: 0)
-                if stackLevel == .object, !isCropping, !isGroupSelection,
-                   case let .primarySegment(id) = editorStore.selection, let clip = primarySegmentContext(id: id) {
-                    Text(String(format: appLocalized("共 %lld 段"), Int64(clip.total)))
-                        .font(EditorTypography.helper.monospacedDigit())
-                        .foregroundStyle(EditorTheme.secondaryText)
-                        .lineLimit(1)
+                if offersClipPanes {
+                    EditorSegmentedControl(
+                        options: [false, true], title: { $0 ? "画布" : "片段" },
+                        selection: $showsClipCanvas
+                    )
+                    .frame(width: 112)
+                    .accessibilityIdentifier("editor.inspector.clipPanes")
                 } else if let scope = headerScope {
                     Text(scope)
                         .font(.appUI(size: 12, weight: .medium))
@@ -597,8 +631,10 @@ struct EditorInspectorView: View, Equatable {
             })
         }
         switch editorStore.selection {
-        case .zoom, .screenMotion:
-            return ("运镜", { openSettingsPage(.motion) })
+        case .zoom:
+            return ("运镜", { editorStore.selection = .zoomTrack })
+        case .screenMotion:
+            return ("运镜", { editorStore.selection = .screenMotionTrack })
         case .cameraMotion:
             return ("摄像头", { openSettingsPage(.camera) })
         default:
@@ -645,7 +681,6 @@ struct EditorInspectorView: View, Equatable {
 
     func openSettingsPage(_ page: EditorSettingsPage) {
         settingsPage = page
-        if page == .motion { motionInspectorMode = .zoom }
         selectedInspector = page.tab
     }
 
@@ -761,6 +796,7 @@ struct EditorInspectorView: View, Equatable {
 
     private var inspectorScrollContext: EditorInspectorScrollContext {
         if stackLevel == .overview { return .overview }
+        if presentsClipCanvas { return .clipCanvas }
         if isCropping { return .crop }
         if primarySelectionKeepsInspectorTask {
             return .tab(selectedInspector)
@@ -835,9 +871,6 @@ struct EditorInspectorView: View, Equatable {
             }
         } else if case let .primarySegment(id) = editorStore.selection,
                   stackLevel == .object {
-            // 选中主片段给真正的片段面板：此前标题写着"当前片段"，内容却是
-            // 全片初始状态控件，名实不符。这一层现在也列出这一段的外观入口，
-            // 改某一段不必再绕去点画布空白。
             primarySegmentInspector(id: id)
         } else {
             switch selectedInspector {
@@ -857,8 +890,8 @@ struct EditorInspectorView: View, Equatable {
         }
     }
 
-    /// Background media, layout/appearance and mockups are the three frame
-    /// tasks. Canvas ratio and crop entry belong to the monitor toolbar.
+    /// The canvas keeps the adjustments used across tasks. Each pushed
+    /// page contains only the tools unique to that task.
     @ViewBuilder
     var frameInspector: some View {
         VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
@@ -890,10 +923,7 @@ struct EditorInspectorView: View, Equatable {
                     if !showsFrameInspectorNavigation { backgroundBlurSection }
                 }
             case .layout:
-                VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
-                    screenSurfaceAppearanceSection
-                    screenMaterialLayoutSection
-                }
+                screenMaterialLayoutSection
             case .mockup:
                 screenMockupSection
             }
@@ -1165,7 +1195,7 @@ struct EditorInspectorView: View, Equatable {
     }
 
     var screenMaterialLayoutSection: some View {
-        EditorInspectorSection("位置与大小", icon: .move) {
+        EditorInspectorSection("位置与大小", icon: .move, showsTitle: false) {
             EditorTransactionalPositionPad(
                 editorStore: editorStore,
                 title: "素材位置",
@@ -1221,7 +1251,7 @@ struct EditorInspectorView: View, Equatable {
             keyPath: keyPath, actionName: actionName, onError: onError)
     }
 
-    private func screenSurfaceSliders(overview: Bool) -> some View {
+    private var screenSurfaceSliders: some View {
         let target = screenAppearanceTarget
         let canvas = editorStore.previewProject.screenCanvas(for: target)
         return EditorParameterGroup {
@@ -1231,84 +1261,72 @@ struct EditorInspectorView: View, Equatable {
                 range: 0...360, format: .points,
                 showsCanvasValue: true
             )
-            if overview && canvas.padding <= 0 && canvas.screenFrame == .none
-                && canvas.cornerRadius <= 0 && canvas.borderWidth <= 0 {
-                Button {
-                    openSettingsPage(.layout)
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(appLocalized("在布局里调整圆角、描边和阴影"))
-                            .font(.appUI(size: 11.5))
-                        EditorSymbol("chevron.right", size: 10)
-                    }
-                    .foregroundStyle(EditorTheme.secondaryText)
-                    .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
-                    .contentShape(Rectangle())
+            // None of the controls inside this disclosure may remove its
+            // own gesture recognizer as the value moves away from zero.
+            if canvas.padding <= 0 && canvas.screenFrame == .none {
+                EditorDisclosure("圆角、描边与阴影") {
+                    screenSurfaceDetails(target, canvas: canvas)
                 }
-                .buttonStyle(.plain)
             } else {
-                if canvas.screenFrame == .none {
-                    sliderRow(
-                        "画面圆角", label: "圆角",
-                        value: screenAppearanceBinding(\.cornerRadius, target: target, actionName: "调整画面圆角"),
-                        range: 0...160, interactionScope: .project, format: .points,
-                        showsCanvasValue: true
-                    )
-                } else {
-                    sliderRow(
-                        "内容圆角", label: "圆角",
-                        value: screenFrameRadiusBinding(
-                            \.screenFrameContentCornerRadius,
-                            fallback: canvas.screenFrame.defaultContentCornerRadius,
-                            target: target,
-                            actionName: "调整样机内容圆角"
-                        ),
-                        range: 0...160, interactionScope: .project, format: .points,
-                        showsCanvasValue: true
-                    )
-                }
-                sliderRow(
-                    "外描边", label: "描边",
-                    value: screenAppearanceBinding(\.borderWidth, target: target, actionName: "调整屏幕描边"),
-                    range: 0...40, interactionScope: .project, format: .points,
-                    showsCanvasValue: true
-                )
-                sliderRow(
-                    "阴影强度", label: "阴影",
-                    value: screenAppearanceBinding(\.shadowStrength, target: target, actionName: "调整屏幕阴影"),
-                    range: 0...1, interactionScope: .project, format: .percent,
-                    showsCanvasValue: true
-                )
+                screenSurfaceDetails(target, canvas: canvas)
             }
         }
     }
 
-    var screenSurfaceAppearanceSection: some View {
-        let target = screenAppearanceTarget
-        let canvas = editorStore.previewProject.screenCanvas(for: target)
-        return EditorInspectorSection("画面与外观", icon: .layout) {
-            screenSurfaceSliders(overview: false)
-            if canvas.borderWidth > 0 {
-                EditorTransactionalColorInput(
-                    editorStore: editorStore,
-                    title: "描边颜色",
-                    value: screenAppearanceBinding(
-                        \.borderColor,
-                        target: target,
-                        actionName: "调整描边颜色"
-                    ),
-                    commandScope: .project,
-                    actionName: "调整描边颜色",
-                    onError: onError
-                )
-                sliderRow(
-                    "描边不透明度",
-                    value: screenAppearanceBinding(\.insetOpacity, target: target, actionName: "调整描边不透明度"),
-                    range: 0...1,
-                    interactionScope: .project,
-                    format: .percent
-                )
-            }
+    @ViewBuilder
+    private func screenSurfaceDetails(_ target: ScreenAppearanceTarget, canvas: CanvasStyle) -> some View {
+        if canvas.screenFrame == .none {
+            sliderRow(
+                "画面圆角", label: "圆角",
+                value: screenAppearanceBinding(\.cornerRadius, target: target, actionName: "调整画面圆角"),
+                range: 0...160, interactionScope: .project, format: .points,
+                showsCanvasValue: true
+            )
+        } else {
+            sliderRow(
+                "内容圆角", label: "圆角",
+                value: screenFrameRadiusBinding(
+                    \.screenFrameContentCornerRadius,
+                    fallback: canvas.screenFrame.defaultContentCornerRadius,
+                    target: target,
+                    actionName: "调整样机内容圆角"
+                ),
+                range: 0...160, interactionScope: .project, format: .points,
+                showsCanvasValue: true
+            )
+        }
+        sliderRow(
+            "外描边", label: "描边",
+            value: screenAppearanceBinding(\.borderWidth, target: target, actionName: "调整屏幕描边"),
+            range: 0...40, interactionScope: .project, format: .points,
+            showsCanvasValue: true
+        )
+        sliderRow(
+            "阴影强度", label: "阴影",
+            value: screenAppearanceBinding(\.shadowStrength, target: target, actionName: "调整屏幕阴影"),
+            range: 0...1, interactionScope: .project, format: .percent,
+            showsCanvasValue: true
+        )
+        if canvas.borderWidth > 0 {
+            EditorTransactionalColorInput(
+                editorStore: editorStore,
+                title: "描边颜色",
+                value: screenAppearanceBinding(
+                    \.borderColor,
+                    target: target,
+                    actionName: "调整描边颜色"
+                ),
+                commandScope: .project,
+                actionName: "调整描边颜色",
+                onError: onError
+            )
+            sliderRow(
+                "描边不透明度",
+                value: screenAppearanceBinding(\.insetOpacity, target: target, actionName: "调整描边不透明度"),
+                range: 0...1,
+                interactionScope: .project,
+                format: .percent
+            )
         }
     }
 
@@ -1434,10 +1452,8 @@ struct EditorInspectorView: View, Equatable {
         )
     }
 
-    /// 选中主片段时的面板，和「全片设置」是同一个页面：同一套设置行、同一种
-    /// 分区节奏，只是选中时在「这一段的外观」之上多出一块「片段」区，说明这是
-    /// 哪一段、来自哪份录制。读数一类的诊断信息收在「详情」里，破坏性操作在
-    /// 页面最底下、用一条分隔线断开。
+    /// Source, sound and edits live on the clip pane. Frame settings share
+    /// the same canvas as the overview and retain this clip as their target.
     @ViewBuilder
     func primarySegmentInspector(id: UUID) -> some View {
         // The source, crop, embedded sound and edit sections can extend
@@ -1446,14 +1462,6 @@ struct EditorInspectorView: View, Equatable {
             if let context = primarySegmentContext(id: id) {
                 primarySegmentSection(context)
                 if showsPrimarySegmentDetails {
-                    // 这一段的外观：和「全片设置」总览同一套行样式，点进去的页面
-                    // 只作用于这一段，作用范围由面板顶部的范围区块说明。
-                    EditorInspectorSection("这一段的外观", icon: .layout) {
-                        EditorSettingsOverview(
-                            rows: segmentOverviewRows(context.segment), locations: rowLocations,
-                            open: openSettingsPage
-                        )
-                    }
                     if context.segment.media == nil {
                         recordingSourceSoundSection(context.segment)
                         primarySegmentCropSection(context)
@@ -1470,26 +1478,6 @@ struct EditorInspectorView: View, Equatable {
                     EditorMotionElementsSection(editorStore: editorStore, target: .mainTrack(id))
                     EditorInspectorSection("动效内容", icon: .sparkle) {
                         EditorInsertedMotionFields(editorStore: editorStore, segmentID: id)
-                    }
-                }
-
-                if showsPrimarySegmentDetails,
-                   context.segment.media != nil, context.segment.media?.imagePath == nil {
-                    EditorInspectorSection("显示方式", icon: .display) {
-                        EditorSegmentedControl(
-                            options: [false, true],
-                            title: { $0 ? "套用画面样式" : "全屏" },
-                            selection: Binding(
-                                get: { insertedUsesFrameStyle(id) },
-                                set: { editorStore.setInsertedSegmentUsesFrameStyle(id, $0) }
-                            )
-                        )
-                        Text(appLocalized(insertedUsesFrameStyle(id)
-                            ? "和录屏一样显示在背景上，带边距、圆角和阴影。"
-                            : "铺满整个画面，不带背景和边框，适合开场、标题和黑场。"))
-                            .font(.appUI(size: 13))
-                            .foregroundStyle(EditorTheme.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
@@ -1521,36 +1509,6 @@ struct EditorInspectorView: View, Equatable {
         return !editorStore.previewProject.timeline
             .associatedEffectAudioClips(overlappingStart: segment.outputStart, end: segment.outputEnd)
             .isEmpty
-    }
-
-    func insertedSegmentSoundSummary(_ segment: ResolvedRecordingSegment) -> String? {
-        guard let media = segment.media else { return nil }
-        let timeline = editorStore.previewProject.timeline
-        let associated = timeline.associatedEffectAudioClips(
-            overlappingStart: segment.outputStart,
-            end: segment.outputEnd
-        )
-        let hasEmbedded = media.hasEmbeddedAudio && timeline.primarySegmentAudioOverrides[segment.id]?.videoAudio?.detachedGroup == nil
-        guard hasEmbedded || !associated.isEmpty else { return nil }
-        var parts: [String] = []
-        if hasEmbedded {
-            let overrides = timeline.primarySegmentAudioOverrides[segment.id] ?? PrimarySegmentAudioOverrides()
-            if overrides.isSystemMuted == true {
-                parts.append(appLocalized("静音"))
-            } else {
-                let defaultVolume = media.transferSound?.volume ?? 1
-                let pct = Int(((overrides.systemVolume ?? defaultVolume) * 100).rounded())
-                parts.append("\(pct)%")
-            }
-        }
-        for clip in associated {
-            if clip.isMuted {
-                parts.append(appLocalized("静音"))
-            } else {
-                parts.append("\(Int((clip.volume * 100).rounded()))%")
-            }
-        }
-        return parts.joined(separator: " · ")
     }
 
     @ViewBuilder
@@ -1644,7 +1602,18 @@ struct EditorInspectorView: View, Equatable {
     @ViewBuilder
     private func primarySegmentSection(_ context: PrimarySegmentPanelContext) -> some View {
         EditorInspectorSection("片段信息", icon: .film, detail: playbackRateText(context.segment.playbackRate)) {
-            // 「声音」页底部嵌的是这一块的精简版：那里不重复来源卡片。
+            if showsPrimarySegmentDetails {
+                HStack(spacing: 8) {
+                    Text("\(segmentTimestamp(context.segment.outputStart)) – \(segmentTimestamp(context.segment.outputEnd))")
+                        .monospacedDigit()
+                    Spacer(minLength: 0)
+                    Text(String(format: appLocalized("共 %lld 段"), Int64(context.total)))
+                }
+                .font(EditorTypography.controlLabel)
+                .foregroundStyle(EditorTheme.secondaryText)
+                .lineLimit(1)
+                segmentCropScope(context.segment.id)
+            }
             if context.segment.media == nil, showsPrimarySegmentDetails {
                 recordingSourceCard(context.segment)
             }
@@ -1989,8 +1958,7 @@ struct EditorInspectorView: View, Equatable {
                     sourcePixelSize: sourcePixelSize,
                     hasPointerEvents: projectHasPointerEvents,
                     clipID: id,
-                    onError: onError,
-                    motionTypeSelector: { motionTypeSelector }
+                    onError: onError
                 )
             } else {
                 EditorScreenMotionStage(
@@ -2016,37 +1984,24 @@ struct EditorInspectorView: View, Equatable {
                     .buttonStyle(.editorQuiet)
                 }
 
-                motionGlobalDefaults
+                motionCreationDefaults
             }
         }
     }
 
-    var motionTypeSelector: some View {
-        // A page switch, like 背景/布局/样机 on the 画面 page: no caption,
-        // no card around it.
-            EditorSegmentedControl(
-                options: EditorMotionInspectorMode.allCases,
-                title: { $0 == .screen3D ? "屏幕 3D" : "缩放" },
-                icon: { $0 == .screen3D ? "cube.transparent" : "scope" },
-                selection: Binding(
-                    get: { motionInspectorMode },
-                    set: { mode in
-                        motionInspectorMode = mode
-                        switch mode {
-                        case .zoom:
-                            if case .zoom = editorStore.selection { return }
-                            if editorStore.selection != .zoomTrack {
-                                editorStore.selection = .zoomTrack
-                            }
-                        case .screen3D:
-                            if case .screenMotion = editorStore.selection { return }
-                            if editorStore.selection != .screenMotionTrack {
-                                editorStore.selection = .screenMotionTrack
-                            }
-                        }
-                    }
-                )
+    private var motionTypeSelector: some View {
+        EditorSegmentedControl(
+            options: EditorMotionInspectorMode.allCases,
+            title: { $0 == .screen3D ? "屏幕 3D" : "缩放" },
+            icon: { $0 == .screen3D ? "cube.transparent" : "scope" },
+            selection: Binding(
+                get: { motionInspectorMode },
+                set: { mode in
+                    guard mode != motionInspectorMode else { return }
+                    editorStore.selection = mode == .screen3D ? .screenMotionTrack : .zoomTrack
+                }
             )
+        )
     }
 
     var zoomInspector: some View {
@@ -2109,8 +2064,6 @@ struct EditorInspectorView: View, Equatable {
                         lines: [appLocalized("录制鼠标位置 · 调整焦点切换为手动定位")]
                     )
                 }
-
-                motionTypeSelector
 
                 EditorInspectorSection("缩放曲线", icon: .speed) {
                     EditorSegmentedControl(
@@ -2248,7 +2201,7 @@ struct EditorInspectorView: View, Equatable {
                             height: 170
                         )
                         EditorSymbolLabel(
-                            "在“缩放”轨道拖动创建；选中片段后在这里调整",
+                            "在左侧「运镜」添加缩放，或在运镜轨道上拖出一段范围。",
                             systemImage: "timeline.selection"
                         )
                         .font(.appUI(size: 12))
@@ -2257,7 +2210,7 @@ struct EditorInspectorView: View, Equatable {
                     }
                 } else {
                     HStack(spacing: 10) {
-                        EditorSymbolLabel("缩放轨道已隐藏", systemImage: "eye.slash")
+                        EditorSymbolLabel("运镜轨道已隐藏", systemImage: "eye.slash")
                             .font(EditorTypography.controlLabel)
                             .foregroundStyle(EditorTheme.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
@@ -2266,7 +2219,7 @@ struct EditorInspectorView: View, Equatable {
                             visibleTimelineTracks.insert(.zoom)
                         }
                         .buttonStyle(.editorQuiet)
-                        .help("显示缩放轨道")
+                        .help("显示运镜轨道")
                         .fixedSize(horizontal: true, vertical: false)
                         .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
                         .accessibilityIdentifier("editor.inspector.zoom.show-track")
@@ -2285,14 +2238,14 @@ struct EditorInspectorView: View, Equatable {
                     .background(EditorTheme.cardFill, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.card, style: .continuous))
                 }
 
-                motionGlobalDefaults
+                motionCreationDefaults
             }
         }
     }
 
     @ViewBuilder
-    var motionGlobalDefaults: some View {
-        EditorInspectorSection("新建片段", icon: .plus) {
+    var motionCreationDefaults: some View {
+        EditorInspectorSection("新建片段", icon: .plus, detail: sceneScopeLabel ?? appLocalized("全片")) {
             sliderRow(
                 "过渡时长",
                 value: motionBinding(
