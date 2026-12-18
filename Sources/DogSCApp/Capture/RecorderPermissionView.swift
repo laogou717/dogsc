@@ -70,9 +70,14 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     )
     private var hasPositionedWindow = false
     private let opacity = WindowDissolve()
-    private enum Visit { case home, replay }
+    enum Visit {
+        case home, opening, guide
+
+        var isReview: Bool { self != .home }
+        var startsTour: Bool { self == .guide }
+    }
     private var visit: Visit?
-    private var isManualPresentation: Bool { visit == .replay }
+    private var isManualPresentation: Bool { visit?.isReview == true }
 
     init(model: AppModel) {
         self.model = model
@@ -113,7 +118,7 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     /// A normal visit ends when a project or the camera studio takes
     /// over. A replay floats over the existing workspace until dismissed.
     var isManualGuideActive: Bool {
-        visit == .replay || (visit == .home && model.phase == .setup && !model.cameraStudioIsPresented)
+        isManualPresentation || (visit == .home && model.phase == .setup && !model.cameraStudioIsPresented)
     }
 
     /// A file opened from a menu can replace a guide preview. Finish the
@@ -198,23 +203,23 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     }
 
     /// A real guide preview, without resetting TCC or replacing the project.
-    func presentManually(replay: Bool = true) {
+    func presentManually(_ destination: Visit) {
         guard model.phase == .setup || model.phase == .editor,
               let window = windowController.window, !introduction.isPresenting else { return }
-        visit = replay ? .replay : .home
-        if !replay { model.refreshRecentProjects() }
+        visit = destination
+        if !destination.isReview { model.refreshRecentProjects() }
         presentation.showsAccess = false
         presentation.showsSteps = false
         presentation.lastSettings = nil
         FirstUseTourController.setPermissionPagePresented(true)
         FirstUseTourController.controller(for: .recorder).suspend()
         FirstUseTourController.controller(for: .editor).suspend()
-        if replay { FirstUseTourController.controller(for: .permissions).prepareReplay() }
+        if destination.startsTour { FirstUseTourController.controller(for: .permissions).prepareReplay() }
         configurePage()
         positionAtVisualCenter(window)
         hasPositionedWindow = true
         if window.isMiniaturized { window.deminiaturize(nil) }
-        show(window, playIntroduction: replay)
+        show(window, playIntroduction: destination.isReview)
     }
 
     private func show(_ window: NSWindow, playIntroduction: Bool) {
@@ -226,12 +231,14 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
         opacity.complete()
         if playIntroduction {
             FirstUseTourController.setPermissionIntroActive(true)
-            introduction.play(over: window) { [weak self, weak window] in
+            introduction.play(over: window, markSeen: visit != .opening) { [weak self, weak window] in
                 guard let self, let window, window.isVisible else { return }
                 self.clearAutomaticControlFocus(in: window)
                 self.presentation.isTourReady = true
                 FirstUseTourController.setPermissionIntroActive(false)
-                FirstUseTourController.controller(for: .permissions).resumeImmediately(handedOffFromIntro: true)
+                if self.visit != .opening {
+                    FirstUseTourController.controller(for: .permissions).resumeImmediately(handedOffFromIntro: true)
+                }
             }
         } else {
             opacity.run(window, .enter)

@@ -4,23 +4,15 @@ import SwiftUI
 // MARK: - Page structure
 
 /// The page lead can wrap independently of control alignment below.
-struct SettingsPageHeader: View {
-    let title: String
-    let lead: String
+struct SettingsPageLead: View {
+    let text: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(appLocalized(title))
-                .font(.appUI(size: 22, weight: .semibold))
-                .foregroundStyle(EditorTheme.primaryText)
-                .accessibilityAddTraits(.isHeader)
-            Text(appLocalized(lead))
-                .font(.appUI(size: 13))
-                .foregroundStyle(EditorTheme.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.bottom, 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        Text(appLocalized(text))
+            .font(.appUI(size: 13))
+            .foregroundStyle(EditorTheme.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -5,6 +5,7 @@ import RecorderCore
 import SwiftUI
 
 enum AppSettingsSection: String, CaseIterable, Identifiable {
+    case overview
     case general
     case editor
     case recording
@@ -13,10 +14,14 @@ enum AppSettingsSection: String, CaseIterable, Identifiable {
     case permissions
     case about
 
+    static let shortcutsBar: [Self] = [.recording, .editor, .shortcuts]
+    static let more: [Self] = [.general, .ai, .permissions, .about]
+
     var id: Self { self }
 
     var label: String {
         switch self {
+        case .overview: appLocalized("体验设置")
         case .general: appLocalized("通用")
         case .editor: appLocalized("编辑与导出")
         case .recording: appLocalized("录制")
@@ -29,7 +34,7 @@ enum AppSettingsSection: String, CaseIterable, Identifiable {
 
     var icon: AppLineIcon.Kind {
         switch self {
-        case .general: .settings
+        case .overview, .general: .settings
         case .editor: .editorLayout
         case .recording: .record
         case .ai: .sparkle
@@ -42,21 +47,13 @@ enum AppSettingsSection: String, CaseIterable, Identifiable {
 
 @MainActor
 final class AppSettingsNavigation: ObservableObject {
-    private(set) var entryEdge = Edge.bottom
-    @Published var selectedSection = AppSettingsSection.general {
-        didSet {
-            guard oldValue != selectedSection else { return }
-            entryEdge = editorSwapEdge(from: oldValue, to: selectedSection, in: AppSettingsSection.allCases, vertical: true)
-        }
-    }
+    @Published var selectedSection = AppSettingsSection.overview
 }
 
-/// The settings window: categories on the left, one setting per row on the
-/// right, the same controls as the editor.
 struct AppSettingsView: View {
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
-    @ObservedObject private var updateController = AppUpdateController.shared
     @ObservedObject var navigation = AppSettingsNavigation()
+    var close: () -> Void = { NSApp.keyWindow?.performClose(nil) }
 
     @AppStorage(AppPreferences.exportCompletionSoundEnabledKey)
     private var exportCompletionSoundEnabled = true
@@ -112,31 +109,39 @@ struct AppSettingsView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let compact = geometry.size.width < 800
-            HStack(spacing: 0) {
-                sidebar
-                    .frame(width: compact ? 182 : 192)
-                    .background(EditorTheme.backgroundDeep)
-                Rectangle().fill(EditorTheme.chrome(0.075)).frame(width: 1)
-                let section = navigation.selectedSection
-                AppPageSwap(id: section, from: navigation.entryEdge) {
+        let section = navigation.selectedSection
+        VStack(spacing: 0) {
+            header(section)
+            rule.padding(.horizontal, 23)
+            AppPageSwap(id: section, from: section == .overview ? .leading : .trailing) {
+                if section == .overview {
+                    SettingsOverview(
+                        previewResolution: $previewResolutionMode,
+                        opensEditor: $opensEditorAfterTake,
+                        snapping: $timelineSnappingEnabled,
+                        missingPermissions: !requiredPermissionsReady,
+                        open: { navigation.selectedSection = $0 },
+                        close: close
+                    )
+                } else {
                     AppKeyboardFocusScrollView(savedPosition: scrollPositions.position(for: section)) {
                         VStack(alignment: .leading, spacing: 0) {
                             pageContent(for: section)
                         }
                         .frame(maxWidth: 710, alignment: .leading)
-                        .padding(.horizontal, compact ? 20 : 34)
-                        .padding(.vertical, 32)
+                        .padding(.horizontal, 23)
+                        .padding(.top, 16)
+                        .padding(.bottom, 24)
                         .frame(maxWidth: .infinity)
                     }
                     .scrollIndicators(.automatic)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(idealWidth: AppSettingsWindowController.preferredSize.width,
                idealHeight: AppSettingsWindowController.preferredSize.height)
-        .background(EditorTheme.panelSurface)
+        .background(section == .overview ? EditorTheme.panelRaised : EditorTheme.panelSurface)
         .ignoresSafeArea(.container, edges: .top)
         .appControlFocusAppearance()
         .onChange(of: appearancePreference) { _, _ in
@@ -162,7 +167,7 @@ struct AppSettingsView: View {
         .onAppear {
             languageSettings.refreshFromPreferences()
             refreshPermissionStates()
-            updateController.startIfEligible()
+            AppUpdateController.shared.startIfEligible()
         }
         .onChange(of: navigation.selectedSection) { _, section in
             if section == .permissions { refreshPermissionStates() }
@@ -175,47 +180,44 @@ struct AppSettingsView: View {
         }
     }
 
-    // MARK: - Sidebar
-
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
-                DogMark(size: 26)
-                    .accessibilityHidden(true)
-                Text(appLocalized("设置"))
-                    .font(.appUI(size: 17, weight: .semibold))
-                    .foregroundStyle(EditorTheme.primaryText)
-            }
-            .padding(.leading, 11)
-            .padding(.top, 42)
-            .padding(.bottom, 14)
-            ForEach(AppSettingsSection.allCases.filter { $0 != .about }) { section in
-                sidebarItem(section)
-            }
-            Spacer(minLength: 0)
-            sidebarItem(.about)
-        }
-        .appSelectionIndicator(navigation.selectedSection) {
-            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(EditorTheme.selectionWash)
-                .overlay(alignment: .leading) {
-                    Capsule().fill(EditorTheme.accent).frame(width: 2.5, height: 18).offset(x: -9)
-                }
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    private var rule: some View {
+        Rectangle().fill(EditorTheme.chrome(0.10)).frame(height: 0.5)
     }
 
-    private func sidebarItem(_ section: AppSettingsSection) -> some View {
-        SettingsSidebarRow(
-            section: section,
-            selected: navigation.selectedSection == section,
-            showsAlertDot: section == .permissions && !requiredPermissionsReady
-        ) {
-            if navigation.selectedSection != section {
-                navigation.selectedSection = section
+    private func header(_ section: AppSettingsSection) -> some View {
+        HStack(spacing: 12) {
+            if section != .overview {
+                headerButton(.arrowLeft, label: "返回", id: "back") {
+                    navigation.selectedSection = .overview
+                }
             }
+            Text(section.label)
+                .font(.appUI(size: 19, weight: .semibold))
+                .foregroundStyle(EditorTheme.primaryText)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            EditorAppearanceToggleButton()
+            headerButton(.close, label: "关闭", id: "close", action: close)
         }
+        .frame(height: 61)
+        .padding(.horizontal, 23)
+    }
+
+    private func headerButton(_ icon: AppLineIcon.Kind, label: String, id: String,
+                              action: @escaping () -> Void) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return Button(action: action) {
+            AppLineIcon(kind: icon, size: 14)
+                .foregroundStyle(EditorTheme.primaryText)
+                .frame(width: 29, height: 29)
+                .background(EditorTheme.chrome(0.045), in: shape)
+                .contentShape(shape)
+        }
+        .buttonStyle(EditorToolbarPressButtonStyle())
+        .accessibilityLabel(appLocalized(label))
+        .accessibilityIdentifier("settings.\(id)")
+        .help(appLocalized(label))
     }
 
     // MARK: - Pages
@@ -223,6 +225,7 @@ struct AppSettingsView: View {
     @ViewBuilder
     private func pageContent(for section: AppSettingsSection) -> some View {
         switch section {
+        case .overview: EmptyView()
         case .general: generalPage
         case .editor: editorPage
         case .recording: recordingPage
@@ -235,7 +238,7 @@ struct AppSettingsView: View {
 
     @ViewBuilder
     private var generalPage: some View {
-        SettingsPageHeader(title: "通用", lead: "语言、外观和文件位置")
+        SettingsPageLead(text: "语言、外观和文件位置")
         SettingsGroup {
             SettingsRow("语言") { SettingsLanguageMenu() }
             SettingsRow("外观", last: true) {
@@ -255,7 +258,7 @@ struct AppSettingsView: View {
 
     @ViewBuilder
     private var editorPage: some View {
-        SettingsPageHeader(title: "编辑与导出", lead: "编辑器的默认行为和导出位置")
+        SettingsPageLead(text: "编辑器的默认行为和导出位置")
         SettingsGroup("编辑", icon: .scissors) {
             SettingsRow("默认预览画质", detail: "编辑器里也可以随时切换") {
                 AppSegmentedChoice(options: [.low, .full], selection: $previewResolutionMode,
@@ -313,7 +316,7 @@ struct AppSettingsView: View {
 
     @ViewBuilder
     private var recordingPage: some View {
-        SettingsPageHeader(title: "录制", lead: "下次开始录制时使用这些设置")
+        SettingsPageLead(text: "下次开始录制时使用这些设置")
         SettingsGroup("声音与镜头", icon: .waveform) {
             SettingsRow("录制系统声音", detail: "电脑播放的声音") {
                 EditorToggle(isOn: $recordsSystemAudioByDefault)
@@ -376,7 +379,7 @@ struct AppSettingsView: View {
 
     @ViewBuilder
     private var permissionsPage: some View {
-        SettingsPageHeader(title: "权限", lead: "录屏需要两项权限，其余按需开启")
+        SettingsPageLead(text: "录屏需要两项权限，其余按需开启")
         let items = permissionItems
         ForEach([true, false], id: \.self) { required in
             let rows = items.filter { $0.required == required }
@@ -507,51 +510,6 @@ struct AppSettingsView: View {
             panel.canCreateDirectories = true
             panel.directoryURL = initialURL
         }?.first
-    }
-}
-
-/// Isolated sidebar item so hover transitions never rebuild the active Settings page.
-private struct SettingsSidebarRow: View {
-    let section: AppSettingsSection
-    let selected: Bool
-    let showsAlertDot: Bool
-    let action: () -> Void
-    @State private var isHovered = false
-
-    var body: some View {
-        let hovered = isHovered && !selected
-        let shape = RoundedRectangle(cornerRadius: EditorInterfaceRadius.row, style: .continuous)
-        Button(action: action) {
-            HStack(spacing: 9) {
-                AppLineIcon(kind: section.icon, size: 17)
-                    .frame(width: 18, height: 18)
-                Text(section.label)
-                    .font(.appUI(size: 13.5, weight: selected ? .semibold : .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.92)
-                Spacer(minLength: 0)
-                if showsAlertDot {
-                    Circle().fill(EditorTheme.accent).frame(width: 5, height: 5)
-                        .accessibilityLabel(appLocalized("有权限未开启"))
-                }
-            }
-            .foregroundStyle(selected ? EditorTheme.focus : (hovered ? EditorTheme.primaryText : EditorTheme.bodyText))
-            .padding(.horizontal, 11)
-            .frame(height: 40)
-            .background {
-                shape.fill(EditorTheme.chrome(hovered ? EditorStateWash.hover : 0))
-                    .animation(SpringMotion.micro, value: hovered)
-            }
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .appSelectionAnchor(selected)
-        .animation(SpringMotion.fade, value: selected)
-        .appButtonKeyboardFocus(in: shape)
-        .onHover { isHovered = $0 }
-        .accessibilityLabel(section.label)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("settings.section.\(section.rawValue)")
     }
 }
 

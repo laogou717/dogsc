@@ -9,7 +9,7 @@ struct AppLineIcon: View {
         case smallerType, largerType, microphoneOff, folderAdd, storage, arrowDown, bold
         case layerUp, layerDown, layerTop, layerBottom, lightning, lightningOff
         case bell, speaker, box, download, sparkle, display, window, microphone
-        case cursor, camera, folder, check, checkCircle, warning, refresh
+        case cursor, camera, folder, check, checkCircle, warning, refresh, replay
         case code, feedback, cup, external, chevron, person, close, arrowLeft
         // Editor tools and toolbar actions.
         case scene, opening, zoom, cursorMotion, undo, redo, plus, trash, pencil
@@ -156,6 +156,10 @@ struct AppLineIcon: View {
             case .redo:
                 line([(13, 5), (16.5, 8.5), (13, 12)])
                 p.move(to: pt(16, 8.5)); p.addLine(to: pt(8.5, 8.5)); p.addArc(center: pt(8.5, 12.5), radius: 4, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: true); p.addLine(to: pt(11, 16.5))
+            case .replay:
+                p.addArc(center: pt(10, 10.9), radius: 6.35, startAngle: .degrees(-90),
+                         endAngle: .degrees(204), clockwise: false)
+                line([(11.7, 1.9), (9, 4.55), (11.7, 7.2)])
             case .refresh, .rotate:
                 p.addArc(center: pt(10, 10), radius: 5.5, startAngle: .degrees(-40), endAngle: .degrees(-320), clockwise: true)
                 line([(15.5, 3.5), (15.5, 6.6), (12.4, 6.6)])

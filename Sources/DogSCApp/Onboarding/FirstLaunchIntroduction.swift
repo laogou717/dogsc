@@ -33,7 +33,7 @@ final class FirstLaunchIntroduction {
         self.presentation = presentation
     }
 
-    func play(over destination: NSWindow, completion: @escaping () -> Void) {
+    func play(over destination: NSWindow, markSeen: Bool = true, completion: @escaping () -> Void) {
         cancel()
         let theme: DogLight = destination.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .night : .day
         presentation.isIntroAnimating = true
@@ -48,7 +48,7 @@ final class FirstLaunchIntroduction {
             [weak self, weak destination] in
             guard let self, let destination else { return }
             self.presentation.isIntroAnimating = false
-            UserDefaults.standard.set(true, forKey: Self.seenKey)
+            if markSeen { UserDefaults.standard.set(true, forKey: Self.seenKey) }
             land()
             destination.contentView?.layoutSubtreeIfNeeded()
             destination.displayIfNeeded()

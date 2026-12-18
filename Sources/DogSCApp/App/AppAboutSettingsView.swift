@@ -22,7 +22,6 @@ struct AppAboutSettingsView: View {
                         .textSelection(.enabled)
                 }
                 Spacer(minLength: 12)
-                EditorAppearanceToggleButton()
             }
             .padding(.vertical, 14)
             .padding(.bottom, 8)

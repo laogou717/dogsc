@@ -45,6 +45,7 @@ enum RecorderCountdown {
 }
 
 struct CountdownChoice: View {
+    var optionMinWidth: CGFloat = 52
     @AppStorage(RecorderCountdown.preference) private var enabled = false
     @AppStorage(RecorderCountdown.duration) private var seconds = 3
 
@@ -56,7 +57,7 @@ struct CountdownChoice: View {
                 enabled = value > 0
             }
         ), label: { $0 == 0 ? appLocalized("开关状态 · 关闭") : String(format: appLocalized("%lld 秒"), Int64($0)) },
-        optionMinWidth: 52)
+        optionMinWidth: optionMinWidth)
         .fixedSize()
         .accessibilityLabel(appLocalized("倒计时"))
     }

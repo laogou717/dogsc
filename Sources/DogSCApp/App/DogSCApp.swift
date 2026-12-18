@@ -236,7 +236,7 @@ enum WindowCoordinator {
         if editor != nil { editorWindowController.closeForPhaseChange() }
         RecorderMemoController.shared.suspend()
         recorderPanelController?.hide()
-        permissionWindowController.presentManually(replay: false)
+        permissionWindowController.presentManually(.home)
     }
 
     static func showWelcomeOpenError(_ message: String, url: URL, for source: AppModel) -> Bool {
@@ -244,16 +244,19 @@ enum WindowCoordinator {
         return permissionWindowController?.reportOpeningError(for: url, message: message) == true
     }
 
-    static func showFirstLaunchGuide() {
+    static func showFirstLaunchGuide() { presentReview(.guide) }
+
+    /// Preview the same film and welcome window without restarting the lessons.
+    static func replayOpening() { presentReview(.opening) }
+
+    private static func presentReview(_ destination: RequiredPermissionWindowController.Visit) {
         guard FirstLaunchGuideAccess.shared.isAvailable,
               let permissionWindowController else { return }
-        // Settings is floating; otherwise it would cover the normal-level
-        // permission window as soon as the full-screen introduction disappears.
         AppSettingsWindowController.shared.hideForFirstLaunchGuide()
         RecorderPopoverPresenter.shared.dismiss()
         RecorderMemoController.shared.suspend()
         recorderPanelController?.hide()
-        permissionWindowController.presentManually()
+        permissionWindowController.presentManually(destination)
     }
 
     static func resumeWorkspaceAfterPermissionGuide(replay: Bool) {

@@ -94,7 +94,7 @@ struct RequiredRecordingPermissionView: View {
             HStack(spacing: 6) {
                 Button { onReplay?() } label: {
                     HStack(spacing: 6) {
-                        AppLineIcon(kind: .refresh, size: 14)
+                        AppLineIcon(kind: .replay, size: 16)
                         Text(appLocalized("重播开场")).font(.appUI(size: 12, weight: .medium))
                     }.padding(.horizontal, 9).frame(height: 30)
                 }

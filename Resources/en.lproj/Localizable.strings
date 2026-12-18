@@ -3641,6 +3641,12 @@
 "在 Finder 显示" = "Show in Finder";
 "正在打开项目" = "Opening Project";
 "重播开场" = "Replay Intro";
+"体验设置" = "Preferences";
+"只影响预览，导出画质不变。" = "Export quality stays the same.";
+"悬停扫视" = "Skimming";
+"鼠标经过片段时临时预览对应画面。" = "Hover over a clip to preview its frames.";
+"设置自动保存" = "Changes save automatically";
+"请先结束录制再重播开场。" = "Finish recording to replay the intro.";
 "仅在启用时请求麦克风和摄像头权限。" = "We’ll ask for mic and camera access when you turn them on.";
 "返回工作区" = "Back to Workspace";
 "单独录制摄像头" = "Record Camera Only";
