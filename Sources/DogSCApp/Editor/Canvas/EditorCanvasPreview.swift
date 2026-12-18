@@ -605,6 +605,7 @@ struct CanvasPreview: View {
             }
             SharedRenderedPreviewView(
                 presentationMode: isCropping ? 1 : 0,
+                holdsDisplayedFrame: playbackController.awaitsPictureEdit(editorStore.project.timeline.sourceSequence),
                 assetRootURL: assetRootURL,
                 motionStarts: project.timeline.animationClips.map {
                     PreviewMotionStart(time: $0.timing.startTime, overlayID: $0.id,

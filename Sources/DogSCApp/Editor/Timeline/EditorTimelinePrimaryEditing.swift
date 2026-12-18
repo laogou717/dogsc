@@ -219,7 +219,7 @@ extension EditorTimelineView {
             primaryTrimDraft = nil
             primaryRetimeDraft = nil
             selectPrimarySegment(restoredID)
-            seekTimeline(to: junction.outputTime)
+            seekToEditPoint(junction.outputTime)
         } catch {
             onError(error.localizedDescription)
         }
@@ -253,7 +253,7 @@ extension EditorTimelineView {
             primaryTrimDraft = nil
             primaryRetimeDraft = nil
             selectPrimarySegment(restoredID)
-            seekTimeline(to: gap.outputTime)
+            seekToEditPoint(gap.outputTime)
         } catch {
             onError(error.localizedDescription)
         }
@@ -270,7 +270,7 @@ extension EditorTimelineView {
             primaryTrimDraft = nil
             primaryRetimeDraft = nil
             selectPrimarySegment(junction.previousSegmentID)
-            seekTimeline(to: junction.outputTime)
+            seekToEditPoint(junction.outputTime)
         } catch {
             onError(error.localizedDescription)
         }
@@ -930,7 +930,7 @@ extension EditorTimelineView {
                 sourceDurations: sourceDurations,
                 project: editorStore.project
             ), let moved = updatedMap.segments.first(where: { $0.id == draggedID }) {
-                seekTimeline(to: moved.outputStart)
+                seekToEditPoint(moved.outputStart)
             }
         } catch {
             onError(error.localizedDescription)
@@ -1037,7 +1037,7 @@ extension EditorTimelineView {
             try editorStore.replaceTimeline(with: timeline, actionName: "调整主片段顺序")
             if selectedPrimarySegmentIDs != draft.segmentIDs { selectedPrimarySegmentIDs = draft.segmentIDs }
             if editorStore.selection != .primarySegment(segmentID) { editorStore.selection = .primarySegment(segmentID) }
-            if let moved = draft.segments.first(where: { $0.id == segmentID }) { seekTimeline(to: moved.outputStart) }
+            if let moved = draft.segments.first(where: { $0.id == segmentID }) { seekToEditPoint(moved.outputStart) }
         } catch { onError(error.localizedDescription) }
     }
 

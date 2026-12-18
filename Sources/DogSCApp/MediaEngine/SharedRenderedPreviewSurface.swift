@@ -9,6 +9,7 @@ import SwiftUI
 
 struct SharedRenderedPreviewView: NSViewRepresentable {
     var presentationMode = 0
+    var holdsDisplayedFrame = false
     var assetRootURL: URL? = nil
     var motionStarts: [PreviewMotionStart] = []
     var overlayIndex: OverlayPlaybackIndex? = nil
@@ -55,6 +56,8 @@ struct SharedRenderedPreviewView: NSViewRepresentable {
 
     private func update(_ view: SharedRenderedPreviewNSView) {
         view.onSleepCoverChanged = onSleepCoverChanged
+        view.holdDisplayedFrame(holdsDisplayedFrame)
+        guard !holdsDisplayedFrame else { return }
         view.preparePresentationTransition()
         view.configurePlayback(
             controller: playbackController,
@@ -88,6 +91,7 @@ struct SharedRenderedPreviewView: NSViewRepresentable {
 final class SharedRenderedPreviewNSView: NSView {
     weak var playbackController: EditorPlaybackController?
     private var previousPlaying: Bool?
+    private(set) var holdsDisplayedFrame = false
     private var playbackFrameProvider: SharedPreviewPlaybackFrameProvider?
     let engine = SharedPreviewEngine()
     private let windowVisibilityController = SharedPreviewWindowVisibilityController()
@@ -164,6 +168,14 @@ final class SharedRenderedPreviewNSView: NSView {
         }
         playbackFrameProvider = frameProvider
     }
+    // Retain the last Metal drawable, including its original overlays.
+    // Replaying a new edit against a retiring player flashes an unrelated
+    // clip on screen. Invalidate queued work only on entering the hold.
+    func holdDisplayedFrame(_ hold: Bool) {
+        guard holdsDisplayedFrame != hold else { return }
+        holdsDisplayedFrame = hold
+        if hold { engine.suspend(.playbackPaused) }
+    }
     func preparePresentationTransition() { layer?.removeAnimation(forKey: "cropPresentation") }
     func suspendRendering() { engine.suspend() }
     func invalidate() {
@@ -179,7 +191,7 @@ final class SharedRenderedPreviewNSView: NSView {
         wantsLayer = false
     }
     func renderCurrentFrame() {
-        guard var input else { return }
+        guard !holdsDisplayedFrame, var input else { return }
         // Geometry and live drag updates reuse the last scene. A pause needs
         // a new scene and tick from update(), not that scene at a new mode.
         if input.source != nil, playbackController?.isPlaying == false { return }
@@ -244,6 +256,10 @@ final class SharedRenderedPreviewNSView: NSView {
 
 extension SharedRenderedPreviewNSView: EditorPlaybackTimelineObserver {
     func editorPlaybackTimelineDidUpdate(_ snapshot: EditorPlaybackTimelineSnapshot) {
+        guard !holdsDisplayedFrame else {
+            previousPlaying = snapshot.isPlaying
+            return
+        }
         if previousPlaying == true && !snapshot.isPlaying {
             engine.suspend(.playbackPaused)
         } else if snapshot.isPlaying && !snapshot.isSeeking,

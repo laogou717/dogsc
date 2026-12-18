@@ -982,7 +982,7 @@ extension EditorTimelineView {
                 primaryTrimDraft = nil
                 primaryRetimeDraft = nil
                 selectPrimarySegment(segment.id)
-                seekTimeline(to: segment.outputStart)
+                seekToEditPoint(segment.outputStart)
             } catch {
                 onError(error.localizedDescription)
             }

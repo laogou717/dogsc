@@ -322,7 +322,7 @@ extension EditorView {
             // Media can be rebuilding after a sync-point edit. Do not discard
             // Space in that interval: queue the user's play request and start
             // as soon as the new generation is ready.
-            playbackController.togglePlaybackFromUserIntent()
+            playbackController.togglePlaybackFromUserIntent(for: editorStore.project.timeline.sourceSequence)
             return nil
         }
     }

@@ -458,7 +458,10 @@ final class EditorPlaybackController {
     /// Each recording's own capture rate, so an exact paused frame lands on
     /// the grid of the source under the playhead, not the primary recording's.
     private(set) var frameRatesBySource: [UUID: Int] = [:]
-    private var deferredPlaybackIntent = false
+    private var deferredPlaybackIntent = false {
+        didSet { if !deferredPlaybackIntent { queuedPlaybackEdit = nil } }
+    }
+    @ObservationIgnored private var queuedPlaybackEdit: SourceSequence?
     private let transportFactory: TransportFactory
     private let audioSourceCache: AudioSourceCache
     private let suppliedInitialFrameProvider: InitialFrameProvider?
@@ -595,6 +598,7 @@ final class EditorPlaybackController {
             guard installToken == requestedInstall else { return }
         } catch {
             guard !Task.isCancelled, installToken == requestedInstall else { return }
+            deferredPlaybackIntent = false
             lifecycle = .failed(error.localizedDescription)
             errorMessage = error.localizedDescription
             return
@@ -948,22 +952,28 @@ final class EditorPlaybackController {
         }
     }
 
-    func togglePlayback() {
-        isPlaying ? pause() : play()
+    /// A player can still report .ready for the previous edit before the
+    /// replacement audio graph exists. Never start that audio on Space.
+    func togglePlaybackFromUserIntent(for sequence: SourceSequence) {
+        if canPlay, isPlaying || !awaitsPictureEdit(sequence) {
+            deferredPlaybackIntent = false
+            isPlaying ? pause() : play()
+        } else if acceptsPlaybackIntent {
+            deferredPlaybackIntent.toggle()
+            queuedPlaybackEdit = deferredPlaybackIntent ? sequence : nil
+        }
     }
 
-    /// Normal editor transport intent. A timeline edit may temporarily put the
-    /// replacement composition in `.preparing`; Space must survive that short
-    /// window instead of being swallowed or forwarded to a focused control.
-    func togglePlaybackFromUserIntent() {
-        if canPlay {
-            deferredPlaybackIntent = false
-            togglePlayback()
-            return
-        }
-        if case .preparing = lifecycle {
-            deferredPlaybackIntent.toggle()
-        }
+    var acceptsPlaybackIntent: Bool {
+        if case .preparing = lifecycle { return true }
+        return canPlay
+    }
+
+    /// Superseding the edit (e.g. immediate undo) must not play that
+    /// deferred command later when a different timeline becomes ready.
+    func cancelSupersededPlayback(for sequence: SourceSequence?) {
+        guard let queuedPlaybackEdit else { return }
+        if sequence?.matchesStructure(of: queuedPlaybackEdit) != true { deferredPlaybackIntent = false }
     }
 
     func play() {
@@ -1343,6 +1353,14 @@ final class EditorPlaybackController {
               tick.discontinuityID == discontinuityID else { return }
         latestOutputTime = tick.outputTime
         lastCameraAvailability = tick.cameraIsAvailable
+    }
+
+    /// An edit can move the playhead before the replacement players have
+    /// sought their first frames. A tick from the old composition is valid
+    /// for its own sequence only, even when both durations are identical.
+    func awaitsPictureEdit(_ committed: SourceSequence) -> Bool {
+        guard let preparedMedia else { return false }
+        return !preparedMedia.request.sourceSequence.matchesStructure(of: committed)
     }
 
     var stationaryRenderTick: EditorPlaybackRenderTick? {

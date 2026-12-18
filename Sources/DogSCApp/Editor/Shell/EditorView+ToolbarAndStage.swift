@@ -124,7 +124,9 @@ extension EditorView {
                         if monitorFocused {
                             Color.clear.contentShape(Rectangle())
                                 .onTapGesture(count: 2, perform: toggleFocusedMonitor)
-                                .onTapGesture { playbackController.togglePlaybackFromUserIntent() }
+                                .onTapGesture {
+                                    playbackController.togglePlaybackFromUserIntent(for: editorStore.project.timeline.sourceSequence)
+                                }
                         }
                     }
                     .overlay { EditorConsoleHUDOverlay() }
@@ -611,7 +613,9 @@ extension EditorView {
             .help("上一帧（←；Shift+← 移动 5 帧）")
             .accessibilityLabel("上一帧")
             // The one solid control: an ink disc, the glyph in the panel tone.
-            Button { playbackController.togglePlayback() } label: {
+            Button {
+                playbackController.togglePlaybackFromUserIntent(for: editorStore.project.timeline.sourceSequence)
+            } label: {
                 AppLineIcon(kind: playbackController.isPlaying ? .pause : .play, size: 18)
                     .foregroundStyle(EditorTheme.panelSurface)
                     .frame(width: 36, height: 36)
@@ -619,7 +623,7 @@ extension EditorView {
             }
             .buttonStyle(EditorMonitorPlayButtonStyle())
             .onHover { inside in if inside { playbackController.anticipatePlayback() } }
-            .disabled(!playbackController.canPlay)
+            .disabled(!playbackController.acceptsPlaybackIntent)
             .help(appLocalized(playbackController.isPlaying ? "暂停（空格）" : "播放（空格）"))
             .accessibilityLabel(appLocalized(playbackController.isPlaying ? "暂停" : "播放"))
             Button { stepTransport(byFrames: 1) } label: {

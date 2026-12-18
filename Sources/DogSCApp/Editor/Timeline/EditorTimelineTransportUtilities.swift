@@ -82,9 +82,14 @@ extension EditorTimelineView {
     var timelineHeight: CGFloat { panelHeight }
 
     func seekTimeline(to time: TimeInterval) {
-        let snapped = snappedTimelineTime(time)
-        playbackController.seek(to: snapped, pausing: true)
-        scrollTimelineToEndpointIfNeeded(snapped)
+        seekToEditPoint(snappedTimelineTime(time))
+    }
+
+    /// A retimed clip can start between project grid ticks. Rounding an
+    /// authored cut backwards would land on the preceding clip.
+    func seekToEditPoint(_ time: TimeInterval) {
+        playbackController.seek(to: time, pausing: true)
+        scrollTimelineToEndpointIfNeeded(time)
     }
 
     var timelineFrameDuration: TimeInterval {

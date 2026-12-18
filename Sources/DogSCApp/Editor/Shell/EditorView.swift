@@ -693,6 +693,7 @@ struct EditorMediaSessionSync: View, Equatable {
             // during objectWillChange, which can still be the pre-delete edit.
             .onReceive(context.document.$project) { project in
                 let next = context.mediaRequest(for: project)
+                playbackController.cancelSupersededPlayback(for: next.sourceSequence)
                 if request != next { request = next }
                 let nextTiming = context.cameraTimingRequest(for: project)
                 if timing != nextTiming { timing = nextTiming }
@@ -704,6 +705,7 @@ struct EditorMediaSessionSync: View, Equatable {
                     recordsSystemAudio: project.capture.recordsSystemAudio)
                 await mediaSession.prepare(request)
                 if !Task.isCancelled, case .failed = mediaSession.lifecycle {
+                    playbackController.cancelSupersededPlayback(for: nil)
                     playbackController.outputWarmup.cancel()
                 }
             }
