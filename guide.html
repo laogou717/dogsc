@@ -209,7 +209,7 @@
 <a href="#assets"><span>1</span><div><strong>左栏</strong><p>管理素材、校对字幕或打开 AI。需要多看些画面时，按 ⌥⌘L 收起左栏。</p></div><i class="ic chevron-right"></i></a><a href="#canvas"><span>2</span><div><strong>中央画布</strong><p>按空格播放，检查实际构图。在画布下方更改比例、裁切或添加内容。</p></div><i class="ic chevron-right"></i></a><a href="#motion"><span>3</span><div><strong>右栏</strong><p>选中片段后编辑它的参数。取消选择，回到全片设置。进入子页后按 ⌘[ 返回。</p></div><i class="ic chevron-right"></i></a><a href="#trim"><span>4</span><div><strong>下方时间线</strong><p>主轨决定画面顺序，字幕、运镜等可以单独改起点和长度。</p></div><i class="ic chevron-right"></i></a><a href="#export"><span>5</span><div><strong>右上角导出</strong><p>把整个工程或选中范围生成可分享的文件。</p></div><i class="ic chevron-right"></i></a>
 </div>
 <p class="caption">点数字查看对应区域的用法。去<a href="index.html#studio">首页切换剪辑台实景</a>，对照光标、背景和 AI 剪辑面板。</p>
-</section><section class="topic" id="trim" data-tags="删除 开头 结尾 切掉 拆分 分割 合并 剪辑 变速 调速 裁剪 波纹 播放头 定格 主轨 拖动 剪切 选中 暂停">
+</section><section class="topic" id="trim" data-tags="删除 开头 结尾 切掉 拆分 分割 合并 剪辑 变速 调速 裁剪 波纹 播放头 定格 停留 暂停画面 静帧 主轨 拖动 剪切 选中 暂停">
   <p class="section-number">08　在剪辑台工作</p>
   <h2><a href="#trim">跟着剪掉一句口误<i class="ic link"></i></a></h2>
   
@@ -223,10 +223,22 @@
 <p>按住 <kbd>⌥</kbd> 点主片段，可以直接在鼠标处切开。只想去掉所选片段的头或尾，把播放头放在想保留的边界，按 <kbd>Q</kbd> 去掉前面，按 <kbd>W</kbd> 去掉后面。先选中动画时，这些操作会作用在动画上。</p>
 <div class="spread">
 <div class="copy"><h3>把等待过程快进</h3><p>切出等待的几秒，右键这一段，选「片段速度 → 2×」。也可以按住 <kbd>Control</kbd> 拖动片段右端来调速。</p>
-<p>看右栏「片段信息」确认倍速，回放检查鼠标是否还跟得上。想让画面停几秒，先把播放头移到要保留的那一帧，再点时间线工具栏中带暂停符号的「定格」按钮。部分版本的入口在「＋」菜单里。</p></div>
+<p>看右栏「片段信息」确认倍速，回放检查鼠标是否还跟得上。</p></div>
 <button type="button" class="plate" data-zoom="右栏 · 确认第 2 段的倍速" aria-label="放大查看右栏 · 确认第 2 段的倍速" style="--size:350px">
   <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/speed.webp" width="640" height="425" loading="lazy" decoding="async" alt="第 2 段片段信息右上角显示播放速度，下方蓝色条形标明它在整片的位置。"></picture><i class="locate" aria-hidden="true" style="--x:81.7%;--y:29.0%;--w:15.7%;--h:18.5%"></i></span></span>
   <span class="legend">右栏 · 确认第 2 段的倍速<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<h3>让画面停两秒</h3>
+<p>把播放头停在要讲解的那一帧，点时间线工具栏中带暂停符号的「定格」。新片段默认停留 2 秒，拖动它的右边缘可以调整时长。如果工具栏上没有这个图标，展开「＋」查找「在播放头定格」。</p>
+<div class="pair">
+<button type="button" class="plate" data-zoom="时间线 · 定格按钮" aria-label="放大查看时间线的定格按钮" style="--size:385px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/timeline-tools.webp" width="688" height="98" loading="lazy" decoding="async" alt="开发版时间线工具栏的定格按钮在分割和制作副本之间，图标是带暂停符号的矩形。"></picture><i class="locate" aria-hidden="true" style="--x:11.5%;--y:17%;--w:9%;--h:64%"></i></span></span>
+  <span class="legend">开发版工具栏 · 点「定格」<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+<button type="button" class="plate" data-zoom="画面轨 · 定格片段" aria-label="放大查看画面轨的定格片段" style="--size:431px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/freeze-card.webp" width="862" height="220" loading="lazy" decoding="async" alt="画面轨中选中的片段标着「定格」和 2.0s，左右两侧是可以拖动的蓝色手柄。"></picture></span></span>
+  <span class="legend">画面轨 · 拖动右边缘调整时长<i class="ic arrows-maximize" aria-hidden="true"></i></span>
 </button>
 </div>
 <aside class="note tip"><i class="ic info-circle"></i><div><strong>剪错轨道了</strong><p>先按 ⌘Z 撤销。退出字幕或文字输入框，选中要改的对象，确认高亮后再按快捷键。要看清很短的片段，把指针移到切口处，滚动或捏合放大时间线。</p></div></aside>
@@ -454,7 +466,7 @@
 <div class="spread">
 <div class="copy"><h3 class="action"><span>1</span>在开口处停下</h3><p>将播放头放到讲解开始的位置，给旁白留出足够时间。点时间线工具栏上「＋」旁边的麦克风。</p></div>
 <button type="button" class="plate" data-zoom="时间线 · 麦克风入口" aria-label="放大查看时间线 · 麦克风入口" style="--size:370px">
-  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/voice-button.webp" width="628" height="102" loading="lazy" decoding="async" alt="时间线工具栏的麦克风位于加号和 AI 剪辑之间。"></picture><i class="locate" aria-hidden="true" style="--x:52.9%;--y:18%;--w:10.5%;--h:64%"></i></span></span>
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/timeline-tools.webp" width="688" height="98" loading="lazy" decoding="async" alt="时间线工具栏的麦克风位于加号和 AI 剪辑之间。"></picture><i class="locate" aria-hidden="true" style="--x:57.6%;--y:17%;--w:9%;--h:64%"></i></span></span>
   <span class="legend">时间线 · 麦克风入口<i class="ic arrows-maximize" aria-hidden="true"></i></span>
 </button>
 </div>
