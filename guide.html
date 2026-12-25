@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#ffffff">
+<meta name="description" content="Mac 上如何打开 DogSC，授予屏幕录制和辅助功能权限，选择录制范围，调整运镜、字幕和声音，最后导出成片。">
+<meta property="og:title" content="DogSC 使用指南 · 从安装到导出">
+<meta property="og:description" content="Mac 上如何打开 DogSC，授予屏幕录制和辅助功能权限，选择录制范围，调整运镜、字幕和声音，最后导出成片。">
+<meta property="og:type" content="website">
+<title>DogSC 使用指南 · 从安装到导出</title>
+<link rel="icon" href="assets/dogsc.webp" type="image/webp">
+<link rel="stylesheet" href="icons.css">
+<link rel="stylesheet" href="common.css?rev=atlas">
+<link rel="stylesheet" href="guide.css?rev=atlas">
+<script defer src="common.js?rev=atlas"></script>
+
+<script defer src="guide.js?rev=atlas"></script>
+</head>
+<body class="guide">
+<a href="#main" class="skip">跳到正文</a>
+<header class="guide-top"><div class="top"><div class="gbrand"><a class="brand" href="index.html" aria-label="DogSC 首页"><img src="assets/dogsc.webp" width="44" height="44" alt="">DogSC</a><span>使用指南</span></div>
+      <nav aria-label="网站导航" class="links"><a class="back" href="index.html">返回首页</a><a class="github" href="https://github.com/laogou717/dogsc" target="_blank" rel="noopener" aria-label="在 GitHub 上查看 DogSC"><i class="ic gh"></i><span>GitHub</span><i class="ic arrow-up-right"></i></a><a class="dl" href="https://github.com/laogou717/dogsc/releases/latest" data-download><i class="ic download"></i>下载</a></nav>
+    </div></header>
+<div class="manual">
+  <aside class="sidebar" id="toc"><noscript><style>.toc-head{display:none}.sidebar{position:static;height:auto}#outline{display:block;position:static;box-shadow:none;max-height:40vh}</style></noscript>
+    <div class="toc-head">
+      <div class="doc-search"><i class="ic search"></i><input aria-label="搜索使用指南" placeholder="搜索使用指南" type="search" autocomplete="off" enterkeyhint="search" id="search"><kbd>/</kbd><button type="button" hidden aria-label="清空搜索" class="clear"><i class="ic x"></i></button></div>
+      <button class="toggle-toc" aria-expanded="false" aria-controls="outline"><i class="ic menu-2"></i><span>目录</span></button>
+    </div>
+    <nav aria-label="使用指南目录" id="outline"><div id="matches" role="status" hidden></div><div class="matches-list" hidden></div><div class="nav-group"><h3>安装与权限</h3><a href="#install">下载与安装</a><a href="#first-launch">第一次打开被拦截</a><a href="#permissions">屏幕录制与辅助功能</a></div><div class="nav-group"><h3>开始录制</h3><a href="#range">五种录制模式</a><a href="#inputs">麦克风、摄像头与提词器</a><a href="#record">画质、倒计时与结束录制</a></div><div class="nav-group"><h3>在剪辑台工作</h3><a href="#workspace">认识剪辑台</a><a href="#trim">剪口误、修剪与变速</a><a href="#canvas">画布、样机与场景预设</a><a href="#motion">自动运镜、光标与 3D</a><a href="#cinema">样片里的电影感镜头</a></div><div class="nav-group"><h3>素材、字幕与声音</h3><a href="#assets">素材、画中画与遮挡</a><a href="#captions">校对与双语字幕</a><a href="#titles">标题与 HTML 动效</a><a href="#audio">混音与配乐</a><a href="#voiceover">从播放头补录旁白</a><a href="#keys">按键提示与打字声</a><a href="#ai">可选的 AI 剪辑</a></div><div class="nav-group"><h3>导出与常用设置</h3><a href="#export">导出视频、片段或音频</a><a href="#settings">设置与工程位置</a><a href="#shortcuts">快捷键速查</a></div><div class="nav-group"><h3>遇到问题</h3><a href="#faq">常见问题</a><a href="#versions">公开版与开发版</a></div>
+    <p id="empty" hidden>试试「授权」「窗口」「字幕」或「3D」。</p></nav>
+  </aside>
+  <main id="main">
+    <header class="manual-hero"><div><h1>DogSC 使用指南</h1><p>从第一次打开，到导出第一支视频。</p></div>
+      <nav aria-label="快速开始"><a href="#install">开始安装<i class="ic arrow-right"></i></a><a href="#range">选择录制范围</a><a href="#workspace">认识剪辑台</a></nav>
+    </header>
+    <a class="jump" href="#first-launch">
+      <span class="jump-symbol"><i class="ic shield-check"></i></span>
+      <span><strong>第一次打开，Mac 提示无法验证？</strong><small>看图找到「隐私与安全性」里的 DogSC</small></span>
+      <span class="jump-action">查看图解<i class="ic arrow-right"></i></span>
+    </a>
+    <section class="topic" id="install" data-tags="安装 dmg 打不开 macOS M1 M2 M3 M4 Apple Silicon 最新版本 源码 更新">
+  <p class="section-number">01　安装与权限</p>
+  <h2><a href="#install">把 DogSC 放进「应用程序」<i class="ic link"></i></a></h2>
+  
+<p>在苹果菜单 <i class="ic apple"></i> 里选「关于本机」。检查芯片为 <b>Apple M 系列</b>，系统为 <b>macOS 14 或更高版本</b>。Intel 机型不在当前公开版的支持范围内。</p>
+<div class="download-wrap"><a class="cta primary" data-download href="https://github.com/laogou717/dogsc/releases/latest"><i class="ic apple"></i>下载 macOS 版</a><a class="outside" href="https://github.com/laogou717/dogsc/releases/latest" target="_blank" rel="noopener">最新发布页<i class="ic arrow-up-right"></i></a></div>
+<ol class="steps"><li><b>认准发布来源。</b> 下载按钮会查询 <b>laogou717/dogsc</b> 的最新公开发布。若跳到 GitHub，请展开页面下方的「Assets」，选文件名以 <b>.dmg</b> 结尾的 Mac 安装包。Source code 是源码压缩包。</li><li><b>装入应用程序。</b> 在「下载」里双击 DMG，把 DogSC 拖到「应用程序」。复制完成后，在访达边栏推出安装磁盘。<figure class="install-art" aria-label="将 DogSC 拖进应用程序文件夹">
+  <div><img src="assets/dogsc.webp" width="260" height="260" alt="DogSC 应用图标"><b>DogSC</b></div>
+  <div class="drag-path" aria-hidden="true"><span>拖入</span><i></i></div>
+  <div>
+    <svg viewBox="0 0 98 84" role="img" aria-label="应用程序文件夹">
+      <defs><linearGradient id="folder-fill" x2="0" y2="1"><stop stop-color="#83d0ff"/><stop offset="1" stop-color="#4aa4ed"/></linearGradient></defs>
+      <path fill="#2479ca" d="M4 13Q4 6 11 6H35Q39 6 43 10L49 16H87Q94 16 94 23V69Q94 76 87 76H11Q4 76 4 69Z"/>
+      <path fill="#f9fdff" d="M8 21H90V35H8z"/>
+      <rect x="3" y="23" width="92" height="54" rx="7" fill="url(#folder-fill)" stroke="#186ec1" stroke-opacity=".16"/>
+      <path d="m46 35 16 28M52 35 36 63M34 55h30" stroke="#145c9b" stroke-width="5" opacity=".60" stroke-linecap="round"/>
+    </svg>
+    <b>应用程序</b>
+  </div>
+</figure></li><li><b>从固定位置打开。</b> 在访达的「应用程序」中双击 DogSC。看到「录制前的准备」就<a href="#permissions">继续授权</a>。若系统拦截，按下一节判断提示类型。</li></ol>
+<p class="muted">下载按钮会自动查找最新公开版。录制条与剪辑示例采用新版界面。若你看到的按钮不同，先看<a href="#versions">版本说明</a>。</p>
+</section><section class="topic" id="first-launch" data-tags="无法验证 开发者 无法打开 无法检查 仍要打开 已损坏 不受信任 安全性 没有签名 公证 风险 验证 开发人员 gatekeeper">
+  <p class="section-number">02　安装与权限</p>
+  <h2><a href="#first-launch">macOS 提示无法验证，怎么办？<i class="ic link"></i></a></h2>
+  
+<p>DogSC 目前未经过 Apple 公证。如果提示「无法验证开发者」或 Apple 无法检查 App，请核对安装包来自<a href="https://github.com/laogou717/dogsc/releases/latest" target="_blank" rel="noopener">DogSC 官方发布页</a>，确认信任后再继续。</p>
+<aside class="stop-line"><i class="ic alert-triangle"></i><span><strong>如果提示含有恶意软件、会损害电脑或文件已损坏，请停止安装。</strong> 保持系统安全检查开启，核实来源并<a href="https://github.com/laogou717/dogsc/issues" target="_blank" rel="noopener">向项目反馈</a>。</span></aside>
+<ol class="steps launch-steps">
+  <li><b>先打开一次。</b>在「应用程序」里双击 DogSC，关闭无法验证的提示。若只询问是否打开从互联网下载的 App，核对来源后点「打开」即可。</li>
+  <li><b>找到被拦截的 DogSC。</b>从苹果菜单进入「系统设置」，选「隐私与安全性」，向下滚动到「安全性」。</li>
+</ol>
+<figure class="settings-map">
+  <div class="settings-window" role="img" aria-label="系统设置位置示意。左侧选隐私与安全性，右侧向下找到安全性，在 DogSC 这行的右端找到仍要打开。">
+    <div class="settings-side" aria-hidden="true"><div class="lamps"><i></i><i></i><i></i></div>
+      <span class="seek"><i class="ic search"></i>搜索</span><span class="settings-ghost"></span>
+      <span class="where"><i class="ic shield-check"></i>隐私与安全性</span><span class="settings-ghost"></span>
+    </div>
+    <div class="settings-page" aria-hidden="true">
+      <strong><i class="ic chevron-left"></i>隐私与安全性</strong>
+      <div class="settings-scroll"><i class="ic arrow-down"></i> 向下滚动</div>
+      <strong>安全性</strong>
+      <div class="blocked-entry"><img src="assets/dogsc.webp" width="38" height="38" alt=""><span>已阻止打开<br>“DogSC”</span><span class="open-anyway">仍要打开</span></div>
+    </div>
+  </div>
+  <figcaption>系统设置示意图 · 不同 macOS 版本的文字和位置可能略有差异</figcaption>
+</figure>
+<ol class="steps launch-steps resume" start="3">
+  <li><b>只允许这一个 App。</b>在 DogSC 旁点「仍要打开」。再次核对名称，按提示点「打开」并用触控 ID 或登录密码确认。进入 DogSC 后，继续<a href="#permissions">设置录制权限</a>。</li>
+</ol>
+<details class="launch-missing"><summary>没看到「仍要打开」？<i class="ic chevron-down"></i></summary><p>在「应用程序」中再双击一次 DogSC，关掉验证提示后立即回到「安全性」。部分系统将「隐私与安全性」称作「隐私与安全」。如果 Mac 由单位管理且无法更改此项，请联系管理员。</p></details>
+<p class="ref">Apple 支持　<a class="outside" href="https://support.apple.com/zh-cn/102445" target="_blank" rel="noopener">安全打开 App<i class="ic arrow-up-right"></i></a>　<a class="outside" href="https://support.apple.com/zh-cn/guide/mac-help/mh40617/mac" rel="noopener" target="_blank">打开受拦截的 App<i class="ic arrow-up-right"></i></a></p>
+</section><section class="topic" id="permissions" data-tags="授权 首次授权 开关 权限 屏幕录制 隐私与安全性 重新启动 只录音 访问录屏 辅助功能 摄像头 麦克风">
+  <p class="section-number">03　安装与权限</p>
+  <h2><a href="#permissions">让 DogSC 录到画面和鼠标动作<i class="ic link"></i></a></h2>
+  
+<p>打开 App 的安全确认和录制授权是两步。首次进入「录制前的准备」，先处理画面，再处理鼠标。录制系统声音的开关另在录制条上。</p>
+<button data-zoom="首次录制的权限设置" aria-label="放大查看首次录制的权限设置" class="guide-shot" style="max-width:690px"><img src="assets/permissions.webp" loading="lazy" alt="录制前的准备。屏幕录制和辅助功能右侧都有打开设置按钮。" width="1748" height="1040"><span><i class="ic arrows-maximize"></i>放大</span></button>
+<h3>第一项　屏幕录制</h3>
+<ol class="steps"><li>在「屏幕录制」一行点<b>打开设置</b>。也可以在「系统设置 → 隐私与安全性」中找到「屏幕与系统音频录制」，部分系统叫「屏幕录制」或「录屏和录音」。</li><li>找到并打开 DogSC 旁的开关。若有分组，要允许录制画面，只允许系统声音无法录屏。</li><li>若系统要求退出并重新打开，按提示操作，再从「应用程序」启动同一份 DogSC。返回后它会重新检查。</li></ol>
+<h3>第二项　辅助功能</h3>
+<ol class="steps"><li>点击另一行的<b>打开设置</b>，在「隐私与安全性 → 辅助功能」中允许 DogSC。这个权限用于记录鼠标移动和点击，供后期生成光标和自动缩放。</li><li>若列表没有 DogSC，可以把引导悬浮条里的应用图标拖进列表，或点系统列表下的「＋」选「应用程序 → DogSC」，然后打开开关。</li><li>回到应用。两行都显示<b>已授权</b>后，点<b>进入 DogSC</b>。</li></ol>
+<h3>按需授权　麦克风与摄像头</h3>
+<p>只演示屏幕时可以都关着。在录制条上第一次启用麦克风或摄像头时再点「允许」。以前拒绝过，可在「隐私与安全性」中分别进入对应项目，允许 DogSC，再回到录制条选设备。</p>
+<aside class="note safety"><i class="ic shield-check"></i><div><strong>开关已开，软件还说没授权</strong><p>先确认授权的是「应用程序」里的这一份 DogSC。退出重复运行的旧副本，按系统要求重新打开。可以在 DogSC「设置 → 权限」里逐项检查。</p></div></aside>
+<p class="ref">Apple 支持　<a class="outside" href="https://support.apple.com/zh-cn/guide/mac-help/mchl592e5686/mac" rel="noopener" target="_blank">屏幕录制<i class="ic arrow-up-right"></i></a>　<a class="outside" href="https://support.apple.com/zh-cn/guide/mac-help/mh43185/mac" rel="noopener" target="_blank">辅助功能<i class="ic arrow-up-right"></i></a>　<a class="outside" href="https://support.apple.com/zh-cn/guide/mac-help/mchla1b1e1fe/mac" rel="noopener" target="_blank">麦克风<i class="ic arrow-up-right"></i></a>　<a class="outside" href="https://support.apple.com/zh-cn/guide/mac-help/mchlf6d108da/mac" rel="noopener" target="_blank">摄像头<i class="ic arrow-up-right"></i></a></p>
+</section><section class="topic" id="range" data-tags="屏幕 窗口 区域 框选 范围 裁剪 移动 多屏 设备 iPhone iPad 手机 显示器 相机 摄像头 口播 外接 双屏 USB 录制条 录屏 声音 控制台">
+  <p class="section-number">04　开始录制</p>
+  <h2><a href="#range">先决定要给观众看什么<i class="ic link"></i></a></h2>
+  
+<p>点按或滚动录制条左端切换来源。录屏时先选声音，再点右侧的<b>蓝色录制键</b>选择目标。选「相机」时，蓝色箭头会带你进入取景预览。选择过程中按 <kbd>Esc</kbd> 可以取消。</p>
+<div class="scope-sample"><nav aria-label="比较录制范围" class="modes"><a class="mode" href="#mode-window" data-mode="window">窗口</a><a class="mode" href="#mode-area" data-mode="area">区域</a><a class="mode" href="#mode-screen" data-mode="screen">屏幕</a><a class="mode" href="#mode-device" data-mode="device">设备</a><a class="mode" href="#mode-camera" data-mode="camera">相机</a></nav><div class="mode-panel" id="mode-window">
+    <div class="scope-visual scope-window" aria-hidden="true"><div class="mini-display">
+    <div class="other-win"><b></b><b></b><b></b><b></b></div>
+    <div class="mini-win"><span></span><b>山野来信</b></div><div class="mini-area"></div>
+    <div class="device-sample"></div></div>
+    <img width="716" height="112" loading="lazy" alt="" src="assets/window.webp"></div>
+    <h3>窗口　只跟着一个 App 窗口</h3><p>录网页教程时，只想给观众看浏览器。</p>
+    <dl class="facts"><div><dt>怎么选</dt><dd>把鼠标移到目标窗口上。确认高亮边框，单击锁定，再点「开始录制」。</dd></div><div><dt>录到什么</dt><dd>录制对象是选中的窗口。移动窗口时，录制对象随它走。另开的菜单、对话框或第二个窗口可能不在画面里。要演示跨窗口操作，选区域或屏幕。</dd></div></dl>
+    </div><div class="mode-panel" id="mode-area">
+    <div class="scope-visual scope-area" aria-hidden="true"><div class="mini-display">
+    <div class="other-win"><b></b><b></b><b></b><b></b></div>
+    <div class="mini-win"><span></span><b>山野来信</b></div><div class="mini-area"></div>
+    <div class="device-sample"></div></div>
+    <img width="716" height="112" loading="lazy" alt="" src="assets/area.webp"></div>
+    <h3>区域　只录屏幕里的一块</h3><p>只展示网页正文，把标签栏、通知和书签留在框外。</p>
+    <dl class="facts"><div><dt>怎么选</dt><dd>拖出一个矩形。拖边角调大小，移动选框调位置，也能填入宽高、锁定比例。确认后点「开始录制」或按回车键。</dd></div><div><dt>录到什么</dt><dd>选中的是固定范围。把窗口拖出框，画面就会缺一块。其他窗口移入框内也会被录进去。</dd></div></dl>
+    </div><div class="mode-panel" id="mode-screen">
+    <div class="scope-visual scope-screen" aria-hidden="true"><div class="mini-display">
+    <div class="other-win"><b></b><b></b><b></b><b></b></div>
+    <div class="mini-win"><span></span><b>山野来信</b></div><div class="mini-area"></div>
+    <div class="device-sample"></div></div>
+    <img width="716" height="112" loading="lazy" alt="" src="assets/screen.webp"></div>
+    <h3>屏幕　录下整个显示器</h3><p>要在浏览器、访达和其他 App 之间切换。</p>
+    <dl class="facts"><div><dt>怎么选</dt><dd>在想录的显示器上选中它，确认显示的范围，再点「开始录制」。多屏时核对高亮的是哪一块。</dd></div><div><dt>录到什么</dt><dd>选中屏幕上的切换、弹窗和通知都可能入镜。开录前关掉敏感窗口，按需打开专注模式。开发版把这一项叫「屏幕」。</dd></div></dl>
+    </div><div class="mode-panel" id="mode-device">
+    <div class="scope-visual scope-device" aria-hidden="true"><div class="mini-display">
+    <div class="other-win"><b></b><b></b><b></b><b></b></div>
+    <div class="mini-win"><span></span><b>山野来信</b></div><div class="mini-area"></div>
+    <div class="device-sample"></div></div>
+    <img width="716" height="112" loading="lazy" alt="" src="assets/device.webp"></div>
+    <h3>设备　录 iPhone 或 iPad 的画面</h3><p>录制手机上的 App 操作，Mac 只负责收录与剪辑。</p>
+    <dl class="facts"><div><dt>怎么选</dt><dd>用支持传输数据的线连接并解锁设备。确认信任这台 Mac 后，在设备列表中选择它，确认是否收录设备声音，再点「开始录制」。</dd></div><div><dt>录到什么</dt><dd>设备画面来自所选手机或平板。要录自己讲解，另开 Mac 的麦克风。设备未出现时先检查线缆、信任状态和解锁状态。</dd></div></dl>
+    </div><div class="mode-panel" id="mode-camera">
+    <div class="scope-visual scope-camera" aria-hidden="true">
+      <div class="camera-demo"><div class="camera-frame"><span>摄像头预览</span></div></div>
+      <img width="716" height="112" loading="lazy" alt="" src="assets/camera.webp">
+    </div>
+    <h3>相机　只录口播</h3><p>镜头拍下你和身后的实景，桌面和提词内容都留在画面外。</p>
+    <dl class="facts"><div><dt>怎么选</dt><dd>切到「相机」，点蓝色箭头。选好摄像头和麦克风，检查取景与电平，再开始录制。</dd></div><div><dt>录到什么</dt><dd>以摄像头为主画面。需要边录屏边出镜时，改选窗口、区域或屏幕，再开启摄像头。</dd></div></dl>
+    </div></div>
+<p class="caption">蓝框表示录制范围。下方录制条会随所选模式切换。</p>
+<aside class="note tip"><i class="ic info-circle"></i><div><strong>第一次练习，可以选「窗口」</strong><p>打开任意一个普通窗口，暂时关闭麦克风和摄像头，录下两三次点击。按方形停止键，选「进入编辑」，就能在时间线上查看运镜。</p></div></aside>
+</section><section class="topic" id="inputs" data-tags="系统声音 麦克风 声音没有 回声 设备声音 声音来源 摄像头 麦克风权限 纯口播 美颜 美白 提词器 镜像 人像">
+  <p class="section-number">05　开始录制</p>
+  <h2><a href="#inputs">决定要录哪些声音，是否出镜<i class="ic link"></i></a></h2>
+  
+<p>图中只开了系统声音。要录讲解，先点带斜线的麦克风图标，打开开关并选好输入设备。切换设备后，先录十秒听听回放。</p>
+<figure class="bar-note" aria-label="窗口录制条，麦克风和摄像头关闭，系统声音开启"><div class="bar-art" style="--bar:508px">
+  <img src="assets/window.webp" width="716" height="112" loading="lazy" alt="窗口录制条，麦克风和摄像头关闭，系统声音开启"><span style="--pin:35.2%" class="up">麦克风</span><span style="--pin:47.5%" class="down">摄像头</span><span style="--pin:59.7%" class="up">系统声音</span><span style="--pin:72.1%" class="down">更多</span><span style="--pin:86.6%" class="up">录制</span>
+</div></figure>
+<dl class="facts"><div><dt>麦克风</dt><dd>要讲解时打开。选中耳机、外接话筒或内建麦克风，对着它说话并检查电平。系统默认设备会随耳机连接情况变化。</dd></div><div><dt>摄像头</dt><dd>录屏时需要出镜，就在这里选择摄像头，预览并调整镜像和美颜。录完后单击监视器中的摄像头画面，可在右栏调整形状、位置和大小。双击进入「蒙版内取景」，拖动画面调整构图，再双击退出。</dd></div><div><dt>系统声音</dt><dd>录 Mac 播放的声音。窗口模式可选「全部系统声音」或「所选窗口 App」。后者按应用收音，同一个浏览器里其他标签页的声音也可能录入。</dd></div><div><dt>设备声音</dt><dd>使用「设备」模式时录手机或平板发出的声音。要避免回声，建议用耳机监听，不让话筒再次收到扬声器里的声音。</dd></div></dl>
+<h3>只录口播</h3><p>在录制条左端切到<b>相机</b>。如果要出镜讲解，打开麦克风，再按需调整镜像和美颜。点蓝色箭头检查取景。需要看稿时，从「⋯」打开提词器，试读并调整滚动速度。提词内容不会出现在成片里。</p>
+<figure class="bar-note" aria-label="相机模式的麦克风、镜像、美颜和预览入口"><div class="bar-art" style="--bar:508px">
+  <img src="assets/camera.webp" width="716" height="112" loading="lazy" alt="相机模式的麦克风、镜像、美颜和预览入口"><span style="--pin:35.2%" class="up">麦克风</span><span style="--pin:47.5%" class="down">镜像</span><span style="--pin:59.7%" class="up">美颜</span><span style="--pin:72.1%" class="down">更多</span><span style="--pin:86.6%" class="up">预览</span>
+</div></figure>
+<p class="caption">如果左端没有「相机」，检查摄像头菜单里有没有「单独录制摄像头」。</p>
+<aside class="note tip"><i class="ic info-circle"></i><div><strong>如果还要按键提示和打字声</strong><p>这些需要在支持它们的开发版里提前打开「记录键盘提示」。没有按键记录的旧视频无法按实际敲键补回。<a href="#keys">了解按键记录</a></p></div></aside>
+</section><section class="topic" id="record" data-tags="停止 计时 标记 暂停 保存项目 恢复 倒计时 录制帧率 HEVC 30fps 60fps 录制 导出失败 存储 录制条 屏幕 文件夹">
+  <p class="section-number">06　开始录制</p>
+  <h2><a href="#record">从准备录制到保存项目<i class="ic link"></i></a></h2>
+<div class="spread">
+<div class="copy"><h3>确认文件、帧率和倒计时</h3>
+<p>点录制条的「⋯」，在「文件与画质」里确认项目名、保存位置和录制画质。项目名留空可以自动命名。</p>
+<p>口播和文档演示可以选 <b>30 帧</b>。录快速滑动、绘图和动画时，选 <b>60 帧</b>，并留意下方的空间估算。</p>
+<p>选 3 秒或 5 秒倒计时，给自己留点准备时间。想在录完后立即剪辑，可以打开「录完直接进入剪辑台」。</p></div>
+<button type="button" class="plate" data-zoom="录制条 · 更多设置" aria-label="放大查看录制条 · 更多设置" style="--size:330px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/capture-options.webp" width="624" height="724" loading="lazy" decoding="async" alt="录制设置里可以选择文件与画质、提词器、倒计时、帧率和录完后是否直接进入剪辑台。"></picture></span></span>
+  <span class="legend">录制条 · 更多设置<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<details class="illustrate"><summary>录制画质和编码怎么选<i class="ic chevron-down"></i></summary><p>要看清小字，尽量保留原始分辨率。H.264 兼容性好，HEVC 通常更省空间。ProRes 422 适合后期处理，文件较大。单窗口用 HEVC 录制时，还可以试用「窗口录制节省空间」，再放大检查细节。录制和导出可以分别选规格。</p></details>
+<div class="spread wide">
+<div class="copy"><h3>整理桌面</h3><p>在「设置 → 录制 → 桌面与指针」里隐藏桌面图标和程序坞。要保护隐私，还需要提前收起消息通知。</p></div>
+<button type="button" class="plate" data-zoom="录制设置 · 桌面与指针" aria-label="放大查看录制设置 · 桌面与指针" style="--size:455px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/capture-studio.webp" width="940" height="394" loading="lazy" decoding="async" alt="在桌面与指针分组，分别管理显示鼠标与点击、隐藏桌面图标和隐藏程序坞。"></picture></span></span>
+  <span class="legend">录制设置 · 桌面与指针<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<h3>录制中，暂停还是停止？</h3>
+<figure class="bar-note" aria-label="录制时的计时器、麦克风、备忘录、暂停、更多和停止键"><div class="bar-art" style="--bar:426px">
+  <img src="assets/live.webp" width="600" height="96" loading="lazy" alt="录制时的计时器、麦克风、备忘录、暂停、更多和停止键"><span style="--pin:21.8%" class="up">录制时长</span><span style="--pin:37.3%" class="down">麦克风</span><span style="--pin:48%" class="up">备忘录</span><span style="--pin:60%" class="down">暂停</span><span style="--pin:71.3%" class="up">更多</span><span style="--pin:84.7%" class="down">停止</span>
+</div></figure>
+<p>要想一想下一句，点「暂停」，再按同一个位置继续。说错话时按 <kbd>⌃⌥M</kbd> 加标记，停一下再完整说一遍。标记只留在工程里。要重录或放弃，在「⋯」里确认。</p><h3>录好后</h3>
+<p>点蓝色的<b>方形停止键</b>，等保存处理完成。结果卡上点「进入剪辑台」或按 <kbd>回车</kbd> 立即剪辑。只想先存项目，选「保存项目」或按 <kbd>Esc</kbd>。误点废纸篓时，趁「撤销」还在立即点它。</p>
+<p>以后按 <kbd>⌘O</kbd> 打开已有工程。项目保存位置在「设置 → 通用 → 项目保存在」。要发给别人观看，还需要<a href="#export">导出视频</a>。</p>
+</section><section class="topic" id="workspace" data-tags="监视器 编辑器 左侧栏 右侧栏 属性 检查器 预览 轨道 播放 界面 操作 视频">
+  <p class="section-number">07　在剪辑台工作</p>
+  <h2><a href="#workspace">录完以后，先看这五个位置<i class="ic link"></i></a></h2>
+  
+<p>点开下图可以放大。先在底部找到要改的那一秒，点选画面、字幕或运镜，再看右栏。右栏的内容会跟着选择变化。</p>
+<figure class="editor-map">
+<button data-zoom="剪辑台全景" aria-label="放大查看剪辑台全景" class="guide-shot"><img src="assets/overview.webp" loading="lazy" alt="DogSC 剪辑台。左侧是素材和助手，中央预览，右边是画布设置，下方是时间线。" width="2496" height="1632"><span><i class="ic arrows-maximize"></i>放大</span></button>
+<div class="hotspots"><a href="#assets" aria-label="1 素材与字幕">1</a><a href="#canvas" aria-label="2 画布预览">2</a><a href="#motion" aria-label="3 右侧设置">3</a><a href="#trim" aria-label="4 时间线">4</a><a href="#export" aria-label="5 导出">5</a></div>
+</figure>
+<div class="map-list">
+<a href="#assets"><span>1</span><div><strong>左栏</strong><p>管理素材、校对字幕或打开 AI。需要多看些画面时，按 ⌥⌘L 收起左栏。</p></div><i class="ic chevron-right"></i></a><a href="#canvas"><span>2</span><div><strong>中央画布</strong><p>按空格播放，检查实际构图。在画布下方更改比例、裁切或添加内容。</p></div><i class="ic chevron-right"></i></a><a href="#motion"><span>3</span><div><strong>右栏</strong><p>选中片段后编辑它的参数。取消选择，回到全片设置。进入子页后按 ⌘[ 返回。</p></div><i class="ic chevron-right"></i></a><a href="#trim"><span>4</span><div><strong>下方时间线</strong><p>主轨决定画面顺序，字幕、运镜等可以单独改起点和长度。</p></div><i class="ic chevron-right"></i></a><a href="#export"><span>5</span><div><strong>右上角导出</strong><p>把整个工程或选中范围生成可分享的文件。</p></div><i class="ic chevron-right"></i></a>
+</div>
+<p class="caption">点数字查看对应区域的用法。去<a href="index.html#studio">首页切换剪辑台实景</a>，对照光标、背景和 AI 剪辑面板。</p>
+</section><section class="topic" id="trim" data-tags="删除 开头 结尾 切掉 拆分 分割 合并 剪辑 变速 调速 裁剪 波纹 播放头 定格 主轨 拖动 剪切 选中 暂停">
+  <p class="section-number">08　在剪辑台工作</p>
+  <h2><a href="#trim">跟着剪掉一句口误<i class="ic link"></i></a></h2>
+  
+<p>先回到录制时留下的标记附近，按 <kbd>空格</kbd> 听完前后两句。悬停时间线只预览画面，单击才把播放头移到那个位置。</p>
+<button type="button" class="plate strip" data-zoom="画面轨 · 只选中要删的第 2 段" aria-label="放大查看画面轨 · 只选中要删的第 2 段" style="--size:980px">
+  <span class="plate-frame"><span class="plate-image"><picture><source media="(max-width: 620px)" srcset="assets/guide/selection-narrow.webp" width="1216" height="268"><img src="assets/guide/selection.webp" width="2168" height="268" loading="lazy" decoding="async" alt="画面轨上第 2 段有蓝色边框和左右手柄，第 1 段和第 3 段都留在选区外。"></picture></span></span>
+  <span class="legend">画面轨 · 只选中要删的第 2 段<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+<ol class="steps"><li><b>切开头。</b> 点主画面片段，把播放头放在错句的第一个字前。按 <kbd>←</kbd> 或 <kbd>→</kbd> 逐帧微调，再按 <kbd>S</kbd>。</li><li><b>切结尾。</b> 把播放头移到正确那句之前，再按一次 <kbd>S</kbd>。给换气留一点时间。</li><li><b>删掉中间。</b> 点选切出的错句，确认高亮的是主轨，按 <kbd>D</kbd> 或 <kbd>Delete</kbd>。后面的画面会接上来。</li><li><b>回看接缝。</b> 从切口前一秒播放。如果听着太急，按 <kbd>⌘Z</kbd> 撤销，调整两端再试。误切但没删内容时，悬停接缝查看能否合并。</li></ol>
+<h3>两种更快的剪法</h3>
+<p>按住 <kbd>⌥</kbd> 点主片段，可以直接在鼠标处切开。只想去掉所选片段的头或尾，把播放头放在想保留的边界，按 <kbd>Q</kbd> 去掉前面，按 <kbd>W</kbd> 去掉后面。先选中动画时，这些操作会作用在动画上。</p>
+<div class="spread">
+<div class="copy"><h3>把等待过程快进</h3><p>切出等待的几秒，右键这一段，选「片段速度 → 2×」。也可以按住 <kbd>Control</kbd> 拖动片段右端来调速。</p>
+<p>看右栏「片段信息」确认倍速，回放检查鼠标是否还跟得上。想让画面停几秒，先把播放头移到要保留的那一帧，再点时间线工具栏中带暂停符号的「定格」按钮。部分版本的入口在「＋」菜单里。</p></div>
+<button type="button" class="plate" data-zoom="右栏 · 确认第 2 段的倍速" aria-label="放大查看右栏 · 确认第 2 段的倍速" style="--size:350px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/speed.webp" width="640" height="425" loading="lazy" decoding="async" alt="第 2 段片段信息右上角显示播放速度，下方蓝色条形标明它在整片的位置。"></picture><i class="locate" aria-hidden="true" style="--x:81.7%;--y:29.0%;--w:15.7%;--h:18.5%"></i></span></span>
+  <span class="legend">右栏 · 确认第 2 段的倍速<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<aside class="note tip"><i class="ic info-circle"></i><div><strong>剪错轨道了</strong><p>先按 ⌘Z 撤销。退出字幕或文字输入框，选中要改的对象，确认高亮后再按快捷键。要看清很短的片段，把指针移到切口处，滚动或捏合放大时间线。</p></div></aside>
+</section><section class="topic" id="canvas" data-tags="样式 场景预设 比例 竖屏 横屏 背景 画布 外观 样机 壁纸 圆角 边距 开场 样式 预设 描边 裁切 横屏位置">
+  <p class="section-number">09　在剪辑台工作</p>
+  <h2><a href="#canvas">调整构图，把常用外观存下来<i class="ic link"></i></a></h2>
+<div class="spread">
+<div class="copy"><h3>先定比例，再做裁切</h3><p>在监视器下方点比例按钮。横屏教程可以用 <b>16:9</b>，竖屏短视频可以用 <b>9:16</b>。选好后回看一次最靠边的操作。</p></div>
+<button type="button" class="plate" data-zoom="监视器下方 · 比例和裁切" aria-label="放大查看监视器下方 · 比例和裁切" style="--size:395px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/ratio.webp" width="615" height="86" loading="lazy" decoding="async" alt="时间右边依次是 16:9、裁切、添加和网格按钮。"></picture><i class="locate" aria-hidden="true" style="--x:55%;--y:16%;--w:15.7%;--h:68%"></i></span></span>
+  <span class="legend">监视器下方 · 比例和裁切<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<h3>只改一段，还是整片一起改？</h3>
+<p>先选中主画面，看右栏顶部的段号和「继承全片」。只改这一段时，给它设独立外观。把设置应用到全片之前，留意确认提示，避免覆盖其他段的独立样式。</p>
+<p>在「背景」选壁纸、网格、动效或自定义图片，再到「布局」留出边距。看不到背景时加大边距，小字太小时缩小边距。双击布局滑杆可以恢复默认值。</p>
+<div class="pair">
+<button type="button" class="plate" data-zoom="背景 · 浅色网格" aria-label="放大查看背景 · 浅色网格" style="--size:330px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/pattern.webp" width="512" height="818" loading="lazy" decoding="async" alt="在背景页进入网格分类，选项下方有浅色网格、深色网格等样式，预览里能看到四周的留白。"></picture></span></span>
+  <span class="legend">背景 · 浅色网格<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+<button type="button" class="plate" data-zoom="布局 · 边距与圆角" aria-label="放大查看布局 · 边距与圆角" style="--size:345px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/insets.webp" width="640" height="892" loading="lazy" decoding="async" alt="布局面板显示水平和垂直位置、素材缩放、边距、圆角、描边与阴影。"></picture></span></span>
+  <span class="legend">布局 · 边距与圆角<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<dl class="facts"><div><dt>样机</dt><dd>给录屏加上窗口、浏览器或设备外框。画面里已有浏览器顶栏时，先试「无边框」，避免出现两层。</dd></div><div><dt>开场</dt><dd>在右栏「开场」设定内容和时间。从第一帧播放，检查片头有没有挡住第一步操作。</dd></div></dl>
+<div class="spread">
+<div class="copy"><h3>把这套外观存起来</h3><p>打开顶部「场景预设」，选「存为场景预设…」，起名为「横屏教程」。如果当前已经套用预设，选「另存为新预设…」。</p>
+<p>要沿用到下一次录制，给预设加星。换屏幕或改录手机时，记得检查预设的裁剪范围。</p></div>
+<div><button type="button" class="plate" data-zoom="顶部 · 场景预设" aria-label="放大查看顶部 · 场景预设" style="--size:160px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/scene-bar.webp" width="220" height="104" loading="lazy" decoding="async" alt="顶栏的图层按钮显示场景预设和下拉箭头。"></picture></span></span>
+  <span class="legend">顶部 · 场景预设<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button><button type="button" class="plate" data-zoom="菜单底部 · 保存预设" aria-label="放大查看菜单底部 · 保存预设" style="--size:300px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/scene-save.webp" width="528" height="126" loading="lazy" decoding="async" alt="场景预设菜单底部的加号旁有「存为场景预设…」，星标预设会用于新录制。"></picture></span></span>
+  <span class="legend">菜单底部 · 保存预设<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button></div>
+</div>
+</section><section class="topic" id="motion" data-tags="光标 自动缩放 运镜 鼠标 跟随 3D 过渡 焦点 缩放 镜头 放大 倍数 姿态 透视">
+  <p class="section-number">10　在剪辑台工作</p>
+  <h2><a href="#motion">让点击位置成为画面重点<i class="ic link"></i></a></h2>
+<button type="button" class="plate strip" data-zoom="运镜轨 · 片段越长，镜头停留越久" aria-label="放大查看运镜轨 · 片段越长，镜头停留越久" style="--size:960px">
+  <span class="plate-frame"><span class="plate-image"><picture><source media="(max-width: 620px)" srcset="assets/guide/motion-track-narrow.webp" width="962" height="360"><img src="assets/guide/motion-track.webp" width="1550" height="360" loading="lazy" decoding="async" alt="画面下方的运镜轨有蓝色缩放片段和白色过渡曲线，再下面是独立的 3D 轨。"></picture></span></span>
+  <span class="legend">运镜轨 · 片段越长，镜头停留越久<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+<div class="spread">
+<div class="copy"><h3>先让按钮看得清</h3><ol class="steps"><li>点「运镜」轨上的缩放片段。在右栏「构图」里选「自动跟随」，让镜头跟着鼠标移动。</li><li>拖动「放大」滑杆，留一点周围的内容。要固定拍某个按钮，就改选「手动定位」，在小预览里调整焦点。</li><li>拖动蓝色片段的两端控制起止时间。需要缓慢推进或退出时，打开右栏「过渡」调整时长。</li></ol></div>
+<button type="button" class="plate" data-zoom="右栏 · 缩放动画的构图" aria-label="放大查看右栏 · 缩放动画的构图" style="--size:316px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/follow.webp" width="512" height="813" loading="lazy" decoding="async" alt="缩放动画的右栏展示自动跟随与手动定位、连续运镜、放大倍率和带焦点标记的预览。"></picture></span></span>
+  <span class="legend">右栏 · 缩放动画的构图<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<p>要补一个镜头，在「运镜」轨的空白处拖出一段，再定焦点。要删掉一次放大，点选这个缩放片段后按 <kbd>D</kbd>，主画面会保留。</p>
+<div class="spread reverse">
+<div class="copy"><h3>换一种光标，保留点击位置</h3><p>在画面轨选中录屏片段，打开右栏「光标」。先打开「显示光标」，再点一个样式。图里选的是<b>小狗</b>，大小设为 2.5×。</p>
+<p>回放一次点击，检查指针有没有遮住按钮文字。连续点击同一处时，可以只留一个较长的缩放，让镜头等操作完成再退回。</p></div>
+<button type="button" class="plate" data-zoom="光标样式 · 小狗" aria-label="放大查看光标样式 · 小狗" style="--size:330px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/pointer.webp" width="512" height="790" loading="lazy" decoding="async" alt="光标面板中，小狗图标呈蓝色选中状态。上方预览点击光圈，下方可调光标大小。"></picture><i class="locate" aria-hidden="true" style="--x:78%;--y:59.3%;--w:16.9%;--h:12.8%"></i></span></span>
+  <span class="legend">光标样式 · 小狗<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<h3>让画面带一点纵深</h3><p>在「3D」轨的空白处拖出一段，选中片段。从较小的旋转和透视开始，回放时检查四个边角，必要时缩小画面。下一节用样片演示<a href="#cinema">怎样配合运动模糊和景深</a>。</p>
+<p>同一段效果要重复使用，选中它按 <kbd>⌘C</kbd>，把鼠标移到目标时间按 <kbd>⌘V</kbd>。要保留目标的起点和长度，选中同类片段后按 <kbd>⇧⌘V</kbd> 只粘贴属性。</p>
+</section><section class="topic" id="cinema" data-tags="电影感 动态模糊 景深虚化 运动模糊 旋转 倾斜 参数 效果 3D 大光圈 样片 虚化 模糊">
+  <p class="section-number">11　在剪辑台工作<span class="badge">开发版</span></p>
+  <h2><a href="#cinema">复现山景样片的 3D 镜头<i class="ic link"></i></a></h2>
+  
+<p>下方演示把屏幕 3D、运动模糊和景深虚化用在同一个镜头里。播放到第 5 秒，留意白狗和身后山脊的清晰度，再看前景草地和窗口边缘。</p>
+<video id="recap" controls playsinline preload="none" width="1920" height="1080" poster="assets/dogsc-poster.webp" src="assets/dogsc.mp4" aria-label="9 秒山景成片，5 秒后展示屏幕透视与远侧景深">请<a href="assets/dogsc.mp4">打开样片</a>观看。</video>
+<p class="caption"><a href="index.html#compare">拖动分隔线与原片对比<i class="ic arrow-up-right"></i></a></p>
+<h3>先定构图，再加模糊</h3>
+<div class="inline-tip"><img alt="开发版时间线的蓝色 3D 片段" src="assets/timeline.webp" loading="lazy"><p>点时间线上「3D」一行的片段。选中镜头时，右栏才会出现「构图」「过渡」和「效果」。</p></div>
+<ol class="steps"><li>在 3D 轨加一个片段，选中后打开「构图」。把目标大小调到 1.14×，X 轴 13°、Y 轴 −28°、Z 轴 −5°，透视 0.74。把画面中心略向右移到 X 54%、Y 50%。</li><li>进入「过渡」。样片的 3D 片段从 5.08 秒开始，长 3.80 秒。进入用 1.12 秒，退出用 0.88 秒，中间停留 1.80 秒。</li><li>打开「效果」，先开运动模糊，主要看移动时的边缘。再开景深虚化，暂停在倾斜最明显的一帧，沿窗口的倾斜方向调整清晰区。</li></ol>
+<div class="optics"><button data-zoom="屏幕 3D · 效果" aria-label="放大查看屏幕 3D · 效果" class="guide-shot" style="max-width:318px"><img src="assets/optics.webp" loading="lazy" alt="开发版屏幕 3D 的效果页，运动模糊、景深虚化与暗角参数" width="636" height="940"><span><i class="ic arrows-maximize"></i>放大</span></button>
+<div><h3>这段的参考数值</h3><dl class="facts"><div><dt>运动模糊</dt><dd>68%</dd></div><div><dt>景深方向</dt><dd>手动，−26°</dd></div><div><dt>虚化强度</dt><dd>88%</dd></div><div><dt>暗角</dt><dd>43%</dd></div></dl><p>这组数值适合短暂的特写。要读长段文字时，先减弱虚化或把镜头拉平。</p></div></div>
+<button data-zoom="屏幕 3D · 构图" aria-label="放大查看屏幕 3D · 构图" class="guide-shot"><img src="assets/angle.webp" loading="lazy" alt="开发版剪辑台中选中 3D 片段，右栏展开构图参数" width="2496" height="1632"><span><i class="ic arrows-maximize"></i>放大</span></button>
+<details class="illustrate"><summary>查看虚化效果与时间线全图<i class="ic chevron-down"></i></summary><button data-zoom="开发版 · 虚化效果与时间线" aria-label="放大查看开发版 · 虚化效果与时间线" class="guide-shot"><img src="assets/effects.webp" loading="lazy" alt="画面、3D 时间线与右栏效果参数同时可见" width="2496" height="1632"><span><i class="ic arrows-maximize"></i>放大</span></button></details>
+</section><section class="topic" id="assets" data-tags="素材箱 素材库 收藏 星标 取消收藏 导入 音乐 视频 音频 图片 拖动 画中画 蒙版 遮挡 打码 柔化 马赛克 隐私 突出 聚光 选段 叠加 插入">
+  <p class="section-number">12　素材、字幕与声音</p>
+  <h2><a href="#assets">把第二段素材放在正确位置<i class="ic link"></i></a></h2>
+<div class="spread wide">
+<div class="copy"><h3>先找到要用的素材</h3><p>在左栏打开「素材」并点「导入」。在「本项目」里找当前用到的文件，在「素材库」里找可跨项目复用的内容。</p>
+<p>用「视频」「图片」「音频」等标签筛选。要接入另一个 DogSC 项目，按 <kbd>⌥⌘I</kbd> 导入录屏项目。</p></div>
+<button type="button" class="plate" data-zoom="素材 · 导入到本项目" aria-label="放大查看素材 · 导入到本项目" style="--size:394px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/library.webp" width="796" height="676" loading="lazy" decoding="async" alt="左栏素材页上方有导入按钮和筛选标签。下方是录屏、旁白、照片和视频四项示例。"></picture><i class="locate" aria-hidden="true" style="--x:73.8%;--y:2.2%;--w:14.8%;--h:10.5%"></i></span></span>
+  <span class="legend">素材 · 导入到本项目<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<p>要在别的项目里复用素材，把鼠标移到缩略图上，点右上角的星标。收藏后，打开任一项目的「素材库」就能找到它。再点一次蓝色星标即可取消收藏。</p>
+<p>只需要一小段时，在新版素材预览的视频缩略图或音频波形上拖动两端手柄，点中间定位试听。确定后拖动选段到时间线，或点「＋」添加。</p>
+<h3>决定放到哪条轨道</h3><dl class="facts"><div><dt>接在原片中间</dt><dd>把视频拖到主轨，看到插入线再松手。回放接缝前后的画面与声音。</dd></div><div><dt>做画中画</dt><dd>把图片或视频拖到画面上方的叠加轨，在监视器里拖动位置、调整大小，再修剪它出现的时段。</dd></div><div><dt>只加声音</dt><dd>把音频拖到声音轨。移动音频片段可以改变起点，选中后可在右栏调音量。</dd></div></dl>
+<button type="button" class="plate" data-zoom="叠加图片 · 在监视器里调整位置" aria-label="放大查看叠加图片 · 在监视器里调整位置" style="--size:680px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/pip.webp" width="1678" height="946" loading="lazy" decoding="async" alt="示例把蓝色录制条作为图片叠加到风景画面上，可用选框手柄调整大小。"></picture></span></span>
+  <span class="legend">叠加图片 · 在监视器里调整位置<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+<div class="spread wide">
+<div class="copy"><h3>遮住隐私，或突出按钮</h3><p>打开左栏「标题」，点「柔化或突出」。把选框拖到目标上，用四角手柄调整范围。再到时间线上，把效果的两端对齐到需要的时间。</p>
+<p><b>柔化</b>会模糊选框内的内容。<b>突出</b>会压暗选框以外的画面，适合引导观众去点「收藏到相册」。</p></div>
+<button type="button" class="plate" data-zoom="突出 · 只让按钮保持明亮" aria-label="放大查看突出 · 只让按钮保持明亮" style="--size:438px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/spotlight.webp" width="788" height="352" loading="lazy" decoding="async" alt="蓝色选框圈住收藏按钮，工具栏中选了突出，周围的画面变暗。"></picture></span></span>
+  <span class="legend">突出 · 只让按钮保持明亮<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<aside class="note safety"><i class="ic shield-check"></i><div><strong>分享前逐帧检查</strong><p>快速移动或拉近镜头时，目标可能移出遮挡范围。机密内容最好在录制前移走。模糊过的内容仍可能辨认出来。</p></div></aside>
+</section><section class="topic" id="captions" data-tags="字幕 文字 识别 SRT 中文 英文 双语 校对 翻译 导入字幕 导出字幕 第二语言 对齐语音 整理字幕 生成字幕 离底部 字号 排版 字体">
+  <p class="section-number">13　素材、字幕与声音</p>
+  <h2><a href="#captions">校对字幕，排好中英两行<i class="ic link"></i></a></h2>
+<div class="spread wide">
+<div class="copy"><h3 class="action"><span>1</span>从左栏「字幕」开始</h3><p>找到「在播放头添加」，点右侧的 <b>⋯</b>，就能生成或导入字幕。</p>
+<ul class="routes">
+<li><b>已有字幕文件</b>选「导入 SRT…」。</li>
+<li><b>只有讲解音轨</b>选「用 AI 生成字幕」。</li>
+<li><b>只想补一句</b>点「在播放头添加」。</li>
+</ul></div>
+<button type="button" class="plate floating" data-zoom="左栏 · 字幕菜单" aria-label="放大查看左栏 · 字幕菜单" style="--size:424px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/subtitle-menu.webp" width="848" height="842" loading="lazy" decoding="async" alt="点「在播放头添加」右边的省略号，打开生成、整理、对齐语音和导入导出 SRT 的菜单。"></picture><i class="locate" aria-hidden="true" style="--x:67.4%;--y:42.2%;--w:9.2%;--h:9.4%"></i></span></span>
+  <span class="legend">左栏 · 字幕菜单<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<div class="spread">
+<div class="copy"><h3 class="action"><span>2</span>先改字，再对时间</h3><p>在左栏点一句，播放头会定位到这句附近。在右栏「文字」里改人名、数字和错别字。需要双语时，在「第二语言」里填译文。</p>
+<p>回放前后两句，拖动字幕条左右两端，让字幕跟着说话声出现和消失。</p></div>
+<button type="button" class="plate" data-zoom="右栏 · 当前这句" aria-label="放大查看右栏 · 当前这句" style="--size:352px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/subtitle-line.webp" width="640" height="392" loading="lazy" decoding="async" alt="文字栏里是「给新相册起个名字」，第二语言栏里是英文译文。下方显示这句的起止时间。"></picture></span></span>
+  <span class="legend">右栏 · 当前这句<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<button type="button" class="plate strip" data-zoom="字幕轨 · 拖动蓝色片段两端" aria-label="放大查看字幕轨 · 拖动蓝色片段两端" style="--size:960px">
+  <span class="plate-frame"><span class="plate-image"><picture><source media="(max-width: 620px)" srcset="assets/guide/subtitle-track-narrow.webp" width="966" height="348"><img src="assets/guide/subtitle-track.webp" width="1850" height="350" loading="lazy" decoding="async" alt="第二句从 1.82 秒到 4.32 秒。字幕轨在画面轨上方，选中的片段有蓝色高亮和白色手柄。"></picture></span></span>
+  <span class="legend">字幕轨 · 拖动蓝色片段两端<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+<div class="spread reader">
+<div class="copy"><h3 class="action"><span>3</span>检查两行字幕会不会挡住操作</h3><p>打开「显示第二语言」。找一条较长的字幕，在「全部字幕的样式」里改字号、底框和「离底部」。这些设置会影响整片字幕。</p><button type="button" class="plate" data-zoom="监视器 · 两行字幕的效果" aria-label="放大查看监视器 · 两行字幕的效果" style="--size:610px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/subtitle-preview.webp" width="1678" height="946" loading="lazy" decoding="async" alt="「给新相册起个名字」和英文译文居中放在画面底部，左边的新建相册窗口和保存按钮依然可见。"></picture></span></span>
+  <span class="legend">监视器 · 两行字幕的效果<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button></div>
+<button type="button" class="plate" data-zoom="右栏 · 全部字幕的样式" aria-label="放大查看右栏 · 全部字幕的样式" style="--size:320px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/subtitle-appearance.webp" width="640" height="664" loading="lazy" decoding="async" alt="全部字幕的样式中可选字体、字号、底框、离底部、入场效果和显示第二语言。"></picture><i class="locate" aria-hidden="true" style="--x:2.7%;--y:85.0%;--w:94.3%;--h:11.8%"></i></span></span>
+  <span class="legend">右栏 · 全部字幕的样式<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<p>批量翻译时，告诉<a href="#ai">助手</a>源语言、目标语言和上下顺序。翻译完再回看最长的两行，太长就拆成两句。要把字幕单独交给别人，回到左栏「字幕 → ⋯」，选「导出 SRT…」。</p>
+<details class="illustrate"><summary>查看字幕编辑全图<i class="ic chevron-down"></i></summary>
+<button type="button" class="plate" data-zoom="字幕编辑全图" aria-label="放大查看字幕编辑全图" style="--size:960px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/captions.webp" width="2496" height="1632" loading="lazy" decoding="async" alt="左边选中第二句，中间显示双语字幕，右边编辑文字和样式，下方蓝色片段对应同一句。"></picture></span></span>
+  <span class="legend">字幕编辑全图<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</details>
+</section>
+<section class="topic" id="titles" data-tags="标题 HTML 动效 文字 样式 章节 贴图 动画 入场 淡入 文字颜色 字体 位置 大小 画面元素">
+  <p class="section-number">14　素材、字幕与声音</p>
+  <h2><a href="#titles">加一行标题，或改动效里的字<i class="ic link"></i></a></h2>
+<div class="spread">
+<div class="copy"><h3>给一个步骤加标题</h3>
+<p>在这一步开始的位置暂停，打开左栏「标题」。</p>
+<ol class="steps"><li>点「添加标题」，或点一个样式。这里选「01 / 开场」。</li><li>在右栏点铅笔，改成「01 / 收藏照片」。再选「章节」样式。</li><li>在监视器里拖动标题，避开需要操作的按钮。用上方的小工具栏选择「淡入」。</li></ol></div>
+<button type="button" class="plate" data-zoom="左栏 · 选择标题样式" aria-label="放大查看左栏 · 选择标题样式" style="--size:355px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/title-shelf.webp" width="710" height="684" loading="lazy" decoding="async" alt="标题面板有四种样式，下面还可以添加贴图或柔化与突出效果。"></picture><i class="locate" aria-hidden="true" style="--x:19.35%;--y:49.25%;--w:39.15%;--h:18.1%"></i></span></span>
+  <span class="legend">左栏 · 选择标题样式<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<div class="spread wide">
+<div class="copy"><h3>检查位置和时长</h3><p>先看浅色文字在背景上是否清楚，再拖动时间线上标题条的两端，决定什么时候出现和收起。</p><button type="button" class="plate" data-zoom="右栏 · 标题文字与颜色" aria-label="放大查看右栏 · 标题文字与颜色" style="--size:352px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/title-font.webp" width="640" height="442" loading="lazy" decoding="async" alt="标题的编辑按钮在文字右侧。下方选择了「章节」和白色。"></picture></span></span>
+  <span class="legend">右栏 · 标题文字与颜色<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button></div>
+<button type="button" class="plate" data-zoom="监视器 · 选中标题后" aria-label="放大查看监视器 · 选中标题后" style="--size:620px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/title-preview.webp" width="1678" height="946" loading="lazy" decoding="async" alt="章节标题放在天空处，选框上方显示淡入和仅背景等选项。"></picture></span></span>
+  <span class="legend">监视器 · 选中标题后<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<details class="illustrate"><summary>查看标题编辑全图<i class="ic chevron-down"></i></summary>
+<button type="button" class="plate" data-zoom="标题编辑全图" aria-label="放大查看标题编辑全图" style="--size:960px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/titles.webp" width="2496" height="1632" loading="lazy" decoding="async" alt="左栏选择标题样式，监视器上方是编辑工具，右栏设置文字、颜色与位置，下方标题片段呈蓝色。"></picture></span></span>
+  <span class="legend">标题编辑全图<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</details>
+<h3>使用自己的 HTML 动效</h3>
+<p>把做好的 HTML 动效文件拖进左栏「素材」，再拖到主画面上方的叠加轨道。把播放头移到动效出现的时间，选中这段动效，点画布里要改的字。</p>
+<div class="pair">
+<button type="button" class="plate" data-zoom="画布 · 选中要改的文字" aria-label="放大查看画布 · 选中要改的文字" style="--size:398px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/html-label.webp" width="684" height="360" loading="lazy" decoding="async" alt="相册步骤动效的「收藏到相册」已选中，浮动工具栏可以编辑文字、加粗和更换字体。"></picture></span></span>
+  <span class="legend">画布 · 选中要改的文字<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+<button type="button" class="plate" data-zoom="右栏 · 画面元素" aria-label="放大查看右栏 · 画面元素" style="--size:350px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/html-controls.webp" width="640" height="528" loading="lazy" decoding="async" alt="画面元素里可改选中文字的内容、颜色、字体、填充和大小。"></picture></span></span>
+  <span class="legend">右栏 · 画面元素<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<p>示例只改了「收藏到相册」这一行。要改下方的小字，直接点那一行，再看右栏「画面元素」。如果只需跟着讲解逐句显示文字，用<a href="#captions">字幕轨</a>更方便。</p>
+<details class="illustrate"><summary>查看 HTML 动效编辑全图<i class="ic chevron-down"></i></summary>
+<button type="button" class="plate" data-zoom="HTML 动效编辑全图" aria-label="放大查看HTML 动效编辑全图" style="--size:960px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/webtitle.webp" width="2496" height="1632" loading="lazy" decoding="async" alt="左栏是已导入的相册步骤模板，画布上选中步骤标题，右栏显示对应的文字和颜色。"></picture></span></span>
+  <span class="legend">HTML 动效编辑全图<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</details>
+</section><section class="topic" id="audio" data-tags="听不见 没有声音 音量 喇叭 静音 混音 声音响度自适应 配乐 麦克风 系统声音 音频 声音">
+  <p class="section-number">15　素材、字幕与声音</p>
+  <h2><a href="#audio">先听清人声，再铺背景音乐<i class="ic link"></i></a></h2>
+<div class="spread">
+<div class="copy"><h3>先听一遍人声</h3>
+<p>循环播放一段有讲解和演示音的画面。先在「全片 → 声音」里调好麦克风，再慢慢加入系统声音。重点听最轻的那一句，确保提示音不会盖住说话声。</p>
+<p>只需改一段旁白时，在时间线上点选那条音频，检查右栏的「类型」「音量」和「静音」。</p></div>
+<button type="button" class="plate" data-zoom="选中音频 · 音量和静音" aria-label="放大查看选中音频 · 音量和静音" style="--size:330px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/audio-level.webp" width="638" height="650" loading="lazy" decoding="async" alt="右栏选中一段旁白示例，音量为 86%，静音已关闭。"></picture></span></span>
+  <span class="legend">选中音频 · 音量和静音<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<div class="spread reverse">
+<div class="copy"><h3>再给画面加配乐</h3>
+<p>可以从<a href="#assets">素材</a>导入自己的音乐。新版左栏「配乐」里也有原创配乐和短音效。点三角形试听，点右侧「＋」添加。</p>
+<p>把开头对准画面，拖动两端修剪。先用较小的音量，回放一遍看有没有盖住讲解。若说话有两重声音，检查麦克风是否也录进了扬声器的声音。</p></div>
+<button type="button" class="plate" data-zoom="左栏 · 试听配乐与短音效" aria-label="放大查看左栏 · 试听配乐与短音效" style="--size:310px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/music.webp" width="590" height="804" loading="lazy" decoding="async" alt="原创配乐和短音效列表，每项都有试听、波形、时长和添加按钮。"></picture><i class="locate" aria-hidden="true" style="--x:83.4%;--y:10.25%;--w:10.4%;--h:7.65%"></i></span></span>
+  <span class="legend">左栏 · 试听配乐与短音效<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<details class="illustrate"><summary>人声还是太轻？查看响度设置<i class="ic chevron-down"></i></summary><p>如果录音本身偏轻，在「设置 → 编辑与导出」里打开「声音响度自适应」，再试听同一段。</p><button type="button" class="plate" data-zoom="编辑与导出 · 声音响度自适应" aria-label="放大查看编辑与导出 · 声音响度自适应" style="--size:500px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/loudness.webp" width="944" height="110" loading="lazy" decoding="async" alt="声音响度自适应开关影响试听与导出，右侧蓝色代表开启。"></picture></span></span>
+  <span class="legend">编辑与导出 · 声音响度自适应<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button></details><aside class="note tip"><i class="ic info-circle"></i><div><strong>回放时没有声音</strong><p>先确认播放位置落在有音频的片段里，再看监视器音量、轨道静音和片段音量。若系统声音或麦克风录制时没有开启，调大音量也无法恢复缺失的声音。可以在时间线上<a href="#voiceover">补录旁白</a>。</p></div></aside>
+</section><section class="topic" id="voiceover" data-tags="补录 录音 旁白 话筒 输入 音轨 波形 静音 麦克风">
+  <p class="section-number">16　素材、字幕与声音<span class="badge">开发版</span></p>
+  <h2><a href="#voiceover">在视频上补一句讲解<i class="ic link"></i></a></h2>
+<div class="spread">
+<div class="copy"><h3 class="action"><span>1</span>在开口处停下</h3><p>将播放头放到讲解开始的位置，给旁白留出足够时间。点时间线工具栏上「＋」旁边的麦克风。</p></div>
+<button type="button" class="plate" data-zoom="时间线 · 麦克风入口" aria-label="放大查看时间线 · 麦克风入口" style="--size:370px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/voice-button.webp" width="628" height="102" loading="lazy" decoding="async" alt="时间线工具栏的麦克风位于加号和 AI 剪辑之间。"></picture><i class="locate" aria-hidden="true" style="--x:52.9%;--y:18%;--w:10.5%;--h:64%"></i></span></span>
+  <span class="legend">时间线 · 麦克风入口<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<div class="spread">
+<div class="copy"><h3 class="action"><span>2</span>确认输入设备</h3><p>默认跟随录制条的麦克风。要换设备，点弹窗里的麦克风名称。图中选择了「系统默认」。确认起点，点「开始录音」。</p></div>
+<button type="button" class="plate" data-zoom="录制旁白 · 选择麦克风" aria-label="放大查看录制旁白 · 选择麦克风" style="--size:354px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/voice-dialog.webp" width="600" height="318" loading="lazy" decoding="async" alt="录制旁白弹窗显示起点 00:01.20，麦克风可以另选，右下角是开始录音。"></picture></span></span>
+  <span class="legend">录制旁白 · 选择麦克风<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<h3 class="action"><span>3</span>对着画面说话，留意蓝色波形</h3>
+<p>录制期间画面会静音播放。说话时波形会向右延伸。若一直是直线，或出现「未检测到声音」，先检查输入设备、麦克风静音开关和<a href="#permissions">系统权限</a>。</p>
+<button type="button" class="plate strip" data-zoom="录制中 · 播放头左侧是实时波形" aria-label="放大查看录制中 · 播放头左侧是实时波形" style="--size:983px">
+  <span class="plate-frame"><span class="plate-image"><picture><source media="(max-width: 620px)" srcset="assets/guide/voice-record-narrow.webp" width="826" height="550"><img src="assets/guide/voice-record.webp" width="1994" height="550" loading="lazy" decoding="async" alt="在测试工程中，蓝色旁白波形跟着播放头向右增长，顶部中央可见放弃录音和停止并添加。"></picture></span></span>
+  <span class="legend">录制中 · 播放头左侧是实时波形<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+<p>点「停止并添加」，录音会留在独立音轨上。说错了可以点「放弃录音」。把播放头移回起点，听补录和原声有没有叠在一起。</p>
+<p class="muted">上图用测试信号演示波形。找不到这个入口时，也可以先用其他工具录好，再<a href="#assets">导入音频</a>。</p>
+</section><section class="topic" id="keys" data-tags="键盘 快捷键 键盘提示 按键 打字声 木质 点击声 运镜音效 声音 无法补显 录制设置 记录键盘提示 正在输入 键盘图标">
+  <p class="section-number">17　素材、字幕与声音<span class="badge">开发版</span></p>
+  <h2><a href="#keys">让观众看见快捷键，听到敲击<i class="ic link"></i></a></h2>
+<div class="spread wide">
+<div class="copy"><h3>开录前，先打开按键记录</h3><p>在「设置 → 录制」打开「记录键盘提示」。也可以在剪辑台的「按键」里勾选「下次录制时记录按键」。录制时先在可编辑区域试打几个字，检查键盘图标是否变蓝。</p></div>
+<button type="button" class="plate" data-zoom="录制设置 · 记录键盘提示" aria-label="放大查看录制设置 · 记录键盘提示" style="--size:476px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/capture-keys.webp" width="940" height="164" loading="lazy" decoding="async" alt="开启记录键盘提示的开关后，将记录常用快捷键和可编辑区域的敲击时间。"></picture><i class="locate" aria-hidden="true" style="--x:88.7%;--y:31.2%;--w:9.65%;--h:43.5%"></i></span></span>
+  <span class="legend">录制设置 · 记录键盘提示<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<aside class="note safety"><i class="ic shield-check"></i><div><strong>记录的内容</strong><p>键盘标记只保留受支持的常用快捷键和敲击时间，跳过安全输入，不保存输入文字。屏幕录像本身仍会录到画面上显示的内容，录制时请避开敏感信息。</p></div></aside>
+<div class="spread reverse">
+<div class="copy"><h3>调整提示的样子和时长</h3><p>录完后在右栏「全片 → 按键」打开「显示键盘提示」。只想让底色淡一点，就改「背景不透明度」。「整体不透明度」会连图标和文字一起变淡。</p><button type="button" class="plate" data-zoom="监视器 · 键盘提示" aria-label="放大查看监视器 · 键盘提示" style="--size:245px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/preview.webp" width="496" height="210" loading="lazy" decoding="async" alt="画面右上角的「正在输入」提示带有键盘图标和半透明底色。"></picture></span></span>
+  <span class="legend">监视器 · 键盘提示<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+<p>打开「展开按键轨道」，点选提示条，拖动两端修剪。也可以用 <kbd>Q</kbd>、<kbd>W</kbd> 修剪，<kbd>S</kbd> 分割，<kbd>D</kbd> 删除。</p></div>
+<button type="button" class="plate" data-zoom="按键 · 提示外观与轨道" aria-label="放大查看按键 · 提示外观与轨道" style="--size:332px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/key-controls.webp" width="512" height="350" loading="lazy" decoding="async" alt="右栏可以单独调提示大小、背景不透明度和整体不透明度，底部打开了「展开按键轨道」。"></picture></span></span>
+  <span class="legend">按键 · 提示外观与轨道<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<button type="button" class="plate strip" data-zoom="按键轨 · 调整「正在输入」的时段" aria-label="放大查看按键轨 · 调整「正在输入」的时段" style="--size:960px">
+  <span class="plate-frame"><span class="plate-image"><picture><source media="(max-width: 620px)" srcset="assets/guide/key-track-narrow.webp" width="888" height="240"><img src="assets/guide/key-track.webp" width="1530" height="240" loading="lazy" decoding="async" alt="画面轨上方的按键轨有一段「正在输入」。在这里选中对应提示条可以修剪或删除。"></picture></span></span>
+  <span class="legend">按键轨 · 调整「正在输入」的时段<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+<details class="illustrate"><summary>查看按键提示与轨道全图<i class="ic chevron-down"></i></summary><button data-zoom="开发版 · 按键提示与轨道" aria-label="放大查看开发版 · 按键提示与轨道" class="guide-shot"><img src="assets/keys.webp" loading="lazy" alt="开发版画布右上显示正在输入，底部按键轨和右栏的提示设置同时可见" width="2496" height="1632"><span><i class="ic arrows-maximize"></i>放大</span></button></details>
+<div class="spread">
+<div class="copy"><h3>让音效跟着敲击走</h3><p>回到「全片 → 声音」，打开「打字声」。点三角形试听，再单独调音量。鼠标点击声、运镜音效也可以分别开关。</p><p>输入停下来时，提示可以继续留在画面上。打字声只跟随已记录的敲击时间。拖长提示条、长按连发或按快捷键，都不会连续产生打字声。</p>
+<p><a href="index.html#tones">试听四种打字声<i class="ic arrow-up-right"></i></a></p></div>
+<button type="button" class="plate" data-zoom="声音 · 分别试听和调节音量" aria-label="放大查看声音 · 分别试听和调节音量" style="--size:336px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/fx-controls.webp" width="512" height="407" loading="lazy" decoding="async" alt="运镜、点击和打字分三组设置，示例的打字声音色选了胡桃木。"></picture><i class="locate" aria-hidden="true" style="--x:3%;--y:67%;--w:94%;--h:30%"></i></span></span>
+  <span class="legend">声音 · 分别试听和调节音量<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<aside class="note tip"><i class="ic info-circle"></i><div><strong>看到「没有按键记录」</strong><p>确认录制前已开启记录。如果原片有标记但对应内容被剪掉，先检查剪辑范围。没有原始记录时，无法从画面还原每一次敲击。需要精确同步时，可重新录制这一小段。</p></div></aside>
+</section><section class="topic" id="ai" data-tags="助手 AI 智能剪辑 时间线指针 蓝色光标 鼠标 动效 正在思考 对话 大模型 Codex Claude Code Antigravity MCP 自动剪辑 登录 连接 撤销本轮">
+  <p class="section-number">18　素材、字幕与声音</p>
+  <h2><a href="#ai">把一段明确的工作交给助手<i class="ic link"></i></a></h2>
+  
+<p>基础录制、手动剪辑与导出都能独立使用。要对话剪辑，先在「设置 → AI」选择本机的 Codex、Claude Code 或 Antigravity CLI，按页面提示安装、登录，确认当前使用的助手已就绪。</p>
+<div class="spread">
+<div class="copy"><h3>先试一小段</h3><ol class="steps"><li>点时间线上的「AI 剪辑」或左栏「助手」。按 <kbd>⌘K</kbd> 可以直接输入一句要求。</li><li>给出范围和要保留的内容。先试一个小改动，确认理解一致后再处理更长的片段。</li><li>从改动前几秒开始播放。需要回退时，若结果卡提供「撤销本轮」就点它，或用 <kbd>⌘Z</kbd> 撤销。</li></ol></div>
+<button type="button" class="plate" data-zoom="时间线 · AI 剪辑" aria-label="放大查看时间线 · AI 剪辑" style="--size:248px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/ai-button.webp" width="370" height="82" loading="lazy" decoding="async" alt="时间线工具栏中麦克风右侧有星光图标和 AI 剪辑按钮。"></picture><i class="locate" aria-hidden="true" style="--x:39.2%;--y:11%;--w:56%;--h:76%"></i></span></span>
+  <span class="legend">时间线 · AI 剪辑<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<blockquote>只处理前 30 秒。剪掉第一句的重复，保留点击后等待窗口打开的停顿，原声和配乐不动。</blockquote>
+<div class="spread">
+<div class="copy"><h3>蓝色指针在看哪里？</h3>
+<p>检查多个画面时，蓝色指针会依次停在时间线上的取样位置。检查口播时，左栏显示当前时间范围。想回看每一步，展开「工作过程」。你可以随时拖动播放头，自己确认剪辑点。</p></div>
+<button type="button" class="plate" data-zoom="时间线 · AI 查看画面" aria-label="放大查看时间线 · AI 查看画面" style="--size:404px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/assistant.webp" width="756" height="142" loading="lazy" decoding="async" alt="蓝色指针停在当前取样点，旁边显示 AI 查看画面的进度。"></picture></span></span>
+  <span class="legend">时间线 · AI 查看画面<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<figure class="agent-example">
+  <video controls playsinline muted preload="none" width="1920" height="1080" aria-label="时间线指针与左栏状态的同步示例，无声" poster="assets/ai-inspection.webp" src="assets/ai-inspection.mp4"></video>
+  <figcaption>
+    <span class="agent-chapters">
+      <a href="assets/ai-inspection.mp4#t=0" data-inspection="0"><i class="ic play"></i>00:00 对照画面</a>
+      <a href="assets/ai-inspection.mp4#t=7.3" data-inspection="7.3"><i class="ic play"></i>00:07 检查口播</a>
+    </span>
+    <span>开发版示例工程 · 模拟操作，原速回放　<a href="assets/ai-inspection.mp4">单独播放</a></span>
+  </figcaption>
+</figure>
+<p>想从外部助手操作已打开的项目，可以在「设置 → AI」检查对应应用的连接选项。处理敏感录屏前，请确认所选助手需要哪些权限、会发送哪些内容。</p>
+</section><section class="topic" id="export" data-tags="导出 画质 4K 60fps H264 H.264 HEVC 音频 MP4 M4A 预渲染 美颜 保存到 文件夹 片段 导出偏好 局部 导出位置">
+  <p class="section-number">19　导出与常用设置</p>
+  <h2><a href="#export">把工程导出为可分享的文件<i class="ic link"></i></a></h2>
+  
+<div class="spread">
+<div class="copy"><p>分享前，从头回放一次。检查开场、字幕边界、隐私遮挡和最后一句声音。保留项目可以继续剪辑，发给观众时通常用 MP4。</p></div>
+<button type="button" class="plate" data-zoom="右上角 · 偏好与导出" aria-label="放大查看右上角 · 偏好与导出" style="--size:252px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/export-bar.webp" width="338" height="84" loading="lazy" decoding="async" alt="闪电图标打开导出偏好，旁边的蓝色导出按钮用于导出成片。"></picture></span></span>
+  <span class="legend">右上角 · 偏好与导出<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<dl class="facts"><div><dt>整片</dt><dd>点击右上角「导出」，或按 <kbd>⌘E</kbd>。确认预估时长与剪辑台一致。</dd></div><div><dt>一段</dt><dd>在主轨选中要发的片段，按住 <kbd>⇧</kbd> 点击末段连续选择，按 <kbd>⌥X</kbd>。只要一句话，可以先在两边各切一刀。</dd></div><div><dt>只有声音</dt><dd>在导出面板把输出类型切到音频，检查格式为 M4A，再导出。</dd></div></dl>
+<h3>怎么选参数</h3>
+<div class="spread"><div class="copy"><p>点「导出偏好」。图中选的是原始分辨率、30 fps、H.264 和高质量。可以单独设置成片规格，保留录制时的原始素材。</p></div>
+<button type="button" class="plate" data-zoom="导出偏好" aria-label="放大查看导出偏好" style="--size:370px"><picture><img src="assets/choices.webp" loading="lazy" alt="导出偏好中可以选择分辨率、帧率、编码和画质。" width="712" height="368"></picture><span class="legend">导出偏好 · 四项参数<i class="ic arrows-maximize" aria-hidden="true"></i></span></button></div>
+<p>日常分享先试 <b>1080p、30 fps、H.264</b>。快速拖动且原片录了 60 帧，可以选 60 fps。为小字保留细节时，优先保留原分辨率，最高可选 4K。选 HEVC 前确认收件人的播放器支持它。</p>
+<p>确认保存位置再导出。以后要改默认位置，打开「设置 → 编辑与导出 → 导出到」。完成后用访达打开成片，检查第一帧和最后一句，确认声音、播放长度和字幕都正确。</p>
+<aside class="note tip"><i class="ic info-circle"></i><div><strong>开发版显示「美颜已开启，导出时渲染」</strong><p>开启美颜的项目会在正式导出时处理画面。即使后台预渲染开关已开启，也可能看到这个提示。保留想要的美颜参数，正常点导出即可。</p></div></aside>
+</section><section class="topic" id="settings" data-tags="设置 偏好 存储 目录 工程 自动保存 文件夹 项目位置 保存项目 备份 项目保存在 录屏文件 关于 外观 语言">
+  <p class="section-number">20　导出与常用设置</p>
+  <h2><a href="#settings">下次录制前，设好自己的默认项<i class="ic link"></i></a></h2>
+<div class="spread wide">
+<div class="copy"><h3>常改的选项在第一页</h3>
+<p>按 <kbd>⌘,</kbd> 打开「体验设置」。在这里可以改倒计时、预览画质和时间线吸附。选「流畅」只影响预览，导出画质不变。</p>
+<p>底部有「录制」「编辑与导出」「快捷键」三个入口。要换项目路径或检查权限，看下方一排小字。设置会自动保存。</p></div>
+<button type="button" class="plate" data-zoom="体验设置 · 常用选项与入口" aria-label="放大查看体验设置 · 常用选项与入口" style="--size:470px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/defaults.webp" width="968" height="782" loading="lazy" decoding="async" alt="顶部是倒计时、预览画质和时间线吸附。下面有录制、编辑与导出、快捷键和通用、AI、权限、关于。"></picture></span></span>
+  <span class="legend">体验设置 · 常用选项与入口<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<h3>想改的设置在哪里？</h3>
+<dl class="facts"><div><dt>通用</dt><dd>界面语言和外观。「项目保存在」决定新工程放在哪里，「素材库」放跨项目复用的素材。更改保存位置后，请单独确认原有项目的位置。</dd></div><div><dt>录制</dt><dd>选择默认麦克风、是否收录系统声音、帧率和倒计时。准备录制时，在录制条再检查一遍。</dd></div><div><dt>编辑与导出</dt><dd>调整时间线吸附、声音响度自适应、默认预览画质、导出位置和分辨率。在「编辑窗口布局」恢复窗口大小和面板宽度。</dd></div><div><dt>快捷键</dt><dd>按操作名或快捷键搜索。也可以查看下方的<a href="#shortcuts">常用按键</a>。</dd></div><div><dt>AI</dt><dd>选择、更新和连接<a href="#ai">助手</a>。只做录制与手动剪辑时可略过。</dd></div><div><dt>权限</dt><dd>重新检查录屏、辅助功能、摄像头和麦克风的授权状态。</dd></div><div><dt>关于</dt><dd>核对已安装的版本，再对照<a href="https://github.com/laogou717/dogsc/releases" target="_blank" rel="noopener">更新记录</a>查看差异。</dd></div></dl>
+<h3>找回上一次的工程</h3><p>按 <kbd>⌘O</kbd> 打开文件，回到「项目保存在」指定的文件夹查找。备份时请保留完整的项目包和使用过的外部素材。移动或清理原件之前，先打开副本检查是否能正常预览。</p>
+</section><section class="topic" id="shortcuts" data-tags="常用 快捷键 组合键 键盘 命令 按键 空格 分割 删除 预览 复制 撤销 快捷键失效">
+  <p class="section-number">21　导出与常用设置</p>
+  <h2><a href="#shortcuts">把常用操作留在键盘上<i class="ic link"></i></a></h2>
+  
+<div class="spread wide">
+<div class="copy"><h3>按操作名找快捷键</h3><p>在剪辑台按 <kbd>⌘/</kbd>，或者打开「设置 → 快捷键」。例如搜索「修剪」，就能查到 <kbd>Q</kbd> 和 <kbd>W</kbd>。</p>
+<p>快捷键没反应时，先退出文字输入框，再点选需要操作的片段。</p><p class="symbols"><span><kbd>⌘</kbd> Command</span><span><kbd>⌥</kbd> Option</span><span><kbd>⌃</kbd> Control</span><span><kbd>⇧</kbd> Shift</span></p></div>
+<button type="button" class="plate" data-zoom="快捷键 · 在顶部搜索" aria-label="放大查看快捷键 · 在顶部搜索" style="--size:456px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/shortcuts.webp" width="968" height="662" loading="lazy" decoding="async" alt="快捷键窗口顶部有搜索框。剪辑列表中包含播放头切片、删除、向前和向后修剪。"></picture><i class="locate" aria-hidden="true" style="--x:4.25%;--y:23.4%;--w:91.4%;--h:10.2%"></i></span></span>
+  <span class="legend">快捷键 · 在顶部搜索<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<h3>播放与查看</h3><dl class="cheats"><div><dt>播放或暂停</dt><dd><kbd>空格</kbd></dd></div><div><dt>向前或向后逐帧查看</dt><dd><kbd>←</kbd><kbd>→</kbd></dd></div><div><dt>一次移动 5 帧</dt><dd><kbd>⇧←</kbd><kbd>⇧→</kbd></dd></div><div><dt>显示或隐藏左栏</dt><dd><kbd>⌥⌘L</kbd></dd></div><div><dt>快捷键速查</dt><dd><kbd>⌘/</kbd></dd></div></dl><h3>剪辑</h3><dl class="cheats"><div><dt>在播放头分割</dt><dd><kbd>S</kbd></dd></div><div><dt>在鼠标处切分主片段</dt><dd><kbd>⌥ 点按</kbd></dd></div><div><dt>修剪开头或结尾到播放头</dt><dd><kbd>Q</kbd><kbd>W</kbd></dd></div><div><dt>删除选中项</dt><dd><kbd>D</kbd><kbd>Delete</kbd></dd></div><div><dt>复制或粘贴效果</dt><dd><kbd>⌘C</kbd><kbd>⌘V</kbd></dd></div><div><dt>仅粘贴属性</dt><dd><kbd>⇧⌘V</kbd></dd></div><div><dt>撤销或重做</dt><dd><kbd>⌘Z</kbd><kbd>⇧⌘Z</kbd></dd></div></dl><h3>录制与文件</h3><dl class="cheats"><div><dt>录制中加标记</dt><dd><kbd>⌃⌥M</kbd></dd></div><div><dt>打开项目</dt><dd><kbd>⌘O</kbd></dd></div><div><dt>导入录屏项目</dt><dd><kbd>⌥⌘I</kbd></dd></div><div><dt>唤出 AI 输入</dt><dd><kbd>⌘K</kbd></dd></div><div><dt>导出成片或选中片段</dt><dd><kbd>⌘E</kbd><kbd>⌥X</kbd></dd></div><div><dt>打开设置</dt><dd><kbd>⌘,</kbd></dd></div></dl>
+</section><section class="topic" id="faq" data-tags="故障 问题 排查 黑屏 卡顿 播放 没声音 无法安装 找不到 反馈 下载失败 限流">
+  <p class="section-number">22　遇到问题</p>
+  <h2><a href="#faq">遇到问题，先按现象排查<i class="ic link"></i></a></h2>
+  <div class="spread">
+<div class="copy"><p>如果回放卡顿或听不到声音，先看监视器右下角。切到「流畅」试播，再确认最右侧的扬声器和音量滑杆。</p></div>
+<button type="button" class="plate" data-zoom="监视器 · 预览画质和音量" aria-label="放大查看监视器 · 预览画质和音量" style="--size:430px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/monitor.webp" width="698" height="96" loading="lazy" decoding="async" alt="监视器工具栏从左到右有播放速度、循环、流畅与原画、视图和音量控制。"></picture></span></span>
+  <span class="legend">监视器 · 预览画质和音量<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<div class="questions"><details><summary>安装后点不开，能关掉 Mac 安全检查吗？<i class="ic chevron-down"></i></summary><p>请保持系统安全检查开启。先看清提示类型，按<a href="#first-launch">首次打开说明</a>处理。提示恶意软件、会损害电脑或文件损坏时，请停止安装。</p></details><details><summary>录制条里找不到屏幕，或切换 App 后画面没跟上？<i class="ic chevron-down"></i></summary><p>部分版本将「屏幕」称为「显示器」。窗口只跟随目标窗口，区域固定在屏幕的一块。要切换 App，请改选<a href="#mode-screen">屏幕</a>。若所有窗口都选不了，请复查<a href="#permissions">屏幕录制权限</a>。</p></details><details><summary>找不到 iPhone 或 iPad？<i class="ic chevron-down"></i></summary><p>换一根能传数据的线，解锁设备，在设备端确认信任。先检查访达能否识别设备，再回到录制条重新选择<a href="#mode-device">设备</a>。</p></details><details><summary>麦克风有权限，回放却没有声音？<i class="ic chevron-down"></i></summary><p>检查录制条里是否实际启用了正确的麦克风，再到 Mac 的「系统设置 → 声音 → 输入」看看说话时电平是否变化。只缺电脑声音时检查系统声音开关与收录范围。再按<a href="#audio">混音检查</a>排查静音和音量。</p></details><details><summary>为什么没有自动放大？<i class="ic chevron-down"></i></summary><p>先确认录制的是 Mac 上的操作，且已授权辅助功能。普通导入的视频没有录制时的点击数据。可以直接在<a href="#motion">运镜轨上手动添加</a>。</p></details><details><summary>播放不流畅，导出也会这样吗？<i class="ic chevron-down"></i></summary><p>选中一小段，按 <kbd>⌥X</kbd> 导出实测。预览画质与成片的分辨率、帧率分开设置。</p></details><details><summary>下载按钮为什么带我去 GitHub？<i class="ic chevron-down"></i></summary><p>当 GitHub 暂时限制版本查询、网络超时，或无法确认唯一的安装包时，页面会提供<a href="https://github.com/laogou717/dogsc/releases/latest" target="_blank" rel="noopener">最新发布页</a>。展开 Assets，选择 DogSC 的 macOS .dmg 文件。</p></details><details><summary>看不到首页的按键、配乐或景深设置？<i class="ic chevron-down"></i></summary><p>先去「关于」核对版本。首页包含开发版演示，下载版的菜单和工具可能有所不同。请看<a href="#versions">版本对照</a>。</p></details></div><p>仍然无法解决时，<a href="https://github.com/laogou717/dogsc/issues" target="_blank" rel="noopener">在 GitHub 反馈问题</a>。附上 macOS 版本、芯片、DogSC 版本、复现步骤和提示原文。截图前请遮住私人信息。</p>
+</section><section class="topic" id="versions" data-tags="下载版本 开发版 最新版 最新发布 公开版 更新 GitHub release 正式版 区别">
+  <p class="section-number">23　遇到问题</p>
+  <h2><a href="#versions">为什么界面和样片不完全一样？<i class="ic link"></i></a></h2>
+  
+<div class="spread wide">
+<div class="copy"><p>先按 <kbd>⌘,</kbd>，点「关于」查看已安装的版本，再对照<a href="https://github.com/laogou717/dogsc/releases" target="_blank" rel="noopener">更新记录</a>。下载按钮会查找 GitHub 标为 Latest 的公开版本。</p></div>
+<button type="button" class="plate" data-zoom="体验设置底部 · 关于" aria-label="放大查看体验设置底部 · 关于" style="--size:435px">
+  <span class="plate-frame"><span class="plate-image"><picture><img src="assets/guide/about.webp" width="930" height="188" loading="lazy" decoding="async" alt="体验设置主页底部「权限」旁边的「关于」可以查看安装版本。"></picture><i class="locate" aria-hidden="true" style="--x:28.5%;--y:54%;--w:9.4%;--h:36%"></i></span></span>
+  <span class="legend">体验设置底部 · 关于<i class="ic arrows-maximize" aria-hidden="true"></i></span>
+</button>
+</div>
+<dl class="facts">
+  <div><dt>下载版</dt><dd>点「下载」可以看到本次查询到的版本号和安装包大小。查询失败时，直接去 GitHub 最新发布页，在「Assets」下选择 DMG。</dd></div>
+  <div><dt>演示界面</dt><dd>样片、录制条和指南中的剪辑台截图取自开发版。部分功能可能还没公开发布。旧版的「显示器」对应这里的「屏幕」，单独录制摄像头的入口可能在摄像头菜单中。</dd></div>
+</dl>
+<div class="download-wrap"><a class="cta primary" data-download href="https://github.com/laogou717/dogsc/releases/latest"><i class="ic apple"></i>下载 macOS 版</a><a class="outside" href="index.html#studio">看看开发版<i class="ic arrow-right"></i></a></div>
+</section>
+    <div class="lastline"><a href="index.html"><i class="ic arrow-left"></i>返回首页</a><a href="#main">回到顶部<i class="ic arrow-up"></i></a></div>
+  </main>
+</div><footer class="foot"><div class="top">
+    <div class="signature"><a class="brand" href="index.html" aria-label="DogSC 首页"><img src="assets/dogsc.webp" width="44" height="44" alt="">DogSC</a><span>开源软件 · MIT</span></div>
+    <nav class="links" aria-label="页脚"><a href="index.html">官网首页</a><a href="https://github.com/laogou717/dogsc/releases" target="_blank" rel="noopener">更新记录</a><a href="https://github.com/laogou717/dogsc/issues" target="_blank" rel="noopener">反馈问题</a><a class="github" href="https://github.com/laogou717/dogsc" target="_blank" rel="noopener" aria-label="在 GitHub 上查看 DogSC"><i class="ic gh"></i><span>GitHub</span><i class="ic arrow-up-right"></i></a></nav>
+  </div></footer>
+<dialog id="download" aria-labelledby="download-title" class="info">
+  <button class="close" type="button" aria-label="关闭下载窗口"><i class="ic x"></i></button>
+  <img class="app-icon" src="assets/dogsc.webp" alt="" width="76" height="76">
+  <h2 id="download-title">下载 DogSC</h2>
+  <p class="meta">macOS 14 及以上　·　Apple Silicon</p>
+  <p class="text">打开 DMG，将 DogSC 拖到「应用程序」。</p>
+  <a class="launch-link" href="#first-launch" data-local><i class="ic shield-check"></i><span>首次打开提示无法验证？看图解</span><i class="ic chevron-right"></i></a>
+  <p id="release-state" role="status" aria-live="polite">正在查询 GitHub 最新发布…</p>
+  <a class="cta primary" id="download-target" href="https://github.com/laogou717/dogsc/releases/latest"><i class="ic download"></i><span>查看最新发布</span></a>
+  <div class="extras"><a href="#install" data-local>安装与授权</a><a href="https://github.com/laogou717/dogsc/releases/latest" target="_blank" rel="noopener" id="release-page">GitHub 发布页<i class="ic arrow-up-right"></i></a></div>
+</dialog>
+<dialog id="photo" class="viewer" aria-labelledby="photo-title">
+  <div class="viewer-bar">
+    <h2 id="photo-title" aria-live="polite">界面预览</h2>
+    <div class="viewer-tools">
+      <div class="photo-sequence" hidden role="group" aria-label="本节图解">
+        <button type="button" data-step="-1" aria-label="上一张" title="上一张（←）"><i class="ic chevron-left"></i></button>
+        <span id="photo-count"></span>
+        <button type="button" data-step="1" aria-label="下一张" title="下一张（→）"><i class="ic chevron-right"></i></button>
+      </div>
+      <button type="button" class="zoom-photo" aria-label="放大图片"><i class="ic zoom-in"></i></button>
+      <button type="button" class="close" aria-label="关闭图片"><i class="ic x"></i></button>
+    </div>
+  </div>
+  <div class="large-photo" tabindex="0" role="region" aria-label="点按图片放大，再次点按恢复">
+    <div class="photo-content"><img alt=""></div>
+  </div>
+  <p class="photo-explainer"></p>
+</dialog>
+</body>
+</html>

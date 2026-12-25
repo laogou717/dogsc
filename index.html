@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#102d56">
+<meta name="description" content="为 Mac 打造的开源录屏与剪辑工具。跟随点击自动运镜，调整 3D 透视、字幕和声音，在时间线上剪出一段清楚的演示。">
+<meta property="og:title" content="DogSC · Mac 录屏与剪辑">
+<meta property="og:description" content="为 Mac 打造的开源录屏与剪辑工具。跟随点击自动运镜，调整 3D 透视、字幕和声音，在时间线上剪出一段清楚的演示。">
+<meta property="og:type" content="website">
+<title>DogSC · Mac 录屏与剪辑</title>
+<link rel="icon" href="assets/dogsc.webp" type="image/webp">
+<link rel="stylesheet" href="icons.css">
+<link rel="stylesheet" href="common.css">
+<link rel="stylesheet" href="home.css">
+<script defer src="common.js"></script>
+<script defer src="keys.js"></script>
+<script defer src="home.js"></script>
+</head>
+<body class="home">
+<a href="#main" class="skip">跳到正文</a>
+
+<div class="hero" id="home">
+  <header class="top"><a class="brand" href="index.html" aria-label="DogSC 首页"><img src="assets/dogsc.webp" width="44" height="44" alt="">DogSC</a>
+    <nav aria-label="网站导航" class="links"><a href="guide.html">使用指南</a><a class="updates" target="_blank" rel="noopener" href="https://github.com/laogou717/dogsc/releases">更新记录</a><a class="github" href="https://github.com/laogou717/dogsc" target="_blank" rel="noopener" aria-label="在 GitHub 上查看 DogSC"><i class="ic gh"></i><span>GitHub</span><i class="ic arrow-up-right"></i></a></nav>
+  </header>
+  <div class="billboard" id="main">
+    <div class="cinema-copy">
+      <h1>让录屏，<br>有声有色。</h1>
+      <p class="lead">在 Mac 上录下操作，镜头跟着点击走。<br>录完还能调视角、剪口误、加字幕。</p>
+      <div class="actions">
+        <a class="cta primary" data-download href="https://github.com/laogou717/dogsc/releases/latest"><i class="ic apple"></i>下载 macOS 版</a>
+        <a class="cta film" data-film="0" href="assets/dogsc-tour.mp4"><i class="ic play"></i>播放样片<span>34 秒</span></a>
+      </div>
+      <p class="compat">macOS 14 及以上 <b>·</b> Apple Silicon <b>·</b> 免费开源</p>
+    </div>
+    <nav class="reel" aria-label="探索 DogSC">
+      <a data-film="15.74" href="assets/dogsc-tour.mp4#t=15.74"><img src="assets/desk.webp" alt=""><span><strong>AI 剪辑</strong><small><i class="ic play"></i>看助手操作</small></span></a>
+      <a data-film="22" href="assets/dogsc-tour.mp4#t=22"><img src="assets/tour-poster.webp" alt=""><span><strong>自动运镜</strong><small><i class="ic play"></i>跟随点击</small></span></a>
+      <a data-film="27.08" href="assets/dogsc-tour.mp4#t=27.08"><img src="assets/tilt.webp" alt=""><span><strong>屏幕 3D</strong><small><i class="ic play"></i>景深虚化</small></span></a>
+      <a data-film="23.9" href="assets/dogsc-tour.mp4#t=23.9"><img src="assets/type.webp" alt=""><span><strong>按键与音效</strong><small><i class="ic play"></i>听见敲键</small></span></a>
+    </nav>
+  </div>
+</div>
+<main>
+<section id="studio" class="studio">
+  <div class="wrap">
+    <div class="section-head">
+      <div><p class="kicker"><i class="ic layout"></i>DogSC 开发版 · 剪辑台实景</p>
+      <h2>录完，<br>每一步都能再调。</h2></div>
+    </div>
+    <div class="workbench">
+      <div class="use-cases" role="group" aria-label="切换剪辑台截图">
+        <button aria-pressed="true" data-shot="overview" data-guide="workspace" data-action="认识剪辑台" data-scene="2.5" data-desc="在时间线上选中一段画面，右边就能改它的背景、边距和样机。" data-alt="DogSC 剪辑台全景，中央是相册，下方是四段画面、按键、运镜和 3D 轨道"><i class="ic device-imac"></i>全景</button>
+        <button aria-pressed="false" data-shot="puppy" data-guide="motion" data-action="调整光标" data-scene="4.52" data-desc="在光标面板切换箭头、纸飞机或小狗，再调大小和点击时的波纹。" data-alt="小狗光标出现在山景上，右侧列出光标样式和大小。"><i class="ic pointer"></i>光标</button>
+        <button aria-pressed="false" data-shot="wall" data-guide="canvas" data-action="设置背景" data-scene="9.96" data-desc="选中一段画面，点右栏「背景」。这里把流体渐变换成了浅色网格。" data-alt="相册窗口外是浅色网格，右侧背景面板显示当前选择。"><i class="ic stack-2"></i>背景</button>
+        <button aria-pressed="false" data-shot="ai" data-guide="ai" data-action="使用助手" data-scene="15.74" data-desc="告诉助手要突出哪次操作。时间线上的蓝色指针会标出它正在查看的位置。" data-alt="示例工程的时间线上，蓝色 AI 指针正在查看第二个取样位置。"><i class="ic wand"></i>AI 剪辑</button>
+        <button aria-pressed="false" data-shot="zoom" data-guide="motion" data-action="调整运镜" data-scene="22" data-desc="点击生成的镜头会留在运镜轨上。选中它，微调焦点、放大倍数和过渡。" data-alt="选中缩放片段，右边显示自动跟随和构图参数"><i class="ic zoom-in"></i>运镜</button>
+        <button aria-pressed="false" data-shot="angle" data-guide="cinema" data-action="复现镜头" data-scene="27.08" data-desc="拖动右边的小窗调整倾斜角度，或直接在画布上旋转。时间线上的蓝色片段决定持续多久。" data-alt="屏幕 3D 片段处于选中状态，右侧显示旋转角度和透视设置"><i class="ic cube"></i>屏幕 3D</button>
+        <button aria-pressed="false" data-shot="keys" data-guide="keys" data-action="编辑按键" data-scene="23.9" data-desc="选择按键片段，调整提示的外观。拖动片段边缘，就能决定它在画面上停留多久。" data-alt="输入名称时，右侧面板显示按键样式选项。"><i class="ic keyboard"></i>按键</button>
+        <button aria-pressed="false" data-shot="sounds" data-guide="keys" data-action="选择音效" data-scene="23.9" data-desc="点音色旁的播放键试听，再分别调整运镜、鼠标和打字声的音量。" data-alt="在全片声音设置中选择打字声、鼠标点击声和运镜音效"><i class="ic volume"></i>音效</button>
+      </div>
+      <figure>
+        <button class="screen-shot" data-zoom title="点按放大剪辑台" aria-label="放大当前剪辑台截图"><img src="assets/overview.webp" width="2496" height="1632" loading="lazy" alt="DogSC 剪辑台全景，中央是相册，下方是四段画面、按键、运镜和 3D 轨道"><span><i class="ic arrows-maximize"></i>放大</span></button>
+        <figcaption>
+          <span aria-live="polite" id="shot-desc">在时间线上选中一段画面，右边就能改它的背景、边距和样机。</span>
+          <div class="studio-links">
+            <a class="studio-play" data-film="2.5" href="assets/dogsc-tour.mp4#t=2.5"><i class="ic play"></i>看片段</a>
+            <a class="textlink" href="guide.html#workspace"><span>认识剪辑台</span><i class="ic arrow-right"></i></a>
+          </div>
+        </figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+<section class="optical" id="compare"><div class="wrap">
+  <div class="split-demo">
+    <div class="copy"><p class="kicker"><i class="ic movie"></i>原片与成片 · 开发版</p>
+      <h2>换个角度，<br>看清主角。</h2>
+      <p>镜头推近时，窗口边缘带出运动模糊。屏幕倾斜时，景深让山脊保持清晰，前景的草地渐渐虚化。</p>
+      <div class="chapters" role="group" aria-label="定位对比画面">
+        <button data-time="1.13"><i class="ic pointer"></i><span>点击特写</span><small>00:01</small></button>
+        <button data-time="3.40"><i class="ic keyboard"></i><span>按键提示</span><small>00:03</small></button>
+        <button data-time="6.93" aria-pressed="true"><i class="ic cube"></i><span>屏幕 3D 与景深</span><small>00:06</small></button>
+      </div>
+      <a href="guide.html#cinema" class="textlink">照着样片调一次 <i class="ic arrow-right"></i></a>
+    </div>
+    <div class="visual">
+      <div id="comparePlayer" class="player">
+      <div class="comparison" id="comparison" style="--at:37%">
+        <video id="result" poster="assets/dogsc-poster.webp" src="assets/dogsc.mp4" preload="none" muted playsinline aria-label="DogSC 开发版导出样片，包含自动缩放、按键提示、屏幕 3D 与操作音效"></video>
+        <div class="original"><video id="source" poster="assets/raw-poster.webp" src="assets/raw.mp4" preload="none" muted playsinline aria-label="未加运镜和音效的同一段操作"></video></div>
+        <span class="flag before">原始画面</span><span class="flag after">DogSC 成片</span>
+        <div class="splitline"><div class="grip"><i class="ic arrows-horizontal"></i></div></div>
+        <input id="wipe" type="range" min="0" max="100" value="37" aria-label="拖动分界线比较原始画面和成片">
+      </div>
+      <div class="transport">
+        <button id="pp" aria-label="播放对比" title="播放对比"><i class="ic play"></i></button>
+        <span id="time">0:06</span>
+        <input type="range" id="scrub" min="0" max="9" value="6.93" step="0.01" aria-label="定位到演示时间">
+        <span>0:09</span>
+        <button id="mute" aria-label="打开成片音效" title="打开成片音效"><i class="ic volume-off"></i></button>
+        <button id="full" aria-label="放大对比" title="放大对比"><i class="ic arrows-maximize"></i></button>
+      </div>
+    </div>
+      <p class="drag-tip">拖动白线对比同一时刻，双击恢复自动位置。</p>
+    </div>
+  </div>
+  <div class="audio-bar" id="tones">
+    <div class="audio-title">
+      <i class="ic keyboard"></i>
+      <div><strong>试听打字声</strong><small>选择一种音色</small></div>
+    </div>
+    <div class="timbres" role="group" aria-label="试听四种打字声">
+      <button data-bank="0" aria-pressed="false"><canvas width="100" height="55" aria-hidden="true"></canvas>毛毡键盘</button>
+      <button data-bank="1" aria-pressed="true"><canvas width="100" height="55" aria-hidden="true"></canvas>胡桃木</button>
+      <button data-bank="2" aria-pressed="false"><canvas width="100" height="55" aria-hidden="true"></canvas>轻薄键盘</button>
+      <button data-bank="3" aria-pressed="false"><canvas width="100" height="55" aria-hidden="true"></canvas>复古打字机</button>
+    </div>
+    <button class="tap" id="tap" title="点一下或按空格，试听单次敲击" aria-label="试听一次敲键"><kbd>空格</kbd><span>试敲</span></button>
+    <div class="feedback" hidden role="status"></div>
+  </div>
+</div></section>
+<section class="getting-started" id="start"><div class="wrap">
+  <a class="start-photo" href="guide.html#range" aria-label="了解录制条和五种录制模式"><span>窗口、区域怎么选？<i class="ic arrow-up-right"></i></span><img src="assets/window.webp" width="716" height="112" loading="lazy" alt="DogSC 录制条，左侧已选窗口，右侧是蓝色录制键"></a>
+  <div class="start-copy"><p class="kicker"><i class="ic book"></i>第一次使用</p>
+    <h2>先录一小段。</h2>
+    <p>从安装和授权开始，选一个窗口，录下几次点击。跟着指南，把第一段操作剪成能分享的视频。</p>
+    <div class="actions"><a class="cta primary" data-download href="https://github.com/laogou717/dogsc/releases/latest"><i class="ic apple"></i>下载 macOS 版</a><a class="textlink" href="guide.html">打开使用指南<i class="ic arrow-right"></i></a></div>
+    <p class="release-note">下载跟随 GitHub 最新发布。样片使用开发版，部分效果可能尚未发布。<a href="guide.html#versions">查看版本差异</a></p>
+  </div>
+</div></section>
+</main>
+<dialog class="viewer" id="film" aria-labelledby="film-title">
+  <div class="viewer-bar"><h2 id="film-title">山野来信 <span>DogSC 开发版 · 34 秒</span></h2>
+  <div class="viewer-tools"><a href="assets/dogsc-tour.mp4" download="DogSC-山野来信.mp4" title="保存样片" aria-label="保存样片"><i class="ic download"></i></a><button class="close" aria-label="关闭样片"><i class="ic x"></i></button></div></div>
+  <video controls playsinline id="movie" preload="none" poster="assets/tour-poster.webp" src="assets/dogsc-tour.mp4" aria-label="从录制窗口、切换光标与背景，到 AI 检查、自动运镜与屏幕 3D。有操作音效，无旁白"></video>
+  <div class="film-scenes" role="group" aria-label="跳到样片章节">
+    <button data-start="0">录窗口</button>
+    <button data-start="4.52">光标</button>
+    <button data-start="9.96">背景</button>
+    <button data-start="15.74">AI 剪辑</button>
+    <button data-start="22">运镜</button>
+    <button data-start="23.9">按键声</button>
+    <button data-start="27.08">屏幕 3D</button>
+    <button data-start="31">导出</button>
+  </div>
+  <p class="movie-help" hidden>当前浏览器无法播放。<a href="assets/dogsc-tour.mp4">打开 MP4 样片</a></p>
+</dialog>
+<dialog class="viewer expanded" id="expanded" aria-labelledby="compare-title"><div class="viewer-bar"><h2 id="compare-title">原片与成片 <span>拖动白线对比</span></h2><button class="close" aria-label="关闭放大对比"><i class="ic x"></i></button></div></dialog>
+<footer class="foot"><div class="top">
+    <div class="signature"><a class="brand" href="index.html" aria-label="DogSC 首页"><img src="assets/dogsc.webp" width="44" height="44" alt="">DogSC</a><span>开源软件 · MIT</span></div>
+    <nav class="links" aria-label="页脚"><a href="guide.html">使用指南</a><a href="https://github.com/laogou717/dogsc/releases" target="_blank" rel="noopener">更新记录</a><a href="https://github.com/laogou717/dogsc/issues" target="_blank" rel="noopener">反馈问题</a><a class="github" href="https://github.com/laogou717/dogsc" target="_blank" rel="noopener" aria-label="在 GitHub 上查看 DogSC"><i class="ic gh"></i><span>GitHub</span><i class="ic arrow-up-right"></i></a></nav>
+  </div></footer>
+<dialog id="download" aria-labelledby="download-title" class="info">
+  <button class="close" type="button" aria-label="关闭下载窗口"><i class="ic x"></i></button>
+  <img class="app-icon" src="assets/dogsc.webp" alt="" width="76" height="76">
+  <h2 id="download-title">下载 DogSC</h2>
+  <p class="meta">macOS 14 及以上　·　Apple Silicon</p>
+  <p class="text">打开 DMG，将 DogSC 拖到「应用程序」。</p>
+  <a class="launch-link" href="guide.html#first-launch" data-local><i class="ic shield-check"></i><span>首次打开提示无法验证？看图解</span><i class="ic chevron-right"></i></a>
+  <p id="release-state" role="status" aria-live="polite">正在查询 GitHub 最新发布…</p>
+  <a class="cta primary" id="download-target" href="https://github.com/laogou717/dogsc/releases/latest"><i class="ic download"></i><span>查看最新发布</span></a>
+  <div class="extras"><a href="guide.html#install" data-local>安装与授权</a><a href="https://github.com/laogou717/dogsc/releases/latest" target="_blank" rel="noopener" id="release-page">GitHub 发布页<i class="ic arrow-up-right"></i></a></div>
+</dialog>
+<dialog id="photo" class="viewer" aria-labelledby="photo-title">
+  <div class="viewer-bar"><h2 id="photo-title">界面预览</h2><div class="viewer-tools"><button class="zoom-photo" aria-label="放大图片"><i class="ic zoom-in"></i></button><button class="close" aria-label="关闭图片"><i class="ic x"></i></button></div></div>
+  <div class="large-photo" tabindex="0" role="region" aria-label="点按图片放大，再次点按恢复"><img alt=""></div>
+</dialog>
+</body>
+</html>
