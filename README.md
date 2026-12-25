@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Resources/AppIconMaster.png" width="112" alt="DogSC 图标">
+  <img src="https://laogou717.github.io/dogsc/assets/dogsc.webp" width="112" alt="DogSC 图标">
 </p>
 
 <h1 align="center">DogSC</h1>
