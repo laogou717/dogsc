@@ -10,12 +10,25 @@
     if (icon) $('i', button).className = 'ic ' + icon;
   };
 
+  function whenNear(element, load, margin = 320) {
+    if (!('IntersectionObserver' in window)) return load();
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      load();
+    }, {rootMargin: margin + 'px 0px'});
+    observer.observe(element);
+  }
+
   // The wipe uses two exports of the same nine seconds. The edited video owns the clock.
   const player = $('#comparePlayer'), edited = $('#result'), raw = $('#source');
   const stage = $('#comparison'), wipe = $('#wipe'), seek = $('#scrub');
   const pp = $('#pp'), mute = $('#mute'), full = $('#full');
   const chapters = $$('[data-time]'), time = $('#time');
   const movie = $('#movie'), expanded = $('#expanded');
+  whenNear(stage, () => {
+    for (const v of [edited,raw]) v.poster = v.dataset.poster;
+  });
   let position = 6.93, firstPlay = true, started = false, frame = 0;
   let generation = 0, wantsPlayback = false, resumeOnSeek = false;
   let manualWipe = false, lastChapter = -1;
@@ -61,42 +74,85 @@
     else if (ended) label(pp, '重新播放', 'rotate-clockwise');
     else label(pp, firstPlay ? '从头播放 9 秒对比' : '播放对比', 'play');
   }
+  const pair = [edited, raw], loading = $('.buffering',stage);
+  let stalled = false, waitStarted = 0;
   function jump(t) {
     position = Math.max(0, Math.min(duration(), t));
-    for (const video of [edited, raw]) {
-      if (video.readyState >= 1) video.currentTime = position;
+    for (const v of pair) {
+      if (v.readyState && Math.abs(v.currentTime - position) > .001) v.currentTime = position;
     }
     updateClock();
+  }
+  function pausePair() {
+    generation++;
+    cancelAnimationFrame(frame);
+    for (const v of pair) v.pause();
+    raw.playbackRate = 1;
   }
   function hold() {
-    generation++;
-    wantsPlayback = false;
-    cancelAnimationFrame(frame);
-    edited.pause();
-    raw.pause();
-    if (edited.readyState >= 2 && started && !edited.seeking) {
-      position = Math.min(edited.currentTime,duration());
-      if (raw.readyState >= 1 && Math.abs(raw.currentTime-position) > .001) raw.currentTime = position;
+    wantsPlayback = stalled = false;
+    loading.hidden = true;
+    pausePair();
+    if (started && edited.readyState >= 2 && !edited.seeking) {
+      position = Math.min(edited.currentTime, duration());
+      if (raw.readyState && Math.abs(raw.currentTime-position) > .016) raw.currentTime = position;
     }
-    if (raw.playbackRate !== 1) raw.playbackRate = 1;
     updateClock();
   }
+  function bufferedAhead(v) {
+    const ranges = v.buffered;
+    for (let i = 0; i < ranges.length; i++) {
+      if (ranges.start(i) <= position + .02 && ranges.end(i) >= position) return ranges.end(i) - position;
+    }
+    return 0;
+  }
+  // Freeze both sides at the edited frame. Reposition the silent side only
+  // once per stall, never on successive animation frames while it downloads.
+  function waitForPair() {
+    if (stalled || !wantsPlayback || edited.ended || edited.seeking || raw.seeking) return;
+    stalled = true;
+    waitStarted = performance.now();
+    pausePair();
+    loading.hidden = false;
+    position = Math.min(edited.currentTime,duration());
+    if (raw.readyState && Math.abs(raw.currentTime-position) > .016) raw.currentTime = position;
+    updateClock();
+    checkBuffer();
+  }
+  function checkBuffer() {
+    if (!stalled || !wantsPlayback) return;
+    const elapsed = performance.now() - waitStarted;
+    // If the first second takes a while, buffer past the next burst of motion.
+    const enough = Math.min(elapsed > 500 ? 2 : 1, duration()-position-.02);
+    const ready = pair.every(v => !v.seeking && (v.readyState >= 3 || v.ended));
+    // Some mobile browsers limit the amount buffered while paused.
+    if (ready && (pair.every(v => bufferedAhead(v) >= enough) || elapsed > 2500)) {
+      stalled = false;
+      startPair();
+    } else {
+      frame = requestAnimationFrame(checkBuffer);
+    }
+  }
   function sync() {
-    if (!wantsPlayback) return;
+    if (!wantsPlayback || stalled) return;
     if (!edited.seeking) {
-      position = edited.currentTime;
-      if (!raw.seeking && !raw.ended) {
+      position = Math.min(edited.currentTime, duration());
+      if (!raw.seeking && !raw.ended && !edited.ended) {
+        if (edited.readyState < 3 || raw.readyState < 3) {
+          waitForPair();
+          return;
+        }
         const delta = raw.currentTime - position;
-        if (Math.abs(delta) > .08) raw.currentTime = position;
-        // Nudge the silent clip to remove sub-frame drift without repeated keyframe seeks.
+        // Use small rate changes for ordinary decoder drift.
         const rate = Math.abs(delta) < .007 ? 1 : 1 - Math.max(-.13,Math.min(.13,delta * 6));
-        if (Math.abs(raw.playbackRate - rate) > .008) raw.playbackRate = rate;
+        if (Math.abs(raw.playbackRate-rate) > .008) raw.playbackRate = rate;
       }
       updateClock();
     }
     frame = requestAnimationFrame(sync);
   }
   function fallback() {
+    hold();
     const help = $('.drag-tip');
     help.textContent = '浏览器暂时无法同步播放。';
     const link = document.createElement('a');
@@ -105,37 +161,46 @@
     link.style.color = 'var(--blue)';
     help.append(link);
   }
-  async function play() {
-    initCompare();
-    cancelSounds();
-    if (wantsPlayback) return;
-    if (firstPlay || position >= duration() - 0.015) jump(0);
-    firstPlay = false;
+  async function startPair() {
     const gen = ++generation;
+    loading.hidden = false;
+    try {
+      await Promise.all(pair.map(v => v.play()));
+      if (gen !== generation) return;
+      loading.hidden = true;
+      if ($('.drag-tip a')) $('.drag-tip').textContent = '拖动白线对比同一时刻，双击恢复自动位置。';
+      sync();
+    } catch (error) {
+      if (gen === generation) fallback();
+    }
+  }
+  function play() {
+    if (wantsPlayback) return;
+    cancelSounds();
+    if (firstPlay || position >= duration() - .015) jump(0);
+    initCompare();
+    firstPlay = false;
     wantsPlayback = true;
     raw.muted = true;
     updateClock();
-    try {
-      await Promise.all([edited.play(),raw.play()]);
-      if (gen === generation) {
-        if ($('.drag-tip a')) $('.drag-tip').textContent = '拖动白线对比同一时刻，双击恢复自动位置。';
-        sync();
-      }
-    } catch (error) {
-      if (gen === generation) { hold(); fallback(); }
-    }
+    startPair();
   }
   function initCompare() {
-    setWipe();
     if (started) return;
     started = true;
-    for (const v of [edited,raw]) {
-      v.addEventListener('loadedmetadata', () => { v.currentTime = position; });
-      if (!v.readyState) { v.preload = 'metadata'; v.load(); }
+    for (const v of pair) {
+      v.addEventListener('loadedmetadata', () => {
+        if (Math.abs(position-v.currentTime) > .001) v.currentTime = position;
+      });
+      v.addEventListener('error', fallback);
+      v.addEventListener('playing', () => {
+        // One stream may start long before the other on a cold connection.
+        if (pair.some(other => other !== v && other.readyState < 3)) waitForPair();
+      });
+      v.preload = 'auto';
     }
-    jump(position);
   }
-  edited.addEventListener('ended', () => { hold(); jump(duration()); });
+  edited.addEventListener('ended', hold);
   pp.onclick = () => wantsPlayback ? hold() : play();
   mute.onclick = () => {
     edited.muted = !edited.muted;
@@ -183,16 +248,33 @@
   // The keyboard plays short, pre-existing one-shots. It never accesses the microphone or typed text.
   const sounds = $$('[data-bank]'), soundBar = $('.audio-bar');
   const tap = $('#tap'), feedback = $('.feedback');
-  const takes = (window.KEY_BANKS || []).map(bank => {
-    const bytes = Uint8Array.from(atob(bank.pcm), ch => ch.charCodeAt(0));
-    const data = new DataView(bytes.buffer);
-    const variants = bytes.length / (2 * bank.frames * bank.channels);
-    return Array.from({length:variants},(_,n) => Array.from({length:bank.channels},(_,ch) =>
-      Float32Array.from({length:bank.frames},(_,f) =>
-        data.getInt16(2 * ((n * bank.frames + f) * bank.channels + ch),true) / 32768
-      )
-    ));
-  });
+  let bankRequest, takes;
+  function loadBanks() {
+    if (bankRequest) return bankRequest;
+    bankRequest = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'keys.js';
+      script.onload = resolve;
+      script.onerror = reject;
+      document.head.append(script);
+    }).then(() => {
+      takes = window.KEY_BANKS.map(bank => {
+        const bytes = Uint8Array.from(atob(bank.pcm), ch => ch.charCodeAt(0));
+        const data = new DataView(bytes.buffer);
+        const variants = bytes.length / (2 * bank.frames * bank.channels);
+        return Array.from({length:variants},(_,n) => Array.from({length:bank.channels},(_,ch) =>
+          Float32Array.from({length:bank.frames},(_,f) =>
+            data.getInt16(2 * ((n * bank.frames + f) * bank.channels + ch),true) / 32768
+          )
+        ));
+      });
+      paintSounds();
+    }).catch(error => {
+      bankRequest = null;
+      throw error;
+    });
+    return bankRequest;
+  }
   let activeBank = 1, context, audioBuffers, soundGen = 0;
   const counters = sounds.map(() => 0);
   const sources = new Set(), timers = new Set();
@@ -220,7 +302,8 @@
       });
     });
   }
-  paintSounds();
+  // A failed prefetch can be retried from the first actual tap.
+  whenNear(soundBar, () => loadBanks().catch(() => {}));
   function cancelSounds() {
     soundGen++;
     sources.forEach(s => s.stop());
@@ -239,19 +322,22 @@
     const token = soundGen;
     activeBank = index;
     one(sounds,sounds[index]);
-    paintSounds();
+    if (takes) paintSounds();
     try {
       feedback.hidden = true;
       if (!context) {
         context = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      // Open the audio context inside the gesture, even on a slow first tap.
+      await Promise.all([loadBanks(), context.state === 'running' ? null : context.resume()]);
+      if (token !== soundGen) return;
+      if (!audioBuffers) {
         audioBuffers = takes.map(bank => bank.map(channels => {
           const buf = context.createBuffer(channels.length, channels[0].length, 24000);
           channels.forEach((channel,n) => buf.copyToChannel(channel,n));
           return buf;
         }));
       }
-      if (context.state !== 'running') await context.resume();
-      if (token !== soundGen) return;
       const start = context.currentTime + .008;
       const offsets = series ? [0,.12,.215,.394,.53,.64] : [0];
       const bank = audioBuffers[index];
@@ -270,8 +356,9 @@
         },offset*1000);
       });
     } catch (error) {
+      if (token !== soundGen) return;
       feedback.hidden = false;
-      feedback.textContent = '试听未能启动，请允许浏览器播放声音。';
+      feedback.textContent = takes ? '试听未能启动，请允许浏览器播放声音。' : '音效加载失败，请重新点按试听。';
     }
   }
   sounds.forEach((button,i) => button.onclick = () => playBank(i,true));
@@ -281,6 +368,9 @@
   updateClock();
   const screen=$('.screen-shot img'), shots=$$('[data-shot]');
   let nextShot;
+  whenNear($('.screen-shot'), () => {
+    if (!nextShot) screen.src = screen.dataset.src;
+  }, 64);
   async function showShot(button) {
     const key = nextShot = button.dataset.shot;
     const probe=new Image();
@@ -301,6 +391,14 @@
   }
   shots.forEach(btn=>btn.addEventListener('click',()=>showShot(btn)));
   const film=$('#film'), cuts=$$('[data-start]'), errorBox=$('.movie-help');
+  const movieStatus = $('.buffering',film);
+  function showMovieState() {
+    movieStatus.hidden = !film.open || movie.paused || movie.ended || !!movie.error ||
+      (!movie.seeking && movie.readyState >= 3);
+  }
+  for (const type of ['waiting','seeking','seeked','playing','canplay','pause','ended']) {
+    movie.addEventListener(type, showMovieState);
+  }
   function illuminate(){
     const active=cuts.filter(b=>Number(b.dataset.start)<=movie.currentTime+.01).pop();
     one(cuts,active||cuts[0]);
@@ -316,7 +414,12 @@
     errorBox.hidden=true;
     movie.currentTime=t;
     illuminate();
-    try {await movie.play();} catch (err) {
+    try {
+      const playback = movie.play();
+      showMovieState();
+      await playback;
+    } catch (err) {
+      showMovieState();
       if (film.open && err.name!=='AbortError' && err.name!=='NotAllowedError') errorBox.hidden=false;
     }
   }
@@ -326,9 +429,9 @@
     watch(Number(a.dataset.film));
   }));
   cuts.forEach(b=>b.addEventListener('click',()=>watch(Number(b.dataset.start))));
-  film.addEventListener('close',()=>movie.pause());
+  film.addEventListener('close',()=>{movie.pause();showMovieState();});
   movie.addEventListener('timeupdate',illuminate);
-  movie.addEventListener('error',()=>{errorBox.hidden=false;});
+  movie.addEventListener('error',()=>{showMovieState();errorBox.hidden=false;});
   document.addEventListener('visibilitychange',()=>{ if(document.hidden){movie.pause();stopOthers();} });
   window.addEventListener('pagehide',()=>{movie.pause();stopOthers();});
   window.addEventListener('keydown',e=>{

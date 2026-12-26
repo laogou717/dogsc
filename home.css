@@ -328,3 +328,21 @@ section h2{font-size:clamp(36px,3.54vw,58px);font-weight:675;line-height:1.16;le
   .studio .use-cases {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:min(100%,650px);border-radius:18px;gap:3px}
   .studio .use-cases button {padding:0;min-width:0;border-radius:14px}
 }
+
+.screen-shot img[data-src]:not([src]) { display:none }
+.movie-stage { position:relative }
+.movie-stage video { display:block }
+.buffering:not([hidden]) {
+  position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); z-index:2;
+  display:flex; align-items:center; gap:9px; padding:9px 15px; white-space:nowrap;
+  border-radius:99px; font-size:14px; color:white; background:#08172bdb;
+  pointer-events:none; box-shadow:0 2px 10px #06193226;
+}
+.buffering::before {
+  content:""; width:14px; height:14px; border:2px solid #ffffff55;
+  border-top-color:white; border-radius:50%;
+}
+@media(prefers-reduced-motion:no-preference) {
+  .buffering::before { animation:spinBuffer .75s linear infinite }
+  @keyframes spinBuffer { to { transform:rotate(1turn) } }
+}

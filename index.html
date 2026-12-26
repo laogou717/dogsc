@@ -10,13 +10,13 @@
 <meta property="og:description" content="为 Mac 打造的开源录屏与剪辑工具。跟随点击自动运镜，调整 3D 透视、字幕和声音，在时间线上剪出一段清楚的演示。">
 <meta property="og:type" content="website">
 <title>DogSC · Mac 录屏与剪辑</title>
+<link rel="preload" as="image" href="assets/alpine.webp" fetchpriority="high">
 <link rel="icon" href="assets/dogsc.webp" type="image/webp">
 <link rel="stylesheet" href="icons.css">
 <link rel="stylesheet" href="common.css">
-<link rel="stylesheet" href="home.css">
+<link rel="stylesheet" href="home.css?v=2">
 <script defer src="common.js"></script>
-<script defer src="keys.js"></script>
-<script defer src="home.js"></script>
+<script defer src="home.js?v=2"></script>
 </head>
 <body class="home">
 <a href="#main" class="skip">跳到正文</a>
@@ -37,7 +37,7 @@
     </div>
     <nav class="reel" aria-label="探索 DogSC">
       <a data-film="15.74" href="assets/dogsc-tour.mp4#t=15.74"><img src="assets/desk.webp" alt=""><span><strong>AI 剪辑</strong><small><i class="ic play"></i>看助手操作</small></span></a>
-      <a data-film="22" href="assets/dogsc-tour.mp4#t=22"><img src="assets/tour-poster.webp" alt=""><span><strong>自动运镜</strong><small><i class="ic play"></i>跟随点击</small></span></a>
+      <a data-film="22" href="assets/dogsc-tour.mp4#t=22"><img fetchpriority="low" src="assets/tour-poster.webp" alt=""><span><strong>自动运镜</strong><small><i class="ic play"></i>跟随点击</small></span></a>
       <a data-film="27.08" href="assets/dogsc-tour.mp4#t=27.08"><img src="assets/tilt.webp" alt=""><span><strong>屏幕 3D</strong><small><i class="ic play"></i>景深虚化</small></span></a>
       <a data-film="23.9" href="assets/dogsc-tour.mp4#t=23.9"><img src="assets/type.webp" alt=""><span><strong>按键与音效</strong><small><i class="ic play"></i>听见敲键</small></span></a>
     </nav>
@@ -62,7 +62,7 @@
         <button aria-pressed="false" data-shot="sounds" data-guide="keys" data-action="选择音效" data-scene="23.9" data-desc="点音色旁的播放键试听，再分别调整运镜、鼠标和打字声的音量。" data-alt="在全片声音设置中选择打字声、鼠标点击声和运镜音效"><i class="ic volume"></i>音效</button>
       </div>
       <figure>
-        <button class="screen-shot" data-zoom title="点按放大剪辑台" aria-label="放大当前剪辑台截图"><img src="assets/overview.webp" width="2496" height="1632" loading="lazy" alt="DogSC 剪辑台全景，中央是相册，下方是四段画面、按键、运镜和 3D 轨道"><span><i class="ic arrows-maximize"></i>放大</span></button>
+        <button class="screen-shot" data-zoom title="点按放大剪辑台" aria-label="放大当前剪辑台截图"><noscript><img src="assets/overview.webp" alt="DogSC 剪辑台全景"></noscript><img data-src="assets/overview.webp" width="2496" height="1632" decoding="async" alt="DogSC 剪辑台全景，中央是相册，下方是四段画面、按键、运镜和 3D 轨道"><span><i class="ic arrows-maximize"></i>放大</span></button>
         <figcaption>
           <span aria-live="polite" id="shot-desc">在时间线上选中一段画面，右边就能改它的背景、边距和样机。</span>
           <div class="studio-links">
@@ -89,8 +89,9 @@
     <div class="visual">
       <div id="comparePlayer" class="player">
       <div class="comparison" id="comparison" style="--at:37%">
-        <video id="result" poster="assets/dogsc-poster.webp" src="assets/dogsc.mp4" preload="none" muted playsinline aria-label="DogSC 开发版导出样片，包含自动缩放、按键提示、屏幕 3D 与操作音效"></video>
-        <div class="original"><video id="source" poster="assets/raw-poster.webp" src="assets/raw.mp4" preload="none" muted playsinline aria-label="未加运镜和音效的同一段操作"></video></div>
+        <video id="result" data-poster="assets/dogsc-poster.webp" src="assets/dogsc.mp4?v=2" preload="none" muted playsinline aria-label="DogSC 开发版导出样片，包含自动缩放、按键提示、屏幕 3D 与操作音效"></video>
+        <div class="original"><video id="source" data-poster="assets/raw-poster.webp" src="assets/raw.mp4?v=2" preload="none" muted playsinline aria-label="未加运镜和音效的同一段操作"></video></div>
+        <span class="buffering" role="status" hidden>正在加载对比画面…</span>
         <span class="flag before">原始画面</span><span class="flag after">DogSC 成片</span>
         <div class="splitline"><div class="grip"><i class="ic arrows-horizontal"></i></div></div>
         <input id="wipe" type="range" min="0" max="100" value="37" aria-label="拖动分界线比较原始画面和成片">
@@ -135,7 +136,10 @@
 <dialog class="viewer" id="film" aria-labelledby="film-title">
   <div class="viewer-bar"><h2 id="film-title">山野来信 <span>DogSC 开发版 · 34 秒</span></h2>
   <div class="viewer-tools"><a href="assets/dogsc-tour.mp4" download="DogSC-山野来信.mp4" title="保存样片" aria-label="保存样片"><i class="ic download"></i></a><button class="close" aria-label="关闭样片"><i class="ic x"></i></button></div></div>
-  <video controls playsinline id="movie" preload="none" poster="assets/tour-poster.webp" src="assets/dogsc-tour.mp4" aria-label="从录制窗口、切换光标与背景，到 AI 检查、自动运镜与屏幕 3D。有操作音效，无旁白"></video>
+  <div class="movie-stage">
+  <video controls playsinline id="movie" preload="none" poster="assets/tour-poster.webp" src="assets/tour-web.mp4" aria-label="从录制窗口、切换光标与背景，到 AI 检查、自动运镜与屏幕 3D。有操作音效，无旁白"></video>
+  <span class="buffering" role="status" hidden>正在加载样片…</span>
+  </div>
   <div class="film-scenes" role="group" aria-label="跳到样片章节">
     <button data-start="0">录窗口</button>
     <button data-start="4.52">光标</button>
