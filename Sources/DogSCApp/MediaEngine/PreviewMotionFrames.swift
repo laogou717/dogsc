@@ -13,6 +13,15 @@ final class PreviewMotionFrames: @unchecked Sendable {
         let wanted: Int
         let displayed: Int?
     }
+
+    /// A delayed producer can publish a window older than the last frame
+    /// already read by Metal. Keep that frame until the producer catches up.
+    /// An explicit seek can still select a frame behind the previous one.
+    static func readyIndex(in indices: some Sequence<Int>, wanted: Int, floor: Int, presented: Int?) -> Int? {
+        var minimum = floor
+        if let presented, presented <= wanted { minimum = max(minimum, presented) }
+        return indices.lazy.filter { $0 >= minimum && $0 <= wanted }.max()
+    }
     private struct Content: Equatable, Sendable {
         let path: String
         let properties: [String: AnimationPropertyValue]
@@ -20,7 +29,7 @@ final class PreviewMotionFrames: @unchecked Sendable {
         let size: CGSize
         let budget: Int
         let prewarming: Bool
-        let idleEnd: TimeInterval?
+        let run: PreviewMotionRun?
     }
     private struct State: Sendable {
         var content: Content?
@@ -59,10 +68,10 @@ final class PreviewMotionFrames: @unchecked Sendable {
 
     func sample(path: String, properties: [String: AnimationPropertyValue], edits: [String: MotionElementEdit],
                 time: Double, size: CGSize, memoryBudget: Int, exact: Bool, playbackEpoch: UInt64? = nil,
-                prewarming: Bool = false, idleEnd: TimeInterval? = nil,
+                prewarming: Bool = false, run: PreviewMotionRun? = nil,
                 didChange: @escaping @Sendable () -> Void) -> Sample {
         let content = Content(path: path, properties: properties, edits: edits, size: size,
-                              budget: memoryBudget, prewarming: prewarming, idleEnd: idleEnd)
+                              budget: memoryBudget, prewarming: prewarming, run: run)
         let (sample, schedule) = state.withLock { s in
             if s.content != content {
                 if s.content?.path != path {
@@ -92,7 +101,8 @@ final class PreviewMotionFrames: @unchecked Sendable {
                 s.firstPlaybackFrame = max(s.wanted - 1, 0)
             }
             let floor = playbackEpoch == nil ? 0 : s.firstPlaybackFrame
-            if let index = s.frames.keys.filter({ $0 >= floor && $0 <= s.wanted }).max(),
+            if let index = Self.readyIndex(in: s.frames.keys, wanted: s.wanted, floor: floor,
+                                           presented: playbackEpoch == nil ? nil : s.lastFrame?.index),
                let image = s.frames[index] {
                 s.lastFrame = (index, image)
             }
@@ -154,7 +164,7 @@ final class PreviewMotionFrames: @unchecked Sendable {
             return (s.content, s.time)
         }
         guard let content = request.0 else { return }
-        if buffer == nil { buffer = HTMLMotionPreviewBuffer(cache: cache) }
+        if buffer == nil { buffer = .forPreview(path: content.path, cache: cache) }
         guard let buffer else { return }
         buffer.onFramesChanged = { [weak self, weak buffer] in
             guard let self, let buffer else { return }
@@ -162,7 +172,7 @@ final class PreviewMotionFrames: @unchecked Sendable {
         }
         _ = buffer.image(path: content.path, properties: content.properties, edits: content.edits,
             time: request.1, size: content.size, memoryBudget: content.budget, prewarming: content.prewarming,
-            idleEnd: content.idleEnd, didChange: {})
+            run: content.run, didChange: {})
         publish(buffer, content: content)
     }
     @MotionPreparationActor private func publish(_ buffer: HTMLMotionPreviewBuffer, content: Content) {
@@ -172,10 +182,12 @@ final class PreviewMotionFrames: @unchecked Sendable {
             // Cache fills must not request another stationary drawable.
             let wanted = s.wanted
             let floor = s.playbackEpoch == nil ? 0 : s.firstPlaybackFrame
+            let presented = s.playbackEpoch == nil ? nil : s.lastFrame?.index
             let exact = s.exact
             func visible(_ values: [Int: PreparedMotionFrame]) -> CIImage? {
                 if exact { return values[wanted]?.image }
-                return values.keys.filter { $0 >= floor && $0 <= wanted }.max().flatMap { values[$0]?.image }
+                return Self.readyIndex(in: values.keys, wanted: wanted, floor: floor,
+                                       presented: presented).flatMap { values[$0]?.image }
             }
             let changed = !content.prewarming && (
                 visible(s.frames) !== visible(frames)

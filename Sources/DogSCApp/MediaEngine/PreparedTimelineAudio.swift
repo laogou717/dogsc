@@ -14,6 +14,9 @@ final class PreparedTimelineAudio {
     let normalized: Bool
     let sources: [AudioSourceKey: Source]
     private let bundle: TimelineCompositionBundle
+    func interactionPeak(for mix: InteractionSoundMix, in range: MediaTimeRange) -> Float {
+        bundle.interactionSource?.peak(for: mix, in: range) ?? 0
+    }
     private let mixBundle: TimelineCompositionBundle
     private let peaks: [CMPersistentTrackID: Float]
 
@@ -60,7 +63,11 @@ final class PreparedTimelineAudio {
                                        lanes: [[CMPersistentTrackID]], cachedSources: [AudioSourceKey: Source],
                                        cache: AudioSourceCache, isolation: isolated (any Actor)? = #isolation) async throws -> PreparedTimelineAudio {
         let shared = Set(lanes.joined())
-        let tracks = bundle.mixedAudioTracks.filter { normalized || shared.contains($0.trackID) }
+        // The sound banks are already mastered. Leave their sparse edits
+        // intact and out of the persistent source-analysis cache.
+        let tracks = (bundle.recordingAudioTracks + bundle.externalAudio.map(\.track)).filter {
+            normalized || shared.contains($0.trackID)
+        }
         let composition = bundle.primaryComposition.mutableCopy() as! AVMutableComposition
         var sources: [AudioSourceKey: Source] = [:]
         var peaks: [CMPersistentTrackID: Float] = [:]
@@ -70,7 +77,7 @@ final class PreparedTimelineAudio {
         let voiceSourceIDs = Set(bundle.plan.sources.compactMap { id, source in
             source.manifest?.microphone != nil || source.microphoneRange != nil ? id : nil
         })
-        let detachedVoiceTracks = Set(bundle.externalAudio.filter { $0.clip.videoOrigin?.normalizesAsVoice == true }.map { $0.track.trackID })
+        let detachedVoiceTracks = Set(bundle.externalAudio.filter { $0.clip.kind == .voiceover || $0.clip.videoOrigin?.normalizesAsVoice == true }.map { $0.track.trackID })
         var trackKeys: [[AudioSourceKey?]] = []
         var missing: [AudioSourceKey] = []
         var seen = Set<AudioSourceKey>()
@@ -186,6 +193,9 @@ final class PreparedTimelineAudio {
             }
             // Shared linear headroom prevents summed sources from clipping;
             // it changes only native volume coefficients, never PCM files.
+            if includeExternalAudio, let interaction = bundle.interactionSource {
+                maximum += interaction.peak(for: audio.soundMix)
+            }
             if maximum > AudioSourceProcessor.ceiling { masterGain = AudioSourceProcessor.ceiling / maximum }
         }
         return mixBundle.resolvedAudioMix(audio: audio, overrides: overrides, externalClips: externalClips,

@@ -24,6 +24,9 @@ extension ProjectTimelineEditing {
         result.cameraMotionClips = try timeline.cameraMotionClips.compactMap {
             try ripple($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
         }
+        result.screenEffectClips = timeline.screenEffectClips.compactMap {
+            rippleTimed($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
+        }
         result.mosaicClips = timeline.mosaicClips.compactMap {
             rippleTimed($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
         }
@@ -937,7 +940,8 @@ extension ProjectTimelineEditing {
             guard identifiers.insert(clip.id).inserted else {
                 throw ProjectTimelineEditingError.duplicateClipID(track: .zoom, id: clip.id)
             }
-            guard clip.startTime.isFinite,
+            guard clip.lensOverride?.isValid != false, clip.textureOverride?.isValid != false,
+                  clip.startTime.isFinite,
                   clip.endTime.isFinite,
                   clip.startTime >= 0,
                   clip.endTime >= clip.startTime,
@@ -979,7 +983,9 @@ extension ProjectTimelineEditing {
                 throw ProjectTimelineEditingError.duplicateClipID(track: .screenMotion, id: clip.id)
             }
             let target = clip.target
-            guard valid(clip.timing),
+            guard clip.lensOverride?.isValid != false, clip.textureOverride?.isValid != false,
+                  valid(clip.timing),
+                  clip.followReference.map(normalized) ?? true,
                   normalized(target.position),
                   target.scale.isFinite,
                   target.scale > 0,

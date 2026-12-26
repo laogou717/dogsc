@@ -6,11 +6,12 @@ import RecorderCore
 /// remove its protection or affect the mix. It never travels with the movie.
 enum TimelineTrackLock: Hashable, Sendable {
     case primary, zoom, screenMotion, cameraMotion
-    case subtitles, effects, titles(Int), layer(Int), audio(Int)
+    case subtitles, screenEffects, effects, titles(Int), layer(Int), audio(Int)
 
     init?(_ lane: TimelineLane) {
         switch lane {
         case .subtitles: self = .subtitles
+        case .screenEffects: self = .screenEffects
         case .effects: self = .effects
         case .layer(let index): self = .layer(index)
         case .titles(let index): self = .titles(index)
@@ -26,6 +27,7 @@ enum TimelineTrackLock: Hashable, Sendable {
         case .screenMotion: appLocalized("3D 运镜")
         case .cameraMotion: appLocalized("摄像运动")
         case .subtitles: appLocalized("字幕")
+        case .screenEffects: appLocalized("画面效果")
         case .effects: appLocalized("柔化与突出")
         case .layer: appLocalized("画面叠加")
         case .titles: appLocalized("标题")
@@ -53,6 +55,7 @@ enum TimelineTrackLock: Hashable, Sendable {
         case .screenMotion: return a.screenMotionClips != b.screenMotionClips
         case .cameraMotion: return a.cameraMotionClips != b.cameraMotionClips
         case .subtitles: return a.subtitleCues != b.subtitleCues || a.subtitleStyle != b.subtitleStyle
+        case .screenEffects: return a.screenEffectClips != b.screenEffectClips
         case .effects: return a.mosaicClips != b.mosaicClips
         case .titles(let layer):
             return changed(a.stickerClips, b.stickerClips) { $0.layerIndex == layer && $0.titleCard != nil }

@@ -234,19 +234,28 @@ private extension EnvironmentValues {
     }
 }
 
+/// Reveal a newly opened group inside the existing scroll owner, then
+/// release the request so manual scrolling and focus changes stay independent.
+extension View {
+    func appRevealWhenExpanded(_ expanded: Bool) -> some View {
+        modifier(AppKeyboardFocusScrollTarget(isFocused: expanded, requiresKeyboard: false))
+    }
+}
+
 private struct AppKeyboardFocusScrollTarget: ViewModifier {
     @Environment(\.appKeyboardScrollFocus) private var focus
     @Environment(\.appShowsKeyboardFocus) private var showsKeyboardFocus
     @Environment(\.isEnabled) private var isEnabled
     @State private var targetID = UUID()
     let isFocused: Bool
+    var requiresKeyboard = true
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if let focus {
             content
                 .id(targetID)
-                .onChange(of: isFocused && showsKeyboardFocus && isEnabled, initial: true) { _, active in
+                .onChange(of: isFocused && (!requiresKeyboard || showsKeyboardFocus) && isEnabled, initial: true) { _, active in
                     focus.update(targetID, focused: active)
                 }
                 .onDisappear { focus.update(targetID, focused: false) }

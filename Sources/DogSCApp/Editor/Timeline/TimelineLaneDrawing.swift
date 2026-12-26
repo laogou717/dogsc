@@ -9,9 +9,10 @@ struct TimelineLaneWindow: Equatable {
     let width: CGFloat
     let viewport: ClosedRange<CGFloat>
 
-    init(documentWidth: CGFloat, viewport: ClosedRange<CGFloat>, scale: CGFloat) {
+    init(documentWidth: CGFloat, viewport: ClosedRange<CGFloat>, scale: CGFloat,
+         samplingRange: ClosedRange<CGFloat>? = nil) {
         let range = EditorTimelineViewportPresentation.bufferedDocumentRange(
-            documentWidth: documentWidth, visibleRange: viewport)
+            documentWidth: documentWidth, visibleRange: samplingRange ?? viewport)
         self.scale = scale
         origin = range.lowerBound
         width = range.upperBound - range.lowerBound

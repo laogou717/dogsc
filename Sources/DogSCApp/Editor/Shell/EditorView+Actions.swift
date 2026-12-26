@@ -95,6 +95,10 @@ extension EditorView {
         }
         let insertionTime = placement.time ?? overlayInsertionTime
         let range = placement.sourceRange
+        if asset.kind == .audio {
+            MediaAudition.shared.stop()
+            EditorAssetMonitor.shared.playback.pause()
+        }
         // Only a file that can carry the programme joins the main track;
         // anything else dropped there goes on a layer of its own.
         if placement.lane == .mainTrack {
@@ -136,7 +140,7 @@ extension EditorView {
         }
         // Placing and moving onto the dropped-on track is one undo step.
         func settle() {
-            guard lane != .newLayer else { return }
+            guard lane != .newLayer, asset.kind != .audio else { return }
             commitTimelineEdit(editorStore, action: "放置素材") { editorStore.assign(editorStore.selection, to: lane, in: &$0) }
         }
         editorStore.beginUndoBatch()
@@ -148,9 +152,10 @@ extension EditorView {
                     sourcePath: asset.path, at: insertionTime,
                     outputDuration: mediaSession.outputDuration, sourceRange: range)
             case .audio:
+                let row: Int? = if case let .audio(n) = lane { n } else { nil }
                 _ = try editorStore.addAudioClip(
-                    sourcePath: asset.path, kind: EditorSoundCue.bundledCopy(at: asset.path)?.kind ?? .music, at: insertionTime,
-                    outputDuration: mediaSession.outputDuration, sourceRange: range)
+                    sourcePath: asset.path, kind: .forAsset(at: asset.path), at: insertionTime,
+                    outputDuration: mediaSession.outputDuration, sourceRange: range, lane: row)
             case .image:
                 guard let relativePath = hostActions.importOverlayImage(from: ProjectFiles.url(asset.path)) else { return }
                 try commitSticker(relativePath: relativePath, insertionTime: insertionTime)
@@ -257,6 +262,16 @@ extension EditorView {
             guard event.window?.identifier?.rawValue
                     == "cn.laogou.dogsc.editor-window", NSApp.modalWindow == nil,
                   !event.targetsPresentedContent, !FirstUseTourController.ownsNavigation(event) else { return event }
+            if playbackController.voiceover.isActive,
+               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+               event.keyCode == 49 || event.keyCode == 53,
+               (event.window?.firstResponder as? NSTextView)?.isEditable != true {
+                if !event.isARepeat {
+                    let session = playbackController.voiceover
+                    session.finish(keep: event.keyCode == 49 && session.phase == .recording)
+                }
+                return nil
+            }
             if !event.isARepeat { playbackController.noteEditorInput() }
             if handleMonitorKey(event) { return nil }
             if event.keyCode == 53, isCropping {
@@ -439,33 +454,25 @@ extension EditorView {
             visibleTimelineTracks: timelineTrackVisibilityBinding,
             isCropping: cropPresentation.inspectorMode == .cropInspector,
             cropDraft: cropDraftBinding,
-            showsCompositionGrid: $showsCompositionGrid,
-            startCrop: { beginCrop() },
+            onMovement: { performShelfCommand(.movement($0)) },
             contentWidth: contentWidth,
             contentHeight: contentHeight,
-            hasSceneMenu: !isCropping,
+            canCollapse: !isCropping,
             onChooseWallpaper: hostActions.chooseWallpaper,
             onError: hostActions.reportError
         )
-        // One live menu anchor above the inspector's navigating surfaces.
-        // Hidden destination pages must not create a second floating panel.
-        let overview = inspector.stackLevel == .overview
         return inspector.equatable()
             .overlay(alignment: .topTrailing) {
                 if !isCropping {
-                    HStack(spacing: 4) {
-                        stylePresetControl(compact: !overview)
-                        if overview {
-                            Button(action: toggleInspector) {
-                                AppLineIcon(kind: .sidebarRight, size: 15)
-                                    .foregroundStyle(EditorTheme.bodyText)
-                                    .frame(width: 26, height: 28).contentShape(Rectangle())
-                            }
-                            .buttonStyle(.editorToolbarPress)
-                            .accessibilityLabel(appLocalized("收起检查器"))
-                            .help(appLocalized("收起检查器"))
-                        }
+                    Button(action: toggleInspector) {
+                        AppLineIcon(kind: .sidebarRight, size: 16)
+                            .foregroundStyle(EditorTheme.bodyText)
+                            .frame(width: 28, height: 28).contentShape(Rectangle())
                     }
+                    .buttonStyle(.editorToolbarPress)
+                    .accessibilityLabel(appLocalized("收起检查器"))
+                    .accessibilityIdentifier("editor.inspector.collapse")
+                    .help(appLocalized("收起检查器"))
                     .padding(.top, 11).padding(.trailing, 11)
                 }
             }

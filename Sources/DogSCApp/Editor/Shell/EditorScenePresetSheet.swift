@@ -53,7 +53,7 @@ struct EditorScenePresetSheet: View {
                 .font(.appUI(size: 11))
                 configurationRow("person.crop.rectangle", "摄像头", "显隐、布局、形状、外观与蒙版取景")
                 configurationRow("cursorarrow.motionlines", "光标与运镜", "光标效果、开场与新动画默认值")
-                configurationRow("speaker.wave.2", "声音与背景", "全片音量、静音和背景资源副本")
+                configurationRow("speaker.wave.2", "声音与背景", "按键提示、打字声、点击声、运镜音效及音量")
             }
             .padding(16)
             .background(EditorTheme.cardFill, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.tile, style: .continuous))

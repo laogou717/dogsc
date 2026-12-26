@@ -40,12 +40,14 @@ extension EditorInspectorView {
                 if sourceHasAudio {
                     audioVolumeRow("系统声音", icon: .speaker, detail: "",
                         value: primarySegmentSystemVolumeBinding(segmentID: segment.id),
+                        resetValue: editorStore.project.audio.systemVolume,
                         isMuted: primarySegmentSystemMuteBinding(segmentID: segment.id), commandScope: .selection,
                         accessibilityStem: "editor.recording.source.system")
                 }
                 if microphoneHasAudio {
                     audioVolumeRow("麦克风", icon: .microphone, detail: "",
                         value: primarySegmentMicrophoneVolumeBinding(segmentID: segment.id),
+                        resetValue: editorStore.project.audio.microphoneVolume,
                         isMuted: primarySegmentMicrophoneMuteBinding(segmentID: segment.id), commandScope: .selection,
                         accessibilityStem: "editor.recording.source.microphone")
                 }

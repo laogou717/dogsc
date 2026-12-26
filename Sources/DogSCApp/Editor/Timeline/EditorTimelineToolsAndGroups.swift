@@ -5,8 +5,17 @@ import SwiftUI
 // MARK: - Tools: 选择 (A) / 切割 (B) / 平移 (H)
 
 extension EditorTimelineView {
+    /// The tool monitor may consume a shortcut before the edit monitor
+    /// sees it. Finish even a queued pan before installing new hit targets.
+    func settleTimelineForInput() {
+        timelineZoomInputCoalescer.flush()
+        timelineViewportUpdate.flush()
+        (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection(flush: true)
+    }
+
     func setTimelineTool(_ tool: EditorTimelineTool) {
         guard timelineTool != tool else { return }
+        settleTimelineForInput()
         if gestureOwnership.activeIntent != nil || editorStore.interaction != nil {
             cancelActiveTimelineGesture()
         }
@@ -14,6 +23,9 @@ extension EditorTimelineView {
         if tool == .hand { clearTimelineHoverLocation() }
         isOptionHeld = false
         hoveredTimelineCutPoint = nil
+        // A mouse-down can already be queued behind the shortcut. The
+        // outer SwiftUI host owns the tool layer in the scroll document.
+        timelineScrollView?.window?.contentView?.layoutSubtreeIfNeeded()
     }
 
     func installTimelineToolKeyMonitor() {
@@ -72,6 +84,13 @@ extension EditorTimelineView {
         let time = snappedTimelineTime(magneticTime(rawTime, width: width, duration: duration))
         timelineSnap.reset()
         let y = point.y
+
+        if y >= timelineScaleHeight, y < timelineRulerHeight, showsKeyboardRow {
+            guard let clip = keyboardRowClips.first(where: { $0.canSplit(at: time) }) else { return false }
+            selectKeyboardClip(clip, seek: false)
+            editKeyboardTiming(clip, .split, at: time)
+            return true
+        }
 
         // Main track.
         if y >= primaryLaneTop, y < primaryLaneTop + primaryTimelineHeight {
@@ -132,6 +151,7 @@ extension EditorTimelineView {
     @discardableResult
     private func splitOverlayClip(_ clip: TimelineOverlayClip, at time: TimeInterval) -> Bool {
         switch clip.kind {
+        case .screenEffect: splitScreenEffectClip(id: clip.id, atTime: time)
         case .mosaic: splitMosaicClip(id: clip.id, atTime: time)
         case .sticker: splitStickerClip(id: clip.id, atTime: time)
         case .animation: splitPostProductionClip(.animation(clip.id), at: time)
@@ -149,8 +169,8 @@ extension EditorTimelineView {
     func timelineToolOverlay(width: CGFloat, duration: TimeInterval) -> some View {
         if timelineTool == .hand {
             EditorTimelinePanLayer()
-                .frame(width: width, height: max(0, timelineDocumentHeight - timelineRulerHeight))
-                .offset(y: timelineRulerHeight)
+                .frame(width: width, height: max(0, timelineDocumentHeight - timelineScaleHeight))
+                .offset(y: timelineScaleHeight)
                 .zIndex(35)
         } else if timelineTool == .cut {
             // The ruler owns its own clicks and playhead drags in both tools.
@@ -158,8 +178,8 @@ extension EditorTimelineView {
             EditorTimelineCutToolLayer { point in
                 cutTimeline(atDocumentPoint: point, width: width, duration: duration)
             }
-            .frame(width: width, height: max(0, timelineCanvasHeight - timelineRulerHeight))
-            .offset(y: timelineRulerHeight)
+            .frame(width: width, height: max(0, timelineCanvasHeight - timelineScaleHeight))
+            .offset(y: timelineScaleHeight)
             .zIndex(35)
         }
     }
@@ -262,7 +282,7 @@ extension EditorTimelineView {
             .frame(height: laneHeight(.groupHeader(group)))
             .contentShape(Rectangle())
             .contextMenu {
-                if group == .effects { clearLaneMenu(.effects) }
+                if group == .effects { clearLaneMenu(.groupHeader(.effects)) }
             }
     }
 
@@ -392,7 +412,7 @@ extension EditorTimelineView {
         let count = (visibleTracks.contains(.zoom) ? edits.zoomClips.count : 0)
             + (visibleTracks.contains(.screenMotion) ? edits.screenMotionClips.count : 0)
             + (visibleTracks.contains(.cameraMotion) ? edits.cameraMotionClips.count : 0)
-            + (hasEffectsLane ? edits.mosaicClips.count : 0)
+            + (hasEffectsLane ? edits.mosaicClips.count + edits.screenEffectClips.count : 0)
         return EditorTimelineLaneLabel(title: "运镜与效果", symbol: .motion, tint: EditorTimelineHue.zoom.solid,
                                        collapsed: timelineLabelsCollapsed, count: count,
                                        fold: { toggleTrackGroup(key: Self.motionGroupKey) }, folded: true)
@@ -409,7 +429,7 @@ extension EditorTimelineView {
             case .zoom: visible.contains(.zoom)
             case .motion3D: visible.contains(.screenMotion)
             case .cameraMotion: visible.contains(.cameraMotion)
-            case .region: !visible.intersection(.overlays).isEmpty
+            case .screenEffect, .region: !visible.intersection(.overlays).isEmpty
             default: false
             }
         }

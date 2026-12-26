@@ -69,6 +69,12 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             let nextMotionStarts = input.motionStarts.sorted { $0.time < $1.time }
             if nextMotionStarts != motionStarts {
                 motionStarts = nextMotionStarts
+                motionEnds.removeAll(keepingCapacity: true)
+                for start in motionStarts {
+                    guard let end = start.localEnd else { continue }
+                    if let id = start.overlayID { motionEnds[.overlay(id)] = end }
+                    if let id = start.segmentID { motionEnds[.mainTrack(id)] = end }
+                }
                 resetMotionLookahead()
             }
             if pendingRetirement?.generation != previewRetirementGeneration { pendingRetirement = nil }
@@ -301,6 +307,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private var motionBuffers: [MotionElementTarget: PreviewMotionFrames] = [:]
     // Playback often stops just beyond an edit before the user scrubs back.
     // Retain one page per recent target for six seconds across that handoff.
+    // The last expensive clip briefly keeps helper pages for immediate replay.
     // No snapshots, outstanding requests or decoded video are held here.
     private var parkedMotionTargets: [(target: MotionElementTarget, token: UUID)] = []
 
@@ -331,6 +338,8 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private var motionLookahead: Task<Void, Never>?
     private var lookaheadID: UInt64 = 0
     private var motionStarts: [PreviewMotionStart] = []
+    private var motionEnds: [MotionElementTarget: TimeInterval] = [:]
+    private var preparedMotionTarget: MotionElementTarget?
     private var lastMotionWarmTime = -Double.infinity
     /// EDT-054: latest overlay-video frame per clip and the source time it shows.
     private let videoDecoder = VideoOverlayDecoder()
@@ -928,25 +937,27 @@ extension SharedPreviewEngine {
         for target in Array(motionBuffers.keys) where budgets[target] == nil {
             parkMotion(target)
         }
-        // Only one overlay may borrow an idle page. Prefer a visible layer,
-        // then the next cut if this frame has no live motion.
-        var idleTarget: MotionElementTarget?
-        if playbackSource == nil, !isPointerPreview, !presentationIsSuspended, liveMotionDrag == nil,
+        // Give only the front layer extra lookahead. With no live motion,
+        // use the same allowance to get a head start on the next cut.
+        let previousTarget = preparedMotionTarget
+        preparedMotionTarget = nil
+        if !isPointerPreview, !presentationIsSuspended, liveMotionDrag == nil,
            let candidate = live.last ?? upcoming.first,
            PreviewMotionBudget.canPrefetch(thermalState: ProcessInfo.processInfo.thermalState,
                                            lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled) {
-            idleTarget = candidate.target
+            preparedMotionTarget = candidate.target
         }
         var covered = false
         for input in ordered {
             guard let budget = budgets[input.target] else { continue }
             if covered, case .overlay = input.target {
                 if motionBuffers[input.target]?.needsCoveredRefresh(at: input.time, epoch: activeEpoch) != false {
-                    _ = sampleMotion(input, budget: input.demand.bytes, prewarming: false, idle: false)
+                    _ = sampleMotion(input, budget: input.demand.bytes, prewarming: false)
                 }
                 continue
             }
-            let sample = sampleMotion(input, budget: budget, prewarming: false, idle: input.target == idleTarget)
+            let sample = sampleMotion(input, budget: liveMotionDrag?.target == input.target ? input.demand.bytes : budget,
+                                      prewarming: false)
             if let timing = currentDiagnosticFrame, playbackSource != nil {
                 timing.owner.motion(timing, target: input.target, sample: sample, width: Int(input.size.width))
             }
@@ -977,20 +988,18 @@ extension SharedPreviewEngine {
         for input in upcoming {
             guard let budget = budgets[input.target] else { continue }
             warmed.insert(input.target)
-            if !warmingTargets.contains(input.target) {
-                _ = sampleMotion(input, budget: budget, prewarming: true, idle: input.target == idleTarget)
+            if !warmingTargets.contains(input.target) || previousTarget != preparedMotionTarget {
+                _ = sampleMotion(input, budget: budget, prewarming: true)
             }
         }
         warmingTargets = warmed
         return output
     }
 
-    private func sampleMotion(_ input: PreviewMotionInput, budget: Int, prewarming: Bool,
-                              idle: Bool) -> PreviewMotionFrames.Sample {
-        var idleEnd: TimeInterval?
-        if idle, case .overlay(let id) = input.target {
-            idleEnd = motionStarts.first { $0.overlayID == id }?.localEnd
-        }
+    private func sampleMotion(_ input: PreviewMotionInput, budget: Int,
+                              prewarming: Bool) -> PreviewMotionFrames.Sample {
+        let run = input.target == preparedMotionTarget ? PreviewMotionRun(
+            end: motionEnds[input.target], playing: playbackSource != nil, rate: input.playbackRate) : nil
         let buffer = motionBuffers[input.target] ?? makeMotionBuffer()
         motionBuffers[input.target] = buffer
         let edits = applyingLiveDrag(input.edits, for: input.target)
@@ -998,7 +1007,7 @@ extension SharedPreviewEngine {
             properties: input.properties, edits: edits, time: input.time, size: input.size,
             memoryBudget: budget, exact: playbackSource == nil,
             playbackEpoch: playbackSource == nil || prewarming ? nil : activeEpoch,
-            prewarming: prewarming, idleEnd: idleEnd
+            prewarming: prewarming, run: run
         ) { [weak self] in
             self?.resourceDidChange()
         }

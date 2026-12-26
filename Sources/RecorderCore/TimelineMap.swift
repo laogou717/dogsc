@@ -270,28 +270,53 @@ public struct TimelineMap: Equatable, Sendable {
     }
 
     public func mapPointerEventSegments(eventsBySource: [UUID: [PointerEventRecord]]) -> [TimelineMappedPointerSegment] {
+        mapPointerEventSegments(eventsBySource: eventsBySource, joinContiguous: false)
+    }
+
+    /// A blade edit changes clip ownership, but a continuous recording still
+    /// has one physical cursor path. Only seed a new path at a real splice.
+    func mapPointerEventSegments(eventsBySource: [UUID: [PointerEventRecord]],
+                                 joinContiguous: Bool) -> [TimelineMappedPointerSegment] {
         let orderedSources = eventsBySource.mapValues(PointerEventTimelineOrdering.normalized)
-        return segments.compactMap { segment in
-            // No recorded pointer exists inside an inserted video.
-            guard segment.media == nil, let outputRange = segment.outputRange else { return nil }
+        var result: [TimelineMappedPointerSegment] = []
+        var first: ResolvedRecordingSegment?
+        var previous: ResolvedRecordingSegment?
+        var mapped: [PointerEventRecord] = []
+        func finishRun() {
+            guard let first, let previous,
+                  let range = MediaTimeRange(start: first.outputStart,
+                                             duration: previous.outputEnd - first.outputStart) else { return }
+            result.append(.init(id: first.id, outputRange: range, events: mapped, sourceID: first.sourceID))
+        }
+        for segment in segments where segment.media == nil {
+            let continues = joinContiguous && previous.map {
+                $0.sourceID == segment.sourceID && abs($0.sourceEnd - segment.sourceStart) < 1e-7
+                    && abs($0.outputEnd - segment.outputStart) < 1e-7
+            } == true
+            if !continues {
+                finishRun()
+                first = segment
+                mapped = []
+            }
+            previous = segment
             let ordered = orderedSources[segment.sourceID] ?? []
             let lowerIndex = Self.firstEventIndex(atOrAfter: segment.sourceStart, in: ordered)
             let upperIndex = Self.firstEventIndex(atOrAfter: segment.sourceEnd, in: ordered)
             let eventsInRange = ordered[lowerIndex..<upperIndex]
-            var mapped: [PointerEventRecord] = []
-            let startsWithExactEvent = eventsInRange.first.map {
+            let startsWithExactEvent = eventsInRange.first(where: { $0.keyboardActivity == nil }).map {
                 abs($0.time - segment.sourceStart) < 0.000_001
             } ?? false
-            if !startsWithExactEvent,
-               lowerIndex > ordered.startIndex {
-                let seed = ordered[lowerIndex - 1]
+            if !continues, !startsWithExactEvent,
+               lowerIndex > ordered.startIndex,
+               let seed = ordered[..<lowerIndex].last(where: { $0.keyboardActivity == nil }) {
                 mapped.append(
                     PointerEventRecord(
                         time: segment.outputStart,
                         location: seed.location,
                         kind: .move,
                         modifiers: seed.modifiers,
-                        cursorAssetID: seed.cursorAssetID
+                        cursorAssetID: seed.cursorAssetID,
+                        isDragging: seed.isDragging
                     )
                 )
             }
@@ -302,16 +327,14 @@ public struct TimelineMap: Equatable, Sendable {
                     location: event.location,
                     kind: event.kind,
                     modifiers: event.modifiers,
-                    cursorAssetID: event.cursorAssetID
+                    cursorAssetID: event.cursorAssetID,
+                    isDragging: event.isDragging,
+                    keyboardActivity: event.keyboardActivity
                 )
             })
-            return TimelineMappedPointerSegment(
-                id: segment.id,
-                outputRange: outputRange,
-                events: mapped,
-                sourceID: segment.sourceID
-            )
         }
+        finishRun()
+        return result
     }
 
     private static func firstEventIndex(

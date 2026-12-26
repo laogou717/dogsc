@@ -135,6 +135,31 @@ enum AudioLoudnessAnalyzer {
         var profile: Profile { evaluate(hopEnergies: energies) }
     }
 
+    /// Meter the final, possibly trimmed, mix after every fade and fader.
+    /// One linear correction preserves the balance between voice and music.
+    final class ProgrammeMeter {
+        private let meter = Meter()
+        private(set) var peak: Float = 0
+
+        func consume(_ buffer: AVAudioPCMBuffer) {
+            guard buffer.frameLength > 0,
+                  let data = buffer.audioBufferList.pointee.mBuffers.mData else { return }
+            meter.consume(buffer)
+            var maximum: Float = 0
+            vDSP_maxmgv(data.assumingMemoryBound(to: Float.self), 1, &maximum, vDSP_Length(buffer.frameLength) * 2)
+            peak = max(peak, maximum)
+        }
+
+        var gain: Float {
+            guard peak > 0, peak.isFinite else { return 1 }
+            let allowed = AudioSourceProcessor.ceiling / peak
+            // Do not lift a silent passage or a handful of isolated clicks.
+            guard let measured = meter.profile.integratedLUFS else { return min(1, allowed) }
+            let correction = min(targetLUFS - measured, maxBoostDB)
+            return min(allowed, Float(pow(10, correction / 20)))
+        }
+    }
+
     static func analyze48kStereoSamples(left: [Float], right: [Float]) -> Profile {
         let count = min(left.count, right.count)
         guard count > 0 else { return .unity }

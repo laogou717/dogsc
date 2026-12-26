@@ -12,6 +12,12 @@ final class MotionPreviewSurfaces: Sendable {
         let pool: CVPixelBufferPool
     }
     private let storage = OSAllocatedUnfairLock(uncheckedState: Optional<Storage>.none)
+    private let surfaceLimit: Int
+
+    init(frameLimit: Int = 12) {
+        // The active window plus a reference and frames in transit to Metal.
+        surfaceLimit = frameLimit + 5
+    }
 
     // Published only after unlocking the destination. The buffer is
     // immutable for its entire lifetime, including use by another worker.
@@ -58,7 +64,7 @@ final class MotionPreviewSurfaces: Sendable {
             // Native 5K text snapshots otherwise force a synchronous upload
             // on the display queue. Limit large surfaces to the current and
             // next frame plus two in flight. Pool exhaustion uses CGImage.
-            let limit = width * height * 4 > 40 * 1_024 * 1_024 ? 4 : 17
+            let limit = width * height * 4 > 40 * 1_024 * 1_024 ? 4 : surfaceLimit
             let limits = [kCVPixelBufferPoolAllocationThresholdKey as String: limit] as CFDictionary
             var result: CVPixelBuffer?
             guard let pool = slot?.pool,

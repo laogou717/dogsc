@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import RecorderCore
 
 /// A fixed number of compositor layers regardless of the length of the
 /// recording. Only a different operation or viewport changes the paths.
@@ -162,8 +163,8 @@ final class AgentTimelineInk {
         } else if let start = projection.dragFrom, projection.rects.count == 1 {
             reveal.frame = band.bounds.insetBy(dx: -2, dy: -2)
             band.mask = reveal
-            reveal.tween("bounds.size.width", from: start + 3, to: projection.tip.x + 4,
-                         duration: timing.drag, delay: timing.arrival + 0.045)
+            reveal.tween("bounds.size.width", from: start + 4, to: projection.tip.x + 4,
+                         duration: timing.drag, delay: timing.dragStart, curve: AgentPointerMotion.point)
         } else if kind == .listen || kind.isCaption || kind.isClip || kind == .prepare {
             // One soft pass inside the actual ranges. No looping playhead
             // or inferred percentage during an open-ended recognition job.
@@ -187,12 +188,13 @@ extension CALayer {
         CAMediaTimingFunction(controlPoints: 0.24, 0.78, 0.22, 1)
     }
 
-    fileprivate func tween(_ key: String, from: Any, to: Any, duration: Double, delay: Double = 0) {
+    fileprivate func tween(_ key: String, from: Any, to: Any, duration: Double, delay: Double = 0,
+                           curve: CAMediaTimingFunction? = nil) {
         let animation = CABasicAnimation(keyPath: key)
         animation.fromValue = from
         animation.toValue = to
         animation.duration = duration
-        animation.timingFunction = CALayer.agentEase
+        animation.timingFunction = curve ?? CALayer.agentEase
         if delay > 0 {
             animation.beginTime = convertTime(CACurrentMediaTime(), from: nil) + delay
             animation.fillMode = .backwards
@@ -200,12 +202,13 @@ extension CALayer {
         add(animation, forKey: key)
     }
 
-    fileprivate func keys(_ key: String, values: [Any], times: [NSNumber], duration: Double, delay: Double = 0) {
+    fileprivate func keys(_ key: String, values: [Any], times: [NSNumber], duration: Double, delay: Double = 0,
+                          curves: [CAMediaTimingFunction]? = nil) {
         let animation = CAKeyframeAnimation(keyPath: key)
         animation.values = values
         animation.keyTimes = times
         animation.duration = duration
-        animation.timingFunctions = Array(repeating: CALayer.agentEase, count: times.count - 1)
+        animation.timingFunctions = curves ?? Array(repeating: CALayer.agentEase, count: times.count - 1)
         if delay > 0 {
             animation.beginTime = convertTime(CACurrentMediaTime(), from: nil) + delay
             animation.fillMode = .backwards
@@ -214,11 +217,25 @@ extension CALayer {
     }
 }
 
+// Match DogSCMotion's single-peak pointer profiles. Live feedback has a shorter
+// travel budget than a narrated shot and can be interrupted by the next tool.
+@MainActor
+private enum AgentPointerMotion {
+    static let point = timing(.pointerPoint)
+    static let reach = timing(.pointerReach)
+    static let flick = timing(.pointerFlick)
+
+    private static func timing(_ curve: ZoomBezierCurve) -> CAMediaTimingFunction {
+        CAMediaTimingFunction(controlPoints: Float(curve.x1), Float(curve.y1), Float(curve.x2), Float(curve.y2))
+    }
+}
+
 @MainActor
 private final class AgentTimelinePointer {
     struct Timing {
         let arrival: Double
         let drag: Double
+        var dragStart: Double { arrival + 0.045 }
     }
 
     private let cursor = CALayer()
@@ -228,7 +245,7 @@ private final class AgentTimelinePointer {
     private let tag = CALayer()
     private let star = CAShapeLayer()
     private let label = CATextLayer.timelineReadout()
-    private var wasPointer = false
+    private var hadVisibleTarget = false
 
     func install(in layer: CALayer) {
         layer.addSublayer(ripple)
@@ -242,16 +259,8 @@ private final class AgentTimelinePointer {
         press.addSublayer(arrow)
         tag.addSublayer(star)
         tag.addSublayer(label)
-        let tip = CGMutablePath()
-        tip.move(to: CGPoint(x: 0, y: 0))
-        tip.addQuadCurve(to: CGPoint(x: 1.8, y: -0.1), control: CGPoint(x: 0.7, y: -0.85))
-        tip.addLine(to: CGPoint(x: 15.7, y: 9))
-        tip.addQuadCurve(to: CGPoint(x: 15, y: 11.1), control: CGPoint(x: 17.5, y: 10.5))
-        tip.addLine(to: CGPoint(x: 9.2, y: 11.5))
-        tip.addLine(to: CGPoint(x: 6.1, y: 17))
-        tip.addQuadCurve(to: CGPoint(x: 4.1, y: 16.6), control: CGPoint(x: 4.7, y: 18.9))
-        tip.addLine(to: CGPoint(x: -0.2, y: 1.5))
-        tip.closeSubpath()
+        var transform = CGAffineTransform(rotationAngle: -34 * .pi / 180).scaledBy(x: 0.30, y: 0.30)
+        let tip = RoundedPointerOutline.path().copy(using: &transform)
         arrow.path = tip
         arrow.lineWidth = 1.5
         arrow.lineJoin = .round
@@ -297,7 +306,8 @@ private final class AgentTimelinePointer {
             tip.y = row.minY + 1
         }
         let edge = projection.edge
-        let pointer = cue.kind != .prepare && edge == nil
+        let inspection = cue.kind.isInspection
+        let pointer = (inspection || cue.kind.isCommit || cue.kind.isSelection) && edge == nil
         // Resolve the text now too. CATextLayer may rasterize outside the
         // overlay's drawing appearance, for example after a theme change.
         let ink = SkyInk.inverse.usingColorSpace(.sRGB) ?? SkyInk.inverse
@@ -336,60 +346,93 @@ private final class AgentTimelinePointer {
         // Give the badge its own path so a change of side near an edge
         // cannot jump or carry it off-screen during a long drag.
         func badge(at point: CGPoint) -> CGPoint {
-            let proposed = point.x + sx * (gap + width / 2)
+            let side: CGFloat = point.x + width + 16 > bounds.width ? -1 : 1
+            let proposed = point.x + side * (gap + width / 2)
             let x = min(max(proposed, width / 2 + 3), bounds.width - width / 2 - 3)
             let y = min(max(point.y + (pointer ? 23 * sy : 0), 12), bounds.height - 12)
             return CGPoint(x: x, y: y)
         }
         tag.position = badge(at: tip)
         cursor.position = tip
-        let leavingViewport = wasPointer && edge != nil && continuing
-        let moving = wasPointer && pointer && continuing
-        wasPointer = pointer
+        let leavingViewport = hadVisibleTarget && edge != nil && continuing
+        let moving = hadVisibleTarget && pointer && continuing
+        hadVisibleTarget = pointer
         guard animate else { return Timing(arrival: 0, drag: 0) }
         if !continuing { tag.tween("transform.scale", from: 0.94, to: 1, duration: 0.18) }
         guard pointer else {
             if leavingViewport {
                 let start = CGPoint(x: tag.position.x + sx * 10, y: tag.position.y)
-                tag.tween("position", from: NSValue(point: start), to: NSValue(point: tag.position), duration: 0.18)
+                tag.tween("position", from: NSValue(point: start), to: NSValue(point: tag.position),
+                          duration: 0.18, curve: AgentPointerMotion.flick)
             }
             return Timing(arrival: 0, drag: 0)
         }
 
         // Always start from the presentation layer. A newer call can take
         // over in the middle of a glide without jumping to its old target.
-        let contact = CGPoint(x: projection.dragFrom ?? tip.x, y: tip.y)
+        let contact = CGPoint(x: projection.reviewStops.first ?? projection.dragFrom ?? tip.x, y: tip.y)
         let start = moving ? previous : CGPoint(x: contact.x + sx * 7, y: contact.y + sy * 8)
         let tagStart = moving ? previousTag : badge(at: start)
         let distance = hypot(contact.x - start.x, contact.y - start.y)
-        let approach = moving ? min(0.28, 0.11 + distance * 0.00022) : 0.16
-        let drag = projection.dragFrom == nil ? 0 : min(0.36, 0.19 + abs(contact.x - tip.x) * 0.00045)
-        if drag > 0 {
-            let total = approach + 0.045 + drag
-            let times: [NSNumber] = [0, NSNumber(value: approach / total), NSNumber(value: (approach + 0.045) / total), 1]
+        let travel = distance > 200 ? AgentPointerMotion.reach : AgentPointerMotion.point
+        let approach = min(0.40, 0.16 + distance * 0.00046)
+        let drag = projection.dragFrom == nil ? 0 : min(0.36, 0.20 + abs(contact.x - tip.x) * 0.00045)
+        let timing = Timing(arrival: approach, drag: drag)
+        if projection.reviewStops.count > 1 {
+            // Hold on the recorded frame positions, sharing one clock for
+            // the pointer and badge. A new operation can interrupt this path.
+            var points = [start, contact]
+            var times = [0.0, approach]
+            var curves = [travel]
+            var elapsed = approach
+            var last = contact
+            for x in projection.reviewStops.dropFirst() {
+                let next = CGPoint(x: x, y: tip.y)
+                let distance = abs(next.x - last.x)
+                let hold = elapsed + 0.18
+                elapsed = hold + min(0.40, 0.20 + distance * 0.00046)
+                times += [hold, elapsed]
+                points += [last, next]
+                curves += [CAMediaTimingFunction(name: .linear), distance > 200 ? AgentPointerMotion.reach : AgentPointerMotion.point]
+                last = next
+            }
+            let keys = times.map { NSNumber(value: $0 / elapsed) }
+            var badges = points.map(badge)
+            badges[0] = tagStart
+            for (part, path) in [(cursor, points), (tag, badges)] {
+                part.keys("position", values: path.map { NSValue(point: $0) }, times: keys, duration: elapsed, curves: curves)
+            }
+        } else if drag > 0 {
+            let total = timing.dragStart + drag
+            let times: [NSNumber] = [0, NSNumber(value: approach / total), NSNumber(value: timing.dragStart / total), 1]
+            let curves = [travel, CAMediaTimingFunction(name: .linear), AgentPointerMotion.point]
             for (part, origin, point) in [(cursor, start, contact), (tag, tagStart, badge(at: contact))] {
                 part.keys("position", values: [origin, point, point, part.position].map { NSValue(point: $0) },
-                          times: times, duration: total)
+                          times: times, duration: total, curves: curves)
             }
         } else {
-            cursor.tween("position", from: NSValue(point: start), to: NSValue(point: tip), duration: approach)
-            tag.tween("position", from: NSValue(point: tagStart), to: NSValue(point: tag.position), duration: approach)
+            cursor.tween("position", from: NSValue(point: start), to: NSValue(point: tip), duration: approach, curve: travel)
+            tag.tween("position", from: NSValue(point: tagStart), to: NSValue(point: tag.position), duration: approach, curve: travel)
         }
-        if cue.kind.isCommit || cue.kind.isSelection || cue.kind == .inspect || cue.kind == .inspectClips {
-            ripple.position = contact
-            ripple.tween("transform.scale", from: 0.32, to: 1.28, duration: 0.38, delay: approach)
-            ripple.keys("opacity", values: [0, 0.80, 0], times: [0, 0.13, 1], duration: 0.38, delay: approach)
-            press.keys("transform.scale", values: [1, 0.80, 1.035, 1], times: [0, 0.25, 0.72, 1],
-                       duration: 0.27, delay: approach - 0.045)
-        }
-        return Timing(arrival: approach, drag: drag)
+        // Reading is a hover. Only the selection and editing paths press down.
+        guard !inspection else { return timing }
+        ripple.position = contact
+        ripple.tween("transform.scale", from: 0.32, to: 1.28, duration: 0.38, delay: approach)
+        ripple.keys("opacity", values: [0, 0.80, 0], times: [0, 0.13, 1], duration: 0.38, delay: approach)
+        let release = timing.dragStart + drag - approach + 0.06
+        let duration = release + 0.14
+        press.keys("transform.scale", values: [1, 0.812, 0.812, 1],
+                   times: [0, NSNumber(value: 0.06 / duration), NSNumber(value: release / duration), 1],
+                   duration: duration, delay: approach - 0.06)
+        return timing
     }
 
     private func text(for cue: AgentTimelineCue, edge: AgentTimelineLayout.Projection.Edge?) -> String {
         let action: String = switch cue.kind {
         case .prepare: appLocalized("准备音频")
         case .listen: appLocalized("检查口播")
-        case .inspect: appLocalized("查看画面")
+        case .inspect: cue.spans.count == 1 ? appLocalized("查看画面")
+            : String(format: appLocalized("查看 %lld 帧"), Int64(cue.spans.count))
         case .inspectClips: appLocalized("查看片段")
         case .preview: appLocalized("预选剪辑区间")
         case .cutting: appLocalized("正在剪辑")
@@ -415,7 +458,11 @@ private final class AgentTimelinePointer {
         switch edge {
         case .left(let time): return "‹ " + base + "  " + AgentBridgeServer.clock(time)
         case .right(let time): return base + "  " + AgentBridgeServer.clock(time) + " ›"
-        case nil: return base
+        case nil:
+            if cue.kind == .inspect, cue.spans.count == 1, let time = cue.spans.first?.start {
+                return base + "  " + AgentBridgeServer.clock(time)
+            }
+            return base
         }
     }
 }

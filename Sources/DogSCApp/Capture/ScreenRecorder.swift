@@ -82,7 +82,8 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
     func start(
         runID: RecordingRunID,
         configuration: CaptureConfiguration,
-        outputURL: URL
+        outputURL: URL,
+        preparedContent: SCShareableContent? = nil
     ) async throws {
         let run: ScreenRecorderRunToken
         switch runSafety.begin(runID) {
@@ -92,9 +93,18 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             throw ScreenRecorderError.alreadyActive(activeRunID)
         }
         do {
-            try await performStart(run: run, configuration: configuration, outputURL: outputURL)
+            let content: SCShareableContent
+            if let preparedContent {
+                content = preparedContent
+            } else {
+                guard let catalog = try await ScreenCaptureAccess.recordingContent(for: configuration.source)
+                else { throw ScreenRecorderError.unsupportedSource }
+                content = catalog
+            }
+            try await performStart(run: run, configuration: configuration, outputURL: outputURL, content: content)
         } catch {
             await rollbackFailedStart(run: run)
+            if let issue = ScreenCaptureAccess.accessIssue(for: error) { throw issue }
             throw error
         }
     }
@@ -102,20 +112,10 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
     private func performStart(
         run: ScreenRecorderRunToken,
         configuration: CaptureConfiguration,
-        outputURL: URL
+        outputURL: URL,
+        content: SCShareableContent
     ) async throws {
         lastSystemAudioDiagnostics = nil
-
-        // Authorization is completed by the setup permission gate before any
-        // selector or recording mask can appear. This path only consumes the
-        // permission; it must never raise a second system prompt mid-flow.
-        let content = try await SCShareableContent.excludingDesktopWindows(
-            false,
-            // A confirmed window remains the same recording target when it
-            // moves behind another app or to another Space. Resolve its exact
-            // identity from the full catalog rather than the visible subset.
-            onScreenWindowsOnly: configuration.source != .window
-        )
 
         let filter: SCContentFilter
         let streamConfiguration = SCStreamConfiguration()

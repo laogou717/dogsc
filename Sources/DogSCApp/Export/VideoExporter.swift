@@ -333,13 +333,15 @@ final class VideoExporter: ObservableObject {
         let neededAudioClips = programAudioClips + TimelineCompositionBuilder.insertedAudioClips(mediaPlan.primary)
         async let insertedVideoTask = TimelineCompositionBuilder.loadInsertedVideo(for: mediaPlan.primary)
         async let externalAudioTask = TimelineCompositionBuilder.loadExternalAudio(for: neededAudioClips)
+        let interaction = try await InteractionSoundTrack.prepare(.init(project: project), plan: mediaPlan)
         let (insertedVideo, externalAudioTracks) = await (insertedVideoTask, externalAudioTask)
         let compositionBundle = try TimelineCompositionBuilder.build(
             plan: mediaPlan, sources: sourceTracks,
             audioClips: programAudioClips,
-            speech: project.timeline.subtitleCues.map(\.timing),
+            speech: project.timeline.speechForDucking,
             insertedVideo: insertedVideo,
             externalAudioTracks: externalAudioTracks,
+            interactionSound: interaction,
             includeCameraComposition: false)
         return ExportRenderInputs(request: request, media: compositionBundle, canvasSize: canvasSize,
             wallpaperImage: wallpaperImage, wallpaperVideo: wallpaperVideo,

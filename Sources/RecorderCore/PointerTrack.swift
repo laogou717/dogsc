@@ -18,6 +18,8 @@ public struct PointerSample: Equatable, Sendable {
     /// The renderer rotates the bitmap around its declared hotspot, so the
     /// authored click coordinate remains exact.
     public var rotationRadians: Double
+    /// Normalized movement per second, evaluated on the displayed trajectory.
+    public var velocity = SIMD2<Double>.zero
     public var recordedCursorAssetID: CursorAssetID?
     /// Hotspot-anchored bitmap scale of the mouse-down press (1 = at rest).
     public var pressScale: Double
@@ -28,11 +30,13 @@ public struct PointerSample: Equatable, Sendable {
         clickPhase: PointerClickPhase? = nil,
         rotationRadians: Double = 0,
         recordedCursorAssetID: CursorAssetID? = nil,
-        pressScale: Double = 1
+        pressScale: Double = 1,
+        velocity: SIMD2<Double> = .zero
     ) {
         self.location = location
         self.isClicking = isClicking
         self.clickPhase = clickPhase
+        self.velocity = velocity
         self.rotationRadians = rotationRadians.isFinite ? rotationRadians : 0
         self.recordedCursorAssetID = recordedCursorAssetID
         self.pressScale = pressScale.isFinite ? min(max(pressScale, 0.5), 1.5) : 1
@@ -79,6 +83,7 @@ public struct PointerTrack: Equatable, Sendable {
     private static let clickAnchorTrailDuration: TimeInterval = 0.18
 
     public let events: [PointerEventRecord]
+    public let keyboardEvents: [PointerEventRecord]
     /// A track built once and then copied around keeps this stamp, so the
     /// common comparison is one UUID instead of several hundred thousand
     /// events. SwiftUI compares the enclosing evaluation context on every
@@ -86,6 +91,11 @@ public struct PointerTrack: Equatable, Sendable {
     /// second. Two separately built tracks still fall through to the real
     /// comparison, so equality never changes meaning.
     private let identity = UUID()
+    private let glideCache = BoundedMemoizationCache<Bool, PointerGlide>(capacity: 1)
+
+    private var glide: PointerGlide {
+        glideCache.value(for: true) { PointerGlide(events: events) }
+    }
     /// A 40-minute 240 Hz spring path contains roughly 576,000 samples. Keep
     /// the current and previous inspector variants, not every transient value
     /// produced while mass/stiffness/damping sliders move.
@@ -95,18 +105,28 @@ public struct PointerTrack: Equatable, Sendable {
     >
 
     public init(_ events: [PointerEventRecord]) {
-        self.events = PointerEventTimelineOrdering.normalized(events)
+        let ordered = PointerEventTimelineOrdering.normalized(events)
+        // Sharing the event file and retiming must not wake an idle cursor,
+        // change spring integration, generate a click or move a tracked camera.
+        if ordered.contains(where: { $0.keyboardActivity != nil }) {
+            keyboardEvents = ordered.filter { $0.keyboardActivity != nil }
+            self.events = ordered.filter { $0.keyboardActivity == nil }
+        } else {
+            keyboardEvents = []
+            self.events = ordered
+        }
         springCache = BoundedMemoizationCache(capacity: 2)
     }
 
     public static func == (lhs: PointerTrack, rhs: PointerTrack) -> Bool {
-        lhs.identity == rhs.identity || lhs.events == rhs.events
+        lhs.identity == rhs.identity || (lhs.events == rhs.events && lhs.keyboardEvents == rhs.keyboardEvents)
     }
 
     /// Builds the current cursor spring away from the playback/display-link
     /// call site. Cancellation is checked throughout long recordings, and an
     /// interrupted path is not inserted into the shared cache.
     public func prewarmCursorSpring(motion: MotionStyle) {
+        if motion.cursor == .glide { _ = glide; return }
         guard motion.cursor == .smooth, !events.isEmpty else { return }
         let key = springCacheKey(for: motion)
         _ = springCache.valueIfBuilt(for: key) {
@@ -141,11 +161,15 @@ public struct PointerTrack: Equatable, Sendable {
         let lowerIndex = upperIndex > events.startIndex ? upperIndex - 1 : events.startIndex
         let lower = events[lowerIndex]
         let upper = upperIndex < events.endIndex ? events[upperIndex] : nil
+        let travel = motion.cursor == .glide
+            ? glide.pose(at: time, index: lowerIndex, events: events) : nil
         let cachedSpringSamples: [PointerSpringSample]? = motion.cursor == .smooth
             ? springSamples(for: motion)
             : nil
         let rawLocation: NormalizedPoint
-        if let samples = cachedSpringSamples {
+        if let travel {
+            rawLocation = travel.point
+        } else if let samples = cachedSpringSamples {
             rawLocation = Self.sampleSpring(samples, at: time) ?? lower.location
         } else if let upper, upper.time > lower.time {
             rawLocation = interpolatedLocation(
@@ -190,14 +214,28 @@ public struct PointerTrack: Equatable, Sendable {
         } else {
             pressScale = 1
         }
-        let rotationRadians = cursorRotationRadians(
-            at: time,
-            currentLocation: rawLocation,
-            lowerEventTime: lower.time,
-            motion: motion,
-            strength: style.motionTiltStrength,
-            springSamples: cachedSpringSamples
-        )
+        let rotationRadians: Double
+        let isArrow = lower.cursorAssetID == nil || lower.cursorAssetID == .systemArrow
+        if !isArrow || lower.isDragging == true {
+            rotationRadians = 0
+        } else if motion.cursor == .glide {
+            rotationRadians = (travel?.rotation ?? 0) * style.motionTiltStrength / 2.5
+        } else {
+            rotationRadians = cursorRotationRadians(
+                at: time, currentLocation: rawLocation, lowerEventTime: lower.time,
+                motion: motion, strength: style.motionTiltStrength, springSamples: cachedSpringSamples
+            )
+        }
+        // Estimate exposure on the same trajectory as the hotspot, without
+        // any previous-frame state. Never smear a click, idle gap or teleport.
+        let dt = 1.0 / 120
+        var velocity = SIMD2<Double>.zero
+        if time - lower.time < 0.12, lower.kind == .move,
+           let before = resolvedLocation(at: time - dt, motion: motion, springSamples: cachedSpringSamples),
+           let after = resolvedLocation(at: time + dt, motion: motion, springSamples: cachedSpringSamples) {
+            let delta = SIMD2(after.x - before.x, after.y - before.y)
+            if hypot(delta.x, delta.y) < 0.14 { velocity = delta / (2 * dt) }
+        }
         return PointerTrackEvaluation(
             position: rawLocation,
             cursor: PointerSample(
@@ -206,7 +244,7 @@ public struct PointerTrack: Equatable, Sendable {
                 clickPhase: clickPhase,
                 rotationRadians: rotationRadians,
                 recordedCursorAssetID: lower.cursorAssetID,
-                pressScale: pressScale
+                pressScale: pressScale, velocity: velocity
             )
         )
     }
@@ -246,7 +284,7 @@ public struct PointerTrack: Equatable, Sendable {
             maximumDegrees = 7
             previousVelocityWeight = 0.12
             responseSpan = 0.28
-        case .none:
+        case .none, .glide:
             return 0
         }
         guard let previous = resolvedLocation(
@@ -269,13 +307,13 @@ public struct PointerTrack: Equatable, Sendable {
         let velocityY = recentVelocityY * (1 - retainedWeight)
             + previousVelocityY * retainedWeight
         let speed = hypot(velocityX, velocityY)
-        // Strength deliberately changes both parts of the response. Merely
-        // multiplying the final angle would leave slow motion visually dead;
-        // lowering the threshold/response span lets a high setting react
-        // earlier while the velocity curve still distinguishes slow and fast.
-        let responseGain = max(boundedStrength, 0.25)
-        let stationaryThreshold = 0.006 / responseGain
-        guard speed.isFinite, speed > stationaryThreshold else { return 0 }
+        // Require net displacement, not merely a burst of velocity. Tiny
+        // corrections and reversals cannot torque the cursor back and forth.
+        let distance = hypot(currentLocation.x - older.x, currentLocation.y - older.y)
+        let range = min(1, max(0, (distance - 0.018) / 0.095))
+        let reach = range * range * (3 - 2 * range)
+        let stationaryThreshold = 0.075
+        guard reach > 0, speed.isFinite, speed > stationaryThreshold else { return 0 }
 
         // The arrow's unrotated tail extends down-right from its hotspot. A
         // cross product against the reverse movement vector expresses how far
@@ -288,12 +326,12 @@ public struct PointerTrack: Equatable, Sendable {
             -1
         ), 1)
         let response = min(max(
-            (speed - stationaryThreshold) / (responseSpan / responseGain),
+            (speed - stationaryThreshold) / (responseSpan * 2),
             0
         ), 1)
         let smoothResponse = response * response * (3 - 2 * response)
         let idleDecay = min(max(1 - max(time - lowerEventTime, 0) / 0.18, 0), 1)
-        let amplitudeScale = 0.35 + 0.65 * boundedStrength
+        let amplitudeScale = reach * (0.66 + 0.22 * (boundedStrength - 2))
         let degrees = -maximumDegrees
             * amplitudeScale
             * smoothResponse
@@ -321,6 +359,8 @@ public struct PointerTrack: Equatable, Sendable {
             ? upperIndex - 1
             : events.startIndex
         let lower = events[lowerIndex]
+        if motion.cursor == .glide,
+           let travel = glide.pose(at: time, index: lowerIndex, events: events) { return travel.point }
         if motion.cursor == .smooth {
             return lower.location
         }
@@ -783,7 +823,7 @@ public struct PointerTrack: Equatable, Sendable {
             tangentScale = 0.78
         case .rapid:
             tangentScale = 1
-        case .none:
+        case .none, .glide:
             tangentScale = 1
         }
         let lowerTangent = tangent(at: lowerIndex)

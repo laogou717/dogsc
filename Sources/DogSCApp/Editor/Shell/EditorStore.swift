@@ -49,7 +49,7 @@ final class EditorTimelineFocus {
         }
         let cameraID: UUID? = if case let .cameraMotion(id) = selection { id } else { nil }
         let overlay: EditorSelection? = switch selection {
-        case .mosaic, .sticker, .animation, .subtitle, .audioClip, .videoClip: selection
+        case .screenEffect, .mosaic, .sticker, .animation, .subtitle, .audioClip, .videoClip: selection
         default: nil
         }
         if self.primaryID != primaryID { self.primaryID = primaryID }
@@ -68,10 +68,34 @@ final class EditorTimelineFocus {
 final class EditorStore {
     let cropSession = EditorCropSession()
     var monitorMode = EditorMonitorViewMode()
+    /// Monitor-only comparison. Never part of a document, export or undo command.
+    var comparesScreenEffects = false
     /// EDT-054: places a bin asset at the playhead; installed by EditorView,
     /// which owns playback time, media duration and project file import.
     var mediaRevealID: UUID?
     let mediaSelection = EditorMediaSelection()
+    /// Repeated clicks on an already selected hint must still reveal its controls.
+    var keyboardInspectorRevealID = UUID()
+    /// This is a temporary editing surface, never a visibility or playback preference.
+    var showsKeyboardTrack = false {
+        didSet {
+            if !showsKeyboardTrack, case .keyboard = selection { selection = nil }
+        }
+    }
+
+    var selectedKeyboardID: KeyboardHintClip.ID? {
+        if case let .keyboard(id) = selection { return id }
+        return nil
+    }
+    @ObservationIgnored private var mediaExcerpts: [String: EditorMediaExcerpt] = [:]
+
+    func mediaExcerpt(for path: String) -> EditorMediaExcerpt {
+        if let existing = mediaExcerpts[path] { return existing }
+        let source = EditorMediaExcerpt(path: path)
+        mediaExcerpts[path] = source
+        return source
+    }
+
     // Page changes belong to this window. Persist on departure so the
     // preferences of unrelated panels are not refreshed on every click.
     var libraryPage = EditorLibraryPanel.lastPage()
@@ -100,7 +124,7 @@ final class EditorStore {
     }
 
     var hasSelectedClips: Bool {
-        EditorTimelineDeleteTarget(selection: selection) != nil || !selectedPrimarySegmentIDs.isEmpty
+        selectedKeyboardID != nil || EditorTimelineDeleteTarget(selection: selection) != nil || !selectedPrimarySegmentIDs.isEmpty
             || !timelineGroupDraft.isEmpty || !groupSelection.isEmpty || cameraSyncSelection != nil
     }
 
@@ -237,6 +261,24 @@ final class EditorStore {
     private(set) var exportRevision: UInt64 = 0
     private(set) var revision: UInt64
     @ObservationIgnored private weak var undoManager: UndoManager?
+
+    // Only the next uninterrupted click on this same slider can amend
+    // the undo registered by the first click. UndoManager owns its lifetime.
+    private final class SliderUndo {
+        let click: UUID
+        let revision: UInt64
+        weak var manager: UndoManager?
+        var inverse: ProjectCommand
+
+        init(click: UUID, revision: UInt64, manager: UndoManager, inverse: ProjectCommand) {
+            self.click = click
+            self.revision = revision
+            self.manager = manager
+            self.inverse = inverse
+        }
+    }
+    @ObservationIgnored private weak var lastSliderUndo: SliderUndo?
+
     @ObservationIgnored private var documentSubscription: AnyCancellable?
 
     init(
@@ -284,6 +326,7 @@ final class EditorStore {
         valid.formUnion(timeline.zoomClips.lazy.map { .zoom($0.id) })
         valid.formUnion(timeline.cameraMotionClips.lazy.map { .cameraMotion($0.id) })
         valid.formUnion(timeline.screenMotionClips.lazy.map { .screenMotion($0.id) })
+        valid.formUnion(timeline.screenEffectClips.lazy.map { .screenEffect($0.id) })
         valid.formUnion(timeline.mosaicClips.lazy.map { .mosaic($0.id) })
         valid.formUnion(timeline.animationClips.lazy.map { .animation($0.id) })
         valid.formUnion(timeline.videoClips.lazy.map { .videoClip($0.id) })
@@ -863,6 +906,19 @@ final class EditorStore {
                 let safeSelection: EditorSelection? = selection == .crop ? .screen : selection
                 agentUndoBatch?.project = nextProject
                 agentUndoBatch?.selection = safeSelection
+            }
+        } else if registersUndo, let undoManager, let click = EditorSlider.clickID {
+            if let previous = lastSliderUndo, previous.click == click, previous.manager === undoManager,
+               previous.revision == revision, let combined = ProjectCommand.batching([appliedCommand.inverse, previous.inverse]) {
+                previous.inverse = combined
+                lastSliderUndo = nil
+            } else {
+                let undo = SliderUndo(click: click, revision: revision &+ 1, manager: undoManager, inverse: appliedCommand.inverse)
+                lastSliderUndo = undo
+                undoManager.registerUndo(withTarget: self) { store in
+                    store.performFromUndo(undo.inverse, actionName: actionName, restoredSelection: selectionBeforeApply)
+                }
+                undoManager.setActionName(actionName)
             }
         } else if registersUndo, let undoManager {
             let inverse = appliedCommand.inverse

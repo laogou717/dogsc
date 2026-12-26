@@ -7,6 +7,8 @@ import SwiftUI
 struct EditorSlider: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
+    let resetValue: Double
+    var keyboardStep: Double? = nil
     var title: String? = nil
     var formatValue: ((Double) -> String)? = nil
     var showsFloatingValue = true
@@ -17,6 +19,22 @@ struct EditorSlider: View {
     @Environment(\.isEnabled) private var isEnabled
     @State private var isDragging = false
     @State private var dragStartValue: Double?
+    @State private var previousClick: Click?
+    @State private var pendingReset = false
+    @State private var moved = false
+
+    private struct Click {
+        let point: CGPoint
+        let time: Date
+        let id = UUID()
+
+        func precedes(_ drag: DragGesture.Value) -> Bool {
+            let interval = drag.time.timeIntervalSince(time)
+            return interval >= 0 && interval <= NSEvent.doubleClickInterval &&
+                hypot(drag.startLocation.x - point.x, drag.startLocation.y - point.y) <= 4
+        }
+    }
+
     @State private var isFocused = false
     @State private var isHovered = false
 
@@ -61,17 +79,28 @@ struct EditorSlider: View {
                         guard isEnabled else { return }
                         if !isDragging {
                             isDragging = true
+                            moved = false
+                            pendingReset = previousClick?.precedes(drag) == true
                             if abs(drag.startLocation.x - (inset + fraction * travel)) <= 12 { dragStartValue = value }
                             onEditingChanged(true)
-                            if dragStartValue != nil && drag.translation.width == 0 { return }
                         }
+                        // Treat a second press that becomes a drag as a normal drag.
+                        if hypot(drag.translation.width, drag.translation.height) > 3 { moved = true }
+                        if !moved && (pendingReset || (dragStartValue != nil && drag.translation.width == 0)) { return }
                         submitDrag(drag, inset: inset, travel: travel)
                     }
                     .onEnded { drag in
                         guard isDragging else { return }
-                        if isEnabled { submitDrag(drag, inset: inset, travel: travel) }
+                        let isClick = !moved && hypot(drag.translation.width, drag.translation.height) <= 3
+                        let reset = isClick && pendingReset
+                        let click = reset ? previousClick : (isClick ? Click(point: drag.location, time: drag.time) : nil)
+                        previousClick = reset ? nil : click
+                        if isEnabled && !reset { submitDrag(drag, inset: inset, travel: travel) }
                         EditorDragFrameCoalescer.shared.flush()
-                        isDragging = false; dragStartValue = nil; onEditingChanged(false)
+                        if isEnabled && reset { applyDefault() }
+                        isDragging = false
+                        dragStartValue = nil
+                        EditorSlider.$clickID.withValue(click?.id) { onEditingChanged(false) }
                     })
             }.frame(height: 28)
         }
@@ -88,7 +117,15 @@ struct EditorSlider: View {
             guard isEnabled else { return }
             switch direction { case .increment: adjust(1); case .decrement: adjust(-1); @unknown default: break }
         }
+        .accessibilityAction(named: Text(appLocalized("恢复默认值"))) {
+            guard isEnabled && !isDragging else { return }
+            onEditingChanged(true)
+            applyDefault()
+            onEditingChanged(false)
+        }
+        .help(appLocalized("双击恢复默认值"))
         .onDisappear {
+            previousClick = nil
             if isDragging { isDragging = false; dragStartValue = nil; onEditingChanged(false) }
         }
     }
@@ -112,10 +149,22 @@ struct EditorSlider: View {
         }
     }
 
+    // A rail click takes effect immediately. Its second click can replace
+    // the intermediate value without adding a second undo step.
+    @TaskLocal static var clickID: UUID?
+
+    private func applyDefault() {
+        value = min(range.upperBound, max(range.lowerBound, resetValue))
+    }
+
     private func adjust(_ direction: Double, coarse: Bool = false) {
         let step = 1.0 / (coarse ? 10 : 100)
         onEditingChanged(true)
-        value = scale.value(fraction + direction * step, in: range)
+        if let keyboardStep {
+            value = min(range.upperBound, max(range.lowerBound, value + direction * keyboardStep))
+        } else {
+            value = scale.value(fraction + direction * step, in: range)
+        }
         onEditingChanged(false)
     }
 

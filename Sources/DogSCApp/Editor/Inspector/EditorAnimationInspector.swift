@@ -47,7 +47,7 @@ struct EditorAnimationInspector: View {
                 }
                 if clip.soundtrack != nil {
                     EditorInspectorSection("声音", icon: .speaker) {
-                        timelineSlider(editorStore, "音量", 0...1, format: .percent,
+                        timelineSlider(editorStore, "音量", 0...1, resetValue: 1, format: .percent,
                             get: { $0.animationClips.first { $0.id == clipID }?.soundtrack?.volume ?? 1 },
                             set: { timeline, value in
                                 guard let i = timeline.animationClips.firstIndex(where: { $0.id == clipID }) else { return }
@@ -110,7 +110,7 @@ struct EditorAnimationInspector: View {
     private func clipSlider(_ title: String, _ keyPath: WritableKeyPath<AnimationClip, Double>,
                             _ range: ClosedRange<Double>) -> some View {
         let id = clipID
-        return timelineSlider(editorStore, title, range, format: .percent,
+        return timelineSlider(editorStore, title, range, resetValue: keyPath == \.width ? 0.5 : 1, format: .percent,
             get: { $0.animationClips.first { $0.id == id }?[keyPath: keyPath] ?? 0 },
             set: { timeline, value in
                 guard let i = timeline.animationClips.firstIndex(where: { $0.id == id }) else { return }

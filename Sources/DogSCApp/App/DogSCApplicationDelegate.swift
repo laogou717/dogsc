@@ -51,7 +51,7 @@ final class DogSCApplicationDelegate: NSObject,
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         PreparedVideoDirectory.reclaimInterruptedWork()
-        AppFilePanel.monitorDevelopmentBuild()
+        RunningAppBuild.current.startMonitoring()
         AppPreferences.applyAppearancePreferenceToOpenWindows()
         NSApplication.shared.setActivationPolicy(.regular)
         // APP-001 / UX-024 / APP-004: 应用图标为单一品牌资产（Info.plist

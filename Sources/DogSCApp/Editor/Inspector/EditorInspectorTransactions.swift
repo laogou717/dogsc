@@ -105,6 +105,7 @@ struct EditorTransactionalSlider: View {
     let editorStore: EditorStore
     let value: Binding<Double>
     let range: ClosedRange<Double>
+    let resetValue: Double
     let commandScope: EditorInteractionCommandScope
     let actionName: String
     var title: String? = nil
@@ -118,6 +119,7 @@ struct EditorTransactionalSlider: View {
         EditorSlider(
             value: transactionalValue,
             range: range,
+            resetValue: resetValue,
             title: title,
             formatValue: formatValue,
             showsFloatingValue: showsFloatingValue,
@@ -261,6 +263,7 @@ struct EditorTransactionalSliderRow: View {
     let title: String
     let value: Binding<Double>
     let range: ClosedRange<Double>
+    let resetValue: Double
     let commandScope: EditorInteractionCommandScope
     var format: EditorSliderValueFormat = .decimal2
     var accessibilityTitle: String? = nil
@@ -311,6 +314,7 @@ struct EditorTransactionalSliderRow: View {
                 editorStore: editorStore,
                 value: value,
                 range: range,
+                resetValue: resetValue,
                 commandScope: commandScope,
                 actionName: title,
                 title: nil,
@@ -461,6 +465,7 @@ func editorCursorBinding<Value>(
     store: EditorStore,
     keyPath: WritableKeyPath<CursorStyle, Value>,
     actionName: String,
+    defaults: UserDefaults = .standard,
     onError: @escaping (String) -> Void
 ) -> Binding<Value> {
     editorDomainBinding(
@@ -468,7 +473,12 @@ func editorCursorBinding<Value>(
         commandScope: .cursor,
         get: { $0.sceneProject(forSegmentID: store.sceneEditingSegmentID).cursorStyle[keyPath: keyPath] },
         set: { $0.cursorStyle[keyPath: keyPath] = $1 },
-        replace: { try store.replaceCursor(with: $0.cursorStyle, actionName: actionName) },
+        replace: {
+            try store.replaceCursor(with: $0.cursorStyle, actionName: actionName)
+            if keyPath == \CursorStyle.assetID {
+                AppPreferences.rememberCursorTheme($0.cursorStyle.assetID, in: defaults)
+            }
+        },
         onError: onError
     )
 }
@@ -491,6 +501,27 @@ func editorMotionBinding<Value>(
 }
 
 @MainActor
+func editorKeyboardHintBinding(
+    store: EditorStore,
+    keyPath: WritableKeyPath<KeyboardHintStyle, Double>,
+    actionName: String,
+    onError: @escaping (String) -> Void
+) -> Binding<Double> {
+    editorDomainBinding(
+        store: store,
+        commandScope: .project,
+        get: { ($0.timeline.keyboardHintStyle ?? .init())[keyPath: keyPath] },
+        set: { project, value in
+            var style = project.timeline.keyboardHintStyle ?? KeyboardHintStyle()
+            style[keyPath: keyPath] = value
+            project.timeline.keyboardHintStyle = style.normalized == .init() ? nil : style.normalized
+        },
+        replace: { try store.replaceTimeline(with: $0.timeline, actionName: actionName) },
+        onError: onError
+    )
+}
+
+@MainActor
 func editorOpeningBinding<Value>(
     store: EditorStore,
     keyPath: WritableKeyPath<OpeningSequence, Value>,
@@ -502,7 +533,13 @@ func editorOpeningBinding<Value>(
         commandScope: .project,
         get: { $0.openingSequence[keyPath: keyPath] },
         set: {
+            let wasEnabled = $0.openingSequence.isEnabled
             $0.openingSequence[keyPath: keyPath] = $1
+            if !wasEnabled && $0.openingSequence.isEnabled,
+               !OpeningSequencePreset.gallery.contains($0.openingSequence.preset) {
+                $0.openingSequence.preset = .spotlight
+                $0.openingSequence.motionCurve = .smooth
+            }
             $0.openingSequence.normalizeTiming()
         },
         replace: { try store.replaceProject(with: $0, actionName: actionName) },

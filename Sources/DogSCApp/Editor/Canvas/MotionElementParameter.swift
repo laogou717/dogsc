@@ -25,6 +25,13 @@ enum MotionElementParameter: Equatable, Sendable {
         }
     }
 
+    var resetValue: Double {
+        switch self {
+        case .scale, .opacity: 1
+        case .rotation, .radius, .strokeWidth: 0
+        }
+    }
+
     var range: ClosedRange<Double> {
         switch self {
         case .scale: 0.25...3
@@ -94,6 +101,7 @@ struct MotionElementSlider: View {
             EditorSlider(
                 value: Binding(get: { draft ?? value }, set: preview),
                 range: parameter.range,
+                resetValue: parameter.resetValue,
                 formatValue: { format.text(for: $0) },
                 showsFloatingValue: false,
                 onEditingChanged: { active in

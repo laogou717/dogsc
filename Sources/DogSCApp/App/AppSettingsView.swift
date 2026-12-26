@@ -57,6 +57,7 @@ struct AppSettingsView: View {
 
     @AppStorage(AppPreferences.exportCompletionSoundEnabledKey)
     private var exportCompletionSoundEnabled = true
+    @AppStorage(AppPreferences.recordsKeyboardHintsKey) private var recordsKeyboardHints = false
     @AppStorage(AppPreferences.audioLoudnessNormalizationEnabledKey)
     private var audioLoudnessNormalizationEnabled = true
     @AppStorage(AppPreferences.previewResolutionModeKey)
@@ -351,6 +352,9 @@ struct AppSettingsView: View {
                                    selection: $recordingFrameRate, label: { "\($0)" }, optionMinWidth: 64)
             }
             SettingsRow("倒计时") { CountdownChoice() }
+            SettingsRow("记录键盘提示", detail: "仅在录制时记录常用 ⌘ 快捷键和可编辑区域的敲击时间。跳过安全输入，不保存文字。录完可在「全片 → 按键」管理。") {
+                EditorToggle(isOn: $recordsKeyboardHints).accessibilityLabel(appLocalized("记录键盘提示"))
+            }
             SettingsRow("录完直接进入剪辑台", last: true) {
                 EditorToggle(isOn: $opensEditorAfterTake)
                     .accessibilityLabel(appLocalized("录完直接进入剪辑台"))
@@ -411,7 +415,7 @@ struct AppSettingsView: View {
             SettingsPermissionItem(title: "屏幕录制", detail: "录下屏幕画面", icon: .display, required: true,
                                    status: hasScreenRecordingPermission ? .granted : .missing,
                                    pane: "Privacy_ScreenCapture"),
-            SettingsPermissionItem(title: "辅助功能", detail: "记录鼠标点击，用来自动缩放", icon: .cursor, required: true,
+            SettingsPermissionItem(title: "辅助功能", detail: "记录点击以自动缩放，开启按键提示后识别输入框", icon: .cursor, required: true,
                                    status: hasAccessibilityPermission ? .granted : .missing,
                                    pane: "Privacy_Accessibility"),
             SettingsPermissionItem(title: "摄像头", detail: "录制时拍摄自己", icon: .lens, required: false,

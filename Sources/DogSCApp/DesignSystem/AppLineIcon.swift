@@ -40,7 +40,8 @@ struct AppLineIcon: View {
         switch kind {
         case .moon, .sun: size * 1.76 / 20
         case .arrowUpRight: size * 2 / 20
-        case .sliders, .settings, .projects, .record: max(min(1.18, size * 0.119), size * 1.72 / 20)
+        case .settings, .sliders: max(1.25, size * 1.82 / 20)
+        case .projects, .record: max(min(1.18, size * 0.119), size * 1.72 / 20)
         default: Self.strokeWidth(for: size)
         }
     }
@@ -54,7 +55,7 @@ struct AppLineIcon: View {
 
     private var isSolid: Bool {
         switch kind {
-        case .play, .pause, .previousFrame, .nextFrame, .stop, .starFilled: true
+        case .play, .pause, .previousFrame, .nextFrame, .stop, .starFilled, .lightning, .lightningOff: true
         default: false
         }
     }
@@ -80,8 +81,8 @@ struct AppLineIcon: View {
     enum Layer { case outline, face, accent }
 
     private struct Drawing: Shape {
-        private static let knobs: [(CGFloat, CGFloat)] = [(7, 4.1), (13, 10), (7, 15.9)]
-        private static let knobRadius: CGFloat = 2.05
+        private static let knobs: [(CGFloat, CGFloat)] = [(6.6, 5.65), (13.4, 14.35)]
+        private static let knobRadius: CGFloat = 2.8
 
         let kind: Kind
         var layer: Layer = .outline
@@ -271,8 +272,8 @@ struct AppLineIcon: View {
             // MARK: App and settings
             case .settings, .sliders:
                 for (x, y) in Self.knobs {
-                    line([(1.65, y), (x - 2.2, y)])
-                    line([(x + 2.2, y), (18.35, y)])
+                    line([(1.65, y), (x - Self.knobRadius, y)])
+                    line([(x + Self.knobRadius, y), (18.35, y)])
                     circle(x, y, Self.knobRadius)
                 }
             case .shield:
@@ -458,8 +459,27 @@ struct AppLineIcon: View {
                 line([(2.8, 11), (5, 4.5), (15, 4.5), (17.2, 11)])
                 dot(14, 12.8)
             case .lightning, .lightningOff:
-                closed([(11.4, 2), (4.6, 10.7), (9.4, 10.7), (8.4, 18), (15.5, 9.1), (10.7, 9.1)])
-                if kind == .lightningOff { line([(2.5, 2.5), (17.5, 17.5)]) }
+                // A solid silhouette keeps the narrow waist legible inside
+                // the 18 pt ring. Round the shoulders and both ends by hand.
+                p.move(to: pt(11.6, 1.65))
+                p.addCurve(to: pt(13, 2.5), control1: pt(12.25, 0.8), control2: pt(13.35, 1.32))
+                p.addLine(to: pt(11.3, 8.35))
+                p.addLine(to: pt(15.65, 8.35))
+                p.addQuadCurve(to: pt(16.25, 9.85), control: pt(17.35, 8.35))
+                p.addLine(to: pt(8.4, 18.35))
+                p.addCurve(to: pt(7, 17.5), control1: pt(7.75, 19.2), control2: pt(6.65, 18.68))
+                p.addLine(to: pt(8.7, 11.65))
+                p.addLine(to: pt(4.35, 11.65))
+                p.addQuadCurve(to: pt(3.75, 10.15), control: pt(2.65, 11.65))
+                p.closeSubpath()
+                if kind == .lightningOff {
+                    let slash = Path { line in
+                        line.move(to: pt(2, 2))
+                        line.addLine(to: pt(18, 18))
+                    }
+                    p = p.subtracting(slash.strokedPath(.init(lineWidth: 4.8)))
+                    p.addPath(slash.strokedPath(.init(lineWidth: 2, lineCap: .round)))
+                }
             case .layerUp, .layerDown, .layerTop, .layerBottom:
                 let up = kind == .layerUp || kind == .layerTop
                 let edge = kind == .layerTop || kind == .layerBottom

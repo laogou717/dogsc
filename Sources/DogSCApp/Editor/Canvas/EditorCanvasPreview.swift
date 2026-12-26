@@ -24,14 +24,6 @@ struct StickerResizeGestureOrigin {
     let handleRadius: CGFloat
 }
 
-struct StickerRotationGestureOrigin {
-    let id: UUID
-    let rotationDegrees: Double
-    let center: CGPoint
-    let handle: CGPoint
-    let handleAngle: Double
-}
-
 struct StickerRotationHandleGeometry {
     let anchor: CGPoint
     let handle: CGPoint
@@ -135,6 +127,8 @@ struct CanvasPreview: View {
     let assetRootURL: URL?
     let projectAssetURLResolver: EditorSessionContext.ProjectAssetURLResolver
     let onCanvasFocused: () -> Void
+    let onBackgroundSelected: () -> Void
+    let onKeyboardSelected: () -> Void
     let onError: (String) -> Void
     @State var resolvedSceneWallpapers: [String: EditorSceneWallpaper] = [:]
     @State var resolvedWallpaperImage: NSImage?
@@ -157,6 +151,8 @@ struct CanvasPreview: View {
     @State var canvasPinchOriginScale: Double?
     /// The 3D gizmo's drag: the screen-motion clip and its pose at press.
     @State var screenTiltOrigin: (id: UUID, x: Double, y: Double)?
+    @State var screenRotationOrigin: CanvasRotationOrigin?
+    @State var screenResizeAxis: CGSize?
     @State var isScreenTiltGizmoHovered = false
     /// On-canvas zoom focus puck drag state.
     @State var zoomFocusDragOrigin: (id: UUID, focus: NormalizedPoint)?
@@ -196,7 +192,7 @@ struct CanvasPreview: View {
     @State var mosaicResizeOrigin: NormalizedOverlayRect?
     @State var mosaicResizeCorner: OverlayResizeCorner?
     @State var stickerResizeOrigin: StickerResizeGestureOrigin?
-    @State var stickerRotationOrigin: StickerRotationGestureOrigin?
+    @State var stickerRotationOrigin: CanvasRotationOrigin?
     @State var overlayResizeSelection: EditorSelection?
     /// The canvas owns one hover identity across screen, camera and authored
     /// overlays. Keeping it here prevents every object type from inventing a
@@ -222,6 +218,8 @@ struct CanvasPreview: View {
         projectAssetURLResolver: @escaping EditorSessionContext.ProjectAssetURLResolver,
         assetRootURL: URL? = nil,
         onCanvasFocused: @escaping () -> Void = {},
+        onBackgroundSelected: @escaping () -> Void = {},
+        onKeyboardSelected: @escaping () -> Void = {},
         onError: @escaping (String) -> Void
     ) {
         self.editorStore = editorStore
@@ -240,6 +238,8 @@ struct CanvasPreview: View {
         self.projectAssetURLResolver = projectAssetURLResolver
         self.assetRootURL = assetRootURL
         self.onCanvasFocused = onCanvasFocused
+        self.onBackgroundSelected = onBackgroundSelected
+        self.onKeyboardSelected = onKeyboardSelected
         self.onError = onError
         _runtimeCaches = StateObject(
             wrappedValue: CanvasPreviewRuntimeCaches(project: editorStore.previewProject)
@@ -294,7 +294,7 @@ struct CanvasPreview: View {
         if let pass = playbackController.playbackPreparation,
            pass.revision == editorStore.exportRevision, pass.timing == mediaSession.cameraTimingRevision,
            pass.generation == source.generation, pass.discontinuity == source.discontinuityID,
-           !isCropping, transientAspectRatio == nil, editorStore.interaction == nil {
+           !isCropping, !editorStore.comparesScreenEffects, transientAspectRatio == nil, editorStore.interaction == nil {
             source.preparation = pass
         }
         return source
@@ -555,7 +555,14 @@ struct CanvasPreview: View {
             // Sleep never exposes the workspace grid through the monitor.
             EditorCanvasRestingCover(showsNote: false)
                 .contentShape(Rectangle())
-                .onTapGesture(perform: focusCanvas)
+                .onTapGesture { point in
+                    if let renderedFrame, selectPlayingKeyboardHint(at: point,
+                        layout: renderedFrame.layout, canvasSize: liveCanvasSize) { return }
+                    focusCanvas()
+                }
+                .accessibilityLabel(appLocalized("背景"))
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { focusCanvas() }
 
             monitorSurface(canvasSize: liveCanvasSize, activeTick: activeTick,
                 renderedFrame: renderedFrame, effectPrewarmPlans: effectPrewarmPlans,
@@ -612,7 +619,8 @@ struct CanvasPreview: View {
                         localEnd: max(0, $0.timeOffset) + $0.timing.duration * $0.playbackRate)
                 }
                     + (renderedFrame?.layout.playbackEvaluation.primaryPlan?.slices.compactMap { slice in
-                        slice.media?.motionPath == nil ? nil : PreviewMotionStart(time: slice.outputStart, segmentID: slice.segmentID)
+                        slice.media?.motionPath == nil ? nil : PreviewMotionStart(time: slice.outputStart,
+                            segmentID: slice.segmentID, localEnd: slice.sourceStart + slice.duration * slice.sourceTimeScale)
                     } ?? []),
                 overlayIndex: isCropping ? nil : renderedFrame?.layout.playbackEvaluation.overlayIndex,
                 screenOutput: playbackController.endpoints?.screenOutput,
@@ -656,9 +664,10 @@ struct CanvasPreview: View {
     }
 
     private func focusCanvas() {
-        guard showsEditingControls, !isCropping else { return }
+        guard showsEditingControls, !isCropping, !isSplitterResizing, isEditorActive else { return }
         onCanvasFocused()
         editorStore.selection = .canvas
+        onBackgroundSelected()
     }
 
     @ViewBuilder
@@ -674,7 +683,7 @@ struct CanvasPreview: View {
 
         let layers = layout.frameScene.layerOrder
         if layers.contains(.screen) {
-            screenSelectionTarget(scene: layout.frameScene.screen, canvasSize: canvasSize)
+            screenSelectionTarget(layout: layout, canvasSize: canvasSize)
                 .accessibilityHidden(isScreenSelectionActive)
         }
 
@@ -725,6 +734,16 @@ struct CanvasPreview: View {
                 // Match the hit order to a camera rendered directly on the background.
                 return layers.prefix(2).elementsEqual([.background, .camera]) ? 1.0 : 0.0
             }())
+        }
+
+        if showsEditingOverlays, let target = CanvasKeyboardHintTarget(
+            scene: layout.rasterFrameScene, canvasSize: canvasSize, evaluation: layout.playbackEvaluation
+        ) {
+            let selection = EditorSelection.keyboard(target.id)
+            CanvasKeyboardHintOverlay(target: target, chrome: canvasObjectChrome(for: selection),
+                select: { selectKeyboardHint(target) },
+                hover: { updateCanvasHover(selection, hovering: $0) })
+                .zIndex(200)
         }
 
         if showsEditingOverlays, case let .animation(id) = editorStore.selection,
@@ -781,11 +800,11 @@ struct CanvasPreview: View {
     }
 
     func screenSelectionTarget(
-        scene: FrameScreenScene,
+        layout: CanvasPreviewLayout,
         canvasSize: CGSize
     ) -> some View {
         let selection = EditorSelection.screen
-        let shape = ProjectedScreenShape(quad: scene.projectedQuad)
+        let shape = ProjectedScreenShape(quad: layout.frameScene.screen.projectedQuad)
         let chrome = isScreenSelectionActive
             ? CanvasObjectInteractionChrome(phase: .idle)
             : canvasObjectChrome(for: selection, isSelected: false)
@@ -795,7 +814,8 @@ struct CanvasPreview: View {
         .shadow(color: chrome.glowColor, radius: chrome.glowRadius)
                 .animation(SpringMotion.fade, value: chrome.phase)
         .frame(width: canvasSize.width, height: canvasSize.height)
-        .onTapGesture {
+        .onTapGesture { point in
+            if selectPlayingKeyboardHint(at: point, layout: layout, canvasSize: canvasSize) { return }
             onCanvasFocused()
             // EDT-073: inside a main-track HTML motion the picture is that
             // clip, not the recording.

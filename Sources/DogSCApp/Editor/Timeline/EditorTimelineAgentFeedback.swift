@@ -10,6 +10,8 @@ extension AgentTimelineWork.Action {
     var isCaption: Bool { self == .captions || self == .correction || self == .checkingCaptions }
     var isSelection: Bool { self == .preview || self == .cutting }
     var isClip: Bool { self == .inspectClips || self == .placement || self == .update || self == .removal }
+    var isInspection: Bool { self == .inspect || self == .inspectClips || self == .listen || self == .checkingCaptions }
+    var acknowledgment: TimeInterval { isInspection ? 2.4 : isCommit ? 1.14 : 0.82 }
 }
 
 /// A highlight is a snapshot of a real tool call on one particular edit.
@@ -70,7 +72,7 @@ struct AgentTimelineFocus {
         // more recent inspection. All reads publish a resolved event first.
         if work.phase == .succeeded && !cue.kind.isCommit && current?.call != cue.call { return }
         if current == cue {
-            if !work.isActive { expires = now + 0.82 }
+            if !work.isActive { expires = now + cue.kind.acknowledgment }
             return
         }
         if let current, now < holdUntil, current.revision == cue.revision,
@@ -96,8 +98,10 @@ struct AgentTimelineFocus {
     private mutating func show(_ cue: AgentTimelineCue, now: TimeInterval, finished: Bool) {
         current = cue
         pending = nil
-        holdUntil = now + (cue.kind.isCommit ? 0.62 : cue.kind.isSelection ? 0.38 : 0.15)
-        expires = finished ? now + (cue.kind.isCommit ? 1.14 : 0.82) : nil
+        // Allow a read to reach its target before the next read takes over.
+        // A real edit still interrupts immediately.
+        holdUntil = now + (cue.kind.isCommit ? 0.62 : cue.kind.isInspection ? 0.42 : cue.kind.isSelection ? 0.38 : 0.15)
+        expires = finished ? now + cue.kind.acknowledgment : nil
     }
 }
 
@@ -150,6 +154,9 @@ struct AgentTimelineLayout: Equatable {
         var tip: CGPoint
         var dragFrom: CGFloat?
         var edge: Edge?
+        // For a contact sheet, visit a few real, visible sample positions.
+        // Never interpolate fake inspection events or move the playhead.
+        var reviewStops: [CGFloat] = []
     }
 
     func project(_ cue: AgentTimelineCue, width: CGFloat, offset: CGFloat) -> Projection? {
@@ -195,6 +202,12 @@ struct AgentTimelineLayout: Equatable {
             return Projection(rects: [], tip: CGPoint(x: x, y: y), edge: nearest.edge)
         }
         let drag = cue.kind.isSelection && focus.width > 16 && focus.width < width * 0.75
+        if cue.kind == .inspect, rects.count > 1,
+           let first = rects.first?.midX, let last = rects.last?.midX, last - first > 32 {
+            let middle = rects[rects.count / 2].midX
+            let stops = middle - first > 32 && last - middle > 32 ? [first, middle, last] : [first, last]
+            return Projection(rects: rects, tip: CGPoint(x: last, y: y), reviewStops: stops)
+        }
         let x = drag ? focus.maxX : focus.minX
         return Projection(rects: rects, tip: CGPoint(x: x, y: y), dragFrom: drag ? focus.minX : nil)
     }

@@ -96,6 +96,48 @@ protocol AgentTimelineFeedback: AnyObject {
 /// Only the bridge supplies positions. No operation in here seeks the player.
 @MainActor @Observable
 final class AgentTimelineActivity {
+    /// The overview is independent of the transient pointer. Recent *successful*
+    /// reads stay visible while the assistant waits, including off-screen reads.
+    struct Overview: Equatable {
+        let revision: UInt64
+        let duration: Double
+        var survey: UUID?
+        var spans: [AgentTimelineWork.Span] = []
+
+        func matches(revision: UInt64, duration: Double) -> Bool {
+            self.revision == revision && abs(self.duration - duration) < 0.001
+        }
+    }
+    private(set) var overview: Overview?
+
+    func surveyed(call: UUID, revision: UInt64, duration: Double) {
+        guard duration.isFinite, duration > 0 else { return }
+        var next = Overview(revision: revision, duration: duration, survey: call)
+        if let overview {
+            guard revision >= overview.revision else { return }
+            if overview.matches(revision: revision, duration: duration) { next.spans = overview.spans }
+        }
+        overview = next
+    }
+
+    private func remember(_ work: AgentTimelineWork) {
+        guard work.phase == .succeeded else { return }
+        if work.commit != nil { overview = nil; return }
+        guard work.method == "canvas.review" || work.method == "canvas.snapshot" || work.method == "timeline.inspect",
+              !work.spans.isEmpty, work.duration > 0 else { return }
+        var next = Overview(revision: work.revision, duration: work.duration)
+        if let overview {
+            guard overview.revision <= work.revision else { return }
+            if overview.matches(revision: work.revision, duration: work.duration) { next = overview }
+        }
+        for span in work.spans.suffix(36) {
+            next.spans.removeAll { $0 == span }
+            next.spans.append(span)
+        }
+        next.spans = Array(next.spans.suffix(36))
+        overview = next
+    }
+
     // Only the isolated overlay needs a layout snapshot, and only while
     // there is something to show. Tool chatter never invalidates the tracks.
     private(set) var needsLayout = false
@@ -219,12 +261,14 @@ final class AgentTimelineActivity {
         var work = active.remove(at: index)
         work.phase = phase
         if phase != .succeeded { work.commit = nil }
+        remember(work)
         publish(work)
         releaseLayoutIfIdle()
     }
 
     func cancelAll(clearFeedback: Bool = true) {
         for work in active { finish(work.call, phase: .cancelled) }
+        overview = nil
         if clearFeedback { feedback?.clearFeedback() }
         releaseLayoutIfIdle()
     }

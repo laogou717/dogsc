@@ -3,6 +3,28 @@ import CoreImage
 import Foundation
 import RecorderCore
 
+/// Shared by the recorded cursor style and the live editor overlay. The
+/// origin is the contact point, in downward-positive coordinates.
+enum RoundedPointerOutline {
+    /// Visible width on the shared 112-point grid, after the fill covers the inner half.
+    static let rimWidth: CGFloat = 3.5
+    static let navy = CGColor(srgbRed: 11 / 255, green: 20 / 255, blue: 36 / 255, alpha: 1)
+
+    static func path() -> CGPath {
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: -5, y: 3))
+        path.addQuadCurve(to: CGPoint(x: 5, y: 3), control: CGPoint(x: 0, y: -4))
+        path.addLine(to: CGPoint(x: 29, y: 56))
+        path.addQuadCurve(to: CGPoint(x: 22, y: 66), control: CGPoint(x: 35, y: 70))
+        path.addLine(to: CGPoint(x: 6, y: 58))
+        path.addQuadCurve(to: CGPoint(x: -6, y: 58), control: CGPoint(x: 0, y: 55))
+        path.addLine(to: CGPoint(x: -22, y: 66))
+        path.addQuadCurve(to: CGPoint(x: -29, y: 56), control: CGPoint(x: -35, y: 70))
+        path.closeSubpath()
+        return path
+    }
+}
+
 /// Vector artwork used when a style's system bitmap is too small for the
 /// requested raster size. The HI services framework ships the exact cursor
 /// artwork as a vector PDF plus a shadow spec — the same source the system
@@ -74,10 +96,12 @@ struct ResolvedCursorAsset: Identifiable, @unchecked Sendable {
         guard image != nil else { return nil }
         let aspect = metrics.intrinsicSize.width
             / max(metrics.intrinsicSize.height, 1)
-        let width = max(1, Self.sourceRenderPixelHeight * aspect)
+        // Bound memory when exporting a catalogue with several roles per theme.
+        let height: CGFloat = id.rawValue.hasPrefix("dogsc.role.") ? 384 : Self.sourceRenderPixelHeight
+        let width = max(1, height * aspect)
         guard let cgImage = rasterizedPixelImage(
             width: Int(width.rounded(.up)),
-            height: Int(Self.sourceRenderPixelHeight)
+            height: Int(height)
         ) else { return nil }
         return CursorRenderSource(image: CIImage(cgImage: cgImage), metrics: metrics)
     }
@@ -107,7 +131,7 @@ struct ResolvedCursorAsset: Identifiable, @unchecked Sendable {
         }?.cgImage
     }
 
-    private static func rasterizedVector(
+    fileprivate static func rasterizedVector(
         _ source: CursorVectorSource,
         width: Int,
         height: Int
@@ -200,25 +224,37 @@ struct CursorRenderSource: @unchecked Sendable {
     let metrics: CursorAssetMetrics
 }
 
-/// 光标样式目录。自 2026-08-16 起，全部样式在运行时直接读取 macOS
-/// 系统光标图像（NSCursor.image + hotSpot）：不打包任何图片，样式永远
-/// 跟随用户当前系统的外观（包括系统大版本的光标 redesign）。旧项目里
-/// 已删除的生成样式 ID 由 resolvedAsset(for:) 回落到系统箭头。
-/// 2026-08-21：放大时的模糊根因是系统位图只有 1x/2x 表示；对系统仅提供
-/// 低位图的手/十字准星样式，改用系统自身的矢量 PDF 渲染到目标像素尺寸。
+/// The rendering catalogue also includes retired shapes for saved projects.
 enum CursorAssetLibrary {
-    /// New cursor effects follow the editor's warm neutral visual language.
-    /// Purple and blue remain available as explicit user choices, but are no
-    /// longer injected before the user has made a color decision.
     static let defaultClickColor = HexColor(rgb24: 0xED_A6_47)
 
-    /// Keep the inspector deliberately small. Automatic playback still needs
-    /// every runtime system cursor below, but those internal forms are not
-    /// separate style choices: “系统” follows them as the recording changes.
-    /// Keep explicit hiding available alongside the two visible styles.
+    /// One choice per theme. Recorded roles are resolved at frame time.
     static var availableAssets: [ResolvedCursorAsset] {
-        cachedAllAssets.filter { $0.id == .automatic || $0.id == .touchDot || $0.id == .hidden }
+        cachedAllAssets.filter { $0.id != .roundedArrowWhite && isSelectableTheme($0.id) }
     }
+
+    static func isSelectableTheme(_ id: CursorAssetID) -> Bool {
+        id == .automatic || id.isRoundedArrow || CursorIllustrations.allCases.contains { $0.id == id }
+    }
+
+    /// Measure opaque ink once, ignoring transparent padding and the
+    /// system shadow. Keep the original image and hotspot for composition.
+    private static func visibleBounds(of image: NSImage) -> CGRect? {
+        let pixels = 192
+        let rect = CGRect(x: 0, y: 0, width: pixels, height: pixels)
+        guard let rep = ResolvedCursorAsset.renderBitmap(width: pixels, height: pixels, { _ in
+            image.draw(in: rect, from: .zero, operation: .copy, fraction: 1)
+        }), let box = alphaBoundingBox(of: rep, minimumAlpha: 128) else { return nil }
+        return box.applying(CGAffineTransform(scaleX: 1 / rect.width, y: 1 / rect.height))
+    }
+
+    static let previewBounds: [CursorAssetID: CGRect] = {
+        var bounds: [CursorAssetID: CGRect] = [:]
+        for asset in cachedAllAssets where asset.id.isIllustrated || asset.id == .automatic {
+            bounds[asset.id] = asset.image.flatMap(visibleBounds)
+        }
+        return bounds
+    }()
 
     static var renderAssets: [ResolvedCursorAsset] {
         cachedAllAssets
@@ -331,6 +367,8 @@ enum CursorAssetLibrary {
                 fallbackSymbol: "nosign",
                 clickColor: HexColor(rgb24: 0xFF_64_64)
             ),
+            roundedArrowAsset(white: false),
+            roundedArrowAsset(white: true),
             touchDotAsset(),
             ResolvedCursorAsset(
                 id: .hidden,
@@ -343,7 +381,7 @@ enum CursorAssetLibrary {
                 ),
                 vectorSource: nil
             ),
-        ]
+        ] + CursorIllustrations.allCases.map { $0.asset() } + CursorIllustrations.contextualAssets()
     }()
 
     private static let cachedMetricsByAssetID: [CursorAssetID: CursorAssetMetrics] =
@@ -381,6 +419,49 @@ enum CursorAssetLibrary {
             (id, cursor, cursor.hotSpot, cursor.image.size, cursor.image.tiffRepresentation)
         }
     }()
+
+    private static func roundedArrowAsset(white: Bool) -> ResolvedCursorAsset {
+        // Same quadratic outline as the motion study, in top-left coordinates.
+        // Padding accommodates the white rim and soft shadow at every scale.
+        let size: CGFloat = 112
+        let tip = CGPoint(x: 24, y: 16)
+        let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.saveGState()
+            defer { context.restoreGState() }
+            context.translateBy(x: rect.minX, y: rect.maxY)
+            context.scaleBy(x: rect.width / size, y: -rect.height / size)
+            context.translateBy(x: tip.x, y: tip.y)
+            context.rotate(by: -34 * .pi / 180)
+            let path = RoundedPointerOutline.path()
+            context.saveGState()
+            let scale = hypot(context.ctm.a, context.ctm.b)
+            context.setShadow(offset: CGSize(width: 0, height: -5 * scale), blur: 12 * scale,
+                              color: NSColor.black.withAlphaComponent(0.27).cgColor)
+            context.setLineWidth(2 * RoundedPointerOutline.rimWidth)
+            context.setLineJoin(.round)
+            let navy = RoundedPointerOutline.navy
+            let rim = white ? navy : CGColor(gray: 1, alpha: 1)
+            context.setFillColor(rim)
+            context.setStrokeColor(rim)
+            context.addPath(path)
+            context.drawPath(using: .fillStroke)
+            context.restoreGState()
+            context.setFillColor(white ? CGColor(gray: 1, alpha: 1) : navy)
+            context.addPath(path)
+            context.fillPath()
+            return true
+        }
+        return ResolvedCursorAsset(
+            id: white ? .roundedArrowWhite : .roundedArrow,
+            displayName: white ? "圆润箭头 · 白" : "圆润箭头", image: image,
+            metrics: CursorAssetMetrics(
+                hotspot: CursorAssetPoint(x: tip.x / size, y: tip.y / size),
+                intrinsicSize: CursorAssetSize(width: size, height: size),
+                clickColor: HexColor(rgb24: 0x15_60_CF), scaleReferenceHeight: 94
+            ), vectorSource: nil
+        )
+    }
 
     private static func touchDotAsset() -> ResolvedCursorAsset {
         // Apple describes the default iPadOS pointer as a 19pt circle whose
@@ -438,6 +519,20 @@ enum CursorAssetLibrary {
             : cursorImage
         let width = max(Double(image?.size.width ?? cursorImage.size.width), 1)
         let height = max(Double(image?.size.height ?? cursorImage.size.height), 1)
+        // Match the visible height of the corresponding illustrated role.
+        // A fist is naturally shorter than the same hand with fingers open.
+        let share: Double = switch id {
+        case .systemClosedHand: 0.72
+        case .systemNotAllowed: 0.85
+        default: 0.92
+        }
+        let vector = image.flatMap { vectorSource(directory: vectorDirectory, bitmap: $0) }
+        // The PDF artwork has different insets than AppKit's low-resolution
+        // hand. Measure the same representation used in the composed frame.
+        let sample = vector.flatMap { ResolvedCursorAsset.rasterizedVector($0, width: 256, height: 256) }
+        let measured = sample.map { NSImage(cgImage: $0, size: .zero) } ?? image
+        let ink = measured.flatMap(visibleBounds).map { Double($0.height) } ?? share
+        let reference = height * max(0.25, ink) / share
         return ResolvedCursorAsset(
             id: id,
             displayName: displayName,
@@ -449,13 +544,9 @@ enum CursorAssetLibrary {
                 ),
                 intrinsicSize: CursorAssetSize(width: width, height: height),
                 clickColor: clickColor,
-                scaleReferenceHeight: max(Double(NSCursor.arrow.image.size.height), 1)
+                scaleReferenceHeight: reference
             ),
-            vectorSource: image.flatMap {
-                vectorSource(
-                    directory: vectorDirectory,
-                    bitmap: $0)
-            }
+            vectorSource: vector
         )
     }
 
@@ -586,8 +677,8 @@ enum CursorAssetLibrary {
         return best
     }
 
-    /// Alpha bounding box of a bitmap, used to align the vector artwork with
-    /// the system bitmap's own footprint (both include the soft shadow).
+    /// Low thresholds align vector artwork with the bitmap including its
+    /// shadow. Higher thresholds measure the visible shape for sizing.
     private static func alphaBoundingBox(
         of rep: NSBitmapImageRep,
         minimumAlpha: UInt8 = 8

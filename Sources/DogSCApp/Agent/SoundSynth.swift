@@ -15,8 +15,9 @@ enum SoundSynth {
         /// Overrides the preset's pitch (Hz) where it has one.
         var pitch: Double?
         var pan: Double = 0
+        var rate: Double?
 
-        private enum CodingKeys: String, CodingKey { case type, at, duration, volume, pitch, pan }
+        private enum CodingKeys: String, CodingKey { case type, at, duration, volume, pitch, pan, rate }
 
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -26,6 +27,7 @@ enum SoundSynth {
             volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? 0.8
             pitch = try c.decodeIfPresent(Double.self, forKey: .pitch)
             pan = try c.decodeIfPresent(Double.self, forKey: .pan) ?? 0
+            rate = try c.decodeIfPresent(Double.self, forKey: .rate)
         }
     }
 
@@ -58,9 +60,17 @@ enum SoundSynth {
         }
         let known = ["whoosh", "riser", "hit", "boom", "click", "pop", "ding", "chime", "shimmer",
                      "swoosh_down", "tick", "glitch", "tone"]
-        for event in events {
-            guard known.contains(event.type) else {
-                throw SpecError(message: "unknown sound type \(event.type); use one of \(known.joined(separator: ", "))")
+        let samples = events.map { MotionSoundPalette.sample(named: $0.type) }
+        for (event, sample) in zip(events, samples) {
+            guard known.contains(event.type) || sample != nil else {
+                throw SpecError(message: "Unknown sound type \(event.type). Choose a DogSC motion sound or \(known.joined(separator: ", ")).")
+            }
+            if sample != nil {
+                guard event.pitch == nil, (0.75...1.25).contains(event.rate ?? 1) else {
+                    throw SpecError(message: "Use rate 0.75–1.25 instead of pitch for DogSC motion sounds.")
+                }
+            } else if event.rate != nil {
+                throw SpecError(message: "Only DogSC motion sounds use rate. For synthesis use duration or pitch.")
             }
             guard event.at.isFinite, event.at >= 0, event.at <= maxDurationSeconds else {
                 throw SpecError(message: "event 'at' must be between 0 and \(Int(maxDurationSeconds)) seconds")
@@ -82,7 +92,12 @@ enum SoundSynth {
         if let length, (!length.isFinite || length <= 0 || length > maxDurationSeconds) {
             throw SpecError(message: "sound length must be between 0 and \(Int(maxDurationSeconds)) seconds")
         }
-        let end = events.map { $0.at + ($0.duration ?? defaultDuration($0.type)) }.max() ?? 1
+        let lengths = zip(events, samples).map { event, pcm -> Double in
+            guard let pcm else { return event.duration ?? defaultDuration(event.type) }
+            let natural = Double(pcm.count / 2) / Double(MotionSoundScore.rate) / (event.rate ?? 1)
+            return min(natural, event.duration ?? natural)
+        }
+        let end = zip(events, lengths).map { $0.at + $1 }.max() ?? 1
         let total = max(length ?? end + 0.05, 0.05)
         guard total <= maxDurationSeconds else {
             throw SpecError(message: "total sound duration cannot exceed \(Int(maxDurationSeconds)) seconds")
@@ -91,15 +106,27 @@ enum SoundSynth {
         var left = [Float](repeating: 0, count: frames)
         var right = [Float](repeating: 0, count: frames)
         for (index, event) in events.enumerated() {
-            let duration = max(event.duration ?? defaultDuration(event.type), 0.01)
+            let duration = max(lengths[index], 0.01)
             let start = Int(max(event.at, 0) * sampleRate)
             let count = min(Int(duration * sampleRate), frames - start)
             guard count > 0 else { continue }
-            let seed = UInt64(bitPattern: Int64(index + 1)) ^ UInt64(event.at * 1000) ^ 0xD065C001
-            let mono = voice(event, duration: duration, count: count, seed: seed)
             let pan = min(max(event.pan, -1), 1)
             let gl = Float(cos((pan + 1) * .pi / 4)), gr = Float(sin((pan + 1) * .pi / 4))
             let gain = Float(min(max(event.volume, 0), 1.5))
+            if let pcm = samples[index] {
+                let step = Double(MotionSoundScore.rate) * (event.rate ?? 1) / sampleRate
+                // Match the 65% HTML placement gain after centre pan and limiting.
+                let scale = gain * Float(MotionSoundScore.defaultVolume * sqrt(2.0) / 0.9 / 32768)
+                for i in 0..<count {
+                    let (l, r) = MotionSoundScore.frame(in: pcm, at: Double(i) * step, channels: 2)
+                    let tail = min(1, Float(count - 1 - i) / 144)
+                    left[start + i] += l * scale * gl * tail
+                    right[start + i] += r * scale * gr * tail
+                }
+                continue
+            }
+            let seed = UInt64(bitPattern: Int64(index + 1)) ^ UInt64(event.at * 1000) ^ 0xD065C001
+            let mono = voice(event, duration: duration, count: count, seed: seed)
             for i in 0..<count {
                 left[start + i] += mono[i] * gain * gl
                 right[start + i] += mono[i] * gain * gr

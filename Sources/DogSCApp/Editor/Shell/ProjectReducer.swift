@@ -173,7 +173,12 @@ enum ProjectCommand: Equatable, Sendable {
             throw ProjectCommandError.missingZoom(id)
         }
         guard existing != clip else { return nil }
-        return .replaceZoom(before: existing, after: clip)
+        var moved = clip
+        if moved.target == .recording {
+            moved.lensOverride = project.carriedLens(from: existing.startTime, to: clip.startTime,
+                override: clip.lensOverride, texture: clip.textureOverride)
+        }
+        return .replaceZoom(before: existing, after: moved)
     }
 
     /// Converts a transient gesture into one domain-specific command. Changes
@@ -196,6 +201,11 @@ enum ProjectCommand: Equatable, Sendable {
             return replacingCursor(in: before, with: after.cursorStyle)
         case .motion:
             return replacingMotion(in: before, with: after.motion)
+        case .motionTiming:
+            var timeline = before.timeline
+            timeline.screenMotionClips = after.timeline.screenMotionClips
+            timeline.cameraMotionClips = after.timeline.cameraMotionClips
+            return replacingTimeline(in: before, with: timeline)
         case .selection:
             break
         }
@@ -211,7 +221,7 @@ enum ProjectCommand: Equatable, Sendable {
             return replacingCursor(in: before, with: after.cursorStyle)
         case .zoomTrack, .screenMotionTrack:
             return nil
-        case .primarySegment, .mosaic, .sticker, .animation, .audioClip, .subtitle, .videoClip:
+        case .keyboard, .primarySegment, .screenEffect, .mosaic, .sticker, .animation, .audioClip, .subtitle, .videoClip:
             return replacingTimeline(in: before, with: after.timeline)
         case .zoom:
             // 缩放手势可能同时改动相邻片段（相接修复/回落时长归一），按整段

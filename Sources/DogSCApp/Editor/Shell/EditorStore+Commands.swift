@@ -267,6 +267,8 @@ extension EditorStore {
     func removeOverlay(_ target: EditorTimelineDeleteTarget, actionName: String = "删除叠加内容") throws {
         var timeline = project.timeline
         switch target {
+        case let .screenEffect(id):
+            timeline.screenEffectClips.removeAll { $0.id == id }
         case let .mosaic(id):
             timeline.mosaicClips.removeAll { $0.id == id }
         case let .sticker(id):

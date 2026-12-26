@@ -32,6 +32,10 @@ public enum ZoomTrackHitZone: Equatable, Sendable {
 }
 
 public enum EditorTimelineMath {
+    public static func defaultMotionDuration(timelineDuration: TimeInterval) -> TimeInterval {
+        min(1.2, max(timelineDuration * 0.15, 0.5))
+    }
+
     /// 把一次拖动/点选的范围拟合进两段之间的空隙：落在回落窗口"洞口"里时
     /// 吸到相接，间隙再小也尽量放下（贴合两侧、缩短回落窗口、最短 0.08s），
     /// 只有完全没有空隙时才拒绝创建。
@@ -552,7 +556,7 @@ public enum EditorTimelineMath {
         let isClick = abs(end - start) < 0.08
         let requestedLength: TimeInterval
         if isClick {
-            requestedLength = min(1.2, max(duration * 0.15, 0.5))
+            requestedLength = defaultMotionDuration(timelineDuration: duration)
         } else {
             requestedLength = max(abs(end - start), minimumDuration)
         }

@@ -295,8 +295,8 @@ struct EditorSessionContext {
         )
         request.packageURL = projectIdentity.packageURL
         request.audioClips = project.timeline.programAudioClips(audio: project.audio)
-        request.speech = project.timeline.audioClips.contains(where: \.ducksUnderSpeech)
-            ? project.timeline.subtitleCues.map(\.timing) : []
+        request.interactionSound = InteractionSoundPlan(project: project)
+        request.speech = project.timeline.speechForDucking
         for source in project.additionalSources {
             let cacheKey = AdditionalSourceCacheKey(
                 id: source.id,

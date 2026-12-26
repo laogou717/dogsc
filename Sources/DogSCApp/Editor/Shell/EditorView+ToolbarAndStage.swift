@@ -370,17 +370,22 @@ extension EditorView {
         .clipped()
     }
 
+    private var canDeleteCurrentProject: Bool {
+        context.projectIdentity.packageURL != nil && !isEditingTitle && !isCropping
+            && !showsExportSheet && !context.exporter.preparation.exporting
+            && !playbackController.voiceover.isActive
+    }
+
     var projectMenu: some View {
         EditorActionMenu(title: "项目", items: [
             .action("打开项目…") { hostActions.openProject() },
-            .action("在 Finder 中显示项目包") { hostActions.revealProjectInFinder() },
             .action("打开导出文件夹") { AppPreferences.openFolderInFinder(AppPreferences.exportDirectoryURL) },
             .separator,
             .action("导出项目源文件…", isEnabled: context.media.source != nil) { hostActions.exportProjectSourceMedia() },
             .separator,
             .action("键盘快捷键", systemImage: "keyboard") { showsShortcutCheatsheet = true },
             .separator,
-            .action("删除当前项目…", systemImage: "trash", isEnabled: !isEditingTitle) { hostActions.deleteProject() }
+            .action("删除当前项目…", systemImage: "trash", isEnabled: canDeleteCurrentProject) { hostActions.deleteProject() }
         ]) {
             AppLineIcon(kind: .chevronDown, size: 10)
                 .foregroundStyle(EditorTheme.secondaryText)
@@ -416,38 +421,41 @@ extension EditorView {
                 }
                 .background(EditorTextInputRegionAnchor(region: titleInputRegion))
                 EditorPersistenceIndicator(hostActions: hostActions, editorStore: editorStore)
-                EditorToolbarDivider()
-                Button {
-                    // The window delegate applies the normal save/close barrier,
-                    // including the pending-take decision and failure paths.
-                    WindowCoordinator.returnToRecorder(from: editorWindow)
-                } label: {
-                    HStack(spacing: 6) {
-                        AppLineIcon(kind: .record, size: 17)
-                        if !compact { Text(appLocalized("录制")).font(EditorTypography.controlLabel) }
-                    }
-                    .foregroundStyle(EditorTheme.bodyText)
-                    .padding(.horizontal, 7).frame(height: 30).contentShape(Rectangle())
+                Button { hostActions.revealProjectInFinder() } label: {
+                    AppLineIcon(kind: .folder, size: 17)
+                        .foregroundStyle(EditorTheme.bodyText)
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
                 }
                 .buttonStyle(.editorToolbarPress)
-                .disabled(isCropping || isEditingTitle)
-                .help(appLocalized("关闭当前项目，返回录制条"))
-                .accessibilityLabel(appLocalized("返回录制条"))
-                .accessibilityIdentifier("editor.recorder")
+                .disabled(isEditingTitle || context.projectIdentity.packageURL == nil)
+                .help(appLocalized("在访达中显示当前项目"))
+                .accessibilityLabel(appLocalized("在访达中显示当前项目"))
+                .accessibilityIdentifier("editor.project.reveal")
                 Spacer(minLength: 4)
-                if !inspectorShown { stylePresetControl(compact: compact) }
-                EditorAppearanceToggleButton()
-                Button(action: toggleInspector) {
-                    EditorToolbarIconSurface(systemName: "sidebar.right", isActive: inspectorShown)
+                if !inspectorShown {
+                    Button(action: toggleInspector) {
+                        EditorToolbarIconSurface(systemName: "sidebar.right", isActive: false)
+                    }
+                    .buttonStyle(.editorToolbarPress)
+                    .help(appLocalized("显示检查器"))
+                    .accessibilityLabel(appLocalized("显示检查器"))
+                    .accessibilityIdentifier("editor.inspector.toggle")
+                    .firstUseTourTarget("editor.inspector.button", in: .editor, highlight: .rounded(7))
+                }
+                stylePresetControl(compact: compact)
+                EditorAppearanceToggleButton(iconSize: 16)
+                Button(role: .destructive) { hostActions.deleteProject() } label: {
+                    AppLineIcon(kind: .trash, size: 16)
+                        .foregroundStyle(EditorTheme.bodyText)
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
                 }
                 .buttonStyle(.editorToolbarPress)
-                .help(appLocalized(inspectorShown ? "收起检查器" : "显示检查器"))
-                .accessibilityLabel(appLocalized("检查器"))
-                .accessibilityValue(appLocalized(inspectorShown ? "显示" : "收起"))
-                .accessibilityIdentifier("editor.inspector.toggle")
-                .firstUseTourTarget("editor.inspector.button", in: .editor, highlight: .rounded(7))
+                .disabled(!canDeleteCurrentProject)
+                .help(appLocalized("删除当前项目…"))
+                .accessibilityLabel(appLocalized("删除当前项目…"))
+                .accessibilityIdentifier("editor.project.delete")
                 Button { AppSettingsWindowController.shared.show(relativeTo: editorWindow) } label: {
-                    AppLineIcon(kind: .settings, size: 15)
+                    AppLineIcon(kind: .settings, size: 16)
                         .foregroundStyle(EditorTheme.bodyText)
                         .frame(width: 30, height: 30).contentShape(Rectangle())
                 }
@@ -798,6 +806,19 @@ extension EditorView {
                 projectAssetURLResolver: context.projectAssetURL,
                 assetRootURL: hostActions.projectPackageURL(),
                 onCanvasFocused: { previewCanvasFocused = true },
+                onBackgroundSelected: {
+                    if editorStore.cameraSyncSelection != nil { playbackController.cancelCameraSyncAudition() }
+                    editorStore.claimTimelineKeyboardFocus()
+                    editorStore.groupSelection.removeAll()
+                    inspectorRoute.openMonitorBackground()
+                    if !currentPanels.hasInspector { toggleInspector() }
+                },
+                onKeyboardSelected: {
+                    // A second click can come from another settings page even
+                    // when the timeline selection itself hasn't changed.
+                    inspectorRoute.followSelection(from: nil, to: editorStore.selection, in: editorStore.previewProject)
+                    if !currentPanels.hasInspector { toggleInspector() }
+                },
                 onError: hostActions.reportError
             )
             .focusable(true)

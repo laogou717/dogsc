@@ -87,6 +87,20 @@ private struct TimelineIncomingClip: View {
     let width: CGFloat
     let height: CGFloat
     let fullWidth: CGFloat
+    // A long recording may expose only a few of the cached peaks. Fill
+    // between them so a zoomed-in drag still reads as an audio waveform.
+    private static func envelope(_ samples: ArraySlice<Double>, width: CGFloat) -> [Double] {
+        let values = Array(samples)
+        let columns = Int(min(2048, max(1, width / 4)))
+        guard columns > values.count, !values.isEmpty else { return values }
+        return (0..<columns).map { index in
+            let position = Double(index) / Double(columns - 1) * Double(values.count - 1)
+            let i = Int(position)
+            let next = values[min(i + 1, values.count - 1)]
+            return values[i] + (next - values[i]) * (position - Double(i))
+        }
+    }
+
     @State private var entered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -107,7 +121,8 @@ private struct TimelineIncomingClip: View {
             }
             if !item.waveform.isEmpty {
                 let visibleBars = Int(ceil(CGFloat(item.waveform.count) * min(1, width / max(1, fullWidth))))
-                WaveformBars(samples: Array(item.waveform.prefix(visibleBars))).opacity(0.7).padding(.vertical, 4)
+                WaveformBars(samples: Self.envelope(item.waveform.prefix(visibleBars), width: width))
+                    .opacity(0.7).padding(.vertical, 4)
             }
             if width >= 94 {
                 HStack(spacing: 5) {
@@ -140,10 +155,11 @@ struct TimelineLaneDropIndicator: View {
         GeometryReader { proxy in
             if let location = preview.location, location.lane == lane {
                 let height = max(1, min(36, proxy.size.height - 6))
-                if let item = preview.item, let seconds = item.duration {
+                if let item = preview.item?.limited(to: location.duration - location.time), let seconds = item.duration {
                     let available = max(1, viewport.upperBound - location.x)
-                    let full = max(1, seconds / max(0.001, location.duration) * location.width)
-                    TimelineIncomingClip(item: item, width: min(available, full), height: height, fullWidth: full)
+                    let scale = location.width / max(0.001, location.duration)
+                    let full = max(1, (preview.item?.duration ?? seconds) * scale)
+                    TimelineIncomingClip(item: item, width: min(available, max(1, seconds * scale)), height: height, fullWidth: full)
                         .offset(x: location.x, y: (proxy.size.height - height) / 2)
                 }
                 Capsule().fill(EditorTheme.accent).frame(width: 2).offset(x: location.x - 1)

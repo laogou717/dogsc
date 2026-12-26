@@ -1,7 +1,7 @@
 import RecorderCore
 import SwiftUI
 
-/// A flat insert can be moved and tinted but cannot display a background
+/// A flat insert can be moved and resized but cannot display a background
 /// or device frame. Use the same capabilities when selecting a neighbour
 /// while a detail page is open as when opening the canvas directly.
 struct EditorClipCanvasTools {
@@ -23,7 +23,7 @@ struct EditorClipCanvasTools {
         case .mockup, .background: hasFrame
         case .camera: hasCamera
         case .cursor: hasPointer
-        case .layout, .sound: true
+        case .layout, .sound, .screenEffects: true
         case .opening, .motion: false
         }
     }
@@ -32,26 +32,27 @@ struct EditorClipCanvasTools {
 /// Only tools with a dedicated editing surface push a page. The canvas
 /// itself and clip controls keep their own state when navigating back.
 enum EditorSettingsPage: String, CaseIterable, Identifiable {
-    case background, layout, mockup, cursor, camera, sound, opening, motion
+    case background, layout, mockup, cursor, camera, sound, opening, motion, screenEffects
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .background: "背景"
-        case .layout: "位置与大小"
-        case .mockup: "样机外框"
+        case .layout: "布局"
+        case .mockup: "样机"
         case .cursor: "光标"
         case .camera: "摄像头"
         case .sound: "声音"
         case .opening: "开场"
-        case .motion: "运镜参数"
+        case .motion: "运镜"
+        case .screenEffects: "画面效果"
         }
     }
 
     var tab: InspectorTab {
         switch self {
-        case .background, .layout, .mockup: .frame
+        case .background, .layout, .mockup, .screenEffects: .frame
         case .cursor: .cursor
         case .camera: .camera
         case .sound: .audio
@@ -72,8 +73,9 @@ enum EditorSettingsPage: String, CaseIterable, Identifiable {
     var icon: AppLineIcon.Kind {
         switch self {
         case .background: .layers
-        case .layout: .move
+        case .layout: .layout
         case .mockup: .display
+        case .screenEffects: .lens
         case .cursor: .cursor
         case .camera: .camera
         case .sound: .speaker
@@ -103,13 +105,13 @@ enum EditorInspectorStackLevel: Equatable {
     case overview, settings, object
 }
 
-/// A single press/return anchor for the background well, frame tools
-/// and detail rows. The title moves from the point the user actually hit.
+/// Anchor the navigation transition to the selected row's title.
 struct InspectorPageButton<Label: View>: View {
     let page: EditorSettingsPage
     let value: String
     let locations: InspectorRowLocations
     let open: (EditorSettingsPage) -> Void
+    var titleInset: CGFloat = 0
     @ViewBuilder var label: () -> Label
 
     var body: some View {
@@ -120,9 +122,9 @@ struct InspectorPageButton<Label: View>: View {
         } label: {
             label()
                 .contentShape(Rectangle())
-                .onGeometryChange(for: CGPoint.self) { proxy in
+                .onGeometryChange(for: CGPoint.self) { [titleInset] proxy in
                     let rect = proxy.frame(in: .named(InspectorRowLocations.space))
-                    return CGPoint(x: rect.minX, y: rect.midY)
+                    return CGPoint(x: rect.minX + titleInset, y: rect.midY)
                 } action: { point in
                     locations.centers[page] = point
                 }
@@ -131,6 +133,50 @@ struct InspectorPageButton<Label: View>: View {
         .accessibilityLabel(appLocalized(page.title))
         .accessibilityValue(value)
         .accessibilityIdentifier("editor.settings.\(page.rawValue)")
+    }
+}
+
+struct InspectorDetailRow: View {
+    let page: EditorSettingsPage
+    let value: String
+    let locations: InspectorRowLocations
+    let open: (EditorSettingsPage) -> Void
+    var body: some View {
+        InspectorPageButton(page: page, value: value, locations: locations, open: open, titleInset: 8 + 16 + 10) {
+            InspectorRowLabel(title: page.title, icon: page.icon, value: value)
+        }
+        .padding(.horizontal, -8)
+    }
+}
+
+private struct InspectorRowLabel: View {
+    let title: String
+    let icon: AppLineIcon.Kind
+    let value: String
+    var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            AppLineIcon(kind: icon, size: 16)
+            Text(appLocalized(title))
+                .font(.appUI(size: 13.5, weight: .medium))
+                .foregroundStyle(expanded ? EditorTheme.focus : EditorTheme.primaryText)
+                .lineLimit(1).layoutPriority(1)
+            Spacer(minLength: 8)
+            Text(value).font(.appUI(size: 12.5)).lineLimit(1)
+            AppLineIcon(kind: .chevron, size: 12)
+                .foregroundStyle(hovered || expanded ? EditorTheme.focus : EditorTheme.tertiaryText)
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+                .offset(x: hovered && !reduceMotion && !expanded ? 2 : 0)
+                .animation(reduceMotion ? nil : SpringMotion.snappy, value: hovered)
+        }
+        .foregroundStyle(EditorTheme.secondaryText)
+        .padding(.horizontal, 8)
+        .frame(minHeight: 34)
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
     }
 }
 
@@ -149,62 +195,30 @@ private struct InspectorRowPressStyle: ButtonStyle {
     }
 }
 
-/// Use the same paint as the background browser. An imported asset gets
-/// a type glyph so scrolling this panel never opens a movie or reads a file.
-struct CanvasBackgroundWell: View {
-    let source: BackgroundSource
-    let locations: InspectorRowLocations
-    let open: (EditorSettingsPage) -> Void
-
-    static func title(for source: BackgroundSource) -> String {
-        switch source {
-        case let .pattern(preset): appLocalized(preset.displayName)
-        case let .dynamicFlow(preset): appLocalized(preset.displayName)
-        case .projectImage, .systemImage: appLocalized("图片")
-        case .projectVideo, .systemVideo: appLocalized("动态壁纸")
+enum InspectorInlineSection: String, Hashable {
+    case layout, keyboard, sound, opening
+    var destination: EditorSettingsPage? {
+        switch self {
+        case .layout: .layout
+        case .sound: .sound
+        case .opening: .opening
+        case .keyboard: nil
         }
     }
-
-    private var name: String { Self.title(for: source) }
-
-    @ViewBuilder private var swatch: some View {
-        switch source {
-        case let .pattern(preset): PatternMiniatureView(preset: preset)
-        case let .dynamicFlow(preset): DynamicFlowMiniatureView(preset: preset).allowsHitTesting(false)
-        case .projectImage, .systemImage: AppLineIcon(kind: .image, size: 15)
-        case .projectVideo, .systemVideo: AppLineIcon(kind: .film, size: 15)
-        }
-    }
-
-    var body: some View {
-        InspectorPageButton(page: .background, value: name, locations: locations, open: open) {
-            HStack(spacing: 8) {
-                Text(appLocalized("背景")).foregroundStyle(EditorTheme.bodyText)
-                Spacer(minLength: 0)
-                HStack(spacing: 7) {
-                    swatch.frame(width: 16, height: 16).clipShape(Circle())
-                        .overlay { Circle().strokeBorder(EditorTheme.hairline, lineWidth: 0.5) }
-                    Text(name).lineLimit(1)
-                    AppLineIcon(kind: .chevron, size: 11).foregroundStyle(EditorTheme.secondaryText)
-                }
-                .padding(.horizontal, 9)
-                .frame(height: 28)
-                .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            }
-            .font(EditorTypography.controlLabel)
-            .foregroundStyle(EditorTheme.primaryText)
-            .padding(.horizontal, 6)
-            .frame(minHeight: 30)
-        }
-        .padding(.horizontal, -6)
-    }
+    var title: String { destination?.title ?? "按键" }
+    var icon: AppLineIcon.Kind { destination?.icon ?? .keyboard }
 }
 
-struct CanvasFrameTools: View {
+struct CanvasFrameTools<LayoutControls: View>: View {
     let canvas: CanvasStyle
     let showsFrame: Bool
     let locations: InspectorRowLocations
     let open: (EditorSettingsPage) -> Void
+
+    @Binding var request: EditorSettingsPage?
+    @Binding var expandedPanels: Set<InspectorInlineSection>
+    let resetPlacement: () -> Void
+    @ViewBuilder let layoutControls: () -> LayoutControls
 
     private var frameName: String {
         switch canvas.screenFrame {
@@ -217,158 +231,144 @@ struct CanvasFrameTools: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            tool(.layout, value: "\(Int((canvas.contentScale * 100).rounded()))%",
-                 active: canvas.contentScale != 1 || canvas.contentPosition != NormalizedPoint(x: 0.5, y: 0.5))
-            if showsFrame {
-                tool(.mockup, value: frameName, active: canvas.screenFrame != .none)
-            }
+        let radius = canvas.screenFrame == .none ? canvas.cornerRadius
+            : canvas.screenFrameContentCornerRadius ?? canvas.screenFrame.defaultContentCornerRadius
+        let layout = showsFrame
+            ? String(format: appLocalized("边距 %lld · 圆角 %lld"), Int64(canvas.padding.rounded()), Int64(radius.rounded()))
+            : "\(Int((canvas.contentScale * 100).rounded()))%"
+        InspectorInlineGroup(page: .layout, value: layout, request: $request,
+                             expandedPanels: $expandedPanels, resetPlacement: resetPlacement,
+                             placementIsDefault: canvas.contentScale == 1 && canvas.contentPosition == .init(x: 0.5, y: 0.5),
+                             controls: layoutControls)
+        if showsFrame {
+            InspectorDetailRow(page: .mockup, value: frameName, locations: locations, open: open)
         }
-    }
-
-    private func tool(_ page: EditorSettingsPage, value: String, active: Bool) -> some View {
-        InspectorPageButton(page: page, value: value, locations: locations, open: open) {
-            HStack(spacing: 4) {
-                AppLineIcon(kind: page.icon, size: 15)
-                Text(appLocalized(page.title))
-                    .font(EditorTypography.controlLabel)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.86)
-                Spacer(minLength: 0)
-                AppLineIcon(kind: .chevron, size: 11).foregroundStyle(EditorTheme.secondaryText)
-            }
-            .foregroundStyle(active ? EditorTheme.focus : EditorTheme.bodyText)
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, minHeight: 31)
-            .background(active ? EditorTheme.selectionWash : EditorTheme.controlWell,
-                        in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
-        }
-        .help(appLocalized(page.title) + " · " + value)
     }
 }
 
-/// Keep the controls anchored to the bottom, outside the canvas scroll view.
-/// Opening a drawer never pushes an inspector page or changes the selection.
-struct InspectorProgrammeLinks<Audio: View, Opening: View>: View {
+/// Whole-programme controls use the same row rhythm as the scene tools.
+/// Keep short adjustments inline, with the full opening editor a tap away.
+struct InspectorProgrammeLinks<Keyboard: View, Audio: View, Opening: View>: View {
     let audio: String?
     let opening: String
     @Binding var request: EditorSettingsPage?
+    @Binding var expandedPanels: Set<InspectorInlineSection>
+    let keyboard: String
+    let keyboardRevealID: UUID
+    let onToggleKeyboard: (Bool) -> Void
+    @ViewBuilder let keyboardRows: () -> Keyboard
     @ViewBuilder let audioRows: () -> Audio
     @ViewBuilder let openingRows: () -> Opening
-    @State private var localPanel: EditorSettingsPage?
-    private var expanded: EditorSettingsPage? {
-        request == .sound ? .sound : localPanel
-    }
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let expanded {
-                Group {
-                    if expanded == .sound, audio != nil {
-                        audioRows()
-                    } else if expanded == .opening {
-                        openingRows()
-                    }
-                }
-                .padding(.top, 10)
-                .padding(.bottom, 4)
-                .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 4)))
-            }
-            HStack(spacing: 10) {
-                ViewThatFits(in: .horizontal) {
-                    Text(appLocalized("全片")).fixedSize()
-                    Text(appLocalized("项目")).fixedSize()
-                }
-                .font(EditorTypography.caption)
+        VStack(alignment: .leading, spacing: 1) {
+            Text(appLocalized("全片"))
+                .font(.appUI(size: 12, weight: .medium))
                 .foregroundStyle(EditorTheme.secondaryText)
-                .frame(maxWidth: 48, alignment: .leading)
-                if let audio { link(.sound, value: audio) }
-                link(.opening, value: opening)
-            }
-            .padding(.vertical, 8)
-            .background(EditorTheme.panelSurface)
+                .padding(.bottom, 6)
+                .accessibilityAddTraits(.isHeader)
+            InspectorInlineGroup(page: .keyboard, value: keyboard, request: $request,
+                                 expandedPanels: $expandedPanels, onToggle: onToggleKeyboard, controls: keyboardRows)
+                .id(keyboardRevealID)
+            if let audio { link(.sound, value: audio, controls: audioRows) }
+            link(.opening, value: opening, controls: openingRows)
         }
-        .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
-        .background(EditorTheme.panelSurface)
-        .overlay(alignment: .top) { Rectangle().fill(EditorTheme.hairline).frame(height: 1) }
-        .clipped()
         .onChange(of: audio == nil) { _, missing in
-            if missing && localPanel == .sound { localPanel = nil }
+            if missing { expandedPanels.remove(.sound) }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(appLocalized("全片"))
     }
 
-    private func link(_ page: EditorSettingsPage, value: String) -> some View {
-        let active = expanded == page
-        return Button {
-            withAnimation(reduceMotion ? nil : SpringMotion.snappy) {
-                if request == .sound { request = nil }
-                localPanel = active ? nil : page
-            }
-        } label: {
-            HStack(spacing: 5) {
-                AppLineIcon(kind: page.icon, size: 15)
-                Text(appLocalized(page.title)).font(EditorTypography.controlLabel)
-                    .lineLimit(1).minimumScaleFactor(0.84).layoutPriority(1)
-                Spacer(minLength: 0)
-                ViewThatFits(in: .horizontal) {
-                    Text(value).font(EditorTypography.caption).fixedSize()
-                    Color.clear.frame(width: 0, height: 0)
-                }
-                .foregroundStyle(active ? EditorTheme.focus : EditorTheme.secondaryText)
-                AppLineIcon(kind: .chevronUp, size: 11)
-                    .rotationEffect(.degrees(active ? 180 : 0))
-                    .foregroundStyle(active ? EditorTheme.focus : EditorTheme.tertiaryText)
-            }
-            .foregroundStyle(active ? EditorTheme.focus : EditorTheme.bodyText)
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, minHeight: 32)
-            .background(active ? EditorTheme.selectionWash : EditorTheme.controlWell,
-                        in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.editorToolbarPress)
-        .accessibilityLabel(appLocalized(page.title))
-        .accessibilityValue(value)
-        .accessibilityAddTraits(active ? .isSelected : [])
-        .accessibilityIdentifier("editor.programme.\(page.rawValue)")
-        .help(appLocalized(active ? "收起" : "展开") + " · " + appLocalized(page.title) + " · " + value)
+    private func link(_ page: InspectorInlineSection, value: String, @ViewBuilder controls: @escaping () -> some View) -> some View {
+        InspectorInlineGroup(page: page, value: value, request: $request,
+                             expandedPanels: $expandedPanels, controls: controls)
     }
 }
 
-struct InspectorDetailRow: View {
-    let page: EditorSettingsPage
+/// Canvas and audio-track shortcuts can reveal a group without closing any
+/// of the controls the user already has open in this window.
+private struct InspectorInlineGroup<Controls: View>: View {
+    let page: InspectorInlineSection
     let value: String
-    let locations: InspectorRowLocations
-    let open: (EditorSettingsPage) -> Void
+    @Binding var request: EditorSettingsPage?
+    @Binding var expandedPanels: Set<InspectorInlineSection>
+    var resetPlacement: (() -> Void)? = nil
+    var placementIsDefault = false
+    var onToggle: ((Bool) -> Void)? = nil
+    @ViewBuilder let controls: () -> Controls
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        InspectorPageButton(page: page, value: value, locations: locations, open: open) {
-            HStack(spacing: 8) {
-                AppLineIcon(kind: page.icon, size: 16)
-                Text(appLocalized(page.title))
-                    .font(.appUI(size: 13, weight: .medium))
-                    .foregroundStyle(EditorTheme.primaryText)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                Spacer(minLength: 4)
-                Text(value).font(EditorTypography.controlLabel).lineLimit(1)
-                AppLineIcon(kind: .chevron, size: 12).foregroundStyle(EditorTheme.tertiaryText)
+        let active = (request != nil && request == page.destination) || expandedPanels.contains(page)
+        return VStack(spacing: 6) {
+            Button {
+                withAnimation(reduceMotion || active ? nil : SpringMotion.snappy) {
+                    if request != nil, request == page.destination { request = nil }
+                    if active { expandedPanels.remove(page) }
+                    else { expandedPanels.insert(page) }
+                }
+                onToggle?(!active)
+            } label: {
+                InspectorRowLabel(title: page.title, icon: page.icon, value: active && resetPlacement != nil ? "" : value, expanded: active)
             }
-            .foregroundStyle(EditorTheme.secondaryText)
-            .padding(.horizontal, 6)
-            .frame(minHeight: 34)
+            .buttonStyle(.editorToolbarPress)
+            .padding(.horizontal, -8)
+            .accessibilityLabel(appLocalized(page.title))
+            .accessibilityValue(value)
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityIdentifier(page == .layout ? "editor.settings.layout" : "editor.programme.\(page.rawValue)")
+            .help(appLocalized(active ? "收起" : "展开") + " · " + appLocalized(page.title) + " · " + value)
+            .overlay(alignment: .trailing) {
+                if active, let resetPlacement {
+                    Button(action: resetPlacement) {
+                        HStack(spacing: 4) {
+                            AppLineIcon(kind: .undo, size: 12)
+                            Text(appLocalized("恢复位置与大小")).font(.appUI(size: 12))
+                        }
+                        .padding(.horizontal, 6).frame(height: 26).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.editorToolbarPress)
+                    .foregroundStyle(placementIsDefault ? EditorTheme.bodyText : EditorTheme.focus)
+                    .disabled(placementIsDefault)
+                    .accessibilityIdentifier("editor.layout.resetPlacement")
+                    .padding(.trailing, 21)
+                }
+            }
+            if active {
+                controls()
+                    .padding(.bottom, 5)
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+            }
         }
-        .padding(.horizontal, -6)
+        .onChange(of: request, initial: true) { _, value in
+            if value != nil, value == page.destination { expandedPanels.insert(page) }
+        }
+        .appRevealWhenExpanded(active)
     }
 }
 
 extension EditorInspectorView {
+    var backgroundSummary: String {
+        switch screenAppearanceCanvas.backgroundSource {
+        case let .pattern(preset): appLocalized(preset.displayName)
+        case let .dynamicFlow(preset): appLocalized(preset.displayName)
+        case .projectImage, .systemImage: appLocalized("图片")
+        case .projectVideo, .systemVideo: appLocalized("动态壁纸")
+        }
+    }
+
+    var motionSummary: String {
+        let project = editorStore.previewProject
+        var parts: [String] = []
+        let zoom = project.zoomAnimations.count
+        let motion = project.timeline.screenMotionClips.count
+        if zoom > 0 { parts.append(String(format: appLocalized("缩放 %lld 处"), Int64(zoom))) }
+        if motion > 0 { parts.append(String(format: appLocalized("3D %lld 处"), Int64(motion))) }
+        return parts.isEmpty ? appLocalized("无") : parts.joined(separator: " · ")
+    }
+
     var cursorSummary: String {
         let cursor = editorStore.sceneEditingPreviewProject.cursorStyle
-        let name = cursorAssets.first(where: { $0.id == cursor.assetID })?.displayName ?? "系统"
+        let name = CursorAssetLibrary.resolvedAsset(for: cursor.assetID)?.displayName ?? "系统"
         return cursor.assetID == .hidden
             ? appLocalized("隐藏")
             : String(format: appLocalized("%@ · %@ 倍"), appLocalized(name), Self.number(cursor.size))
@@ -390,7 +390,8 @@ extension EditorInspectorView {
         if projectHasMicrophoneAudio {
             parts.append(audio.isMicrophoneMuted ? appLocalized("麦克风静音") : "\(Int((audio.microphoneVolume * 100).rounded()))%")
         }
-        return parts.joined(separator: " · ")
+        if audio.matchExportLoudness { parts.append("−16 LUFS") }
+        return parts.isEmpty ? appLocalized("音效与响度") : parts.joined(separator: " · ")
     }
 
     var openingSummary: String {

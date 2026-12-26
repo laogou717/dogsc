@@ -21,6 +21,7 @@ struct EditorMixerStrip: View {
     let icon: AppLineIcon.Kind
     let detail: String
     let volume: Binding<Double>
+    let resetValue: Double
     let isMuted: Binding<Bool>
     let commandScope: EditorInteractionCommandScope
     let accessibilityStem: String
@@ -36,6 +37,7 @@ struct EditorMixerStrip: View {
                 title: title,
                 value: volume,
                 range: 0...1,
+                resetValue: resetValue,
                 commandScope: commandScope,
                 format: .percent,
                 accessibilityTitle: String(format: appLocalized("%@音量"), appLocalized(title)),

@@ -89,6 +89,7 @@ public enum RecordingProjectImport {
         t.cameraMotionClips = splitTransitions(t.cameraMotionClips, timing: \.timing, id: \.id, at: time).map {
             var clip = $0; clip.groupID = splitGroup(clip.groupID, clipID: clip.id); return clip
         }
+        t.screenEffectClips = splitOverlays(t.screenEffectClips, timing: \.timing, id: \.id, at: time)
         t.mosaicClips = splitOverlays(t.mosaicClips, timing: \.timing, id: \.id, at: time)
         t.stickerClips = splitOverlays(t.stickerClips, timing: \.timing, id: \.id, at: time) { c, offset in
             if offset > 0 { c.enterDuration = 0 } else { c.exitDuration = 0 }

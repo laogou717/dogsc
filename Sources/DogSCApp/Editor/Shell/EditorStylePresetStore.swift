@@ -17,11 +17,12 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
     var formatVersion: Int?
     var sourceDimensions: CanvasDimensions?
     var audio: AudioStyle?
+    var showsKeyboardHints: Bool?
+    var keyboardHintStyle: KeyboardHintStyle?
     var opening: OpeningSequence?
     var backgroundAsset: ScenePresetBackgroundAsset?
 
-    var look: EditorSceneLook? { EditorSceneLook.find(id) }
-    var includesCrop: Bool { look == nil && (formatVersion ?? 1) >= 2 }
+    var includesCrop: Bool { (formatVersion ?? 1) >= 2 }
 
     init(
         id: UUID = UUID(),
@@ -38,8 +39,10 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
         motion.defaultZoomScale = project.motion.defaultZoomScale ?? zoomCreationScale
         cursor = project.cursorStyle
         audio = project.audio
+        showsKeyboardHints = project.timeline.showsKeyboardHints
+        keyboardHintStyle = project.timeline.keyboardHintStyle
         opening = project.openingSequence
-        formatVersion = 2
+        formatVersion = 4
         self.sourceDimensions = sourceDimensions
         switch canvas.backgroundSource {
         case .projectImage, .projectVideo: includesBackground = false
@@ -53,7 +56,6 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
         to baseline: RecorderProject,
         backgroundOverride: BackgroundSource? = nil
     ) -> RecorderProject {
-        if let look { return look.applying(to: baseline, cameraOnly: baseline.capture.source == .cameraOnly) }
         var result = baseline
         var appliedCanvas = canvas
         if !includesCrop { appliedCanvas.crop = baseline.canvas.crop }
@@ -72,6 +74,7 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
         }
         result.cursorStyle = cursor
         if let audio { result.audio = audio }
+        applyKeyboardSettings(to: &result.timeline)
         if let opening { result.openingSequence = opening }
         return result
     }
@@ -99,19 +102,12 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
         let unselectedSources = Set(clips.lazy.filter { $0.media == nil && !ids.contains($0.id) }.map(\.resolvedSourceID))
         let crop = canvas.crop.clamped()
         var updatedSources = Set<UUID>()
-        let composition = look
         let usesCrop = includesCrop
         let authored = clips.map { original -> RecordingSegment in
             guard ids.contains(original.id) else { return original }
             var clip = original
             let local = baseline.sceneProject(for: clip)
-            let applied: RecorderProject
-            if let composition {
-                let capture = baseline.source(clip.resolvedSourceID)?.capture ?? baseline.capture
-                applied = composition.applying(to: local, cameraOnly: clip.media == nil && capture.source == .cameraOnly)
-            } else {
-                applied = applying(to: local, backgroundOverride: backgroundOverride)
-            }
+            let applied = applying(to: local, backgroundOverride: backgroundOverride)
             clip.sceneStyle = SegmentSceneStyle(project: applied, presetID: id, presetName: name)
             clip.media?.usesFrameStyle = true
             guard usesCrop, clip.media?.imagePath == nil, clip.media?.motionPath == nil else { return clip }
@@ -128,7 +124,24 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
             return clip
         }
         result.timeline.sourceSequence = .edited(authored)
+        // Interaction sounds and key visibility belong to the programme.
+        // A partial look must not change other clips or the live mix. Even
+        // a full application keeps recorded events and their individual edits.
+        if ids.count == clips.count {
+            applyKeyboardSettings(to: &result.timeline)
+            if let audio, (formatVersion ?? 1) >= 3 {
+                result.audio.motionSounds = audio.motionSounds
+                result.audio.clickSounds = audio.clickSounds
+                result.audio.typingSounds = audio.typingSounds
+                result.audio.soundMix = audio.soundMix
+            }
+        }
         return result
+    }
+
+    private func applyKeyboardSettings(to timeline: inout ProjectTimeline) {
+        if let showsKeyboardHints { timeline.showsKeyboardHints = showsKeyboardHints }
+        if (formatVersion ?? 1) >= 4 { timeline.keyboardHintStyle = keyboardHintStyle }
     }
 
     func matchesConfiguration(of project: RecorderProject, zoomCreationScale: Double? = nil) -> Bool {
@@ -136,6 +149,8 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
         return canvas == current.canvas && camera == current.camera
             && motion == current.motion && cursor == current.cursor
             && audio == current.audio && opening == current.opening
+            && showsKeyboardHints == current.showsKeyboardHints
+            && (keyboardHintStyle ?? .init()) == (current.keyboardHintStyle ?? .init())
     }
 
     var hasAvailableBackground: Bool {
@@ -194,31 +209,35 @@ enum EditorStylePresetStore {
         defaultPresetID.flatMap { id in load().first { $0.id == id } }
     }
 
-    /// Never derive a new recording from the document that just closed.
+    /// The only cursor property carried across recordings is an explicit theme choice.
     static func newRecording(capture: CaptureConfiguration) -> RecorderProject {
         let selected = selectedPreset
         return newRecording(capture: capture, preset: selected, useCrop: usesDefaultCrop,
-                            desktop: selected?.hasAvailableBackground == true ? nil : SystemWallpaperLibrary.currentBackgroundSource())
+                            desktop: selected?.hasAvailableBackground == true ? nil : SystemWallpaperLibrary.currentBackgroundSource(),
+                            cursorTheme: AppPreferences.rememberedCursorTheme())
     }
 
     static func newRecording(capture: CaptureConfiguration, preset: EditorStylePreset?,
-                             useCrop: Bool, desktop: BackgroundSource?) -> RecorderProject {
+                             useCrop: Bool, desktop: BackgroundSource?, cursorTheme: CursorAssetID? = nil) -> RecorderProject {
         var fresh = RecorderProject(capture: capture, exportSettings: RecordingDefaults().exportSettings)
         if let desktop { fresh.canvas.backgroundSource = desktop }
-        guard let preset else { return fresh }
-        var result = preset.applying(to: fresh, backgroundOverride: preset.backgroundAsset?.availableSource)
-        if !useCrop { result.canvas.crop = .full }
-        return result
+        if let preset {
+            fresh = preset.applying(to: fresh, backgroundOverride: preset.backgroundAsset?.availableSource)
+            if !useCrop { fresh.canvas.crop = .full }
+        }
+        fresh.prepareRecordingCursor(theme: cursorTheme)
+        return fresh
     }
 }
 
 extension RecorderProject {
-    /// Capture still records pointer data for non-destructive framing.
-    /// Only the new project's cursor presentation changes. Opening a
-    /// saved project never consults the current recording preferences.
-    mutating func applyRecordingPointerPreference(_ value: Bool?) {
-        guard capture.source.capturesDesktop, let value else { return }
-        if !value { cursorStyle.assetID = .hidden }
-        else if cursorStyle.assetID == .hidden { cursorStyle.assetID = .automatic }
+    /// Only the initial desktop take uses these defaults. Explicitly applying
+    /// a preset in the editor and reopening a document use their authored sizes.
+    mutating func prepareRecordingCursor(theme: CursorAssetID?, visible: Bool? = nil) {
+        guard capture.source.capturesDesktop else { return }
+        let show = visible ?? cursorStyle.isVisible
+        cursorStyle.size = CursorStyle.recordingSize
+        if let theme { cursorStyle.assetID = theme }
+        cursorStyle.isVisible = show
     }
 }

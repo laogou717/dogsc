@@ -84,6 +84,12 @@ enum CaptureDeviceCatalog {
         deviceInfos(from: liveDevices(for: .camera))
     }
 
+    static func microphoneChoices() async -> [CaptureDeviceInfo] {
+        await withCheckedContinuation { continuation in
+            discoveryQueue.async { continuation.resume(returning: audioDevices()) }
+        }
+    }
+
     static func audioDevices() -> [CaptureDeviceInfo] {
         deviceInfos(from: liveDevices(for: .microphone))
     }

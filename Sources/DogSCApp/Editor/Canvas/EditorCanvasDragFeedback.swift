@@ -47,6 +47,7 @@ extension CanvasPreview {
         if let canvasPinchSelection { return canvasPinchSelection }
         if let zoomFocusDragOrigin { return .zoom(zoomFocusDragOrigin.id) }
         if let screenTiltOrigin { return .screenMotion(screenTiltOrigin.id) }
+        if let screenRotationOrigin { return .screenMotion(screenRotationOrigin.id) }
         if screenScaleOrigin != nil { return screenScaleScope?.selection }
         if screenDragOrigin != nil { return screenDragScope?.selection }
         if cameraSizeOrigin != nil { return cameraSizeScope?.selection }
@@ -135,6 +136,14 @@ extension CanvasPreview {
             let scope = EditorCanvasEditScope(selection: selection)
             guard let position = scope.position(in: preview),
                   let scale = scope.scale(in: preview) else { return nil }
+            if let origin = screenRotationOrigin,
+               let clip = preview.timeline.screenMotionClips.first(where: { $0.id == origin.id }) {
+                return CanvasManipulationReadout(
+                    systemImage: "rotate.right", title: "平面旋转",
+                    value: EditorSliderValueFormat.compact(clip.target.rotationZ, unit: "°", digits: 1),
+                    objectY: position.y
+                )
+            }
             if let screenTiltOrigin,
                let clip = preview.timeline.screenMotionClips.first(where: { $0.id == screenTiltOrigin.id }) {
                 return CanvasManipulationReadout(
@@ -300,6 +309,8 @@ extension CanvasPreview {
         canvasPinchOriginScale = nil
         zoomFocusDragOrigin = nil
         screenTiltOrigin = nil
+        screenRotationOrigin = nil
+        screenResizeAxis = nil
         cameraDragOrigin = nil
         cameraDragScope = nil
         cameraSizeOrigin = nil

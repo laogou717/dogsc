@@ -64,9 +64,24 @@ final class EditorExportPreparation {
     private var relocating: PreparedVideoCoverage?
     var displayedCoverage: PreparedVideoCoverage? { coverage ?? relocating }
     var fraction: Double { coverage?.fraction ?? 0 }
-    enum Pause { case interaction, preview, resources }
+    // Transient frames are for progress feedback only. Reset on writer
+    // cancellation, before exporting or when a section becomes reusable.
+    private(set) var renderingRange: Range<Int>?
+    var renderingFrames: Int { renderingRange?.count ?? 0 }
+    var displayedFraction: Double {
+        guard let value = displayedCoverage, value.total > 0 else { return 0 }
+        return min(1, Double(value.count + renderingFrames) / Double(value.total))
+    }
+    enum Pause { case interaction, preview, recording, memory, temperature, lowPower, battery, unknownPower }
+    var waitingForResources: Bool {
+        switch pause {
+        case nil, .interaction, .preview: false
+        default: true
+        }
+    }
     private(set) var pause: Pause?
     private(set) var running = false
+    private(set) var defersBeauty = false
     private(set) var unavailable = false
     private(set) var waitingForSpace = false
     private(set) var finishedPartially = false
@@ -90,10 +105,11 @@ final class EditorExportPreparation {
     func yieldToEditor() { activePacer?.yieldToInteraction() }
 
     func enter(_ id: EditorSessionID, revision: UInt64, media: EditorMediaSessionLifecycle, timing: UInt64,
-               package: URL? = nil, normalize: Bool = AppPreferences.isAudioLoudnessNormalizationEnabled) {
+               package: URL? = nil, normalize: Bool = AppPreferences.isAudioLoudnessNormalizationEnabled,
+               defersBeauty: Bool = false) {
         let next = Target(session: id, package: package, revision: revision, media: media, timing: timing,
                           normalize: normalize)
-        guard target != next else { return }
+        guard target != next || self.defersBeauty != defersBeauty else { return }
         let moving = target?.session == id && target?.package != package && target?.revision == revision
             && target?.media == media && target?.timing == timing && target?.normalize == normalize
         let previous = moving ? displayedCoverage : nil
@@ -105,7 +121,8 @@ final class EditorExportPreparation {
         }
         target = next
         coverage = nil
-        relocating = previous
+        self.defersBeauty = defersBeauty
+        relocating = defersBeauty ? nil : previous
         unavailable = false
         finishedPartially = false
     }
@@ -118,6 +135,7 @@ final class EditorExportPreparation {
         interrupt()
         cache = nil
         target = nil
+        defersBeauty = false
         finished = nil
         exportingTarget = nil
         coverage = nil
@@ -133,6 +151,7 @@ final class EditorExportPreparation {
         activePacer = nil
         worker?.cancel()
         worker = nil
+        renderingRange = nil
         running = false
         pause = nil
         waitingForSpace = false
@@ -142,7 +161,7 @@ final class EditorExportPreparation {
         interrupt()
         exportingTarget = target
         exporting = true
-        return cache
+        return defersBeauty ? nil : cache
     }
 
     func endExport(delivered: Bool, preparedCoverage: PreparedVideoCoverage? = nil) {
@@ -160,13 +179,13 @@ final class EditorExportPreparation {
         exporting = false
     }
 
-    var needsPreparation: Bool { target != nil && target != finished && !exporting }
+    var needsPreparation: Bool { !defersBeauty && target != nil && target != finished && !exporting }
 
     /// A read-only check, including when reopening an unedited project.
     /// The caller owns cancellation and can compare a draft without switching targets.
     func lookup(context: EditorSessionContext, store: EditorStore, media: EditorMediaSession,
                 settings: ExportSettings) async throws -> PreparedVideoCoverage? {
-        guard let requested = target, requested.session == context.id, requested.revision == store.exportRevision,
+        guard !defersBeauty, let requested = target, requested.session == context.id, requested.revision == store.exportRevision,
               requested.media == media.lifecycle, requested.timing == media.cameraTimingRevision,
               let prepared = media.prepared, prepared.request.packageURL == context.projectIdentity.packageURL,
               prepared.outputDuration >= 10, let cache else { return nil }
@@ -203,22 +222,36 @@ final class EditorExportPreparation {
         } catch { /* A stale or missing index cannot prevent normal preparation. */ }
     }
 
-    nonisolated static func canUseResources(thermal: ProcessInfo.ThermalState, lowPower: Bool,
-                                            onAC: Bool, recording: Bool) -> Bool {
-        onAC && !recording && !lowPower && thermal == .nominal
+    // Power and thermal checks are polled once per second. Memory pressure
+    // and recording priority must still revoke a permit on the very next tick.
+    nonisolated static func powerPause(thermal: ProcessInfo.ThermalState, lowPower: Bool, onAC: Bool?) -> Pause? {
+        if lowPower { return .lowPower }
+        if thermal != .nominal { return .temperature }
+        guard let onAC else { return .unknownPower }
+        return onAC ? nil : .battery
     }
 
-    private static var resourcesAvailable: Bool {
+    private static var powerPause: Pause? {
         let info = ProcessInfo.processInfo
-        guard let sources = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let power = IOPSGetProvidingPowerSourceType(sources)?.takeUnretainedValue() else { return false }
-        return canUseResources(thermal: info.thermalState, lowPower: info.isLowPowerModeEnabled,
-                               onAC: power as String == kIOPSACPowerValue,
-                               recording: WindowCoordinator.captureNeedsPriority)
+        let source = IOPSCopyPowerSourcesInfo()?.takeRetainedValue()
+        let power = source.flatMap { IOPSGetProvidingPowerSourceType($0)?.takeUnretainedValue() }
+        return powerPause(thermal: info.thermalState, lowPower: info.isLowPowerModeEnabled,
+                          onAC: power.map { $0 as String == kIOPSACPowerValue })
+    }
+
+    nonisolated static func resourcePause(power: Pause?, recording: Bool, memoryPressure: Bool) -> Pause? {
+        if recording { return .recording }
+        if memoryPressure { return .memory }
+        return power
+    }
+
+    private static func currentResourcePause(power: Pause?) -> Pause? {
+        resourcePause(power: power, recording: WindowCoordinator.captureNeedsPriority,
+                      memoryPressure: PreparationMemoryPressure.shared.active)
     }
 
     static var canUseSecondEncoder: Bool {
-        resourcesAvailable && !PreparationMemoryPressure.shared.active
+        currentResourcePause(power: powerPause) == nil
     }
 
     func prepare(context: EditorSessionContext, store: EditorStore, media: EditorMediaSession,
@@ -247,7 +280,7 @@ final class EditorExportPreparation {
         }
         let monitor = Task { @MainActor in
             var powerCheck = 0.0
-            var available = false
+            var power: Pause?
             var blockedSince: Double?
             while !Task.isCancelled, activePacer === pacer {
                 let now = CACurrentMediaTime()
@@ -258,22 +291,22 @@ final class EditorExportPreparation {
                     playback.playbackPreparation = pass
                 }
                 if now >= powerCheck {
-                    available = Self.resourcesAvailable
+                    power = Self.powerPause
                     powerCheck = now + 1
                 }
-                let unsafe = !available || WindowCoordinator.captureNeedsPriority || PreparationMemoryPressure.shared.active
+                let resource = Self.currentResourcePause(power: power)
                 let busy = playback.scrubIsActive || playback.primarySeekIsPending ||
                     hover != playback.hoverPreviewTime || store.interaction != nil ||
                     (NSApp.isActive && NSEvent.pressedMouseButtons != 0)
                 hover = playback.hoverPreviewTime
-                pacer.pulse(playing: playback.isPlaying, busy: unsafe || busy, at: now)
+                pacer.pulse(playing: playback.isPlaying, busy: resource != nil || busy, at: now)
                 let paused = pacer.budget(at: now) == .paused
                 let waiting = paused || pacer.waitingForSection
-                let reason: Pause? = !waiting ? nil : unsafe ? .resources : playback.isPlaying ? .preview : .interaction
+                let reason: Pause? = waiting ? resource ?? (playback.isPlaying ? .preview : .interaction) : nil
                 if pause != reason { pause = reason }
                 if worker == nil || !paused {
                     blockedSince = nil
-                } else if unsafe || (playback.isPlaying && pacer.requiresIdle) ||
+                } else if resource != nil || (playback.isPlaying && pacer.requiresIdle) ||
                             pacer.review?.load.yielded == true || now - (blockedSince ?? now) >= 3 {
                     // A short interaction can resume the same writer. On a
                     // long pause release decoders, WebKit and hardware buffers.
@@ -315,10 +348,17 @@ final class EditorExportPreparation {
                 // The first access rasterizes the full vector cursor set.
                 // Keep that work off the editor's event loop.
                 try await ExportRenderInputs.prepare(request: input.make(), cursors: VideoExporter.cursorSources(), cache: cache,
-                    pacer: pacer, playhead: playhead, onCoverage: { [weak self] value in
-                    guard let self, self.jobID == current else { return }
-                    self.coverage = value
-                })
+                    pacer: pacer, playhead: playhead,
+                    onCoverage: { [weak self] value in
+                        guard let self, self.jobID == current else { return }
+                        self.renderingRange = nil
+                        self.coverage = value
+                    }, onRendering: { [weak self] saved, rendered in
+                        // A queued callback may have outlived its writer or part.
+                        guard let self, self.jobID == current, self.coverage?.count == saved,
+                              rendered.count > self.renderingFrames else { return }
+                        self.renderingRange = rendered
+                    })
             }
             worker = task
             // Keep disk I/O off the UI heartbeat and frame submission paths.
@@ -335,6 +375,7 @@ final class EditorExportPreparation {
             guard jobID == current else { return }
             jobID = nil
             worker = nil
+            renderingRange = nil
             running = false
             if let needed {
                 // Keep the existing coverage. A full disk should neither
@@ -448,8 +489,10 @@ struct EditorExportPreparationHost: View {
                 guard !Task.isCancelled else { return }
                 guard enabled else { preparation.reset(); return }
                 preparation.enter(context.id, revision: trigger.revision, media: trigger.media, timing: trigger.timing,
-                                  package: trigger.package, normalize: trigger.normalize)
-                guard !trigger.busy, case .ready = trigger.media else { return }
+                                  package: trigger.package, normalize: trigger.normalize,
+                                  defersBeauty: PreparedVideoPlan.requiresContinuousBeauty(
+                                    project: store.project, camera: mediaSession.mediaPlan?.camera))
+                guard !trigger.busy, !preparation.defersBeauty, case .ready = trigger.media else { return }
                 let profile = store.project.exportSettings
                 if !trigger.armed || preferences.isPresented || profile != lastProfile || lastPackage != trigger.package {
                     if lastPackage == nil || lastPackage == trigger.package {

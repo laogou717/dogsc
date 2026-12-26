@@ -6,6 +6,7 @@ extension EditorInspectorView {
         VStack(spacing: 8) {
             if editorStore.previewProject.canvas.backgroundSource.usesWallpaperMedia {
                 sliderRow("背景模糊", value: canvasBinding(\.backgroundBlur, actionName: "调整背景模糊"),
+                          resetValue: CanvasStyle().backgroundBlur,
                           range: 0...80, format: .points)
             }
         }

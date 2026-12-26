@@ -48,14 +48,84 @@ final class HTMLMotionPreviewBuffer {
     nonisolated static let frameRate = Double(PreviewAnimationCadence.framesPerSecond)
 
     private typealias Content = MotionReplayCache.Content
-    private let cache: MotionReplayCache
+    private var cache: MotionReplayCache
     private var surfaces = MotionPreviewSurfaces()
     private var reference: HTMLMotionReference?
     private var referenceFrame = 0
 
     init(cache: MotionReplayCache) { self.cache = cache }
 
-    private var renderers = [PreviewWebSurface(), PreviewWebSurface()]
+    // Only an actual drag may prime one short opening. Hovering and
+    // library redraws do not start or retain another preview.
+    private(set) static var lifted: HTMLMotionPreviewBuffer?
+
+    static func prepareDrag(path: String, start: TimeInterval, aspect: CGSize) {
+        lifted?.reset()
+        lifted = nil
+        guard start.isFinite, start >= 0, aspect.width.isFinite, aspect.height.isFinite,
+              aspect.width > 0, aspect.height > 0, HTMLMotion.isHTMLMotion(path),
+              PreviewMotionBudget.canPrefetch(thermalState: ProcessInfo.processInfo.thermalState,
+                                              lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled),
+              let html = try? String(contentsOfFile: path, encoding: .utf8),
+              let end = HTMLMotion.declaredDuration(in: html), end > start,
+              let run = PreviewMotionRun(end: min(end, start + 0.4), playing: true) else { return }
+        let size = HTMLMotionRenderer.viewport(for: aspect)
+        guard size.width * size.height <= 3_000_000 else { return }
+        let buffer = HTMLMotionPreviewBuffer(cache: MotionReplayCache(limit: 160 * 1_024 * 1_024))
+        // Large embedded photographs can take several display ticks to
+        // decode. Overlap first paints during the drag, then switch to the
+        // observed demand. Never predict the cost from the file on playback.
+        if html.utf8.count >= 256 * 1_024, html.contains("data:image/") {
+            buffer.initialPages = min(PreviewMotionPace.workerLimit, 6)
+        }
+        lifted = buffer
+        _ = buffer.image(path: path, properties: [:], edits: [:], time: start, size: size,
+                         memoryBudget: 64 * 1_024 * 1_024, run: run, didChange: {})
+        Task { [weak buffer] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let buffer, lifted === buffer else { return }
+            lifted = nil
+            buffer.reset()
+        }
+    }
+
+    static func forPreview(path: String, cache: MotionReplayCache) -> HTMLMotionPreviewBuffer {
+        guard let buffer = lifted, buffer.content?.path == path else { return .init(cache: cache) }
+        lifted = nil
+        // Keep the prepared pixels, but use the receiving engine's shared
+        // allowance. image() rechecks file revision, size, edits and time.
+        buffer.releaseStream()
+        buffer.initialPages = 2
+        buffer.cache = cache
+        buffer.revisionCheckedAt = -.infinity
+        buffer.run = nil
+        return buffer
+    }
+
+    // The extra surfaces have no WebKit view until a slow clip actually
+    // needs one. All surfaces are independent; a seek never races a capture.
+    private var renderers = (0..<PreviewMotionPace.workerLimit).map { _ in PreviewWebSurface() }
+    private var warmedWorkers = Set<Int>()
+    private var pace = PreviewMotionPace()
+    private var run: PreviewMotionRun?
+    private var advancing = false
+    private var extraFrames = 0
+    private var releaseDelay: Task<Void, Never>?
+    // At most one recently ended clip keeps its helper pages for a quick
+    // replay. No uncompressed frames or outstanding seeks are parked.
+    private static weak var parked: HTMLMotionPreviewBuffer?
+    private var startFrame = 0
+    private var leadFrames = 0
+    private var initialPages = 2
+    private var workerCount: Int {
+        guard extraFrames > 0 else { return initialPages }
+        // At a cut, the previous scene's average says little about the
+        // first few frames. Refill the lead before reducing concurrency.
+        if frames[wanted + frameLimit / 2] == nil {
+            return min(PreviewMotionPace.workerLimit, pace.workers + 1)
+        }
+        return pace.workers
+    }
     private var tasks: [Int: Task<Void, Never>] = [:]
     private var inFlight = Set<Int>()
     private var content: Content?
@@ -85,17 +155,26 @@ final class HTMLMotionPreviewBuffer {
     var failedFrameIndices: Set<Int> { failedFrames }
     var sourceIsMissing: Bool { modified == .distantPast }
 
+    deinit { cache.releaseStream(ObjectIdentifier(self)) }
 
     func reset(keepingPages: Bool = false) {
         cancelRequests()
-        // A returning scrub needs only one initialized WebKit page.
-        for index in renderers.indices.dropFirst(keepingPages ? 1 : 0) {
-            let retired = renderers[index]
-            renderers[index] = PreviewWebSurface()
-            Task { @MainActor in retired.close() }
+        releaseStream()
+        if keepingPages, releaseDelay != nil {
+            if let previous = Self.parked, previous !== self { previous.endParking() }
+            Self.parked = self
+        } else {
+            if Self.parked === self { Self.parked = nil }
+            releaseDelay?.cancel()
+            releaseDelay = nil
+            retireWorkers(keeping: keepingPages ? 1 : 0)
+            pace = PreviewMotionPace()
+            warmedWorkers.removeAll()
+            content = nil
         }
         onFramesChanged = nil
-        content = nil
+        run = nil
+        startFrame = Int.max
         surfaces = MotionPreviewSurfaces()
         frames.removeAll()
         lastImage = nil
@@ -105,6 +184,40 @@ final class HTMLMotionPreviewBuffer {
         revisionCheckedAt = -.infinity
     }
 
+    private func endParking() {
+        Self.parked = nil
+        releaseDelay?.cancel()
+        releaseDelay = nil
+        retireWorkers(keeping: 1)
+    }
+
+    private func retireWorkers(keeping count: Int) {
+        for index in renderers.indices.dropFirst(count) {
+            let retired = renderers[index]
+            renderers[index] = PreviewWebSurface()
+            warmedWorkers.remove(index)
+            Task { @MainActor in retired.close() }
+        }
+    }
+
+    private func releaseStream() {
+        guard extraFrames > 0 else { return }
+        cache.releaseStream(ObjectIdentifier(self))
+        extraFrames = 0
+        leadFrames = 0
+        // Let CoreVideo release surplus buffers, even if this clip stays
+        // visible in a single-frame edit for the rest of the session.
+        surfaces = MotionPreviewSurfaces()
+        // A drag can publish many revisions. Avoid repeatedly navigating
+        // the same page on mouse-up, but retire it if the load stays low.
+        releaseDelay = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, let self, self.extraFrames == 0 else { return }
+            if Self.parked === self { self.endParking(); return }
+            self.retireWorkers(keeping: 2)
+            self.releaseDelay = nil
+        }
+    }
 
     private func cancelRequests() {
         scheduleIdle(nil)
@@ -118,8 +231,9 @@ final class HTMLMotionPreviewBuffer {
 
     func image(path: String, properties: [String: AnimationPropertyValue],
                edits: [String: MotionElementEdit], time: Double, size: CGSize,
-               memoryBudget: Int, prewarming: Bool = false, idleEnd: TimeInterval? = nil,
+               memoryBudget: Int, prewarming: Bool = false, run: PreviewMotionRun? = nil,
                didChange: @escaping () -> Void) -> CIImage? {
+        if Self.parked === self { Self.parked = nil }
         let now = ProcessInfo.processInfo.systemUptime
         if content?.path != path || now - revisionCheckedAt > 0.5 {
             modified = (try? URL(fileURLWithPath: path).resourceValues(
@@ -128,9 +242,18 @@ final class HTMLMotionPreviewBuffer {
         }
         let next = Content(path: path, properties: properties, edits: edits,
                            size: size, modified: modified)
+        let frame = Int((max(time, 0) * Self.frameRate + 1e-6).rounded(.down))
         if content != next {
             let previous = content?.path == path ? lastImage : nil
             cancelRequests()
+            releaseStream()
+            // A moved label changes every pixel-cache key, but the same
+            // WebKit pages are still loaded and their measured cost is useful.
+            if content?.path != path || content?.modified != modified || content?.size != size {
+                pace = PreviewMotionPace()
+                warmedWorkers.removeAll()
+            }
+            startFrame = frame
             frames.removeAll()
             failedFrames.removeAll()
             content = next
@@ -138,20 +261,25 @@ final class HTMLMotionPreviewBuffer {
             lastImage = previous
             lastImageFrame = nil
         }
+        // Only drop overdue requests during continuous forward playback.
+        // A fresh seek, pause or edit must request the actual target first.
+        advancing = run?.playing == true && !prewarming && self.run?.playing == true
+            && !self.prewarming && frame > wanted && frame - wanted < frameLimit && frame > startFrame
         self.prewarming = prewarming
+        self.run = run
         self.didChange = didChange
         // Integer IDs avoid rounding misses between adjacent cached frames.
-        wanted = Int((max(time, 0) * Self.frameRate + 1e-6).rounded(.down))
+        wanted = frame
+        startFrame = min(startFrame, wanted)
         guard !sourceIsMissing else { return nil }
         budget = memoryBudget
         updateFrameLimit(size: size)
         trim()
-        if let idleEnd, idleEnd.isFinite, idleEnd > time, frameLimit > 1 || prewarming {
-            // At most 1.5 s of the selected animation, or 0.2 s at an
-            // upcoming cut. These share the replay cache's byte limit.
+        if let run, (!run.playing || prewarming), run.endFrame > wanted, frameLimit > 1 || prewarming {
+            // Small pages use the compressed tail. Expensive pages fill a
+            // rolling window of ready surfaces after the playhead settles.
             let limit = prewarming ? 12 : 90
-            let end = min(Double(wanted + limit), idleEnd * Self.frameRate)
-            scheduleIdle(wanted..<max(wanted, Int(ceil(end - 1e-6))))
+            scheduleIdle(wanted..<min(wanted + limit, run.endFrame))
         } else {
             scheduleIdle(nil)
         }
@@ -166,20 +294,40 @@ final class HTMLMotionPreviewBuffer {
         return lastImage?.image
     }
 
-    // A full-screen canvas may have far fewer source pixels than the output.
-    // Spend only this layer's allowance. Keep single-frame seeks and prewarm
-    // single-frame, and shrink the window if the page starts drawing DOM.
+    // A full-screen canvas may have fewer source pixels than the output.
+    // Bound the live window by its own allowance, and charge every extra
+    // surface to the shared replay budget at the larger of the two sizes.
     private func updateFrameLimit(size: CGSize) {
         let outputBytes = max(1, Int((size.width * size.height * 4).rounded(.up)))
         let cost = largestRaster > 0 ? largestRaster : outputBytes
-        // Prewarm, pointer and covered samples request exactly one output.
-        // A smaller measured allocation can still fit multiple native frames.
-        frameLimit = prewarming || budget == outputBytes ? 1 : max(1, min(12, budget / cost))
+        let ordinary = prewarming || budget == outputBytes ? 1 : max(1, min(12, budget / cost))
+        let bytes = max(outputBytes, cost)
+        if let run, pace.needsExtendedBuffer,
+           (ordinary > 1 || prewarming), bytes <= cache.maximumFrameBytes {
+            let count = min(pace.capacity - ordinary, max(0, run.endFrame - startFrame - ordinary))
+            let granted = cache.reserveStream(ObjectIdentifier(self), frames: count, frameBytes: bytes)
+            if granted > 0 {
+                releaseDelay?.cancel()
+                releaseDelay = nil
+                if granted != extraFrames {
+                    surfaces = MotionPreviewSurfaces(frameLimit: ordinary + granted)
+                }
+                extraFrames = granted
+            } else { releaseStream() }
+        } else {
+            releaseStream()
+        }
+        // Keep a short prefix for an immediate replay. The rest follows the
+        // clock and is filled even while the earlier frames are being read.
+        leadFrames = pace.overBudget ? 0 : extraFrames / 2
+        let pinned = min(leadFrames, max(0, wanted - startFrame - 1))
+        frameLimit = ordinary + extraFrames - pinned
     }
 
     private func trim() {
         let range = frameRange
-        frames = frames.filter { range.contains($0.key) }
+        let lead = startFrame..<(startFrame + leadFrames)
+        frames = frames.filter { range.contains($0.key) || lead.contains($0.key) }
         failedFrames = failedFrames.filter { range.contains($0) }
     }
 
@@ -187,7 +335,9 @@ final class HTMLMotionPreviewBuffer {
         // lastImage already bridges late frames. With two slots the second
         // must contain the next frame, never just a duplicate of the past.
         let previous = frameLimit >= 4 && wanted > 0 ? 1 : 0
-        return (wanted - previous)...(wanted + frameLimit - previous - 1)
+        let last = wanted + frameLimit - previous - 1
+        let stop = run.map { max(wanted, $0.endFrame - 1) } ?? last
+        return (wanted - previous)...min(last, stop)
     }
 
     private func shouldPresent(_ frame: Int) -> Bool {
@@ -218,19 +368,24 @@ final class HTMLMotionPreviewBuffer {
     fileprivate var requestPriority: HTMLPreviewScheduler.Priority? {
         guard let frame = nextRequest else { return nil }
         if frame > frameRange.upperBound { return .idle }
+        if !prewarming && frame == wanted { return .visible }
+        if extraFrames > 0 || initialPages > 2 { return .stream }
         if prewarming { return .prewarm }
-        return frame == wanted ? .visible : .next
+        return .next
     }
 
     private var nextRequest: Int? {
-        guard content != nil, !sourceIsMissing, tasks.count < min(frameLimit, renderers.count) else { return nil }
-        if let frame = (wanted...frameRange.upperBound).first(where: {
+        guard content != nil, !sourceIsMissing, tasks.count < min(frameLimit, workerCount) else { return nil }
+        let last = frameRange.upperBound
+        let offset = advancing && extraFrames > 0
+            ? pace.deliveryOffset(rate: run?.rate ?? 1, window: frameLimit) : 0
+        if let frame = (min(wanted + offset, last)...last).first(where: {
             frames[$0] == nil && !inFlight.contains($0) && !failedFrames.contains($0)
         }) { return frame }
         // Idle work must yield independent replay images. Don't repeatedly
         // capture 5K pages that cannot enter the cache, even if playback
         // itself is using small replacement rectangles.
-        guard tasks.isEmpty, failedFrames.isEmpty, frameLimit > 1 || prewarming,
+        guard extraFrames == 0, tasks.isEmpty, failedFrames.isEmpty, frameLimit > 1 || prewarming,
               largestRaster <= cache.maximumFrameBytes,
               let idleNext, let range = idleRange, range.contains(idleNext) else { return nil }
         return idleNext
@@ -291,15 +446,26 @@ final class HTMLMotionPreviewBuffer {
     }
 
     fileprivate func startRequest(completion: @escaping @MotionPreparationActor () -> Void) {
-        guard let content, let frame = nextRequest,
+        guard let content, let next = nextRequest,
               let available = renderers.indices.first(where: { tasks[$0] == nil }) else {
             completion()
             return
         }
         // Prewarm's first snapshot initialized page zero. Use the second
         // page for its compressed tail so a cut never has to start both.
-        let idle = frame > frameRange.upperBound
-        let worker = prewarming && idle ? renderers.count - 1 : available
+        let idle = next > frameRange.upperBound
+        let worker = prewarming && idle ? 1 : available
+        // First navigation can take longer than a dozen ordinary paints.
+        // Give new helpers the far end of the window, leaving imminent
+        // frames to the loaded pages. Never defer the actual seek target.
+        let frame: Int
+        if extraFrames > 0, next > wanted, worker >= 2, !warmedWorkers.contains(worker) {
+            frame = (next...frameRange.upperBound).last(where: {
+                frames[$0] == nil && !inFlight.contains($0) && !failedFrames.contains($0)
+            }) ?? next
+        } else {
+            frame = next
+        }
         let token = generation
         inFlight.insert(frame)
         let renderer = renderers[worker]
@@ -311,9 +477,12 @@ final class HTMLMotionPreviewBuffer {
                 defer { completion() }
                 if !Task.isCancelled, self?.idleRange == range,
                    cache.lookup(content, frame: frame) == nil {
+                    let started = CACurrentMediaTime()
                     let picture = await renderer.snapshot(content, frame: frame)
                     if !Task.isCancelled, self?.idleRange == range {
                         if let bitmap = picture?.bitmap {
+                            self?.observe(worker: worker, milliseconds: (CACurrentMediaTime() - started) * 1000,
+                                          size: content.size)
                             if bitmap.bytesPerRow * bitmap.height > cache.maximumFrameBytes {
                                 self?.idleNext = nil
                             } else {
@@ -332,7 +501,10 @@ final class HTMLMotionPreviewBuffer {
             return
         }
         let surfaces = self.surfaces
-        let mayWrite = frameLimit > 1 || prewarming
+        // Only the opening needs to survive parking across the cut.
+        // Encoding the full stream would evict unrelated seeks.
+        let mayWrite = (extraFrames == 0 || frame < startFrame + leadFrames)
+            && (frameLimit > 1 || prewarming)
         let reference = self.reference
         let refresh = abs(frame - referenceFrame) >= Int(Self.frameRate / 4)
         tasks[worker] = Task { @MotionPreparationActor [weak self] in
@@ -346,6 +518,9 @@ final class HTMLMotionPreviewBuffer {
             self.inFlight.remove(frame)
             var changed = false
             if let (image, updated) = result {
+                if !image.replay {
+                    self.observe(worker: worker, milliseconds: image.preparationMS, size: content.size)
+                }
                 if let updated {
                     self.reference = updated
                     self.referenceFrame = frame
@@ -372,6 +547,15 @@ final class HTMLMotionPreviewBuffer {
             HTMLPreviewScheduler.shared.request(self)
         }
     }
+
+    private func observe(worker: Int, milliseconds: Double, size: CGSize) {
+        // Ignore the first navigation on each page. A slow font load on an
+        // otherwise lightweight title must not fan out into more web views.
+        guard warmedWorkers.insert(worker).inserted == false else { return }
+        let previous = pace.capacity
+        pace.record(milliseconds)
+        if pace.capacity != previous { updateFrameLimit(size: size) }
+    }
 }
 
 /// One entry per preview buffer. Pick the frame only when admitted so a
@@ -379,7 +563,7 @@ final class HTMLMotionPreviewBuffer {
 @MotionPreparationActor
 private final class HTMLPreviewScheduler {
     enum Priority: Int {
-        case visible, next, prewarm, idle
+        case visible, next, stream, prewarm, idle
         var usesWarmSlot: Bool { self == .prewarm || self == .idle }
     }
     static let shared = HTMLPreviewScheduler()
@@ -400,12 +584,13 @@ private final class HTMLPreviewScheduler {
     }
 
     private func drain() {
-        while running < 4 {
+        // Leave a slot for a new visible request during a seek or edit.
+        while running < max(4, PreviewMotionPace.workerLimit + 1) {
             waiting.removeAll { $0.requestPriority == nil }
             var best: (index: Int, priority: Priority)?
             for (index, buffer) in waiting.enumerated() {
                 guard let priority = buffer.requestPriority,
-                      priority == .visible || speculative < 2,
+                      priority == .visible || speculative < (priority == .stream ? PreviewMotionPace.workerLimit : 2),
                       !priority.usesWarmSlot || warming == 0 else { continue }
                 if priority.rawValue < (best?.priority.rawValue ?? Int.max) { best = (index, priority) }
                 if priority == .visible { break }

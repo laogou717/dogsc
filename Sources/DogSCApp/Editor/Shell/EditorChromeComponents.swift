@@ -25,17 +25,15 @@ struct EditorLiveAudioMixState: Equatable {
         audio = project.audio
         primarySegmentAudioOverrides = project.timeline.primarySegmentAudioOverrides
         externalClips = project.timeline.programAudioClips(audio: project.audio)
-        speech = project.timeline.audioClips.contains(where: \.ducksUnderSpeech)
-            ? project.timeline.subtitleCues.map(\.timing)
-            : []
+        speech = project.timeline.speechForDucking
     }
 }
 
 enum EditorInspectorRouting {
     static func tab(for selection: EditorSelection?) -> InspectorTab {
         switch selection {
-        case .canvas, .screen, .crop,
-             .mosaic, .sticker, .animation, .subtitle, .videoClip, nil: return .frame
+        case .canvas, .screen, .keyboard, .crop,
+             .screenEffect, .mosaic, .sticker, .animation, .subtitle, .videoClip, nil: return .frame
         case .audioClip: return .audio
         case .primarySegment: return .frame
         case .zoomTrack, .zoom, .screenMotionTrack, .screenMotion: return .zoom

@@ -139,11 +139,7 @@ final class TimelineInteractionView: NSView {
         let body = CALayer()
         let picture = CALayer()
         let rim = CALayer()
-        let grip = CALayer()
-        let handle = CALayer()
-        let notch = CALayer()
         let chip = CATextLayer.timelineReadout()
-        var subtitle: CATextLayer?
         var cropOffset: CGFloat = 0
         var destination: CGPoint?
 
@@ -154,9 +150,6 @@ final class TimelineInteractionView: NSView {
             root.addSublayer(body)
             body.addSublayer(picture)
             body.addSublayer(rim)
-            root.addSublayer(grip)
-            root.addSublayer(handle)
-            handle.addSublayer(notch)
             root.addSublayer(chip)
         }
     }
@@ -182,21 +175,12 @@ final class TimelineInteractionView: NSView {
         let item = Feedback(id: id)
         item.root.frame = bounds
         let accent = color(EditorTheme.accent)
-        let inverse = color(EditorTheme.onAccentFill)
         item.band.backgroundColor = color(EditorTheme.focus)
         item.band.cornerRadius = 1.25
         item.rim.borderColor = accent
         item.rim.borderWidth = TimelineTrimGrip.rim
         item.rim.cornerCurve = .continuous
         item.rim.cornerRadius = EditorTimelineClipGeometry.corner
-        item.grip.backgroundColor = accent
-        item.grip.cornerRadius = TimelineTrimGrip.rim / 2
-        item.handle.cornerRadius = TimelineTrimGrip.outsideWidth / 2
-        item.handle.backgroundColor = accent
-        item.handle.borderColor = inverse
-        item.handle.borderWidth = TimelineTrimGrip.border
-        item.notch.cornerRadius = TimelineTrimGrip.lineWidth / 2
-        item.notch.backgroundColor = inverse
         item.chip.backgroundColor = NSColor(white: 0.15, alpha: 1).cgColor
         item.chip.foregroundColor = NSColor.white.cgColor
         item.chip.alignmentMode = .center
@@ -328,88 +312,40 @@ final class TimelineInteractionView: NSView {
         return true
     }
 
-    // A shrinking subtitle needs one legible line anchored to its surviving
-    // span. Reuse the typeset text and change only the clipping width.
-    private func resizeSubtitle(_ item: Feedback, text: String, visible: CGRect, leading: Bool) {
-        let title: CATextLayer
-        if let current = item.subtitle {
-            title = current
-        } else {
-            title = CATextLayer.timelineReadout()
-            title.contentsScale = item.chip.contentsScale
-            title.truncationMode = .end
-            title.foregroundColor = color(EditorTheme.onAccentFill)
-            title.font = AppTypography.mediumLabel(size: 12)
-            title.fontSize = 12
-            title.string = text
-            item.picture.addSublayer(title)
-            item.picture.backgroundColor = color(EditorTimelineHue.subtitle.clipFill(.editing))
-            item.picture.cornerRadius = 6
-            item.picture.masksToBounds = true
-            item.subtitle = title
-        }
-        item.picture.frame = visible
-        let space: CGFloat = visible.width >= TimelineTrimGrip.minimumInsideWidth ? 10 : 0
-        let margin: CGFloat = visible.width >= 36 ? 7 : 2
-        title.frame = CGRect(x: margin + (leading ? space : 0), y: (visible.height - 16) / 2,
-                            width: max(0, visible.width - margin * 2 - space), height: 24)
-        title.isHidden = visible.width < 16
-    }
-
-    /// Reveal the actual surviving pixels. Never rescale the old thumbnails,
-    /// text or sound to simulate a different duration.
-    func resize(id: UUID, frame: CGRect, hue: EditorTimelineHue, leading: Bool, edge: CGFloat,
-                length: TimeInterval, delta: TimeInterval, subtitle: String? = nil) {
+    /// Both grips and the entire filmstrip move together in the lane.
+    /// Keep only the ruler span and the duration readout on this surface.
+    func primaryEdge(id: UUID, frame: CGRect, leading: Bool, edge: CGFloat,
+                     length: TimeInterval, delta: TimeInterval) {
         immediate {
             let item = feedback(id: id)
             highlight(item, from: leading ? edge : frame.minX, to: leading ? frame.maxX : edge)
-            let oldEdge = leading ? frame.minX : frame.maxX
-            let shrinking = leading ? edge > oldEdge : edge < oldEdge
-            let changed = CGRect(x: min(oldEdge, edge) - visibleX, y: frame.minY,
-                                 width: abs(edge - oldEdge), height: frame.height)
-            let clipped = changed.intersection(bounds)
-            item.dim.frame = clipped.isNull ? .zero : clipped
-            item.dim.backgroundColor = shrinking ? color(EditorTheme.chromeBar, 0.84) : color(hue.clipFill(.editing), 0.92)
-            let start = max(0, (leading ? edge : frame.minX) - visibleX)
-            let end = min(bounds.width, (leading ? frame.maxX : edge) - visibleX)
-            if let subtitle {
-                let area = CGRect(x: start, y: frame.minY, width: max(0, end - start), height: frame.height)
-                resizeSubtitle(item, text: subtitle, visible: area, leading: leading)
-            }
-            let x = edge - visibleX
-            let inside = end - start >= TimelineTrimGrip.minimumInsideWidth
-            let w = TimelineTrimGrip.outsideWidth
-            let h = inside ? TimelineTrimGrip.bodyHeight(frame.height)
-                : TimelineTrimGrip.outsideHeight(frame.height, primary: hue == .primary)
-            let side: CGFloat = leading ? 1 : -1
-            let offset = EditorTimelineClipGeometry.halfGap + (inside ? w : -w) / 2
-            let mark = TimelineTrimGrip.markHeight(h)
-            let edgeWidth = TimelineTrimGrip.rim
-            item.grip.frame = CGRect(x: x - edgeWidth / 2, y: frame.minY, width: edgeWidth, height: frame.height)
-            item.handle.bounds.size = CGSize(width: w, height: h)
-            item.handle.position = CGPoint(x: x + side * offset, y: frame.midY)
-            item.notch.bounds.size = CGSize(width: TimelineTrimGrip.lineWidth, height: mark)
-            item.notch.position = CGPoint(x: w / 2, y: h / 2)
-            let change = abs(delta) < 0.005 ? "" : String(format: "   %+.2f s", delta)
-            label(item, text: String(format: "%.2f s", length) + change, x: x, above: frame.minY)
+            durationLabel(item, x: edge - visibleX, top: frame.minY, length: length, delta: delta)
         }
     }
 
-    /// Common presentation for the free-positioned tracks. Constraints
-    /// (snapping, subtitle collision and media limits) are resolved upstream.
+    private func durationLabel(_ item: Feedback, x: CGFloat, top: CGFloat, length: Double, delta: Double) {
+        let change = abs(delta) < 0.005 ? "" : String(format: "   %+.2f s", delta)
+        label(item, text: String(format: "%.2f s", length) + change, x: x, above: top)
+    }
+
+    /// Only a lifted clip replaces the lane's own drawing. On an edge drag
+    /// the lane redraws its draft (shape, handles, curve and label) as one
+    /// unit. The pointer surface owns only the time readout in that case.
     func present(id: UUID, frame: CGRect, hue: EditorTimelineHue, mode: EditorMotionTimelineEditMode,
                  start: CGFloat, end: CGFloat, scale: CGFloat, yOffset: CGFloat,
-                 cursor: CGFloat, caption: String, subtitle: String? = nil) -> Bool {
-        guard scroll != nil, layer != nil, !bounds.isEmpty else { return false }
+                 cursor: CGFloat, caption: String) -> Bool {
+        guard scroll != nil, layer != nil, !bounds.isEmpty, scale > 0 else { return false }
         if mode == .move {
             return move(id: id, frame: frame, hue: hue,
                         offset: CGSize(width: start - frame.minX, height: yOffset),
                         target: CGPoint(x: start, y: frame.minY), caption: caption, cursor: cursor)
         }
-        resize(id: id, frame: frame, hue: hue, leading: mode == .leading,
-               edge: mode == .leading ? start : end, length: (end - start) / scale,
-               delta: (end - start - frame.width) / scale, subtitle: subtitle)
-        return true
+        immediate {
+            let edge = mode == .leading ? start : end
+            durationLabel(feedback(id: id), x: edge - visibleX, top: frame.minY,
+                          length: (end - start) / scale, delta: (end - start - frame.width) / scale)
+        }
+        return false
     }
 
     private func animate(_ layer: CALayer, key: String, from: Any, to: Any, duration: TimeInterval) {
@@ -454,27 +390,20 @@ final class TimelineInteractionView: NSView {
         if beforeReorder { CATransaction.flush() }
     }
 
-    /// Capture before editing. Release only the retained section toward the
-    /// join, at its original pixel scale. Interactions already hit the new cut.
-    func ripple(from seam: CGFloat, by delta: CGFloat, frame: CGRect) {
+    /// During leading trims the entire pre-cut side travelled with the
+    /// pointer. Restore the origin as a single row, without a second ripple.
+    func recenterPrimary(by delta: CGFloat, frame: CGRect) {
         cancel()
-        guard !reduceMotion, abs(delta) >= 1, abs(delta) < bounds.width,
-              seam < visibleX + bounds.width,
-              seam >= visibleX - bounds.width else { return }
-        let rect = CGRect(x: seam, y: frame.minY,
-                          width: visibleX + bounds.width - seam, height: frame.height)
+        guard !reduceMotion, abs(delta) >= 1, abs(delta) < bounds.width else { return }
+        let rect = CGRect(x: visibleX, y: frame.minY, width: bounds.width, height: frame.height)
         guard let (image, crop) = snapshot(rect) else { return }
         immediate {
-            let root = CALayer()
-            root.frame = bounds
-            let tail = CALayer()
-            tail.contents = image
-            tail.frame = crop.offsetBy(dx: -visibleX + delta, dy: 0)
-            root.addSublayer(tail)
-            layer?.addSublayer(root)
-            let travel = min(110, max(-110, delta))
-            animate(tail, key: "transform.translation.x", from: -travel, to: 0, duration: 0.20)
-            retire(root)
+            let row = CALayer()
+            row.contents = image
+            row.frame = crop.offsetBy(dx: -visibleX + delta, dy: 0)
+            layer?.addSublayer(row)
+            animate(row, key: "transform.translation.x", from: -delta, to: 0, duration: 0.20)
+            retire(row)
         }
     }
 
@@ -569,7 +498,7 @@ extension EditorTimelineView {
         guard let owner = timelineInteractionID else { return }
         let scale = width / max(duration, 0.001)
         if motionGestureOrigin?.partnerOrigins.isEmpty != false,
-           let surface = interactionMotion.surface, abs(value.translation.width) >= 3 || liftedEffectID == id {
+           let surface = interactionMotion.surface, abs(value.translation.width) >= 3 || interactionMotion.effectFrame != nil {
             if interactionMotion.effectFrame == nil {
                 let layout = agentTimelineLayout(duration: duration, width: width)
                 if let row = layout.row(selection) {
@@ -596,11 +525,12 @@ extension EditorTimelineView {
 
     func endEffectDrag(_ value: DragGesture.Value) {
         EditorDragFrameCoalescer.shared.flush()
-        if liftedEffectID != nil {
-            if abs(value.translation.width) < 3 { interactionMotion.surface?.cancel() }
-            else { interactionMotion.surface?.land() }
-            liftedEffectID = nil
+        if liftedEffectID != nil && abs(value.translation.width) >= 3 {
+            interactionMotion.surface?.land()
+        } else {
+            interactionMotion.surface?.cancel()
         }
+        liftedEffectID = nil
         interactionMotion.effectFrame = nil
     }
 }

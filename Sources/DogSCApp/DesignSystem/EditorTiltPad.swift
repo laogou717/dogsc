@@ -1,3 +1,4 @@
+import RecorderCore
 import SwiftUI
 
 /// The four everyday screen-3D poses (屏幕 3D · 姿态). The inspector's preset
@@ -34,16 +35,6 @@ enum EditorScreenTiltPreset: CaseIterable, Identifiable {
         }
     }
 
-    /// The small card inside the preset tile, tilted the way the pose leans.
-    var thumbnailAxis: (x: CGFloat, y: CGFloat, angle: Double) {
-        switch self {
-        case .leanLeft: (0, 1, 18)
-        case .leanRight: (0, 1, -18)
-        case .topDown: (1, 0, 30)
-        case .front: (0, 1, 0)
-        }
-    }
-
     /// The preset the current pose matches (within half a degree), if any.
     static func matching(rotationX: Double, rotationY: Double) -> Self? {
         allCases.first { abs($0.rotationX - rotationX) < 0.5 && abs($0.rotationY - rotationY) < 0.5 }
@@ -57,7 +48,6 @@ struct EditorTiltPad: View {
     @State private var dragOrigin: (x: Double, y: Double)?
     @State private var activeAxis: Axis?
     @State private var hasPreview = false
-    @State private var hoveredPreset: EditorScreenTiltPreset?
 
     let rotationX: Double
     let rotationY: Double
@@ -70,9 +60,9 @@ struct EditorTiltPad: View {
     var onZChanged: ((Double) -> Void)? = nil
     var referenceFrame: NSImage?
 
-    static let maximumX = 28.0
-    static let maximumY = 32.0
-    static let maximumZ = 30.0
+    static let maximumX = ScreenMotionState.tiltLimit
+    static let maximumY = ScreenMotionState.tiltLimit
+    static let maximumZ = ScreenMotionState.rotationLimit
     /// Degrees of tilt per point of pointer travel.
     static let dragGain = 0.3
 
@@ -182,54 +172,20 @@ struct EditorTiltPad: View {
     // MARK: Presets
 
     private var presets: some View {
-        let current = EditorScreenTiltPreset.matching(rotationX: rotationX, rotationY: rotationY)
-        return HStack(spacing: 6) {
-            ForEach(EditorScreenTiltPreset.allCases) { preset in
-                presetTile(preset, isSelected: current == preset)
-            }
-        }
-        .padding(3)
-        .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .animation(SpringMotion.snappy, value: current)
-    }
-
-    private func presetTile(_ preset: EditorScreenTiltPreset, isSelected: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        let axis = preset.thumbnailAxis
-        return Button {
-            withAnimation(SpringMotion.standard) {
-                onChanged(preset.rotationX, preset.rotationY)
-                onEnded()
-            }
-        } label: {
-            let tint = isSelected ? EditorTheme.focus : EditorTheme.secondaryText
-            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .fill(tint.opacity(isSelected ? 0.12 : 0.035))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .strokeBorder(tint, lineWidth: 1.5)
+        // The same four names and order as the in-canvas controls. A custom
+        // angle has no selected preset until the user picks one again.
+        EditorSegmentedControl(
+            options: EditorScreenTiltPreset.allCases.map(Optional.some),
+            title: { $0?.title ?? "" },
+            selection: Binding(
+                get: { EditorScreenTiltPreset.matching(rotationX: rotationX, rotationY: rotationY) },
+                set: { preset in
+                    guard let preset else { return }
+                    onChanged(preset.rotationX, preset.rotationY)
+                    onEnded()
                 }
-                .frame(width: 25, height: 16)
-                .rotation3DEffect(.degrees(axis.angle), axis: (x: axis.x, y: axis.y, z: 0), perspective: 0.8)
-                .frame(maxWidth: .infinity)
-                .frame(height: 36)
-                .background {
-                    if isSelected {
-                        EditorRaisedThumb(shape: shape)
-                    } else if hoveredPreset == preset {
-                        shape.fill(EditorTheme.chrome(0.045))
-                    }
-                }
-                .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .onHover { inside in
-            if inside { hoveredPreset = preset } else if hoveredPreset == preset { hoveredPreset = nil }
-        }
-        .animation(SpringMotion.micro, value: hoveredPreset)
-        .help(appLocalized(preset.title))
-        .accessibilityLabel(appLocalized(preset.title))
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+            )
+        )
     }
 
     // MARK: Exact angles

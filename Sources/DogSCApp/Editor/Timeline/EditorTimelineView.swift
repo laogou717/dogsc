@@ -592,11 +592,11 @@ struct EditorTimelineWaveformData: Equatable, Sendable {
     let samples: [Double]
     let displayGain: Double
 
-    init(version: EditorMediaFileVersion, sourceRange: MediaTimeRange, samples: [Double]) {
+    init(version: EditorMediaFileVersion, sourceRange: MediaTimeRange, samples: [Double], narration: Bool = false) {
         self.version = version
         self.sourceRange = sourceRange
         self.samples = samples
-        self.displayGain = EditorTimelineWaveformPresentation.displayAmplitudeGain(samples: samples)
+        self.displayGain = narration ? 1 : EditorTimelineWaveformPresentation.displayAmplitudeGain(samples: samples)
     }
 }
 
@@ -688,19 +688,25 @@ final class EditorTimelineLaneHover {
 /// Draws a lane's "+" create hint from the observed hover position.
 struct EditorTimelineCreateIndicator: View {
     let hover: EditorTimelineLaneHover
+    let ownership: EditorTimelineGestureOwnership
+    let suspended: Bool
     let x: (EditorTimelineLaneHover) -> CGFloat?
     let fill: Color
     let ink: Color
     var size: CGFloat = 16
 
     var body: some View {
-        if let indicatorX = x(hover) {
+        // A drag can leave the pressed lane and cross an empty lane. Read
+        // the shared owner here, even when AppKit keeps sending hover events.
+        if !suspended, ownership.activeIntent == nil, let indicatorX = x(hover) {
             AppLineIcon(kind: .plus, size: size * 0.6)
                 .foregroundStyle(ink)
                 .frame(width: size, height: size)
                 .background(Circle().fill(fill))
                 .offset(x: indicatorX - size / 2)
+                .transition(.identity)
                 .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 }
@@ -856,6 +862,7 @@ struct EditorTimelineView: View {
         get { gestureOwnership.overlayUsesSurface }
         nonmutating set { gestureOwnership.overlayUsesSurface = newValue }
     }
+    @State var overlayCreateLane: TimelineLane?
     @State var overlayCreateStart: TimeInterval?
     @State var overlayCreateRange: ClosedRange<TimeInterval>?
     @State var subtitleCreateRange: ClosedRange<TimeInterval>?
@@ -867,8 +874,9 @@ struct EditorTimelineView: View {
     }
     @State var overlayDragTarget: EditorDropLane?
     /// Track under a media item dragged in from the library.
-    @State var mediaDropLane: TimelineLane?
-    @State var timelineMediaDragActive = false
+    @State var primaryVisualDropLane: TimelineLane?
+    var mediaDropLane: TimelineLane? { recordingDropPreview.lane ?? primaryVisualDropLane }
+    var timelineMediaDragActive: Bool { recordingDropPreview.isActive }
     /// Insertion point while a library item hovers over the main track.
     @State var mainTrackDropX: CGFloat?
     @State var recordingDropPreview = EditorRecordingDropPreview()
@@ -1016,6 +1024,7 @@ struct EditorTimelineView: View {
             screenMotionEnd,
             cameraMotionEnd,
             mosaicEnd,
+            project.timeline.screenEffectClips.map(\.timing.endTime).max() ?? 0,
             stickerEnd,
         ].max() ?? 0
         return max(effectEnd, 1)
@@ -1230,7 +1239,7 @@ struct EditorTimelineView: View {
                             isEmphasized: gestureOwnership.activeIntent == .scrub
                         )
                     }
-                    .frame(height: timelineCanvasHeight)
+                    .frame(height: timelineDocumentHeight)
                     .allowsHitTesting(false)
                 }
                 .overlay(alignment: .topLeading) {
@@ -1267,6 +1276,32 @@ struct EditorTimelineView: View {
                 }
                 }
                 .onAppear { reconcileViewport(viewportWidth) }
+                .task(id: playbackController.voiceover.recordingLane) {
+                    guard let lane = playbackController.voiceover.recordingLane else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled, playbackController.voiceover.recordingLane == lane else { return }
+                    revealLowerLane(.audio(lane), preview: false)
+                }
+                .task(id: recordingDropPreview.lane) {
+                    guard let lane = recordingDropPreview.lane, draggingSound else { return }
+                    // The temporary audio row must have reached AppKit layout.
+                    await Task.yield()
+                    guard !Task.isCancelled, recordingDropPreview.lane == lane else { return }
+                    revealLowerLane(lane, preview: true)
+                }
+                .onChange(of: editorStore.selection) { _, selection in
+                    if case .screenEffect = selection {
+                        visibleTracks.formUnion(.overlays)
+                        let expanded = collapsedLaneGroups.subtracting([Self.motionGroupKey, TimelinePostLane.effects.rawValue])
+                        if expanded != collapsedLaneGroups { collapsedTimelineGroupsRaw = expanded.sorted().joined(separator: ",") }
+                        DispatchQueue.main.async { revealLowerLane(.screenEffects, preview: false) }
+                        return
+                    }
+                    guard case let .audioClip(id) = selection,
+                          let clip = editorStore.project.timeline.audioClips.first(where: { $0.id == id })
+                    else { return }
+                    DispatchQueue.main.async { revealLowerLane(.audio(clip.lane), preview: false) }
+                }
                 .onChange(of: viewportWidth) { _, newWidth in
                     guard !holdsTimelineLayout else { return }
                     (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection()
@@ -1296,6 +1331,10 @@ struct EditorTimelineView: View {
                                                                          duration: duration),
                         resize: resizeTimelineOverview
                     )
+                    .overlay {
+                        AgentTimelineOverviewMarks(activity: editorStore.agentTimelineActivity,
+                                                   revision: editorStore.timelineRevision, duration: duration)
+                    }
                     .padding(.horizontal, TimelineAxis.inset)
                     .accessibilityLabel("时间线总览")
                     .accessibilityValue(String(format: appLocalized("当前缩放 %@ 倍"), String(format: "%.1f", settledZoom)))
@@ -1467,6 +1506,7 @@ struct EditorTimelineView: View {
             UserDefaults.standard.set(usesWaveformClips, forKey: "cn.laogou.dogsc.editor.waveform-clips")
         }
         .onDisappear {
+            playbackController.voiceover.finish(keep: false)
             visualTransferTask?.cancel()
             clipPasteTask?.cancel()
             editorStore.groupSelection = []

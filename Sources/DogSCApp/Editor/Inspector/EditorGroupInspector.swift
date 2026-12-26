@@ -16,6 +16,7 @@ struct EditorGroupInspector: View {
 
     private static func name(of item: EditorSelection, timeline: ProjectTimeline) -> String {
         switch item {
+        case .screenEffect: return appLocalized("画面效果")
         case .mosaic(let id):
             return timeline.mosaicClips.first { $0.id == id }?.style == .spotlight ? appLocalized("突出") : appLocalized("柔化")
         case .zoom: return appLocalized("缩放")
@@ -44,14 +45,17 @@ struct EditorGroupInspector: View {
         VStack(alignment: .leading, spacing: 0) {
             if !mosaics.isEmpty, mosaics.count == items.count {
                 EditorInspectorSection("外观", icon: .halfCircle) {
-                    GroupSliderRow(title: "强度", values: mosaics.map(\.intensity), range: 0...1, percent: true) { v in
+                    GroupSliderRow(title: "强度", values: mosaics.map(\.intensity), range: 0...1,
+                                   resetValue: MosaicClip.inspectorDefaults.intensity, percent: true) { v in
                         changeMosaics("调整强度") { $0.intensity = v }
                     }
-                    GroupSliderRow(title: "圆角", values: mosaics.map(\.cornerRadius), range: 0...0.5, percent: true) { v in
+                    GroupSliderRow(title: "圆角", values: mosaics.map(\.cornerRadius), range: 0...0.5,
+                                   resetValue: MosaicClip.inspectorDefaults.cornerRadius, percent: true) { v in
                         changeMosaics("调整圆角") { $0.cornerRadius = v }
                     }
                     if mosaics.allSatisfy({ $0.style == .spotlight }) {
-                        GroupSliderRow(title: "四周暗度", values: mosaics.map(\.spotlightDimming), range: 0...1, percent: true) { v in
+                        GroupSliderRow(title: "四周暗度", values: mosaics.map(\.spotlightDimming), range: 0...1,
+                                   resetValue: MosaicClip.inspectorDefaults.spotlightDimming, percent: true) { v in
                             changeMosaics("调整暗度") { $0.spotlightDimming = v }
                         }
                     }
@@ -110,6 +114,7 @@ struct EditorGroupInspector: View {
         let picked = items
         commitTimelineEdit(editorStore, action: String(format: appLocalized("删除 %d 个"), picked.count)) { timeline in
             func has(_ make: (UUID) -> EditorSelection, _ id: UUID) -> Bool { picked.contains(make(id)) }
+            timeline.screenEffectClips.removeAll { has(EditorSelection.screenEffect, $0.id) }
             timeline.mosaicClips.removeAll { has(EditorSelection.mosaic, $0.id) }
             timeline.stickerClips.removeAll { has(EditorSelection.sticker, $0.id) }
             timeline.animationClips.removeAll { has(EditorSelection.animation, $0.id) }
@@ -128,6 +133,7 @@ private struct GroupSliderRow: View {
     let title: String
     let values: [Double]
     let range: ClosedRange<Double>
+    let resetValue: Double
     var percent = false
     let onCommit: (Double) -> Void
     @State private var draft: Double?
@@ -152,6 +158,7 @@ private struct GroupSliderRow: View {
             EditorSlider(
                 value: Binding(get: { draft ?? shared ?? range.lowerBound }, set: { draft = $0 }),
                 range: range,
+                resetValue: resetValue,
                 showsFloatingValue: false,
                 onEditingChanged: { editing in
                     if !editing, let draft { onCommit(draft); self.draft = nil }

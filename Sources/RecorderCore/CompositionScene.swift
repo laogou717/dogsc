@@ -41,7 +41,27 @@ public struct ScreenSceneEvaluation: Equatable, Sendable {
     public var finalBorderWidth: Double
     public var zoom: ZoomSample
     public var viewport: ZoomViewportTransform
+    var optics = ScreenMotionOptics()
 
+    /// Drawing and exposure sampling must use the same path. An opening
+    /// adds its own tilt to both ends before interpolation.
+    func projectedQuad(in rect: CompositionRect, extraPitch: Double = 0, extraYaw: Double = 0,
+                       extraPerspective: Double = 0) -> ProjectedScreenQuad {
+        let anchor = CompositionPoint(x: finalRect.x + finalRect.width * projectionAnchor.x,
+                                      y: finalRect.y + finalRect.height * projectionAnchor.y)
+        let tilt: ScreenProjection.Tilt
+        if let blend = optics.tiltTransition {
+            func axes(_ state: ScreenMotionState) -> ScreenProjection.Tilt {
+                .init(pitch: state.rotationX + extraPitch, yaw: state.rotationY + extraYaw,
+                      perspective: state.perspective + extraPerspective)
+            }
+            tilt = axes(blend.from).blended(to: axes(blend.to), fraction: blend.fraction)
+        } else {
+            tilt = .init(pitch: rotationX + extraPitch, yaw: rotationY + extraYaw,
+                         perspective: perspective + extraPerspective)
+        }
+        return ScreenProjection.project(rect: rect, tilt: tilt, rotationZ: rotationZ, anchor: anchor)
+    }
 }
 
 public struct ScreenDecorationInsets: Equatable, Sendable {
@@ -159,7 +179,9 @@ public enum CompositionSceneEvaluator {
         zoomTrack: ZoomAnimationTrack? = nil,
         screenMotionTrack: ScreenMotionTrack? = nil,
         cameraMotionTrack: CameraMotionTrack? = nil,
-        cameraMotionBase: CameraMotionSample? = nil
+        cameraMotionBase: CameraMotionSample? = nil,
+        zoomMotion: MotionStyle? = nil,
+        spatialMotion: MotionStyle? = nil
     ) -> CompositionSceneEvaluation {
         let width = max(canvasWidth, 2)
         let height = max(canvasHeight, 2)
@@ -203,88 +225,104 @@ public enum CompositionSceneEvaluator {
         let resolvedScreenMotionTrack = screenMotionTrack ?? motionTrackCache.screenTrack(
             for: project.timeline.screenMotionClips
         )
-        let screenMotionSample = resolvedScreenMotionTrack.sampleLayout(
-            at: sampleTime,
-            base: baseScreenMotion,
-            motion: project.motion,
-            anchorViewport: ScreenAnchorViewport(
-                canvasWidth: width,
-                canvasHeight: height,
-                fittedWidth: fittedRect.width,
-                fittedHeight: fittedRect.height,
-                borderWidthAtScaleOne: borderWidthAtScaleOne,
-                decorationTopAtScaleOne: decorationInsetsAtScaleOne.top,
-                decorationRightAtScaleOne: decorationInsetsAtScaleOne.right,
-                decorationBottomAtScaleOne: decorationInsetsAtScaleOne.bottom,
-                decorationLeftAtScaleOne: decorationInsetsAtScaleOne.left
-            ),
-            automaticFocus: automaticScreenMotionFocus,
-            inheritedAutomaticFocus: inheritedAutomaticScreenMotionFocus
+        let anchorViewport = ScreenAnchorViewport(
+            canvasWidth: width,
+            canvasHeight: height,
+            fittedWidth: fittedRect.width,
+            fittedHeight: fittedRect.height,
+            borderWidthAtScaleOne: borderWidthAtScaleOne,
+            decorationTopAtScaleOne: decorationInsetsAtScaleOne.top,
+            decorationRightAtScaleOne: decorationInsetsAtScaleOne.right,
+            decorationBottomAtScaleOne: decorationInsetsAtScaleOne.bottom,
+            decorationLeftAtScaleOne: decorationInsetsAtScaleOne.left
         )
+        let recordingZoom = zoomTrack?.forTarget(.recording) ?? ZoomAnimationTrack(project.zoomAnimations).forTarget(.recording)
+        let zoomMotion = zoomMotion ?? project.motion.withShotLens(
+            recordingZoom.authoredShots(at: sampleTime).map { project.recordingLens(for: $0.current) })
+        let spatialMotion = spatialMotion ?? project.motion.withShotLens(
+            resolvedScreenMotionTrack.lastStartedClip(at: sampleTime).map { project.recordingLens(for: $0) })
+        let junction = resolvedScreenMotionTrack.junction(at: sampleTime, zooms: recordingZoom)
+        let handoff = junction == nil && zoomMotion.lens.mode == .continuous ? resolvedScreenMotionTrack.handoff(
+            at: sampleTime, to: recordingZoom, base: baseScreenMotion, viewport: anchorViewport,
+            focus: automaticScreenMotionFocus) : nil
+        let blending = junction?.isBlending(at: sampleTime) == true
+        let screenMotionSample: ScreenMotionSample
+        if let junction, blending {
+            let weight = junction.spatialWeight(at: sampleTime, zoomStyle: zoomMotion, spatialStyle: spatialMotion)
+            screenMotionSample = ScreenMotionTrack.junctionSample(junction, base: baseScreenMotion,
+                viewport: anchorViewport, focus: automaticScreenMotionFocus, spatialWeight: weight)
+        } else if junction?.entering3D == false {
+            screenMotionSample = ScreenMotionTrack.restingSample(baseScreenMotion, viewport: anchorViewport)
+        } else {
+            screenMotionSample = handoff?.0 ?? resolvedScreenMotionTrack.sampleLayout(
+                at: sampleTime, base: baseScreenMotion, motion: spatialMotion, anchorViewport: anchorViewport,
+                automaticFocus: automaticScreenMotionFocus,
+                inheritedAutomaticFocus: inheritedAutomaticScreenMotionFocus
+            )
+        }
+        // Layout with the full border and asymmetric chrome at both endpoints.
+        // Intermediate offsets live in pixels, even when the card passes
+        // through exactly the size of the canvas.
+        func placedRect(_ sample: ScreenMotionSample) -> CompositionRect {
+            let size = min(max(sample.state.scale, 0.2), 4)
+            let w = fittedRect.width * size, h = fittedRect.height * size
+            let border = borderWidthAtScaleOne * size
+            let x = sample.state.position.x.isFinite ? sample.state.position.x : 0.5
+            let y = sample.state.position.y.isFinite ? sample.state.position.y : 0.5
+            let dx = sample.manualOffset?.x ?? (x - 0.5) * (width - w - 2 * border)
+            let dy = sample.manualOffset?.y ?? (y - 0.5) * (height - h - 2 * border)
+            return CompositionRect(x: fittedRect.midX - w / 2 + dx, y: fittedRect.midY - h / 2 + dy,
+                                   width: w, height: h)
+        }
+        func coverage(_ rect: CompositionRect) -> CompositionRect? {
+            let tolerance = max(width, height) * 0.000_000_001
+            guard project.canvas.screenFrame == .none, rect.x <= tolerance, rect.y <= tolerance,
+                  rect.x + rect.width >= width - tolerance,
+                  rect.y + rect.height >= height - tolerance else { return nil }
+            return CompositionRect(x: -rect.x / rect.width, y: -rect.y / rect.height,
+                                   width: width / rect.width, height: height / rect.height)
+        }
         let screenMotion = screenMotionSample.state
         let manualScale = min(max(screenMotion.scale, 0.2), 4)
-        // 采样值不做 0...1 钳制：rect 线性过渡的中间态 pos 可能超出
-        // （偏移公式对任意实数 pos 成立；持久化目标值已在入库校验 0...1）。
-        let positionX = screenMotion.position.x.isFinite ? screenMotion.position.x : 0.5
-        let positionY = screenMotion.position.y.isFinite ? screenMotion.position.y : 0.5
-        let scaledWidth = fittedRect.width * manualScale
-        let scaledHeight = fittedRect.height * manualScale
         let baseBorderWidth = borderWidthAtScaleOne * manualScale
-        // MOT-001: position the complete authored screen card, including its
-        // outer border. Previously position 0/1 aligned the content edge to
-        // the canvas edge, placing the entire outer border outside the canvas.
-        // A 3D transition ending at an edge therefore looked as if it switched
-        // render paths and deleted the border. Center alignment is unchanged;
-        // edge alignment now keeps the near-side border inside the canvas.
-        let decoratedWidth = scaledWidth + baseBorderWidth * 2
-        let decoratedHeight = scaledHeight + baseBorderWidth * 2
-        let offsetX = screenMotionSample.manualOffset?.x
-            ?? (positionX - 0.5) * (width - decoratedWidth)
-        let offsetY = screenMotionSample.manualOffset?.y
-            ?? (positionY - 0.5) * (height - decoratedHeight)
-        let baseRect = CompositionRect(
-            x: fittedRect.midX - fittedRect.width * manualScale / 2
-                + offsetX,
-            y: fittedRect.midY - fittedRect.height * manualScale / 2
-                + offsetY,
-            width: fittedRect.width * manualScale,
-            height: fittedRect.height * manualScale
-        )
-
-        let zoom = zoomTrack?.forTarget(.recording).sample(
-            at: sampleTime,
-            motion: project.motion,
-            automaticFocus: automaticZoomFocus,
-            inheritedAutomaticFocus: inheritedAutomaticZoomFocus,
-            reanchorAutomaticEntry: reanchorAutomaticEntry
-        ) ?? ZoomInterpolator.sample(
-            animations: project.zoomAnimations,
-            at: sampleTime,
-            motion: project.motion,
-            automaticFocus: automaticZoomFocus,
+        let baseRect = placedRect(screenMotionSample)
+        let hasSpatialPose = junction?.entering3D != false && resolvedScreenMotionTrack.activeClip(at: sampleTime) != nil
+        let visibleRect = hasSpatialPose ? nil : coverage(baseRect)
+        var cornerWeight = visibleRect == nil ? 1.0 : 0.0
+        var zoom = recordingZoom.sample(
+            at: sampleTime, motion: zoomMotion, automaticFocus: automaticZoomFocus,
             inheritedAutomaticFocus: inheritedAutomaticZoomFocus,
             reanchorAutomaticEntry: reanchorAutomaticEntry
         )
-        // A screen that already covers the canvas zooms within that viewport.
-        // Padding alone cannot select this rule: aspect-fit may still leave
-        // gaps, while a manually enlarged screen can cover a padded canvas.
-        // Authored screen-card motion and frame chrome keep their own framing.
-        let coverageTolerance = max(width, height) * 0.000_000_001
-        let keepsCanvasCovered = project.canvas.screenFrame == .none
-            && resolvedScreenMotionTrack.activeClip(at: sampleTime) == nil
-            && baseRect.x <= coverageTolerance
-            && baseRect.y <= coverageTolerance
-            && baseRect.x + baseRect.width >= width - coverageTolerance
-            && baseRect.y + baseRect.height >= height - coverageTolerance
-        let visibleRect = keepsCanvasCovered ? CompositionRect(
-            x: -baseRect.x / baseRect.width,
-            y: -baseRect.y / baseRect.height,
-            width: width / baseRect.width,
-            height: height / baseRect.height
-        ) : nil
-        let viewport = ZoomViewportTransform.make(
-            from: zoom, crop: crop, covering: visibleRect
-        )
+        let viewport: ZoomViewportTransform
+        if let junction, blending {
+            // Frame the complete outgoing/incoming flat endpoint once. Add
+            // only its share of the travel and magnification to the moving
+            // card. Reframing after interpolation would clamp edge targets
+            // twice, multiplying scales and briefly reversing the camera.
+            let clip = junction.zoom
+            let fraction = 1 - screenMotionSample.optics.strength
+            let focus = ZoomInterpolator.automaticTargetFocus(for: clip, automaticFocus: automaticZoomFocus)
+            var full = ZoomSample(scale: clip.scale, focus: focus, framingProgress: 1)
+            if zoomMotion.lens.mode == .continuous, clip.usesRecordingLens { full.trackingScale = clip.scale }
+            let resting = ScreenMotionTrack.restingSample(baseScreenMotion, viewport: anchorViewport)
+            let flatCoverage = coverage(placedRect(resting))
+            let endpoint = ZoomViewportTransform.make(from: full, crop: crop, covering: flatCoverage)
+            let travel = fraction * baseScreenMotion.scale / manualScale
+            zoom = ZoomSample(scale: 1 + (endpoint.scale - 1) * travel, focus: focus, framingProgress: fraction)
+            viewport = ZoomViewportTransform(scale: zoom.scale, translation: .init(
+                x: endpoint.translation.x * travel, y: endpoint.translation.y * travel))
+            cornerWeight = flatCoverage == nil ? 1 : 1 - fraction
+        } else {
+            if junction?.entering3D == true {
+                zoom = ZoomSample(scale: 1, focus: .init(x: 0.5, y: 0.5))
+            } else if let (_, progress) = handoff, let clip = recordingZoom.activeClip(at: sampleTime) {
+                zoom.scale = 1 + (clip.scale - 1) * progress * baseScreenMotion.scale / manualScale
+                zoom.framingProgress = progress
+                zoom.trackingScale = clip.scale
+            }
+            viewport = ZoomViewportTransform.make(from: zoom, crop: crop, covering: visibleRect)
+        }
         // Placement centres the complete card. Keep that same centre while
         // magnifying it: asymmetric chrome (such as a browser toolbar) must
         // not grow away from the already-centred content rectangle. The
@@ -314,11 +352,12 @@ public enum CompositionSceneEvaluator {
             projectionAnchor: screenMotionSample.projectionAnchor,
             // Full-canvas content has no inner card cut-outs. Keep the authored
             // radius in the project so it returns when the layout has margins.
-            finalCornerRadius: keepsCanvasCovered ? 0 : max(project.canvas.cornerRadius, 0)
+            finalCornerRadius: cornerWeight * max(project.canvas.cornerRadius, 0)
                 * scale * manualScale * viewport.scale,
             finalBorderWidth: baseBorderWidth * viewport.scale,
             zoom: zoom,
-            viewport: viewport
+            viewport: viewport,
+            optics: screenMotionSample.optics
         )
 
         let camera = cameraAspectRatio.map { aspectRatio in

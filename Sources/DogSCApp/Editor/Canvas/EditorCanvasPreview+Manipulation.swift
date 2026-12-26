@@ -12,14 +12,7 @@ extension CanvasPreview {
     ) -> some View {
         let quad = scene.projectedQuad
         let shape = ProjectedScreenShape(quad: quad)
-        var handle = quad.resizeHandlePoint
-        if project.timeline.insertedMedia(atOutputTime: playbackController.latestOutputTime) != nil {
-            // A cover-fitted portrait/square source can extend beyond the
-            // canvas. Keep its resize handle reachable in the visible viewport.
-            handle = CompositionPoint(
-                x: min(max(handle.x, 6), max(Double(canvasSize.width) - 6, 6)),
-                y: min(max(handle.y, 6), max(Double(canvasSize.height) - 6, 6)))
-        }
+        let isInsert = project.timeline.insertedMedia(atOutputTime: playbackController.latestOutputTime) != nil
         let bounds = quad.bounds
         let scaleReference = max(min(scene.finalRect.width, scene.finalRect.height), 1)
         let selection = scope.selection ?? .screen
@@ -188,86 +181,70 @@ extension CanvasPreview {
                     }
                 }
 
-            EditorCanvasHandle(
-                active: isResizing
-            )
-                .position(x: CGFloat(handle.x), y: CGFloat(handle.y))
-                .highPriorityGesture(
-                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                        .onChanged { value in
-                EditorDragFrameCoalescer.shared.submit {
-                            if screenScaleOrigin == nil {
-                                guard beginSceneCanvasInteraction(
-                                    scope: scope,
-                                    operation: .resize
-                                ) else { return }
-                                screenScaleOrigin = contentScale
-                                screenScaleScope = scope
-                                screenDragPreviewImage = pausedScreenDragImage(
-                                    scope: scope,
-                                    scene: scene,
-                                    canvasSize: canvasSize
-                                )
-                                screenCompositorSuppressed = screenDragPreviewImage != nil
-                                if screenCompositorSuppressed {
-                                    cameraDragPreviewImage = pausedCameraDragImage(
-                                        canvasSize: canvasSize
-                                    )
-                                    cameraCompositorSuppressed = cameraDragPreviewImage != nil
-                                }
-                            }
-                            guard let origin = screenScaleOrigin,
-                                  let interactionScope = screenScaleScope else { return }
-                            let delta = quad.semanticResizeDelta(
-                                translation: CompositionPoint(
-                                    x: Double(value.translation.width),
-                                    y: Double(value.translation.height)
-                                ),
-                                referenceLength: scaleReference
-                            )
-                            let limits = scope == .screen(.base)
-                                && project.timeline.insertedMedia(atOutputTime: playbackController.latestOutputTime) == nil
-                                ? 0.7...2.2
-                                : 0.25...4
-                            editorStore.updateCanvasScale(
-                                min(
-                                    max(origin + delta * 1.35, limits.lowerBound),
-                                    limits.upperBound
-                                ),
-                                scope: interactionScope
-                            )
-                        }
-}
-                        .onEnded { _ in
-                EditorDragFrameCoalescer.shared.flush()
-                            if screenScaleOrigin != nil {
-                                commitCanvasInteraction(
-                                    actionName: scope == .screen(.base)
-                                        ? "缩放屏幕素材"
-                                        : "调整屏幕 3D 大小"
-                                )
-                            }
-                            screenScaleOrigin = nil
-                            screenScaleScope = nil
-                            screenCompositorSuppressed = false
-                            cameraCompositorSuppressed = false
-                            scheduleScreenDragPreviewClear()
-                            scheduleCameraDragPreviewClear()
-                        }
-                )
-                .accessibilityHidden(true)
-
+            let corners: [OverlayResizeCorner] = motionClip == nil ? [.bottomRight] : OverlayResizeCorner.allCases
+            ForEach(corners) { corner in
+                let grip = ScreenResizeGrip(quad: quad, corner: corner)
+                EditorCanvasHandle(active: isResizing)
+                    .highPriorityGesture(screenResizeGesture(scope: scope, contentScale: contentScale,
+                        scene: scene, canvasSize: canvasSize, axis: grip.axis, reference: scaleReference))
+                    .position(grip.position(inside: motionClip != nil || isInsert ? canvasSize : nil))
+                    .accessibilityHidden(true)
+            }
             if let clip = motionClip {
+                screenRotationHandle(clip: clip, scene: scene, canvasSize: canvasSize)
                 screenAnchorGizmo(clip: clip, scene: scene, canvasSize: canvasSize, scope: scope)
             }
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
     }
 
-    /// Projected 3D anchor puck right on the screen surface. Dragging the puck
-    /// moves the 3D focus/anchor 1:1 under the pointer (auto-switching from
-    /// `.automatic` to `.manual`), while dragging anywhere else on the screen
-    /// tilts the 3D posture without competing handles.
+    private func screenResizeGesture(
+        scope: EditorCanvasEditScope, contentScale: Double, scene: FrameScreenScene,
+        canvasSize: CGSize, axis: CGSize, reference: Double
+    ) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .onChanged { value in
+                EditorDragFrameCoalescer.shared.submit {
+                    if screenScaleOrigin == nil {
+                        guard beginSceneCanvasInteraction(scope: scope, operation: .resize) else { return }
+                        screenScaleOrigin = contentScale
+                        screenScaleScope = scope
+                        screenResizeAxis = axis
+                        screenDragPreviewImage = pausedScreenDragImage(
+                            scope: scope, scene: scene, canvasSize: canvasSize)
+                        screenCompositorSuppressed = screenDragPreviewImage != nil
+                        if screenCompositorSuppressed {
+                            cameraDragPreviewImage = pausedCameraDragImage(canvasSize: canvasSize)
+                            cameraCompositorSuppressed = cameraDragPreviewImage != nil
+                        }
+                    }
+                    guard let origin = screenScaleOrigin, let interactionScope = screenScaleScope,
+                          let direction = screenResizeAxis else { return }
+                    let travel = value.translation.width * direction.width + value.translation.height * direction.height
+                    let limits = scope == .screen(.base)
+                        && project.timeline.insertedMedia(atOutputTime: playbackController.latestOutputTime) == nil
+                        ? 0.7...2.2 : 0.25...4
+                    let scale = origin + travel * 1.35 / reference
+                    editorStore.updateCanvasScale(min(max(scale, limits.lowerBound), limits.upperBound), scope: interactionScope)
+                }
+            }
+            .onEnded { _ in
+                EditorDragFrameCoalescer.shared.flush()
+                if screenScaleOrigin != nil {
+                    commitCanvasInteraction(actionName: scope == .screen(.base) ? "缩放屏幕素材" : "调整屏幕 3D 大小")
+                }
+                screenScaleOrigin = nil
+                screenScaleScope = nil
+                screenResizeAxis = nil
+                screenCompositorSuppressed = false
+                cameraCompositorSuppressed = false
+                scheduleScreenDragPreviewClear()
+                scheduleCameraDragPreviewClear()
+            }
+    }
+
+    /// The puck sets composition. The tracking switch owns pointer follow,
+    /// and dragging elsewhere on the card controls its orientation.
     func screenAnchorGizmo(
         clip: ScreenMotionClip,
         scene: FrameScreenScene,
@@ -355,10 +332,12 @@ extension CanvasPreview {
                             )
                             canvasSnapGuideX = snapped.guideX
                             canvasSnapGuideY = snapped.guideY
+                            let reference = currentClip.origin == .automatic ? project.trackingReference(
+                                for: currentClip, at: playbackController.outputTime, pointer: mediaSession.mediaPlan?.pointer
+                            ) : nil
                             editorStore.updateInteraction { project in
                                 guard let index = project.timeline.screenMotionClips.firstIndex(where: { $0.id == clip.id }) else { return }
-                                project.timeline.screenMotionClips[index].origin = .manual
-                                project.timeline.screenMotionClips[index].target.position = snapped.point
+                                project.timeline.screenMotionClips[index].positionAnchor(snapped.point, trackingAt: reference)
                             }
                         }
                     }
@@ -376,15 +355,17 @@ extension CanvasPreview {
             .onTapGesture(count: 2) {
                 var updated = editorStore.project
                 guard let index = updated.timeline.screenMotionClips.firstIndex(where: { $0.id == clip.id }) else { return }
-                updated.timeline.screenMotionClips[index].origin = .manual
-                updated.timeline.screenMotionClips[index].target.position = NormalizedPoint(x: 0.5, y: 0.5)
+                let reference = clip.origin == .automatic ? updated.trackingReference(
+                    for: clip, at: playbackController.outputTime, pointer: mediaSession.mediaPlan?.pointer
+                ) : nil
+                updated.timeline.screenMotionClips[index].positionAnchor(.init(x: 0.5, y: 0.5), trackingAt: reference)
                 do {
                     try editorStore.replaceProject(with: updated, actionName: "居中屏幕 3D 锚点")
                 } catch {
                     onError(error.localizedDescription)
                 }
             }
-            .help(appLocalized(isAutomatic ? "自动跟随锚点 · 拖动切换手动定位，双击居中" : "拖动调整 3D 缩放锚点，双击居中"))
+            .help(appLocalized(isAutomatic ? "拖动调整构图并保留鼠标跟随，双击居中" : "拖动调整 3D 缩放锚点，双击居中"))
             .accessibilityLabel(appLocalized("3D 缩放锚点"))
             .accessibilityHint(appLocalized("拖动调整 3D 缩放锚点"))
             .position(anchorPoint)
@@ -528,8 +509,12 @@ extension CanvasPreview {
                 evaluation: CameraSceneEvaluation(rect: camera.rect, cornerRadius: camera.cornerRadius,
                     borderWidth: camera.borderWidth, opacity: camera.opacity),
                 isAvailable: activeTick?.cameraIsAvailable == true, scope: scope, dragPreviewImage: cameraDragPreviewImage,
-                allowsDetachedPreview: scene.videos.isEmpty && scene.animations.isEmpty && scene.stickers.isEmpty && scene.subtitle == nil)
+                allowsDetachedPreview: scene.videos.isEmpty && scene.animations.isEmpty && scene.stickers.isEmpty && scene.subtitle == nil && scene.keyboardHint == nil)
         }
+    }
+
+    private static func isCameraDrag(_ translation: CGSize) -> Bool {
+        hypot(translation.width, translation.height) >= 3
     }
 
     @ViewBuilder
@@ -617,105 +602,99 @@ extension CanvasPreview {
                 // 一起动，translation 被自身移动污染形成正反馈振荡（拖得越远越抖）。
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { value in
-                EditorDragFrameCoalescer.shared.submit {
-                        guard cameraSizeOrigin == nil else { return }
-                        if isMaskFraming {
-                            updateCameraMaskFramingDrag(
-                                translation: value.translation,
-                                width: width,
-                                height: height
-                            )
-                            return
-                        }
-                        if cameraDragOrigin == nil {
-                            guard beginSceneCanvasInteraction(
-                                scope: scope,
-                                operation: .move
-                            ) else { return }
-
-                            cameraDragOrigin = effectivePosition
-                            cameraDragScope = scope
-                            cameraDragPreviewImage = allowsDetachedPreview ? pausedCameraDragImage(
-                                canvasSize: size
-                            ) : nil
-                            cameraCompositorSuppressed = cameraDragPreviewImage != nil
-                        }
-                        guard let origin = cameraDragOrigin,
-                              let interactionScope = cameraDragScope else { return }
-                        guard hypot(value.translation.width, value.translation.height) >= 2 else { return }
-                        let base = Double(min(size.width, size.height))
-                        let travelX = size.width - width - CGFloat(CompositionSceneEvaluator.cameraEdgeInset(
-                            canvas: Double(size.width), camera: Double(width), base: base,
-                            style: interactionSceneProject.camera, styleScale: Double(previewRenderScale(for: size)))) * 2
-                        let travelY = size.height - height - CGFloat(CompositionSceneEvaluator.cameraEdgeInset(
-                            canvas: Double(size.height), camera: Double(height), base: base,
-                            style: interactionSceneProject.camera, styleScale: Double(previewRenderScale(for: size)))) * 2
-                        let proposed = NormalizedPoint(
-                            x: min(
-                                max(
-                                    origin.x
-                                        + Double(value.translation.width / max(travelX, 1)),
-                                    0
-                                ),
-                                1
-                            ),
-                            y: min(
-                                max(
-                                    origin.y
-                                        + Double(value.translation.height / max(travelY, 1)),
-                                    0
-                                ),
-                                1
-                            )
-                        )
-                        // 摄像头吸附画布中心与四边停靠位
-                        let snapped = CanvasSnapMath.snapped(
-                            proposed,
-                            anchorsX: [0, 0.5, 1],
-                            anchorsY: [0, 0.5, 1],
-                            thresholdX: CanvasSnapMath.normalizedThreshold(
-                                along: size.width - width
-                            ),
-                            thresholdY: CanvasSnapMath.normalizedThreshold(
-                                along: size.height - height
-                            )
-                        )
-                        canvasSnapGuideX = snapped.guideX
-                        canvasSnapGuideY = snapped.guideY
-                        editorStore.updateCanvasPosition(
-                            snapped.point,
-                            scope: interactionScope
-                        )
-                    }
-}
-                    .onEnded { value in
-                EditorDragFrameCoalescer.shared.flush()
-                        let isClick = hypot(value.translation.width, value.translation.height) < 3
-                        if isClick {
-                            let now = ProcessInfo.processInfo.systemUptime
-                            let clickCount = NSApp.currentEvent?.clickCount ?? 1
-                            let isDoubleClick = clickCount >= 2 || (now - lastCameraTapTime <= NSEvent.doubleClickInterval)
-                            if isDoubleClick {
-                                lastCameraTapTime = 0
-                                if cameraFramingDragOrigin != nil || cameraDragOrigin != nil {
-                                    editorStore.cancelInteraction()
-                                }
-                                cameraFramingDragOrigin = nil
-                                cameraDragOrigin = nil
-                                cameraDragScope = nil
-                                cameraCompositorSuppressed = false
-                                scheduleCameraDragPreviewClear()
-                                canvasSnapGuideX = nil
-                                canvasSnapGuideY = nil
-                                editorStore.selection = selection
-                                editorStore.sceneEditingSegmentID = project.timeline.recordingSegment(atOutputTime: playbackController.latestOutputTime)?.id
-                                isCameraMaskFramingActive.toggle()
+                        // 点按只选中。进入拖动后才分离摄像头预览，避免按下瞬间露出背景。
+                        guard cameraDragOrigin != nil || cameraFramingDragOrigin != nil
+                            || Self.isCameraDrag(value.translation) else { return }
+                        EditorDragFrameCoalescer.shared.submit {
+                            guard cameraSizeOrigin == nil else { return }
+                            if isMaskFraming {
+                                updateCameraMaskFramingDrag(
+                                    translation: value.translation,
+                                    width: width,
+                                    height: height
+                                )
                                 return
                             }
-                            lastCameraTapTime = now
-                        } else {
-                            lastCameraTapTime = 0
+                            if cameraDragOrigin == nil {
+                                guard beginSceneCanvasInteraction(
+                                    scope: scope,
+                                    operation: .move
+                                ) else { return }
+
+                                cameraDragOrigin = effectivePosition
+                                cameraDragScope = scope
+                                cameraDragPreviewImage = allowsDetachedPreview ? pausedCameraDragImage(
+                                    canvasSize: size
+                                ) : nil
+                                cameraCompositorSuppressed = cameraDragPreviewImage != nil
+                            }
+                            guard let origin = cameraDragOrigin,
+                                  let interactionScope = cameraDragScope else { return }
+                            let base = Double(min(size.width, size.height))
+                            let travelX = size.width - width - CGFloat(CompositionSceneEvaluator.cameraEdgeInset(
+                                canvas: Double(size.width), camera: Double(width), base: base,
+                                style: interactionSceneProject.camera, styleScale: Double(previewRenderScale(for: size)))) * 2
+                            let travelY = size.height - height - CGFloat(CompositionSceneEvaluator.cameraEdgeInset(
+                                canvas: Double(size.height), camera: Double(height), base: base,
+                                style: interactionSceneProject.camera, styleScale: Double(previewRenderScale(for: size)))) * 2
+                            let proposed = NormalizedPoint(
+                                x: min(
+                                    max(
+                                        origin.x
+                                            + Double(value.translation.width / max(travelX, 1)),
+                                        0
+                                    ),
+                                    1
+                                ),
+                                y: min(
+                                    max(
+                                        origin.y
+                                            + Double(value.translation.height / max(travelY, 1)),
+                                        0
+                                    ),
+                                    1
+                                )
+                            )
+                            // 摄像头吸附画布中心与四边停靠位
+                            let snapped = CanvasSnapMath.snapped(
+                                proposed,
+                                anchorsX: [0, 0.5, 1],
+                                anchorsY: [0, 0.5, 1],
+                                thresholdX: CanvasSnapMath.normalizedThreshold(
+                                    along: size.width - width
+                                ),
+                                thresholdY: CanvasSnapMath.normalizedThreshold(
+                                    along: size.height - height
+                                )
+                            )
+                            canvasSnapGuideX = snapped.guideX
+                            canvasSnapGuideY = snapped.guideY
+                            editorStore.updateCanvasPosition(
+                                snapped.point,
+                                scope: interactionScope
+                            )
                         }
+                    }
+                    .onEnded { value in
+                        EditorDragFrameCoalescer.shared.flush()
+                        if cameraDragOrigin == nil && cameraFramingDragOrigin == nil {
+                            guard cameraSizeOrigin == nil, !Self.isCameraDrag(value.translation) else {
+                                lastCameraTapTime = 0
+                                return
+                            }
+                            let now = ProcessInfo.processInfo.systemUptime
+                            let clickCount = NSApp.currentEvent?.clickCount ?? 1
+                            let isDoubleClick = clickCount >= 2 || (lastCameraTapTime > 0
+                                && now - lastCameraTapTime <= NSEvent.doubleClickInterval)
+                            lastCameraTapTime = isDoubleClick ? 0 : now
+                            editorStore.sceneEditingSegmentID = project.timeline.recordingSegment(
+                                atOutputTime: playbackController.latestOutputTime
+                            )?.id
+                            editorStore.selection = selection
+                            if isDoubleClick { isCameraMaskFramingActive.toggle() }
+                            return
+                        }
+                        lastCameraTapTime = 0
                         if cameraFramingDragOrigin != nil {
                             cameraFramingDragOrigin = nil
                             updateEditorContinuousInteraction(
@@ -978,7 +957,6 @@ extension CanvasPreview {
         width: CGFloat,
         height: CGFloat
     ) {
-        guard hypot(translation.width, translation.height) >= 1 else { return }
         if cameraFramingDragOrigin == nil {
             editorStore.sceneEditingSegmentID = project.timeline.recordingSegment(atOutputTime: playbackController.latestOutputTime)?.id
             updateEditorContinuousInteraction(

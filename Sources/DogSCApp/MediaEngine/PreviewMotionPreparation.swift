@@ -1,6 +1,73 @@
 import Foundation
 import RecorderCore
 
+/// Only the foreground HTML clip (or the first approaching cut) may run
+/// ahead. Times here are on the page's clock, including trims and speed.
+struct PreviewMotionRun: Equatable, Sendable {
+    let endFrame: Int  // exclusive
+    let playing: Bool
+    let rate: Double
+
+    init?(end: TimeInterval?, playing: Bool, rate: Double = 1) {
+        guard let end, end.isFinite, end > 0, rate.isFinite, rate > 0,
+              let frame = Int(exactly: ceil(end * Double(PreviewAnimationCadence.framesPerSecond) - 1e-6)),
+              frame > 0 else { return nil }
+        self.endFrame = frame
+        self.playing = playing
+        self.rate = rate
+    }
+}
+
+/// Page load and replay decoding are not representative of painting cost.
+/// Estimate the number of concurrent snapshots needed to supply one frame
+/// per tick, leaving time for uneven paint costs and the Metal handoff.
+struct PreviewMotionPace {
+    static let workerLimit = max(2, min(8, ProcessInfo.processInfo.activeProcessorCount * 2 / 3,
+                                        Int(ProcessInfo.processInfo.physicalMemory / (1_536 * 1_024 * 1_024))))
+    private var averageMS: Double = 0
+    private var sampled = 0
+    private(set) var capacity = 0
+    private(set) var overBudget = false
+    var needsExtendedBuffer: Bool { capacity > 0 }
+
+    mutating func record(_ milliseconds: Double) {
+        guard milliseconds.isFinite, milliseconds > 0 else { return }
+        let value = min(milliseconds, 300)
+        sampled += 1
+        averageMS += (value - averageMS) / Double(min(sampled, 8))
+        let tickMS = 1_000 / Double(PreviewAnimationCadence.framesPerSecond)
+        // When even all pages together fall behind, spend the replay
+        // prefix on lookahead. Use separate thresholds to avoid oscillation.
+        if sampled >= 6 {
+            let limit = Double(Self.workerLimit) * tickMS
+            overBudget = averageMS > limit * (overBudget ? 1 : 1.25)
+        }
+        if (sampled >= 3 && averageMS > 2 * tickMS) || (sampled >= 2 && averageMS > 3 * tickMS) {
+            capacity = PreviewAnimationCadence.framesPerSecond
+        } else if sampled >= 4, averageMS > tickMS * 1.25 {
+            // A moderately costly opening can get through the first few
+            // frames on two pages, then stall when the idle cache runs out.
+            capacity = max(capacity, PreviewAnimationCadence.framesPerSecond / 2)
+        }
+    }
+
+    var workers: Int {
+        guard needsExtendedBuffer else { return 2 }
+        let perWorkerMS = 1_000 / Double(PreviewAnimationCadence.framesPerSecond) * 0.7
+        return min(Self.workerLimit, max(2, Int(ceil(averageMS / perWorkerMS))))
+    }
+
+    /// When playback has overtaken WebKit, aim for the first sample that
+    /// can still make its deadline. Allow for uneven work across the pages,
+    /// but always leave half of the window available for parallel requests.
+    func deliveryOffset(rate: Double, window: Int) -> Int {
+        guard needsExtendedBuffer, window > 1 else { return 0 }
+        let fps = Double(PreviewAnimationCadence.framesPerSecond)
+        let estimated = ceil((averageMS / 1_000 + 0.1) * fps * rate)
+        return Int(min(estimated, overBudget ? 24 : 16, Double(window / 2)))
+    }
+}
+
 struct PreviewMotionInput: Sendable {
     let target: MotionElementTarget
     let path: String
@@ -77,7 +144,7 @@ enum PreviewMotionBudget {
     }
     static let allowance = 128 * 1_024 * 1_024
 
-    // Only optional stopped-playhead work depends on power and temperature.
+    // Extra pages and idle work depend on power and temperature.
     // A visible frame always gets its normal resolution and playback budget.
     static func canPrefetch(thermalState: ProcessInfo.ThermalState, lowPower: Bool) -> Bool {
         thermalState == .nominal && !lowPower
@@ -130,7 +197,8 @@ struct PreviewMotionLookup: Sendable {
             let size = CGSize(width: max((full.width * scale).rounded(), 2),
                               height: max((full.height * scale).rounded(), 2))
             inputs.append(.init(target: .mainTrack(segmentID), path: motion.sourcePath, properties: motion.properties,
-                                edits: motion.elementEdits, time: motion.localTime, size: size))
+                                edits: motion.elementEdits, time: motion.localTime, size: size,
+                                playbackRate: motion.playbackRate))
         }
         for animation in scene.animations {
             let width = max((canvasWidth * CGFloat(animation.width) * scale).rounded(), 2)

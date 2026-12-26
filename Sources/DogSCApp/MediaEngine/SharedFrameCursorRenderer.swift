@@ -2,37 +2,38 @@ import CoreImage
 import Foundation
 import RecorderCore
 
-/// A cursor render result carries both pixels and its projected footprint so a
-/// screen-attached cursor can travel through the same homography as the screen.
-struct SharedFrameCursorLayer {
-    var image: CIImage
-    var footprint: CGRect
-}
-
 /// Owns cursor sprite placement, velocity rotation, and click-effect lowering.
 enum SharedFrameCursorRenderer {
+    /// Project the contact point, never the bitmap. Layout sizes, press scale
+    /// and click rings are already in output pixels, even for a tilted screen.
+    nonisolated static func projected(_ cursor: FrameCursorScene, on screen: FrameScreenScene) -> FrameCursorScene {
+        let point = cursor.layout.pointer
+        guard let mapper = screen.projectedQuad.projector(from: screen.projectionRect),
+              let target = mapper.project(point) else { return cursor }
+        var result = cursor
+        result.layout.pointer = target
+        result.layout.origin.x += target.x - point.x
+        result.layout.origin.y += target.y - point.y
+        // The shutter follows the local tangent of the projected path.
+        // Core Image expresses the angle with its vertical axis pointing up.
+        if cursor.blurRadius > 0.35,
+           let next = mapper.project(.init(x: point.x + cos(cursor.blurAngle),
+                                           y: point.y - sin(cursor.blurAngle))) {
+            result.blurAngle = atan2(target.y - next.y, next.x - target.x)
+        }
+        return result
+    }
+
     nonisolated static func render(
         source: CIImage,
         scene: FrameCursorScene,
         over background: CIImage,
-        canvasRect: CGRect
+        canvasRect: CGRect,
+        samplingBounds: CGRect? = nil
     ) -> CIImage {
-        guard let layer = layer(
-            source: source,
-            scene: scene,
-            canvasRect: canvasRect
-        ) else { return background }
-        return layer.image.composited(over: background).cropped(to: canvasRect)
-    }
-
-    nonisolated static func layer(
-        source: CIImage,
-        scene: FrameCursorScene,
-        canvasRect: CGRect
-    ) -> SharedFrameCursorLayer? {
         let normalizedSource = normalized(source)
         guard normalizedSource.extent.width > 0,
-              normalizedSource.extent.height > 0 else { return nil }
+              normalizedSource.extent.height > 0 else { return background }
         let layout = scene.layout
         // Mouse-down press: scale the bitmap around the hotspot so the tip
         // stays on the recorded point. Click effects keep `layout` as is.
@@ -57,7 +58,7 @@ enum SharedFrameCursorRenderer {
             x: layout.pointer.x,
             y: Double(canvasRect.maxY) - layout.pointer.y
         )
-        let visualCursor: CIImage
+        var visualCursor: CIImage
         if abs(scene.rotationRadians) > 0.000_1 {
             let rotation = CGAffineTransform(
                 translationX: pointer.x,
@@ -70,6 +71,17 @@ enum SharedFrameCursorRenderer {
             visualCursor = placed
         }
 
+        if scene.blurRadius > 0.35 {
+            // A short exposure, restricted to the rotated sprite. Preserve a
+            // crisp core and let the motion fall off into transparent pixels.
+            let pad = ceil(scene.blurRadius) + 2
+            let bounds = visualCursor.extent.insetBy(dx: -pad, dy: -pad)
+            let exposed = visualCursor.applyingFilter("CIMotionBlur", parameters: [
+                kCIInputRadiusKey: scene.blurRadius, kCIInputAngleKey: scene.blurAngle
+            ]).cropped(to: bounds)
+            let sharp = SharedFrameRenderer.applyingOpacity(visualCursor, 0.34)
+            visualCursor = sharp.composited(over: exposed).cropped(to: bounds)
+        }
         var layer = visualCursor
         var footprint = visualCursor.extent
         if scene.isClicking {
@@ -225,10 +237,7 @@ enum SharedFrameCursorRenderer {
                 footprint = footprint.union(outerRect)
             }
         }
-        return SharedFrameCursorLayer(
-            image: layer.cropped(to: footprint),
-            footprint: footprint
-        )
+        return layer.cropped(to: footprint).composited(over: background).cropped(to: samplingBounds ?? canvasRect)
     }
 
     private nonisolated static func normalized(_ image: CIImage) -> CIImage {

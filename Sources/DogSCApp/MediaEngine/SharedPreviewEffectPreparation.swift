@@ -8,6 +8,7 @@ import RecorderCore
 struct PreviewEffectPrewarmSignature: Hashable {
     let width: Int
     let height: Int
+    let texture: LensTexture
     let branches: [Bool]
     let mosaicStyles: [String]
     let stickerBranches: [[Bool]]
@@ -15,6 +16,7 @@ struct PreviewEffectPrewarmSignature: Hashable {
 
     init(plan: FrameRenderPlan, resources: SharedFrameRenderResources, size: CGSize) {
         let scene = plan.scene
+        texture = scene.screen.texture
         width = Int(size.width.rounded())
         height = Int(size.height.rounded())
         let chrome: Bool
@@ -25,6 +27,12 @@ struct PreviewEffectPrewarmSignature: Hashable {
             (scene.screen.shadow?.opacity ?? 0) > 0,
             scene.screen.opacity > 0 && scene.screen.opacity < 1,
             scene.cursor != nil && resources.cursor != nil,
+            (scene.cursor?.blurRadius ?? 0) > 0.35,
+            scene.screen.vignette > 0, scene.screen.exposure != nil,
+            scene.screen.fieldBlur > 0.15,
+            scene.screen.fieldBlur > 0.15 && scene.screen.focusBandAngle != nil,
+            scene.screen.zoomBlur > 0.15,
+            hypot(scene.screen.motionBlur.x, scene.screen.motionBlur.y) > 0.35,
             (scene.camera?.opacity ?? 0) > 0 && resources.camera != nil,
             (scene.camera?.borderWidth ?? 0) > 0,
             (scene.camera?.shadow?.opacity ?? 0) > 0,
@@ -42,7 +50,7 @@ struct PreviewEffectPrewarmSignature: Hashable {
              resources.stickers[$0.relativePath] != nil, $0.opacity > 0 && $0.scale > 0]
         }
         animationBranches = scene.animations.map {
-            [$0.opacity < 1, $0.movingMatte != nil, $0.hostsCamera]
+            [$0.opacity < 1, $0.movingMatte != nil, $0.hostsCamera, $0.mainTrackInset != nil]
         }
     }
 }

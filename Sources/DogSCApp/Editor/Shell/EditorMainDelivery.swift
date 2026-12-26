@@ -39,10 +39,15 @@ final class EditorMainAction {
         scheduled = true
         EditorMainRunLoop.perform { [weak self] in
             guard let self else { return }
-            let action = self.pending
-            self.pending = nil; self.scheduled = false
-            action?()
+            self.scheduled = false
+            self.flush()
         }
+    }
+
+    func flush() {
+        let action = pending
+        pending = nil
+        action?()
     }
 
     func cancel() { pending = nil }

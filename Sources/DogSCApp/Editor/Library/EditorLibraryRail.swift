@@ -50,10 +50,17 @@ struct EditorLibraryRail: View {
         let hot = hovered == page
         return Button { onOpen(page) } label: {
             VStack(spacing: compact ? 2 : 4) {
-                EditorShelfSymbol(shelf: page, amount: active ? 1 : 0)
-                    .stroke(style: StrokeStyle(lineWidth: active ? 1.8 : 1.55, lineCap: .round, lineJoin: .round))
-                    .frame(width: compact ? 18 : 21, height: compact ? 18 : 21)
-                    .animation(reduceMotion ? nil : SpringMotion.snappy, value: active)
+                let size: CGFloat = compact ? 18 : 21
+                if page == .ai {
+                    AppLineIcon(kind: .sparkle, size: size)
+                        .scaleEffect(active ? 1 : 0.94)
+                        .animation(reduceMotion ? nil : SpringMotion.snappy, value: active)
+                } else {
+                    EditorShelfSymbol(shelf: page, amount: active ? 1 : 0)
+                        .stroke(style: StrokeStyle(lineWidth: active ? 1.8 : 1.55, lineCap: .round, lineJoin: .round))
+                        .frame(width: size, height: size)
+                        .animation(reduceMotion ? nil : SpringMotion.snappy, value: active)
+                }
                 if showsLabel {
                     Text(page.title)
                         .font(.appUI(size: 10.5, weight: active ? .semibold : .medium))
@@ -75,8 +82,8 @@ struct EditorLibraryRail: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(active ? appLocalized("收起") : page.title)
-        .accessibilityLabel(page.title)
+        .help(active ? appLocalized("收起") : page.heading)
+        .accessibilityLabel(page.heading)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("editor.library." + page.rawValue)
         .onHover { inside in
@@ -102,7 +109,9 @@ private struct EditorShelfUtilities: View {
                 AppLineIcon(kind: .record, size: 17).frame(width: 34, height: 34).contentShape(Rectangle())
             }
             .foregroundStyle(EditorTheme.focus)
-            .help(appLocalized("打开录制条")).accessibilityLabel(appLocalized("打开录制条"))
+            .help(appLocalized("关闭当前项目，返回录制条"))
+            .accessibilityLabel(appLocalized("返回录制条"))
+            .accessibilityIdentifier("editor.recorder")
             Button { EditorMenuBridge.shared.recentProjectsRequest.send() } label: {
                 AppLineIcon(kind: .projects, size: 16).frame(width: 34, height: 34).contentShape(Rectangle())
             }

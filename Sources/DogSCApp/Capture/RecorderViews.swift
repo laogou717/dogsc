@@ -141,7 +141,19 @@ struct SetupView: View {
         let message = model.errorMessage ?? "未知错误"
         let recovery = RecorderSetupErrorRecovery.forMessage(message)
         let actions: [AppDialog.Action]
-        if recovery == .projectFolder {
+        if recovery == .replacedBuild {
+            return AppDialog(title: "DogSC 已更新", message: message, symbol: "arrow.clockwise", actions: [
+                .init(id: "later", title: "稍后", role: .cancel),
+                .init(id: "reopen", title: "打开新版", role: .primary) { _ in model.openUpdatedRecorder() }
+            ])
+        } else if recovery == .screenRecording {
+            actions = [
+                .init(id: "cancel", title: "取消", role: .cancel),
+                .init(id: "settings", title: "打开系统设置", role: .primary) { _ in
+                    model.openRequiredPermissionSettings(.screenRecording)
+                }
+            ]
+        } else if recovery == .projectFolder {
             actions = [
                 .init(id: "cancel", title: "取消", role: .cancel),
                 .init(id: "default", title: "使用默认位置") { _ in
@@ -169,6 +181,36 @@ struct SetupView: View {
 
 }
 
+private struct RecorderKeyboardIndicator: View {
+    let signal: RecordingKeyboardSignal
+
+    private var explanation: String {
+        if signal.secureInput { return appLocalized("安全输入期间暂停记录键盘提示") }
+        switch signal.issue {
+        case .accessibility: return appLocalized("没有辅助功能权限，按键记录未启动。请在系统设置中允许 DogSC 使用辅助功能。")
+        case .monitor: return appLocalized("按键记录未启动，本次录屏仍会继续。")
+        case .focus: return appLocalized("未能确认当前输入框可编辑，已跳过本次按键。")
+        case nil: return appLocalized("键盘变蓝表示已记录。盾牌表示安全输入已暂停记录。")
+        }
+    }
+
+    var body: some View {
+        let warning = signal.issue != nil && !signal.secureInput
+        AppLineIcon(kind: signal.secureInput ? .shield : (warning ? .warning : .keyboard), size: 16)
+            .foregroundStyle(signal.lit ? EditorTheme.focus :
+                (warning && signal.issue != .focus ? EditorTheme.destructiveText : EditorTheme.secondaryText))
+            .frame(width: RecorderIslandLayout.keyboardWidth, height: 22)
+            .background(signal.lit ? EditorTheme.selectionWash : .clear,
+                        in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control))
+            .animation(SpringMotion.hover, value: signal.lit)
+            .help(explanation)
+            .accessibilityElement()
+            .accessibilityLabel(appLocalized("记录键盘提示"))
+            .accessibilityValue(signal.secureInput || warning ? explanation : appLocalized(signal.lit ? "正在输入" : "等待输入"))
+            .accessibilityIdentifier("recorder.recording.keyboard")
+    }
+}
+
 struct RecordingBar: View {
     @ObservedObject var model: AppModel
     @State private var pendingAction: AppDialog?
@@ -187,13 +229,16 @@ struct RecordingBar: View {
     private var mini: Bool { compact && !hasWarning }
 
     var body: some View {
-        let target = RecorderIslandLayout.liveSize(compact: mini, warning: qualityWarningMonitor.warning != nil)
+        let keyboard = model.pointerRecorder.keyboardSignal
+        let target = RecorderIslandLayout.liveSize(compact: mini, warning: qualityWarningMonitor.warning != nil,
+                                                   keyboard: keyboard.enabled)
         GeometryReader { geometry in
-            let expansion = RecorderIslandLayout.expansion(at: geometry.size.width)
+            let expansion = RecorderIslandLayout.expansion(at: geometry.size.width, keyboard: keyboard.enabled)
             let buttonSide = 28 + 8 * expansion
             HStack(spacing: 0) {
                 recordingStatus(expansion)
                     .padding(.leading, 4 + 4 * expansion)
+                if keyboard.enabled { RecorderKeyboardIndicator(signal: keyboard) }
                 liveTools(expansion)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .clipped()

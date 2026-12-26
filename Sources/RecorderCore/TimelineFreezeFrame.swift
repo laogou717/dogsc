@@ -105,6 +105,7 @@ public extension ProjectTimelineEditing {
         let end = [visualEnd, timeline.audioClips.map(\.timing.endTime).max(),
                    timeline.subtitleCues.map(\.timing.endTime).max(), timeline.zoomClips.map(\.endTime).max(),
                    timeline.screenMotionClips.map(\.timing.effectEndTime).max(), timeline.cameraMotionClips.map(\.timing.effectEndTime).max(),
+                   timeline.screenEffectClips.map(\.timing.endTime).max(),
                    timeline.mosaicClips.map(\.timing.endTime).max()].compactMap { $0 }.max() ?? base
         var segments = map.segments.map(authoredSegment)
         if let previous {

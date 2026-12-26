@@ -195,10 +195,16 @@ struct PreparedVideoBudget: Sendable {
     let movieBytes: UInt64
     let pcmBytes: UInt64
 
-    init(videoBytes: UInt64, seconds: Double) {
+    /// Matching the final programme can temporarily need both the unscaled
+    /// and gain-adjusted 48 kHz, stereo Float32 mixes.
+    static func pcmWorkspace(seconds: Double, matchLoudness: Bool) -> UInt64 {
+        UInt64(seconds * 48_000 * 8) * (matchLoudness ? 2 : 1)
+    }
+
+    init(videoBytes: UInt64, seconds: Double, matchLoudness: Bool = false) {
         self.videoBytes = videoBytes
         movieBytes = videoBytes + UInt64(seconds * Double(ExportEncodingPolicy.audioBitrate) / 8)
-        pcmBytes = UInt64(seconds * 48_000 * 8)
+        pcmBytes = Self.pcmWorkspace(seconds: seconds, matchLoudness: matchLoudness)
     }
 
     init(request: EditorExportRequest, dimensions: CGSize) {
@@ -208,7 +214,8 @@ struct PreparedVideoBudget: Sendable {
             frameRate: settings.frameRate.rawValue, codec: settings.resolvedVideoCodec(for: size),
             quality: settings.quality)
         let seconds = request.mediaPlan.outputDuration
-        self.init(videoBytes: UInt64(Double(bitrate) * seconds / 8), seconds: seconds)
+        self.init(videoBytes: UInt64(Double(bitrate) * seconds / 8), seconds: seconds,
+                  matchLoudness: request.project.audio.matchExportLoudness)
     }
 
     // Allow for variable bitrate and muxing. Round only the compaction threshold,
@@ -244,19 +251,26 @@ struct PreparedVideoPlan: Sendable {
     let sourceSignature: Data
     let namespace: PreparedVideoNamespace
 
+    /// Vision tracking needs earlier frames only for a visible camera that
+    /// uses beauty. A scene preset can carry those settings on any recording.
+    static func requiresContinuousBeauty(project: RecorderProject, camera: TimelineMediaPlan?) -> Bool {
+        guard let camera, !camera.slices.isEmpty else { return false }
+        let styles = project.segmentSceneStyles
+        return camera.slices.contains { slice in
+            let style = styles[slice.segmentID]?.camera ?? project.camera
+            return !style.isHidden && style.beauty.isEnabled
+        }
+    }
+
     static func canSplit(_ request: EditorExportRequest) -> Bool {
-        // Beauty tracking depends on earlier Vision results. Until that state
-        // can be checkpointed, keep the continuous renderer for those jobs.
-        let project = request.project
-        return request.outputKind == .video && request.outputRange == nil
-            && !project.camera.beauty.isEnabled
-            && !project.segmentSceneStyles.values.contains(where: { $0.camera.beauty.isEnabled })
+        request.outputKind == .video && request.outputRange == nil
             && (1..<86_400).contains(request.mediaPlan.outputDuration)
+            && !requiresContinuousBeauty(project: request.project, camera: request.mediaPlan.camera)
     }
 
     init?(request: EditorExportRequest, dimensions: CGSize, cursors: [CursorAssetID: CursorAssetMetrics],
           history: [String: PreparedVideoLayout] = [:], exactSpans: [PreparedVideoSpan]? = nil,
-          reviewing: Bool = false, fingerprintOrigin: PreparedVideoOwner? = nil) {
+          shortSectionsIn: Range<TimeInterval>? = nil, fingerprintOrigin: PreparedVideoOwner? = nil) {
         let project = request.project
         let plan = request.mediaPlan
         let settings = project.exportSettings
@@ -311,6 +325,16 @@ struct PreparedVideoPlan: Sendable {
         }
 
         let segments = plan.timelineMap.segments
+        let hasScopedLooks = project.motion.lens.effectScope != nil ||
+            segments.contains { $0.sceneStyle?.motion.lens.effectScope != nil }
+        func cacheLens(_ resolved: RecordingLens, local: RecordingLens?) -> RecordingLens {
+            // Two equal first frames need different keys when one shot
+            // follows a later scene and the other has a local look.
+            guard hasScopedLooks, let local else { return resolved }
+            var signature = resolved
+            signature.overrides = local.overrides ?? .all
+            return signature
+        }
         let fps = settings.frameRate.rawValue
         let prior = exactSpans == nil
             ? history.values.filter { $0.fps == fps && $0.isValid }.sorted { $0.first < $1.first }
@@ -348,12 +372,21 @@ struct PreparedVideoPlan: Sendable {
                 $0.timing.startTime <= lastCueTime && $0.timing.endTime > firstCueTime
             }
             scoped.timeline.mosaicClips = timeline.mosaicClips.filter { overlaps($0.timing) }
-            scoped.timeline.screenMotionClips = screenMotion.clips(influencing: start..<end)
+            scoped.timeline.screenEffectClips = timeline.screenEffectClips.filter { overlaps($0.timing) }
+            // The local cache key drops the source sequence and may shorten
+            // a settled manual zoom. Capture the actual lens before either
+            // the shot start or its defining scene leaves this window.
+            let shots = screenMotion.shotDependencies(in: start..<end, zooms: zooms, project: project)
+            scoped.timeline.screenMotionClips = shots.spatial.map { clip in
+                var local = clip
+                local.lensOverride = cacheLens(project.recordingLens(for: clip), local: clip.lensOverride)
+                return local
+            }
             scoped.timeline.cameraMotionClips = cameraMotion.clips(influencing: start..<end)
             // Resolved zoom windows include return motion. A contiguous
             // zoom also inherits its immediate predecessor's held pose.
             var zoomIDs = Set<UUID>()
-            for zoom in zooms.animations where zoom.startTime < end && zoom.effectEndTime >= start {
+            for zoom in zooms.animations where zoom.id == shots.zoomID || (zoom.startTime < end && zoom.effectEndTime >= start) {
                 zoomIDs.insert(zoom.id)
                 if let prior = zooms.forTarget(zoom.target).adjacentPreviousClip(to: zoom) {
                     zoomIDs.insert(prior.id)
@@ -361,6 +394,10 @@ struct PreparedVideoPlan: Sendable {
             }
             scoped.timeline.zoomClips = zooms.animations.compactMap { zoom in
                 guard zoomIDs.contains(zoom.id) else { return nil }
+                var zoom = zoom
+                if zoom.target == .recording {
+                    zoom.lensOverride = cacheLens(project.recordingLens(for: zoom), local: zoom.lensOverride)
+                }
                 // After a manual entrance has finished, moving or shortening
                 // that entrance does not change the held framing or its exit.
                 guard zoom.origin == .manual, zoom.target == .recording, zoom.paceMode == .hold,
@@ -450,13 +487,18 @@ struct PreparedVideoPlan: Sendable {
                 picture.soundtrack = nil
                 return picture
             }
-            let picture = try fingerprint.picture(span: span, project: scoped, cuts: cuts,
-                contextStart: context, versions: versions)
-            let id = picture.id(at: span.firstFrame)
             let anchor = plan.timelineMap.segment(atOutputTime: range.start).map {
                 PreparedVideoLayout.Anchor(segment: $0, at: range.start)
             }
             let layout = PreparedVideoLayout(first: span.firstFrame, count: span.frameCount, fps: fps, anchor: anchor)
+            let match: ((PreparedPicture) -> Bool)? = history.isEmpty ? nil : { picture in
+                history[picture.id(at: span.firstFrame)] == layout || candidates.contains {
+                    $0.layout.anchor == anchor && $0.id == picture.id(at: $0.layout.first)
+                }
+            }
+            let picture = try fingerprint.picture(span: span, project: scoped, cuts: cuts,
+                contextStart: context, versions: versions, matches: match)
+            let id = picture.id(at: span.firstFrame)
             var key = PreparedVideoKey(id: id, span: span, layout: layout, package: package, owner: owner, versions: versions)
             if history[id] != layout {
                 key.prior = candidates.first {
@@ -479,11 +521,12 @@ struct PreparedVideoPlan: Sendable {
             let end = span.firstFrame + span.frameCount
             let previouslySplit = prior[first...].prefix { $0.first < end }.contains { $0.first + $0.count <= end }
             let (part, busy) = try evaluate(span, changed: changed || previouslySplit)
-            // Try a whole previous picture first, including after undo. On a
-            // miss, a short review can commit a complete 2.5 s section. The
-            // same split tree is rediscovered from history in later exports.
+            // A complete previous section always wins. For playback or an
+            // interrupted interval, commit smaller sections on the same grid
+            // so a later export can rediscover them through the normal history.
+            let refine = shortSectionsIn?.overlaps(span.range.start..<span.range.end) == true
             if exactSpans == nil, !hit(part), depth < 2, span.frameCount >= 4 * fps,
-               reviewing || previouslySplit || (depth == 0 && busy) {
+               refine || previouslySplit || (depth == 0 && busy) {
                 let count = span.frameCount / 2
                 let middle = span.firstFrame + count
                 let left = try PreparedVideoSpan.covering(first: span.firstFrame, count: count,
@@ -591,6 +634,7 @@ actor PreparedVideoCache {
     private var wanted = Set<String>()
     private var matched: [String: PreparedVideoSpan] = [:]
     private var finishedMovie: PreparedVideoSpan?
+    private var interruptedSection: Range<TimeInterval>?
     private var transient: [String: (PreparedVideoKey, PreparedVideoFile)] = [:]
 
     init(byteLimit: UInt64 = 4_000_000_000, vault: PreparedVideoVault? = nil, package: URL? = nil) {
@@ -606,8 +650,15 @@ actor PreparedVideoCache {
         return created
     }
 
+    enum Pass { case delivery, idle, playback }
+
+    func noteInterruption(of key: PreparedVideoKey) {
+        guard wanted.contains(key.id), matched[key.id] == nil else { return }
+        interruptedSection = key.span.range.start..<key.span.range.end
+    }
+
     func plan(request: EditorExportRequest, dimensions: CGSize,
-              cursors: [CursorAssetID: CursorAssetMetrics], reviewing: Bool = false) throws -> PreparedVideoPlan? {
+              cursors: [CursorAssetID: CursorAssetMetrics], pass: Pass = .delivery) throws -> PreparedVideoPlan? {
         try Task.checkCancellation()
         finishedMovie = nil
         matched.removeAll()
@@ -634,9 +685,14 @@ actor PreparedVideoCache {
         } else {
             history = transient.mapValues { $0.0.layout }
         }
+        let shortSections: Range<TimeInterval>? = switch pass {
+        case .delivery: nil
+        case .idle: interruptedSection
+        case .playback: 0..<request.mediaPlan.outputDuration
+        }
         let result = PreparedVideoPlan.resolve(request: request, dimensions: dimensions, cursors: cursors,
                                                history: history, sections: sections, previous: previous,
-                                               reviewing: reviewing, fingerprintOrigin: origin)
+                                               shortSectionsIn: shortSections, fingerprintOrigin: origin)
         try Task.checkCancellation()
         budget = result?.budget
         return result
@@ -814,11 +870,15 @@ actor PreparedVideoCache {
             transient[key.id] = (key, file)
         }
         matched[key.id] = file.span
+        if interruptedSection?.overlaps(file.span.range.start..<file.span.range.end) == true {
+            interruptedSection = nil
+        }
         return true
     }
 
     func clear() {
         if let owner { try? vault?.remove(owner) }
+        interruptedSection = nil
         finishedMovie = nil
         transient.removeAll()
         matched.removeAll()

@@ -95,8 +95,6 @@ extension EditorTimelineView {
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .editorTimelineHueClip(hue, emphasis: emphasis, width: segmentWidth)
                     .frame(width: segmentWidth, height: zoomBarHeight)
-                    .editorClipDragFeedback(key.moving && liftedEffectID != segment.id)
-                    .opacity(key.moving && liftedEffectID == segment.id ? 0.23 : 1)
                     .projectingSplit(placement)
                     .transition(.identity)
                     .contentShape(Rectangle())
@@ -124,6 +122,8 @@ extension EditorTimelineView {
                         "editor.timeline.zoom.\(segment.id.uuidString)"
                     )
                 }.equatable()
+                    .editorClipDragFeedback(key.moving && liftedEffectID != segment.id)
+                    .opacity(key.moving && liftedEffectID == segment.id ? 0 : 1)
                     .timelineSlotOffset(x: placement.x, reordering: primaryReorderDraft != nil)
                     .zIndex(emphasis == .editing ? 4 : isSelected ? 3 : isHovered ? 1 : 0)
             }
@@ -132,6 +132,8 @@ extension EditorTimelineView {
             // （单击前已有选中项时只清空选择）。
             EditorTimelineCreateIndicator(
                 hover: laneHover,
+                ownership: gestureOwnership,
+                suspended: timelineMediaDragActive || cameraSyncAnchorDrag != nil,
                 x: { zoomCreateIndicatorX(location: $0.zoom, width: width, duration: duration) },
                 fill: EditorTimelineHue.zoom.solid,
                 ink: .white,
@@ -438,9 +440,17 @@ extension EditorTimelineView {
         editorStore.project.zoomAnimations.first(where: { $0.id == id })
     }
 
-    func previewZoomAnimation(_ animation: ZoomAnimationClip) {
+    func previewZoomAnimation(_ proposed: ZoomAnimationClip) {
+        var animation = proposed
+        let original = editorStore.project
+        if animation.target == .recording,
+           let clip = original.zoomAnimations.first(where: { $0.id == animation.id }) {
+            animation.lensOverride = original.carriedLens(from: clip.startTime, to: animation.startTime,
+                override: clip.lensOverride, texture: clip.textureOverride)
+        }
         guard editorStore.previewProject.timeline.zoomClips.first(where: { $0.id == animation.id }) != animation else { return }
         editorStore.updateTimelineInteraction(updatesTimeline: liftedEffectID == nil) { project in
+            project.zoomAnimations = original.zoomAnimations
             guard let index = project.zoomAnimations.firstIndex(where: { $0.id == animation.id }) else {
                 return
             }
@@ -503,9 +513,7 @@ extension EditorTimelineView {
             // This AppKit monitor outlives SwiftUI's disabled timeline.
             guard !editorStore.cropPresentation.isActive, !editorStore.monitorMode.focused else { return event }
 
-            timelineZoomInputCoalescer.flush()
-            // Install the exact settled hit areas before the next edit.
-            (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection(flush: true)
+            settleTimelineForInput()
             if event.type == .keyDown, event.targetsPresentedContent || FirstUseTourController.ownsNavigation(event) {
                 return event
             }
@@ -627,7 +635,7 @@ extension EditorTimelineView {
     /// timeline selection. Keeping one router prevents one shortcut from
     /// silently falling back to the primary video lane.
     var canRemoveCurrentTimelineSelection: Bool {
-        selectedCameraSyncAnchorID != nil
+        selectedKeyboardClip != nil || selectedCameraSyncAnchorID != nil
             || groupSelectionCount > 1
             || EditorTimelineDeleteTarget(selection: editorStore.selection) != nil
     }
@@ -642,6 +650,7 @@ extension EditorTimelineView {
     }
 
     var currentTimelineDeleteAccessibilityLabel: String {
+        if case .keyboard = editorStore.selection { return "移除此处按键" }
         if groupSelectionCount > 1 { return "删除所选" }
         if selectedCameraSyncAnchorID != nil { return "删除选中的摄像头同步点" }
         switch EditorTimelineDeleteTarget(selection: editorStore.selection) {
@@ -649,6 +658,7 @@ extension EditorTimelineView {
         case .zoom: return "删除选中的缩放动画"
         case .screenMotion: return "删除选中的屏幕 3D"
         case .cameraMotion: return "删除选中的摄像运动"
+        case .screenEffect: return "删除选中的画面效果"
         case .mosaic: return selectedRegionIsSpotlight ? "删除选中的突出" : "删除选中的柔化"
         case .sticker: return "删除选中的贴图"
         case .animation: return "删除选中的动效"
@@ -661,6 +671,11 @@ extension EditorTimelineView {
 
     @discardableResult
     func removeCurrentTimelineSelection() -> Bool {
+        if case .keyboard = editorStore.selection {
+            guard let clip = selectedKeyboardClip, gestureOwnership.activeIntent == nil else { return false }
+            applyKeyboardAction(.remove, to: clip)
+            return true
+        }
         if groupSelectionCount > 1 {
             let items = multiSelection, primary = selectedPrimarySegmentIDs
             Task { @MainActor in
@@ -690,6 +705,7 @@ extension EditorTimelineView {
     /// Split the selected authored effect when one is selected. Otherwise `S`
     /// retains its established behaviour on the primary recording lane.
     var canSplitCurrentTimelineSelectionAtPlayhead: Bool {
+        if case .keyboard = editorStore.selection { return selectedKeyboardClip?.canSplit(at: effectiveTimelineEditTime) == true }
         let time = effectiveTimelineEditTime
         switch EditorTimelineSplitTarget(selection: editorStore.selection) {
         case let .zoom(id):
@@ -707,6 +723,8 @@ extension EditorTimelineView {
                 $0.id == id
             }) else { return false }
             return Self.splitMotionTiming(of: clip.timing, at: time) != nil
+        case let .screenEffect(id):
+            return editorStore.project.timeline.screenEffectClips.first { $0.id == id }?.timing.canSplitOverlay(at: time) == true
         case let .mosaic(id):
             guard let clip = editorStore.project.timeline.mosaicClips.first(
                 where: { $0.id == id }
@@ -735,6 +753,7 @@ extension EditorTimelineView {
     }
 
     var currentTimelineSplitHelp: String {
+        if case .keyboard = editorStore.selection { return "在播放头处分割按键提示（S）" }
         switch EditorTimelineSplitTarget(selection: editorStore.selection) {
         case .zoom:
             return "在播放头处分割选中的缩放动画（S）"
@@ -742,6 +761,8 @@ extension EditorTimelineView {
             return "在播放头处分割选中的屏幕 3D（S）"
         case .cameraMotion:
             return "在播放头处分割选中的摄像运动（S）"
+        case .screenEffect:
+            return "在播放头处分割选中的画面效果（S）"
         case .mosaic:
             return selectedRegionIsSpotlight ? "在播放头处分割选中的突出（S）" : "在播放头处分割选中的柔化（S）"
         case .sticker:
@@ -760,10 +781,12 @@ extension EditorTimelineView {
     }
 
     var currentTimelineSplitAccessibilityLabel: String {
+        if case .keyboard = editorStore.selection { return "分割按键提示" }
         switch EditorTimelineSplitTarget(selection: editorStore.selection) {
         case .zoom: return "分割选中的缩放动画"
         case .screenMotion: return "分割选中的屏幕 3D"
         case .cameraMotion: return "分割选中的摄像运动"
+        case .screenEffect: return "分割选中的画面效果"
         case .mosaic: return selectedRegionIsSpotlight ? "分割选中的突出" : "分割选中的柔化"
         case .sticker: return "分割选中的贴图"
         case .animation: return "分割选中的动效"
@@ -775,6 +798,10 @@ extension EditorTimelineView {
     }
 
     func splitCurrentTimelineSelectionAtPlayhead() {
+        if case .keyboard = editorStore.selection {
+            editSelectedKeyboardTiming(.split)
+            return
+        }
         let time = effectiveTimelineEditTime
         switch EditorTimelineSplitTarget(selection: editorStore.selection) {
         case let .zoom(id):
@@ -783,6 +810,8 @@ extension EditorTimelineView {
             splitMotionClip(track: .screen, id: id, atTime: time)
         case let .cameraMotion(id):
             splitMotionClip(track: .camera, id: id, atTime: time)
+        case let .screenEffect(id):
+            splitScreenEffectClip(id: id, atTime: time)
         case let .mosaic(id):
             splitMosaicClip(id: id, atTime: time)
         case let .sticker(id):
@@ -947,6 +976,10 @@ extension EditorTimelineView {
     /// everything after it left. When a timed effect (zoom or motion) is selected,
     /// trim its leading edge to the edit point instead of affecting the primary clip.
     func rippleDeleteBeforePlayhead() {
+        if case .keyboard = editorStore.selection {
+            editSelectedKeyboardTiming(.trimStart)
+            return
+        }
         let editTime = effectiveTimelineEditTime
         switch EditorTimelineSplitTarget(selection: editorStore.selection) {
         case let .zoom(id):
@@ -955,6 +988,8 @@ extension EditorTimelineView {
             trimMotionClip(track: .screen, id: id, edge: .left, at: editTime)
         case let .cameraMotion(id):
             trimMotionClip(track: .camera, id: id, edge: .left, at: editTime)
+        case let .screenEffect(id):
+            trimScreenEffectClip(id: id, edge: .left, atTime: editTime)
         case let .mosaic(id):
             trimMosaicClip(id: id, edge: .left, atTime: editTime)
         case let .sticker(id):
@@ -993,6 +1028,10 @@ extension EditorTimelineView {
     /// and ripple the following segment to the same frame boundary. When a timed
     /// effect is selected, trim its trailing edge to the edit point instead.
     func rippleDeleteAfterPlayhead() {
+        if case .keyboard = editorStore.selection {
+            editSelectedKeyboardTiming(.trimEnd)
+            return
+        }
         let editTime = effectiveTimelineEditTime
         switch EditorTimelineSplitTarget(selection: editorStore.selection) {
         case let .zoom(id):
@@ -1001,6 +1040,8 @@ extension EditorTimelineView {
             trimMotionClip(track: .screen, id: id, edge: .right, at: editTime)
         case let .cameraMotion(id):
             trimMotionClip(track: .camera, id: id, edge: .right, at: editTime)
+        case let .screenEffect(id):
+            trimScreenEffectClip(id: id, edge: .right, atTime: editTime)
         case let .mosaic(id):
             trimMosaicClip(id: id, edge: .right, atTime: editTime)
         case let .sticker(id):
@@ -1051,7 +1092,7 @@ extension EditorTimelineView {
                 removeMotionClip(clip)
             case let .zoom(id):
                 removeZoomAnimation(id: id)
-            case .mosaic, .sticker, .animation, .audioClip, .subtitle, .videoClip:
+            case .screenEffect, .mosaic, .sticker, .animation, .audioClip, .subtitle, .videoClip:
                 do {
                     try editorStore.removeOverlay(target)
                 } catch {
@@ -1233,6 +1274,7 @@ extension EditorTimelineView {
                     dragMonitors.modifiers = event.modifierFlags
                     interactionMotion.surface?.cancel()
                     installPrimarySegmentDragGlobalCompletionMonitorIfNeeded()
+                    return primaryRetimeMouseDown(event)
                 } else {
                     removePrimarySegmentDragGlobalCompletionMonitor()
                 }
@@ -1464,7 +1506,12 @@ extension EditorTimelineView {
               ) else { return }
         var timeline = editorStore.project.timeline
         timeline.zoomClips[index] = pair.0
-        timeline.zoomClips.insert(pair.1, at: index + 1)
+        var right = pair.1
+        if right.target == .recording {
+            right.lensOverride = editorStore.project.carriedLens(from: pair.0.startTime, to: right.startTime,
+                override: pair.0.lensOverride, texture: pair.0.textureOverride)
+        }
+        timeline.zoomClips.insert(right, at: index + 1)
         do {
             try editorStore.replaceTimeline(with: timeline, actionName: "拆分缩放")
         } catch {

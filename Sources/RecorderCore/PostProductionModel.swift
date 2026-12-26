@@ -324,7 +324,7 @@ public extension ProjectTimeline {
     }
 
     /// 整理轨道: visual clips reuse gaps without changing their stacking
-    /// order; audio packs into free rows (music before effects).
+    /// order; audio keeps voiceovers, music and effects on separate rows.
     mutating func organizeTracks() {
         organizeVisualLayers()
         var rows: [[(TimeInterval, TimeInterval)]] = []
@@ -343,10 +343,19 @@ public extension ProjectTimeline {
             }
             return used
         }
-        let music = audioClips.indices.filter { audioClips[$0].kind == .music }
-        let effects = audioClips.indices.filter { audioClips[$0].kind != .music }
-        let next = pack(music, from: 0)
-        _ = pack(effects, from: music.isEmpty ? 0 : next)
+        var next = 0
+        for kind in [AudioClipKind.voiceover, .music, .effect] {
+            next = pack(audioClips.indices.filter { audioClips[$0].kind == kind }, from: next)
+        }
+    }
+
+    /// A recorded take is speech even before transcription. Only audible
+    /// takes can lower a music bed. Ducking merges overlaps with captions.
+    var speechForDucking: [OverlayTiming] {
+        guard audioClips.contains(where: \.ducksUnderSpeech) else { return [] }
+        return subtitleCues.map(\.timing) + audioClips.compactMap {
+            $0.kind == .voiceover && !$0.isMuted && $0.volume > 0 ? $0.timing : nil
+        }
     }
 
     /// Common program-audio inputs. Includes overlay videos even at
@@ -376,9 +385,10 @@ public extension ProjectTimeline {
 public enum AudioClipKind: String, Codable, Sendable {
     case music
     case effect
+    case voiceover
 }
 
-/// Background music or a sound effect mixed under the recording.
+/// Background music, narration or a sound effect mixed with the recording.
 public struct AudioClip: Codable, Equatable, Identifiable, Sendable, TimedOverlayClip {
     public var playbackRate: Double = 1
     public var id: UUID
@@ -449,6 +459,7 @@ public struct AudioClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
     public func matchesCompositionStructure(of other: AudioClip) -> Bool {
         id == other.id
             && timing == other.timing
+            && (kind == .voiceover) == (other.kind == .voiceover)
             && sourcePath == other.sourcePath
             && abs(sourceStart - other.sourceStart) <= 0.000_001
             && abs(playbackRate - other.playbackRate) <= 0.000_001

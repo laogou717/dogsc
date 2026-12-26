@@ -151,7 +151,8 @@ struct ExportRenderInputs {
         let rate = settings.frameRate
         let bitrate = ExportEncodingPolicy.videoBitrate(width: size.width, height: size.height,
             frameRate: rate.rawValue, codec: settings.resolvedVideoCodec(for: size), quality: settings.quality)
-        guard PreparedVideoDirectory.hasSpace(for: Int64(length * (Double(bitrate) / 8 * 3 + 48_000 * 8))),
+        let pcm = PreparedVideoBudget.pcmWorkspace(seconds: length, matchLoudness: request.project.audio.matchExportLoudness)
+        guard PreparedVideoDirectory.hasSpace(for: Int64(length * Double(bitrate) / 8 * 3) + Int64(pcm)),
               let schedule = try? OutputFrameSchedule(duration: length, frameRate: rate) else { return nil }
         return try? PreparedVideoSpan.covering(first: 0, count: schedule.frameCount, end: length, rate: rate)
     }
@@ -298,7 +299,8 @@ struct ExportRenderInputs {
     @discardableResult
     static func prepare(request: EditorExportRequest, cursors: Cursors, cache: PreparedVideoCache,
                         pacer: ExportPreparationPacer? = nil, playhead: TimeInterval? = nil,
-                        onCoverage: (@MainActor @Sendable (PreparedVideoCoverage) -> Void)? = nil) async throws -> Double {
+                        onCoverage: (@MainActor @Sendable (PreparedVideoCoverage) -> Void)? = nil,
+                        onRendering: (@MainActor @Sendable (_ saved: Int, _ rendered: Range<Int>) -> Void)? = nil) async throws -> Double {
         guard request.outputKind == .video, request.outputRange == nil else { return 0 }
         try await pacer?.waitForBudget()
         let inputs = try await VideoExporter.loadInputs(request)
@@ -307,7 +309,8 @@ struct ExportRenderInputs {
         // pause or seek. Only this kind of job may outlive a review pass.
         let reviewing = pacer?.requiresIdle == false
         guard let plan = try await cache.plan(request: request, dimensions: inputs.canvasSize,
-                                              cursors: cursors.mapValues(\.metrics), reviewing: reviewing) else { return 0 }
+                                              cursors: cursors.mapValues(\.metrics),
+                                              pass: reviewing ? .playback : .idle) else { return 0 }
         let movieKey = try? PreparedMovieKey(plan: plan, request: request, audio: .init(inputs.media))
         if let movieKey, (try? await cache.movie(for: movieKey)) != nil {
             await onCoverage?(cache.coverage(total: plan.frameCount))
@@ -339,8 +342,31 @@ struct ExportRenderInputs {
             try await pacer?.waitForBudget()
             let scratch = plan.budget.partWorkspace(frames: part.span.frameCount, total: plan.frameCount)
             guard let key = part.key, key.isCurrent, try await cache.canPrepare(workspace: scratch) else { break }
-            let file = try await inputs.renderPart(part.span, directory: cache.workspace(), cursors: cursors,
-                                                   idle: true, pacer: pacer)
+            // A 4K section can take many seconds. Report frames accepted by the
+            // writer without promising that an open section can be reused.
+            let saved = frames
+            let started = ContinuousClock.now
+            let file: PreparedVideoFile
+            do {
+                file = try await inputs.renderPart(part.span, directory: cache.workspace(), cursors: cursors,
+                                                   idle: true, pacer: pacer, progress: { fraction in
+                    guard let onRendering else { return }
+                    // The playhead can prioritize any section, so the strip
+                    // needs its actual interval, not a left-to-right fill.
+                    let count = Int((fraction * Double(part.span.frameCount)).rounded())
+                    guard count > 0 else { return }
+                    let first = part.span.firstFrame
+                    let rendered = first..<(first + min(count, part.span.frameCount))
+                    Task { @MainActor in onRendering(saved, rendered) }
+                })
+            } catch {
+                // Preserve throughput on uninterrupted runs. If a long section
+                // was abandoned, shorten only that interval on the next idle pass.
+                if Task.isCancelled, !reviewing, started.duration(to: .now) >= .seconds(1) {
+                    await cache.noteInterruption(of: key)
+                }
+                throw error
+            }
             guard try await cache.store(file, for: key) else { break }
             ready[part.span.firstFrame] = file
             frames += file.span.frameCount

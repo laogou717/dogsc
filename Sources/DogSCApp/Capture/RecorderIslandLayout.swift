@@ -6,23 +6,32 @@ enum RecorderIslandLayout {
     static let full = CGSize(width: 300, height: 48)
     static let mini = CGSize(width: 162, height: 40)
     static func clockOffset(_ size: CGSize) -> CGFloat {
-        guard size == mini else { return 0 }
+        if size.height == full.height,
+           size.width == full.width + keyboardWidth || size.width == full.width + keyboardWidth + warningWidth {
+            return keyboardWidth / 2
+        }
+        guard size.height == mini.height,
+              size.width == mini.width || size.width == mini.width + keyboardWidth else { return 0 }
         let clockCenter = 8 + CGFloat(90) / 2
         let compactCenter = 4 + CGFloat(70) / 2
-        return (mini.width - full.width) / 2 + clockCenter - compactCenter
+        return (size.width - full.width) / 2 + clockCenter - compactCenter
     }
 
     static let warningWidth: CGFloat = 24
 
-    static func liveSize(compact: Bool, warning: Bool) -> CGSize {
-        if compact && !warning { return mini }
-        return CGSize(width: full.width + (warning ? warningWidth : 0), height: full.height)
+    static let keyboardWidth: CGFloat = 22
+
+    static func liveSize(compact: Bool, warning: Bool, keyboard: Bool = false) -> CGSize {
+        let base = compact && !warning ? mini : full
+        let width = base.width + (warning ? warningWidth : 0) + (keyboard ? keyboardWidth : 0)
+        return CGSize(width: width, height: base.height)
     }
 
     /// Drive the real controls from the presented width. A second animation
     /// clock would allow the counter to cover the outgoing pause key.
-    static func expansion(at width: CGFloat) -> CGFloat {
-        min(1, max(0, (width - mini.width) / (full.width - mini.width)))
+    static func expansion(at width: CGFloat, keyboard: Bool = false) -> CGFloat {
+        let toolsWidth = width - (keyboard ? keyboardWidth : 0)
+        return min(1, max(0, (toolsWidth - mini.width) / (full.width - mini.width)))
     }
 
     static func interpolate(from: CGRect, to: CGRect, fraction: Double) -> CGRect {

@@ -14,6 +14,10 @@ extension EditorTimelineView {
         // While a single edge or free clip is held, its live band is drawn
         // by the pointer surface without relaying every tick to the ruler.
         if gestureOwnership.primaryEdgeID != nil || overlayUsesSurface || liftedEffectID != nil { return [] }
+        if let clip = selectedKeyboardClip {
+            let range = gestureOwnership.keyboardTrim ?? clip.startTime...clip.endTime
+            return [.init(start: range.lowerBound, end: range.upperBound, hue: .primary)]
+        }
         let selected = itemsForExtendingSelection
         var primary = selectedPrimarySegmentIDs
         if let id = selectedPrimarySegmentID { primary.insert(id) }
@@ -32,6 +36,7 @@ extension EditorTimelineView {
         for clip in timeline.animationClips where selected.contains(.animation(clip.id)) { append(clip.timing, .animation) }
         for clip in timeline.stickerClips where selected.contains(.sticker(clip.id)) { append(clip.timing, .picture) }
         for clip in timeline.videoClips where selected.contains(.videoClip(clip.id)) { append(clip.timing, .overlay) }
+        for clip in timeline.screenEffectClips where selected.contains(.screenEffect(clip.id)) { append(clip.timing, .region) }
         for clip in timeline.mosaicClips where selected.contains(.mosaic(clip.id)) { append(clip.timing, .region) }
         for clip in timeline.audioClips where selected.contains(.audioClip(clip.id)) {
             append(clip.timing, clip.kind == .effect ? .soundEffect : .audio)

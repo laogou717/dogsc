@@ -233,6 +233,7 @@ final class EditorPlaybackFrameClock {
 @MainActor
 @Observable
 final class EditorPlaybackController {
+    let voiceover = EditorVoiceover()
     var playbackPreparation: PlaybackPreparation?
     typealias TransportFactory = (_ item: AVPlayerItem, _ isMuted: Bool) -> any EditorPlaybackTransport
     typealias InitialFrameProvider = @MainActor (
@@ -386,6 +387,7 @@ final class EditorPlaybackController {
         let level = value.isFinite ? min(max(value, 0), 1) : 1
         guard monitorLevel != level else { return }
         monitorLevel = level
+        MediaAudition.shared.effect.updateMonitor(self)
         (primaryPlayer as? AVPlayer)?.volume = level
         repeatHead?.main.player.volume = level
         finishingPlayer?.volume = level
@@ -955,6 +957,10 @@ final class EditorPlaybackController {
     /// A player can still report .ready for the previous edit before the
     /// replacement audio graph exists. Never start that audio on Space.
     func togglePlaybackFromUserIntent(for sequence: SourceSequence) {
+        if voiceover.isActive {
+            voiceover.finish(keep: voiceover.phase == .recording)
+            return
+        }
         if canPlay, isPlaying || !awaitsPictureEdit(sequence) {
             deferredPlaybackIntent = false
             isPlaying ? pause() : play()
@@ -1013,7 +1019,8 @@ final class EditorPlaybackController {
         let audio = installedAudio
         let system = bundle.systemAudioTrack != nil && !audio.isSystemMuted && audio.systemVolume > 0
         let mic = bundle.microphoneAudioTrack != nil && !audio.isMicrophoneMuted && audio.microphoneVolume > 0
-        guard system || mic || bundle.externalAudioWithSegmentVolumes(
+        let cues = bundle.interactionTracks.contains { $0.channel.volume(in: audio.soundMix) > 0 }
+        guard system || mic || cues || bundle.externalAudioWithSegmentVolumes(
             installedAudioOverrides, externalClips: installedExternalClips
         ).contains(where: { !$0.clip.isMuted && $0.clip.volume > 0 })
         else { outputWarmup.cancel(); return }
@@ -1170,6 +1177,7 @@ final class EditorPlaybackController {
     /// readers and must not be paused by window visibility or App Nap policy.
     func setPreviewActive(_ active: Bool) {
         guard active != isPreviewActive else { return }
+        if !active, voiceover.isActive { voiceover.finish(keep: voiceover.phase == .recording) }
         isPreviewActive = active
         if active {
             refreshPausedFrames(at: outputTime)
@@ -1237,7 +1245,7 @@ final class EditorPlaybackController {
         refreshPausedFrames(at: sampled)
         if wasAdvancing, isPreviewActive, sampled < duration, let player = primaryPlayer as? AVPlayer,
            let composition = preparedMedia?.composition,
-           composition.microphoneAudioTrack != nil || composition.systemAudioTrack != nil || !composition.externalAudio.isEmpty {
+           !composition.mixedAudioTracks.isEmpty {
             alignPausedAudio(player, at: sampled)
         } else {
             scheduleIdlePreroll()
@@ -1379,6 +1387,7 @@ final class EditorPlaybackController {
     }
 
     func invalidate() {
+        voiceover.finish(keep: false)
         installToken &+= 1
         deferredPlaybackIntent = false
         cancelScrubScheduling()
@@ -1550,6 +1559,10 @@ final class EditorPlaybackController {
             Task { @MainActor [weak self, weak item] in
                 guard let self, let item, self.primaryPlayer?.item === item,
                       self.isPlaying, !self.primarySeekIsPending else { return }
+                if self.voiceover.phase == .recording {
+                    self.voiceover.reachedEnd()
+                    return
+                }
                 if self.repeatsPreview, self.activeCameraSyncAuditionID == nil,
                    self.isPreviewActive, self.canPlay {
                     if self.adoptRepeatHead() { return }

@@ -187,6 +187,67 @@ struct PrimarySegmentRetimeDraft: Equatable {
     var proposedRate: Double
 }
 
+/// Keep the opposite edge stationary while the handle follows the pointer.
+/// Dragging the left edge uses a temporary origin. On release the committed
+/// sequence is anchored at zero again.
+struct PrimaryEdgePreview: Equatable {
+    let original: ResolvedRecordingSegment
+    let edge: RecordingSegmentTrimEdge
+    let start: TimeInterval
+    var neighborShift: TimeInterval {
+        edge == .left ? start - original.outputStart : local.outputDuration - original.outputDuration
+    }
+    /// A one-clip plan starts at zero. This keeps audio sample and gain times
+    /// aligned even when editing the middle of a long sequence.
+    let local: ResolvedRecordingSegment
+
+    init(_ original: ResolvedRecordingSegment, edge: RecordingSegmentTrimEdge,
+         time: TimeInterval, retime: Double? = nil) {
+        self.original = original
+        self.edge = edge
+        start = edge == .left ? time : original.outputStart
+        let end = edge == .right ? time : original.outputEnd
+        let sourceStart = original.sourceStart + (start - original.outputStart) * original.playbackRate
+        let sourceDuration = retime == nil ? (end - start) * original.playbackRate : original.sourceDuration
+        local = ResolvedRecordingSegment(
+            id: original.id, sourceStart: max(0, sourceStart), sourceDuration: max(0, sourceDuration),
+            playbackRate: retime ?? original.playbackRate, outputStart: 0,
+            media: original.media, sourceID: original.sourceID, sceneStyle: original.sceneStyle, crop: original.crop
+        )
+    }
+}
+
+/// Partition the visible row once at pickup. Moving the handle only translates
+/// the neighbour group. The pressed view, document clock and hit map stay put.
+struct PrimaryRipple: Equatable {
+    let index: Int
+    let edge: RecordingSegmentTrimEdge
+
+    init?(index: Int?, intent: EditorTimelineGestureIntent?) {
+        guard let index else { return nil }
+        self.index = index
+        switch intent {
+        case .primaryTrim(_, let edge): self.edge = edge
+        case .primaryRetime: self.edge = .right
+        default: return nil
+        }
+    }
+
+    func moves(_ other: Int) -> Bool {
+        edge == .left ? other < index : other > index
+    }
+
+    /// Shortening can bring previously offscreen cuts into the viewport.
+    /// Buffer at most one extra viewport on the pulled side, even at 4096×.
+    func samplingRange(_ visible: ClosedRange<CGFloat>, width: CGFloat) -> ClosedRange<CGFloat> {
+        let span = visible.upperBound - visible.lowerBound
+        guard span > 1 else { return visible }
+        return edge == .left
+            ? max(0, visible.lowerBound - span)...visible.upperBound
+            : visible.lowerBound...max(visible.lowerBound, min(width, visible.upperBound + span))
+    }
+}
+
 struct EditorTimelineSegmentJunction: Equatable, Identifiable {
     let previousSegmentID: UUID
     let nextSegmentID: UUID
@@ -728,6 +789,7 @@ struct EditorMotionPartnerOrigin: Equatable {
 }
 
 enum EditorOverlayTimelineKind: Equatable {
+    case screenEffect
     case mosaic
     case sticker
     case animation
@@ -738,6 +800,7 @@ enum EditorOverlayTimelineKind: Equatable {
     /// Tells the overlay lane's clip kinds apart at a glance.
     var symbol: String {
         switch self {
+        case .screenEffect: "camera.filters"
         case .mosaic: "circle.dotted"
         case .sticker: "photo"
         case .animation: "sparkles"
@@ -749,6 +812,7 @@ enum EditorOverlayTimelineKind: Equatable {
 
     func selection(id: UUID) -> EditorSelection {
         switch self {
+        case .screenEffect: return .screenEffect(id)
         case .mosaic: return .mosaic(id)
         case .sticker: return .sticker(id)
         case .animation: return .animation(id)
@@ -760,6 +824,7 @@ enum EditorOverlayTimelineKind: Equatable {
 
     var moveActionName: String {
         switch self {
+        case .screenEffect: return "移动画面效果"
         case .mosaic: return "移动打码"
         case .sticker: return "移动贴图"
         case .animation: return "移动动效"
@@ -771,6 +836,7 @@ enum EditorOverlayTimelineKind: Equatable {
 
     var resizeActionName: String {
         switch self {
+        case .screenEffect: return "调整画面效果时长"
         case .mosaic: return "调整打码时长"
         case .sticker: return "调整贴图时长"
         case .animation: return "调整动效时长"
@@ -863,6 +929,8 @@ enum EditorTimelineSelectionPresentation {
             return timeline.cameraMotionClips.contains { $0.id == id } ? selection : .camera
         case let .zoom(id):
             return timeline.zoomClips.contains { $0.id == id } ? selection : .zoomTrack
+        case let .screenEffect(id):
+            return timeline.screenEffectClips.contains { $0.id == id } ? selection : .canvas
         case let .mosaic(id):
             return timeline.mosaicClips.contains { $0.id == id } ? selection : .canvas
         case let .sticker(id):
@@ -886,6 +954,7 @@ enum EditorTimelineDeleteTarget: Equatable {
     case screenMotion(UUID)
     case cameraMotion(UUID)
     case zoom(UUID)
+    case screenEffect(UUID)
     case mosaic(UUID)
     case sticker(UUID)
     case animation(UUID)
@@ -899,6 +968,7 @@ enum EditorTimelineDeleteTarget: Equatable {
         case let .screenMotion(id): self = .screenMotion(id)
         case let .cameraMotion(id): self = .cameraMotion(id)
         case let .zoom(id): self = .zoom(id)
+        case let .screenEffect(id): self = .screenEffect(id)
         case let .mosaic(id): self = .mosaic(id)
         case let .sticker(id): self = .sticker(id)
         case let .animation(id): self = .animation(id)
@@ -917,6 +987,7 @@ enum EditorTimelineSplitTarget: Equatable {
     case zoom(UUID)
     case screenMotion(UUID)
     case cameraMotion(UUID)
+    case screenEffect(UUID)
     case mosaic(UUID)
     case sticker(UUID)
     case animation(UUID)
@@ -929,6 +1000,7 @@ enum EditorTimelineSplitTarget: Equatable {
         case let .zoom(id): self = .zoom(id)
         case let .screenMotion(id): self = .screenMotion(id)
         case let .cameraMotion(id): self = .cameraMotion(id)
+        case let .screenEffect(id): self = .screenEffect(id)
         case let .mosaic(id): self = .mosaic(id)
         case let .sticker(id): self = .sticker(id)
         case let .animation(id): self = .animation(id)
@@ -976,6 +1048,11 @@ enum EditorTimelineSelectionReveal {
                  end: $0.timing.endTime,
                  preferred: $0.timing.leadInEndTime)
             }
+        case let .screenEffect(id):
+            interval = project.timeline.screenEffectClips.first(where: { $0.id == id }).map {
+                (start: $0.timing.startTime, end: $0.timing.endTime,
+                 preferred: $0.timing.startTime + min(0.2, $0.timing.duration / 2))
+            }
         case let .mosaic(id):
             interval = project.timeline.mosaicClips.first(where: { $0.id == id }).map {
                 (start: $0.timing.startTime,
@@ -1006,6 +1083,7 @@ enum EditorTimelineGestureIntent: Equatable {
     case scrub
     case marquee
     case primaryMove(UUID)
+    case keyboardTrim(KeyboardHintClip.ID, leading: Bool)
     case primaryTrim(UUID, RecordingSegmentTrimEdge)
     case primaryRetime(UUID)
     case zoomCreate
@@ -1057,16 +1135,22 @@ final class EditorTimelineGestureOwnership {
     var hoveredOverlay: EditorSelection?
     private(set) var activeIntent: EditorTimelineGestureIntent? {
         didSet {
+            if activeIntent == nil, keyboardTrim != nil { keyboardTrim = nil }
             let edge: UUID? = switch activeIntent {
             case .primaryTrim(let id, _), .primaryRetime(let id): id
             default: nil
             }
-            if primaryEdgeID != edge { primaryEdgeID = edge }
+            if primaryEdgeID != edge {
+                primaryEdgeID = edge
+                primaryPreview = nil
+            }
         }
     }
 
     // Only an actual trim should mount handles and re-evaluate filmstrips.
     private(set) var primaryEdgeID: UUID?
+    var primaryPreview: PrimaryEdgePreview?
+    var keyboardTrim: ClosedRange<Double>?
 
     func begin(_ intent: EditorTimelineGestureIntent) -> Bool {
         if let activeIntent { return activeIntent == intent }

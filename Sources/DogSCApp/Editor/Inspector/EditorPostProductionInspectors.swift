@@ -20,27 +20,60 @@ func commitTimelineEdit(_ store: EditorStore, action: String, _ body: @escaping 
     }
 }
 
+/// Use the same settings for insertion and slider reset. A short
+/// excerpt reserves part of its duration at full level between the two fades.
+struct EditorAudioClipDefaults {
+    let volume: Double
+    let fadeIn: TimeInterval
+    let fadeOut: TimeInterval
+
+    init(kind: AudioClipKind, scoreDuration: TimeInterval = .infinity) {
+        if kind == .voiceover {
+            volume = 0.9
+            fadeIn = 0.015
+            fadeOut = 0.04
+            return
+        }
+        let music = kind == .music
+        volume = music ? 0.4 : 0.9
+        fadeIn = music ? min(0.8, scoreDuration / 4) : 0
+        fadeOut = music ? min(1.5, scoreDuration / 3) : 0
+    }
+
+    init(_ clip: AudioClip) {
+        self.init(kind: clip.kind, scoreDuration: clip.timing.duration)
+    }
+}
+
 extension EditorStore {
     /// EDT-054: music or effect at the playhead, as long as the file allows.
     func addAudioClip(sourcePath: String, kind: AudioClipKind, at time: TimeInterval, outputDuration: TimeInterval,
-                      sourceRange: ClosedRange<TimeInterval>? = nil) throws -> UUID {
-        let start = min(max(time, 0), max(outputDuration - 0.25, 0))
+                      sourceRange: ClosedRange<TimeInterval>? = nil, lane: Int? = nil) throws -> UUID {
         let fileDuration = Self.mediaFileDurationSeconds(at: ProjectFiles.url(sourcePath))
-        let whole = fileDuration.isFinite && fileDuration > 0 ? fileDuration : 10
-        let wanted = sourceRange.map { max($0.upperBound - $0.lowerBound, 0.05) } ?? whole
-        let length = max(min(wanted, outputDuration - start), 0.25)
-        let clip = AudioClip(
-            timing: OverlayTiming(startTime: start, duration: length),
+        let whole = fileDuration.isFinite && fileDuration > 0 ? fileDuration : sourceRange?.upperBound ?? 10
+        let range = try AudioDropPlacement.sourceSpan(sourceRange, duration: whole)
+        let wanted = range.upperBound - range.lowerBound
+        let timing = AudioDropPlacement.timing(at: time, length: wanted, duration: outputDuration)
+        let defaults = EditorAudioClipDefaults(kind: kind, scoreDuration: timing.duration)
+        var clip = AudioClip(
+            timing: timing,
             sourcePath: sourcePath,
-            sourceStart: max(sourceRange?.lowerBound ?? 0, 0),
-            volume: kind == .music ? 0.4 : 0.9,
-            fadeIn: kind == .music ? 0.8 : 0,
-            fadeOut: kind == .music ? 1.5 : 0,
+            sourceStart: range.lowerBound,
+            volume: defaults.volume, fadeIn: defaults.fadeIn, fadeOut: defaults.fadeOut,
             kind: kind
         )
         var timeline = project.timeline
+        // Prefer the previewed row. Recheck overlap now that the file's
+        // exact duration is known. The store validates track locks on commit.
+        clip.lane = AudioDropPlacement.lane(for: clip.timing, preferred: lane ?? clip.lane,
+            clips: timeline.audioClips, locks: lane == nil ? [] : trackLocks.tracks)
         timeline.audioClips.append(clip)
-        try replaceTimeline(with: timeline, actionName: kind == .music ? "添加音乐" : "添加音效")
+        let title: String = switch kind {
+        case .music: "添加音乐"
+        case .voiceover: "添加旁白"
+        case .effect: "添加音效"
+        }
+        try replaceTimeline(with: timeline, actionName: title)
         selection = .audioClip(clip.id)
         return clip.id
     }
@@ -401,9 +434,9 @@ struct EditorAudioClipInspector: View {
     }
 
     private func audioSlider(_ title: String, _ keyPath: WritableKeyPath<AudioClip, Double>,
-                             _ range: ClosedRange<Double>, _ format: EditorSliderValueFormat) -> some View {
+                             _ range: ClosedRange<Double>, _ format: EditorSliderValueFormat, resetValue: Double) -> some View {
         let id = clipID
-        return timelineSlider(editorStore, title, range, format: format,
+        return timelineSlider(editorStore, title, range, resetValue: resetValue, format: format,
             get: { $0.audioClips.first { $0.id == id }?[keyPath: keyPath] ?? 0 },
             set: { timeline, value in
                 guard let i = timeline.audioClips.firstIndex(where: { $0.id == id }) else { return }
@@ -414,27 +447,29 @@ struct EditorAudioClipInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
             if let clip {
+                let defaults = EditorAudioClipDefaults(clip)
                 Text(verbatim: editorStore.previewProject.timeline.mediaAssets.first { $0.path == clip.sourcePath }?.displayName
                      ?? URL(fileURLWithPath: clip.sourcePath).lastPathComponent)
                     .font(EditorTypography.helper).foregroundStyle(EditorTheme.tertiaryText)
                     .lineLimit(1).truncationMode(.middle)
                 EditorInspectorSection("类型", icon: .list) {
                     EditorSegmentedControl(
-                        options: [AudioClipKind.music, .effect],
-                        title: { appLocalized($0 == .music ? "音乐" : "音效") },
+                        options: [AudioClipKind.music, .voiceover, .effect],
+                        title: { $0.title },
                         selection: Binding(
                             get: { clip.kind },
                             set: { kind in
                                 commitTimelineEdit(editorStore, action: "更改音频类型") { timeline in
                                     guard let i = timeline.audioClips.firstIndex(where: { $0.id == clipID }) else { return }
                                     timeline.audioClips[i].kind = kind
+                                    if kind == .voiceover { timeline.audioClips[i].ducksUnderSpeech = false }
                                 }
                             }
                         )
                     )
                 }
                 EditorInspectorSection("音量", icon: .speaker) {
-                    audioSlider("音量", \.volume, 0...1, .percent)
+                    audioSlider("音量", \.volume, 0...1, .percent, resetValue: defaults.volume)
                     EditorToggle(isOn: Binding(
                         get: { clip.isMuted },
                         set: { value in
@@ -444,19 +479,22 @@ struct EditorAudioClipInspector: View {
                             }
                         }
                     ), title: "静音")
-                    EditorToggle(isOn: Binding(
-                        get: { clip.ducksUnderSpeech },
-                        set: { value in
-                            commitTimelineEdit(editorStore, action: "切换人声避让") { timeline in
-                                guard let i = timeline.audioClips.firstIndex(where: { $0.id == clipID }) else { return }
-                                timeline.audioClips[i].ducksUnderSpeech = value
+                    if clip.kind != .voiceover {
+                        EditorToggle(isOn: Binding(
+                            get: { clip.ducksUnderSpeech },
+                            set: { value in
+                                commitTimelineEdit(editorStore, action: "切换人声避让") { timeline in
+                                    guard let i = timeline.audioClips.firstIndex(where: { $0.id == clipID }) else { return }
+                                    timeline.audioClips[i].ducksUnderSpeech = value
+                                }
                             }
-                        }
-                    ), title: "有人说话时自动压低")
+                        ), title: "有人说话时自动压低")
+                        .help(appLocalized("根据字幕和未静音的旁白片段压低音量"))
+                    }
                 }
                 EditorInspectorSection("进入与退出", icon: .swap) {
-                    audioSlider("淡入", \.fadeIn, 0...5, .seconds)
-                    audioSlider("淡出", \.fadeOut, 0...5, .seconds)
+                    audioSlider("淡入", \.fadeIn, 0...5, .seconds, resetValue: defaults.fadeIn)
+                    audioSlider("淡出", \.fadeOut, 0...5, .seconds, resetValue: defaults.fadeOut)
                 }
                 Button(role: .destructive) {
                     do { try editorStore.removeSelectedOverlay(actionName: "删除音频") }
@@ -551,7 +589,7 @@ struct EditorSubtitleStyleControls: View {
 
     private func styleSlider(_ title: String, _ keyPath: WritableKeyPath<SubtitleStyle, Double>,
                              _ range: ClosedRange<Double>) -> some View {
-        timelineSlider(editorStore, title, range, format: .percent,
+        timelineSlider(editorStore, title, range, resetValue: SubtitleStyle()[keyPath: keyPath], format: .percent,
             get: { $0.subtitleStyle[keyPath: keyPath] },
             set: { timeline, value in timeline.subtitleStyle[keyPath: keyPath] = value })
     }
@@ -1081,6 +1119,7 @@ func timelineSlider(
     _ store: EditorStore,
     _ title: String,
     _ range: ClosedRange<Double>,
+    resetValue: Double,
     format: EditorSliderValueFormat,
     get: @escaping (ProjectTimeline) -> Double,
     set: @escaping (inout ProjectTimeline, Double) -> Void
@@ -1093,6 +1132,7 @@ func timelineSlider(
             set: { value in store.updateInteraction { set(&$0.timeline, value) } }
         ),
         range: range,
+        resetValue: resetValue,
         commandScope: .selection,
         format: format,
         onError: { store.reportError?($0) }
@@ -1100,6 +1140,7 @@ func timelineSlider(
 }
 
 struct EditorVideoClipInspector: View {
+    private static let defaults = VideoClip(timing: .init(startTime: 0), sourcePath: "")
     let editorStore: EditorStore
     let clipID: UUID
     let hasCamera: Bool
@@ -1113,7 +1154,7 @@ struct EditorVideoClipInspector: View {
     private func slider(_ title: String, _ keyPath: WritableKeyPath<VideoClip, Double>,
                         _ range: ClosedRange<Double>, _ format: EditorSliderValueFormat = .percent) -> some View {
         let id = clipID
-        return timelineSlider(editorStore, title, range, format: format,
+        return timelineSlider(editorStore, title, range, resetValue: Self.defaults[keyPath: keyPath], format: format,
             get: { $0.videoClips.first { $0.id == id }?[keyPath: keyPath] ?? 0 },
             set: { timeline, value in
                 guard let i = timeline.videoClips.firstIndex(where: { $0.id == id }) else { return }

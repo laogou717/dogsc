@@ -35,6 +35,7 @@ struct CanvasPlaybackEvaluationContext: Equatable, Sendable {
     var recordingGeometry: [UUID: EditorRecordingGeometry] = [:]
     var aspectTransitions: RecordingAspectTransitions? = nil
     var layoutAspectRatio: Double? = nil
+    var bypassScreenEffects = false
 
     private func crossesOverlayBoundary(from sampledTime: Double, to presentationTime: Double) -> Bool {
         if let overlayIndex, overlayIndex.matches(project.timeline) {
@@ -112,7 +113,8 @@ struct CanvasPlaybackEvaluationContext: Equatable, Sendable {
             cameraTimeline: cameraPlan,
             recordingSourceID: sourceID,
             geometrySourceAspectRatio: aspectTransitions?.sourceAspectRatio(atOutputTime: time, sourceID: sourceID),
-            layoutAspectRatio: layoutAspectRatio
+            layoutAspectRatio: layoutAspectRatio,
+            bypassScreenEffects: bypassScreenEffects
         )
         // Reuse the already-evaluated presentation scene instead of running
         // the complete pointer/zoom/projection evaluator a second time.

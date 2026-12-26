@@ -1,6 +1,47 @@
 import RecorderCore
 import SwiftUI
 
+/// Both the hover indicator and the edit use the same trimmed programme
+/// interval. Overlapping sounds need separate rows to stay selectable.
+enum AudioDropPlacement {
+    struct UnavailableRange: LocalizedError {
+        var errorDescription: String? { appLocalized("音频选段超出了文件时长，请重新选取。") }
+    }
+
+    /// The player and the decoder can disagree by a few samples at EOF.
+    /// Keep the requested start, even for a very short tail. An obsolete
+    /// selection must never silently turn into the entire file.
+    static func sourceSpan(_ marks: ClosedRange<Double>?, duration: Double) throws -> ClosedRange<Double> {
+        guard duration.isFinite, duration > 0 else { throw UnavailableRange() }
+        guard let marks else { return 0...duration }
+        let start = max(0, marks.lowerBound), end = min(duration, marks.upperBound)
+        guard marks.lowerBound.isFinite, marks.upperBound.isFinite, start < end else { throw UnavailableRange() }
+        return start...end
+    }
+
+    static func timing(at time: Double, length: Double?, duration: Double) -> OverlayTiming {
+        let start = min(max(time, 0), max(0, duration - min(0.25, length ?? 0.25)))
+        return OverlayTiming(startTime: start, duration: min(length ?? duration, duration - start))
+    }
+
+    static func newLane(after lanes: [Int], locks: [TimelineTrackLock]) -> Int {
+        var next = (lanes.max() ?? -1) + 1
+        while locks.contains(.audio(next)) { next += 1 }
+        return next
+    }
+
+    static func lane(for timing: OverlayTiming, preferred: Int?, clips: [AudioClip],
+                     locks: [TimelineTrackLock]) -> Int {
+        let occupied = Set(clips.compactMap { clip -> Int? in
+            clip.timing.startTime < timing.endTime && timing.startTime < clip.timing.endTime ? clip.lane : nil
+        })
+        func free(_ n: Int) -> Bool { !occupied.contains(n) && !locks.contains(.audio(n)) }
+        if let preferred, free(preferred) { return preferred }
+        let lanes = clips.map(\.lane)
+        return lanes.filter(free).min() ?? newLane(after: lanes, locks: locks)
+    }
+}
+
 extension EditorTimelineView {
     enum MediaDropTarget {
         case main
@@ -16,7 +57,18 @@ extension EditorTimelineView {
         }
     }
 
-    private func mediaDropTarget(at point: CGPoint) -> MediaDropTarget? {
+    private func mediaDropTarget(at point: CGPoint, time: Double, duration: Double) -> MediaDropTarget? {
+        if let item = recordingDropPreview.item, item.kind == .audio {
+            let timing = AudioDropPlacement.timing(at: time, length: item.duration, duration: duration)
+            let hovered = audioLanes.first { index in
+                let row = TimelineLane.audio(index)
+                let top = laneTop(row)
+                return point.y >= top && point.y < top + laneHeight(row)
+            }
+            let index = AudioDropPlacement.lane(for: timing, preferred: hovered,
+                clips: editorStore.project.timeline.audioClips, locks: editorStore.trackLocks.tracks)
+            return .overlay(.audio(index))
+        }
         // A movement describes the programme at a time, so it can also
         // land on a hidden/folded zoom lane or on the primary filmstrip.
         if recordingDropPreview.item?.isMovement == true { return .main }
@@ -33,10 +85,9 @@ extension EditorTimelineView {
     }
 
     func updateMediaDrop(at point: CGPoint, isRecording: Bool, width: CGFloat, duration: Double) -> Bool {
-        if !timelineMediaDragActive { timelineMediaDragActive = true }
-        guard let target = mediaDropTarget(at: point),
+        let raw = mainTrackDropTime(atX: point.x, width: width, duration: duration)
+        guard let target = mediaDropTarget(at: point, time: raw, duration: duration),
               (!isRecording && recordingDropPreview.item?.isTitle != true) || target.recordingLane != nil else {
-            mediaDropLane = nil
             recordingDropPreview.location = nil
             timelineSnap.reset()
             return false
@@ -46,28 +97,49 @@ extension EditorTimelineView {
         case .main: lane = nil
         case let .overlay(row): lane = row
         }
-        if mediaDropLane != lane { mediaDropLane = lane }
-        let raw = mainTrackDropTime(atX: point.x, width: width, duration: duration)
-        let time = lane == nil && recordingDropPreview.item?.kind != .audio
-            && recordingDropPreview.item?.isTitle != true && recordingDropPreview.item?.isMovement != true
-            ? timelineMap.map { RecordingProjectImport.insertionTime(raw, map: $0) } ?? raw : raw
+        let time: Double
+        if draggingSound {
+            time = AudioDropPlacement.timing(at: raw, length: recordingDropPreview.item?.duration, duration: duration).startTime
+        } else if lane == nil, recordingDropPreview.item?.isTitle != true, recordingDropPreview.item?.isMovement != true {
+            time = timelineMap.map { RecordingProjectImport.insertionTime(raw, map: $0) } ?? raw
+        } else {
+            time = raw
+        }
         let location = EditorRecordingDropPreview.Location(time: time, width: width, duration: duration, lane: lane)
         if recordingDropPreview.location != location { recordingDropPreview.location = location }
         return true
     }
 
+    /// The time axis scrolls horizontally inside a separate vertical scroll
+    /// view shared with the labels. Reveal the real landing row in both.
+    func revealLowerLane(_ lane: TimelineLane, preview: Bool) {
+        guard lowerLanes.contains(lane),
+              let scroll = timelineScrollView?.superview?.enclosingScrollView,
+              let doc = scroll.documentView else { return }
+        scroll.layoutSubtreeIfNeeded()
+        let clip = scroll.contentView
+        let bottom = max(0, doc.bounds.height - clip.bounds.height)
+        let origin = doc.isFlipped ? clip.bounds.minY : bottom - clip.bounds.minY
+        let top = laneTop(lane)
+        let last = top + laneHeight(lane)
+        let offset = min(bottom, max(0, min(top, max(origin, last - clip.bounds.height))))
+        guard abs(offset - origin) > 0.5 else { return }
+        if preview { recordingDropPreview.rememberVerticalPosition(of: scroll) }
+        clip.scroll(to: .init(x: clip.bounds.minX, y: doc.isFlipped ? offset : bottom - offset))
+        scroll.reflectScrolledClipView(clip)
+    }
+
     func clearMediaDrop() {
         if timelineMediaDragActive { timelineSnap.reset() }
-        timelineMediaDragActive = false
         mainTrackDropX = nil
-        mediaDropLane = nil
         recordingDropPreview.end()
     }
 
     func prepareMediaDrop(at point: CGPoint, width: CGFloat, duration: TimeInterval, isRecording: Bool) -> (@MainActor ([EditorMediaDrag.Item]) -> Void)? {
-        guard let target = mediaDropTarget(at: point),
-              (!isRecording && recordingDropPreview.item?.isTitle != true) || target.recordingLane != nil else { return nil }
         let time = mainTrackDropTime(atX: point.x, width: width, duration: duration)
+        guard let target = mediaDropTarget(at: point, time: time, duration: duration),
+              (!isRecording && recordingDropPreview.item?.isTitle != true) || target.recordingLane != nil else { return nil }
+        if draggingSound { recordingDropPreview.commitVerticalPosition() }
         return { items in
             let drop = TimelineMediaDrop(items)
             if !drop.projects.isEmpty { editorStore.requestRecordingImports(drop.projects, nil) }
@@ -103,11 +175,11 @@ extension EditorTimelineView {
                 } catch { onError(appErrorDescription(error)) }
                 return
             }
-            if case let .score(cue) = item {
+            if case let .score(cue, range) = item {
                 let lane: Int? = if case let .overlay(.audio(n)) = target { n } else { nil }
                 do {
                     MediaAudition.shared.stop()
-                    let clip = try editorStore.addScore(cue, at: time, duration: duration, lane: lane)
+                    let clip = try editorStore.addScore(cue, at: time, duration: duration, sourceRange: range, lane: lane)
                     multiSelection = []
                     selectedPrimarySegmentIDs = []
                     EditorAssetMonitor.shared.returnToProgramme()
@@ -131,9 +203,9 @@ extension EditorTimelineView {
             }
             // A file dragged out of the monitor brings its in and out marks:
             // the drop lands the marked span at the point it was dropped on.
-            if case let .recording(id) = item {
+            if case let .recording(id, selection) = item {
                 guard let lane = target.recordingLane else { return }
-                let range = editorStore.project.source(id)
+                let range = selection ?? editorStore.project.source(id)
                     .flatMap { RecordingSourcePresentation.url($0) }
                     .flatMap { EditorAssetMonitor.shared.sourceRange(forPath: $0.path) }
                 if lane == .mainTrack {
@@ -155,7 +227,8 @@ extension EditorTimelineView {
                 onError(appLocalized("无法读取拖入的素材，请重新拖入。"))
                 return
             }
-            let range = EditorAssetMonitor.shared.sourceRange(forPath: ProjectFiles.resolve(asset.path))
+            if asset.kind == .audio { MediaAudition.shared.stop() }
+            let range = item.sourceRange ?? EditorAssetMonitor.shared.sourceRange(forPath: ProjectFiles.resolve(asset.path))
             switch target {
             case .main:
                 editorStore.placeMediaAssetAt(asset.id, time, lane: .mainTrack, sourceRange: range)

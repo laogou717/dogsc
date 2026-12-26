@@ -78,9 +78,19 @@ final class MotionReplayCache: Sendable {
     private struct State {
         var groups: [Key: Group] = [:]
         var retained = 0
+        var streamOwner: ObjectIdentifier?
+        var streamBytes = 0
         var writing = 0
         var visit: UInt64 = 0
         var generation: UInt64 = 0
+
+        mutating func evictOldest(except key: Key? = nil) -> Bool {
+            guard let oldest = groups.lazy.filter({ $0.key != key })
+                .min(by: { $0.value.visit < $1.value.visit }) else { return false }
+            retained -= oldest.value.bytes
+            groups[oldest.key] = nil
+            return true
+        }
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: State())
@@ -90,10 +100,38 @@ final class MotionReplayCache: Sendable {
     private let limit: Int
     var maximumFrameBytes: Int { min(limit, 40 * 1_024 * 1_024) }
     var retainedBytes: Int { lock.withLock { $0.retained } }
+    var reservedBytes: Int { lock.withLock { $0.streamBytes } }
     var pendingWrites: Int { lock.withLock { $0.writing } }
 
     init(limit: Int = min(384 * 1_024 * 1_024, Int(ProcessInfo.processInfo.physicalMemory / 64))) {
         self.limit = max(0, limit)
+    }
+
+    // A single expensive layer can borrow part of the replay allowance for
+    // ready-to-present pixels. Keep the rest for lossless seeks and edits.
+    // Count the reservation against the same limit even for pending writes.
+    func reserveStream(_ owner: ObjectIdentifier, frames: Int, frameBytes: Int) -> Int {
+        let allowance = min(limit - min(limit / 4, 64 * 1_024 * 1_024),
+                            Int(ProcessInfo.processInfo.physicalMemory / 96))
+        return lock.withLock { state in
+            guard state.streamOwner == nil || state.streamOwner == owner else { return 0 }
+            let count = frameBytes > 0 ? max(0, min(frames, allowance / frameBytes)) : 0
+            let reserved = count * frameBytes
+            state.streamOwner = reserved > 0 ? owner : nil
+            state.streamBytes = reserved
+            while state.retained > limit - reserved {
+                if !state.evictOldest() { break }
+            }
+            return count
+        }
+    }
+
+    func releaseStream(_ owner: ObjectIdentifier) {
+        lock.withLock { state in
+            guard state.streamOwner == owner else { return }
+            state.streamBytes = 0
+            state.streamOwner = nil
+        }
     }
 
     func clear() {
@@ -101,6 +139,8 @@ final class MotionReplayCache: Sendable {
             $0.generation &+= 1
             $0.groups.removeAll()
             $0.retained = 0
+            $0.streamOwner = nil
+            $0.streamBytes = 0
         }
     }
 
@@ -157,12 +197,10 @@ final class MotionReplayCache: Sendable {
             lock.withLock { state in
                 guard generation == state.generation, state.groups[key]?.deltas[frame] == nil else { return }
                 let cost = encoded.count
-                guard cost + (state.groups[key]?.bytes ?? 0) <= limit else { return }
-                while cost + state.retained > limit || (ref == nil && state.groups.count >= 48) {
-                    guard let oldest = state.groups.lazy.filter({ $0.key != key })
-                        .min(by: { $0.value.visit < $1.value.visit }) else { return }
-                    state.retained -= oldest.value.bytes
-                    state.groups[oldest.key] = nil
+                let available = limit - state.streamBytes
+                guard cost + (state.groups[key]?.bytes ?? 0) <= available else { return }
+                while cost + state.retained > available || (ref == nil && state.groups.count >= 48) {
+                    guard state.evictOldest(except: key) else { return }
                 }
                 state.visit &+= 1
                 if ref != nil {

@@ -38,7 +38,7 @@ struct EditorListeningLevel: View {
             .help(appLocalized(level > 0 ? "预览静音" : "恢复预览声音"))
             .accessibilityLabel(appLocalized(level > 0 ? "预览静音" : "恢复预览声音"))
             if !compact {
-                EditorSlider(value: $level, range: 0...1, formatValue: { "\(Int(($0 * 100).rounded()))%" })
+                EditorSlider(value: $level, range: 0...1, resetValue: 1, formatValue: { "\(Int(($0 * 100).rounded()))%" })
                     .frame(width: 72)
                     .help(appLocalized("预览音量，不影响导出"))
                     .accessibilityLabel(appLocalized("预览音量"))

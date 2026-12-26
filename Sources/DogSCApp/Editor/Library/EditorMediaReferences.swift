@@ -1,6 +1,23 @@
 import AVFoundation
 import RecorderCore
 
+extension AudioClipKind {
+    static func forAsset(at path: String) -> Self {
+        let prefix = "assets/voiceover-"
+        if path.hasPrefix(prefix), path.hasSuffix(".m4a"),
+           UUID(uuidString: String(path.dropFirst(prefix.count).dropLast(4))) != nil { return .voiceover }
+        return EditorSoundCue.bundledCopy(at: path)?.kind ?? .music
+    }
+
+    var title: String {
+        switch self {
+        case .music: appLocalized("音乐")
+        case .effect: appLocalized("音效")
+        case .voiceover: appLocalized("旁白")
+        }
+    }
+}
+
 /// The bin, clip list and timeline should refer to the same take by the same
 /// name. Build the index once for a batch, never while drawing individual cells.
 @MainActor
@@ -22,7 +39,7 @@ struct EditorClipNames {
         if let name = names[clip.sourcePath] { return name }
         let name = filename(clip.sourcePath)
         if !name.isEmpty && UUID(uuidString: name) == nil { return name }
-        return appLocalized(clip.kind == .music ? "音乐" : "音效")
+        return clip.kind.title
     }
 
     func image(_ path: String, fallback: @autoclosure () -> String? = nil) -> String {

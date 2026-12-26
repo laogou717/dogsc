@@ -96,7 +96,7 @@ public struct AgentToolSpec: Sendable {
 
 public enum AgentToolCatalog {
     private static let speechInput = AgentToolSchema.stringEnum(["narration", "recording"])
-    private static let speechInputHelp = " speechInput defaults to narration (prefer an enabled microphone per recording segment, fall back to system audio). Use recording for interviews or when system speech matters. Keep the same mode across pages, analysis and captions."
+    private static let speechInputHelp = " Both modes include audible voiceovers and primary video imports. They exclude music and generated effects. speechInput defaults to narration (prefer an enabled microphone per recording segment, fall back to system audio). Use recording for interviews or when system speech matters. Keep the same mode across pages, analysis and captions."
 
     private static let pacingHelp = " With analysisId, tightenPausesIn [{start,end}] selects reviewed narration windows in original seconds. Tightens measured pauses >=250 ms and joined quiet margins over 4 frames to about 2 frames total, including across removed takes. Exclude demos and intentional waits. Explicit pause keeps win. Preview pacing and protectedWords before applying."
     private static let cutProperties: [String: AgentToolSchema] = [
@@ -128,7 +128,8 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "project_summary",
             method: "project.summary",
-            description: "Open project's title, duration, playhead, clip counts, motionUsage by template/source, and footage (recording sources and timed main/overlay visuals)."
+            description: "Project, playhead, footage and timed visuals. motions includes soundtrack status. motionUsage groups sources, motionPatterns compares entrances/layouts and motionJoins lists nearby boundaries in output seconds (negative gap = overlap). At packaging review pass reviewMotions:true for a sampled motionReview of the timeline's HTML, including fullFrame and lowerHalf counts, holds, invalid masks and missing movement. Default reads never play animations.",
+            properties: ["reviewMotions": .boolean]
         ),
         AgentToolSpec(
             name: "media_list",
@@ -160,11 +161,11 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "timeline_add_audio",
             method: "timeline.addAudio",
-            description: "Place background music or a sound effect. volume 0-1, fades in seconds. Reuses the same path/start/kind on a retry.",
+            description: "Place background music, a voiceover or a sound effect. volume 0-1, fades in seconds. Reuses the same path/start/kind on a retry.",
             properties: [
                 "path": .string,
                 "start": .number,
-                "kind": .stringEnum(["music", "effect"]),
+                "kind": .stringEnum(["music", "effect", "voiceover"]),
                 "volume": .number,
                 "fadeIn": .number,
                 "fadeOut": .number,
@@ -239,7 +240,7 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "html_create",
             method: "html.create",
-            description: "Create and place an HTML motion (format in the skill). Supply html or a templatePath from template_read. For a speech-timed overlay, supply speechAnchor instead of start. It aligns a local visual beat (seconds, default 0) with the onset of a numbered transcript word. placement overlay puts it above the recording; main inserts a full-screen clip. Identical retries reuse the file and placement. Revise with html_update; copy:true creates an independent asset. Both tracks use the HTML score unless sound or soundPath overrides it.",
+            description: "Place original html or a templatePath. Read app_help 动效与包装. Group related actions on one clock. For full-screen scenes over narration, paint an opaque stage in overlay at x/y .5, width 1. main inserts time. Use <!--dogsc-motion-v1--> before the scene script. dogsc-sound JSON cues {at,type,volume,rate?} add accents unless overridden by sound or soundPath. For speech replace start with speechAnchor to align localTime to a numbered word. Check motionReview for stuck reveals, long holds and opacity-only changes. Check motionSound, motionJoins and motionPatterns. Revise via html_update. Identical retries reuse placements unless copy:true.",
             properties: [
                 "name": .string,
                 "html": .string,
@@ -265,7 +266,7 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "html_update",
             method: "html.update",
-            description: "Revise an existing HTML motion used by this project. Supply exactly one current clip/asset id or path, plus the full html. One undoable edit preserves IDs, timing, per-instance fields and user edits, with one bin item. Returns the new path; other projects retain their source.",
+            description: "Revise an existing motion by clip/asset id or path with the full html. Keep its dogsc-sound cues unless changing the score. <!--dogsc-motion-v1--> embeds DogSCMotion. One undoable edit preserves IDs, timing, per-instance fields and user edits. Check motionReview again after revisions, plus motionSound, motionJoins and motionPatterns. Other projects retain their source.",
             properties: ["id": .string, "path": .string, "html": .string],
             required: ["html"]
         ),
@@ -279,7 +280,7 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "sound_create",
             method: "sound.create",
-            description: "Synthesise a sound effect from layered events and save it to the project; with start, also place it on an audio track. Event types: whoosh (rising air), swoosh_down, riser (build-up), hit, boom (low impact), click, tick, pop, ding, chime (3-note), shimmer (sparkle), glitch, tone. Each event: {type, at (s), duration?, volume 0-1.5?, pitch Hz?, pan -1..1?}.",
+            description: "Make a local effect from layered events. Optional start places it on the audio track. Events use {type,at (local s),duration?,volume 0–1.5?,pan -1..1?}. For a motion sound, join glyph, press, slide, push, dock, erase, reveal or bridge with .soft, .clear or .deep and optional rate 0.75–1.25. Synth types accept pitch Hz instead: whoosh, swoosh_down, riser, hit, boom, click, tick, pop, ding, chime, shimmer, glitch, tone. Avoid duplicating an attached HTML score.",
             properties: [
                 "name": .string,
                 "events": .array(.anyObject),

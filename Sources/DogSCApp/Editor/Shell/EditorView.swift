@@ -14,6 +14,12 @@ final class EditorInspectorRoute {
     var page: EditorSettingsPage?
     var showsClipCanvas = false
 
+    func openMonitorBackground() {
+        showsClipCanvas = false
+        explicitTab = .frame
+        page = .background
+    }
+
     /// Routing lives with the workspace so hiding the column, including in
     /// compact windows, does not discard a clip's task or skip a selection.
     func followSelection(from previous: EditorSelection?, to next: EditorSelection?, in project: RecorderProject) {
@@ -27,6 +33,7 @@ final class EditorInspectorRoute {
         }
         if showsClipCanvas { showsClipCanvas = false }
         if next == .canvas, page == .opening, explicitTab == .opening { return }
+        if next == .canvas, page == .background || page == .screenEffects, explicitTab == .frame { return }
         let destination = EditorInspectorRouting.page(for: next)
         if page != destination { page = destination }
     }
@@ -256,8 +263,8 @@ struct EditorView: View {
                                         performShelfCommand(.movement(mode))
                                         return
                                     }
-                                    if case let .score(cue) = local {
-                                        performShelfCommand(.addScore(cue))
+                                    if case let .score(cue, range) = local {
+                                        performShelfCommand(.addScore(cue, range))
                                         return
                                     }
                                     if case let .title(title) = local {
@@ -266,7 +273,7 @@ struct EditorView: View {
                                     }
                                     guard let asset = local.flatMap({ EditorMediaDrag.asset(for: $0, in: editorStore) })
                                         ?? imported.first else { return }
-                                    place(EditorMediaPlacement(asset: asset))
+                                    place(EditorMediaPlacement(asset: asset, sourceRange: local?.sourceRange))
                                 }
                             }
                             if panels.hasInspector {
@@ -666,7 +673,7 @@ struct EditorView: View {
             fallback = .screenMotionTrack
         case .cameraMotion where !visibility.contains(.cameraMotion):
             fallback = .camera
-        case .mosaic where !visibility.contains(.mosaic):
+        case .screenEffect where !visibility.contains(.mosaic), .mosaic where !visibility.contains(.mosaic):
             fallback = .canvas
         case .sticker where !visibility.contains(.sticker):
             fallback = .canvas
@@ -818,7 +825,7 @@ struct EditorMediaSessionSync: View, Equatable {
         guard case .ready = mediaSession.lifecycle,
               let pointerTrack = mediaSession.mediaPlan?.pointer else { return }
         let motion = editorStore.project.motion
-        guard motion.cursor == .smooth else { return }
+        guard motion.cursor == .smooth || motion.cursor == .glide else { return }
         let worker = Task.detached(priority: .utility) {
             pointerTrack.prewarmCursorSpring(motion: motion)
         }

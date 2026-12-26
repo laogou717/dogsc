@@ -16,6 +16,9 @@ struct SystemWallpaperAsset: Identifiable, Equatable, Sendable {
     let kind: Kind
     let familyName: String
     let variantName: String
+    let version: WallpaperFileVersion
+
+    var thumbnailKey: String { "\(url.path):\(version.key)" }
 
     var isVideo: Bool {
         kind == .screenSaverVideo
@@ -43,77 +46,102 @@ private struct StoredDesktopSelection: Sendable {
     let appearance: String?
     let filePaths: [String]
     let identifiers: [String]
+    let desktopPictureID: String?
 }
 
 fileprivate struct SystemWallpaperScanResult: Sendable {
     let assets: [SystemWallpaperAsset]
     let currentDesktopIssue: String?
-    let changeToken: String
+    let watch: WallpaperWatch
+    let hasAccessIssue: Bool
 }
 
 enum SystemWallpaperLibrary {
     static let videoExtensions: Set<String> = ["mov", "mp4", "m4v"]
     private static let imageExtensions: Set<String> = [
-        "heic", "heif", "jpg", "jpeg", "png", "tif", "tiff", "webp",
+        "heic", "heif", "jpg", "jpeg", "png", "tif", "tiff", "webp", "avif", "bmp", "gif",
     ]
+
+    static func isImageURL(_ url: URL) -> Bool {
+        imageExtensions.contains(url.pathExtension.lowercased())
+    }
 
     static func isVideoURL(_ url: URL) -> Bool {
         videoExtensions.contains(url.pathExtension.lowercased())
     }
 
-    /// NSWorkspace can return a `.madesktop` descriptor for an Apple dynamic
-    /// desktop. The descriptor is data, not pixels; resolve its readable
-    /// thumbnail rather than pretending the executable/screensaver surface is
-    /// an image file. Installed MOV/MP4 assets are handled separately below.
-    static func resolvedMediaURL(forDesktopImageURL url: URL) -> URL? {
-        guard url.pathExtension.lowercased() == "madesktop" else {
-            return FileManager.default.isReadableFile(atPath: url.path) ? url : nil
+    /// A .madesktop file is a download descriptor. Its thumbnailPath is a
+    /// Settings poster, never a substitute for the local image in a movie.
+    static func resolvedMediaURL(
+        forDesktopImageURL url: URL,
+        locations: SystemWallpaperLocations = .init(),
+        files: [SystemWallpaperFiles.File]? = nil
+    ) -> URL? {
+        guard url.isFileURL else { return nil }
+        let isDescriptor = url.pathExtension.lowercased() == "madesktop"
+        if !isDescriptor && !url.pathComponents.contains(".thumbnails") {
+            guard isImageURL(url) || isVideoURL(url),
+                  let version = WallpaperFileVersion(url), version.isRegular, version.size > 0,
+                  FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+            return url.standardizedFileURL.resolvingSymlinksInPath()
         }
-        guard let data = try? Data(contentsOf: url),
-              let plist = try? PropertyListSerialization.propertyList(
-                  from: data,
-                  options: [],
-                  format: nil
-              ) as? [String: Any],
-              let thumbnailPath = plist["thumbnailPath"] as? String else {
-            return nil
+        var id = url.deletingPathExtension().lastPathComponent
+        if isDescriptor, let data = try? Data(contentsOf: url),
+           let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+           let name = info["mobileAssetID"] as? String, !name.isEmpty {
+            id = name
         }
-        let thumbnailURL = URL(fileURLWithPath: thumbnailPath)
-        return FileManager.default.isReadableFile(atPath: thumbnailURL.path)
-            ? thumbnailURL
-            : nil
+        return downloadedPicture(id: id, locations: locations, files: files)
+    }
+
+    private static func downloadedPicture(
+        id: String, locations: SystemWallpaperLocations, files: [SystemWallpaperFiles.File]?
+    ) -> URL? {
+        // The synchronous new-recording path only needs the download stores.
+        var downloads = SystemWallpaperFiles()
+        if files == nil { downloads.collect(locations.downloads, from: .downloads) }
+        return (files ?? downloads.files).first {
+            $0.source == .downloads && $0.name.caseInsensitiveCompare(id) == .orderedSame
+                && ($0.isVideo || files != nil || SystemWallpaperFiles.isImage($0.url, provider: false))
+        }?.url
+    }
+
+    @MainActor
+    fileprivate static var desktopURL: URL? {
+        (NSScreen.main ?? NSScreen.screens.first).flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
     }
 
     @MainActor
     static func currentBackgroundSource() -> BackgroundSource? {
-        guard let mediaURL = resolveCurrentDesktop()?.url else { return nil }
+        guard let mediaURL = resolveCurrentDesktop(workspaceURL: desktopURL, locations: .init())?.url else { return nil }
         if isVideoURL(mediaURL) {
             return .systemVideo(absolutePath: mediaURL.path)
         }
         return .systemImage(absolutePath: mediaURL.path)
     }
 
-    @MainActor
-    private static func resolveCurrentDesktop() -> CurrentDesktopResolution? {
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        let workspaceURL = screen
-            .flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
-            .flatMap(resolvedMediaURL(forDesktopImageURL:))
-        let storedSelection = storedDesktopSelection()
-
-        // Since macOS moved newer wallpapers into ExtensionKit providers,
-        // NSWorkspace may return DefaultDesktop.heic even while a completely
-        // different provider is visibly active. Resolve the provider and its
-        // selected appearance first; keep the public API as the fallback for
-        // ordinary file-backed/custom wallpapers and older macOS releases.
+    private static func resolveCurrentDesktop(
+        workspaceURL: URL?, locations: SystemWallpaperLocations, files: [SystemWallpaperFiles.File]? = nil
+    ) -> CurrentDesktopResolution? {
+        let storedSelection = storedDesktopSelection(at: locations.index)
+        // An explicit file on the requested display is more specific than
+        // the global Store default. Ignore the OS placeholder for providers.
+        let placeholder = workspaceURL?.lastPathComponent == "DefaultDesktop.heic"
+            && workspaceURL?.deletingLastPathComponent().lastPathComponent == "CoreServices"
+        if let url = workspaceURL, !placeholder || storedSelection == nil,
+           let resolved = resolvedMediaURL(forDesktopImageURL: url, locations: locations, files: files) {
+            let title = wallpaperDescriptor(for: resolved.deletingPathExtension().lastPathComponent,
+                                            isVideo: isVideoURL(resolved))
+            return CurrentDesktopResolution(url: resolved, familyName: title.family, variantName: title.variant)
+        }
         if let storedSelection,
-           let storedURL = mediaURL(for: storedSelection) {
+           let storedURL = mediaURL(for: storedSelection, locations: locations, files: files) {
             let descriptor = wallpaperDescriptor(
                 for: storedURL.deletingPathExtension().lastPathComponent,
                 isVideo: isVideoURL(storedURL)
             )
             let providerName = providerDisplayName(
-                providerID: storedSelection.providerID,
+                providerID: storedSelection.providerID, root: locations.extensions,
                 fallback: descriptor.family
             )
             let variant = localizedAppearance(storedSelection.appearance)
@@ -125,180 +153,121 @@ enum SystemWallpaperLibrary {
             )
         }
 
-        guard let workspaceURL,
-              workspaceURL.path != "/System/Library/CoreServices/DefaultDesktop.heic"
-                || storedSelection == nil else {
-            return nil
-        }
-        let descriptor = wallpaperDescriptor(
-            for: workspaceURL.deletingPathExtension().lastPathComponent,
-            isVideo: isVideoURL(workspaceURL)
-        )
-        return CurrentDesktopResolution(
-            url: workspaceURL,
-            familyName: descriptor.family,
-            variantName: descriptor.variant
-        )
+        return nil
     }
 
-    @MainActor
-    fileprivate static func scan() async -> SystemWallpaperScanResult {
-        let currentDesktop = resolveCurrentDesktop()
+    /// Only the public screen query needs AppKit's main thread. Directory
+    /// traversal, plist reads and metadata inspection stay on the worker.
+    fileprivate static func scan(
+        locations: SystemWallpaperLocations, workspaceURL: URL?, previous: [SystemWallpaperAsset]
+    ) async -> SystemWallpaperScanResult {
         return await Task.detached(priority: .utility) {
-            scanOnWorker(currentDesktop: currentDesktop)
+            await scanOnWorker(locations: locations, workspaceURL: workspaceURL, previous: previous)
         }.value
     }
 
-    private nonisolated static func scanOnWorker(
-        currentDesktop: CurrentDesktopResolution?
-    ) -> SystemWallpaperScanResult {
-        let fileManager = FileManager.default
-        var results: [SystemWallpaperAsset] = []
-        var seen = Set<String>()
-        let home = fileManager.homeDirectoryForCurrentUser
-        let aerialNames: [String: String] = {
-            let manifestURL = home.appendingPathComponent(
-                "Library/Application Support/com.apple.wallpaper/aerials/manifest/entries.json"
-            )
-            guard let data = try? Data(contentsOf: manifestURL),
+    private static func aerialLabels(_ urls: [URL]) -> [String: String] {
+        var names: [String: String] = [:]
+        for url in urls {
+            guard let data = try? Data(contentsOf: url),
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let assets = root["assets"] as? [[String: Any]] else { return [:] }
-            return Dictionary(uniqueKeysWithValues: assets.compactMap { asset in
-                guard let id = asset["id"] as? String else { return nil }
-                let label = (asset["accessibilityLabel"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                return (id, label?.isEmpty == false ? label! : id)
-            })
-        }()
-
-        func append(
-            _ url: URL,
-            kind: SystemWallpaperAsset.Kind,
-            name: String? = nil,
-            familyName: String? = nil,
-            variantName: String? = nil
-        ) {
-            let normalized = url.standardizedFileURL.resolvingSymlinksInPath()
-            guard fileManager.isReadableFile(atPath: normalized.path),
-                  seen.insert("\(kind.rawValue):\(normalized.path)").inserted else { return }
-            let stem = normalized.deletingPathExtension().lastPathComponent
-            let fallbackLabel: String = if kind == .screenSaverVideo,
-                                           UUID(uuidString: stem) != nil {
-                "本机屏保 · \(stem.prefix(4))"
-            } else {
-                stem
-            }
-            let label = name ?? aerialNames[stem] ?? fallbackLabel
-            let descriptor = wallpaperDescriptor(
-                for: label,
-                isVideo: kind == .screenSaverVideo || isVideoURL(normalized)
-            )
-            results.append(SystemWallpaperAsset(
-                id: "\(kind.rawValue):\(normalized.path)",
-                url: normalized,
-                kind: kind,
-                familyName: familyName ?? descriptor.family,
-                variantName: variantName ?? descriptor.variant
-            ))
-        }
-
-        if let currentDesktop {
-            append(
-                currentDesktop.url,
-                kind: .current,
-                name: "当前桌面 · \(currentDesktop.familyName)",
-                familyName: "当前桌面",
-                variantName: "\(currentDesktop.familyName) · \(currentDesktop.variantName)"
-            )
-        }
-
-        let imageRoots = [
-            URL(fileURLWithPath: "/System/Library/Desktop Pictures", isDirectory: true),
-            URL(fileURLWithPath: "/Library/Desktop Pictures", isDirectory: true),
-        ]
-        for root in imageRoots {
-            guard let children = try? fileManager.contentsOfDirectory(
-                at: root,
-                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
-            for url in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                guard imageExtensions.contains(url.pathExtension.lowercased()) else { continue }
-                append(url, kind: .systemImage)
+                  let assets = root["assets"] as? [[String: Any]] else { continue }
+            for asset in assets {
+                guard let id = (asset["id"] as? String)?.lowercased(),
+                      let label = (asset["accessibilityLabel"] as? String)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                      !label.isEmpty, names[id] == nil else { continue }
+                names[id] = label
             }
         }
+        return names
+    }
 
-        // Hidden full-resolution wallpaper bundles and the newer ExtensionKit
-        // providers are separate from the legacy root. Do not ingest
-        // `.thumbnails` or files whose name says thumbnail: those are picker
-        // posters (often only 214 px), not usable editor backgrounds.
-        let providerResourceRoots = wallpaperProviderResourceRoots()
-        let recursiveImageRoots = [
-            URL(fileURLWithPath: "/System/Library/Desktop Pictures/.wallpapers", isDirectory: true),
-        ] + providerResourceRoots
-        for root in recursiveImageRoots {
-            guard let enumerator = fileManager.enumerator(
-                at: root,
-                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-                options: [.skipsPackageDescendants]
-            ) else { continue }
-            for case let url as URL in enumerator {
-                let path = url.path.lowercased()
-                let stem = url.deletingPathExtension().lastPathComponent.lowercased()
-                guard imageExtensions.contains(url.pathExtension.lowercased()),
-                      !path.contains("/.thumbnails/"),
-                      !stem.contains("thumbnail") else { continue }
-                let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                guard values?.isRegularFile == true, (values?.fileSize ?? 0) > 128 * 1_024 else {
+    /// Probe tracks, not frames. Reuse known-good metadata on refresh, and
+    /// bound concurrency even for a fully downloaded Aerial collection.
+    private static func validFiles(
+        _ source: [SystemWallpaperFiles.File], previous: [SystemWallpaperAsset]
+    ) async -> [SystemWallpaperFiles.File] {
+        let known = Set(previous.lazy.filter { $0.kind != .current }.map(\.version))
+        return await withTaskGroup(of: SystemWallpaperFiles.File?.self) { group in
+            var result: [SystemWallpaperFiles.File] = []
+            var pending = 0
+            for file in source {
+                if known.contains(file.version) {
+                    result.append(file)
                     continue
                 }
-                append(url, kind: .systemImage)
+                if pending == 4 {
+                    if let next = await group.next(), let next { result.append(next) }
+                    pending -= 1
+                }
+                pending += 1
+                group.addTask {
+                    if file.isVideo {
+                        let movie = AVURLAsset(url: file.url)
+                        guard let tracks = try? await movie.loadTracks(withMediaType: .video),
+                              !tracks.isEmpty else { return nil }
+                    } else if !SystemWallpaperFiles.isImage(file.url, provider: file.provider != nil) {
+                        return nil
+                    }
+                    return file
+                }
             }
+            for await file in group {
+                if let file { result.append(file) }
+            }
+            return result.sorted { $0.url.path < $1.url.path }
         }
+    }
 
-        let videoRoots = [
-            URL(fileURLWithPath: "/Library/Application Support/com.apple.idleassetsd/Customer", isDirectory: true),
-            home.appendingPathComponent("Library/Application Support/com.apple.idleassetsd/Customer", isDirectory: true),
-            URL(fileURLWithPath: "/System/Library/Screen Savers", isDirectory: true),
-            URL(fileURLWithPath: "/Library/Screen Savers", isDirectory: true),
-            home.appendingPathComponent("Library/Screen Savers", isDirectory: true),
-            URL(fileURLWithPath: "/System/Library/Desktop Pictures", isDirectory: true),
-            URL(fileURLWithPath: "/System/Library/Desktop Pictures/.wallpapers", isDirectory: true),
-            home.appendingPathComponent("Library/Application Support/com.apple.wallpaper/aerials/videos", isDirectory: true),
-        ] + providerResourceRoots
-        for root in videoRoots {
-            guard let enumerator = fileManager.enumerator(
-                at: root,
-                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-                options: [.skipsHiddenFiles, .skipsPackageDescendants]
-            ) else { continue }
-            var accepted = 0
-            for case let url as URL in enumerator {
-                guard videoExtensions.contains(url.pathExtension.lowercased()) else { continue }
-                let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                guard values?.isRegularFile == true, (values?.fileSize ?? 0) > 4_096 else { continue }
-                append(url, kind: .screenSaverVideo)
-                accepted += 1
-                // Aerial libraries can contain several resolutions of the
-                // same hundreds of scenes. Keep the inspector bounded; the
-                // custom-file picker remains available for everything else.
-                if accepted >= 120 { break }
+    fileprivate static func scanOnWorker(
+        locations: SystemWallpaperLocations, workspaceURL: URL?, previous: [SystemWallpaperAsset] = []
+    ) async -> SystemWallpaperScanResult {
+        var inventory = SystemWallpaperFiles()
+        inventory.watch.record(locations.index)
+        inventory.watch.record(locations.extensions)
+        let manifests = locations.manifests
+        for manifest in manifests { inventory.watch.record(manifest) }
+        inventory.collect(locations.downloads, from: .downloads)
+        inventory.collect(locations.pictures, from: .pictures)
+        inventory.collect(locations.movies, from: .movies)
+        inventory.collect(wallpaperProviderResourceRoots(at: locations.extensions), from: .provider)
+        let files = await validFiles(inventory.files, previous: previous)
+        let current = resolveCurrentDesktop(workspaceURL: workspaceURL, locations: locations, files: files)
+        var results: [SystemWallpaperAsset] = []
+        if let current, let version = inventory.watch.record(current.url) {
+            results.append(SystemWallpaperAsset(
+                id: "current:\(current.url.path)", url: current.url, kind: .current,
+                familyName: "当前桌面", variantName: "\(current.familyName) · \(current.variantName)", version: version
+            ))
+        }
+        let names = files.contains { $0.isVideo && UUID(uuidString: $0.name) != nil } ? aerialLabels(manifests) : [:]
+        for file in files {
+            let kind: SystemWallpaperAsset.Kind = file.isVideo ? .screenSaverVideo : .systemImage
+            let label: String
+            if file.name == "DefaultAerial", file.url.deletingLastPathComponent().lastPathComponent == ".default" {
+                label = "默认航拍"
+            } else if file.isVideo, UUID(uuidString: file.name) != nil {
+                label = names[file.name.lowercased()] ?? "本机屏保 · \(file.name.prefix(8))"
+            } else {
+                label = file.name
             }
+            let solid = file.url.deletingLastPathComponent().lastPathComponent == "Solid Colors"
+            let title = wallpaperDescriptor(for: label, isVideo: file.isVideo)
+            results.append(SystemWallpaperAsset(
+                id: "\(kind.rawValue):\(file.url.path)", url: file.url, kind: kind,
+                familyName: solid ? "纯色" : title.family, variantName: solid ? label : title.variant,
+                version: file.version
+            ))
         }
         return SystemWallpaperScanResult(
             assets: results,
-            currentDesktopIssue: currentDesktop == nil
-                ? "当前桌面由系统壁纸扩展生成，暂时没有可安全导入的本地像素资源。"
-                : nil,
-            changeToken: scanChangeTokenOnWorker()
+            currentDesktopIssue: current == nil ? "未找到当前桌面可用的本地原图或视频。" : nil,
+            watch: inventory.watch, hasAccessIssue: inventory.hasAccessIssue
         )
     }
 
-    private nonisolated static func storedDesktopSelection() -> StoredDesktopSelection? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let indexURL = home.appendingPathComponent(
-            "Library/Application Support/com.apple.wallpaper/Store/Index.plist"
-        )
+    private static func storedDesktopSelection(at indexURL: URL) -> StoredDesktopSelection? {
         guard let data = try? Data(contentsOf: indexURL),
               let root = try? PropertyListSerialization.propertyList(
                   from: data,
@@ -309,14 +278,14 @@ enum SystemWallpaperLibrary {
         var content: [String: Any]?
         for key in ["AllSpacesAndDisplays", "SystemDefault"] {
             guard let container = root[key] as? [String: Any] else { continue }
-            if let linked = container["Linked"] as? [String: Any],
-               let linkedContent = linked["Content"] as? [String: Any] {
-                content = linkedContent
+            for mode in ["Linked", "Desktop"] {
+                guard let provider = container[mode] as? [String: Any],
+                      let value = provider["Content"] as? [String: Any],
+                      let choices = value["Choices"] as? [[String: Any]], !choices.isEmpty else { continue }
+                content = value
                 break
             }
-        }
-        if content == nil {
-            content = firstWallpaperContent(in: root)
+            if content != nil { break }
         }
         guard let content,
               let choices = content["Choices"] as? [[String: Any]],
@@ -325,7 +294,12 @@ enum SystemWallpaperLibrary {
 
         var strings: [String] = []
         collectStrings(from: choice["Files"], into: &strings)
-        collectStrings(from: choice["Configuration"], into: &strings)
+        var config = choice["Configuration"]
+        if let data = config as? Data {
+            config = try? PropertyListSerialization.propertyList(from: data, format: nil)
+        }
+        collectStrings(from: config, into: &strings)
+        let options = config as? [String: Any]
         var appearance: String?
         if let encoded = content["EncodedOptionValues"] as? Data,
            let decoded = try? PropertyListSerialization.propertyList(
@@ -349,88 +323,50 @@ enum SystemWallpaperLibrary {
             providerID: providerID,
             appearance: appearance,
             filePaths: Array(Set(filePaths)).sorted(),
-            identifiers: strings.filter { UUID(uuidString: $0) != nil }
+            identifiers: strings.filter { UUID(uuidString: $0) != nil },
+            desktopPictureID: options?["mobileAssetID"] as? String ?? options?["DesktopPictureID"] as? String
         )
     }
 
-    private nonisolated static func firstWallpaperContent(
-        in value: Any
-    ) -> [String: Any]? {
-        if let dictionary = value as? [String: Any] {
-            if dictionary["Choices"] is [[String: Any]] {
-                return dictionary
-            }
-            for child in dictionary.values {
-                if let found = firstWallpaperContent(in: child) { return found }
-            }
-        } else if let array = value as? [Any] {
-            for child in array {
-                if let found = firstWallpaperContent(in: child) { return found }
-            }
-        }
-        return nil
-    }
-
-    private nonisolated static func mediaURL(
-        for selection: StoredDesktopSelection
+    private static func mediaURL(
+        for selection: StoredDesktopSelection,
+        locations: SystemWallpaperLocations,
+        files: [SystemWallpaperFiles.File]?
     ) -> URL? {
-        let fileManager = FileManager.default
         for path in selection.filePaths {
-            let candidate = URL(fileURLWithPath: path)
-            if let resolved = resolvedMediaURL(forDesktopImageURL: candidate) {
+            if let resolved = resolvedMediaURL(forDesktopImageURL: URL(fileURLWithPath: path),
+                                               locations: locations, files: files) {
                 return resolved
             }
         }
-
-        let home = fileManager.homeDirectoryForCurrentUser
-        let aerialRoot = home.appendingPathComponent(
-            "Library/Application Support/com.apple.wallpaper/aerials/videos",
-            isDirectory: true
-        )
-        for identifier in selection.identifiers {
-            for ext in videoExtensions.sorted() {
-                let candidate = aerialRoot.appendingPathComponent("\(identifier).\(ext)")
-                if fileManager.isReadableFile(atPath: candidate.path) { return candidate }
+        if let id = selection.desktopPictureID,
+           let url = downloadedPicture(id: id, locations: locations, files: files) { return url }
+        if !selection.identifiers.isEmpty {
+            var movies = SystemWallpaperFiles()
+            if files == nil { movies.collect(locations.movies, from: .movies) }
+            for id in selection.identifiers {
+                if let match = (files ?? movies.files).first(where: {
+                    $0.isVideo && $0.name.caseInsensitiveCompare(id) == .orderedSame
+                }) { return match.url }
             }
         }
-
-        guard let bundleURL = wallpaperProviderBundleURL(
-            providerID: selection.providerID
-        ) else { return nil }
-        let resourcesURL = bundleURL.appendingPathComponent("Contents/Resources", isDirectory: true)
-        guard let enumerator = fileManager.enumerator(
-            at: resourcesURL,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-            options: [.skipsPackageDescendants]
-        ) else { return nil }
-        var images: [URL] = []
-        var videos: [URL] = []
-        for case let url as URL in enumerator {
-            let ext = url.pathExtension.lowercased()
-            let stem = url.deletingPathExtension().lastPathComponent.lowercased()
-            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-            guard values?.isRegularFile == true else { continue }
-            if videoExtensions.contains(ext), (values?.fileSize ?? 0) > 4_096 {
-                videos.append(url)
-            } else if imageExtensions.contains(ext),
-                      !stem.contains("thumbnail"),
-                      (values?.fileSize ?? 0) > 128 * 1_024 {
-                images.append(url)
-            }
+        guard let bundleURL = wallpaperProviderBundleURL(providerID: selection.providerID, root: locations.extensions)
+        else { return nil }
+        let resources = bundleURL.appendingPathComponent("Contents/Resources", isDirectory: true)
+        var provider = SystemWallpaperFiles()
+        if files == nil { provider.collect([resources], from: .provider) }
+        let candidates = (files ?? provider.files).filter { $0.provider?.path == resources.path }
+        let videos = candidates.filter(\.isVideo).map(\.url)
+        if let video = preferredResource(videos, appearance: selection.appearance) { return video }
+        let images = candidates.filter {
+            !$0.isVideo && (files != nil || SystemWallpaperFiles.isImage($0.url, provider: true))
         }
-        if let video = preferredResource(videos, appearance: selection.appearance) {
-            return video
-        }
-        return preferredResource(images, appearance: selection.appearance)
+        return preferredResource(images.map(\.url), appearance: selection.appearance)
     }
 
-    private nonisolated static func wallpaperProviderBundleURL(
-        providerID: String
+    private static func wallpaperProviderBundleURL(
+        providerID: String, root: URL
     ) -> URL? {
-        let root = URL(
-            fileURLWithPath: "/System/Library/ExtensionKit/Extensions",
-            isDirectory: true
-        )
         guard let children = try? FileManager.default.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: nil,
@@ -439,11 +375,7 @@ enum SystemWallpaperLibrary {
         return children.first { Bundle(url: $0)?.bundleIdentifier == providerID }
     }
 
-    private nonisolated static func wallpaperProviderResourceRoots() -> [URL] {
-        let root = URL(
-            fileURLWithPath: "/System/Library/ExtensionKit/Extensions",
-            isDirectory: true
-        )
+    private static func wallpaperProviderResourceRoots(at root: URL) -> [URL] {
         guard let children = try? FileManager.default.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: nil,
@@ -476,10 +408,10 @@ enum SystemWallpaperLibrary {
     }
 
     private nonisolated static func providerDisplayName(
-        providerID: String,
+        providerID: String, root: URL,
         fallback: String
     ) -> String {
-        guard let bundleURL = wallpaperProviderBundleURL(providerID: providerID) else {
+        guard let bundleURL = wallpaperProviderBundleURL(providerID: providerID, root: root) else {
             return fallback
         }
         let manifestURL = bundleURL.appendingPathComponent(
@@ -587,34 +519,6 @@ enum SystemWallpaperLibrary {
         ]
         return order.firstIndex(where: { normalized.contains($0) }) ?? order.count
     }
-
-    private nonisolated static func scanChangeTokenOnWorker() -> String {
-        let fileManager = FileManager.default
-        let home = fileManager.homeDirectoryForCurrentUser
-        let urls = [
-            home.appendingPathComponent("Library/Application Support/com.apple.wallpaper/Store/Index.plist"),
-            home.appendingPathComponent("Library/Application Support/com.apple.wallpaper/aerials/videos", isDirectory: true),
-            home.appendingPathComponent("Library/Application Support/com.apple.idleassetsd/Customer", isDirectory: true),
-            URL(fileURLWithPath: "/System/Library/Desktop Pictures", isDirectory: true),
-            URL(fileURLWithPath: "/System/Library/Desktop Pictures/.wallpapers", isDirectory: true),
-            URL(fileURLWithPath: "/System/Library/ExtensionKit/Extensions", isDirectory: true),
-            URL(fileURLWithPath: "/System/Library/Screen Savers", isDirectory: true),
-            URL(fileURLWithPath: "/Library/Desktop Pictures", isDirectory: true),
-            URL(fileURLWithPath: "/Library/Screen Savers", isDirectory: true),
-            home.appendingPathComponent("Library/Screen Savers", isDirectory: true),
-            URL(fileURLWithPath: "/Library/Application Support/com.apple.idleassetsd/Customer", isDirectory: true),
-        ]
-        return urls.map { url in
-            let attributes = try? fileManager.attributesOfItem(atPath: url.path)
-            let date = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-            let size = attributes?[.size] as? NSNumber
-            return "\(url.path):\(date):\(size?.int64Value ?? 0)"
-        }.joined(separator: "|")
-    }
-
-    nonisolated static func changeToken() async -> String {
-        await Task.detached(priority: .utility) { scanChangeTokenOnWorker() }.value
-    }
 }
 
 @MainActor
@@ -628,8 +532,18 @@ final class SystemWallpaperCatalog: ObservableObject {
     @Published private(set) var currentDesktopIssue: String?
     private var assetsByCanonicalPath: [String: SystemWallpaperAsset] = [:]
     private var canonicalPathCache: [String: String] = [:]
-    private var didLoad = false
-    private var lastChangeToken = ""
+    @Published private(set) var hasAccessIssue = false
+    private let locations: SystemWallpaperLocations
+    private let currentDesktopURL: @MainActor () -> URL?
+    private var lastDesktopURL: URL?
+    private var watch: WallpaperWatch?
+    private var inFlight: Task<Void, Never>?
+
+    init(locations: SystemWallpaperLocations = .init(),
+         currentDesktopURL: @escaping @MainActor () -> URL? = { SystemWallpaperLibrary.desktopURL }) {
+        self.locations = locations
+        self.currentDesktopURL = currentDesktopURL
+    }
 
     /// O(1) wallpaper lookup by path without scanning the catalog or issuing
     /// per-asset `realpath` syscalls during inspector slider redraws.
@@ -662,62 +576,58 @@ final class SystemWallpaperCatalog: ObservableObject {
     }
 
     func loadIfNeeded() async {
-        guard !didLoad else { return }
+        if let watch, lastDesktopURL == currentDesktopURL() {
+            let changed = await Task.detached(priority: .utility) { watch.hasChanges }.value
+            guard changed else { return }
+        }
         await refresh()
     }
 
     func refresh() async {
-        guard !isLoading else { return }
-        isLoading = true
-        let result = await SystemWallpaperLibrary.scan()
-        guard !Task.isCancelled else {
-            isLoading = false
+        // The catalog owns the work. A tab transition can cancel the first
+        // subscriber while the replacement is already awaiting this scan.
+        if let inFlight {
+            await inFlight.value
             return
         }
+        let task = Task { await self.updateCatalog() }
+        inFlight = task
+        await task.value
+        inFlight = nil
+    }
+
+    private func updateCatalog() async {
+        isLoading = true
+        defer { isLoading = false }
+        let desktop = currentDesktopURL()
+        let result = await SystemWallpaperLibrary.scan(locations: locations, workspaceURL: desktop, previous: assets)
+        lastDesktopURL = desktop
         if assets != result.assets {
-            // Compute grouped/size-deduplicated wallpaper buckets off MainActor so
-            // SwiftUI body evaluation never touches disk resourceValues.
             let (images, videos) = await Task.detached(priority: .utility) {
                 (
                     Self.groupedAssets(result.assets.filter { $0.kind == .systemImage }),
                     Self.groupedAssets(result.assets.filter { $0.kind == .screenSaverVideo })
                 )
             }.value
-            guard !Task.isCancelled else {
-                isLoading = false
-                return
-            }
-            assets = result.assets
             var byPath: [String: SystemWallpaperAsset] = [:]
-            byPath.reserveCapacity(result.assets.count)
             for asset in result.assets where byPath[asset.url.path] == nil {
                 byPath[asset.url.path] = asset
             }
+            canonicalPathCache.removeAll(keepingCapacity: true)
             assetsByCanonicalPath = byPath
             imageGroups = images
             videoGroups = videos
+            assets = result.assets
         }
-        didLoad = true
-        if currentDesktopIssue != result.currentDesktopIssue {
-            currentDesktopIssue = result.currentDesktopIssue
-        }
-        lastChangeToken = result.changeToken
-        isLoading = false
+        if currentDesktopIssue != result.currentDesktopIssue { currentDesktopIssue = result.currentDesktopIssue }
+        if hasAccessIssue != result.hasAccessIssue { hasAccessIssue = result.hasAccessIssue }
+        watch = result.watch
     }
 
     func monitorChanges() async {
-        if !didLoad { await loadIfNeeded() }
         while !Task.isCancelled {
-            do {
-                try await Task.sleep(for: .seconds(5))
-            } catch {
-                return
-            }
-            let token = await SystemWallpaperLibrary.changeToken()
-            guard !Task.isCancelled else { return }
-            if token != lastChangeToken {
-                await refresh()
-            }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            await loadIfNeeded()
         }
     }
 
@@ -726,16 +636,20 @@ final class SystemWallpaperCatalog: ObservableObject {
     ) -> [SystemWallpaperGroup] {
         Dictionary(grouping: source) { $0.familyName.localizedLowercase }
             .map { key, assets in
-                let deduplicated = Dictionary(grouping: assets) {
-                    $0.variantName.localizedLowercase
-                }.compactMap { _, variants -> SystemWallpaperAsset? in
-                    variants.max { lhs, rhs in
-                        let lhsSize = ((try? lhs.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
-                        let rhsSize = ((try? rhs.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
-                        return lhsSize < rhsSize
-                    }
+                // Physical aliases were removed during discovery. A translated
+                // display name is not an identity: two Aerials can share it.
+                let variants = Dictionary(grouping: assets, by: \.variantName)
+                var nextNumber: [String: Int] = [:]
+                let distinct = assets.map { asset in
+                    guard let same = variants[asset.variantName], same.count > 1 else { return asset }
+                    nextNumber[asset.variantName, default: 0] += 1
+                    let suffix = same.count == 2 && same[0].url.pathExtension.lowercased() != same[1].url.pathExtension.lowercased()
+                        ? asset.url.pathExtension.uppercased() : String(nextNumber[asset.variantName, default: 1])
+                    return SystemWallpaperAsset(id: asset.id, url: asset.url, kind: asset.kind,
+                        familyName: asset.familyName, variantName: "\(asset.variantName) · \(suffix)",
+                        version: asset.version)
                 }
-                let sorted = deduplicated.sorted {
+                let sorted = distinct.sorted {
                     let leftRank = SystemWallpaperLibrary.variantSortRank($0.variantName)
                     let rightRank = SystemWallpaperLibrary.variantSortRank($1.variantName)
                     if leftRank != rightRank { return leftRank < rightRank }
@@ -745,13 +659,16 @@ final class SystemWallpaperCatalog: ObservableObject {
                     return $0.url.path < $1.url.path
                 }
                 return SystemWallpaperGroup(
-                    id: "group:\(key)",
+                    id: "\(assets[0].kind.rawValue):\(key)",
                     name: sorted.first?.familyName ?? key,
                     assets: sorted,
                     isCurrentDesktop: false
                 )
             }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .sorted {
+                if ($0.name == "纯色") != ($1.name == "纯色") { return $1.name == "纯色" }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
     }
 }
 
@@ -808,7 +725,8 @@ enum SystemWallpaperThumbnailLoader {
     )
 
     private static func cacheKey(for url: URL) -> NSString {
-        url.standardizedFileURL.resolvingSymlinksInPath().path as NSString
+        let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
+        return "\(canonical.path):\(WallpaperFileVersion(canonical)?.key ?? "")" as NSString
     }
 
     static func cachedImage(at url: URL) -> NSImage? {
@@ -818,7 +736,7 @@ enum SystemWallpaperThumbnailLoader {
     /// `SystemWallpaperAsset.url` is already standardized and symlink-resolved
     /// during the background scan, so tile lookup avoids `realpath` syscalls.
     static func cachedImage(for asset: SystemWallpaperAsset) -> NSImage? {
-        cache.object(forKey: asset.url.path as NSString)
+        cache.object(forKey: asset.thumbnailKey as NSString)
     }
 
     // The quick strip and the grid can request the same still before the
@@ -828,7 +746,7 @@ enum SystemWallpaperThumbnailLoader {
     static func image(for asset: SystemWallpaperAsset) async -> NSImage? {
         guard !Task.isCancelled else { return nil }
         if let cached = cachedImage(for: asset) { return cached }
-        let path = asset.url.path
+        let path = asset.thumbnailKey
         if asset.isVideo {
             return await image(at: asset.url, isVideo: true, precomputedKey: path as NSString)
         }
@@ -912,7 +830,7 @@ struct SystemWallpaperThumbnail: View {
             }
         }
         .clipped()
-        .task(id: asset.id) {
+        .task(id: asset.thumbnailKey) {
             if let cached = SystemWallpaperThumbnailLoader.cachedImage(for: asset) {
                 if image !== cached {
                     image = cached

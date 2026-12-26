@@ -78,6 +78,12 @@
         </dict>
         <dict>
             <key>UTTypeIdentifier</key>
+            <string>cn.laogou.dogsc.audio-drag</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
             <string>cn.laogou.dogsc.recording-drag</string>
             <key>UTTypeConformsTo</key>
             <array><string>public.data</string></array>

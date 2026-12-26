@@ -54,7 +54,8 @@ struct ParallelVideoExport {
         // Both streams, the delivered movie and fast-start scratch space.
         let length = request.mediaPlan.outputDuration
         let bytes = Int64(Double(bitrate) * length / 8)
-        guard PreparedVideoDirectory.hasSpace(for: bytes * 3 + Int64(length * 48_000 * 8)) else { return nil }
+        let pcm = PreparedVideoBudget.pcmWorkspace(seconds: length, matchLoudness: request.project.audio.matchExportLoudness)
+        guard PreparedVideoDirectory.hasSpace(for: bytes * 3 + Int64(pcm)) else { return nil }
         var probe: VTCompressionSession?
         let status = VTCompressionSessionCreate(allocator: nil, width: Int32(size.width), height: Int32(size.height),
             codecType: codec == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,

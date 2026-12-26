@@ -39,16 +39,16 @@ struct CameraBeautyControls: View {
                 )
             )
             if model.recordingCameraBeauty.isEnabled {
-                slider("磨皮", $model.recordingCameraBeauty.smoothing)
-                slider("美白", $model.recordingCameraBeauty.whitening)
+                slider("磨皮", $model.recordingCameraBeauty.smoothing, resetValue: CameraStyle().beauty.smoothing)
+                slider("美白", $model.recordingCameraBeauty.whitening, resetValue: CameraStyle().beauty.whitening)
             }
         }
     }
 
-    private func slider(_ title: String, _ amount: Binding<Double>) -> some View {
+    private func slider(_ title: String, _ amount: Binding<Double>, resetValue: Double) -> some View {
         HStack(spacing: 8) {
             Text(appLocalized(title))
-            EditorSlider(value: amount, range: 0...1, formatValue: {
+            EditorSlider(value: amount, range: 0...1, resetValue: resetValue, formatValue: {
                 $0.formatted(.percent.precision(.fractionLength(0)))
             }, showsFloatingValue: false)
             .accessibilityLabel(appLocalized(title))

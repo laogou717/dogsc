@@ -34,6 +34,12 @@ public struct InsertedMedia: Codable, Equatable, Sendable {
     public var overlayOrigin: TransferableVisualClip? = nil
     public var transferSound: VisualClipSound? = nil
 
+    /// Only a moving picture can supply the synchronized presenter of an
+    /// overlay. Stills and HTML compositions can also have video stand-ins.
+    public var isImportedVideo: Bool {
+        imagePath == nil && motionPath == nil && stillRole == nil
+    }
+
     /// Whether this main-track insert carries its own soundtrack (an embedded
     /// motion sound, transferred overlay sound, or imported video file). Silent
     /// HTML motion stand-in videos and still images have no embedded audio.
@@ -381,6 +387,12 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
     public var zoomClips: [ZoomAnimationClip]
     public var screenMotionClips: [ScreenMotionClip]
     public var cameraMotionClips: [CameraMotionClip]
+    // Omit empty ranges from saved documents and prepared-video keys.
+    private var storedScreenEffects: [ScreenEffectClip]?
+    public var screenEffectClips: [ScreenEffectClip] {
+        get { storedScreenEffects ?? [] }
+        set { storedScreenEffects = newValue.isEmpty ? nil : newValue }
+    }
     public var mosaicClips: [MosaicClip]
     public var stickerClips: [StickerClip]
     public var animationClips: [AnimationClip]
@@ -420,6 +432,10 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
     }
     public private(set) var subtitleCuesAreSorted: Bool
     public var subtitleStyle: SubtitleStyle
+    /// Opt-in for this edit. A nil value keeps pre-feature documents identical.
+    public var showsKeyboardHints: Bool?
+    public var keyboardHintStyle: KeyboardHintStyle?
+    public var keyboardEdits: KeyboardHintEdits?
 
     private static func areSortedNonOverlapping(_ cues: [SubtitleCue]) -> Bool {
         guard cues.count > 1 else { return true }
@@ -443,6 +459,7 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
         zoomClips: [ZoomAnimationClip] = [],
         screenMotionClips: [ScreenMotionClip] = [],
         cameraMotionClips: [CameraMotionClip] = [],
+        screenEffectClips: [ScreenEffectClip] = [],
         mosaicClips: [MosaicClip] = [],
         stickerClips: [StickerClip] = [],
         animationClips: [AnimationClip] = [],
@@ -458,6 +475,7 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
         self.zoomClips = zoomClips
         self.screenMotionClips = screenMotionClips
         self.cameraMotionClips = cameraMotionClips
+        storedScreenEffects = screenEffectClips.isEmpty ? nil : screenEffectClips
         self.mosaicClips = mosaicClips
         self.stickerClips = stickerClips
         self.animationClips = animationClips
@@ -476,13 +494,14 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
         case zoomClips
         case screenMotionClips
         case cameraMotionClips
+        case storedScreenEffects = "screenEffectClips"
         case mosaicClips
         case stickerClips
         case animationClips
         case audioClips
         case videoClips
         case subtitleCues
-        case subtitleStyle
+        case subtitleStyle, showsKeyboardHints, keyboardHintStyle, keyboardEdits
         case mediaAssets, mediaFolders
     }
 
@@ -493,6 +512,9 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
             forKey: .sourceSequence
         ) ?? .fullRecording
         segmentOutputEnds = Self.outputEnds(for: sourceSequence)
+        showsKeyboardHints = try container.decodeIfPresent(Bool.self, forKey: .showsKeyboardHints)
+        keyboardHintStyle = try container.decodeIfPresent(KeyboardHintStyle.self, forKey: .keyboardHintStyle)?.normalized
+        keyboardEdits = try container.decodeIfPresent(KeyboardHintEdits.self, forKey: .keyboardEdits)
         primarySegmentAudioOverrides = try container.decodeIfPresent(
             [UUID: PrimarySegmentAudioOverrides].self,
             forKey: .primarySegmentAudioOverrides
@@ -509,6 +531,8 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
             [CameraMotionClip].self,
             forKey: .cameraMotionClips
         ) ?? []
+        let effects = try container.decodeIfPresent([ScreenEffectClip].self, forKey: .storedScreenEffects)
+        storedScreenEffects = effects?.isEmpty == false ? effects : nil
         mosaicClips = try container.decodeIfPresent(
             [MosaicClip].self,
             forKey: .mosaicClips

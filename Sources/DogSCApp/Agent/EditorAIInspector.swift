@@ -438,6 +438,7 @@ private struct AgentConversationView: View {
         @State private var scrollFollow = AIConversationFollowState()
 
         var body: some View {
+            let liveID = chat.liveSteps?.id
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
@@ -446,6 +447,7 @@ private struct AgentConversationView: View {
                                 chat: chat,
                                 message: message,
                                 isRunning: chat.isRunning,
+                                isLiveGroup: liveID == message.id,
                                 isStreaming: chat.streamingMessageID == message.id,
                                 canRevert: message.role == .result ? chat.canRevert(message) : false,
                                 provider: chat.provider,
@@ -460,11 +462,9 @@ private struct AgentConversationView: View {
                             .equatable()
                             .id(message.id)
                         }
-                        if chat.isRunning {
-                            HStack(alignment: .top, spacing: 7) {
-                                if chat.streamingMessageID == nil { DogMark(size: 18) }
-                                LiveActivityRow(activity: chat.activity, startedAt: chat.turnStartedAt)
-                            }.id("working")
+                        if chat.isRunning, liveID == nil {
+                            LiveActivityRow(work: chat.work, showMark: chat.streamingMessageID == nil)
+                                .id("working")
                         }
                         Color.clear.frame(height: 1).id("ai-bottom")
                     }
@@ -478,7 +478,7 @@ private struct AgentConversationView: View {
                         switch decision {
                         case .atBottom:
                             if !followsLatest { followsLatest = true }
-                            if hasNewOutput { hasNewOutput = false }
+                            if hasNewOutput || (chat.isRunning && !followsLatest) { hasNewOutput = false }
                         case .readingHistory:
                             if followsLatest { followsLatest = false }
                             followLatestUpdate.cancel()
@@ -502,7 +502,11 @@ private struct AgentConversationView: View {
                             withAnimation(SpringMotion.wash) { proxy.scrollTo("ai-bottom", anchor: .bottom) }
                         } label: {
                             HStack(spacing: 5) {
-                                Text(appLocalized("有新进展"))
+                                if chat.isRunning {
+                                    AssistantCompactStatus(work: chat.work, compact: false)
+                                } else {
+                                    Text(appLocalized("有新进展"))
+                                }
                                 EditorSymbol("arrow.down", size: 10)
                             }
                             .font(.appUI(size: 12))
@@ -867,6 +871,7 @@ private struct MessageRow: View, @MainActor Equatable {
     let chat: AgentChatModel
     let message: AgentChatModel.Message
     let isRunning: Bool
+    let isLiveGroup: Bool
     let isStreaming: Bool
     let canRevert: Bool
     let provider: AgentChatModel.Provider?
@@ -874,7 +879,7 @@ private struct MessageRow: View, @MainActor Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.chat === rhs.chat && lhs.message == rhs.message && lhs.isRunning == rhs.isRunning
-            && lhs.isStreaming == rhs.isStreaming && lhs.canRevert == rhs.canRevert
+            && lhs.isLiveGroup == rhs.isLiveGroup && lhs.isStreaming == rhs.isStreaming && lhs.canRevert == rhs.canRevert
             && lhs.provider == rhs.provider && lhs.switchableProviders == rhs.switchableProviders
     }
 
@@ -903,7 +908,13 @@ private struct MessageRow: View, @MainActor Equatable {
                 }
                 Text(message.text).font(.appUI(size: 13)).foregroundStyle(EditorTheme.secondaryText)
             }
-        case .steps: stepList
+        case .steps:
+            // Keep this row's identity when a new message arrives, including
+            // the user's disclosure state and any expanded groups of frames.
+            VStack(alignment: .leading, spacing: 9) {
+                if isLiveGroup { LiveActivityRow(work: chat.work) }
+                stepList
+            }
         case .result: resultCard
         case .error: errorCard
         }
@@ -972,15 +983,12 @@ private struct MessageRow: View, @MainActor Equatable {
     /// hijack trackpad scrolling from the outer conversation list.
     private var stepList: some View {
         let steps = message.steps ?? []
-        let groups = AgentStepGroup.collect(steps)
-        let cap = 12
-        let visibleGroups = showAllStepGroups || groups.count <= cap ? groups : Array(groups.prefix(cap))
         return VStack(spacing: 0) {
             Button {
                 withAnimation(SpringMotion.wash) { stepsExpanded.toggle() }
             } label: {
                 HStack(spacing: 8) {
-                    Text(appLocalized("操作记录"))
+                    Text(appLocalized(isLiveGroup ? "工作过程" : "操作记录"))
                         .font(.appUI(size: 13, weight: .semibold))
                         .foregroundStyle(EditorTheme.primaryText)
                     Text(String(format: appLocalized("%lld 次"), Int64(steps.count)))
@@ -996,17 +1004,16 @@ private struct MessageRow: View, @MainActor Equatable {
             }
             .buttonStyle(.plain)
             if stepsExpanded {
+                let groups = AgentStepGroup.collect(steps)
+                let cap = 12
+                let visibleGroups = groups.suffix(showAllStepGroups ? groups.count : cap)
                 VStack(spacing: 0) {
-                    ForEach(visibleGroups) { group in
-                        Rectangle().fill(EditorTheme.hairline).frame(height: 1)
-                        AIStepGroupRow(group: group, onLocate: chat.locate)
-                    }
                     if !showAllStepGroups && groups.count > cap {
                         Rectangle().fill(EditorTheme.hairline).frame(height: 1)
                         Button {
                             showAllStepGroups = true
                         } label: {
-                            Text(String(format: appLocalized("展开其余 %lld 项"), Int64(groups.count - cap)))
+                            Text(String(format: appLocalized("展开更早的 %lld 项"), Int64(groups.count - cap)))
                                 .font(.appUI(size: 12))
                                 .foregroundStyle(EditorTheme.accent)
                                 .frame(maxWidth: .infinity)
@@ -1014,6 +1021,10 @@ private struct MessageRow: View, @MainActor Equatable {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                    }
+                    ForEach(visibleGroups) { group in
+                        Rectangle().fill(EditorTheme.hairline).frame(height: 1)
+                        AIStepGroupRow(group: group, onLocate: chat.locate)
                     }
                 }
             }
@@ -1207,7 +1218,9 @@ private struct StepRow: View {
     private var row: some View {
         HStack(alignment: .top, spacing: 8) {
             ZStack {
-                if step.readOnlyMethod != nil {
+                if !step.done {
+                    AppLineIcon(kind: .warning, size: 14).foregroundStyle(EditorTheme.destructiveText)
+                } else if step.readOnlyMethod != nil {
                     AppLineIcon(kind: .eye, size: 14).foregroundStyle(EditorTheme.secondaryText)
                 } else {
                     Circle().fill(EditorTheme.success)
@@ -1228,6 +1241,12 @@ private struct StepRow: View {
                 }
             }
             Spacer(minLength: 4)
+            if let elapsed = step.completedAfter {
+                Text("+" + AgentBridgeServer.clock(elapsed))
+                    .font(.appUI(size: 11).monospacedDigit())
+                    .foregroundStyle(EditorTheme.tertiaryText)
+                    .help(String(format: appLocalized("本轮开始后 %@ 完成"), AgentChatModel.elapsedText(elapsed)))
+            }
             if let onLocate {
                 Button(appLocalized("定位"), action: onLocate)
                     .buttonStyle(.plain)
@@ -1241,132 +1260,11 @@ private struct StepRow: View {
     }
 }
 
-private struct StepSpinner: View {
-    @State private var turning = false
-    var body: some View {
-        Circle()
-            .trim(from: 0, to: 0.7)
-            .stroke(EditorTheme.accent, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-            .frame(width: 13, height: 13)
-            .rotationEffect(.degrees(turning ? 360 : 0))
-            .frame(width: 16, height: 16)
-            .onAppear {
-                guard !RecorderMotion.reduces else { return }
-                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { turning = true }
-            }
-    }
-}
-
-/// "12 秒" that keeps counting while a turn runs.
-private struct ElapsedText: View {
-    let since: Date
-    var body: some View {
-        TimelineView(.periodic(from: since, by: 1)) { context in
-            Text(AgentChatModel.elapsedText(context.date.timeIntervalSince(since)))
-                .font(.appUI(size: 12).monospacedDigit())
-                .foregroundStyle(EditorTheme.tertiaryText)
-        }
-    }
-}
-
-/// Only the meter has a display clock. The conversation and timeline
-/// don't need to redraw at the rate of the five bars.
-private struct AssistantMeter: View {
-    @Environment(\.libraryPageActive) private var visible
-    @Environment(\.accessibilityReduceMotion) private var reduce
-    @Environment(\.scenePhase) private var phase
-
-    var body: some View {
-        let paused = !visible || reduce || phase == .background
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { tick in
-            Canvas { context, size in
-                let t = paused ? 0 : tick.date.timeIntervalSinceReferenceDate
-                let width = size.width / 5
-                for i in 0..<5 {
-                    let p = Double(i) / 5
-                    let wave = abs(sin(t * 3.6 + 2.3 * p)) * 0.44 + 0.3 + cos(t * 12.2 + Double(i) * 0.93) * 0.29
-                    let envelope = 0.42 + 0.58 * sin(p * .pi)
-                    let height = max(2.2, min(1, 0.8 * wave * envelope * 1.12) * size.height)
-                    let rect = CGRect(x: (Double(i) + 0.16) * width, y: (size.height - height) / 2,
-                                      width: width * 0.68, height: height)
-                    context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(EditorTheme.focus))
-                }
-            }
-        }.frame(width: 19, height: 18).accessibilityHidden(true)
-    }
-}
-
-/// The one "working" row of a turn: what it is doing now, its live thinking
-/// (folded to two lines, expandable), and a progress bar for long work.
-struct LiveActivityRow: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let activity: AgentChatModel.Activity?
-    let startedAt: Date?
-    @State private var expanded = false
-
-    var body: some View {
-        let title = activity?.title ?? appLocalized("正在思考")
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 9) {
-                AssistantMeter()
-                Text(title)
-                    .font(.appUI(size: 13, weight: .medium))
-                    .foregroundStyle(EditorTheme.focus)
-                    .lineLimit(2)
-                    .id(title)
-                    .transition(reduceMotion ? .identity : .monoReplacement)
-                    .animation(reduceMotion ? nil : SpringMotion.standard, value: title)
-                Spacer(minLength: 0)
-                if let startedAt { ElapsedText(since: startedAt).fixedSize() }
-                if let thought = activity?.thought, !thought.isEmpty {
-                    Button {
-                        withAnimation(SpringMotion.panel) { expanded.toggle() }
-                    } label: {
-                        AppLineIcon(kind: expanded ? .chevronUp : .chevronDown, size: 11)
-                            .foregroundStyle(EditorTheme.tertiaryText)
-                            .frame(width: 22, height: 22).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(appLocalized(expanded ? "收起" : "展开它正在想的内容"))
-                }
-            }
-            if let progress = activity?.progress {
-                VStack(alignment: .leading, spacing: 4) {
-                    GeometryReader { proxy in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(EditorTheme.controlWell)
-                            Capsule().fill(EditorTheme.accent).frame(width: max(proxy.size.width * progress, 4))
-                        }
-                    }
-                    .frame(height: 4)
-                    if let detail = activity?.detail {
-                        Text(detail).font(.appUI(size: 12).monospacedDigit()).foregroundStyle(EditorTheme.tertiaryText)
-                    }
-                }
-                .padding(.leading, 24)
-                .animation(.linear(duration: 0.2), value: progress)
-            } else if let detail = activity?.detail, !detail.isEmpty {
-                Text(detail).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(EditorTheme.tertiaryText)
-                    .lineLimit(1).truncationMode(.middle).padding(.leading, 24)
-            }
-            if let thought = activity?.thought, !thought.isEmpty {
-                Text(thought.trimmingCharacters(in: .whitespacesAndNewlines))
-                    .font(.appUI(size: 12.5))
-                    .lineSpacing(2)
-                    .foregroundStyle(EditorTheme.tertiaryText)
-                    .lineLimit(expanded ? 12 : 2)
-                    .truncationMode(.head)
-                    .padding(.leading, 24)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-}
-
 /// A preview frame the AI rendered, shown in its step; click to open.
 private struct StepThumbnail: View {
     let path: String
     @State private var image: NSImage?
+    @State private var unavailable = false
 
     init(path: String) {
         self.path = path
@@ -1375,17 +1273,27 @@ private struct StepThumbnail: View {
 
     var body: some View {
         ZStack {
-            Color(white: 0.16)
-            if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit) }
+            EditorTheme.controlWell
+            if let image {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+            } else if unavailable {
+                Text(appLocalized("预览不可用")).font(.appUI(size: 11)).foregroundStyle(EditorTheme.tertiaryText)
+            }
         }
         .frame(width: 112, height: 63)
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(EditorTheme.hairline, lineWidth: 1))
         .contentShape(Rectangle())
-        .onTapGesture { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+        .onTapGesture {
+            guard image != nil else { return }
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        }
         .help(URL(fileURLWithPath: path).lastPathComponent)
         .task(id: path) {
-            if image == nil { image = await AttachmentThumbnails.load(path) }
+            if image == nil {
+                image = await AttachmentThumbnails.load(path)
+                unavailable = image == nil
+            }
         }
     }
 }

@@ -100,6 +100,11 @@ public extension ProjectTimelineEditing {
         }
         sortCameraMotion(&mappedCamera)
         result.cameraMotionClips = nonoverlappingCameraMotionClips(mappedCamera)
+        result.screenEffectClips = timeline.screenEffectClips.map { clip in
+            var edited = clip
+            edited.timing = transform.map(clip.timing)
+            return edited
+        }
         result.mosaicClips = timeline.mosaicClips.map { clip in
             var edited = clip
             edited.timing = transform.map(clip.timing)

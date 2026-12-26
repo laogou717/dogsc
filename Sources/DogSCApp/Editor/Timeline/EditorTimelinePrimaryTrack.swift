@@ -229,10 +229,11 @@ extension EditorTimelineView {
                 path.addRect(CGRect(x: cell.segment.outputStart * scale, y: 0, width: cell.frame.width, height: lane.height))
             }
         }
-        let hovered = shared.isEmpty ? nil : hoveredPrimarySegmentID.flatMap {
+        let showChrome = !shared.isEmpty && gestureOwnership.primaryEdgeID == nil
+        let hovered = !showChrome ? nil : hoveredPrimarySegmentID.flatMap {
             shared.contains($0) ? positions[$0] : nil
         }
-        let selected = shared.isEmpty ? [] : editorStore.scenePresetPreviewSegmentIDs ?? selectedPrimarySegmentIDs
+        let selected = !showChrome ? [] : editorStore.scenePresetPreviewSegmentIDs ?? selectedPrimarySegmentIDs
         func frame(_ index: Int) -> CGRect {
             let clip = segments[index]
             return CGRect(x: clip.outputStart * scale, y: 0,
@@ -359,6 +360,9 @@ extension EditorTimelineView {
             )
             .frame(height: primaryVideoHeight)
             .allowsHitTesting(false)
+            // Keep the press target mounted, including very short cuts with
+            // outside grips. Only the draft should paint grips during a trim.
+            .opacity(key.editing && !isMoving ? 0 : 1)
 
             let labelInset = max(0, key.priorityRange?.lowerBound ?? 0)
             if key.nameStyle != .hidden {
@@ -427,6 +431,66 @@ extension EditorTimelineView {
         .accessibilityIdentifier("editor.timeline.primary.segment.\(segment.id.uuidString)")
     }
 
+    /// Redraw only the held face. Its neighbours now abut the moving edge,
+    /// so clearing the old footprint would erase them when trimming inward.
+    private func primaryEdgeFilmstrip(
+        _ draft: PrimaryEdgePreview, index: Int, ordinal: Int?, scale: CGFloat, viewport: ClosedRange<CGFloat>,
+        buffered: ClosedRange<CGFloat>, lane: PrimaryLaneLayout, inputs: [String: EditorMediaInput]?
+    ) -> some View {
+        let clip = draft.local
+        let x = draft.start * scale
+        let width = max(1, clip.outputDuration * scale)
+        func local(_ range: ClosedRange<CGFloat>) -> ClosedRange<CGFloat> {
+            EditorTimelineClipGeometry.interactionRange(
+                segmentOriginX: x, segmentWidth: width, documentRange: range
+            )
+        }
+        func filmRange(_ range: ClosedRange<CGFloat>) -> ClosedRange<CGFloat>? {
+            let span = local(range)
+            guard span.lowerBound > 0 || span.upperBound < width else { return nil }
+            let inset = EditorTimelineClipGeometry.halfGap
+            return (span.lowerBound - inset)...(span.upperBound - inset)
+        }
+        let sound = local(buffered)
+        return ZStack(alignment: .topLeading) {
+            primarySegmentLabel(
+                segment: clip, picture: clip.media.flatMap { inputs?[$0.timelinePicturePath] },
+                height: lane.height, showsHandles: width >= TimelineTrimGrip.minimumInsideWidth,
+                emphasis: .editing, usesWaveformClips: lane.waveform, showsClipWaveforms: lane.showsWaveforms,
+                enablesFrames: lane.enablesFrames, filmstripVisibleRange: filmRange(buffered),
+                filmstripPriorityRange: filmRange(viewport)
+            )
+            .frame(width: width, height: lane.height)
+            .overlay(alignment: .topLeading) {
+                let inset = max(0, viewport.lowerBound - x)
+                let style = TimelineFilmBadge.Name(width: width - inset)
+                if style != .hidden {
+                    primarySegmentNameChip(index: index, segment: clip, segmentsCount: lane.count,
+                                           sourceOrdinal: ordinal, style: style)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .clipped()
+                        .padding(.leading, inset)
+                        .padding(.trailing, TimelineFilmBadge.trailingSpace)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if width >= TimelineFilmBadge.durationThreshold {
+                    primaryDurationBadge(clip.outputDuration)
+                        .padding([.trailing, .top], TimelineFilmBadge.inset)
+                }
+            }
+            .offset(x: x)
+            if lane.showsWaveforms, sound.upperBound > sound.lowerBound, scale > 0 {
+                let length = sound.upperBound - sound.lowerBound
+                clipWaveforms(width: length, outputStart: sound.lowerBound / scale,
+                              outputDuration: length / scale, sourceSegments: [clip])
+                    .mask(TimelineWaveformSlot(id: clip.id, x: 0, width: width, sourceOffset: 0, selected: true)
+                        .mask(height: lane.height, origin: -sound.lowerBound, expanded: lane.waveform))
+                    .offset(x: x + sound.lowerBound)
+            }
+        }
+    }
+
     func mainClipTimeline(width: CGFloat, duration: TimeInterval) -> some View {
         let segments = primaryDisplaySegments
         let started = EditorUpdateDiagnostics.shared?.start()
@@ -436,9 +500,10 @@ extension EditorTimelineView {
         // Splitting selects the new right-hand piece. Keep that target alive
         // even while the native viewport is attaching or changing bounds.
         let trimmedID = gestureOwnership.primaryEdgeID
-        // Keep the pressed filmstrip and its gesture alive while the native
-        // resize surface follows the pointer. Mount the individual cut at
-        // release, including when trimming leaves the viewport.
+        let ripple = PrimaryRipple(index: trimmedID.flatMap { index.positions[$0] },
+                                   intent: trimmedID == nil ? nil : gestureOwnership.activeIntent)
+        // Keep the gesture alive on the original filmstrip or grouped row
+        // while a single independent draft follows the pointer.
         let trimmingInRow = trimmedID != nil && primaryPointerSession?.cellID == nil
             && primaryPointerSession?.pressedID == trimmedID
         let retainedIDs = Set([editorStore.timelineFocus.offscreenPrimaryID, draggedPrimarySegmentID,
@@ -448,14 +513,12 @@ extension EditorTimelineView {
             index.positions[id]
         }
         let viewport = clampedTimelineVisibleDocumentRange(width: width)
+        let sampling = ripple?.samplingRange(viewport, width: width) ?? viewport
         let visibleTimeRange = EditorTimelineViewportPresentation.bufferedTimeRange(
-            documentWidth: width,
-            duration: duration,
-            visibleRange: viewport
+            documentWidth: width, duration: duration, visibleRange: sampling
         )
         let filmstripDocumentRange = EditorTimelineViewportPresentation.bufferedDocumentRange(
-            documentWidth: width,
-            visibleRange: viewport
+            documentWidth: width, visibleRange: sampling
         )
         let visibleSegmentIndices = EditorTimelineViewportPresentation.visibleIntervalIndices(
             in: segments,
@@ -482,10 +545,12 @@ extension EditorTimelineView {
         let overview = TimelinePictureOverview(
             segments: segments, visible: Array(visibleSegmentIndices),
             pointsPerSecond: width / max(duration, 0.001),
-            excluding: retainedIDs
+            // A compact band must never span the moving seam. The pressed
+            // cell remains on the shared hit surface through mouse-up.
+            excluding: retainedIDs.union([trimmedID].compactMap { $0 })
         )
         let scale = width / max(duration, 0.001)
-        let window = TimelineLaneWindow(documentWidth: width, viewport: viewport, scale: scale)
+        let window = TimelineLaneWindow(documentWidth: width, viewport: viewport, scale: scale, samplingRange: sampling)
         let many = segments.count >= 12 && movingIDs == nil && draggedID == nil && recordingDropPreview.gap == nil
         // Multiple selected cuts only need the shared outline while idle.
         // Keep an individually selected clip and live trim targets editable.
@@ -529,6 +594,17 @@ extension EditorTimelineView {
             return filmCell(at: item.index, frame: box, showsLabels: clip.id != trimmedID)
         }
         let drawnIDs = Set(drawn.map(\.index))
+        @ViewBuilder func filmstrip(_ cells: [TimelineFilmstripRow.Cell], _ groups: [TimelineFilmstripRow.Band]) -> some View {
+            if !cells.isEmpty || !groups.isEmpty {
+                TimelineFilmstripRow(session: mediaSession,
+                    content: .init(window: window, bands: groups, cells: cells, waveformOnly: lane.waveform,
+                                   hasWaveform: lane.showsWaveforms, loadFrames: lane.enablesFrames && editorIsActive))
+                    .frame(width: window.width, height: primaryVideoHeight)
+                    .offset(x: window.origin)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         let cells = visibleSegments.compactMap { item -> PrimaryCellPlacement? in
             guard !drawnIDs.contains(item.index), !overview.compact.contains(item.clip.id) else { return nil }
             let id = item.clip.id
@@ -586,14 +662,13 @@ extension EditorTimelineView {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            if !drawn.isEmpty || !bands.isEmpty {
-                TimelineFilmstripRow(session: mediaSession,
-                    content: .init(window: window, bands: bands, cells: drawn, waveformOnly: lane.waveform,
-                                   hasWaveform: lane.showsWaveforms, loadFrames: lane.enablesFrames && editorIsActive))
-                    .frame(width: window.width, height: primaryVideoHeight)
-                    .offset(x: window.origin)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            // Keep the stationary filmstrip mounted while picking up a handle.
+            filmstrip(ripple.map { side in drawn.filter { $0.index != side.index && !side.moves($0.index) } } ?? drawn,
+                      ripple.map { side in bands.filter { !side.moves($0.tiles.first?.index ?? -1) } } ?? bands)
+            if let ripple {
+                filmstrip(drawn.filter { ripple.moves($0.index) },
+                          bands.filter { ripple.moves($0.tiles.first?.index ?? -1) })
+                    .modifier(PrimaryNeighborTravel(owner: gestureOwnership, scale: scale, moves: true))
             }
             EditorViewScope {
                 overviewInteractions(overview, drawn: drawn, segments: segments, positions: index.positions,
@@ -611,6 +686,8 @@ extension EditorTimelineView {
                 .opacity(primaryPickedUp && cell.key.moving ? 0.24 : 1)
                 .timelineSlotOffset(x: cell.frame.minX, y: cell.frame.minY,
                                     reordering: movingIDs != nil && !cell.key.moving)
+                .modifier(PrimaryNeighborTravel(owner: gestureOwnership, scale: scale,
+                                                 moves: ripple?.moves(cell.key.index) == true))
                 .modifier(TimelinePrimaryTravel(translation: $primarySegmentDragTranslation,
                     follows: !primaryPickedUp && movingIDs?.contains(cell.id) == true))
                 .modifier(PrimaryCellOrder(id: cell.id, selected: editorStore.primaryHighlights,
@@ -618,7 +695,7 @@ extension EditorTimelineView {
             }
 
             if showsClipWaveforms {
-                EditorViewScope { clipAudioWaveformOverlay(width: width, duration: duration) }
+                EditorViewScope { clipAudioWaveformOverlay(width: width, duration: duration, ripple: ripple) }
                     .allowsHitTesting(false)
                     .zIndex(15)
                 if !primaryPickedUp {
@@ -627,6 +704,20 @@ extension EditorTimelineView {
                         .accessibilityHidden(true)
                         .zIndex(22)
                 }
+            }
+
+            if let trimmedID, let ripple {
+                EditorViewScope {
+                    if let draft = gestureOwnership.primaryPreview, draft.original.id == trimmedID {
+                        primaryEdgeFilmstrip(draft, index: ripple.index, ordinal: ordinals[trimmedID], scale: scale, viewport: viewport,
+                                             buffered: filmstripDocumentRange, lane: lane, inputs: inputs)
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .transition(.identity)
+                .transaction { $0.disablesAnimations = true; $0.animation = nil }
+                .zIndex(35)
             }
 
             if let cue = primarySeamCue {
@@ -646,6 +737,19 @@ extension EditorTimelineView {
         }
         .padding(.vertical, EditorTimelineClipGeometry.pictureInset)
         .frame(width: width, height: primaryTimelineHeight, alignment: .leading)
+    }
+}
+
+/// Only this transform observes the pointer-rate draft. Keep the source
+/// samples, badges, and the original press surface mounted through reversals.
+struct PrimaryNeighborTravel: ViewModifier {
+    let owner: EditorTimelineGestureOwnership
+    let scale: CGFloat
+    let moves: Bool
+
+    func body(content: Content) -> some View {
+        let shift = moves ? (owner.primaryPreview?.neighborShift ?? 0) * scale : 0
+        content.animation(nil) { $0.offset(x: shift) }
     }
 }
 

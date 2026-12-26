@@ -199,8 +199,30 @@ public struct FrameMosaicScene: Equatable, Sendable {
     }
 }
 
+/// A treatment of the entire programme picture, before final subtitles.
+/// Its clock is the output clock, including after seeks and source cuts.
+public struct FrameOpening: Equatable, Sendable {
+    public let preset: OpeningSequencePreset
+    public let phase: Double
+    public let focus: NormalizedPoint
+    public let headline: String
+
+    public init?(sequence: OpeningSequence, time: Double, focus: NormalizedPoint = .init(x: 0.5, y: 0.5)) {
+        guard sequence.isEnabled, sequence.preset.isEditorial, time >= 0, time < sequence.duration else { return nil }
+        let text = (sequence.headline ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        headline = String(text.prefix(32))
+        preset = sequence.preset == .headline && text.isEmpty ? .spotlight : sequence.preset
+        self.focus = focus
+        phase = time / sequence.duration
+    }
+
+    public func ramp(_ start: Double, _ end: Double) -> Double {
+        RecordingLens.ease.value(at: min(1, max(0, (phase - start) / (end - start))))
+    }
+}
+
 public struct FrameScreenScene: Equatable, Sendable {
-    public var pictureColor = PictureColor()
+    public var opening: FrameOpening?
     public var sourceCrop: NormalizedCrop
     public var baseRect: CompositionRect
     public var finalRect: CompositionRect
@@ -218,6 +240,20 @@ public struct FrameScreenScene: Equatable, Sendable {
     public var projectionAnchor: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.5)
     /// Live resolved source-space zoom focus point for on-canvas zoom puck editing.
     public var zoomFocus: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.5)
+    /// The optical centre for framing effects stays independent of depth of field.
+    public var lensCenter: CompositionPoint?
+    public var focalPoint: CompositionPoint?
+    /// Direction of the sharp strip in projected canvas radians (positive y down).
+    public var focusBandAngle: Double?
+    public var texture: LensTexture = .none
+    public var textureAmount = 0.0
+    public var scanlineStrength = 0.5
+    public var exposure: ScreenExposure?
+    public var vignette: Double = 0
+    public var fieldBlur: Double = 0
+    public var focusBlur: Double = 0
+    public var zoomBlur: Double = 0
+    public var motionBlur = CompositionPoint(x: 0, y: 0)
     /// EDT-054: an inserted video fills the screen frame (cover), since its
     /// aspect differs from the recording the frame is shaped for.
     public var fillsFrame = false
@@ -231,6 +267,16 @@ public struct FrameScreenScene: Equatable, Sendable {
         let height = fitsWidth ? finalRect.width / aspect : finalRect.height
         return CompositionRect(x: finalRect.x + (finalRect.width - width) / 2,
             y: finalRect.y + (finalRect.height - height) / 2, width: width, height: height)
+    }
+
+    /// The cursor and the sharp plane share this source-to-screen transform.
+    func pointerOnScreenPlane(_ location: NormalizedPoint) -> CompositionPoint? {
+        let crop = sourceCrop.clamped()
+        let u = (location.x - crop.x) / crop.width
+        let v = (location.y - crop.y) / crop.height
+        guard (0...1).contains(u), (0...1).contains(v) else { return nil }
+        let content = sourceContentRect
+        return CompositionPoint(x: content.x + u * content.width, y: content.y + v * content.height)
     }
 
     public var projectionRect: CompositionRect {
@@ -267,7 +313,6 @@ public struct FrameScreenScene: Equatable, Sendable {
 }
 
 public struct FrameCameraScene: Equatable, Sendable {
-    public var pictureColor = PictureColor()
     /// The video immediately beneath this camera inset in paint order.
     public var insetVideoID: UUID?
     /// A normally foreground camera sits just below this video, still above
@@ -323,8 +368,8 @@ public enum FrameCursorAttachment: Equatable, Sendable {
 public struct FrameCursorScene: Equatable, Sendable {
     public var assetID: CursorAssetID
     public var metrics: CursorAssetMetrics
-    /// Canonical 2D layout. It also supplies local size/hotspot metrics when a
-    /// backend attaches the cursor to a projected screen texture.
+    /// Canonical 2D layout. In 3D only the hotspot is projected. The sprite
+    /// and click feedback keep their authored size in canvas pixels.
     public var layout: CursorRenderLayout
     public var isClicking: Bool
     public var clickPhase: PointerClickPhase?
@@ -338,6 +383,8 @@ public struct FrameCursorScene: Equatable, Sendable {
     public var pressScale: Double
     public var shadow: FrameShadow?
     public var attachment: FrameCursorAttachment
+    public var blurRadius: Double = 0
+    public var blurAngle: Double = 0
 
     public var effectiveClickColor: HexColor {
         clickColor ?? metrics.clickColor
@@ -521,6 +568,13 @@ public struct FrameAnimationScene: Equatable, Sendable {
     public var layerIndex: Int
     public var elementEdits: [String: MotionElementEdit]
     public var hostsCamera = false
+    /// A second framing of the already presented main picture, evaluated
+    /// before any overlay. It has no media clock or audio of its own.
+    public struct MainTrackInset: Equatable, Sendable {
+        public var frame: FrameCameraScene
+        public var aboveGraphics: Bool
+    }
+    public var mainTrackInset: MainTrackInset?
     /// The fixed hole and its presentation position in canvas coordinates.
     /// Both exclude the native underlay's antialiasing bleed.
     public struct MovingMatte: Equatable, Sendable {
@@ -578,6 +632,14 @@ public struct FrameInsertedImageScene: Equatable, Sendable {
 
 /// Complete immutable interpretation of one project time. A renderer may read
 /// media frames and this value, but must never read `RecorderProject` directly.
+public struct FrameKeyboardHint: Equatable, Sendable {
+    public let activity: KeyboardActivity
+    public let visibility: Double
+    public let typingPhase: Double
+    public let style: KeyboardHintStyle
+    public var opacity: Double { visibility * style.opacity }
+}
+
 public struct FrameScene: Equatable, Sendable {
     public var time: TimeInterval
     public var canvasSize: CompositionSize
@@ -586,6 +648,7 @@ public struct FrameScene: Equatable, Sendable {
     public var screen: FrameScreenScene
     public var camera: FrameCameraScene?
     public var cursor: FrameCursorScene?
+    public var keyboardHint: FrameKeyboardHint?
     public var stickers: [FrameStickerScene]
     public var stickerBackdrop: FrameStickerBackdropScene
     public var animations: [FrameAnimationScene]
@@ -606,6 +669,7 @@ public struct FrameScene: Equatable, Sendable {
         screen: FrameScreenScene,
         camera: FrameCameraScene?,
         cursor: FrameCursorScene?,
+        keyboardHint: FrameKeyboardHint? = nil,
         stickers: [FrameStickerScene] = [],
         stickerBackdrop: FrameStickerBackdropScene? = nil,
         animations: [FrameAnimationScene] = [],
@@ -622,6 +686,7 @@ public struct FrameScene: Equatable, Sendable {
         self.screen = screen
         self.camera = camera
         self.cursor = cursor
+        self.keyboardHint = keyboardHint
         self.stickers = stickers
         self.stickerBackdrop = stickerBackdrop ?? FrameStickerBackdropScene(stickers: stickers)
         self.animations = animations
@@ -694,6 +759,7 @@ public enum FrameSceneEvaluator {
             project: project,
             metrics: cursorMetrics,
             metricsByAssetID: cursorMetricsByAssetID,
+            frameRate: plan.frameRate,
             screen: plan.scene.screen,
             canvasSize: plan.scene.canvasSize
         )
@@ -738,7 +804,8 @@ public enum FrameSceneEvaluator {
         recordingSourceID: UUID? = nil,
         geometrySourceAspectRatio: Double? = nil,
         layoutAspectRatio: Double? = nil,
-        color: FrameColorContract = .sdrDesktop
+        color: FrameColorContract = .sdrDesktop,
+        bypassScreenEffects: Bool = false
     ) -> FrameRenderPlan {
         let safeDuration = outputDuration.isFinite ? max(outputDuration, 0) : 0
         let safeTime = presentationTime.isFinite
@@ -764,7 +831,8 @@ public enum FrameSceneEvaluator {
             recordingSourceID: recordingSourceID,
             geometrySourceAspectRatio: geometrySourceAspectRatio,
             layoutAspectRatio: layoutAspectRatio,
-            color: color
+            color: color,
+            bypassScreenEffects: bypassScreenEffects
         )
         return FrameRenderPlan(
             outputDuration: safeDuration,
@@ -794,7 +862,8 @@ public enum FrameSceneEvaluator {
         recordingSourceID: UUID? = nil,
         geometrySourceAspectRatio: Double? = nil,
         layoutAspectRatio: Double? = nil,
-        color: FrameColorContract = .sdrDesktop
+        color: FrameColorContract = .sdrDesktop,
+        bypassScreenEffects: Bool = false
     ) -> FrameScene {
         let width = max(canvasSize.width, 2)
         let height = max(canvasSize.height, 2)
@@ -838,12 +907,35 @@ public enum FrameSceneEvaluator {
         let sampleTime = time.isFinite ? max(time, 0) : 0
         let allZooms = zoomTrack?.bounded(to: outputDuration)
             ?? ZoomAnimationTrack(project.zoomAnimations, outputDuration: outputDuration)
-        let resolvedZoomTrack = allZooms.forTarget(.recording)
+        let recordingTrack = allZooms.forTarget(.recording)
+        // Keep the editor’s two independently authored tracks separate.
+        // The scene under the playhead still controls canvas, camera and cursor.
+        let zoomShots = recordingTrack.authoredShots(at: sampleTime)
+        let resolvedScreenTrack = screenMotionTrack ?? ScreenMotionTrack(project.timeline.screenMotionClips)
+        let spatialShot = resolvedScreenTrack.lastStartedClip(at: sampleTime)
+        let currentLens = project.motion.lens
+        let zoomMotion = project.motion.withShotLens(zoomShots.map {
+            sourceProject.recordingLens(for: $0.current, currentScene: currentLens)
+        })
+        let spatialMotion = project.motion.withShotLens(spatialShot.map {
+            sourceProject.recordingLens(for: $0, currentScene: currentLens)
+        })
+        let resolvedZoomTrack: ZoomAnimationTrack
+        if let pointerTrack, zoomMotion.lens.mode != .classic {
+            resolvedZoomTrack = pointerTrack.lensCache.track(
+                recordingTrack, crop: project.canvas.crop.clamped(), pointer: pointerTrack,
+                project: sourceProject, spatial: resolvedScreenTrack)
+        } else {
+            resolvedZoomTrack = recordingTrack
+        }
         let resolvedStickerTrack = stickerTrack ?? StickerTransitionTrack(project.timeline.stickerClips)
         let suppressesFirstStickerEntry = project.openingSequence.isEnabled
+            && !project.openingSequence.preset.isEditorial
             && project.openingSequence.includedElements.contains(.stickers)
-        let resolvedScreenTrack = screenMotionTrack ?? ScreenMotionTrack(project.timeline.screenMotionClips)
-        let activeZoomClip = resolvedZoomTrack.activeClip(at: sampleTime)
+        let junction = resolvedScreenTrack.junction(at: sampleTime, zooms: resolvedZoomTrack)
+        let transferring = junction?.isBlending(at: sampleTime) == true
+        let activeZoomClip = transferring ? junction?.zoom
+            : junction?.entering3D == true ? nil : resolvedZoomTrack.activeClip(at: sampleTime)
         let activeAutomaticClip = activeZoomClip.flatMap {
             $0.origin == .automatic ? $0 : nil
         }
@@ -863,15 +955,10 @@ public enum FrameSceneEvaluator {
             style: project.cursorStyle,
             automaticEntry: hardCutAutomaticClip
         ) ?? PointerTrackEvaluation(position: nil, cursor: nil)
-        // CAM-001...CAM-004: the click group supplies stable initial framing.
-        // Pointer activity can move that framing only after its recent range
-        // crosses the safe zone, through a separate cached screen spring.
-        let automaticCameraPosition = activeAutomaticClip.map { clip in
-            pointerTrack?.automaticCameraFocus(
-                at: sampleTime,
-                clip: clip,
-                motion: project.motion
-            ) ?? clip.focus
+        let automaticCamera = activeAutomaticClip.map { clip in
+            pointerTrack?.automaticCameraPose(
+                at: sampleTime, clip: clip, motion: zoomMotion, crop: project.canvas.crop
+            ) ?? LensPose(focus: clip.focus)
         }
         let inheritedAutomaticCameraPosition: NormalizedPoint? = activeZoomClip
             .flatMap { resolvedZoomTrack.adjacentPreviousClip(to: $0) }
@@ -880,28 +967,29 @@ public enum FrameSceneEvaluator {
                 return pointerTrack?.automaticCameraFocus(
                     at: max(previous.startTime, previous.endTime.nextDown),
                     clip: previous,
-                    motion: project.motion
+                    motion: project.motion.withShotLens(sourceProject.recordingLens(for: previous)), crop: project.canvas.crop
                 ) ?? previous.focus
             }
-        let activeScreenMotionClip = resolvedScreenTrack.activeClip(at: sampleTime)
-        let automaticScreenMotionFocus: NormalizedPoint? = activeScreenMotionClip.flatMap { clip in
+        let activeScreenMotionClip = transferring ? junction?.spatial
+            : junction?.entering3D == false ? nil : resolvedScreenTrack.activeClip(at: sampleTime)
+        let trackingSpan = activeScreenMotionClip.map { resolvedScreenTrack.trackingSpan(for: $0, project: sourceProject) }
+        let screenPose: LensPose? = trackingSpan.flatMap { clip in
             guard clip.origin == .automatic else { return nil }
-            return pointerTrack?.automaticCameraFocus(
-                at: sampleTime,
-                clip: clip.automaticFocusProxyClip(),
-                motion: project.motion
-            ) ?? clip.target.position
+            return pointerTrack?.automaticScreenPose(at: sampleTime, clip: clip, motion: spatialMotion,
+                                                     crop: project.canvas.crop) ?? LensPose(focus: clip.followReference ?? clip.target.position)
         }
-        let inheritedAutomaticScreenMotionFocus: NormalizedPoint? = activeScreenMotionClip
-            .flatMap { resolvedScreenTrack.adjacentPreviousClip(to: $0) }
-            .flatMap { previous in
-                guard previous.origin == .automatic else { return nil }
-                return pointerTrack?.automaticCameraFocus(
-                    at: max(previous.timing.startTime, previous.timing.endTime.nextDown),
-                    clip: previous.automaticFocusProxyClip(),
-                    motion: project.motion
-                ) ?? previous.target.position
-            }
+        let previousSpatial = activeScreenMotionClip.flatMap { resolvedScreenTrack.adjacentPreviousClip(to: $0) }
+        let sharedTracking = screenPose?.opticalFocus != nil &&
+            trackingSpan?.timing.startTime != activeScreenMotionClip?.timing.startTime
+        let inheritedAutomaticScreenMotionFocus: NormalizedPoint? = previousSpatial.flatMap { previous in
+            guard previous.origin == .automatic else { return nil }
+            if sharedTracking, let screenPose { return screenPose.focus }
+            let span = resolvedScreenTrack.trackingSpan(for: previous, project: sourceProject)
+            return pointerTrack?.automaticScreenFocus(
+                at: max(previous.timing.startTime, previous.timing.endTime.nextDown),
+                clip: span, motion: project.motion.withShotLens(sourceProject.recordingLens(for: previous)), crop: project.canvas.crop
+            ) ?? previous.followReference ?? previous.target.position
+        }
         let styleScale = CompositionSceneEvaluator.canonicalStyleScale(
             canvasWidth: width,
             canvasHeight: height
@@ -915,15 +1003,15 @@ public enum FrameSceneEvaluator {
             layoutAspectRatio: layoutAspectRatio,
             cameraAspectRatio: cameraAspect,
             styleScale: styleScale,
-            automaticZoomFocus: automaticCameraPosition,
+            automaticZoomFocus: automaticCamera?.focus,
             inheritedAutomaticZoomFocus: inheritedAutomaticCameraPosition,
             reanchorAutomaticEntry: reanchorsAtCut,
-            automaticScreenMotionFocus: automaticScreenMotionFocus,
+            automaticScreenMotionFocus: screenPose?.focus,
             inheritedAutomaticScreenMotionFocus: inheritedAutomaticScreenMotionFocus,
             zoomTrack: resolvedZoomTrack,
             screenMotionTrack: resolvedScreenTrack,
             cameraMotionTrack: cameraMotionTrack,
-            cameraMotionBase: cameraBase
+            cameraMotionBase: cameraBase, zoomMotion: zoomMotion, spatialMotion: spatialMotion
         )
         // The opening roster must remain stable for its whole duration. Using
         // the current frame's active clips made every earlier element change
@@ -937,7 +1025,7 @@ public enum FrameSceneEvaluator {
         let availableOpeningElements = project.openingSequence.participatingElements(
             hasCamera: hasOpeningCamera, hasOpeningSticker: hasOpeningSticker
         )
-        let screenOpening = openingSample(
+        var screenOpening = openingSample(
             for: .screen,
             sequence: project.openingSequence,
             activeElements: availableOpeningElements,
@@ -946,18 +1034,32 @@ public enum FrameSceneEvaluator {
             canvasHeight: height
         )
         var screenGeometry = geometry.screen
+        // A programme opening owns the first entrance. Never play the tail
+        // of a second, hidden entrance once the opening finishes.
+        if let clip = activeScreenMotionClip, let direction = clip.entrance,
+           !((project.openingSequence.preset.isEditorial || availableOpeningElements.contains(.screen))
+                && project.openingSequence.isEnabled
+                && clip.timing.startTime < project.openingSequence.duration) {
+            let timing = clip.timing
+            let duration = min(timing.duration, timing.leadInDuration)
+            let elapsed = sampleTime - timing.startTime
+            if duration > 0, elapsed >= 0, elapsed < duration {
+                let phase = timing.leadInProgressOffset
+                    + (1 - timing.leadInProgressOffset) * elapsed / duration
+                let eased = timing.easing == .spring ? RecordingLens.ease.value(at: phase)
+                    : ZoomInterpolator.easedProgress(phase, preset: timing.easing,
+                        customCurve: timing.customCurve, motion: project.motion)
+                screenOpening = flight(direction, progress: eased, width: width, height: height,
+                    rect: screenGeometry.finalRect)
+            }
+        }
+        let zoom = screenGeometry.zoom
         screenGeometry.finalRect = openingRect(
             screenGeometry.finalRect,
             sample: screenOpening
         )
         screenGeometry.finalCornerRadius *= screenOpening.scale
         screenGeometry.finalBorderWidth *= screenOpening.scale
-        screenGeometry.rotationX += screenOpening.rotationX
-        screenGeometry.rotationY += screenOpening.rotationY
-        screenGeometry.perspective = min(
-            max(screenGeometry.perspective + screenOpening.perspective, 0),
-            2
-        )
         let screenShadow: FrameShadow? = project.canvas.shadowStrength > 0
             ? FrameShadow(
                 opacity: project.canvas.shadowStrength,
@@ -986,22 +1088,9 @@ public enum FrameSceneEvaluator {
         // The inspector point addresses recorded content. The complete chrome,
         // border and shadow share its projection, but asymmetric decoration
         // must never reinterpret 0/0 as the outer toolbar corner.
-        let projectionAnchor = CompositionPoint(
-            x: screenGeometry.finalRect.x
-                + screenGeometry.finalRect.width
-                    * screenGeometry.projectionAnchor.x,
-            y: screenGeometry.finalRect.y
-                + screenGeometry.finalRect.height
-                    * screenGeometry.projectionAnchor.y
-        )
-        let projectedQuad = ScreenProjection.project(
-            rect: projectionRect,
-            rotationX: screenGeometry.rotationX,
-            rotationY: screenGeometry.rotationY,
-            rotationZ: screenGeometry.rotationZ,
-            perspective: screenGeometry.perspective,
-            anchor: projectionAnchor
-        )
+        let projectedQuad = screenGeometry.projectedQuad(in: projectionRect,
+            extraPitch: screenOpening.rotationX, extraYaw: screenOpening.rotationY,
+            extraPerspective: screenOpening.perspective)
         let activeMosaics: [FrameMosaicScene] = project.timeline.mosaicClips.compactMap { clip in
             guard clip.timing.contains(sampleTime) else { return nil }
             return FrameMosaicScene(
@@ -1035,6 +1124,128 @@ public enum FrameSceneEvaluator {
         )
         screen.projectionAnchor = screenGeometry.projectionAnchor
         screen.zoomFocus = geometry.screen.zoom.focus
+        let sequence = project.openingSequence
+        if sequence.isEnabled, sequence.preset.isEditorial, sampleTime < sequence.duration {
+            // Use a retained click, never the current mouse position. The focus
+            // must stay put while the viewport pulls back.
+            var target = NormalizedPoint(x: 0.5, y: 0.5)
+            let crop = screen.sourceCrop.clamped()
+            if let click = pointerTrack?.openingFocus() {
+                let x = (click.x - crop.x) / crop.width
+                let y = (click.y - crop.y) / crop.height
+                if (0...1).contains(x), (0...1).contains(y) {
+                    target = .init(x: (screen.baseRect.x + screen.baseRect.width * x) / width,
+                                   y: (screen.baseRect.y + screen.baseRect.height * y) / height)
+                }
+            }
+            screen.opening = FrameOpening(sequence: sequence, time: sampleTime, focus: target)
+        }
+        screen.focusBlur = screenOpening.defocus * styleScale
+        screen.motionBlur = screenOpening.streak
+        let optics = screenGeometry.optics
+        let zoomWeight = zoom.framingProgress
+        let lensWeight = optics.handingOff ? 1 : max(zoomWeight, optics.strength)
+        let shot: ShotOptics = {
+            let flat = zoomShots.map {
+                ShotOptics.zoom($0.current, previous: $0.previous, camera: activeZoomClip,
+                    at: sampleTime, project: sourceProject, motion: zoomMotion, scene: currentLens, sample: zoom)
+            } ?? ShotOptics(zoomMotion.lens)
+            guard optics.strength > 0, let shot = spatialShot else { return flat }
+            let spatial = ShotOptics.spatial(shot, previous: previousSpatial, at: sampleTime,
+                                             project: sourceProject, motion: spatialMotion, scene: currentLens)
+            guard zoomWeight > 0 else { return spatial }
+            let flatOnTop = (zoomShots?.current.startTime ?? -1) > shot.timing.startTime
+            return flat.blending(to: spatial, progress: flatOnTop ? 1 - zoomWeight : optics.strength)
+        }()
+        let lens = shot.screenLook(scene: project.motion.lens, shotWeight: lensWeight,
+            clips: project.timeline.screenEffectClips, at: sampleTime, duration: outputDuration ?? .infinity,
+            bypass: bypassScreenEffects)
+        if lens.texture.style != .none && lens.texture.strength > 0 {
+            screen.texture = lens.texture.style
+            if screen.texture == .crt { screen.scanlineStrength = lens.texture.scanlineStrength }
+            screen.textureAmount = lens.texture.strength
+        }
+        if lens.depth > 0 || lens.blur > 0 || lens.vignette > 0 || screen.texture != .none {
+            // Resolve both tracks on the cropped plane. When a zoom hands off
+            // to 3D, move the focal plane continuously and expose only once.
+            let crop = screen.sourceCrop.clamped()
+            let optical = automaticCamera?.opticalFocus ?? zoom.focus
+            let zoomPoint = SIMD2((optical.x - crop.x) / crop.width, (optical.y - crop.y) / crop.height)
+            let pivot = screenPose?.opticalFocus ?? screenGeometry.projectionAnchor
+            let planePoint = SIMD2(pivot.x, pivot.y)
+            let total = optics.strength + zoomWeight
+            let center = SIMD2<Double>(repeating: 0.5)
+            let shotPoint = total > 0 ? zoomPoint + (planePoint - zoomPoint) * (optics.strength / total) : center
+            // A look that remains visible outside a shot needs a continuous
+            // optical centre, even if the first sampled zoom is off-axis.
+            let continuous = project.motion.lens.effectScope == .whole ||
+                project.timeline.screenEffectClips.contains { !$0.components.isEmpty && $0.timing.contains(sampleTime) }
+            let point = continuous ? center + (shotPoint - center) * min(1, lensWeight) : shotPoint
+            let anchor = CompositionPoint(
+                x: screen.finalRect.x + screen.finalRect.width * point.x,
+                y: screen.finalRect.y + screen.finalRect.height * point.y)
+            let mapper = projectedQuad.projector(from: projectionRect)
+            screen.lensCenter = mapper?.project(anchor)
+            // Keep the last pointer position when its glyph hides on idle.
+            // Manual 3D controls the screen pose, not the depth-of-field target.
+            let hotspot = pointer.cursor?.location ?? pointer.position
+            let focus = hotspot.flatMap(screen.pointerOnScreenPlane) ?? anchor
+            screen.focalPoint = mapper?.project(focus) ?? screen.lensCenter
+            screen.vignette = lens.vignette
+            if lens.depth > 0, let center = screen.focalPoint {
+                // Project the automatic band before mixing it with a manual
+                // canvas angle, including through a change of shot direction.
+                let pitch = abs(screenGeometry.rotationX + screenOpening.rotationX)
+                let yaw = abs(screenGeometry.rotationY + screenOpening.rotationY)
+                let degrees = (18 * 18 + 72 * yaw) / (18 + pitch + yaw)
+                let angle = -degrees * .pi / 180
+                let along = CompositionPoint(x: focus.x + 16 * cos(angle), y: focus.y + 16 * sin(angle))
+                let automatic = mapper?.project(along).map { atan2($0.y - center.y, $0.x - center.x) } ?? angle
+                screen.focusBandAngle = lens.focusAngle(automatic: automatic)
+                screen.fieldBlur = 15 * styleScale * lens.depth
+            }
+        }
+        if lens.blur > 0 && lensWeight > 0 {
+            let dt = 1.0 / 120
+            if let clip = activeScreenMotionClip, optics.strength > 0 || transferring {
+                // Sample geometry only. Never decode another frame or accumulate
+                // playback history. Clamp to this shot so cuts cannot smear.
+                func neighbor(_ t: Double) -> ScreenSceneEvaluation {
+                    let time: Double
+                    if let junction, transferring {
+                        time = min(max(t, junction.start), junction.start + junction.duration)
+                    } else {
+                        time = min(max(t, clip.timing.startTime), clip.timing.effectEndTime)
+                    }
+                    let auto = activeAutomaticClip.flatMap {
+                        pointerTrack?.automaticCameraPose(at: time, clip: $0, motion: zoomMotion, crop: project.canvas.crop)
+                    }
+                    let pose = clip.origin == .automatic ? pointerTrack?.automaticScreenPose(
+                        at: time, clip: trackingSpan ?? clip, motion: spatialMotion, crop: project.canvas.crop) : nil
+                    return CompositionSceneEvaluator.evaluate(
+                        project: project, time: time, canvasWidth: width, canvasHeight: height,
+                        sourceAspectRatio: geometrySourceAspectRatio ?? sourceAspectRatio, layoutAspectRatio: layoutAspectRatio,
+                        styleScale: styleScale, automaticZoomFocus: auto?.focus ?? automaticCamera?.focus,
+                        inheritedAutomaticZoomFocus: inheritedAutomaticCameraPosition, reanchorAutomaticEntry: reanchorsAtCut,
+                        automaticScreenMotionFocus: pose?.focus ?? screenPose?.focus,
+                        inheritedAutomaticScreenMotionFocus: sharedTracking ? pose?.focus : inheritedAutomaticScreenMotionFocus,
+                        zoomTrack: resolvedZoomTrack, screenMotionTrack: resolvedScreenTrack,
+                        zoomMotion: zoomMotion, spatialMotion: spatialMotion).screen
+                }
+                screen.exposure = ScreenExposure(previous: neighbor(sampleTime - dt), current: geometry.screen,
+                    next: neighbor(sampleTime + dt), width: width, height: height, strength: lens.blur)
+            } else if zoomWeight > 0 {
+                let exposure = lens.blur / 0.4
+                let velocity = (automaticCamera?.velocity ?? .zero) * zoomWeight
+                let streak = velocity * SIMD2(screen.finalRect.width, screen.finalRect.height) / 160
+                let cap = 7 * styleScale
+                screen.motionBlur.x += min(cap, max(-cap, streak.x)) * exposure
+                screen.motionBlur.y += min(cap, max(-cap, streak.y)) * exposure
+                let before = resolvedZoomTrack.sample(at: sampleTime - dt, motion: zoomMotion)
+                let after = resolvedZoomTrack.sample(at: sampleTime + dt, motion: zoomMotion)
+                screen.zoomBlur = min(5, abs(after.scale - before.scale) * 135) * exposure
+            }
+        }
         if let geometrySourceAspectRatio, abs(geometrySourceAspectRatio - sourceAspectRatio) > 0.000_001 {
             let crop = project.canvas.crop.clamped()
             screen.contentAspectRatio = sourceAspectRatio * crop.width / crop.height
@@ -1043,7 +1254,7 @@ public enum FrameSceneEvaluator {
         let hostTime = cameraAspect == nil ? sampleTime : sourceProject.cameraHostSampleTime(
             at: sampleTime, boundary: boundary, frameRate: rate, cameraTimeline: cameraTimeline)
         func animationTime(_ clip: AnimationClip) -> TimeInterval {
-            clip.cameraSlot?.isValid == true ? hostTime : sampleTime
+            clip.cameraSlot?.usesRecordingCamera == true ? hostTime : sampleTime
         }
         // Indices are optional for export, paused authoring and older callers.
         // Reject a stale snapshot even if an edit kept the same clip count.
@@ -1051,11 +1262,27 @@ public enum FrameSceneEvaluator {
         let activeAnimations = (lookup?.candidateAnimations(sampleTime, host: hostTime) ?? project.timeline.animationClips)
             .filter { $0.opacity > 0 && $0.timing.contains(animationTime($0)) }
             .sorted(by: MotionCameraSlot.layerOrder)
-        var animations = activeAnimations.map { FrameAnimationScene(clip: $0, at: animationTime($0)) }
+        var animations = activeAnimations.map { clip in
+            var frame = FrameAnimationScene(clip: clip, at: animationTime(clip))
+            if insertedMedia?.isImportedVideo == true,
+               let slot = clip.cameraSlot, slot.source == .mainTrack, slot.isValid {
+                let rect = slot.rect(in: canvasSize, clip: clip)
+                let inset = FrameCameraScene(
+                    rect: rect, contentFill: nil,
+                    cornerRadius: slot.radius * min(rect.width, rect.height),
+                    borderWidth: slot.aboveGraphics ? 2 * styleScale : 0,
+                    shadow: nil, opacity: 1, isMirrored: false,
+                    usesCircularCorners: !slot.aboveGraphics,
+                    sourceFocus: slot.contentPosition ?? .init(x: 0.5, y: 0.5),
+                    contentScale: slot.contentScale ?? 1
+                )
+                frame.mainTrackInset = .init(frame: inset, aboveGraphics: slot.aboveGraphics)
+            }
+            return frame
+        }
         let cameraOnly = insertedMedia == nil && (activeSource?.capture.source ?? project.capture.source) == .cameraOnly
         // A camera-only take has no screen plane. Resolve the primary
         // plane once here for scrubbing, playback and both export paths.
-        if !cameraOnly { screen.pictureColor = project.canvas.pictureColor }
         let cameraIsFullscreen = geometry.camera.map {
             abs($0.rect.x) < 0.001 && abs($0.rect.y) < 0.001
                 && abs($0.rect.width - width) < 0.001 && abs($0.rect.height - height) < 0.001
@@ -1071,7 +1298,7 @@ public enum FrameSceneEvaluator {
             .filter { project.timeline.presentsVideo($0, at: videoTime($0)) }
             .sorted(by: VideoClip.layerOrder)
         let host = MotionCameraSlot.Host.visible(video: activeVideos.last(where: controlsCamera),
-            motion: activeAnimations.last { $0.cameraSlot?.isValid == true })
+            motion: activeAnimations.last { $0.cameraSlot?.usesRecordingCamera == true })
         let cameraHost: AnimationClip?
         let insetVideo: VideoClip?
         switch host {
@@ -1089,7 +1316,7 @@ public enum FrameSceneEvaluator {
             let placement: MotionCameraSlot.Placement
             if let host, !host.hidesCamera, let cameraAspect {
                 let videos = project.timeline.videoClips.filter(controlsCamera).sorted(by: VideoClip.layerOrder)
-                let slots = project.timeline.animationClips.filter { $0.cameraSlot?.isValid == true && $0.opacity > 0 }
+                let slots = project.timeline.animationClips.filter { $0.cameraSlot?.usesRecordingCamera == true && $0.opacity > 0 }
                     .sorted(by: MotionCameraSlot.layerOrder)
                 func cameraVisible(at edge: Double, owner: MotionCameraSlot.Host?, target: MotionCameraSlot.Placement) -> Bool {
                     guard edge >= 0, edge < (outputDuration ?? .infinity) else { return false }
@@ -1212,7 +1439,6 @@ public enum FrameSceneEvaluator {
                 usesCircularCorners: cameraHost?.cameraSlot?.aboveGraphics == false,
                 sourceFocus: sourceFocus, contentScale: placement.contentScale
             )
-            if cameraOnly { frame.pictureColor = project.canvas.pictureColor }
             frame.insetVideoID = insetVideo?.id
             frame.coveringVideoID = coveringVideo?.id
             return frame
@@ -1222,6 +1448,7 @@ public enum FrameSceneEvaluator {
             project: project,
             metrics: cursorMetrics,
             metricsByAssetID: cursorMetricsByAssetID,
+            frameRate: rate,
             screen: screen,
             canvasSize: CompositionSize(width: width, height: height)
         )
@@ -1358,6 +1585,9 @@ public enum FrameSceneEvaluator {
             screen: presentedScreen,
             camera: insertedNow ? nil : camera,
             cursor: insertedNow ? nil : cursor,
+            keyboardHint: project.timeline.showsKeyboardHints == true && !insertedNow
+                ? pointerTrack?.keyboardHint(at: sampleTime, edits: project.timeline.keyboardEdits,
+                                             style: project.timeline.keyboardHintStyle) : nil,
             stickers: stickers,
             stickerBackdrop: stickerSample.backdrop,
             animations: animations,
@@ -1486,6 +1716,8 @@ public enum FrameSceneEvaluator {
         var rotationX: Double
         var rotationY: Double
         var perspective: Double
+        var defocus = 0.0
+        var streak = CompositionPoint(x: 0, y: 0)
 
         static let identity = OpeningSample(
             opacity: 1,
@@ -1495,6 +1727,32 @@ public enum FrameSceneEvaluator {
             rotationY: 0,
             perspective: 0
         )
+    }
+
+    private static func flight(
+        _ direction: ScreenEntrance, progress: Double, width: Double, height: Double,
+        rect: CompositionRect? = nil
+    ) -> OpeningSample {
+        let card = rect ?? CompositionRect(x: 0, y: 0, width: width, height: height)
+        let r = 1 - progress
+        let vertical = direction == .top || direction == .bottom
+        let sign = direction == .top || direction == .left ? -1.0 : 1.0
+        let edge = vertical ? (sign > 0 ? height - card.y : card.y + card.height)
+            : (sign > 0 ? width - card.x : card.x + card.width)
+        let distance = max(edge, 0) + 0.18 * (vertical ? height : width)
+        let travel = sign * distance * r
+        let arc = 4 * progress * r
+        // Let translation lead, so the face of the card is still turning
+        // when it reaches the frame and settles without a spring rebound.
+        let turn = r * (1 + 1.7 * progress)
+        var sample = OpeningSample(opacity: min(1, 5 * progress), scale: 1 - 0.19 * turn,
+            offset: CompositionPoint(x: vertical ? -width * 0.024 * arc : travel,
+                                     y: vertical ? travel : height * 0.07 * arc),
+            rotationX: (vertical ? 21 * sign : -7) * turn,
+            rotationY: (vertical ? -6 : 29 * sign) * turn, perspective: 0.76 * turn)
+        let sweep = 0.007 * arc * min(width, height)
+        sample.streak = CompositionPoint(x: vertical ? 0 : sweep, y: vertical ? sweep : 0)
+        return sample
     }
 
     private static func openingSample(
@@ -1521,7 +1779,7 @@ public enum FrameSceneEvaluator {
         )
         let start = effectiveStagger * Double(index)
         let linear = min(max((time - start) / itemDuration, 0), 1)
-        let eased = ElementMotionEvaluator.progress(linear, curve: sequence.motionCurve)
+        let eased = sequence.preset.progress(linear, curve: sequence.motionCurve)
         let opacity = ElementMotionEvaluator.progress(
             min(linear * 1.65, 1),
             curve: sequence.motionCurve
@@ -1539,6 +1797,24 @@ public enum FrameSceneEvaluator {
         let rotationY: Double
         let perspective: Double
         switch (sequence.preset, element) {
+        case (.spotlight, _), (.triptych, _), (.headline, _):
+            return .identity
+        case (.rise3D, .screen), (.orbit3D, .screen):
+            return flight(sequence.preset == .rise3D ? .bottom : .left, progress: eased,
+                width: canvasWidth, height: canvasHeight)
+        case (.focusIn, .screen):
+            var sample = OpeningSample.identity
+            sample.scale = 1 + 0.14 * remaining
+            sample.rotationX = -5 * remaining
+            sample.rotationY = 8 * remaining
+            sample.defocus = 15 * remaining * remaining
+            return sample
+        case (.rise3D, _), (.orbit3D, _), (.focusIn, _):
+            var sample = OpeningSample.identity
+            sample.opacity = min(1, eased * 1.6)
+            sample.scale = 1 - (element == .camera ? 0.14 : 0.06) * remaining
+            sample.offset.y = canvasHeight * (element == .camera ? 0.075 : 0.035) * remaining
+            return sample
         case (.converge, .screen):
             scaleStart = 0.72
             initialOffset = CompositionPoint(x: -canvasWidth * 1.05, y: -canvasHeight * 0.62)
@@ -1793,32 +2069,25 @@ public enum FrameSceneEvaluator {
         project: RecorderProject,
         metrics: CursorAssetMetrics?,
         metricsByAssetID: [CursorAssetID: CursorAssetMetrics],
+        frameRate: Int,
         screen: FrameScreenScene,
         canvasSize: CompositionSize
     ) -> FrameCursorScene? {
         guard let sample else { return nil }
-        let assetID = project.cursorStyle.assetID == .automatic
-            ? (sample.recordedCursorAssetID ?? .systemArrow)
-            : project.cursorStyle.assetID
+        let styleID = project.cursorStyle.assetID
+        let shape = styleID.resolving(recorded: sample.recordedCursorAssetID)
+        let assetID = metricsByAssetID[shape] == nil && styleID.isIllustrated ? styleID : shape
         guard let metrics = metricsByAssetID[assetID] ?? metrics else { return nil }
         let crop = screen.sourceCrop.clamped()
-        let local = NormalizedPoint(
-            x: (sample.location.x - crop.x) / crop.width,
-            y: (sample.location.y - crop.y) / crop.height
-        )
-        guard (0...1).contains(local.x), (0...1).contains(local.y) else { return nil }
+        guard let point = screen.pointerOnScreenPlane(sample.location) else { return nil }
         let content = screen.sourceContentRect
-        let point = CompositionPoint(
-            x: content.x + local.x * content.width,
-            y: content.y + local.y * content.height
-        )
         guard let layout = CursorRenderGeometry.layout(
             pointer: point,
             canvasShortEdge: canvasSize.shortEdge,
             styleSize: project.cursorStyle.size,
             metrics: metrics
         ) else { return nil }
-        return FrameCursorScene(
+        var scene = FrameCursorScene(
             assetID: assetID,
             metrics: metrics,
             layout: layout,
@@ -1839,6 +2108,14 @@ public enum FrameSceneEvaluator {
                 )
             )
         )
+        let vx = sample.velocity.x * content.width / crop.width
+        let vy = sample.velocity.y * content.height / crop.height
+        // A short shutter, capped relative to the sprite. Only the glyph is
+        // exposed, not the recorded click ring or the underlying screen.
+        let distance = hypot(vx, vy) / Double(max(24, frameRate))
+        scene.blurRadius = min(layout.size.height * 0.20, max(0, distance * 0.22 - 0.45))
+        scene.blurAngle = atan2(-vy, vx)
+        return scene
     }
 
 }

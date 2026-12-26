@@ -19,7 +19,7 @@ struct EditorBackgroundInspector: View {
     @State private var selectedSystemAssetID: String?
     @State private var selectedSystemVariantByGroup: [String: String] = [:]
     @State private var showsFullWallpaperGrid = true
-    @State private var systemVideoGroupLimit = 12
+    @State private var showsAllVideoGroups = false
 
     var body: some View {
         EditorInspectorSection("背景素材", icon: .image, showsTitle: false) {
@@ -139,14 +139,25 @@ struct EditorBackgroundInspector: View {
         if let issue = systemWallpaperCatalog.currentDesktopIssue, current == nil {
             Text(appLocalized(issue)).font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
         }
-        if !systemWallpaperCatalog.videoGroups.isEmpty {
-            Text("动态壁纸").font(EditorTypography.caption).foregroundStyle(EditorTheme.tertiaryText)
-                .padding(.top, 6)
-            systemGroupGrid(Array(systemWallpaperCatalog.videoGroups.prefix(systemVideoGroupLimit)))
-            if systemWallpaperCatalog.videoGroups.count > systemVideoGroupLimit {
-                Button("显示更多动态壁纸") { systemVideoGroupLimit += 16 }
+        if systemWallpaperCatalog.hasAccessIssue {
+            Text(appLocalized("部分壁纸无法读取，可在「自定」中手动选择文件。"))
+                .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
+        }
+        let videos = systemWallpaperCatalog.videoGroups
+        if !videos.isEmpty {
+            HStack {
+                Text("动态壁纸").font(EditorTypography.caption).foregroundStyle(EditorTheme.tertiaryText)
+                Spacer()
+                if videos.count > 12 {
+                    Button(showsAllVideoGroups ? appLocalized("收起")
+                            : String(format: appLocalized("查看全部 %d 组"), videos.count)) {
+                        showsAllVideoGroups.toggle()
+                    }
                     .buttonStyle(.editorGhost)
+                }
             }
+            .padding(.top, 6)
+            systemGroupGrid(showsAllVideoGroups ? videos : leadingGroups(videos, limit: 12))
         }
         if !groups.isEmpty {
             HStack {
@@ -163,14 +174,19 @@ struct EditorBackgroundInspector: View {
         }
     }
 
-    /// A short strip of the first wallpapers (always including the chosen
-    /// one). The lazy grid below it contains the complete collection.
+    /// Keep a selected wallpaper in view even when the collection is collapsed.
+    private func leadingGroups(_ groups: [SystemWallpaperGroup], limit: Int) -> [SystemWallpaperGroup] {
+        guard groups.count > limit else { return groups }
+        var leading = Array(groups.prefix(limit))
+        if let selectedSystemAssetID, let selected = groups.dropFirst(limit).first(where: { group in
+            group.assets.contains { $0.id == selectedSystemAssetID }
+        }) { leading[limit - 1] = selected }
+        return leading
+    }
+
     func wallpaperAccordion(_ groups: [SystemWallpaperGroup]) -> some View {
-        let selected = groups.first { group in group.assets.contains { $0.id == selectedSystemAssetID } }
-        var strip = Array(groups.prefix(8))
-        if let selected, !strip.contains(where: { $0.id == selected.id }), !strip.isEmpty {
-            strip[strip.count - 1] = selected
-        }
+        let strip = leadingGroups(groups, limit: 8)
+        let selected = strip.first { group in group.assets.contains { $0.id == selectedSystemAssetID } }
         return EditorWallpaperAccordion(
             groups: strip,
             selectedGroupID: selected?.id,
@@ -255,13 +271,13 @@ struct EditorBackgroundInspector: View {
     }
 
     func preferredAsset(for group: SystemWallpaperGroup) -> SystemWallpaperAsset? {
-        if let id = selectedSystemVariantByGroup[group.id],
-           let remembered = group.assets.first(where: { $0.id == id }) {
-            return remembered
-        }
         if let selectedSystemAssetID,
            let selected = group.assets.first(where: { $0.id == selectedSystemAssetID }) {
             return selected
+        }
+        if let id = selectedSystemVariantByGroup[group.id],
+           let remembered = group.assets.first(where: { $0.id == id }) {
+            return remembered
         }
         return group.preferredAsset
     }
@@ -310,12 +326,7 @@ struct EditorBackgroundInspector: View {
 
     func synchronizeBackgroundNavigation(with source: BackgroundSource) {
         showSource(Self.initialTab(for: source))
-        switch source {
-        case let .systemImage(absolutePath), let .systemVideo(absolutePath):
-            selectedSystemAssetID = systemWallpaperCatalog.asset(forPath: absolutePath)?.id
-        default:
-            selectedSystemAssetID = nil
-        }
+        synchronizeSystemWallpaperSelection(with: source)
     }
 
     /// Loading the system catalog finishes after the wallpaper browser is
@@ -329,10 +340,18 @@ struct EditorBackgroundInspector: View {
         case let .systemImage(path), let .systemVideo(path):
             absolutePath = path
         default:
+            selectedSystemAssetID = nil
             return
         }
 
-        selectedSystemAssetID = systemWallpaperCatalog.asset(forPath: absolutePath)?.id
+        // A desktop shortcut and a particular variant can point to the same
+        // original. Refreshing must not move a user's selection onto the shortcut.
+        let target = systemWallpaperCatalog.asset(forPath: absolutePath)
+        if let selectedSystemAssetID, let target,
+           systemWallpaperCatalog.assets.contains(where: { $0.id == selectedSystemAssetID && $0.url == target.url }) {
+            return
+        }
+        selectedSystemAssetID = target?.id
     }
 
     var patternGrid: some View {
@@ -450,6 +469,7 @@ struct EditorBackgroundInspector: View {
                 title: "图案大小",
                 value: patternScaleBinding,
                 range: 0.5...5.0,
+                resetValue: CanvasStyle().patternScale,
                 commandScope: .canvas,
                 format: .multiplier,
                 onError: onError
@@ -460,6 +480,7 @@ struct EditorBackgroundInspector: View {
                 title: "不透明度",
                 value: patternOpacityBinding,
                 range: 0.0...1.0,
+                resetValue: CanvasStyle().patternOpacity,
                 commandScope: .canvas,
                 format: .percent,
                 onError: onError

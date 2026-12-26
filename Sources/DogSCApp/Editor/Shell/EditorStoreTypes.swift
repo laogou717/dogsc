@@ -22,6 +22,7 @@ enum EditorSelection: Equatable, Hashable, Sendable {
     case canvas
     case screen
     case primarySegment(UUID)
+    case keyboard(KeyboardHintClip.ID)
     case crop
     case zoomTrack
     case zoom(UUID)
@@ -31,6 +32,7 @@ enum EditorSelection: Equatable, Hashable, Sendable {
     case camera
     case cameraMotion(UUID)
     case audio(EditorAudioTrack)
+    case screenEffect(UUID)
     case mosaic(UUID)
     case sticker(UUID)
     case animation(UUID)
@@ -57,6 +59,8 @@ enum EditorTool: String, CaseIterable, Codable, Sendable {
 /// value differ (for example global motion settings inside the Zoom tab).
 enum EditorInteractionCommandScope: Equatable, Hashable, Sendable {
     case selection
+    /// A timeline drag can adjust both linked tracks and adjacent returns.
+    case motionTiming
     case project
     case canvas
     case camera
@@ -71,6 +75,7 @@ enum EditorInteractionCommandScope: Equatable, Hashable, Sendable {
         case .audio: return .audio(.system)
         case .cursor: return .cursor
         case .motion: return .zoomTrack
+        case .motionTiming: return .screenMotionTrack
         }
     }
 }

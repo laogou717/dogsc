@@ -5,20 +5,29 @@ import SwiftUI
 
 extension EditorInspectorView {
     var cursorInspector: some View {
-        let cursorIsHidden = editorStore.sceneEditingPreviewProject.cursorStyle.assetID == .hidden
-
+        let scene = editorStore.sceneEditingPreviewProject
+        let cursor = scene.cursorStyle
         return VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
-            EditorCursorStylePreview(style: editorStore.sceneEditingPreviewProject.cursorStyle)
-            EditorInspectorSection("光标样式", icon: .cursor) {
-            EditorSegmentedControl(
-                options: cursorAssets.map(\.id),
-                title: { id in appLocalized(cursorAssets.first(where: { $0.id == id })?.displayName ?? "系统") },
-                selection: cursorBinding(\.assetID, actionName: "调整光标样式")
-            )
-                if !cursorIsHidden {
+            VStack(spacing: 8) {
+                EditorToggle(isOn: cursorBinding(\.isVisible, actionName: "切换光标显示"), title: "显示光标")
+                    .accessibilityIdentifier("editor.cursor.visibility")
+                if cursor.isVisible {
+                    EditorCursorStylePreview(style: cursor, motion: scene.motion)
+                } else {
+                    Text(appLocalized("预览和导出都不显示光标。"))
+                        .font(EditorTypography.helper)
+                        .foregroundStyle(EditorTheme.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            if cursor.isVisible {
+                EditorInspectorSection("光标样式") {
+                    CursorStyleGrid(assets: cursorAssets,
+                                    selection: cursorBinding(\.assetID, actionName: "调整光标样式"))
                     sliderRow(
                         "大小",
                         value: cursorBinding(\.size, actionName: "调整光标大小"),
+                        resetValue: CursorStyle().size,
                         range: 0.25...6,
                         format: .multiplier
                     )
@@ -30,14 +39,116 @@ extension EditorInspectorView {
                         sliderRow(
                             "静止隐藏延迟",
                             value: cursorBinding(\.idleDelay, actionName: "调整静止隐藏延迟"),
+                            resetValue: CursorStyle().idleDelay,
                             range: 0.2...8,
                             format: .seconds
                         )
                     }
                 }
-            }
 
-            if !cursorIsHidden {
+                let styles: [CursorMotionStyle] = [.smooth, .medium, .rapid]
+                let current = scene.motion.cursor
+                // Old projects retain their exact curve until the user picks a new one.
+                let previous = current == .none ? "线性" : current.rawValue
+                EditorInspectorSection("移动手感", detail: styles.contains(current) ? nil : appLocalized(previous)) {
+                    EditorSegmentedControl(
+                        options: styles,
+                        title: { $0.rawValue },
+                        selection: motionBinding(\.cursor, actionName: "调整光标动画")
+                    )
+
+                    if current == .smooth {
+                        EditorDisclosure(
+                            "高级平滑参数",
+                            detail: String(
+                                format: appLocalized("质量 %@ · 刚度 %@ · 阻尼 %@"),
+                                EditorSliderValueFormat.decimal1.text(for: editorStore.sceneEditingPreviewProject.motion.cursorSpringMass),
+                                EditorSliderValueFormat.points.text(for: editorStore.sceneEditingPreviewProject.motion.cursorSpringStiffness),
+                                EditorSliderValueFormat.points.text(for: editorStore.sceneEditingPreviewProject.motion.cursorSpringDamping)
+                            )
+                        ) {
+                            VStack(spacing: 10) {
+                                sliderRow(
+                                    "光标质量",
+                                    value: motionBinding(\.cursorSpringMass, actionName: "调整光标弹簧质量"),
+                                    resetValue: MotionStyle().cursorSpringMass,
+                                    range: 0.2...8,
+                                    interactionScope: .motion,
+                                    format: .decimal1
+                                )
+                                sliderRow(
+                                    "光标刚度",
+                                    value: motionBinding(\.cursorSpringStiffness, actionName: "调整光标弹簧刚度"),
+                                    resetValue: MotionStyle().cursorSpringStiffness,
+                                    range: 40...1_200,
+                                    interactionScope: .motion,
+                                    format: .points
+                                )
+                                sliderRow(
+                                    "光标阻尼",
+                                    value: motionBinding(\.cursorSpringDamping, actionName: "调整光标弹簧阻尼"),
+                                    resetValue: MotionStyle().cursorSpringDamping,
+                                    range: 4...220,
+                                    interactionScope: .motion,
+                                    format: .points
+                                )
+                            }
+                        }
+                    }
+                }
+                EditorInspectorSection("点击反馈") {
+                    let style = editorStore.sceneEditingPreviewProject.cursorStyle
+                    let defaultColor = CursorAssetLibrary.resolvedAsset(for: style.assetID)?.metrics.clickColor
+                        ?? CursorAssetLibrary.defaultClickColor
+                    CursorClickEffectStylePicker(
+                        selection: style.clickEffectStyle, color: Color(hex: style.clickColor ?? defaultColor),
+                        onSelect: { newStyle in
+                            var style = editorStore.sceneEditingProject.cursorStyle
+                            style.clickEffectStyle = newStyle
+                            performEditorCommand {
+                                try editorStore.replaceCursor(with: style, actionName: "调整点击动画样式")
+                            }
+                        }
+                    )
+
+                    EditorToggle(
+                        isOn: cursorBinding(\.pressesOnClick, actionName: "切换按下缩放"),
+                        title: "按下缩放"
+                    )
+
+                    if editorStore.sceneEditingPreviewProject.cursorStyle.clickEffectStyle != .none {
+                        CursorClickColorPicker(
+                            editorStore: editorStore,
+                            selectedColor: editorStore.sceneEditingPreviewProject.cursorStyle.clickColor,
+                            defaultColor: defaultColor,
+                            onError: onError,
+                            onSelect: { newColor in
+                                var style = editorStore.sceneEditingProject.cursorStyle
+                                style.clickColor = newColor
+                                performEditorCommand {
+                                    try editorStore.replaceCursor(with: style, actionName: "调整点击动画颜色")
+                                }
+                            }
+                        )
+
+                        sliderRow(
+                            "不透明度",
+                            value: cursorBinding(\.clickOpacity, actionName: "调整点击不透明度"),
+                            resetValue: CursorStyle().clickOpacity,
+                            range: 0.1...1.0,
+                            format: .percent
+                        )
+
+                        sliderRow(
+                            "范围",
+                            value: cursorBinding(\.clickScale, actionName: "调整点击动画大小"),
+                            resetValue: CursorStyle().clickScale,
+                            range: 0.5...2.0,
+                            format: .multiplier
+                        )
+                    }
+                }
+
                 if playheadSourceID.flatMap({ editorStore.previewProject.source($0)?.media.pointerEvents }) != nil {
                     EditorDisclosure("时间对齐", detail: cursorTimingLabel) {
                         EditorNumericStepControl(
@@ -65,124 +176,6 @@ extension EditorInspectorView {
                                 .buttonStyle(.editorGhost)
                                 .disabled(abs(cursorTimingAdvance) < 0.000_5)
                                 .help("归零光标时间偏移")
-                        }
-                    }
-                }
-
-                EditorInspectorSection("点击反馈", icon: .cursorMotion) {
-                    CursorClickEffectStylePicker(
-                        selection: editorStore.sceneEditingPreviewProject.cursorStyle.clickEffectStyle,
-                        onSelect: { newStyle in
-                            var style = editorStore.sceneEditingProject.cursorStyle
-                            style.clickEffectStyle = newStyle
-                            performEditorCommand {
-                                try editorStore.replaceCursor(with: style, actionName: "调整点击动画样式")
-                            }
-                        }
-                    )
-
-                    EditorToggle(
-                        isOn: cursorBinding(\.pressesOnClick, actionName: "切换按下缩放"),
-                        title: "按下缩放"
-                    )
-
-                    if editorStore.sceneEditingPreviewProject.cursorStyle.clickEffectStyle != .none {
-                        let defaultColor = CursorAssetLibrary.resolvedAsset(
-                            for: editorStore.sceneEditingPreviewProject.cursorStyle.assetID
-                        )?.metrics.clickColor ?? CursorAssetLibrary.defaultClickColor
-
-                        CursorClickColorPicker(
-                            editorStore: editorStore,
-                            selectedColor: editorStore.sceneEditingPreviewProject.cursorStyle.clickColor,
-                            defaultColor: defaultColor,
-                            onError: onError,
-                            onSelect: { newColor in
-                                var style = editorStore.sceneEditingProject.cursorStyle
-                                style.clickColor = newColor
-                                performEditorCommand {
-                                    try editorStore.replaceCursor(with: style, actionName: "调整点击动画颜色")
-                                }
-                            }
-                        )
-
-                        sliderRow(
-                            "不透明度",
-                            value: cursorBinding(\.clickOpacity, actionName: "调整点击不透明度"),
-                            range: 0.1...1.0,
-                            format: .percent
-                        )
-
-                        sliderRow(
-                            "范围",
-                            value: cursorBinding(\.clickScale, actionName: "调整点击动画大小"),
-                            range: 0.5...2.0,
-                            format: .multiplier
-                        )
-                    }
-                }
-
-                EditorDisclosure("移动手感", detail: editorStore.sceneEditingPreviewProject.motion.cursor == .none
-                    ? appLocalized("线性") : appLocalized(editorStore.sceneEditingPreviewProject.motion.cursor.rawValue)) {
-                    EditorSegmentedControl(
-                        options: CursorMotionStyle.allCases,
-                        title: { style in
-                            style == .none ? appLocalized("线性") : appLocalized(style.rawValue)
-                        },
-                        selection: motionBinding(\.cursor, actionName: "调整光标动画")
-                    )
-
-                    if editorStore.sceneEditingPreviewProject.motion.cursor != .none {
-                        VStack(alignment: .leading, spacing: 7) {
-                            Text("摆动强度")
-                                .font(EditorTypography.controlLabel)
-                                .foregroundStyle(EditorTheme.secondaryText)
-                            EditorSegmentedControl(
-                                options: [2.0, 2.5, 3.0, 3.5, 4.0],
-                                title: { String(format: "%.1f×", $0) },
-                                accessibilityTitle: { "\(appLocalized("光标摆动强度")) \(String(format: "%.1f×", $0))" },
-                                selection: cursorBinding(
-                                    \.motionTiltStrength,
-                                    actionName: "调整光标摆动强度"
-                                )
-                            )
-                            .accessibilityElement(children: .contain)
-                            .accessibilityLabel("光标摆动强度")
-                        }
-                    }
-
-                    if editorStore.sceneEditingPreviewProject.motion.cursor == .smooth {
-                        EditorDisclosure(
-                            "高级平滑参数",
-                            detail: String(
-                                format: appLocalized("质量 %@ · 刚度 %@ · 阻尼 %@"),
-                                EditorSliderValueFormat.decimal1.text(for: editorStore.sceneEditingPreviewProject.motion.cursorSpringMass),
-                                EditorSliderValueFormat.points.text(for: editorStore.sceneEditingPreviewProject.motion.cursorSpringStiffness),
-                                EditorSliderValueFormat.points.text(for: editorStore.sceneEditingPreviewProject.motion.cursorSpringDamping)
-                            )
-                        ) {
-                            VStack(spacing: 10) {
-                                sliderRow(
-                                    "光标质量",
-                                    value: motionBinding(\.cursorSpringMass, actionName: "调整光标弹簧质量"),
-                                    range: 0.2...8,
-                                    interactionScope: .motion,
-                                    format: .decimal1
-                                )
-                                sliderRow(
-                                    "光标刚度",
-                                    value: motionBinding(\.cursorSpringStiffness, actionName: "调整光标弹簧刚度"),
-                                    range: 40...1_200,
-                                    interactionScope: .motion,
-                                    format: .points
-                                )
-                                sliderRow(
-                                    "光标阻尼",
-                                    value: motionBinding(\.cursorSpringDamping, actionName: "调整光标弹簧阻尼"),
-                                    range: 4...220,
-                                    interactionScope: .motion,
-                                    format: .points
-                                )
-                            }
                         }
                     }
                 }
@@ -317,6 +310,7 @@ extension EditorInspectorView {
                             sliderRow(
                                 "摄像头大小", label: "大小",
                                 value: cameraBinding(\.size, actionName: "调整摄像头大小"),
+                                resetValue: CameraStyle().size,
                                 range: 0.05...0.8, format: .percent,
                                 showsCanvasValue: true
                             )
@@ -324,6 +318,7 @@ extension EditorInspectorView {
                                 sliderRow(
                                     "圆角程度", label: "圆角",
                                     value: cameraBinding(\.roundness, actionName: "调整摄像头圆角"),
+                                    resetValue: CameraStyle().roundness,
                                     range: 0...1, format: .percent,
                                     showsCanvasValue: true
                                 )
@@ -331,12 +326,14 @@ extension EditorInspectorView {
                             sliderRow(
                                 "摄像头描边", label: "描边",
                                 value: cameraBinding(\.borderWidth, actionName: "调整摄像头描边"),
+                                resetValue: CameraStyle().borderWidth,
                                 range: 0...18, format: .points,
                                 showsCanvasValue: true
                             )
                             sliderRow(
                                 "摄像头阴影", label: "阴影",
                                 value: cameraBinding(\.shadowStrength, actionName: "调整摄像头阴影"),
+                                resetValue: CameraStyle().shadowStrength,
                                 range: 0...1, format: .percent,
                                 showsCanvasValue: true
                             )
@@ -350,8 +347,10 @@ extension EditorInspectorView {
 
                 EditorInspectorSection("美颜", icon: .person) {
                     sliderRow("磨皮", value: cameraBinding(\.beauty.smoothing, actionName: "调整磨皮"),
+                              resetValue: CameraStyle().beauty.smoothing,
                               range: 0...1, format: .percent)
                     sliderRow("美白", value: cameraBinding(\.beauty.whitening, actionName: "调整美白"),
+                              resetValue: CameraStyle().beauty.whitening,
                               range: 0...1, format: .percent)
                 }
 
@@ -360,6 +359,7 @@ extension EditorInspectorView {
                 EditorDisclosure("缩放联动", detail: EditorSliderValueFormat.multiplier.text(for: editorStore.sceneEditingPreviewProject.camera.scaleDuringZoom)) {
                     sliderRow("屏幕放大时的摄像头倍率",
                               value: cameraBinding(\.scaleDuringZoom, actionName: "调整摄像头缩放跟随"),
+                              resetValue: CameraStyle().scaleDuringZoom,
                               range: 0.35...1.25, format: .multiplier)
                 }
 
@@ -425,6 +425,7 @@ extension EditorInspectorView {
                                 \.contentScale,
                                 actionName: "调整蒙版内素材缩放"
                             ),
+                            resetValue: CameraStyle().contentScale,
                             range: 1...3,
                             format: .multiplier
                         )
@@ -789,6 +790,7 @@ extension EditorInspectorView {
                 audioVolumeRow(
                     "系统声音", icon: .speaker, detail: "录屏中的应用与系统声音",
                     value: audioBinding(\.systemVolume, actionName: "调整系统声音音量"),
+                    resetValue: AudioStyle().systemVolume,
                     isMuted: audioBinding(\.isSystemMuted, actionName: "切换系统声音"),
                     accessibilityStem: "editor.audio.system"
                 )
@@ -799,13 +801,98 @@ extension EditorInspectorView {
                 audioVolumeRow(
                     "麦克风", icon: .microphone, detail: "独立录制的人声轨道",
                     value: audioBinding(\.microphoneVolume, actionName: "调整麦克风音量"),
+                    resetValue: AudioStyle().microphoneVolume,
                     isMuted: audioBinding(\.isMicrophoneMuted, actionName: "切换麦克风"),
                     accessibilityStem: "editor.audio.microphone"
                 )
             } else if showsMissing {
                 audioGhostStrip("麦克风", icon: .microphone)
             }
+            if projectHasSystemAudio || projectHasMicrophoneAudio {
+                Divider().padding(.vertical, 5)
+            }
+            interactionSoundControls
+            Divider().padding(.vertical, 5)
+            EditorToggle(isOn: audioBinding(\.matchExportLoudness, actionName: "统一导出响度"), title: "统一导出响度")
+                .accessibilityIdentifier("editor.audio.matchLoudness")
+            if editorStore.previewProject.audio.matchExportLoudness {
+                Text(appLocalized("按整段混音调整至约 −16 LUFS，保留峰值余量。"))
+                    .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+    }
+
+    var keyboardSummary: String {
+        guard hasKeyboardActivity else { return appLocalized(recordsKeyboardHints ? "下次记录" : "未记录") }
+        return appLocalized(editorStore.previewProject.timeline.showsKeyboardHints == true ? "已显示" : "已隐藏")
+    }
+
+    var keyboardHintControls: some View {
+        EditorParameterGroup {
+            if hasKeyboardActivity {
+                if let id = editorStore.selectedKeyboardID,
+                   let clip = mediaSession.mediaPlan?.pointer
+                    .keyboardClips(edits: editorStore.project.timeline.keyboardEdits).first(where: { $0.id == id }) {
+                    KeyboardHintClipActions(clip: clip) { action in
+                        do { try editorStore.editKeyboardClip(clip, action: action) }
+                        catch { onError(appErrorDescription(error)) }
+                    }
+                    Divider().padding(.vertical, 3)
+                }
+                EditorToggle(isOn: Binding(
+                    get: { editorStore.previewProject.timeline.showsKeyboardHints == true },
+                    set: { show in
+                        commitTimelineEdit(editorStore, action: "切换键盘提示") { $0.showsKeyboardHints = show }
+                    }
+                ), title: "显示键盘提示（全片）")
+                .accessibilityIdentifier("editor.cursor.keyboardHints")
+                if editorStore.previewProject.timeline.showsKeyboardHints == true {
+                    sliderRow("提示大小", value: editorKeyboardHintBinding(store: editorStore, keyPath: \.scale,
+                        actionName: "调整按键提示大小", onError: onError), resetValue: 1,
+                        range: KeyboardHintStyle.scaleRange, interactionScope: .project, format: .percent)
+                        .accessibilityIdentifier("editor.keyboard.scale")
+                    sliderRow("背景不透明度", value: editorKeyboardHintBinding(store: editorStore, keyPath: \.backgroundOpacity,
+                        actionName: "调整按键背景不透明度", onError: onError), resetValue: KeyboardHintStyle.defaultBackgroundOpacity,
+                        range: KeyboardHintStyle.opacityRange, interactionScope: .project, format: .percent)
+                        .accessibilityIdentifier("editor.keyboard.backgroundOpacity")
+                    sliderRow("整体不透明度", value: editorKeyboardHintBinding(store: editorStore, keyPath: \.opacity,
+                        actionName: "调整按键提示不透明度", onError: onError), resetValue: 1,
+                        range: KeyboardHintStyle.opacityRange, interactionScope: .project, format: .percent)
+                        .accessibilityIdentifier("editor.keyboard.opacity")
+                }
+                EditorToggle(isOn: Binding(get: { editorStore.showsKeyboardTrack },
+                                           set: { editorStore.showsKeyboardTrack = $0 }), title: "展开按键轨道")
+                    .accessibilityIdentifier("editor.keyboard.track")
+                    .help(appLocalized("选中提示后可拖动两端，或用 Q、W 修剪，S 分割，D 删除。"))
+                Divider().padding(.vertical, 3)
+            } else if let prepared = mediaSession.prepared {
+                let trimmed = prepared.payload.sourceTracks.recordedKeyboardActivity
+                Text(appLocalized(trimmed ? "原片有键盘标记，当前剪辑没有保留输入片段。调整裁剪范围后可显示提示。"
+                                          : "这段录屏没有按键记录，无法生成按键提示和打字声。录制时键盘图标变蓝表示已记录。"))
+                    .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("editor.cursor.keyboardUnavailable")
+            }
+            EditorToggle(isOn: $recordsKeyboardHints, title: "下次录制时记录按键")
+                .accessibilityIdentifier("editor.keyboard.recordNext")
+            Text(appLocalized("只记录常用快捷键和可编辑区域的敲击时间。不保存文字，跳过安全输入。"))
+                .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var hasKeyboardActivity: Bool {
+        mediaSession.mediaPlan?.pointer.hasKeyboardActivity(edits: editorStore.project.timeline.keyboardEdits) == true
+    }
+
+    private var interactionSoundControls: some View {
+        EditorInteractionSoundControls(
+            editorStore: editorStore, playbackController: playbackController,
+            missingClicks: mediaSession.mediaPlan?.pointer.segments.contains { $0.firstClickTime != nil } == false,
+            missingTyping: mediaSession.mediaPlan?.pointer.keyboardMarkers.contains { $0.activity == .typing } == false,
+            onError: onError
+        )
     }
 
     var audioInspector: some View {
@@ -834,6 +921,7 @@ extension EditorInspectorView {
                             value: primarySegmentSystemVolumeBinding(
                                 segmentID: segmentID
                             ),
+                            resetValue: editorStore.project.audio.systemVolume,
                             isMuted: primarySegmentSystemMuteBinding(
                                 segmentID: segmentID
                             ),
@@ -849,6 +937,7 @@ extension EditorInspectorView {
                             value: primarySegmentMicrophoneVolumeBinding(
                                 segmentID: segmentID
                             ),
+                            resetValue: editorStore.project.audio.microphoneVolume,
                             isMuted: primarySegmentMicrophoneMuteBinding(
                                 segmentID: segmentID
                             ),
@@ -859,9 +948,9 @@ extension EditorInspectorView {
                     }
                     }
                 }
-            } else if projectHasSystemAudio || projectHasMicrophoneAudio {
+            } else {
                 EditorInspectorSection("音量", icon: .speaker) {
-                    programmeAudioRows(showsMissing: true)
+                    programmeAudioRows()
                 }
             }
             if let segmentID = selectedPrimarySegmentForAudio {
@@ -869,14 +958,6 @@ extension EditorInspectorView {
                 // its sound, so selecting a clip never hides what can be done
                 // with it behind another tab.
                 primarySegmentInspector(id: segmentID)
-            }
-            if selectedPrimarySegmentForAudio == nil,
-               !projectHasSystemAudio && !projectHasMicrophoneAudio {
-                EditorInspectorEmptyState(
-                    title: "没有音频轨",
-                    detail: "这个项目中没有可编辑的系统声音或麦克风素材。",
-                    systemImage: "speaker.slash"
-                )
             }
         }
     }
@@ -962,6 +1043,7 @@ extension EditorInspectorView {
         icon: AppLineIcon.Kind,
         detail: String,
         value: Binding<Double>,
+        resetValue: Double,
         isMuted: Binding<Bool>,
         commandScope: EditorInteractionCommandScope = .audio,
         accessibilityStem: String
@@ -972,6 +1054,7 @@ extension EditorInspectorView {
             icon: icon,
             detail: detail,
             volume: value,
+            resetValue: resetValue,
             isMuted: isMuted,
             commandScope: commandScope,
             accessibilityStem: accessibilityStem,
@@ -983,6 +1066,7 @@ extension EditorInspectorView {
         _ title: String,
         label: String? = nil,
         value: Binding<Double>,
+        resetValue: Double,
         range: ClosedRange<Double>,
         interactionScope: EditorInteractionCommandScope? = nil,
         format: EditorSliderValueFormat = .decimal2,
@@ -993,6 +1077,7 @@ extension EditorInspectorView {
             title: label ?? title,
             value: value,
             range: range,
+            resetValue: resetValue,
             commandScope: interactionScope ?? inferredContinuousCommandScope,
             format: format,
             accessibilityTitle: title,
@@ -1064,11 +1149,133 @@ extension EditorInspectorView {
 
 }
 
-/// 点击动画风格选择器：涟漪扩散、柔和光晕、弹性双环、聚焦微闪、无。
+/// Measure the ink rather than the image canvas. Both the grid and the live
+/// sample keep the native aspect ratio and the asset's original click point.
+struct CursorArtwork {
+    let size: CGSize
+    let offset: CGSize
+    let tip: UnitPoint
+
+    init(asset: ResolvedCursorAsset, extent: CGFloat) {
+        let rect = CursorAssetLibrary.previewBounds[asset.id] ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        let natural = asset.metrics.intrinsicSize
+        let scale = extent / max(1, max(natural.width * rect.width, natural.height * rect.height))
+        size = CGSize(width: natural.width * scale, height: natural.height * scale)
+        offset = CGSize(width: size.width * (0.5 - rect.midX), height: size.height * (0.5 - rect.midY))
+        tip = UnitPoint(x: asset.metrics.hotspot.x, y: asset.metrics.hotspot.y)
+    }
+
+    var clickPoint: CGSize {
+        CGSize(width: offset.width + (tip.x - 0.5) * size.width,
+               height: offset.height + (tip.y - 0.5) * size.height)
+    }
+}
+
+struct CursorStyleGrid: View {
+    let assets: [ResolvedCursorAsset]
+    @Binding var selection: CursorAssetID
+
+    @State private var lastArrow: CursorAssetID = .roundedArrow
+
+    var body: some View {
+        VStack(spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 5), spacing: 6) {
+                ForEach(assets) { asset in
+                    let arrow = selection.isRoundedArrow ? selection : lastArrow
+                    let variant = asset.id == .roundedArrow ? arrow : asset.id
+                    let selected = selection == variant || (selection == .systemArrow && asset.id == .automatic)
+                    CursorOptionTile(title: asset.displayName, selected: selected,
+                                     isStyle: true, action: { selection = variant }) {
+                        if let choice = CursorAssetLibrary.resolvedAsset(for: variant), let image = choice.image {
+                            Color.clear.overlay {
+                                let art = CursorArtwork(asset: choice, extent: 29)
+                                Image(nsImage: image).resizable().interpolation(.high)
+                                    .frame(width: art.size.width, height: art.size.height)
+                                    .offset(art.offset)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("editor.cursor." + asset.id.rawValue)
+                }
+            }
+            if selection.isRoundedArrow {
+                HStack(spacing: 10) {
+                    Text(appLocalized("箭头颜色")).font(EditorTypography.controlLabel)
+                        .foregroundStyle(EditorTheme.secondaryText)
+                    Spacer()
+                    ForEach([CursorAssetID.roundedArrow, .roundedArrowWhite]) { id in
+                        let white = id == .roundedArrowWhite
+                        let selected = selection == id
+                        let label = appLocalized(white ? "白色" : "黑色")
+                        Button { selection = id } label: {
+                            Circle().fill(white ? Color.white : Color(red: 0.043, green: 0.078, blue: 0.141))
+                                .overlay { Circle().strokeBorder(Color.gray.opacity(0.33), lineWidth: 1) }
+                                .frame(width: 20, height: 20)
+                                .overlay {
+                                    if selected {
+                                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(white ? Color.black : Color.white)
+                                    }
+                                }
+                                .padding(3)
+                                .overlay { Circle().strokeBorder(selected ? EditorTheme.focus : .clear, lineWidth: 1.5) }
+                                .frame(width: 28, height: 30).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .appButtonKeyboardFocus(in: Circle())
+                        .accessibilityLabel(label).accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("editor.cursor.tint." + id.rawValue)
+                        .help(label)
+                    }
+                }
+                .transition(.editorSwap(edge: .top))
+            }
+        }
+        .animation(SpringMotion.settle, value: selection.isRoundedArrow)
+        .onChange(of: selection, initial: true) { _, id in
+            if id.isRoundedArrow { lastArrow = id }
+        }
+    }
+}
+
+private struct CursorOptionTile<Glyph: View>: View {
+    let title: String
+    let selected: Bool
+    let isStyle: Bool
+    let action: () -> Void
+    @ViewBuilder let glyph: () -> Glyph
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        Button(action: action) {
+            Color.clear
+                .frame(height: isStyle ? 62 : 55)
+                .overlay {
+                    VStack(spacing: 1) {
+                        glyph().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        Text(appLocalized(title)).font(.appUI(size: 11, weight: .medium))
+                            .lineLimit(1).minimumScaleFactor(0.76)
+                            .foregroundStyle(selected ? EditorTheme.focus : EditorTheme.secondaryText)
+                    }
+                    .padding(.vertical, 6).padding(.horizontal, 3)
+                }
+                .background(selected ? EditorTheme.selectionWash : EditorTheme.chrome(0.035), in: shape)
+                .overlay { shape.strokeBorder(selected ? EditorTheme.selectionTint : .clear, lineWidth: 1.25) }
+                .contentShape(shape)
+                .animation(SpringMotion.wash, value: selected)
+        }
+        .buttonStyle(.editorThumbnail)
+        .appButtonKeyboardFocus(in: shape)
+        .accessibilityLabel(appLocalized(title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(appLocalized(title))
+    }
+}
+
 struct CursorClickEffectStylePicker: View {
     let selection: CursorClickEffectStyle
+    let color: Color
     let onSelect: (CursorClickEffectStyle) -> Void
-
     @State private var hoveredStyle: CursorClickEffectStyle?
 
     private func shortName(for style: CursorClickEffectStyle) -> String {
@@ -1082,141 +1289,78 @@ struct CursorClickEffectStylePicker: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 4) {
-                ForEach(CursorClickEffectStyle.allCases, id: \.self) { style in
-                    let isSelected = selection == style
-                    let isPreviewing = hoveredStyle == style
-                    Button {
-                        onSelect(style)
-                    } label: {
-                        VStack(spacing: 4) {
-                            CursorClickEffectPreviewGlyph(
-                                style: style,
-                                isActive: isPreviewing,
-                                color: isSelected ? EditorTheme.primaryText : EditorTheme.secondaryText
-                            )
-                            Text(appLocalized(shortName(for: style)))
-                                .font(.appUI(size: 11, weight: isSelected ? .medium : .regular))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(
-                            isSelected ? EditorTheme.primaryText : EditorTheme.secondaryText
-                        )
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .background {
-                            if isSelected {
-                                EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: EditorInterfaceRadius.group, style: .continuous))
-                            } else {
-                                RoundedRectangle(cornerRadius: EditorInterfaceRadius.group, style: .continuous)
-                                    .fill(hoveredStyle == style ? EditorTheme.chrome(EditorStateWash.hover) : .clear)
-                            }
-                        }
-                        .animation(SpringMotion.settle, value: isSelected)
-                    }
-                    .buttonStyle(.editorThumbnail)
-                    .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.compact, style: .continuous))
-                    .onHover { isHovering in
-                        hoveredStyle = isHovering ? style : (hoveredStyle == style ? nil : hoveredStyle)
-                    }
-                    .help(appLocalized(style.displayName))
-                    .accessibilityLabel(String(format: appLocalized("%@：%@"), appLocalized("点击动画"), appLocalized(style.displayName)))
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+        HStack(spacing: 6) {
+            ForEach(CursorClickEffectStyle.allCases, id: \.self) { style in
+                CursorOptionTile(title: shortName(for: style), selected: selection == style,
+                                 isStyle: false, action: { onSelect(style) }) {
+                    CursorClickEffectPreviewGlyph(style: style, isActive: hoveredStyle == style, color: color)
                 }
+                .onHover { inside in
+                    if inside { hoveredStyle = style } else if hoveredStyle == style { hoveredStyle = nil }
+                }
+                .help(appLocalized(style.displayName))
             }
-            .padding(3)
-            .background(EditorTheme.inset,
-                        in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.group + 3, style: .continuous))
         }
         .accessibilityElement(children: .contain)
     }
 }
 
-/// The picker should explain motion before it changes the project. Only the
-/// selected or hovered glyph advances; the other four remain still, so the
-/// inspector stays inexpensive while its choices remain visually legible.
+/// The tile and the replay use the same geometry as a click in the video.
+/// Only the hovered tile runs, once from the beginning of the gesture.
 struct CursorClickEffectPreviewGlyph: View {
     let style: CursorClickEffectStyle
     let isActive: Bool
     let color: Color
 
-    @Environment(\.accessibilityReduceMotion) private var reducesMotion
-    @Environment(\.editorIsActive) private var isEditorActive
-    @State private var isAnimating = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.editorIsActive) private var editorActive
+    @State private var start: Date?
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isAnimating || !isEditorActive || reducesMotion)) { timeline in
-            let rawPhase = timeline.date.timeIntervalSinceReferenceDate
-                .truncatingRemainder(dividingBy: 1.15) / 1.15
-            let phase = isAnimating && isEditorActive && !reducesMotion ? rawPhase : 0.34
-            glyph(phase: phase)
+        let runs = isActive && editorActive && !reduceMotion && style != .none
+        TimelineView(.animation(minimumInterval: 1 / 60, paused: start == nil || !runs)) { timeline in
+            if style == .none {
+                EditorSymbol("slash.circle", size: 18).foregroundStyle(EditorTheme.secondaryText)
+            } else {
+                let progress = start.map { timeline.date.timeIntervalSince($0) / 0.55 } ?? 0.25
+                glyph(phase: progress)
+            }
         }
-        .frame(width: 28, height: 20)
-        .task(id: "\(isActive):\(isEditorActive)") {
-            isAnimating = isActive && isEditorActive && !reducesMotion
-            guard isAnimating else { return }
-            try? await Task.sleep(for: .milliseconds(1600))
-            guard !Task.isCancelled else { return }
-            isAnimating = false
+        .frame(width: 28, height: 24)
+        .task(id: runs) {
+            guard runs else { start = nil; return }
+            start = Date()
+            try? await Task.sleep(for: .milliseconds(560))
+            if !Task.isCancelled { start = nil }
         }
         .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     @ViewBuilder
-    private func glyph(phase: Double) -> some View {
-        let wave = (sin(phase * .pi * 2 - .pi / 2) + 1) / 2
-
-        switch style {
-        case .ripple:
-            let trailingPhase = (phase + 0.48).truncatingRemainder(dividingBy: 1)
+    func glyph(phase: Double, height: Double = 16, opacity: Double = 1) -> some View {
+        if let g = CursorRenderGeometry.clickGeometry(style: style, progress: phase, baseHeight: height,
+                                                        opacityMultiplier: opacity) {
             ZStack {
-                rippleRing(phase: phase)
-                rippleRing(phase: trailingPhase)
-                Circle()
-                    .fill(color.opacity(0.92))
-                    .frame(width: 4, height: 4)
+                part(g.primaryDiameter, g.primaryLineWidth, g.primaryIsFilled, g.primaryGlowRadius, g.primaryOpacity)
+                part(g.secondaryDiameter, g.secondaryLineWidth, g.secondaryIsFilled, g.secondaryGlowRadius, g.secondaryOpacity)
+                if g.accentSize > 0 {
+                    ForEach(0..<4) { i in
+                        Circle().fill(color.opacity(g.accentOpacity)).frame(width: g.accentSize, height: g.accentSize)
+                            .offset(y: g.accentOffset).rotationEffect(.degrees(Double(i) * 90))
+                    }
+                }
             }
-
-        case .glow:
-            Circle()
-                .fill(color.opacity(0.34 + wave * 0.18))
-                .frame(width: 10, height: 10)
-                .scaleEffect(0.86 + wave * 0.22)
-                .shadow(color: color.opacity(0.64), radius: 2.5 + wave * 4)
-
-        case .pulse:
-            ZStack {
-                Circle()
-                    .stroke(color.opacity(0.78), lineWidth: 1.4)
-                    .scaleEffect(0.62 + wave * 0.48)
-                Circle()
-                    .stroke(color.opacity(0.42), lineWidth: 1.2)
-                    .scaleEffect(1.06 - wave * 0.32)
-            }
-            .frame(width: 16, height: 16)
-
-        case .burst:
-            EditorSymbol("sparkles", size: 19.5)
-                .font(.appUI(size: 15, weight: .medium))
-                .foregroundStyle(color)
-                .rotationEffect(.degrees(-8 + wave * 16))
-                .scaleEffect(0.84 + wave * 0.24)
-                .shadow(color: color.opacity(0.44), radius: 1.5 + wave * 2)
-
-        case .none:
-            EditorSymbol("slash.circle", size: 19.5)
-                .font(.appUI(size: 15, weight: .medium))
-                .foregroundStyle(color)
         }
     }
 
-    private func rippleRing(phase: Double) -> some View {
-        Circle()
-            .stroke(color.opacity(max(0.08, 0.76 * (1 - phase))), lineWidth: 1.35)
-            .frame(width: 17, height: 17)
-            .scaleEffect(0.42 + phase * 0.88)
+    @ViewBuilder
+    private func part(_ size: CGFloat, _ line: CGFloat, _ filled: Bool, _ glow: CGFloat, _ opacity: Double) -> some View {
+        if size > 0 {
+            Circle().fill(filled ? color : .clear)
+                .overlay { Circle().stroke(color, lineWidth: line) }
+                .frame(width: size, height: size)
+                .shadow(color: color.opacity(0.6), radius: glow).opacity(opacity)
+        }
     }
 }
 
@@ -1318,57 +1462,99 @@ struct CursorClickColorPicker: View {
 /// it never runs a perpetual animation just because this page is selected.
 private struct EditorCursorStylePreview: View {
     let style: CursorStyle
+    let motion: MotionStyle
     @State private var replayID = 0
-    @State private var isReplaying = false
+    @State private var started: Date?
     @Environment(\.editorIsActive) private var isEditorActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var cursorIsHidden: Bool { style.assetID == .hidden }
+    private static let sampleHeight: CGFloat = 100
+    private static let click = 0.72
+    private static let demo = PointerTrack((0...36).map { index in
+        let t = Double(index) / 36
+        let u = t * t * t * (10 + t * (6 * t - 15))
+        return PointerEventRecord(time: click * t,
+            location: .init(x: 0.14 + 0.36 * u, y: 0.62 - 0.12 * u - 0.15 * u * (1 - u)),
+            kind: index == 36 ? .leftClick : .move)
+    })
+
+    @ViewBuilder private func pointer(_ asset: ResolvedCursorAsset, at time: Double, width: CGFloat) -> some View {
+        // Idle hiding belongs to the footage. Leave the chosen shape visible
+        // when the demo stops, even for a very short idle delay.
+        let sample = Self.demo.evaluation(at: min(time, Self.click + 1), motion: motion, style: demoStyle).cursor
+        if let image = asset.image, let sample {
+            let extent = min(48, max(22, 29 * style.size))
+            let art = CursorArtwork(asset: asset, extent: extent)
+            // Reserve the full ripple around the hotspot, including for arrows
+            // with a tip near the top. Keep that landing point stable during the click.
+            let clickHeight = min(38, extent * 0.65 * style.clickScale)
+            let limit = Self.sampleHeight / 2 - 3 - clickHeight
+            let tipY = art.clickPoint.height
+            let shift = style.clickEffectStyle == .none ? 0 : min(limit, max(-limit, tipY)) - tipY
+            let travel = CGSize(width: (sample.location.x - 0.5) * min(width, 280),
+                                height: (sample.location.y - 0.5) * 80 + shift)
+            ZStack {
+                if let phase = sample.clickPhase {
+                    CursorClickEffectPreviewGlyph(style: style.clickEffectStyle, isActive: false,
+                        color: Color(hex: style.clickColor ?? asset.metrics.clickColor))
+                        .glyph(phase: phase.progress, height: clickHeight, opacity: style.clickOpacity)
+                        .offset(art.clickPoint)
+                }
+                Image(nsImage: image).resizable().interpolation(.high)
+                    .frame(width: art.size.width, height: art.size.height)
+                    .scaleEffect(sample.pressScale, anchor: art.tip)
+                    .rotationEffect(.radians(-sample.rotationRadians), anchor: art.tip)
+                    .offset(art.offset)
+            }
+            .offset(travel)
+        }
+    }
+
+    private var demoStyle: CursorStyle {
+        var copy = style
+        copy.hideWhenIdle = false
+        return copy
+    }
 
     var body: some View {
-        Button { replayID += 1 } label: {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let asset = CursorAssetLibrary.resolvedAsset(for: style.assetID)
+        return Button { replayID += 1 } label: {
             ZStack {
-                EditorTheme.inset
-                if cursorIsHidden {
-                    EditorSymbolLabel("光标已始终隐藏", systemImage: "eye.slash")
-                        .font(.appUI(size: 11))
-                        .foregroundStyle(EditorTheme.secondaryText)
-                } else {
-                    CursorClickEffectPreviewGlyph(style: style.clickEffectStyle, isActive: isReplaying,
-                        color: Color(hex: style.clickColor ?? CursorAssetLibrary.defaultClickColor))
-                        .scaleEffect(2.4 * style.clickScale).opacity(style.clickOpacity)
-                    Group {
-                        if let image = CursorAssetLibrary.resolvedAsset(for: style.assetID)?.image {
-                            Image(nsImage: image).resizable().scaledToFit()
-                        } else {
-                            Image(nsImage: NSCursor.arrow.image).resizable().scaledToFit()
+                LinearGradient(colors: [EditorTheme.selectionWash, EditorTheme.focus.opacity(0.025)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                if let asset {
+                    GeometryReader { geometry in
+                        TimelineView(.animation(paused: started == nil || !isEditorActive || reduceMotion)) { timeline in
+                            let time = started.map { max(0, timeline.date.timeIntervalSince($0)) } ?? 1.75
+                            pointer(asset, at: time, width: geometry.size.width)
+                                .frame(width: geometry.size.width, height: geometry.size.height)
                         }
                     }
-                    .frame(width: min(max(28 * style.size, 20), 70), height: min(max(36 * style.size, 24), 80))
-                    .offset(x: 8, y: 12)
                 }
             }
-            .frame(height: 112)
+            .frame(height: Self.sampleHeight)
             .overlay(alignment: .bottomTrailing) {
-                if !cursorIsHidden {
-                    Text("点击重播").font(EditorTypography.helper).foregroundStyle(EditorTheme.tertiaryText).padding(8)
-                }
+                AppLineIcon(kind: .refresh, size: 15)
+                    .foregroundStyle(EditorTheme.focus)
+                    .frame(width: 26, height: 26)
+                    .background(EditorTheme.panelSurface, in: Circle())
+                    .padding(8)
             }
-            .clipShape(RoundedRectangle(cornerRadius: EditorInterfaceRadius.card, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: EditorInterfaceRadius.card, style: .continuous)
-                    .strokeBorder(EditorTheme.hairline, lineWidth: 1)
-            }
+            .clipShape(shape)
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .disabled(cursorIsHidden)
-        .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.card, style: .continuous))
-        .accessibilityLabel(appLocalized(cursorIsHidden ? "光标已始终隐藏" : "播放光标效果示意"))
-        .task(id: "\(replayID):\(style.clickEffectStyle):\(isEditorActive):\(cursorIsHidden)") {
-            isReplaying = isEditorActive && !cursorIsHidden
-            guard isReplaying else { return }
-            try? await Task.sleep(for: .milliseconds(1600))
-            guard !Task.isCancelled else { return }
-            isReplaying = false
+        .appButtonKeyboardFocus(in: shape)
+        .accessibilityLabel(appLocalized("播放光标效果示意"))
+        .accessibilityValue(appLocalized(asset?.displayName ?? "系统"))
+        .accessibilityIdentifier("editor.cursor.preview")
+        .help(appLocalized("点击重播"))
+        .task(id: "\(replayID):\(style.assetID):\(style.clickEffectStyle):\(style.pressesOnClick):\(motion.cursor):\(isEditorActive):\(reduceMotion)") {
+            guard isEditorActive else { started = nil; return }
+            started = reduceMotion ? Date().addingTimeInterval(-Self.click) : Date()
+            try? await Task.sleep(for: .milliseconds(reduceMotion ? 450 : 1450))
+            if !Task.isCancelled { started = nil }
         }
     }
 }

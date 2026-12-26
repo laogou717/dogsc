@@ -28,7 +28,7 @@ extension EditorTimelineView {
         guard press.edge == nil, primaryDisplaySegments.count > 1,
               !selectedPrimarySegmentIDs.contains(press.segment.id) || selectedPrimarySegmentIDs.count <= 1,
               wantsLift else {
-            if primaryVisualTransferTarget != nil { endPrimarySegmentDrag(); mediaDropLane = nil }
+            if primaryVisualTransferTarget != nil { endPrimarySegmentDrag(); primaryVisualDropLane = nil }
             return false
         }
         guard beginTimelineGesture(.primaryMove(press.segment.id)) else { return false }
@@ -72,7 +72,7 @@ extension EditorTimelineView {
             default: break
             }
         }
-        if mediaDropLane != hovered { mediaDropLane = hovered }
+        if primaryVisualDropLane != hovered { primaryVisualDropLane = hovered }
         if primaryVisualTransferTarget != target { primaryVisualTransferTarget = target }
         return true
     }
@@ -216,9 +216,9 @@ extension EditorTimelineView {
             let start = primaryVisualTransferTime * scale
             let lower = max(viewport.lowerBound, start)
             let upper = min(viewport.upperBound, start + segment.outputDuration * scale)
-            let pitch = mediaDropLane.map { laneHeight($0) } ?? rowPitch(for: .layer(0))
+            let pitch = primaryVisualDropLane.map { laneHeight($0) } ?? rowPitch(for: .layer(0))
             let height = min(max(pitch - 6, 20), 32)
-            let top = mediaDropLane.map { laneTop($0) + (pitch - height) / 2 }
+            let top = primaryVisualDropLane.map { laneTop($0) + (pitch - height) / 2 }
                 ?? max(primaryLaneTop - height - 4, 2)
             ZStack(alignment: .topLeading) {
                 if upper > lower {

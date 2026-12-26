@@ -9,30 +9,66 @@ import os
 enum EditorMediaDrag {
     static let mediaType = UTType(exportedAs: "cn.laogou.dogsc.media-drag", conformingTo: .data)
     static let recordingType = UTType(exportedAs: "cn.laogou.dogsc.recording-drag", conformingTo: .data)
-    static let types: [UTType] = [mediaType, recordingType, .fileURL]
+    static let audioType = UTType(exportedAs: "cn.laogou.dogsc.audio-drag", conformingTo: .data)
+    static let types: [UTType] = [mediaType, recordingType, audioType, .fileURL]
     private static let logger = Logger(subsystem: "cn.laogou.dogsc", category: "media-drag")
-    @MainActor private static weak var localProvider: NSItemProvider?
+    @MainActor private static var localType: UTType?
     @MainActor private static var localItem: Item?
 
-    enum Item: Codable, Sendable {
-        case asset(UUID)
-        case title(TitleCard)
+    /// A preview can move from the shelf to the monitor. Both must place
+    /// the same type of source and pick up the marks at the start of a drag.
+    enum AudioOrigin: Equatable {
+        case project
+        case library
         case score(EditorSoundCue)
-        case movement(ZoomPaceMode)
-        case library(String)
-        case recording(UUID)
-        case file(URL)
+
+        func item(_ asset: MediaAsset, range: ClosedRange<Double>?) -> Item {
+            switch self {
+            case .project: .asset(asset.id, range)
+            case .library: .library(asset.path, range)
+            case let .score(cue): .score(cue, range)
+            }
+        }
     }
 
-    @MainActor static func provider(for item: Item) -> NSItemProvider {
-        let type = if case .recording = item { recordingType } else { mediaType }
+    enum Item: Codable, Sendable {
+        case asset(UUID, ClosedRange<Double>? = nil)
+        case title(TitleCard)
+        case score(EditorSoundCue, ClosedRange<Double>? = nil)
+        case movement(ZoomPaceMode)
+        case library(String, ClosedRange<Double>? = nil)
+        case recording(UUID, ClosedRange<Double>? = nil)
+        case file(URL)
+
+        // Freeze the in/out points at lift. Dropping may register a library
+        // copy under a new path or dismiss the monitor before decoding.
+        var sourceRange: ClosedRange<Double>? {
+            switch self {
+            case let .asset(_, range), let .library(_, range), let .score(_, range), let .recording(_, range): return range
+            default: return nil
+            }
+        }
+    }
+
+    private static func payloadType(_ item: Item, isAudio: Bool) -> UTType {
+        switch item {
+        case .recording: return recordingType
+        case .score: return audioType
+        case let .library(path, _) where MediaAssetKind.kind(forExtension: (path as NSString).pathExtension) == .audio:
+            return audioType
+        default: return isAudio ? audioType : mediaType
+        }
+    }
+
+    @MainActor static func provider(for item: Item, isAudio: Bool = false) -> NSItemProvider {
+        let type = payloadType(item, isAudio: isAudio)
         let provider = NSItemProvider()
         let data = try! JSONEncoder().encode(item)
         provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .all) { completion in
             completion(data, nil)
             return nil
         }
-        localProvider = provider
+        localType = type
         localItem = item
         logger.notice("media drag began type=\(type.identifier, privacy: .public)")
         return provider
@@ -41,13 +77,12 @@ enum EditorMediaDrag {
     /// Hover may inspect our own in-memory drag, never the system payload.
     /// DropInfo.itemProviders is only valid inside performDrop.
     @MainActor static func previewItem(for info: DropInfo) -> Item? {
-        guard localProvider != nil, let item = localItem else { return nil }
-        let type = if case .recording = item { recordingType } else { mediaType }
+        guard let type = localType, let item = localItem else { return nil }
         return info.hasItemsConforming(to: [type]) ? item : nil
     }
 
     @MainActor static func endLocalDrag() {
-        localProvider = nil
+        localType = nil
         localItem = nil
     }
 
@@ -64,7 +99,7 @@ enum EditorMediaDrag {
     @discardableResult
     static func readAll(_ providers: [NSItemProvider], onFailure: @escaping @MainActor () -> Void = {},
                         receive: @escaping @MainActor ([Item]) -> Void) -> Bool {
-        for type in [mediaType, recordingType] {
+        for type in [mediaType, recordingType, audioType] {
             if let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(type.identifier) }) {
                 provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
                     guard let data, let item = try? JSONDecoder().decode(Item.self, from: data) else {
@@ -127,11 +162,25 @@ enum EditorMediaDrag {
     @MainActor
     static func asset(for item: Item, in store: EditorStore) -> MediaAsset? {
         switch item {
-        case let .asset(id): return store.project.timeline.mediaAssets.first { $0.id == id }
-        case let .library(path): return store.importMediaAssets([URL(fileURLWithPath: path)]).first
+        case let .asset(id, _): return store.project.timeline.mediaAssets.first { $0.id == id }
+        case let .library(path, _): return store.importMediaAssets([URL(fileURLWithPath: path)]).first
         case let .file(url): return store.importMediaAssets([url]).first
         case .recording, .title, .score, .movement: return nil
         }
+    }
+}
+
+struct EditorAudioDragLabel: View {
+    let title: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "waveform").foregroundStyle(EditorTheme.accent)
+            Text(verbatim: title).font(EditorTypography.controlLabel).lineLimit(1).truncationMode(.middle)
+        }
+        .frame(maxWidth: 190, alignment: .leading)
+        .padding(.horizontal, 11).padding(.vertical, 7)
+        .background(EditorTheme.chromeBar, in: Capsule())
     }
 }
 
@@ -139,7 +188,7 @@ enum EditorMediaDrag {
 /// regions and empty rows cannot swallow drops intended for another track.
 struct TimelineMediaDropDelegate: DropDelegate {
     private static let logger = Logger(subsystem: "cn.laogou.dogsc", category: "media-drag")
-    let inspect: (EditorMediaDrag.Item?) -> Void
+    let inspect: (EditorMediaDrag.Item?, Bool) -> Void
     let update: (CGPoint, Bool) -> Bool
     let exit: () -> Void
     let prepare: (CGPoint, Bool) -> (@MainActor ([EditorMediaDrag.Item]) -> Void)?
@@ -148,7 +197,10 @@ struct TimelineMediaDropDelegate: DropDelegate {
     func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: EditorMediaDrag.types) }
     func dropEntered(info: DropInfo) {
         Self.logger.notice("media drag entered timeline")
-        inspect(EditorMediaDrag.previewItem(for: info))
+        // AppKit may copy a provider during lift. The type survives even
+        // if the source provider holding the optional metadata has gone.
+        inspect(EditorMediaDrag.previewItem(for: info),
+                info.hasItemsConforming(to: [EditorMediaDrag.audioType, .audio]))
         _ = update(info.location, info.hasItemsConforming(to: [EditorMediaDrag.recordingType]))
     }
     func dropUpdated(info: DropInfo) -> DropProposal? {
@@ -156,7 +208,7 @@ struct TimelineMediaDropDelegate: DropDelegate {
     }
     func dropExited(info: DropInfo) { exit() }
     func performDrop(info: DropInfo) -> Bool {
-        // Resolve the row before dismissing the temporary empty overlay row.
+        // Resolve the row before dismissing temporary drop lanes.
         let action = prepare(info.location, info.hasItemsConforming(to: [EditorMediaDrag.recordingType]))
         Self.logger.notice("timeline media drop destination=\(action == nil ? "unavailable" : "accepted", privacy: .public)")
         defer { exit(); EditorMediaDrag.endLocalDrag() }

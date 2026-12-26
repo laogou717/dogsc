@@ -278,10 +278,11 @@ extension EditorTimelineView {
 
     /// Keep one sampling window and one cache across stationary and moving
     /// states. Only the positions of its visible clip slices need to animate.
-    func clipAudioWaveformOverlay(width: CGFloat, duration: TimeInterval) -> some View {
+    func clipAudioWaveformOverlay(width: CGFloat, duration: TimeInterval, ripple: PrimaryRipple?) -> some View {
         let visible = clampedTimelineVisibleDocumentRange(width: width)
         let window = EditorTimelineWaveformPresentation.visibleWindow(
-            documentWidth: width, outputDuration: duration, visibleRange: visible
+            documentWidth: width, outputDuration: duration,
+            visibleRange: ripple?.samplingRange(visible, width: width) ?? visible
         )
         let flying = primaryReorderDraft?.segmentIDs ?? Set([draggedPrimarySegmentID].compactMap { $0 })
         let scale = width / max(duration, 0.001)
@@ -299,21 +300,33 @@ extension EditorTimelineView {
             return draft
         }()
         let selected = editorStore.scenePresetPreviewSegmentIDs ?? selectedPrimarySegmentIDs
-        let slots = primaryDisplaySegments.enumerated().compactMap { index, segment -> TimelineWaveformSlot? in
-            guard !flying.contains(segment.id) else { return nil }
+        var fixed: [TimelineWaveformSlot] = [], sliding: [TimelineWaveformSlot] = []
+        for (index, segment) in primaryDisplaySegments.enumerated() {
+            guard index != ripple?.index, !flying.contains(segment.id) else { continue }
             let x = segment.outputStart * scale - window.documentOriginX
             let start = max(x, 0)
             let end = min(x + max(segment.outputDuration * scale, 1), window.width)
-            guard end > start else { return nil }
-            return TimelineWaveformSlot(id: segment.id, x: start, width: max(1, end - start),
-                                        sourceOffset: (reuse?.waveformSourceOffset(at: index) ?? 0) * scale,
-                                        selected: selected.contains(segment.id) || gestureOwnership.primaryEdgeID == segment.id)
+            guard end > start else { continue }
+            let slot = TimelineWaveformSlot(id: segment.id, x: start, width: max(1, end - start),
+                                            sourceOffset: (reuse?.waveformSourceOffset(at: index) ?? 0) * scale,
+                                            selected: selected.contains(segment.id))
+            if ripple?.moves(index) == true { sliding.append(slot) } else { fixed.append(slot) }
         }
-        return clipWaveforms(width: window.width, outputStart: window.outputStart,
-                             outputDuration: window.outputDuration, slots: slots, sourceSegments: reuse?.originalSegments)
-            .offset(x: window.documentOriginX)
-            .frame(width: width, height: waveformContentHeight, alignment: .leading)
-            .accessibilityHidden(true)
+        func wave(_ slots: [TimelineWaveformSlot]) -> some View {
+            clipWaveforms(width: window.width, outputStart: window.outputStart,
+                          outputDuration: window.outputDuration, slots: slots, sourceSegments: reuse?.originalSegments)
+                .offset(x: window.documentOriginX)
+        }
+        // Both masks read the same cached envelope. Only its transform changes
+        // while dragging, never its audio plan or sample positions.
+        return ZStack(alignment: .leading) {
+            wave(fixed)
+            if !sliding.isEmpty {
+                wave(sliding).modifier(PrimaryNeighborTravel(owner: gestureOwnership, scale: scale, moves: true))
+            }
+        }
+        .frame(width: width, height: waveformContentHeight, alignment: .leading)
+        .accessibilityHidden(true)
     }
 
     /// Render one compact waveform for the entire moving block. Its sound
@@ -485,7 +498,8 @@ extension EditorTimelineView {
 
     var primaryDisplaySegments: [ResolvedRecordingSegment] {
         if let primaryReorderDraft { return primaryReorderDraft.segments }
-        // The pressed edge, not the whole composition, moves during trimming.
+        // Ripple is a drawing transform only. Keep the original clock and
+        // hit regions stable until one undoable edit commits on mouse-up.
         return timelineMap?.segments ?? []
     }
 
@@ -517,6 +531,34 @@ extension EditorTimelineView {
     // at mouse-down, then keep that scale fixed for this particular press.
     var primaryInteractionWidth: CGFloat {
         max((timelineScrollView?.documentView as? NativeTimelineDocument)?.mediaWidth ?? timelineContentWidth, 1)
+    }
+
+    /// The monitor has saved the real modifiers for the pointer session.
+    /// Deliver an ordinary primary press on the speed handle so AppKit won't
+    /// consume Control-click for its contextual menu before a drag can start.
+    func primaryRetimeMouseDown(_ event: NSEvent) -> NSEvent {
+        guard event.modifierFlags.contains(.control), !event.modifierFlags.contains(.option),
+              !editorStore.cropPresentation.isActive, !editorStore.monitorMode.focused,
+              !editorStore.trackLocks.tracks.contains(.primary),
+              let document = timelineScrollView?.documentView as? NativeTimelineDocument else { return event }
+        var point = document.convert(event.locationInWindow, from: nil)
+        point.x -= document.mediaInset
+        let top = primaryLaneTop + EditorTimelineClipGeometry.pictureInset
+        let width = document.mediaWidth
+        guard (top..<(top + primaryVideoHeight)).contains(point.y), width > 0,
+              (0...width).contains(point.x), let map = timelineMap, map.outputDuration > 0 else { return event }
+        let duration = map.outputDuration
+        if let grip = primaryOutsideGrip(at: point, laneWidth: width, duration: duration) {
+            guard grip.edge == .right else { return event }
+        } else {
+            guard let segment = map.segment(atOutputTime: point.x / width * duration) else { return event }
+            let frame = primaryFrame(segment, scale: width / duration)
+            guard primaryTrimEdge(at: point.x - frame.minX, segmentWidth: frame.width) == .right else { return event }
+        }
+        return NSEvent.mouseEvent(with: .leftMouseDown, location: event.locationInWindow,
+            modifierFlags: event.modifierFlags.subtracting(.control), timestamp: event.timestamp,
+            windowNumber: event.windowNumber, context: nil, eventNumber: event.eventNumber,
+            clickCount: event.clickCount, pressure: event.pressure) ?? event
     }
 
     func primarySegmentPointerGesture(segment cell: ResolvedRecordingSegment?,
@@ -569,7 +611,7 @@ extension EditorTimelineView {
                         let time = primaryVisualTransferTime
                         interactionMotion.surface?.cancel()
                         endPrimarySegmentDrag()
-                        mediaDropLane = nil
+                        primaryVisualDropLane = nil
                         endTimelineGesture(.primaryMove(segment.id))
                         placePrimaryVisualOnOverlay(segment.id, at: time, target: target, copy: false)
                         return
@@ -713,8 +755,11 @@ extension EditorTimelineView {
     private func previewPrimaryEdge(_ segment: ResolvedRecordingSegment, edge: RecordingSegmentTrimEdge,
                                     time: TimeInterval, scale: CGFloat, seek: TimeInterval) {
         let length = edge == .left ? segment.outputEnd - time : time - segment.outputStart
-        interactionMotion.surface?.resize(id: segment.id, frame: primaryFrame(segment, scale: scale),
-            hue: .primary, leading: edge == .left, edge: time * scale,
+        gestureOwnership.primaryPreview = PrimaryEdgePreview(
+            segment, edge: edge, time: time, retime: primaryRetimeDraft?.proposedRate
+        )
+        interactionMotion.surface?.primaryEdge(id: segment.id, frame: primaryFrame(segment, scale: scale),
+            leading: edge == .left, edge: time * scale,
             length: length, delta: length - segment.outputDuration)
         let pressID = primaryPointerSession?.id
         EditorDragFrameCoalescer.shared.submit {
@@ -1087,17 +1132,14 @@ extension EditorTimelineView {
     private func settlePrimaryTrim(_ press: PrimarySegmentPointerSession, edge: RecordingSegmentTrimEdge) {
         guard let surface = interactionMotion.surface else { return }
         let scale = press.laneWidth / max(press.duration, 0.001)
-        let frame = primaryFrame(press.segment, scale: scale)
-        if let trim = primaryTrimDraft {
-            let x = trim.proposedOutputTime * scale
-            let seam = edge == .left ? max(frame.minX, x) : frame.maxX
-            surface.ripple(from: seam, by: edge == .left ? frame.minX - x : x - frame.maxX, frame: frame)
-        } else if let retime = primaryRetimeDraft {
-            let length = retime.original.sourceDuration / retime.proposedRate
-            surface.ripple(from: frame.maxX, by: length * scale - frame.width, frame: frame)
-        } else {
+        // Right trims and retimes have already arrived. Only a leading
+        // trim needs to restore the row's temporary origin to document zero.
+        guard edge == .left, let trim = primaryTrimDraft else {
             surface.cancel()
+            return
         }
+        surface.recenterPrimary(by: (trim.original.outputStart - trim.proposedOutputTime) * scale,
+                                frame: primaryFrame(press.segment, scale: scale))
     }
 
     func commitPrimaryTrimDraft() {

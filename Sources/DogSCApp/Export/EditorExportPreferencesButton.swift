@@ -85,24 +85,24 @@ private struct ExportPreferenceIndicator: View {
     @AppStorage(EditorExportPreparation.preferenceKey) private var enabled = true
 
     var body: some View {
-        let fraction = enabled ? (preparation.displayedCoverage?.fraction ?? 0) : 0
+        let fraction = enabled ? preparation.displayedFraction : 0
         let ready = enabled && preparation.coverage?.movieReady == true
         // Keep the width stable while background frames arrive. Render the
         // fraction separately so the rest of the toolbar never relays out.
-        let paused = enabled && !ready && (preparation.pause == .resources || preparation.waitingForSpace)
+        let paused = enabled && !ready && (preparation.waitingForResources || preparation.waitingForSpace)
         return HStack(spacing: 6) {
             ZStack {
                 EditorProgressRing(fraction: fraction)
                 if ready { AppLineIcon(kind: .check, size: 12).foregroundStyle(EditorTheme.focus) }
-                else if !enabled { AppLineIcon(kind: .lightningOff, size: 11) }
+                else if !enabled { AppLineIcon(kind: .lightningOff, size: 12.5) }
                 else if paused { AppLineIcon(kind: .pause, size: 11) }
-                else if fraction == 0 { AppLineIcon(kind: .lightning, size: 11) }
+                else if fraction == 0 { AppLineIcon(kind: .lightning, size: 12.5) }
             }
             .frame(width: 18, height: 18)
             .animation(SpringMotion.fade, value: ready)
             .accessibilityHidden(true)
             if !compact {
-                Text(summary)
+                Text(preparation.summary(enabled: enabled))
                     .font(.appUI(size: 12.5, weight: .medium))
                     .monospacedDigit()
                     .lineLimit(1).minimumScaleFactor(0.86)
@@ -116,17 +116,6 @@ private struct ExportPreferenceIndicator: View {
                     in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle())
     }
-
-    private var summary: String {
-        if preparation.exporting { return appLocalized("正在导出") }
-        if !enabled || preparation.unavailable { return appLocalized("导出偏好") }
-        if preparation.waitingForSpace { return appLocalized("空间不足") }
-        if preparation.coverage?.movieReady == true { return appLocalized("成片就绪") }
-        guard let coverage = preparation.coverage else {
-            return appLocalized(preparation.displayedCoverage != nil ? "检查缓存" : "导出偏好")
-        }
-        return String(format: appLocalized("准备 %d%%"), coverage.percent)
-    }
 }
 
 extension PreparedVideoCoverage {
@@ -136,9 +125,29 @@ extension PreparedVideoCoverage {
 }
 
 extension EditorExportPreparation {
+    func summary(enabled: Bool) -> String {
+        if exporting { return appLocalized("正在导出") }
+        if !enabled || defersBeauty || unavailable { return appLocalized("导出偏好") }
+        if waitingForSpace { return appLocalized("空间不足") }
+        if coverage?.movieReady == true { return appLocalized("成片就绪") }
+        if coverage == nil, displayedCoverage != nil { return appLocalized("检查缓存") }
+        if coverage?.percent == 100 {
+            return appLocalized(running && pause == nil && !preparingDuringPlayback ? "合成中" : "画面就绪")
+        }
+        if let coverage, coverage.total > 0, coverage.count + renderingFrames > 0 {
+            let percent = min(99, 100 * (coverage.count + renderingFrames) / coverage.total)
+            return percent > 0 ? String(format: appLocalized("准备 %d%%"), percent) : appLocalized("准备 <1%")
+        }
+        // Merely reopening a project looks for reusable sections, but never
+        // starts a writer. Don't imply that it is stuck at zero.
+        if waitingForResources { return appLocalized("已暂停") }
+        return appLocalized(running && pause == nil ? "准备中" : "导出偏好")
+    }
+
     func status(enabled: Bool) -> String {
         guard enabled else { return appLocalized("已关闭，保留已有缓存") }
         if exporting { return appLocalized("正在导出") }
+        if defersBeauty { return appLocalized("美颜已开启，导出时渲染") }
         if coverage == nil, let displayedCoverage {
             return appLocalized("正在检查缓存…") + " · " + displayedCoverage.displayPercentage
         }
@@ -153,10 +162,19 @@ extension EditorExportPreparation {
             return running && pause == nil && !preparingDuringPlayback
                 ? appLocalized("正在准备成片") : appLocalized("已准备 100% 的画面")
         }
+        if running, pause == nil, let coverage, renderingFrames > 0 {
+            return String(format: appLocalized("渲染中 · %d / %d 帧"),
+                          min(coverage.total, coverage.count + renderingFrames), coverage.total)
+        }
         let progress = coverage.map { String(format: appLocalized("已准备 %@"), $0.displayPercentage) }
         let state: String
         switch pause {
-        case .resources: state = appLocalized("等待系统空闲")
+        case .recording: state = appLocalized("录制结束后继续")
+        case .memory: state = appLocalized("等待释放内存")
+        case .battery: state = appLocalized("接通电源后继续")
+        case .lowPower: state = appLocalized("低电量模式下暂停")
+        case .temperature: state = appLocalized("等待设备降温")
+        case .unknownPower: state = appLocalized("等待电源状态")
         case .preview: state = appLocalized("预览优先")
         case .interaction: state = appLocalized("等待空闲")
         case nil:

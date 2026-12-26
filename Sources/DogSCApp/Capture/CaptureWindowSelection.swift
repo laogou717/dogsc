@@ -17,8 +17,8 @@ struct CaptureWindowInfo: Identifiable, Equatable, Sendable {
 
     @MainActor
     static func available() async throws -> [CaptureWindowInfo] {
-        let content = try await SCShareableContent.excludingDesktopWindows(
-            true,
+        let content = try await ScreenCaptureAccess.content(
+            excludingDesktopWindows: true,
             // Full-screen windows live in separate Spaces. Keep their exact
             // identities in the catalog; CGWindowList still restricts hover
             // and clicks to the frontmost visible window under the pointer.
@@ -74,7 +74,7 @@ final class CaptureWindowSelector {
     var onSelect: ((CaptureWindowInfo, CaptureSelectionToken) -> Void)?
     var onUnlock: ((CaptureSelectionToken) -> Void)?
     var onStart: ((CaptureWindowInfo, CaptureSelectionToken) -> Void)?
-    var onCancel: ((CaptureSelectionToken) -> Void)?
+    var onCancel: ((CaptureSelectionToken, ScreenCaptureAccessIssue?) -> Void)?
 
     private var overlayPanels: [WindowSelectionPanel] = []
     private var pollingTask: Task<Void, Never>?
@@ -308,10 +308,10 @@ final class CaptureWindowSelector {
         }
     }
 
-    private func cancelSelection(token: CaptureSelectionToken) {
+    private func cancelSelection(token: CaptureSelectionToken, issue: ScreenCaptureAccessIssue? = nil) {
         guard activeToken == token else { return }
         closeSelection(animated: true)
-        onCancel?(token)
+        onCancel?(token, issue)
     }
 
     private func refreshAndTrackSelection(token: CaptureSelectionToken) async {
@@ -322,7 +322,18 @@ final class CaptureWindowSelector {
         }
         if windows.isEmpty || refreshCounter % 8 == 0 || pendingSelectionClick != nil {
             let pendingClickAtRefresh = pendingSelectionClick
-            let refreshedWindows = try? await catalogLookup()
+            let refreshedWindows: [CaptureWindowInfo]?
+            do {
+                refreshedWindows = try await catalogLookup()
+            } catch let issue as ScreenCaptureAccessIssue {
+                guard !Task.isCancelled else { return }
+                // Stop polling on a terminal access failure, even when the
+                // selector already displayed a successful first catalog.
+                cancelSelection(token: token, issue: issue)
+                return
+            } catch {
+                refreshedWindows = nil
+            }
             guard activeToken == token, !Task.isCancelled else { return }
             // A successful empty catalog means the window disappeared. A
             // transient ScreenCaptureKit error must not impersonate that state.

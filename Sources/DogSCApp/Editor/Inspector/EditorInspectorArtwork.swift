@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import RecorderCore
 import SwiftUI
 
@@ -7,6 +8,10 @@ import SwiftUI
 // Artwork is decorative: it never takes hits or enters the accessibility tree.
 
 /// Keep footage and effect examples on the same neutral well as the controls.
+private enum InspectorRaster {
+    static let context = CIContext(options: [.cacheIntermediates: false])
+}
+
 struct EditorInspectorStage<Content: View>: View {
     var height: CGFloat = 148
     @ViewBuilder let content: () -> Content
@@ -90,6 +95,7 @@ struct EditorOpeningStage: View {
     }
     private struct Artwork {
         let source: Source
+        let frame: CGImage?
         let screen: NSImage?
         let camera: NSImage?
     }
@@ -110,7 +116,13 @@ struct EditorOpeningStage: View {
         EditorInspectorStage(height: height) {
             TimelineView(.animation(minimumInterval: 1.0 / 60, paused: startDate == nil)) { timeline in
                 let elapsed = startDate.map { timeline.date.timeIntervalSince($0) } ?? .infinity
-                scene(time: elapsed / playScale)
+                if sequence.isEnabled, sequence.preset.isEditorial, let source = artwork?.frame {
+                    // Keep a representative still after the one-shot preview.
+                    let time = startDate == nil ? sequence.duration * 0.18 : elapsed / playScale
+                    editorialFrame(source, time: time)
+                } else {
+                    scene(time: elapsed / playScale)
+                }
             }
         }
         .saturation(sequence.isEnabled ? 1 : 0.35)
@@ -147,7 +159,7 @@ struct EditorOpeningStage: View {
                     maximumSize: CGSize(width: 128, height: 110))
             }
             guard !Task.isCancelled else { return }
-            artwork = Artwork(source: source, screen: image(screen), camera: image(camera))
+            artwork = Artwork(source: source, frame: screen, screen: image(screen), camera: image(camera))
         }
         .task(id: preview) { [preview] in
             startDate = nil
@@ -161,6 +173,16 @@ struct EditorOpeningStage: View {
         }
     }
 
+
+    private func editorialFrame(_ frame: CGImage, time: Double) -> some View {
+        let source = CIImage(cgImage: frame)
+        let focus = mediaSession.mediaPlan?.pointer.openingFocus() ?? .init(x: 0.5, y: 0.5)
+        let opening = FrameOpening(sequence: sequence, time: time, focus: focus)
+        let result = opening.map { SharedFrameRenderer.renderOpening(source, $0, extent: source.extent) } ?? source
+        let preview = InspectorRaster.context.createCGImage(result, from: source.extent) ?? frame
+        return Image(decorative: preview, scale: 1).resizable().scaledToFit()
+    }
+
     private func scene(time: Double) -> some View {
         let screenImage = artwork?.screen
         let included = elements.filter { sequence.includedElements.contains($0) }
@@ -172,7 +194,7 @@ struct EditorOpeningStage: View {
         func progress(_ element: OpeningSequenceElement) -> Double {
             guard sequence.isEnabled, let slot = included.firstIndex(of: element) else { return 1 }
             let start = Double(slot) * stagger
-            return ElementMotionPreview.progress((time - start) / elementDuration, curve: sequence.motionCurve)
+            return sequence.preset.progress((time - start) / elementDuration, curve: sequence.motionCurve)
         }
         return GeometryReader { proxy in
             let size = proxy.size
@@ -180,7 +202,7 @@ struct EditorOpeningStage: View {
             ZStack {
                 EditorStageScreen(image: screenImage)
                     .frame(width: screenSize.width, height: screenSize.height)
-                    .modifier(OpeningEntrance(progress: progress(.screen), preset: sequence.preset, side: -1))
+                    .modifier(OpeningEntrance(progress: progress(.screen), preset: sequence.preset, side: -1, isScreen: true))
                     .position(x: size.width / 2, y: size.height * 0.54)
 
                 if elements.contains(.stickers) {
@@ -231,10 +253,29 @@ private struct OpeningEntrance: ViewModifier {
     let progress: Double
     let preset: OpeningSequencePreset
     let side: CGFloat
+    var isScreen = false
 
     func body(content: Content) -> some View {
         let remaining = 1 - progress
+        let turn = remaining * (1 + 1.7 * progress)
         switch preset {
+        case .spotlight, .triptych, .headline:
+            content
+        case .rise3D, .orbit3D, .focusIn:
+            if !isScreen {
+                content.scaleEffect(1 - 0.12 * remaining)
+                    .offset(y: 12 * remaining).opacity(min(1, progress * 1.6))
+            } else if preset == .focusIn {
+                content.scaleEffect(1 + 0.14 * remaining).blur(radius: 4 * remaining * remaining)
+            } else {
+                let up = preset == .rise3D
+                content
+                    .rotation3DEffect(.degrees((up ? 21 : -29) * turn),
+                                      axis: (x: up ? 1 : 0.24, y: up ? -0.28 : 1, z: 0), perspective: 0.75)
+                    .scaleEffect(1 - 0.19 * turn)
+                    .offset(x: up ? 0 : -260 * remaining, y: up ? 155 * remaining : 0)
+                    .opacity(min(1, progress * 5))
+            }
         case .converge:
             content
                 .scaleEffect(0.78 + 0.22 * progress)
@@ -340,63 +381,76 @@ struct EditorZoomStage: View {
 
 // MARK: - Screen 3D
 
-/// What the 屏幕 3D track does, shown once: the screen window swings through
-/// a slow pendulum of perspective tilt and drift, like a card being looked
-/// at from slightly different seats.
+/// Render the actual 3D transition on the paused picture. Only the small
+/// illustration is animated, and only for one pass while hovered.
 struct EditorScreenMotionStage: View {
     let screenImage: NSImage?
-    var height: CGFloat = 170
+    let canvas: CanvasStyle
+    let motion: MotionStyle
+    let style: ScreenMotionCreationStyle?
     @Environment(\.editorIsActive) private var isEditorActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var startDate = Date()
-
+    @State private var startDate: Date?
     @State private var hovered = false
 
-    /// Illustrations play while the pointer rests on them, never on their own.
-    private var animates: Bool { isEditorActive && !reduceMotion && hovered }
-    private static let cycle: Double = 4.8
+    private var shot: ScreenMotionClip {
+        let lead = style?.leadInDuration ?? motion.defaultZoomTransitionDuration
+        let timing = TransitionTiming(startTime: 0, duration: lead + 0.62, leadInDuration: lead,
+            easing: style?.easing ?? motion.defaultZoomEasing,
+            returnDuration: style?.returnDuration ?? motion.defaultZoomTransitionDuration)
+        return MotionInspectorLogic.screenClip(timing: timing, style: style, canvas: canvas)
+    }
 
     var body: some View {
-        EditorInspectorStage(height: height) {
-            GeometryReader { proxy in
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animates)) { timeline in
-                    let elapsed = animates ? timeline.date.timeIntervalSince(startDate) : 0
-                    scene(phase: (elapsed / Self.cycle).truncatingRemainder(dividingBy: 1), in: proxy.size)
+        let clip = shot
+        let duration = clip.timing.effectEndTime
+        let animates = hovered && isEditorActive && !reduceMotion
+        return EditorInspectorStage(height: 170) {
+            if let image = screenImage?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                let source = CIImage(cgImage: image)
+                let project = example(clip)
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: startDate == nil)) { tick in
+                    let restingTime = reduceMotion ? clip.timing.duration - 0.1 : duration
+                    let time = startDate.map { max(0, tick.date.timeIntervalSince($0)) } ?? restingTime
+                    frame(source, project: project, time: time)
                 }
+            } else {
+                let target = clip.target
+                EditorStageScreen(image: nil).frame(width: 165, height: 94)
+                    .rotation3DEffect(.degrees(target.rotationX), axis: (x: 1, y: 0, z: 0))
+                    .rotation3DEffect(.degrees(target.rotationY), axis: (x: 0, y: 1, z: 0))
+                    .rotationEffect(.degrees(target.rotationZ))
             }
         }
-        .contentShape(Rectangle())
-        .onHover { inside in
-            hovered = inside
-            if inside { startDate = Date() }
+        .background(Color.clear.contentShape(Rectangle()))
+        .onHover { hovered = $0 }
+        .task(id: animates) {
+            startDate = animates ? Date() : nil
+            guard animates else { return }
+            do {
+                try await Task.sleep(for: .seconds(duration))
+                startDate = nil
+            } catch { return }
         }
     }
 
-    @ViewBuilder
-    private func scene(phase: Double, in stage: CGSize) -> some View {
-        let wobble = sin(phase * 2 * .pi)
-        let settle = cos(phase * 2 * .pi)
-        let screen = editorStageScreenSize(
-            in: stage, image: screenImage, widthFraction: 0.6, heightLimit: 0.68
-        )
-        EditorStageScreen(image: screenImage)
-            .frame(width: screen.width, height: screen.height)
-            .rotation3DEffect(
-                .degrees(wobble * 5),
-                axis: (x: 1, y: 0, z: 0),
-                anchor: .center,
-                perspective: 0.55
-            )
-            .rotation3DEffect(
-                .degrees(wobble * 10),
-                axis: (x: 0, y: 1, z: 0),
-                anchor: .center,
-                perspective: 0.55
-            )
-            .offset(x: wobble * 16)
-            .shadow(color: .black.opacity(0.30), radius: 12, x: -wobble * 10, y: 8)
-            .scaleEffect(1 + 0.04 * settle)
-            .position(x: stage.width / 2, y: stage.height / 2)
+    private func example(_ clip: ScreenMotionClip) -> RecorderProject {
+        var project = RecorderProject(canvas: CanvasStyle(padding: 175, contentScale: canvas.contentScale,
+            contentPosition: canvas.contentPosition, cornerRadius: 38), motion: motion)
+        project.timeline.screenMotionClips = [clip]
+        return project
+    }
+
+    private func frame(_ source: CIImage, project: RecorderProject, time: Double) -> some View {
+        let scene = FrameSceneEvaluator.scene(project: project, time: time,
+            canvasSize: .init(width: 600, height: 340), sourceAspectRatio: source.extent.width / source.extent.height)
+        let image = SharedFrameRenderer.render(scene: scene, resources: .init(screen: source),
+            over: CIImage(color: .clear).cropped(to: CGRect(x: 0, y: 0, width: 600, height: 340)))
+        return Group {
+            if let output = InspectorRaster.context.createCGImage(image, from: image.extent) {
+                Image(decorative: output, scale: 2).resizable().scaledToFit()
+            }
+        }
     }
 }
 
@@ -468,5 +522,51 @@ struct EditorSegmentMap: View {
         }
         .frame(height: 14)
         .accessibilityHidden(true)
+    }
+}
+
+/// Small, fixed posters keep the chooser calm while the stage above it moves.
+struct EditorOpeningChoice: View {
+    let preset: OpeningSequencePreset
+    let selected: Bool
+    let select: () -> Void
+
+    var body: some View {
+        Button(action: select) {
+            VStack(spacing: 5) {
+                ZStack {
+                    LinearGradient(colors: [Color(red: 0.04, green: 0.1, blue: 0.26),
+                                            Color(red: 0.12, green: 0.44, blue: 0.96)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    if preset == .headline {
+                        Text("Aa").font(.appUI(size: 24, weight: .bold)).foregroundStyle(.white)
+                            .overlay(alignment: .bottom) { Capsule().fill(.cyan).frame(height: 2).offset(y: 2) }
+                    } else if preset == .triptych {
+                        HStack(spacing: 2) {
+                            ForEach(0..<3) { index in
+                                LinearGradient(colors: [.white.opacity(0.85), .cyan.opacity(0.26), .clear],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing)
+                                    .offset(y: [9.0, 0.0, -8.0][index])
+                            }
+                        }
+                        .rotationEffect(.degrees(-12)).scaleEffect(1.22)
+                    } else {
+                        Circle().fill(.cyan).frame(width: 32, height: 32).blur(radius: 10)
+                        Circle().strokeBorder(.white.opacity(0.7), lineWidth: 1).frame(width: 33, height: 33)
+                        Image(systemName: "cursorarrow").font(.system(size: 16)).foregroundStyle(.white)
+                    }
+                }
+                .frame(height: 46).clipShape(RoundedRectangle(cornerRadius: 7))
+                Text(appLocalized(preset.rawValue)).font(EditorTypography.helper)
+                    .foregroundStyle(selected ? EditorTheme.focus : EditorTheme.primaryText)
+            }
+            .padding(4)
+            .background(selected ? EditorTheme.focus.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 10))
+            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? EditorTheme.focus : .clear, lineWidth: 1.5) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(appLocalized(preset.rawValue))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

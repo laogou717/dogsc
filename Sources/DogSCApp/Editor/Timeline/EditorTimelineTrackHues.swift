@@ -4,7 +4,7 @@ import SwiftUI
 /// Lane identity is conveyed by its glyph, content and label. The same
 /// blue always identifies the active edit, even across different lanes.
 enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
-    case primary, title, subtitle, overlay, picture, animation, zoom, motion3D, cameraMotion, region, audio, soundEffect
+    case primary, title, subtitle, overlay, picture, animation, zoom, motion3D, cameraMotion, screenEffect, region, audio, soundEffect
 
     var glyph: TimelineGlyph.Kind {
         switch self {
@@ -17,6 +17,7 @@ enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
         case .zoom: .zoom
         case .motion3D: .cube
         case .cameraMotion: .video
+        case .screenEffect: .lens
         case .region: .focus
         case .audio: .music
         case .soundEffect: .wave
@@ -39,7 +40,7 @@ enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
         case .title: Tone.title
         case .subtitle: Tone.caption
         case .primary, .overlay, .picture: Tone.picture
-        case .animation, .zoom, .motion3D, .cameraMotion, .region: Tone.effect
+        case .animation, .zoom, .motion3D, .cameraMotion, .screenEffect, .region: Tone.effect
         case .audio, .soundEffect: Tone.audio
         }
     }
@@ -54,6 +55,7 @@ enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
         case .video: .overlay
         case .sticker: .picture
         case .animation: .animation
+        case .screenEffect: .screenEffect
         case .mosaic: .region
         case .audio: isEffect ? .soundEffect : .audio
         }
@@ -64,7 +66,7 @@ enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
         case .subtitles: .subtitle
         case .titles: .title
         case .layers: .overlay
-        case .effects: .region
+        case .effects: lane == .screenEffects ? .screenEffect : .region
         case .audio: .audio
         }
     }

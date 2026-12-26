@@ -145,6 +145,13 @@ struct TimestampedWaveformAccumulator: Equatable, Sendable {
         return min(max(Int(ceil(rawFrame - tolerance)), 0), frameCount)
     }
 
+    // Close-miked speech and soft USB input can sit below the noise gate
+    // used for programme sound. The live and saved voiceover share one
+    // fixed, perceptual display scale. This never affects the audio gain.
+    static func narrationAmplitude(_ peak: Double) -> Double {
+        min(1, sqrt(max(0, peak)) * 1.35)
+    }
+
     var normalizedSamples: [Double] {
         peaks.map { rawPeak in
             let noiseFloor = 0.012
@@ -175,7 +182,7 @@ enum MediaAnalyzer {
 
     /// Keep the peaks and their clock together. A video's audio track may
     /// cover only part of the enclosing asset.
-    static func waveformWithRange(_ url: URL?, sampleCount: Int) async throws
+    static func waveformWithRange(_ url: URL?, sampleCount: Int, narration: Bool = false) async throws
         -> (samples: [Double], range: MediaTimeRange) {
         let count = max(sampleCount, 1)
         guard let url, FileManager.default.fileExists(atPath: url.path) else {
@@ -201,14 +208,14 @@ enum MediaAnalyzer {
         let source = WaveformSource(asset: asset, track: track)
         let samples = try await MediaWaveformWork().run { cancellation in
             try readWaveform(asset: source.asset, track: source.track, timeRange: trackTimeRange,
-                             sampleRate: sampleRate, channels: channels, count: count,
+                             sampleRate: sampleRate, channels: channels, count: count, narration: narration,
                              cancellation: cancellation)
         }
         return (samples, trackTimeRange)
     }
 
     private static func readWaveform(asset: AVAsset, track: AVAssetTrack, timeRange: MediaTimeRange,
-                                     sampleRate: Double, channels: Int, count: Int,
+                                     sampleRate: Double, channels: Int, count: Int, narration: Bool,
                                      cancellation: ExportCancellationLatch) throws -> [Double] {
         if cancellation.isRequested { throw CancellationError() }
         let reader = try AVAssetReader(asset: asset)
@@ -274,7 +281,7 @@ enum MediaAnalyzer {
             throw MediaAnalysisError.readerFailed(reader.error?.localizedDescription ?? "未知错误")
         }
         if cancellation.isRequested { throw CancellationError() }
-        return accumulator.normalizedSamples
+        return narration ? accumulator.peaks.map(TimestampedWaveformAccumulator.narrationAmplitude) : accumulator.normalizedSamples
     }
 
     private static func timeRange(for track: AVAssetTrack?) async -> MediaTimeRange? {

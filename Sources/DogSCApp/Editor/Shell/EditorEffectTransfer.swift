@@ -7,6 +7,7 @@ private enum EditorClipPayload: Codable {
     case zoom(ZoomAnimationClip)
     case screen(ScreenMotionClip)
     case camera(CameraMotionClip)
+    case screenEffect(ScreenEffectClip)
     case mosaic(MosaicClip)
     case sticker(StickerClip)
     case animation(AnimationClip)
@@ -20,6 +21,7 @@ private enum EditorClipPayload: Codable {
         case let .zoom(clip): clip.duration
         case let .screen(clip): clip.timing.duration
         case let .camera(clip): clip.timing.duration
+        case let .screenEffect(clip): clip.timing.duration
         case let .mosaic(clip): clip.timing.duration
         case let .sticker(clip): clip.timing.duration
         case let .animation(clip): clip.timing.duration
@@ -32,7 +34,7 @@ private enum EditorClipPayload: Codable {
     func supportsAttributes(_ selection: EditorSelection?) -> Bool {
         switch (self, selection) {
         case (.zoom, .zoom), (.screen, .screenMotion), (.camera, .cameraMotion),
-             (.mosaic, .mosaic), (.sticker, .sticker), (.animation, .animation), (.audio, .audioClip): true
+             (.screenEffect, .screenEffect), (.mosaic, .mosaic), (.sticker, .sticker), (.animation, .animation), (.audio, .audioClip): true
         default: false
         }
     }
@@ -101,7 +103,7 @@ final class EditorClipClipboard {
 
     static func isClip(_ selection: EditorSelection?) -> Bool {
         switch selection {
-        case .primarySegment, .zoom, .screenMotion, .cameraMotion, .mosaic, .sticker, .animation, .audioClip, .subtitle, .videoClip: true
+        case .primarySegment, .zoom, .screenMotion, .cameraMotion, .screenEffect, .mosaic, .sticker, .animation, .audioClip, .subtitle, .videoClip: true
         default: false
         }
     }
@@ -153,6 +155,9 @@ final class EditorClipClipboard {
         }
         for clip in timeline.cameraMotionClips where selections.contains(.cameraMotion(clip.id)) {
             items.append(.init(start: clip.timing.startTime, payload: .camera(clip)))
+        }
+        for clip in timeline.screenEffectClips where selections.contains(.screenEffect(clip.id)) {
+            items.append(.init(start: clip.timing.startTime, payload: .screenEffect(clip)))
         }
         for clip in timeline.mosaicClips where selections.contains(.mosaic(clip.id)) {
             items.append(.init(start: clip.timing.startTime, payload: .mosaic(clip)))
@@ -243,6 +248,9 @@ final class EditorClipClipboard {
             copy.groupID = target.groupID
             preservePlacement(of: target.timing, in: &copy.timing)
             timeline.cameraMotionClips[index] = copy
+        case let (.screenEffect(source), .screenEffect(id)):
+            guard let index = timeline.screenEffectClips.firstIndex(where: { $0.id == id }) else { return }
+            timeline.screenEffectClips[index].lens = source.lens
         case let (.mosaic(source), .mosaic(id)):
             guard let index = timeline.mosaicClips.firstIndex(where: { $0.id == id }) else { return }
             var copy = source
@@ -435,6 +443,11 @@ final class EditorClipClipboard {
             clip.timing.startTime = time
             timeline.cameraMotionClips.append(clip)
             return .cameraMotion(id)
+        case var .screenEffect(clip):
+            clip.id = id
+            clip.timing.startTime = time
+            timeline.screenEffectClips.append(clip)
+            return .screenEffect(id)
         case var .mosaic(clip):
             clip.id = id
             clip.timing.startTime = time
@@ -495,6 +508,8 @@ final class EditorClipClipboard {
             intervals = timeline.screenMotionClips.map { ($0.timing.startTime, $0.timing.endTime) }; exclusive = true
         case .camera:
             intervals = timeline.cameraMotionClips.map { ($0.timing.startTime, $0.timing.endTime) }; exclusive = true
+        case .screenEffect:
+            intervals = timeline.screenEffectClips.map { ($0.timing.startTime, $0.timing.endTime) }; exclusive = false
         case .mosaic:
             intervals = timeline.mosaicClips.map { ($0.timing.startTime, $0.timing.endTime) }; exclusive = false
         case .sticker:
@@ -747,7 +762,7 @@ extension EditorTimelineView {
             case .zoom, .zoomTrack: motion.insert(.zoom)
             case .screenMotion, .screenMotionTrack: motion.insert(.screenMotion)
             case .cameraMotion: motion.insert(.cameraMotion)
-            case .mosaic: lanes.insert(.effects)
+            case .screenEffect, .mosaic: lanes.insert(.effects)
             case let .sticker(id): stickers.insert(id)
             case .animation, .videoClip: lanes.insert(.layers)
             case .audioClip: lanes.insert(.audio)

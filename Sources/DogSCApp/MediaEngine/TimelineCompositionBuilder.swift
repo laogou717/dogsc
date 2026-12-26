@@ -40,6 +40,8 @@ struct TimelineCompositionBundle {
     let cameraVideoTrack: AVMutableCompositionTrack?
     /// EDT-054: music and sound effects mixed into the primary composition.
     var externalAudio: [TimelineExternalAudioTrack] = []
+    var interactionSource: InteractionSoundTrack?
+    var interactionTracks: [InteractionSoundTrack.Input] = []
     var recordingSources: [UUID: TimelineRecordingSourceTracks] = [:]
     var insertedSources: [String: LoadedTimelineTrack] = [:]
 
@@ -48,13 +50,13 @@ struct TimelineCompositionBundle {
     }
 
     var speechAudioTracks: [AVMutableCompositionTrack] {
-        recordingAudioTracks + externalAudio.filter { $0.clip.videoOrigin?.isRecordingSound == true }.map(\.track)
+        recordingAudioTracks + externalAudio.filter { $0.clip.kind == .voiceover || $0.clip.videoOrigin?.isRecordingSound == true }.map(\.track)
     }
 
     /// The reader must receive every mix input. Audio-mix parameters alone
     /// cannot include music, motion sounds or imported video audio in its output.
     var mixedAudioTracks: [AVMutableCompositionTrack] {
-        recordingAudioTracks + externalAudio.map(\.track)
+        recordingAudioTracks + externalAudio.map(\.track) + interactionTracks.map(\.track)
     }
 
     /// Main-track inserts use the same per-segment volume/undo data as a
@@ -158,7 +160,8 @@ struct TimelineCompositionBundle {
             systemVolume: baseSysVolume * masterGain,
             primarySegmentRanges: ranges,
             externalAudio: externalAudioWithSegmentVolumes(overrides, externalClips: externalClips, speech: speech)
-                .filter { includeExternalAudio || $0.clip.videoOrigin?.isRecordingSound == true },
+                .filter { includeExternalAudio || $0.clip.kind == .voiceover || $0.clip.videoOrigin?.isRecordingSound == true },
+            interactions: includeExternalAudio ? interactionTracks.map { ($0.track, Float($0.channel.volume(in: audio.soundMix))) } : [],
             microphoneTrack: microphoneAudioTrack,
             microphoneVolume: baseMicVolume * masterGain,
             requiresTimePitchProcessing: requiresAudioTimePitchProcessing,
@@ -204,6 +207,7 @@ enum TimelineCompositionBuilder {
         speech: [OverlayTiming] = [],
         insertedVideo: [String: LoadedTimelineTrack] = [:],
         externalAudioTracks: [String: LoadedTimelineTrack] = [:],
+        interactionSound: InteractionSoundTrack? = nil,
         includeCameraComposition: Bool = true
     ) throws -> TimelineCompositionBundle {
         guard plan.outputDuration.isFinite, plan.outputDuration > 0, !plan.primary.slices.isEmpty else {
@@ -237,6 +241,8 @@ enum TimelineCompositionBuilder {
             systemAudioTrack: systemAudioTrack, microphoneAudioTrack: microphoneTrack,
             cameraComposition: camera?.composition, cameraVideoTrack: camera?.track)
         bundle.externalAudio = externalAudio
+        bundle.interactionSource = interactionSound
+        bundle.interactionTracks = try interactionSound?.insert(into: primaryComposition) ?? []
         bundle.recordingSources = sources
         bundle.insertedSources = insertedVideo
         return bundle
@@ -340,6 +346,7 @@ enum TimelineCompositionBuilder {
         systemVolume: Float,
         primarySegmentRanges: [TimelineSegmentAudioMixRange] = [],
         externalAudio: [TimelineExternalAudioTrack] = [],
+        interactions: [(track: AVCompositionTrack, volume: Float)] = [],
         microphoneTrack: AVCompositionTrack?,
         microphoneVolume: Float,
         requiresTimePitchProcessing: Bool = false,
@@ -349,6 +356,11 @@ enum TimelineCompositionBuilder {
         // AVAudioMix accepts one parameter object per physical track. Write
         // each clip's independent envelope in chronological order on shared tracks.
         var parameters: [AVAudioMixInputParameters] = []
+        for (interactionTrack, interactionVolume) in interactions {
+            let input = AVMutableAudioMixInputParameters(track: interactionTrack)
+            input.setVolume(interactionVolume * masterGain, at: .zero)
+            parameters.append(input)
+        }
         var groups = Dictionary(grouping: externalAudio, by: { $0.track.trackID })
         for item in externalAudio {
             guard let clips = groups.removeValue(forKey: item.track.trackID) else { continue }
@@ -551,21 +563,29 @@ extension TimelineMediaSlice {
 
 struct TimelinePreparedSourceTracks {
     let recordings: [UUID: TimelineRecordingSourceTracks]
+    // The same sources survive trims. Check once off the UI thread, so the
+    // inspector can distinguish a cut from a recording without any markers.
+    let recordedKeyboardActivity: Bool
     var inserted: [String: LoadedTimelineTrack] = [:]
     var externalAudio: [String: LoadedTimelineTrack] = [:]
+    var interactionSound: InteractionSoundTrack?
 }
 
 let performanceLog = Logger(subsystem: "cn.laogou.dogsc", category: "performance")
 
 enum TimelinePreviewCompositionLoader {
-    static func rebuild(request: EditorMediaRequest, reusing previous: EditorPreparedMediaPayload) throws -> EditorPreparedMediaPayload? {
-        let tracks = previous.sourceTracks
+    static func rebuild(request: EditorMediaRequest, reusing previous: EditorPreparedMediaPayload,
+                        isolation: isolated (any Actor)? = #isolation) async throws -> EditorPreparedMediaPayload? {
+        var tracks = previous.sourceTracks
         let referenced = referencedSourceIDs(request.sourceSequence)
         guard referenced.isSubset(of: Set(tracks.recordings.keys)) else { return nil }
         let plan = try mediaPlan(request: request, recordings: tracks.recordings)
         guard Set(plan.primary.slices.compactMap { $0.media?.path }).isSubset(of: Set(tracks.inserted.keys)) else { return nil }
         let neededAudioClips = request.audioClips + TimelineCompositionBuilder.insertedAudioClips(plan.primary)
         guard Set(neededAudioClips.map(\.sourcePath)).isSubset(of: Set(tracks.externalAudio.keys)) else { return nil }
+        tracks.interactionSound = try await InteractionSoundTrack.prepare(request.interactionSound,
+            plan: plan, reusing: tracks.interactionSound)
+        try Task.checkCancellation()
         return try payload(request: request, plan: plan, tracks: tracks)
     }
 
@@ -604,14 +624,19 @@ enum TimelinePreviewCompositionLoader {
         let neededAudioClips = request.audioClips + TimelineCompositionBuilder.insertedAudioClips(plan.primary)
         async let insertedTask = TimelineCompositionBuilder.loadInsertedVideo(for: plan.primary)
         async let externalAudioTask = TimelineCompositionBuilder.loadExternalAudio(for: neededAudioClips)
+        let interaction = try await InteractionSoundTrack.prepare(request.interactionSound, plan: plan)
         let (inserted, externalAudio) = await (insertedTask, externalAudioTask)
         return try payload(
             request: request,
             plan: plan,
             tracks: TimelinePreparedSourceTracks(
                 recordings: recordings,
+                recordedKeyboardActivity: recordings.values.contains { tracks in
+                    tracks.pointerEvents.contains { $0.keyboardActivity != nil }
+                },
                 inserted: inserted,
-                externalAudio: externalAudio
+                externalAudio: externalAudio,
+                interactionSound: interaction
             )
         )
     }
@@ -662,7 +687,8 @@ enum TimelinePreviewCompositionLoader {
             audioClips: request.audioClips,
             speech: request.speech,
             insertedVideo: tracks.inserted,
-            externalAudioTracks: tracks.externalAudio
+            externalAudioTracks: tracks.externalAudio,
+            interactionSound: tracks.interactionSound
         )
         let inventories = tracks.recordings.mapValues {
             EditorMediaInventories(source: inventory(video: $0.screen, audio: $0.systemAudio),
@@ -841,7 +867,7 @@ struct TimelineExternalAudioTrack {
             input.setVolumeRamp(fromStartVolume: 0, toEndVolume: volume,
                                 timeRange: CMTimeRange(start: t(start), duration: t(fadeIn)))
         }
-        if clip.ducksUnderSpeech {
+        if clip.ducksUnderSpeech, clip.kind != .voiceover {
             // Merge speech ranges inside the clip, then dip to 30% with short ramps.
             let ramp = 0.25, ducked = volume * 0.3
             var spans: [(Double, Double)] = []

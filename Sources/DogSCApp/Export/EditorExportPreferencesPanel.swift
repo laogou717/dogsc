@@ -1,15 +1,14 @@
 import RecorderCore
 import SwiftUI
 
-/// Both export entry points show the same four controls. The popover edits a
-/// draft and the full sheet edits the project, so keep their bindings separate.
+/// Compact rows for the export preferences popover. Both layouts keep
+/// existing projects’ high frame rates selectable.
 struct ExportVideoChoices: View {
     @Binding var resolution: CanvasResolution
     @Binding var rate: OutputFrameRate
     @Binding var codec: ExportVideoCodec
     @Binding var quality: ExportQuality
     let savedRate: OutputFrameRate
-    let compact: Bool
 
     /// Preserve the original rate in a draft. Only show legacy choices for
     /// documents already using them, never add them to a new project.
@@ -19,13 +18,13 @@ struct ExportVideoChoices: View {
     }
 
     var body: some View {
-        VStack(spacing: compact ? 10 : 14) {
+        VStack(spacing: 10) {
             row("分辨率", CanvasResolution.allCases, $resolution) {
                 $0 == .source ? "原始" : $0.rawValue
             }
-            row("帧率", Self.rates(including: savedRate), $rate, narrow: true) { "\($0.rawValue) fps" }
+            row("帧率", Self.rates(including: savedRate), $rate) { "\($0.rawValue) fps" }
                 .help(appLocalized(rate == .fps30 ? "更小" : "更流畅"))
-            row("编码", ExportVideoCodec.allCases, $codec, narrow: true) { $0.displayName }
+            row("编码", ExportVideoCodec.allCases, $codec) { $0.displayName }
                 .help(appLocalized(codec == .hevc ? "更省空间" : "兼容好"))
             row("画质", ExportQuality.allCases, $quality) { $0.displayName }
                 .help(appLocalized(quality.detail))
@@ -33,17 +32,16 @@ struct ExportVideoChoices: View {
     }
 
     private func row<Value: Hashable>(_ title: String, _ options: [Value], _ value: Binding<Value>,
-                                      narrow: Bool = false, _ label: @escaping (Value) -> String) -> some View {
+                                      _ label: @escaping (Value) -> String) -> some View {
         let english = AppLocalization.shared.locale.language.languageCode?.identifier == "en"
-        return HStack(spacing: compact ? 5 : 10) {
+        return HStack(spacing: 5) {
             Text(appLocalized(title))
-                .font(.appUI(size: compact ? 12.5 : 13, weight: .medium))
+                .font(.appUI(size: 12.5, weight: .medium))
                 .foregroundStyle(EditorTheme.primaryText)
                 .frame(width: english ? 74 : 48, alignment: .leading)
             Spacer(minLength: 0)
             AppSegmentedChoice(options: options, selection: value, label: label,
                                optionMinWidth: nil, fillsWidth: true, compact: true)
-                .frame(maxWidth: compact || !narrow || options.count > 2 ? .infinity : 201)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(appLocalized(title))
         }
@@ -69,7 +67,7 @@ struct EditorExportPreferencesPanel: View {
             divider
             ExportVideoChoices(resolution: $draft.settings.resolution, rate: $draft.settings.frameRate,
                                codec: $draft.codec, quality: $draft.settings.quality,
-                               savedRate: draft.original.frameRate, compact: true)
+                               savedRate: draft.original.frameRate)
             .padding(.vertical, 15)
             divider
             actions.padding(.top, 13)
@@ -165,14 +163,14 @@ private struct ExportPreferenceProgress: View {
     private var preparation: EditorExportPreparation { context.exporter.preparation }
 
     private var query: Query? {
-        guard enabled, draft.original != draft.settings,
+        guard enabled, !preparation.defersBeauty, draft.original != draft.settings,
               media.prepared?.request.packageURL == context.projectIdentity.packageURL else { return nil }
         return Query(settings: draft.settings, revision: store.exportRevision, media: media.lifecycle,
                      timing: media.cameraTimingRevision, package: context.projectIdentity.packageURL)
     }
 
     private func description(for query: Query?) -> String {
-        guard enabled else { return preparation.status(enabled: false) }
+        guard enabled, !preparation.defersBeauty else { return preparation.status(enabled: enabled) }
         if let prepared = media.prepared, prepared.outputDuration < 10 {
             return appLocalized("不足 10 秒，按常规导出")
         }
@@ -189,7 +187,8 @@ private struct ExportPreferenceProgress: View {
         let coverage = lookup == nil ? preparation.displayedCoverage : (preview?.query == lookup ? preview?.result : nil)
         let status = description(for: lookup)
         VStack(alignment: .leading, spacing: 10) {
-            ExportPreferenceFilmstrip(media: media, playback: playback, coverage: enabled ? coverage : nil)
+            ExportPreferenceFilmstrip(media: media, playback: playback, coverage: enabled ? coverage : nil,
+                                      rendering: enabled && lookup == nil ? preparation.renderingRange : nil)
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(appLocalized("后台预渲染"))
@@ -198,8 +197,7 @@ private struct ExportPreferenceProgress: View {
                         .font(.appUI(size: 11.5)).monospacedDigit()
                         .foregroundStyle(EditorTheme.secondaryText)
                         .lineLimit(1).minimumScaleFactor(0.85)
-                        .contentTransition(.opacity)
-                        .animation(SpringMotion.fade, value: status)
+                        .contentTransition(.identity)
                         .accessibilityIdentifier("editor.export.preferences.status")
                 }
                 Spacer(minLength: 0)
@@ -232,6 +230,7 @@ private struct ExportPreferenceFilmstrip: View {
     let media: EditorMediaSession
     let playback: EditorPlaybackController
     let coverage: PreparedVideoCoverage?
+    let rendering: Range<Int>?
     @State private var frames: [Int: CGImage] = [:]
     private static let tiles = 6
     private struct Sampling: Equatable {
@@ -262,12 +261,25 @@ private struct ExportPreferenceFilmstrip: View {
                 var shade = Path(bounds)
                 if let coverage, coverage.total > 0 {
                     let scale = size.width / CGFloat(coverage.total)
+                    func boundsOf(_ span: Range<Int>) -> CGRect {
+                        CGRect(x: CGFloat(span.lowerBound) * scale, y: 0,
+                               width: CGFloat(span.count) * scale, height: size.height)
+                    }
+                    func bar(_ rect: CGRect) -> Path {
+                        Path(CGRect(x: rect.minX, y: rect.maxY - 3, width: rect.width, height: 3))
+                    }
                     for span in coverage.ranges {
-                        let rect = CGRect(x: CGFloat(span.lowerBound) * scale, y: 0,
-                                          width: CGFloat(span.count) * scale, height: size.height)
+                        let rect = boundsOf(span)
                         shade.addRect(rect)
-                        graphics.fill(Path(CGRect(x: rect.minX, y: size.height - 3, width: rect.width, height: 3)),
-                                      with: .color(EditorTheme.accent))
+                        graphics.fill(bar(rect), with: .color(EditorTheme.accent))
+                    }
+                    // Uncommitted frames are visible, but never in the saved
+                    // ranges used by cache lookup, resume or delivery.
+                    if let rendering {
+                        let rect = boundsOf(rendering)
+                        shade.addRect(rect)
+                        graphics.fill(Path(rect), with: .color(EditorTheme.panelRaised.opacity(0.34)))
+                        graphics.fill(bar(rect), with: .color(EditorTheme.accent.opacity(0.55)))
                     }
                 }
                 graphics.fill(shade, with: .color(EditorTheme.panelRaised.opacity(0.7)), style: .init(eoFill: true))

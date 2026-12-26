@@ -15,6 +15,9 @@ final class MicrophoneRecorder: NSObject,
     )
     private let session: AVCaptureSession
     private let levelOutput = AVCaptureAudioDataOutput()
+    // Optional, synchronous tap on the writer clock. Never retain a capture
+    // buffer for drawing, and never call back to the main thread from here.
+    private let onRecordedSample: (@Sendable (CMSampleBuffer) -> Void)?
     private let sessionQueue = DispatchQueue(label: "cn.laogou.dogsc.microphone")
     private let sessionQueueKey = DispatchSpecificKey<UInt8>()
 
@@ -83,8 +86,10 @@ final class MicrophoneRecorder: NSObject,
     init(
         session: AVCaptureSession = AVCaptureSession(),
         stallCheckInterval: TimeInterval = 0.5,
-        stallTimeout: TimeInterval = 2.0
+        stallTimeout: TimeInterval = 2.0,
+        onRecordedSample: (@Sendable (CMSampleBuffer) -> Void)? = nil
     ) {
+        self.onRecordedSample = onRecordedSample
         self.session = session
         self.stallCheckInterval = max(stallCheckInterval, 0.01)
         self.stallTimeout = max(stallTimeout, 0.05)
@@ -198,6 +203,18 @@ final class MicrophoneRecorder: NSObject,
             sessionQueue.async { [self] in
                 stopLiveMonitoringLocked()
                 continuation.resume()
+            }
+        }
+    }
+
+    // A cold-start retry must stay on the selected physical input even
+    // when the user picked “System Default” and the default changes.
+    func releaseInputForRetry() async -> String? {
+        await withCheckedContinuation { continuation in
+            sessionQueue.async { [self] in
+                let id = configuredDeviceUniqueID
+                releaseIdleResourcesLocked()
+                continuation.resume(returning: id)
             }
         }
     }
@@ -437,6 +454,15 @@ final class MicrophoneRecorder: NSObject,
                 throw MicrophoneRecorderError.recordingFailed("无法创建麦克风电平监听")
             }
             session.addOutput(levelOutput)
+            if onRecordedSample != nil {
+                // Narration: ask for the same PCM layout on USB and built-in
+                // inputs. Preserve the device sample rate and channel count.
+                levelOutput.audioSettings = [
+                    AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32,
+                    AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
+                    AVLinearPCMIsNonInterleaved: false,
+                ]
+            }
         }
         configuredDeviceUniqueID = device.uniqueID
         resetNormalizedInputLevel()
@@ -646,6 +672,8 @@ final class MicrophoneRecorder: NSObject,
             otherSampleDrops += 1
             throw writer.error ?? MicrophoneRecorderError.recordingFailed("麦克风样本写入失败")
         }
+
+        onRecordedSample?(inputSample)
 
         if padsResumeGap {
             expectedResumeRawTime = nil

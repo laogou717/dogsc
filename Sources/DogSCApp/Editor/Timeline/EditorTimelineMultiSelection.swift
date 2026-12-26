@@ -102,7 +102,7 @@ extension EditorTimelineView {
     /// Clips that can join a group selection (primary segments keep their own set).
     static func isGroupSelectable(_ selection: EditorSelection) -> Bool {
         switch selection {
-        case .zoom, .screenMotion, .cameraMotion, .mosaic, .sticker, .animation, .audioClip, .subtitle, .videoClip:
+        case .zoom, .screenMotion, .cameraMotion, .screenEffect, .mosaic, .sticker, .animation, .audioClip, .subtitle, .videoClip:
             true
         default:
             false
@@ -327,6 +327,7 @@ extension EditorTimelineView {
 
     static func setOverlayTiming(_ timing: OverlayTiming, of selection: EditorSelection, in timeline: inout ProjectTimeline) {
         switch selection {
+        case let .screenEffect(id): if let i = timeline.screenEffectClips.firstIndex(where: { $0.id == id }) { timeline.screenEffectClips[i].timing = timing }
         case let .mosaic(id): if let i = timeline.mosaicClips.firstIndex(where: { $0.id == id }) { timeline.mosaicClips[i].timing = timing }
         case let .sticker(id): if let i = timeline.stickerClips.firstIndex(where: { $0.id == id }) { timeline.stickerClips[i].timing = timing }
         case let .animation(id): if let i = timeline.animationClips.firstIndex(where: { $0.id == id }) { timeline.animationClips[i].timing = timing }
@@ -360,6 +361,7 @@ extension EditorTimelineView {
         var zoomIDs = Set<UUID>()
         var screenMotionIDs = Set<UUID>()
         var cameraMotionIDs = Set<UUID>()
+        var effectIDs = Set<UUID>()
         var mosaicIDs = Set<UUID>()
         var stickerIDs = Set<UUID>()
         var animationIDs = Set<UUID>()
@@ -371,6 +373,7 @@ extension EditorTimelineView {
             case let .zoom(id): zoomIDs.insert(id)
             case let .screenMotion(id): screenMotionIDs.insert(id)
             case let .cameraMotion(id): cameraMotionIDs.insert(id)
+            case let .screenEffect(id): effectIDs.insert(id)
             case let .mosaic(id): mosaicIDs.insert(id)
             case let .sticker(id): stickerIDs.insert(id)
             case let .animation(id): animationIDs.insert(id)
@@ -382,6 +385,7 @@ extension EditorTimelineView {
         }
         try timeline.removeMotionClips(zooms: zoomIDs, screens: screenMotionIDs, cameras: cameraMotionIDs,
                                        defaultReturn: defaultReturn)
+        if !effectIDs.isEmpty { timeline.screenEffectClips.removeAll { effectIDs.contains($0.id) } }
         if !mosaicIDs.isEmpty { timeline.mosaicClips.removeAll { mosaicIDs.contains($0.id) } }
         if !stickerIDs.isEmpty { timeline.stickerClips.removeAll { stickerIDs.contains($0.id) } }
         if !animationIDs.isEmpty { timeline.animationClips.removeAll { animationIDs.contains($0.id) } }

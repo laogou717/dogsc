@@ -16,7 +16,7 @@ protocol CaptureSetupSelectorPresenting: AnyObject {
     var onWindowSelect: ((CaptureWindowInfo, CaptureSelectionToken) -> Void)? { get set }
     var onWindowUnlock: ((CaptureSelectionToken) -> Void)? { get set }
     var onWindowStart: ((CaptureWindowInfo, CaptureSelectionToken) -> Void)? { get set }
-    var onWindowCancel: ((CaptureSelectionToken) -> Void)? { get set }
+    var onWindowCancel: ((CaptureSelectionToken, ScreenCaptureAccessIssue?) -> Void)? { get set }
     var onDeviceSelect: ((CaptureDeviceInfo, CaptureSelectionToken) -> Void)? { get set }
     var onDeviceStart: ((CaptureDeviceInfo, CaptureSelectionToken) -> Void)? { get set }
     var onDeviceCancel: ((CaptureSelectionToken) -> Void)? { get set }
@@ -56,7 +56,7 @@ final class CaptureSetupSelectorPresenter: CaptureSetupSelectorPresenting {
     var onWindowSelect: ((CaptureWindowInfo, CaptureSelectionToken) -> Void)?
     var onWindowUnlock: ((CaptureSelectionToken) -> Void)?
     var onWindowStart: ((CaptureWindowInfo, CaptureSelectionToken) -> Void)?
-    var onWindowCancel: ((CaptureSelectionToken) -> Void)?
+    var onWindowCancel: ((CaptureSelectionToken, ScreenCaptureAccessIssue?) -> Void)?
     var onDeviceSelect: ((CaptureDeviceInfo, CaptureSelectionToken) -> Void)?
     var onDeviceStart: ((CaptureDeviceInfo, CaptureSelectionToken) -> Void)?
     var onDeviceCancel: ((CaptureSelectionToken) -> Void)?
@@ -88,7 +88,7 @@ final class CaptureSetupSelectorPresenter: CaptureSetupSelectorPresenting {
         windowSelector.onSelect = { [weak self] in self?.onWindowSelect?($0, $1) }
         windowSelector.onUnlock = { [weak self] in self?.onWindowUnlock?($0) }
         windowSelector.onStart = { [weak self] in self?.onWindowStart?($0, $1) }
-        windowSelector.onCancel = { [weak self] in self?.onWindowCancel?($0) }
+        windowSelector.onCancel = { [weak self] in self?.onWindowCancel?($0, $1) }
         deviceSelector.onSelect = { [weak self] in self?.onDeviceSelect?($0, $1) }
         deviceSelector.onStart = { [weak self] in self?.onDeviceStart?($0, $1) }
         deviceSelector.onCancel = { [weak self] in self?.onDeviceCancel?($0) }
@@ -567,7 +567,9 @@ final class CaptureSetupController: ObservableObject {
                 requestStart(token: token)
             }
         }
-        presenter.onWindowCancel = { [weak self] token in self?.cancel(token: token) }
+        presenter.onWindowCancel = { [weak self] token, issue in
+            self?.cancel(token: token, errorMessage: issue?.localizedDescription)
+        }
         presenter.onDeviceSelect = { [weak self] device, token in
             _ = self?.confirmDevice(device, token: token)
         }
@@ -723,7 +725,9 @@ final class CaptureSetupController: ObservableObject {
                 availableWindows = windows
             } catch {
                 guard selection.isCurrent(token), selectedSource == .window else { return }
-                if !providers.hasScreenRecordingPermission() {
+                if let issue = error as? ScreenCaptureAccessIssue {
+                    cancel(token: token, errorMessage: issue.localizedDescription)
+                } else if !providers.hasScreenRecordingPermission() {
                     onError?("需要屏幕录制权限才能读取窗口列表。授权后请重新启动应用。")
                 } else {
                     onError?(String(format: appLocalized("读取窗口列表失败：%@"), error.localizedDescription))

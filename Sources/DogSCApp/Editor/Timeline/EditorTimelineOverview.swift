@@ -3,6 +3,52 @@ import QuartzCore
 import RecorderCore
 import SwiftUI
 
+/// The overview uses the full programme clock even when the viewport is only
+/// a few seconds wide. Keep this observation out of the scroll/playhead path.
+struct AgentTimelineOverviewMarks: View {
+    let activity: AgentTimelineActivity
+    let revision: UInt64
+    let duration: Double
+    @Environment(\.editorIsActive) private var editorIsActive
+
+    var body: some View {
+        if editorIsActive, let review = activity.overview, review.matches(revision: revision, duration: duration) {
+            Canvas { context, size in
+                for (index, span) in review.spans.enumerated() {
+                    let x = size.width * span.start / duration
+                    let w = max(3, size.width * (span.end - span.start) / duration)
+                    let rect = CGRect(x: max(0, min(x - 1, size.width - w)), y: 0, width: w, height: 6)
+                    let mark = Path(roundedRect: rect, cornerRadius: 1.5)
+                    context.fill(mark, with: .color(EditorTheme.focus.opacity(index == review.spans.count - 1 ? 1 : 0.68)))
+                }
+            }
+            .frame(height: 15)
+            .overlay(alignment: .bottom) {
+                if let survey = review.survey {
+                    SurveyPulse().id(survey)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    /// Start on the first whole-timeline read as well as subsequent reads.
+    /// Keep a faint baseline until this turn ends or the timeline changes.
+    private struct SurveyPulse: View {
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var settled = false
+
+        var body: some View {
+            Capsule().fill(EditorTheme.focus).frame(height: 2.5)
+                .opacity(reduceMotion || settled ? 0.45 : 1)
+                .onAppear {
+                    if !reduceMotion { withAnimation(.easeOut(duration: 1.25)) { settled = true } }
+                }
+        }
+    }
+}
+
 /// Paths for committed content, a movable viewport and a separate playhead.
 /// Only the latter two layers are touched during navigation.
 struct NativeTimelineOverviewView: NSViewRepresentable {
@@ -71,7 +117,7 @@ final class NativeTimelineOverviewNSView: NSView {
         viewportLayer.borderWidth = 0
         viewportLayer.cornerRadius = 4
         playheadLayer.backgroundColor = EditorPlayheadColor.line.cgColor
-        playheadLayer.cornerRadius = 1
+        playheadLayer.cornerRadius = 0
         playheadLayer.shadowColor = NSColor.black.cgColor
         playheadLayer.shadowOpacity = 0
         playheadLayer.shadowRadius = 2
@@ -277,7 +323,11 @@ final class NativeTimelineOverviewNSView: NSView {
     private func updatePlayhead(time: TimeInterval? = nil, isPlaying: Bool = false) {
         let track = trackLayer.frame
         let time = time ?? playbackController?.outputTime ?? 0
-        if isPlaying,
+        // At fit zoom both rulers use the same scale. Paint through the
+        // top padding on every clock tick so the line meets the main head.
+        let joined = (trackedScrollView?.timelineOverviewRect.width ?? contentWidth ?? track.width)
+            >= ((trackedScrollView?.documentView as? NativeTimelineDocument)?.mediaWidth ?? contentWidth ?? track.width) - 0.5
+        if isPlaying, !joined,
            let lastDisplayedOutputTime,
            abs(time - lastDisplayedOutputTime) < (1.0 / 30.0 - 0.000_1) {
             return
@@ -286,9 +336,10 @@ final class NativeTimelineOverviewNSView: NSView {
         let fraction = min(max(time / max(duration, 0.001), 0), 1)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        let bottom = max(track.minY - 2, 0)
         playheadLayer.frame = CGRect(
             x: track.minX + track.width * CGFloat(fraction) - 0.75,
-            y: max(track.minY - 2, 0), width: 1.5, height: track.height + 4
+            y: bottom, width: 1.5, height: joined ? bounds.height - bottom : track.height + 4
         )
         CATransaction.commit()
     }
@@ -470,7 +521,7 @@ struct EditorOverviewMarker: Equatable {
         case .subtitle: y = 1
         case .overlay, .picture, .animation, .title: y = 3
         case .primary: y = 5
-        case .zoom, .motion3D, .cameraMotion, .region: y = 10
+        case .zoom, .motion3D, .cameraMotion, .screenEffect, .region: y = 10
         case .audio, .soundEffect: y = 12
         }
         let height: CGFloat = hue == .primary ? 4 : 1.5

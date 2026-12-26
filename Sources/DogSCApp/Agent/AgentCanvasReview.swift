@@ -27,7 +27,7 @@ enum AgentCanvasReview {
         return numbers.map(\.doubleValue)
     }
 
-    static func render(_ items: [Item]) async throws -> Sheet {
+    static func render(_ items: [Item], progress: (@MainActor @Sendable (Int) -> Void)? = nil) async throws -> Sheet {
         try Task.checkCancellation()
         guard (2...9).contains(items.count) else { throw AgentCanvasSnapshot.SnapshotError("Invalid sheet size.") }
         let columns = items.count <= 4 ? 2 : 3
@@ -69,6 +69,7 @@ enum AgentCanvasReview {
                 }
             }
             actualTimes.append(actual)
+            await progress?(index + 1)
             let label = String(format: "%d   %.3f s", index + 1, item.outputTime) + (actual == nil ? "   N/A" : "")
             let line = CTLineCreateWithAttributedString(NSAttributedString(string: label, attributes: attributes))
             context.textPosition = CGPoint(x: x + 7, y: y + 6)

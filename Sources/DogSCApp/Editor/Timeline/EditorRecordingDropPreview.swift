@@ -72,6 +72,13 @@ final class EditorRecordingDropPreview {
             return Array(samples[start..<end])
         }
 
+        func limited(to remaining: Double) -> Self {
+            guard kind == .audio else { return self }
+            var copy = self
+            copy.duration = min(duration ?? remaining, remaining)
+            return copy
+        }
+
         var label: String {
             duration.map { name + " · " + RecordingSourcePresentation.duration($0) } ?? name
         }
@@ -84,9 +91,27 @@ final class EditorRecordingDropPreview {
         var x: CGFloat { time / max(duration, 0.001) * width }
     }
 
+    private(set) var isActive = false
     private(set) var item: Item?
-    var location: Location?
+    private(set) var lane: TimelineLane?
+    var location: Location? {
+        didSet { if lane != location?.lane { lane = location?.lane } }
+    }
     @ObservationIgnored private var metadata: Task<Void, Never>?
+    @ObservationIgnored private var restoreVerticalPosition: (() -> Void)?
+
+    func rememberVerticalPosition(of scroll: NSScrollView) {
+        guard restoreVerticalPosition == nil else { return }
+        let y = scroll.contentView.bounds.minY
+        restoreVerticalPosition = { [weak scroll] in
+            guard let scroll else { return }
+            let clip = scroll.contentView
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+            scroll.reflectScrolledClipView(clip)
+        }
+    }
+
+    func commitVerticalPosition() { restoreVerticalPosition = nil }
 
     var gap: TimelineInsertionGap? {
         guard let location, location.lane == nil, let item, item.kind != .audio, !item.isTitle, !item.isMovement,
@@ -96,6 +121,9 @@ final class EditorRecordingDropPreview {
     }
 
     func end() {
+        restoreVerticalPosition?()
+        restoreVerticalPosition = nil
+        isActive = false
         metadata?.cancel()
         metadata = nil
         location = nil
@@ -103,8 +131,10 @@ final class EditorRecordingDropPreview {
     }
 
     func begin(item value: EditorMediaDrag.Item?, project: RecorderProject,
-               durations: [UUID: TimeInterval]) {
+               durations: [UUID: TimeInterval], isAudio: Bool = false) {
         end()
+        isActive = true
+        if isAudio { item = Item(name: appLocalized("音频"), kind: .audio) }
         guard let value else { return }
         let asset: MediaAsset
         let cache = MediaThumbnailCache.shared
@@ -112,16 +142,16 @@ final class EditorRecordingDropPreview {
         case let .movement(pace):
             item = Item(name: pace.libraryTitle, kind: .image, isMovement: true)
             return
-        case let .score(cue):
+        case let .score(cue, _):
             guard let sound = cue.asset else { return }
             asset = sound
         case let .title(card):
             item = Item(name: card.text, kind: .image, duration: 3, isTitle: true)
             return
-        case let .recording(id):
+        case let .recording(id, selection):
             guard let source = project.source(id) else { return }
             let url = RecordingSourcePresentation.url(source)
-            let marks = url.flatMap { EditorAssetMonitor.shared.sourceRange(forPath: $0.path) }
+            let marks = selection ?? url.flatMap { EditorAssetMonitor.shared.sourceRange(forPath: $0.path) }
             item = Item(name: RecordingSourcePresentation.name(id, in: project), kind: .video,
                         duration: marks.map { $0.upperBound - $0.lowerBound } ?? durations[id],
                         splitsEffects: true, thumbnail: url.flatMap { cache.cachedRecordingThumbnail(for: $0) })
@@ -133,10 +163,10 @@ final class EditorRecordingDropPreview {
                 }
             }
             return
-        case let .asset(id):
+        case let .asset(id, _):
             guard let existing = project.timeline.mediaAssets.first(where: { $0.id == id }) else { return }
             asset = existing
-        case let .library(path):
+        case let .library(path, _):
             guard let kind = MediaAssetKind.kind(forExtension: (path as NSString).pathExtension) else { return }
             asset = MediaAsset(path: path, kind: kind)
         case let .file(url):
@@ -144,7 +174,7 @@ final class EditorRecordingDropPreview {
             asset = MediaAsset(path: url.path, kind: kind)
         }
         let path = ProjectFiles.resolve(asset.path)
-        let marks = EditorAssetMonitor.shared.sourceRange(forPath: path)
+        let marks = value.sourceRange ?? EditorAssetMonitor.shared.sourceRange(forPath: path)
         let marked = marks.map { $0.upperBound - $0.lowerBound }
         let fileDuration = cache.cachedDuration(for: path)
         var seconds: Double?
@@ -157,6 +187,17 @@ final class EditorRecordingDropPreview {
                     thumbnail: cache.cachedThumbnail(for: asset),
                     waveform: Item.envelope(cache.cachedWaveform(for: asset) ?? [],
                                             duration: fileDuration, marks: marks))
+        if asset.kind == .audio {
+            metadata = Task { [weak self] in
+                let length = await cache.duration(for: path)
+                guard !Task.isCancelled else { return }
+                if let seconds = marked ?? length, seconds.isFinite, seconds > 0 { self?.item?.duration = seconds }
+                let samples = await cache.waveform(for: asset)
+                guard !Task.isCancelled else { return }
+                self?.item?.waveform = Item.envelope(samples, duration: length, marks: marks)
+            }
+            return
+        }
         guard marked == nil, asset.kind != .image else { return }
         let kind = asset.kind
         metadata = Task { [weak self] in
@@ -168,9 +209,7 @@ final class EditorRecordingDropPreview {
                 length = declared.isFinite && declared > 0 ? max(declared, 0.2) : 3
             case .video:
                 length = try? await OverlayVideoSource.end(of: URL(fileURLWithPath: path))
-            case .audio:
-                length = await cache.duration(for: path)
-            case .image: return
+            case .audio, .image: return
             }
             guard !Task.isCancelled, let length, length > 0, length.isFinite,
                   length != self?.item?.duration else { return }

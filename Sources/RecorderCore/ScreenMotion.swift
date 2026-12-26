@@ -5,6 +5,8 @@ import Foundation
 public struct ScreenMotionState: Codable, Equatable, Sendable {
     public var position: NormalizedPoint
     public var scale: Double
+    public static let tiltLimit = 75.0
+    public static let rotationLimit = 180.0
     public var rotationX: Double
     public var rotationY: Double
     public var rotationZ: Double
@@ -36,8 +38,17 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
     /// `.automatic` tracks the recorded pointer (matching Zoom's auto-follow);
     /// `.manual` keeps the authored `target.position` anchor.
     public var origin: ZoomKeyframeOrigin
+    /// Stabilized pointer framing when the user last positioned an automatic
+    /// shot. Apply only subsequent pan displacement to the authored pose.
+    public private(set) var followReference: NormalizedPoint?
     /// Optional subtle 3D parallax tilt driven by the live auto-followed focus.
     public var dynamicTilt: Bool
+    /// An entrance belongs to the clip, never to the saved resting pose.
+    public var entrance: ScreenEntrance?
+    /// A local edit belongs to this camera move, including its return.
+    /// Older projects inherit the defaults at the start of the shot.
+    public var lensOverride: RecordingLens?
+    public var textureOverride: LensTextureSettings?
     /// `.hold` transitions over `leadInDuration` then holds; `.slowPush` glides
     /// continuously from the inherited start toward `target` across the entire
     /// clip duration with gentle ease-in-out.
@@ -62,7 +73,8 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, timing, target, groupID, origin, dynamicTilt, paceMode
+        case id, timing, target, groupID, origin, dynamicTilt, paceMode, entrance, textureOverride, lensOverride
+        case followReference
     }
 
     public init(from decoder: Decoder) throws {
@@ -72,8 +84,16 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
         target = try container.decode(ScreenMotionState.self, forKey: .target)
         groupID = try container.decodeIfPresent(UUID.self, forKey: .groupID)
         origin = try container.decodeIfPresent(ZoomKeyframeOrigin.self, forKey: .origin) ?? .manual
+        followReference = try container.decodeIfPresent(NormalizedPoint.self, forKey: .followReference)
+        lensOverride = try container.decodeIfPresent(RecordingLens.self, forKey: .lensOverride)
+        textureOverride = try container.decodeIfPresent(LensTextureSettings.self, forKey: .textureOverride)
+        entrance = try container.decodeIfPresent(ScreenEntrance.self, forKey: .entrance)
         dynamicTilt = try container.decodeIfPresent(Bool.self, forKey: .dynamicTilt) ?? false
         paceMode = try container.decodeIfPresent(MotionPaceMode.self, forKey: .paceMode) ?? .hold
+    }
+
+    var entryDuration: Double {
+        paceMode == .slowPush ? timing.duration : min(timing.leadInDuration, timing.duration)
     }
 
     /// Proxy zoom clip over this 3D clip's time range so `ProjectPointerTrack`
@@ -84,10 +104,12 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
             id: id,
             startTime: timing.startTime,
             endTime: timing.startTime + max(timing.duration, 0.01),
-            scale: max(target.scale, 1.35),
-            focus: target.position,
+            // Tracking has its own stable origin. Editing the composition
+            // must never rebuild a different path or feed back into itself.
+            scale: max(target.scale, 1),
+            focus: NormalizedPoint(x: 0.5, y: 0.5),
             origin: .automatic,
-            paceMode: paceMode == .slowPush ? .slowPush : .hold,
+            paceMode: .hold,
             easing: timing.easing,
             customCurve: timing.customCurve,
             enterDuration: paceMode == .slowPush ? timing.duration : timing.leadInDuration,
@@ -110,9 +132,43 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
         return (rotationX: dy * 12, rotationY: -dx * 16)
     }
 
+    public mutating func positionAnchor(_ point: NormalizedPoint, trackingAt reference: NormalizedPoint?) {
+        target.position = point.constrained(to: 0)
+        followReference = origin == .automatic ? reference?.constrained(to: 0) : nil
+    }
+
+    public mutating func setPointerFollow(_ enabled: Bool, trackingAt reference: NormalizedPoint?) {
+        guard enabled != (origin == .automatic) else { return }
+        if enabled {
+            origin = .automatic
+            // A new centred shot can pick up the pointer immediately. A
+            // deliberately placed pose stays put when tracking is switched on.
+            followReference = target.position == .init(x: 0.5, y: 0.5) ? nil : reference
+        } else {
+            target.position = resolvedTarget(automaticFocus: reference).position
+            origin = .manual
+            followReference = nil
+        }
+    }
+
     public func resolvedTarget(automaticFocus: NormalizedPoint?) -> ScreenMotionState {
-        guard origin == .automatic else { return target }
-        let focus = automaticFocus ?? target.position
+        guard origin == .automatic, var focus = automaticFocus else { return target }
+        if let reference = followReference {
+            // Preserve the authored bias throughout the quiet region. A large
+            // traverse toward the opposite edge can otherwise pan the pointer
+            // right out of the picture. Ease only the opposing component out,
+            // with zero slope at both ends and no history to undo on seek.
+            func positioned(_ value: Double, _ origin: Double, _ placed: Double) -> Double {
+                let bias = placed - origin
+                let delta = value - origin
+                guard bias * delta < 0 else { return placed + delta }
+                let room = bias > 0 ? origin : 1 - origin
+                let t = min(1, abs(delta) / max(0.22, room - 0.09))
+                return value + bias * (1 - t * t * (3 - 2 * t))
+            }
+            focus.x = positioned(focus.x, reference.x, target.position.x)
+            focus.y = positioned(focus.y, reference.y, target.position.y)
+        }
         let clampedFocus = NormalizedPoint(
             x: min(max(focus.x.isFinite ? focus.x : 0.5, 0), 1),
             y: min(max(focus.y.isFinite ? focus.y : 0.5, 0), 1)
@@ -121,8 +177,8 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
         state.position = clampedFocus
         if dynamicTilt {
             let delta = Self.dynamicTiltDelta(for: clampedFocus)
-            state.rotationX = min(max(state.rotationX + delta.rotationX, -35), 35)
-            state.rotationY = min(max(state.rotationY + delta.rotationY, -45), 45)
+            state.rotationX = min(max(state.rotationX + delta.rotationX, -ScreenMotionState.tiltLimit), ScreenMotionState.tiltLimit)
+            state.rotationY = min(max(state.rotationY + delta.rotationY, -ScreenMotionState.tiltLimit), ScreenMotionState.tiltLimit)
         }
         return state
     }
@@ -171,11 +227,24 @@ public struct ScreenAnchorViewport: Equatable, Sendable {
     }
 }
 
+/// Strength follows the shot, so adjacent poses do not refocus at their seam.
+struct ScreenMotionOptics: Equatable, Sendable {
+    var strength = 0.0
+    var handingOff = false
+    var tiltTransition: TiltTransition?
+
+    struct TiltTransition: Equatable, Sendable {
+        let from, to: ScreenMotionState
+        var fraction: Double
+    }
+}
+
 /// Evaluated screen motion plus a non-singular pixel-space translation.
 /// `ScreenMotionState.position` remains the persisted editing representation;
 /// render geometry consumes `manualOffset` when an anchor viewport is known.
 public struct ScreenMotionSample: Equatable, Sendable {
     public var state: ScreenMotionState
+    var optics = ScreenMotionOptics()
     public var manualOffset: CompositionPoint?
     /// The semantic point that must remain fixed while the decorated card is
     /// tilted or rotated. It interpolates independently from the temporary
@@ -237,6 +306,11 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         usesIndexedEvaluation = timingsAreValid && sequenceIsNonoverlapping
     }
 
+    func lastStartedClip(at time: TimeInterval) -> ScreenMotionClip? {
+        guard time.isFinite, let i = lastStartedClipIndex(at: time) else { return nil }
+        return clips[i]
+    }
+
     public func activeClip(at time: TimeInterval) -> ScreenMotionClip? {
         guard time.isFinite, let index = lastStartedClipIndex(at: time) else { return nil }
         let clip = clips[index]
@@ -244,12 +318,39 @@ public struct ScreenMotionTrack: Equatable, Sendable {
     }
 
     public func adjacentPreviousClip(to clip: ScreenMotionClip) -> ScreenMotionClip? {
-        guard let index = clips.firstIndex(where: { $0.id == clip.id }),
-              index > clips.startIndex else { return nil }
+        guard let index = lastStartedClipIndex(at: clip.timing.startTime),
+              index > clips.startIndex, clips[index].id == clip.id else { return nil }
         let previous = clips[index - 1]
         return abs(previous.timing.endTime - clip.timing.startTime) <= ZoomInterpolator.adjacencyTolerance
             ? previous
             : nil
+    }
+
+    /// Changing the tilt, roll or look of adjacent 3D shots must not reset
+    /// the quiet-area history. Only the tracking proxy spans the junction.
+    /// The actual shot still owns its timing, bias, optics and orientation.
+    func trackingSpan(for clip: ScreenMotionClip, project: RecorderProject) -> ScreenMotionClip {
+        guard clip.origin == .automatic, clips.count > 1,
+              let index = lastStartedClipIndex(at: clip.timing.startTime),
+              clips[index].id == clip.id else { return clip }
+        let lens = project.recordingLens(for: clip)
+        guard lens.mode == .continuous else { return clip }
+        func connects(_ lhs: ScreenMotionClip, _ rhs: ScreenMotionClip, neighbor: ScreenMotionClip) -> Bool {
+            guard neighbor.origin == .automatic, neighbor.target.scale == clip.target.scale,
+                  rhs.entrance == nil,
+                  abs(lhs.timing.endTime - rhs.timing.startTime) <= ZoomInterpolator.adjacencyTolerance else { return false }
+            let other = project.recordingLens(for: neighbor)
+            return other.mode == lens.mode && other.threshold == lens.threshold
+        }
+        var first = index, last = index
+        while first > 0 && connects(clips[first - 1], clips[first], neighbor: clips[first - 1]) { first -= 1 }
+        while last + 1 < clips.count && connects(clips[last], clips[last + 1], neighbor: clips[last + 1]) { last += 1 }
+        guard first != last else { return clip }
+        var span = clip
+        span.id = clips[first].id
+        span.timing.startTime = clips[first].timing.startTime
+        span.timing.duration = clips[last].timing.endTime - span.timing.startTime
+        return span
     }
 
     public func sample(
@@ -321,37 +422,8 @@ public struct ScreenMotionTrack: Equatable, Sendable {
                 inherited = base
                 inheritedFraming = .placement
             }
-            let leadIn = clip.paceMode == .slowPush
-                ? clip.timing.duration
-                : min(clip.timing.leadInDuration, clip.timing.duration)
-            guard leadIn > 0.000_1 else {
-                return Self.layoutSample(
-                    for: clipTarget,
-                    viewport: anchorViewport,
-                    framing: .focus
-                )
-            }
-            let local = min((time - clip.timing.startTime) / leadIn, 1)
-            let linear = clip.timing.leadInProgressOffset
-                + (1 - clip.timing.leadInProgressOffset) * local
-            let progress = clip.paceMode == .slowPush
-                ? ZoomBezierCurve.slowPush.value(at: linear)
-                : ZoomInterpolator.easedProgress(
-                    linear,
-                    preset: clip.timing.easing,
-                    customCurve: clip.timing.customCurve,
-                    motion: motion
-                )
-            return Self.interpolateLayout(
-                from: inherited,
-                to: clipTarget,
-                progress: progress,
-                anchorViewport: anchorViewport,
-                fromFraming: inheritedFraming,
-                toFraming: .focus,
-                inheritedProjectionAnchor: inheritedFraming == .focus ? inherited.position : nil,
-                projectionAnchor: clipTarget.position
-            )
+            return Self.entry(clip, from: inherited, framing: inheritedFraming, to: clipTarget,
+                              at: time, motion: motion, viewport: anchorViewport)
         }
         // A subframe gap still counts as a joined keyframe. Hold the outgoing
         // plane until the next clip starts; a dormant return must not insert
@@ -425,37 +497,8 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             if time < clip.timing.endTime {
                 // 进入过渡按 leadInDuration 插值，之后到 endTime 保持目标；
                 // 缓缓推进模式按整段 duration 持续过渡到 endTime。
-                let leadIn = clip.paceMode == .slowPush
-                    ? clip.timing.duration
-                    : min(clip.timing.leadInDuration, clip.timing.duration)
-                guard leadIn > 0.000_1 else {
-                    return Self.layoutSample(
-                        for: clipTarget,
-                        viewport: anchorViewport,
-                        framing: .focus
-                    )
-                }
-                let local = min((time - clip.timing.startTime) / leadIn, 1)
-                let linear = clip.timing.leadInProgressOffset
-                    + (1 - clip.timing.leadInProgressOffset) * local
-                let progress = clip.paceMode == .slowPush
-                    ? ZoomBezierCurve.slowPush.value(at: linear)
-                    : ZoomInterpolator.easedProgress(
-                        linear,
-                        preset: clip.timing.easing,
-                        customCurve: clip.timing.customCurve,
-                        motion: motion
-                    )
-                return Self.interpolateLayout(
-                    from: inherited,
-                    to: clipTarget,
-                    progress: progress,
-                    anchorViewport: anchorViewport,
-                    fromFraming: inheritedFraming,
-                    toFraming: .focus,
-                    inheritedProjectionAnchor: inheritedFraming == .focus ? inherited.position : nil,
-                    projectionAnchor: clipTarget.position
-                )
+                return Self.entry(clip, from: inherited, framing: inheritedFraming, to: clipTarget,
+                                  at: time, motion: motion, viewport: anchorViewport)
             }
             let touchesNext = touchesNextClip(after: index)
             if !touchesNext && clip.timing.returnDuration > 0.000_1 {
@@ -509,6 +552,32 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         )
     }
 
+    /// Dependencies of a cached render window. A long entry can still
+    /// depend on the other track after its nominal return has expired.
+    /// A joined 3D pan also inherits the quiet area from the whole run.
+    public func shotDependencies(in window: Range<TimeInterval>, zooms: ZoomAnimationTrack,
+                                 project: RecorderProject) -> (spatial: [ScreenMotionClip], zoomID: UUID?) {
+        var spatial = clips(influencing: window)
+        var zoomID: UUID?
+        if let cut = junction(at: window.lowerBound, zooms: zooms.forTarget(.recording)),
+           cut.isBlending(at: window.lowerBound) {
+            if cut.entering3D {
+                zoomID = cut.zoom.id
+            } else if !spatial.contains(where: { $0.id == cut.spatial.id }) {
+                spatial.insert(cut.spatial, at: 0)
+            }
+        }
+        if let first = spatial.first, first.origin == .automatic {
+            let span = trackingSpan(for: first, project: project)
+            if span.timing.startTime < first.timing.startTime,
+               let i = lastStartedClipIndex(at: span.timing.startTime),
+               let j = lastStartedClipIndex(at: first.timing.startTime), i < j {
+                spatial.insert(contentsOf: clips[i..<j], at: 0)
+            }
+        }
+        return (spatial, zoomID)
+    }
+
     private func lastStartedClipIndex(at time: TimeInterval) -> Int? {
         var lower = clips.startIndex
         var upper = clips.endIndex
@@ -548,17 +617,13 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         let local = min(max((time - clip.timing.endTime) / clip.timing.returnDuration, 0), 1)
         let linear = clip.timing.returnProgressOffset
             + (1 - clip.timing.returnProgressOffset) * local
-        let progress = ZoomInterpolator.easedProgress(
-            linear,
-            preset: clip.timing.easing,
-            customCurve: clip.timing.customCurve,
-            motion: motion
-        )
+        let progress = Self.progress(clip, motion, linear, returning: true)
         let resolvedFrom = clip.resolvedTarget(automaticFocus: automaticFocus)
         return Self.interpolateLayout(
             from: resolvedFrom,
             to: base,
-            progress: progress,
+            progress: progress.value,
+            matchZoom: progress.matchesZoom,
             anchorViewport: anchorViewport,
             fromFraming: .focus,
             toFraming: .placement,
@@ -566,17 +631,149 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         )
     }
 
+    private static func entry(
+        _ clip: ScreenMotionClip, from: ScreenMotionState, framing: ScreenMotionFraming,
+        to: ScreenMotionState, at time: Double, motion: MotionStyle, viewport: ScreenAnchorViewport?
+    ) -> ScreenMotionSample {
+        let duration = clip.entryDuration
+        guard duration > 0.0001 else { return layoutSample(for: to, viewport: viewport, framing: .focus) }
+        let local = min((time - clip.timing.startTime) / duration, 1)
+        let offset = clip.timing.leadInProgressOffset
+        let progress = Self.progress(clip, motion, offset + (1 - offset) * local, returning: false)
+        return interpolateLayout(
+            from: from, to: to,
+            progress: progress.value, matchZoom: progress.matchesZoom,
+            anchorViewport: viewport, fromFraming: framing, toFraming: .focus,
+            inheritedProjectionAnchor: framing == .focus ? from.position : nil,
+            projectionAnchor: to.position
+        )
+    }
+
+    /// Two touching tracks describe one camera. The new shot's entrance
+    /// replaces the old return, even if that return was shorter, longer, or
+    /// set to hold. A genuine overlap remains an intentional stacked effect.
+    struct Junction {
+        let zoom: ZoomAnimationClip
+        let spatial: ScreenMotionClip
+        let entering3D: Bool
+        let start: Double
+        let duration: Double
+
+        func isBlending(at time: Double) -> Bool {
+            duration > 0.0001 && time < start + duration
+        }
+
+        func spatialWeight(at time: Double, zoomStyle: MotionStyle, spatialStyle: MotionStyle) -> Double {
+            let local = min(1, max(0, (time - start) / duration))
+            if entering3D {
+                let offset = spatial.timing.leadInProgressOffset
+                let progress = ScreenMotionTrack.progress(spatial, spatialStyle,
+                    offset + (1 - offset) * local, returning: false)
+                return progress.value
+            }
+            let clip = zoomStyle.lens.mode == .continuous ? zoom.withContinuousEasing : zoom
+            let phase = clip.enterProgressOffset + (1 - clip.enterProgressOffset) * local
+            let t = clip.paceMode == .slowPush ? ZoomBezierCurve.slowPush.value(at: phase)
+                : ZoomInterpolator.easedProgress(phase, preset: clip.easing, customCurve: clip.customCurve,
+                                                  motion: zoomStyle)
+            return 1 - min(1, max(0, t))
+        }
+    }
+
+    func junction(at time: Double, zooms: ZoomAnimationTrack) -> Junction? {
+        guard !clips.isEmpty, !zooms.animations.isEmpty,
+              let spatial = lastStartedClip(at: time),
+              let zoom = zooms.authoredShots(at: time)?.current else { return nil }
+        let tolerance = ZoomInterpolator.adjacencyTolerance
+        // A short incoming clip can end before the outgoing return would
+        // have finished. Find the original receiver even several shots on.
+        // Otherwise a dormant return (or a held 3D pose) comes back to life.
+        if spatial.timing.startTime > zoom.startTime {
+            guard zoom.paceMode != .pullBack,
+                  let receiver = lastStartedClip(at: min(time, zoom.endTime + tolerance)),
+                  abs(zoom.endTime - receiver.timing.startTime) <= tolerance,
+                  receiver.entrance == nil, adjacentPreviousClip(to: receiver) == nil else { return nil }
+            return Junction(zoom: zoom, spatial: receiver, entering3D: true,
+                start: receiver.timing.startTime, duration: receiver.entryDuration)
+        }
+        guard let receiver = zooms.authoredShots(at: min(time, spatial.timing.endTime + tolerance))?.current,
+              receiver.paceMode != .pullBack,
+              abs(spatial.timing.endTime - receiver.startTime) <= tolerance,
+              zooms.adjacentPreviousClip(to: receiver) == nil else { return nil }
+        return Junction(zoom: receiver, spatial: spatial, entering3D: false,
+            start: receiver.startTime, duration: receiver.paceMode == .slowPush
+                ? receiver.duration : min(receiver.enterDuration, receiver.duration))
+    }
+
+    static func restingSample(_ base: ScreenMotionState, viewport: ScreenAnchorViewport) -> ScreenMotionSample {
+        layoutSample(for: base, viewport: viewport, framing: .placement)
+    }
+
+    static func junctionSample(_ junction: Junction, base: ScreenMotionState, viewport: ScreenAnchorViewport,
+                               focus: NormalizedPoint?, spatialWeight: Double) -> ScreenMotionSample {
+        let pose = junction.spatial.resolvedTarget(automaticFocus: focus)
+        var sample = interpolateLayout(from: base, to: pose, progress: spatialWeight, matchZoom: true,
+            anchorViewport: viewport, fromFraming: .placement, toFraming: .focus, projectionAnchor: pose.position)
+        if sample.optics.tiltTransition != nil {
+            // The other endpoint is a magnified flat card, not the 1× base.
+            let width = sample.state.scale + (1 - spatialWeight) * base.scale * (junction.zoom.scale - 1)
+            sample.optics.tiltTransition?.fraction = spatialWeight * pose.scale / max(width, 0.0001)
+        }
+        sample.optics.handingOff = true
+        return sample
+    }
+
+    // A continuous automatic zoom can start during the tail of a settled
+    // 3D shot. Use one transition from that pose to the tracked viewport.
+    // Keep intentional stacked zooms, grouped movements and custom curves.
+    func handoff(at time: Double, to zoom: ZoomAnimationTrack, base: ScreenMotionState,
+                 viewport: ScreenAnchorViewport, focus: NormalizedPoint?) -> (ScreenMotionSample, Double)? {
+        guard let outgoing = activeClip(at: time), outgoing.timing.easing == .spring,
+              outgoing.timing.returnDuration > 0, outgoing.timing.returnProgressOffset == 0,
+              outgoing.groupID == nil, let incoming = zoom.activeClip(at: time),
+              incoming.usesRecordingLens, incoming.enterProgressOffset == 0,
+              incoming.easing == .spring || (incoming.easing == .custom && incoming.customCurve == RecordingLens.ease),
+              zoom.adjacentPreviousClip(to: incoming) == nil,
+              incoming.startTime >= outgoing.timing.startTime + outgoing.entryDuration,
+              incoming.startTime <= outgoing.timing.endTime,
+              incoming.startTime + incoming.enterDuration >= outgoing.timing.endTime,
+              incoming.startTime + incoming.enterDuration <= outgoing.timing.effectEndTime + 0.0001,
+              incoming.endTime >= outgoing.timing.effectEndTime,
+              let index = lastStartedClipIndex(at: time), !touchesNextClip(after: index),
+              index + 1 == clips.count || clips[index + 1].timing.startTime >= outgoing.timing.effectEndTime
+        else { return nil }
+
+        let phase = (time - incoming.startTime) / (outgoing.timing.effectEndTime - incoming.startTime)
+        let t = RecordingLens.ease.value(at: phase)
+        let pose = outgoing.resolvedTarget(automaticFocus: focus)
+        var sample = Self.interpolateLayout(from: pose, to: base, progress: t, matchZoom: true, anchorViewport: viewport,
+            fromFraming: .focus, toFraming: .placement, projectionAnchor: pose.position)
+        sample.optics.handingOff = true
+        return (sample, t)
+    }
+
+    static func progress(_ clip: ScreenMotionClip, _ motion: MotionStyle, _ phase: Double,
+                                 returning: Bool) -> (value: Double, matchesZoom: Bool) {
+        if !returning && clip.paceMode == .slowPush { return (ZoomBezierCurve.slowPush.value(at: phase), false) }
+        if clip.timing.easing == .spring && motion.lens.mode == .continuous {
+            return (RecordingLens.ease.value(at: phase), true)
+        }
+        let t = ZoomInterpolator.easedProgress(phase, preset: clip.timing.easing,
+            customCurve: clip.timing.customCurve, motion: motion)
+        return (min(1, max(0, t)), false)
+    }
+
     private static func interpolateLayout(
         from: ScreenMotionState,
         to: ScreenMotionState,
-        progress: Double,
+        progress t: Double,
+        matchZoom: Bool,
         anchorViewport: ScreenAnchorViewport? = nil,
         fromFraming: ScreenMotionFraming,
         toFraming: ScreenMotionFraming,
         inheritedProjectionAnchor: NormalizedPoint? = nil,
         projectionAnchor: NormalizedPoint
     ) -> ScreenMotionSample {
-        let t = min(max(progress, 0), 1)
         let position: NormalizedPoint
         if let viewport = anchorViewport {
             // rect 空间线性插值：缩放锚点全程钉在两端 rect 连线上，
@@ -623,6 +820,15 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             rotationZ: mixAngle(from.rotationZ, to.rotationZ, t),
             perspective: mix(from.perspective, to.perspective, t)
         )
+        var optics = ScreenMotionOptics()
+        if matchZoom, t > 0, t < 1, state.scale > 0,
+           from.rotationX != to.rotationX || from.rotationY != to.rotationY {
+            // Blending degrees before projection makes the far edge brake too
+            // early. Blend the projected axes in pixels. The current rect
+            // already carries S(t), so the target's share is t*S1 / S(t).
+            optics.tiltTransition = .init(from: from, to: to, fraction: t * to.scale / state.scale)
+        }
+        optics.strength = mix(fromFraming == .focus ? 1 : 0, toFraming == .focus ? 1 : 0, t)
         let manualOffset: CompositionPoint? = anchorViewport.map { viewport in
             let fromOffset = directOffset(
                 for: from,
@@ -639,7 +845,7 @@ public struct ScreenMotionTrack: Equatable, Sendable {
                 y: mix(fromOffset.y, toOffset.y, t)
             )
         }
-        return ScreenMotionSample(
+        var result = ScreenMotionSample(
             state: state,
             manualOffset: manualOffset,
             // A first entry from the flat base keeps the authored pivot from
@@ -654,6 +860,8 @@ public struct ScreenMotionTrack: Equatable, Sendable {
                 )
             } ?? projectionAnchor
         )
+        result.optics = optics
+        return result
     }
 
     private static func layoutSample(
@@ -661,13 +869,15 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         viewport: ScreenAnchorViewport?,
         framing: ScreenMotionFraming
     ) -> ScreenMotionSample {
-        ScreenMotionSample(
+        var result = ScreenMotionSample(
             state: state,
             manualOffset: viewport.map {
                 directOffset(for: state, viewport: $0, framing: framing)
             },
             projectionAnchor: state.position
         )
+        result.optics.strength = framing == .focus ? 1 : 0
+        return result
     }
 
     private static func directOffset(

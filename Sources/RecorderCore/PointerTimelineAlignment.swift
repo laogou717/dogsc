@@ -21,7 +21,7 @@ public enum PointerTimelineAlignment {
         for event in PointerEventTimelineOrdering.normalized(events) {
             let time = event.time + shift
             guard time >= 0 else {
-                lastPreRoll = event
+                if event.keyboardActivity == nil { lastPreRoll = event }
                 continue
             }
             if aligned.isEmpty, let lastPreRoll, time > 0.000_001 {
@@ -30,7 +30,8 @@ public enum PointerTimelineAlignment {
                     location: lastPreRoll.location,
                     kind: .move,
                     modifiers: lastPreRoll.modifiers,
-                    cursorAssetID: lastPreRoll.cursorAssetID
+                    cursorAssetID: lastPreRoll.cursorAssetID,
+                    isDragging: lastPreRoll.isDragging
                 ))
             }
             aligned.append(PointerEventRecord(
@@ -38,7 +39,9 @@ public enum PointerTimelineAlignment {
                 location: event.location,
                 kind: event.kind,
                 modifiers: event.modifiers,
-                cursorAssetID: event.cursorAssetID
+                cursorAssetID: event.cursorAssetID,
+                isDragging: event.isDragging,
+                keyboardActivity: event.keyboardActivity
             ))
         }
 
@@ -48,7 +51,8 @@ public enum PointerTimelineAlignment {
                 location: lastPreRoll.location,
                 kind: .move,
                 modifiers: lastPreRoll.modifiers,
-                cursorAssetID: lastPreRoll.cursorAssetID
+                cursorAssetID: lastPreRoll.cursorAssetID,
+                isDragging: lastPreRoll.isDragging
             ))
         }
         return aligned

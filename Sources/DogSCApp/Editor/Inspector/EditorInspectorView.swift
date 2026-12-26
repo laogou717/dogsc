@@ -10,6 +10,12 @@ enum EditorMotionInspectorMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private enum ShotInspectorPage: String, CaseIterable {
+    case framing = "构图"
+    case timing = "过渡"
+    case effects = "画面效果"
+}
+
 private enum EditorInspectorSelectionKind: Hashable {
     case canvas
     case screen
@@ -23,6 +29,7 @@ private enum EditorInspectorSelectionKind: Hashable {
     case camera
     case cameraMotion
     case audio
+    case screenEffect
     case mosaic
     case sticker
     case animation
@@ -36,8 +43,10 @@ private enum EditorInspectorScrollContext: Hashable {
     case clipCanvas
     case crop
     case selection(EditorInspectorSelectionKind)
+    case shot(EditorMotionInspectorMode, ShotInspectorPage)
     case tab(InspectorTab)
     case frameTab(FrameInspectorTab)
+    case settings(EditorSettingsPage)
 }
 
 /// Owns inspector navigation, controls, and interactive undo grouping. The
@@ -55,15 +64,16 @@ struct EditorInspectorView: View, Equatable {
     @Binding var visibleTimelineTracks: EditorTimelineTrackVisibility
     let isCropping: Bool
     @Binding var cropDraft: NormalizedCrop
-    @Binding var showsCompositionGrid: Bool
-    private let startCrop: () -> Void
+    let onMovement: (ZoomPaceMode) -> Void
     /// Parameter panel width. Tool navigation is owned by the workspace.
     let contentWidth: CGFloat
     let contentHeight: CGFloat
-    let hasSceneMenu: Bool
+    let canCollapse: Bool
     let onChooseWallpaper: () async -> BackgroundSource?
     let onError: (String) -> Void
 
+    @AppStorage(AppPreferences.recordsKeyboardHintsKey) var recordsKeyboardHints = false
+    @State private var expandedPanels: Set<InspectorInlineSection> = []
     @State var savedLayoutPresets: [SavedLayoutPreset] = []
     @State var isNamingLayoutPreset = false
     @State var layoutPresetName = ""
@@ -74,13 +84,26 @@ struct EditorInspectorView: View, Equatable {
         default: .zoom
         }
     }
+    @State private var shotPage: ShotInspectorPage = .framing
+    private var shotPages: [ShotInspectorPage] {
+        guard stackLevel == .object, selectedInspector == .zoom, !isGroupSelection, !isCropping else { return [] }
+        switch editorStore.selection {
+        case .zoom:
+            guard let index = selectedZoomAnimationIndex else { return [] }
+            return editorStore.previewProject.zoomAnimations[index].target == .recording
+                ? ShotInspectorPage.allCases : [.framing, .timing]
+        case .screenMotion: return ShotInspectorPage.allCases
+        default: return []
+        }
+    }
+
     @Binding private var showsClipCanvas: Bool
     /// Restoring a settings page and opening it interactively must resolve
     /// the same controls, including on a fresh inspector instance.
     var selectedFrameInspectorTab: FrameInspectorTab {
         settingsPage?.frameTab ?? (editorStore.selection == .screen ? .layout : .background)
     }
-    /// The settings page pushed from 全片设置; nil shows the overview.
+    /// The requested tool. Layout and programme audio expand in the current pane.
     @Binding var settingsPage: EditorSettingsPage?
     @State private var scrollPositions = AppScrollPositionMemory<EditorInspectorScrollContext>()
     /// The page "forward" returns to after going back to 全片设置.
@@ -102,10 +125,9 @@ struct EditorInspectorView: View, Equatable {
                 && lhs.visibleTimelineTracks == rhs.visibleTimelineTracks
                 && lhs.isCropping == rhs.isCropping
                 && lhs.cropDraft == rhs.cropDraft
-                && lhs.showsCompositionGrid == rhs.showsCompositionGrid
                 && lhs.contentWidth == rhs.contentWidth
                 && lhs.contentHeight == rhs.contentHeight
-                && lhs.hasSceneMenu == rhs.hasSceneMenu
+                && lhs.canCollapse == rhs.canCollapse
         }
     }
 
@@ -120,11 +142,10 @@ struct EditorInspectorView: View, Equatable {
         visibleTimelineTracks: Binding<EditorTimelineTrackVisibility>,
         isCropping: Bool,
         cropDraft: Binding<NormalizedCrop>,
-        showsCompositionGrid: Binding<Bool> = .constant(false),
-        startCrop: @escaping () -> Void = {},
+        onMovement: @escaping (ZoomPaceMode) -> Void = { _ in },
         contentWidth: CGFloat = EditorInspectorSizing.defaultContentWidth,
         contentHeight: CGFloat = .infinity,
-        hasSceneMenu: Bool = false,
+        canCollapse: Bool = false,
         onChooseWallpaper: @escaping () async -> BackgroundSource?,
         onError: @escaping (String) -> Void
     ) {
@@ -141,11 +162,10 @@ struct EditorInspectorView: View, Equatable {
         _visibleTimelineTracks = visibleTimelineTracks
         self.isCropping = isCropping
         _cropDraft = cropDraft
-        _showsCompositionGrid = showsCompositionGrid
-        self.startCrop = startCrop
+        self.onMovement = onMovement
         self.contentWidth = EditorInspectorSizing.clampedContentWidth(contentWidth)
         self.contentHeight = contentHeight
-        self.hasSceneMenu = hasSceneMenu
+        self.canCollapse = canCollapse
         self.onChooseWallpaper = onChooseWallpaper
         self.onError = onError
     }
@@ -246,7 +266,7 @@ struct EditorInspectorView: View, Equatable {
         }
         guard let candidate,
               editorStore.previewProject.timeline.recordingSegment(id: candidate)?.crop != nil else { return nil }
-        if stackLevel == .settings, let page = settingsPage, page == .sound || page == .opening || page == .motion { return nil }
+        if stackLevel == .settings, let page = settingsPage, page == .sound || page == .opening || page == .motion || page == .screenEffects { return nil }
         if stackLevel == .object, selectedInspector == .audio || selectedInspector == .opening { return nil }
         return candidate
     }
@@ -260,6 +280,7 @@ struct EditorInspectorView: View, Equatable {
             return id
         case .settings:
             guard let page = settingsPage, page != .sound, page != .opening, page != .motion else { return nil }
+            if page == .screenEffects, defaultEffectTarget == .programme { return nil }
             return id
         case .object:
             guard case .primarySegment = editorStore.selection else { return nil }
@@ -296,8 +317,15 @@ struct EditorInspectorView: View, Equatable {
                 editorStore.sceneEditingSegmentID = sceneEditingCandidateID
             }
         }
+        .onChange(of: editorStore.keyboardInspectorRevealID, initial: true) { _, _ in
+            if case .keyboard = editorStore.selection { expandedPanels.insert(.keyboard) }
+        }
         .onChange(of: editorStore.selection) { _, _ in
             rowLocations.tapped = nil
+            if case .keyboard = editorStore.selection { expandedPanels.insert(.keyboard) }
+            // Stay on Effects when comparing neighbouring shots. Return to
+            // framing after leaving the motion tool or picking an overlay.
+            if !shotPages.contains(shotPage) { shotPage = .framing }
         }
     }
 
@@ -305,7 +333,7 @@ struct EditorInspectorView: View, Equatable {
     private var showsFrameInspectorNavigation: Bool {
         guard selectedInspector == .frame, !isCropping else { return false }
         switch editorStore.selection {
-        case .canvas, .screen, nil:
+        case .canvas, .screen, .keyboard, nil:
             return true
         case .primarySegment:
             return stackLevel == .settings
@@ -329,11 +357,15 @@ struct EditorInspectorView: View, Equatable {
         return true
     }
 
-    // Track selection and the sound shelf can request the same mixer as
-    // the footer. Only a clip needs its own sound editor and edit commands.
+    // Track selection can request the same mixer as the footer. Only a
+    // clip needs its own sound editor and edit commands.
     private var inlineSoundRequest: Bool {
         guard settingsPage == .sound, case .audio = editorStore.selection else { return false }
         return projectHasSystemAudio || projectHasMicrophoneAudio
+    }
+
+    private var requestedDetail: EditorSettingsPage? {
+        inlineSoundRequest || settingsPage == .layout ? nil : settingsPage
     }
 
     /// Which level of the stack is showing. Objects selected on the canvas or
@@ -341,14 +373,13 @@ struct EditorInspectorView: View, Equatable {
     var stackLevel: EditorInspectorStackLevel {
         if isCropping { return .object }
         if isGroupSelection { return .object }
-        if inlineSoundRequest { return .overview }
         switch editorStore.selection {
-        case .canvas, .screen, nil, .cursor, .camera, .audio, .zoomTrack, .screenMotionTrack:
-            return settingsPage == nil ? .overview : .settings
+        case .canvas, .screen, .keyboard, nil, .cursor, .camera, .audio, .zoomTrack, .screenMotionTrack:
+            return requestedDetail == nil ? .overview : .settings
         // Switching between clip and canvas keeps the selected occurrence.
         // A pushed detail returns to the same pane and scroll position.
         case .primarySegment:
-            return settingsPage == nil ? .object : .settings
+            return requestedDetail == nil ? .object : .settings
         default:
             return .object
         }
@@ -391,8 +422,7 @@ struct EditorInspectorView: View, Equatable {
     /// scope. Only an inactive surface needs a projected navigation state.
     private func navigationSurface(_ page: EditorSettingsPage?) -> some View {
         var layer = self
-        let detail = inlineSoundRequest ? nil : settingsPage
-        if page != detail, stackLevel != .object || returnsToSegment {
+        if page != requestedDetail, stackLevel != .object || returnsToSegment {
             layer._settingsPage = .constant(page)
         }
         if let page, page.tab != selectedInspector {
@@ -405,6 +435,12 @@ struct EditorInspectorView: View, Equatable {
         VStack(spacing: 0) {
             inspectorStackHeader
                 .background(InspectorDragSpace(motion: inspectorMotion))
+            if !shotPages.isEmpty {
+                EditorSegmentedControl(options: shotPages, title: { $0.rawValue }, selection: $shotPage)
+                    .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
+                    .padding(.vertical, 8)
+                    .accessibilityIdentifier("editor.motion.pages")
+            }
             GeometryReader { viewport in
                 AppKeyboardFocusScrollView(savedPosition: scrollPositions.position(for: inspectorScrollContext)) {
                     VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
@@ -432,15 +468,7 @@ struct EditorInspectorView: View, Equatable {
                 .scrollIndicators(.hidden)
             }
             .modifier(InspectorControlsReveal(motion: inspectorMotion, enabled: stackLevel == .settings))
-            if stackLevel == .overview {
-                InspectorProgrammeLinks(
-                    audio: projectHasSystemAudio || projectHasMicrophoneAudio ? programmeAudioSummary : nil,
-                    opening: openingSummary,
-                    request: $settingsPage,
-                    audioRows: { programmeAudioRows() },
-                    openingRows: { programmeOpeningRows }
-                )
-            } else if showsBackgroundFooter {
+            if showsBackgroundFooter {
                 backgroundBlurSection
                     .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
                     .padding(.top, 4)
@@ -449,92 +477,83 @@ struct EditorInspectorView: View, Equatable {
         }
     }
 
-    /// Programme aspect is shared by every cut. Below it a single scope
-    /// row covers framing, colour and whichever recorded layers exist.
+    /// Keep the overview light. The background browser lives on its own
+    /// page so opening the inspector doesn't load the wallpaper collection.
     private var canvasOverview: some View {
         let id = sceneScopeContextSegmentID
         let project = editorStore.previewProject
         let tools = id.flatMap { project.timeline.recordingSegment(id: $0) }
             .map { EditorClipCanvasTools(segment: $0, project: project) }
-        let hasPointer = tools?.hasPointer ?? projectHasPointerEvents
-        let hasCamera = tools?.hasCamera ?? projectHasCameraVideo
-        let framed = tools?.hasFrame ?? true
         return VStack(alignment: .leading, spacing: 0) {
-            programmeFraming
             if let id {
                 sceneScopeContext(id, label: presentsClipCanvas ? nil : sceneScopeLabel)
                     .padding(.top, 5)
             } else if let id = segmentCropScopeID {
                 segmentCropScopeNote(id)
             }
-            let background = editorStore.sceneEditingPreviewProject.canvas.backgroundSource
-            EditorInspectorSection(framed ? "背景与边距" : "显示方式", icon: .overlayStack,
-                                   collapsedDetail: framed ? CanvasBackgroundWell.title(for: background) : appLocalized("全屏")) {
-                if tools?.offersFrameChoice == true, let id {
-                    EditorSegmentedControl(
-                        options: [false, true],
-                        title: { $0 ? "套用画面样式" : "全屏" },
-                        optionHelp: { $0 ? "和录屏一样显示在背景上，带边距、圆角和阴影。"
-                                         : "铺满整个画面，不带背景和边框，适合开场、标题和黑场。" },
-                        selection: Binding(
-                            get: { insertedUsesFrameStyle(id) },
-                            set: { editorStore.setInsertedSegmentUsesFrameStyle(id, $0) }
-                        )
+            if tools?.offersFrameChoice == true, let id {
+                EditorSegmentedControl(
+                    options: [false, true],
+                    title: { $0 ? "套用画面样式" : "全屏" },
+                    optionHelp: { $0 ? "和录屏一样显示在背景上，带边距、圆角和阴影。"
+                                     : "铺满整个画面，不带背景和边框，适合开场、标题和黑场。" },
+                    selection: Binding(
+                        get: { insertedUsesFrameStyle(id) },
+                        set: { editorStore.setInsertedSegmentUsesFrameStyle(id, $0) }
                     )
-                }
-                if framed {
-                    CanvasBackgroundWell(source: background, locations: rowLocations, open: openSettingsPage)
-                    screenSurfaceSliders
-                }
-                CanvasFrameTools(canvas: screenAppearanceCanvas, showsFrame: framed,
-                                 locations: rowLocations, open: openSettingsPage)
+                )
             }
-            pictureColorSection
-            if hasPointer || hasCamera {
-                VStack(spacing: 1) {
-                    if hasPointer { detailRow(.cursor, value: cursorSummary) }
-                    if hasCamera { detailRow(.camera, value: cameraSummary) }
-                }
-                .padding(.vertical, 6)
-                .overlay(alignment: .bottom) { Rectangle().fill(EditorTheme.hairline).frame(height: 1) }
+            appearanceRows(tools)
+        }
+    }
+
+    private func appearanceRows(_ tools: EditorClipCanvasTools?) -> some View {
+        let canvas = screenAppearanceCanvas
+        let framed = tools?.hasFrame ?? true
+        return VStack(alignment: .leading, spacing: 1) {
+            if framed { detailRow(.background, value: backgroundSummary) }
+            CanvasFrameTools(canvas: canvas, showsFrame: framed, locations: rowLocations,
+                             open: openSettingsPage, request: $settingsPage, expandedPanels: $expandedPanels,
+                             resetPlacement: resetMaterialPlacement) {
+                layoutControls(framed: framed)
+            }
+            groupSeparator
+            if tools?.hasPointer ?? projectHasPointerEvents { detailRow(.cursor, value: cursorSummary) }
+            if tools?.hasCamera ?? projectHasCameraVideo { detailRow(.camera, value: cameraSummary) }
+            detailRow(.motion, value: motionSummary)
+            detailRow(.screenEffects, value: screenEffectSummary)
+            if stackLevel == .overview {
+                groupSeparator
+                InspectorProgrammeLinks(
+                    audio: programmeAudioSummary,
+                    opening: openingSummary, request: $settingsPage, expandedPanels: $expandedPanels,
+                    keyboard: keyboardSummary, keyboardRevealID: editorStore.keyboardInspectorRevealID,
+                    onToggleKeyboard: { expanded in
+                        if mediaSession.mediaPlan?.pointer.hasKeyboardActivity(edits: editorStore.project.timeline.keyboardEdits) == true {
+                            editorStore.showsKeyboardTrack = expanded
+                        }
+                    },
+                    keyboardRows: { keyboardHintControls },
+                    audioRows: { programmeAudioRows() }, openingRows: { programmeOpeningRows }
+                )
             }
         }
+        .padding(.top, 9)
+    }
+
+    private var groupSeparator: some View {
+        Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.vertical, 11)
     }
 
     private func detailRow(_ page: EditorSettingsPage, value: String) -> some View {
         InspectorDetailRow(page: page, value: value, locations: rowLocations, open: openSettingsPage)
     }
 
-    private var programmeFraming: some View {
-        let canvas = editorStore.project.canvas
-        let strip = ProgrammeAspectStrip(ratio: canvas.aspectRatio, custom: canvas.customAspectRatio) { ratio, custom in
-            performEditorCommand { try editorStore.changeProgrammeAspect(ratio, custom: custom) }
-        }
-        return EditorInspectorSection("画布比例", icon: .aspect, detail: appLocalized("全片"),
-                                      collapsedDetail: appLocalized("全片") + " · " + strip.title(for: canvas.aspectRatio)) {
-            strip
-            HStack(spacing: 10) {
-                EditorToggle(isOn: $showsCompositionGrid, title: "构图参考线")
-                    .help(appLocalized("构图参考线，仅预览"))
-                Rectangle().fill(EditorTheme.hairline).frame(width: 1, height: 15)
-                Button(action: startCrop) {
-                    AppLineIcon(kind: .crop, size: 16)
-                        .foregroundStyle(EditorTheme.bodyText)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.editorToolbarPress)
-                .accessibilityLabel(appLocalized("裁切"))
-                .help(appLocalized("拖动边角裁剪录制画面，按 Esc 取消"))
-            }
-        }
-    }
-
     /// The same scope stays on the same baseline while opening a setting.
     /// Sound on a selected clip has its own routing, separate from appearance.
     private var headerScope: String? {
         guard stackLevel == .settings else { return nil }
-        if settingsPage == .motion { return nil }
+        if settingsPage == .motion || settingsPage == .screenEffects { return nil }
         if sceneScopeContextSegmentID != nil {
             return String(format: appLocalized("画面 · %@"), sceneScopeLabel ?? appLocalized("当前片段"))
         }
@@ -542,6 +561,13 @@ struct EditorInspectorView: View, Equatable {
             return sceneScopeLabel ?? appLocalized("当前片段")
         }
         return appLocalized("全片")
+    }
+
+    private var showsScreenEffectComparison: Bool {
+        if stackLevel == .settings { return settingsPage == .screenEffects }
+        guard stackLevel == .object, !isGroupSelection, !isCropping else { return false }
+        if case .screenEffect = editorStore.selection { return true }
+        return shotPage == .effects && shotPages.contains(.effects)
     }
 
     private var inspectorStackHeader: some View {
@@ -582,7 +608,9 @@ struct EditorInspectorView: View, Equatable {
                     .accessibilityAddTraits(.isHeader)
                     .modifier(InspectorMovingTitle(motion: inspectorMotion, enabled: stackLevel == .settings))
                 Spacer(minLength: 0)
-                if offersClipPanes {
+                if showsScreenEffectComparison {
+                    screenEffectComparisonButton
+                } else if offersClipPanes {
                     EditorSegmentedControl(
                         options: [false, true], title: { $0 ? "画布" : "片段" },
                         selection: $showsClipCanvas
@@ -608,7 +636,7 @@ struct EditorInspectorView: View, Equatable {
                     .lineLimit(1)
             }
         }
-        .padding(.trailing, hasSceneMenu ? (stackLevel == .overview ? 182 : 32) : 0)
+        .padding(.trailing, canCollapse ? 32 : 0)
         .padding(.horizontal, EditorInterfaceSpacing.inspectorInset)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -621,7 +649,7 @@ struct EditorInspectorView: View, Equatable {
     /// from one clip returns to that clip before leaving its scope.
     private var inspectorBack: (help: String, identifier: String, action: () -> Void)? {
         guard stackLevel != .overview, !isCropping else { return nil }
-        if returnsToSegment && settingsPage != nil {
+        if returnsToSegment && requestedDetail != nil {
             return (appLocalized("返回这一段（⌘[）"), "editor.segment.back", {
                 MotionElementEditor.shared.selected = []
                 closeSettingsPage()
@@ -641,6 +669,8 @@ struct EditorInspectorView: View, Equatable {
             })
         }
         switch editorStore.selection {
+        case .screenEffect:
+            return ("画布", { editorStore.selection = .canvas; openSettingsPage(.screenEffects) })
         case .zoom:
             return ("运镜", { editorStore.selection = .zoomTrack })
         case .screenMotion:
@@ -667,9 +697,17 @@ struct EditorInspectorView: View, Equatable {
             }
             if !isCropping {
                 switch editorStore.selection {
-                case .zoom: return "缩放片段"
-                case .screenMotion: return "屏幕 3D 片段"
-                case .cameraMotion: return "运动片段"
+                case .zoom:
+                    guard let index = selectedZoomAnimationIndex else { return "缩放片段" }
+                    return String(format: appLocalized("缩放动画 %d"), index + 1)
+                case let .screenMotion(id):
+                    let clips = editorStore.previewProject.timeline.screenMotionClips
+                    guard let index = clips.firstIndex(where: { $0.id == id }) else { return "屏幕 3D 片段" }
+                    return String(format: appLocalized("屏幕 3D %d"), index + 1)
+                case let .cameraMotion(id):
+                    let clips = editorStore.previewProject.timeline.cameraMotionClips
+                    guard let index = clips.firstIndex(where: { $0.id == id }) else { return "运动片段" }
+                    return String(format: appLocalized("摄像运动 %d"), index + 1)
                 default: break
                 }
             }
@@ -697,7 +735,8 @@ struct EditorInspectorView: View, Equatable {
     func goToOverview() {
         // Remember where we were so "forward" can come back to it.
         if stackLevel != .overview {
-            forwardPage = settingsPage ?? EditorSettingsPage.page(for: selectedInspector, frame: selectedFrameInspectorTab)
+            let destination = requestedDetail ?? EditorSettingsPage.page(for: selectedInspector, frame: selectedFrameInspectorTab)
+            forwardPage = destination == .layout ? nil : destination
         }
         settingsPage = nil
         if editorStore.selection != .canvas { editorStore.selection = .canvas }
@@ -714,7 +753,12 @@ struct EditorInspectorView: View, Equatable {
     /// Back: a clip's page returns to that clip, everything else to 全片设置.
     func goBack() {
         guard stackLevel != .overview, !isCropping else { return }
-        if case .primarySegment = editorStore.selection, settingsPage != nil {
+        if case .screenEffect = editorStore.selection {
+            editorStore.selection = .canvas
+            openSettingsPage(.screenEffects)
+            return
+        }
+        if case .primarySegment = editorStore.selection, requestedDetail != nil {
             closeSettingsPage()
             return
         }
@@ -754,7 +798,7 @@ struct EditorInspectorView: View, Equatable {
             return ("开场", "全片")
         }
         switch editorStore.selection {
-        case .canvas:
+        case .canvas, .keyboard:
             return ("画面", sceneScopeLabel ?? "全片")
         case .screen:
             return ("屏幕", sceneScopeLabel ?? "全片")
@@ -779,6 +823,8 @@ struct EditorInspectorView: View, Equatable {
             return ("声音", "全片")
         case .crop:
             return ("裁切", "屏幕素材")
+        case .screenEffect:
+            return ("画面效果", "选区")
         case let .mosaic(id):
             let style = editorStore.previewProject.timeline.mosaicClips.first(where: { $0.id == id })?.style
             return (style.map { $0 == .spotlight ? "突出" : "柔化" } ?? "区域效果", "选中区域")
@@ -805,7 +851,9 @@ struct EditorInspectorView: View, Equatable {
     }
 
     private var inspectorScrollContext: EditorInspectorScrollContext {
+        if !shotPages.isEmpty { return .shot(motionInspectorMode, shotPage) }
         if stackLevel == .overview { return .overview }
+        if stackLevel == .settings, let settingsPage { return .settings(settingsPage) }
         if presentsClipCanvas { return .clipCanvas }
         if isCropping { return .crop }
         if primarySelectionKeepsInspectorTask {
@@ -825,7 +873,7 @@ struct EditorInspectorView: View, Equatable {
             return .frameTab(selectedFrameInspectorTab)
         }
         let kind: EditorInspectorSelectionKind = switch selection {
-        case .canvas: .canvas
+        case .canvas, .keyboard: .canvas
         case .screen: .screen
         case .primarySegment: .primarySegment
         case .crop: .crop
@@ -837,6 +885,7 @@ struct EditorInspectorView: View, Equatable {
         case .camera: .camera
         case .cameraMotion: .cameraMotion
         case .audio: .audio
+        case .screenEffect: .screenEffect
         case .mosaic: .mosaic
         case .sticker: .sticker
         case .animation: .animation
@@ -851,6 +900,10 @@ struct EditorInspectorView: View, Equatable {
     var inspectorContent: some View {
         if isCropping {
             cropInspector
+        } else if case .screenEffect(let id) = editorStore.selection {
+            screenEffectControls(.range(id))
+        } else if stackLevel == .settings, settingsPage == .screenEffects {
+            screenEffectControls(defaultEffectTarget)
         } else if case .mosaic = editorStore.selection {
             overlayInspector
         } else if case .sticker = editorStore.selection {
@@ -905,7 +958,7 @@ struct EditorInspectorView: View, Equatable {
     @ViewBuilder
     var frameInspector: some View {
         VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
-            if !usesCompactBackgroundLayout {
+            if !usesCompactBackgroundLayout && selectedFrameInspectorTab != .layout {
                 let canvasSourceSize = mediaSession.canvasSourceSize(for: editorStore.previewProject)
                 EditorWallpaperAwareFramePreview(
                     canvas: screenAppearanceCanvas,
@@ -933,7 +986,7 @@ struct EditorInspectorView: View, Equatable {
                     if !showsFrameInspectorNavigation { backgroundBlurSection }
                 }
             case .layout:
-                screenMaterialLayoutSection
+                layoutControls(framed: inspectorUsesFrameStyle)
             case .mockup:
                 screenMockupSection
             }
@@ -952,13 +1005,45 @@ struct EditorInspectorView: View, Equatable {
     }
 
     private var openingPresets: some View {
-        EditorSegmentedControl(
-            options: OpeningSequencePreset.allCases,
-            title: { $0.rawValue },
-            icon: { openingPresetIcon($0) },
-            selection: openingBinding(\.preset, actionName: "更换开场方式")
-        )
-        .accessibilityLabel(appLocalized("开场方式"))
+        let preset = editorStore.previewProject.openingSequence.preset
+        let selection = openingBinding(\.preset, actionName: "更换开场方式")
+        let title = openingBinding(\.headline, actionName: "修改开场标题")
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                ForEach(OpeningSequencePreset.gallery) { option in
+                    EditorOpeningChoice(preset: option, selected: option == preset) {
+                        selection.wrappedValue = option
+                    }
+                }
+            }
+            .accessibilityLabel(appLocalized("开场方式"))
+            if preset == .headline {
+                TextField(appLocalized("写一句开场标题"), text: Binding(
+                    get: { title.wrappedValue ?? "" },
+                    set: { title.wrappedValue = String($0.prefix(32)) }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel(appLocalized("开场标题"))
+                if (title.wrappedValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(appLocalized("标题留空时使用聚光效果"))
+                        .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
+                }
+            } else if !preset.isEditorial {
+                Text(appLocalized(preset.rawValue)).font(EditorTypography.helper)
+            }
+        }
+    }
+
+    private var openingDuration: some View {
+        HStack(spacing: 8) {
+            sliderRow(
+                "总时长", label: "时长",
+                value: openingBinding(\.duration, actionName: "调整开场总时长"),
+                resetValue: OpeningSequence().duration,
+                range: 0.4...8, interactionScope: .project, format: .seconds
+            )
+            previewOpening.labelStyle(.iconOnly).help(appLocalized("预览开场"))
+        }
     }
 
     private var previewOpening: some View {
@@ -994,16 +1079,7 @@ struct EditorInspectorView: View, Equatable {
             }
             if enabled {
                 openingPresets
-                HStack(spacing: 8) {
-                    sliderRow(
-                        "总时长", label: "时长",
-                        value: openingBinding(\.duration, actionName: "调整开场总时长"),
-                        range: 0.4...8, interactionScope: .project, format: .seconds
-                    )
-                    previewOpening
-                        .labelStyle(.iconOnly)
-                        .help(appLocalized("预览开场"))
-                }
+                openingDuration
             }
         }
     }
@@ -1049,84 +1125,90 @@ struct EditorInspectorView: View, Equatable {
                         openingPresets
                     }
 
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text("节奏")
-                            .font(EditorTypography.controlLabel)
-                            .foregroundStyle(EditorTheme.primaryText)
-                        EditorSegmentedControl(
-                            options: ElementMotionCurve.allCases,
-                            title: { $0.editorTitle },
-                            icon: { $0.editorSymbol },
-                            selection: openingBinding(
-                                \.motionCurve,
-                                actionName: "调整开场节奏"
-                            )
-                        )
-                    }
-
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack {
-                            Text("时序")
+                    if sequence.preset.isEditorial {
+                        openingDuration
+                    } else {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("节奏")
                                 .font(EditorTypography.controlLabel)
                                 .foregroundStyle(EditorTheme.primaryText)
-                            Spacer()
-                            previewOpening
-                        }
-                        EditorOpeningTimeline(
-                            editorStore: editorStore,
-                            sequence: sequence,
-                            elements: participants,
-                            stagger: openingBinding(\.stagger, actionName: "调整开场元素间隔"),
-                            duration: openingBinding(\.duration, actionName: "调整开场总时长"),
-                            title: { $0.rawValue },
-                            icon: openingElementIcon,
-                            onError: onError
-                        )
-                    }
-
-                    EditorDisclosure(
-                        "数值"
-                    ) {
-                        VStack(spacing: 6) {
-                            sliderRow(
-                                "总时长",
-                                value: openingBinding(\.duration, actionName: "调整开场总时长"),
-                                range: 0.4...8,
-                                interactionScope: .project,
-                                format: .seconds
+                            EditorSegmentedControl(
+                                options: ElementMotionCurve.allCases,
+                                title: { $0.editorTitle },
+                                icon: { $0.editorSymbol },
+                                selection: openingBinding(
+                                    \.motionCurve,
+                                    actionName: "调整开场节奏"
+                                )
                             )
-                            if participants.count > 1 {
+                        }
+
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack {
+                                Text("时序")
+                                    .font(EditorTypography.controlLabel)
+                                    .foregroundStyle(EditorTheme.primaryText)
+                                Spacer()
+                                previewOpening
+                            }
+                            EditorOpeningTimeline(
+                                editorStore: editorStore,
+                                sequence: sequence,
+                                elements: participants,
+                                stagger: openingBinding(\.stagger, actionName: "调整开场元素间隔"),
+                                duration: openingBinding(\.duration, actionName: "调整开场总时长"),
+                                title: { $0.rawValue },
+                                icon: openingElementIcon,
+                                onError: onError
+                            )
+                        }
+
+                        EditorDisclosure(
+                            "数值"
+                        ) {
+                            VStack(spacing: 6) {
                                 sliderRow(
-                                    "元素间隔",
-                                    value: openingBinding(\.stagger, actionName: "调整开场元素间隔"),
-                                    range: 0...sequence.maximumStagger(
-                                        for: sequence.includedElements.count
-                                    ),
+                                    "总时长",
+                                    value: openingBinding(\.duration, actionName: "调整开场总时长"),
+                                    resetValue: OpeningSequence().duration,
+                                    range: 0.4...8,
                                     interactionScope: .project,
                                     format: .seconds
                                 )
-                            } else if participants.isEmpty {
-                                Text("无参与元素")
-                                    .font(EditorTypography.helper)
-                                    .foregroundStyle(EditorTheme.secondaryText)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                if participants.count > 1 {
+                                    sliderRow(
+                                        "元素间隔",
+                                        value: openingBinding(\.stagger, actionName: "调整开场元素间隔"),
+                                        resetValue: OpeningSequence().stagger,
+                                        range: 0...sequence.maximumStagger(
+                                            for: sequence.includedElements.count
+                                        ),
+                                        interactionScope: .project,
+                                        format: .seconds
+                                    )
+                                } else if participants.isEmpty {
+                                    Text("无参与元素")
+                                        .font(EditorTypography.helper)
+                                        .foregroundStyle(EditorTheme.secondaryText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                         }
-                    }
 
-                    EditorDisclosure(
-                        "元素与顺序",
-                        icon: "list.number"
-                    ) {
-                        VStack(spacing: 7) {
-                            ForEach(sequence.elementOrder, id: \.self) { element in
-                                openingElementRow(
-                                    element,
-                                    order: sequence.elementOrder
-                                )
+                        EditorDisclosure(
+                            "元素与顺序",
+                            icon: "list.number"
+                        ) {
+                            VStack(spacing: 7) {
+                                ForEach(sequence.elementOrder, id: \.self) { element in
+                                    openingElementRow(
+                                        element,
+                                        order: sequence.elementOrder
+                                    )
+                                }
                             }
+                            .padding(.top, 10)
                         }
-                        .padding(.top, 10)
                     }
                 }
                 .transition(.editorSwap(edge: .top))
@@ -1171,14 +1253,6 @@ struct EditorInspectorView: View, Equatable {
             EditorToggle(isOn: openingElementBinding(element))
         }
         .padding(.vertical, 2)
-    }
-
-    func openingPresetIcon(_ preset: OpeningSequencePreset) -> String {
-        switch preset {
-        case .converge: "arrow.down.right.and.arrow.up.left"
-        case .sideSlide: "arrow.left.and.right"
-        case .light3D: "cube.transparent"
-        }
     }
 
     func openingElementIcon(_ element: OpeningSequenceElement) -> String {
@@ -1242,37 +1316,38 @@ struct EditorInspectorView: View, Equatable {
     }
 
     var inspectorUsesFrameStyle: Bool {
-        guard let id = sceneEditingCandidateID else { return true }
-        return editorStore.previewProject.timeline.recordingSegment(id: id)?.media?.usesFrameStyle ?? true
+        let project = editorStore.previewProject
+        guard let id = sceneEditingCandidateID, let segment = project.timeline.recordingSegment(id: id) else { return true }
+        return EditorClipCanvasTools(segment: segment, project: project).hasFrame
     }
 
-    var screenMaterialLayoutSection: some View {
-        EditorInspectorSection("位置与大小", icon: .move, showsTitle: false) {
-            EditorTransactionalPositionPad(
-                editorStore: editorStore,
-                title: "素材位置",
-                point: canvasBinding(\.contentPosition, actionName: "移动屏幕素材"),
-                commandScope: .canvas,
-                actionName: "移动屏幕素材",
-                compactLayout: false,
-                onError: onError
-            )
+    private func resetMaterialPlacement() {
+        var canvas = editorStore.sceneEditingProject.canvas
+        canvas.contentScale = 1
+        canvas.contentPosition = NormalizedPoint(x: 0.5, y: 0.5)
+        performEditorCommand {
+            try editorStore.replaceCanvas(with: canvas, actionName: "恢复位置与大小")
+        }
+    }
+
+    private func layoutControls(framed: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sliderRow("水平", value: canvasBinding(\.contentPosition.x, actionName: "移动屏幕素材"),
+                      resetValue: 0.5, range: 0...1, interactionScope: .canvas, format: .percent,
+                      showsCanvasValue: true)
+            sliderRow("垂直", value: canvasBinding(\.contentPosition.y, actionName: "移动屏幕素材"),
+                      resetValue: 0.5, range: 0...1, interactionScope: .canvas, format: .percent,
+                      showsCanvasValue: true)
             sliderRow("素材缩放", value: canvasBinding(\.contentScale, actionName: "缩放屏幕素材"),
-                      range: 0.25...4, format: .multiplier)
-            HStack {
-                Spacer(minLength: 8)
-                Button("恢复位置与大小") {
-                    var canvas = editorStore.sceneEditingProject.canvas
-                    canvas.contentScale = 1
-                    canvas.contentPosition = NormalizedPoint(x: 0.5, y: 0.5)
-                    performEditorCommand {
-                        try editorStore.replaceCanvas(with: canvas, actionName: "居中屏幕素材")
-                    }
-                }
-                .font(.appUI(size: 11))
-                .buttonStyle(.editorGhost)
+                      resetValue: CanvasStyle().contentScale,
+                      range: 0.25...4, interactionScope: .canvas, format: .multiplier,
+                      showsCanvasValue: true)
+            if framed {
+                Rectangle().fill(EditorTheme.hairline).frame(height: 1)
+                screenSurfaceSliders
             }
         }
+        .padding(.bottom, 4)
     }
 
     /// Padding, corner, stroke and shadow are one family of "how the screen
@@ -1310,18 +1385,11 @@ struct EditorInspectorView: View, Equatable {
             sliderRow(
                 "画布边距", label: "边距",
                 value: canvasBinding(\.padding, actionName: "调整画布边距"),
-                range: 0...360, format: .points,
+                resetValue: CanvasStyle().padding,
+                range: 0...360, interactionScope: .canvas, format: .points,
                 showsCanvasValue: true
             )
-            // None of the controls inside this disclosure may remove its
-            // own gesture recognizer as the value moves away from zero.
-            if canvas.padding <= 0 && canvas.screenFrame == .none {
-                EditorDisclosure("圆角、描边与阴影") {
-                    screenSurfaceDetails(target, canvas: canvas)
-                }
-            } else {
-                screenSurfaceDetails(target, canvas: canvas)
-            }
+            screenSurfaceDetails(target, canvas: canvas)
         }
     }
 
@@ -1331,6 +1399,7 @@ struct EditorInspectorView: View, Equatable {
             sliderRow(
                 "画面圆角", label: "圆角",
                 value: screenAppearanceBinding(\.cornerRadius, target: target, actionName: "调整画面圆角"),
+                resetValue: CanvasStyle().cornerRadius,
                 range: 0...160, interactionScope: .project, format: .points,
                 showsCanvasValue: true
             )
@@ -1343,6 +1412,7 @@ struct EditorInspectorView: View, Equatable {
                     target: target,
                     actionName: "调整样机内容圆角"
                 ),
+                resetValue: canvas.screenFrame.defaultContentCornerRadius,
                 range: 0...160, interactionScope: .project, format: .points,
                 showsCanvasValue: true
             )
@@ -1350,13 +1420,8 @@ struct EditorInspectorView: View, Equatable {
         sliderRow(
             "外描边", label: "描边",
             value: screenAppearanceBinding(\.borderWidth, target: target, actionName: "调整屏幕描边"),
+            resetValue: CanvasStyle().borderWidth,
             range: 0...40, interactionScope: .project, format: .points,
-            showsCanvasValue: true
-        )
-        sliderRow(
-            "阴影强度", label: "阴影",
-            value: screenAppearanceBinding(\.shadowStrength, target: target, actionName: "调整屏幕阴影"),
-            range: 0...1, interactionScope: .project, format: .percent,
             showsCanvasValue: true
         )
         if canvas.borderWidth > 0 {
@@ -1375,11 +1440,19 @@ struct EditorInspectorView: View, Equatable {
             sliderRow(
                 "描边不透明度",
                 value: screenAppearanceBinding(\.insetOpacity, target: target, actionName: "调整描边不透明度"),
+                resetValue: CanvasStyle().insetOpacity,
                 range: 0...1,
                 interactionScope: .project,
                 format: .percent
             )
         }
+        sliderRow(
+            "阴影强度", label: "阴影",
+            value: screenAppearanceBinding(\.shadowStrength, target: target, actionName: "调整屏幕阴影"),
+            resetValue: CanvasStyle().shadowStrength,
+            range: 0...1, interactionScope: .project, format: .percent,
+            showsCanvasValue: true
+        )
     }
 
     var screenMockupSection: some View {
@@ -1399,6 +1472,7 @@ struct EditorInspectorView: View, Equatable {
                         sliderRow(
                             "框体比例",
                             value: screenAppearanceBinding(\.screenFrameScale, target: target, actionName: "调整屏幕样机大小"),
+                            resetValue: CanvasStyle().screenFrameScale,
                             range: 0.6...1.6, interactionScope: .project, format: .multiplier,
                             showsCanvasValue: true
                         )
@@ -1407,6 +1481,7 @@ struct EditorInspectorView: View, Equatable {
                             sliderRow(
                                 "顶栏高度",
                                 value: screenAppearanceBinding(\.screenFrameToolbarScale, target: target, actionName: "调整样机顶栏高度"),
+                                resetValue: CanvasStyle().screenFrameToolbarScale,
                                 range: 0.65...1.6, interactionScope: .project, format: .multiplier,
                                 showsCanvasValue: true
                             )
@@ -1420,6 +1495,7 @@ struct EditorInspectorView: View, Equatable {
                                 target: target,
                                 actionName: "调整样机外圆角"
                             ),
+                            resetValue: canvas.screenFrame.defaultOuterCornerRadius,
                             range: 0...160, interactionScope: .project, format: .points,
                             showsCanvasValue: true
                         )
@@ -1514,6 +1590,10 @@ struct EditorInspectorView: View, Equatable {
             if let context = primarySegmentContext(id: id) {
                 primarySegmentSection(context)
                 if showsPrimarySegmentDetails {
+                    let project = editorStore.previewProject
+                    if let segment = project.timeline.recordingSegment(id: id) {
+                        appearanceRows(EditorClipCanvasTools(segment: segment, project: project))
+                    }
                     if context.segment.media == nil {
                         recordingSourceSoundSection(context.segment)
                         primarySegmentCropSection(context)
@@ -1589,6 +1669,7 @@ struct EditorInspectorView: View, Equatable {
                     actionName: "调整片段音量",
                     onError: onError
                 ),
+                resetValue: defaultEmbeddedVolume,
                 isMuted: editorPrimarySegmentAudioBinding(
                     store: editorStore,
                     segmentID: segmentID,
@@ -1616,6 +1697,7 @@ struct EditorInspectorView: View, Equatable {
                     actionName: "调整音效音量",
                     onError: onError
                 ),
+                resetValue: EditorAudioClipDefaults(clip).volume,
                 isMuted: editorAudioClipBinding(
                     store: editorStore,
                     clipID: clip.id,
@@ -1670,7 +1752,7 @@ struct EditorInspectorView: View, Equatable {
                 recordingSourceCard(context.segment)
             }
 
-            if let map = inspectorTimelineMap {
+            if context.total > 1, let map = inspectorTimelineMap {
                 EditorSegmentMap(
                     segments: map.segments,
                     selectedIndex: context.index,
@@ -1977,45 +2059,111 @@ struct EditorInspectorView: View, Equatable {
         return String(format: "%d:%02d.%02d", minutes, seconds, fraction)
     }
 
-    @ViewBuilder
-    var motionInspector: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if motionInspectorMode == .zoom, let index = selectedZoomAnimationIndex {
-                if editorStore.previewProject.zoomAnimations[index].target == .recording {
+    private func lensControls(followsPointer: Bool, manualZoom: Bool = false) -> some View {
+        let selection = editorStore.selection
+        let shot = editorStore.previewProject.shotLens(for: selection)
+        let lens = shot ?? editorStore.sceneEditingPreviewProject.motion.lens
+        let scope = shot == nil ? sceneScopeLabel ?? appLocalized("全片")
+            : appLocalized(motionInspectorMode == .screen3D ? "当前屏幕 3D" : "当前缩放")
+        let command: EditorInteractionCommandScope = shot == nil ? .motion : .selection
+        func lensBinding<Value>(_ key: WritableKeyPath<RecordingLens, Value>, actionName: String) -> Binding<Value> {
+            if let selection, shot != nil {
+                return editorShotLensBinding(store: editorStore, selection: selection,
+                    actionName: actionName, onError: onError)[dynamicMember: key]
+            }
+            return motionBinding(\.lens, actionName: actionName)[dynamicMember: key]
+        }
+        return Group {
+            if !manualZoom, shot == nil || shotPage == .framing {
+                EditorInspectorSection("运镜风格", icon: .zoom, detail: scope) {
                     EditorSegmentedControl(
-                        options: [ZoomKeyframeOrigin.automatic, .manual],
-                        title: { $0 == .automatic ? "自动跟随" : "手动定位" },
-                        selection: zoomAnimationOriginBinding(index)
+                        options: RecordingLensMode.allCases,
+                        title: { $0.rawValue },
+                        selection: lensBinding(\.mode, actionName: "切换自动运镜")
+                    )
+                    if followsPointer && lens.mode != .classic {
+                        sliderRow("跟随阈值", value: lensBinding(\.threshold, actionName: "调整跟随阈值"),
+                                  resetValue: RecordingLens().threshold,
+                                  range: 0.08...0.38, interactionScope: command, format: .percent)
+                            .help(appLocalized("数值越大，鼠标在画面内移动时越不容易带动镜头。"))
+                    }
+                }
+            }
+            if shot == nil || shotPage == .timing {
+                EditorParameterGroup {
+                    EditorToggle(isOn: lensBinding(\.motionBlurEnabled, actionName: "切换运动模糊"), title: "运动模糊")
+                        .accessibilityIdentifier("editor.motion.motionBlur")
+                        .help(appLocalized("镜头移动时柔化运动轨迹，停稳后恢复清晰。"))
+                    if lens.motionBlurEnabled {
+                        sliderRow("模糊强度", value: lensBinding(\.motionBlurStrength, actionName: "调整运动模糊"),
+                                  resetValue: RecordingLens().motionBlurStrength,
+                                  range: 0...1, interactionScope: command, format: .percent)
+                    }
+                }
+            }
+            if let selection, shot != nil {
+                if shotPage == .effects {
+                    screenEffectControls(.shot(selection))
+                } else if !editorStore.previewProject.timeline.localComponents(for: selection)
+                    .intersection(shotPage == .timing ? .motionBlur : .tracking).isEmpty {
+                    resetShotButton(selection, fields: shotPage == .timing ? .motionBlur : .tracking)
+                }
+            } else {
+                detailRow(.screenEffects, value: screenEffectSummary)
+            }
+        }
+    }
+
+    var motionInspector: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if motionInspectorMode == .zoom, let index = selectedZoomAnimationIndex {
+                let zoom = editorStore.previewProject.zoomAnimations[index]
+                if zoom.target == .recording {
+                    if shotPage == .framing {
+                        EditorSegmentedControl(
+                            options: [ZoomKeyframeOrigin.automatic, .manual],
+                            title: { $0 == .automatic ? "自动跟随" : "手动定位" },
+                            selection: zoomAnimationOriginBinding(index)
+                        )
+                    }
+                    lensControls(followsPointer: zoom.origin == .automatic, manualZoom: zoom.origin == .manual)
+                }
+                if shotPage != .effects || zoom.target != .recording { zoomInspector }
+            } else if motionInspectorMode == .zoom {
+                motionTypeSelector
+                zoomInspector
+                lensControls(followsPointer: true)
+            } else if case let .screenMotion(id) = editorStore.selection {
+                let clip = editorStore.previewProject.timeline.screenMotionClips.first { $0.id == id }
+                if shotPage == .framing, let clip {
+                    let tracking = screenMotionOriginBinding(id)
+                    EditorToggle(isOn: Binding(
+                        get: { tracking.wrappedValue == .automatic },
+                        set: { tracking.wrappedValue = $0 ? .automatic : .manual }
+                    ), title: "跟随鼠标")
+                    .disabled(!projectHasPointerEvents && clip.origin != .automatic)
+                    .accessibilityIdentifier("editor.motion.pointerFollow")
+                    .help(appLocalized(projectHasPointerEvents
+                        ? "拖动锚点调整构图，鼠标移出跟随范围后再平移。"
+                        : "当前录制没有鼠标轨迹 · 保持固定锚点"))
+                }
+                if let clip {
+                    lensControls(followsPointer: clip.origin == .automatic)
+                }
+                if shotPage != .effects || clip == nil {
+                    ScreenMotionTargetInspector(
+                        editorStore: editorStore, mediaSession: mediaSession, playbackController: playbackController,
+                        sourcePixelSize: sourcePixelSize, hasPointerEvents: projectHasPointerEvents,
+                        clipID: id, showsTiming: shotPage == .timing, onError: onError
                     )
                 }
-            } else if motionInspectorMode == .screen3D,
-                      case let .screenMotion(id) = editorStore.selection,
-                      editorStore.previewProject.timeline.screenMotionClips.contains(where: { $0.id == id }) {
-                EditorSegmentedControl(
-                    options: [ZoomKeyframeOrigin.automatic, .manual],
-                    title: { $0 == .automatic ? "自动跟随" : "手动定位" },
-                    selection: screenMotionOriginBinding(id)
-                )
             } else {
                 motionTypeSelector
-            }
-
-            if motionInspectorMode == .zoom {
-                zoomInspector
-            } else if case let .screenMotion(id) = editorStore.selection {
-                ScreenMotionTargetInspector(
-                    editorStore: editorStore,
-                    mediaSession: mediaSession,
-                    playbackController: playbackController,
-                    sourcePixelSize: sourcePixelSize,
-                    hasPointerEvents: projectHasPointerEvents,
-                    clipID: id,
-                    onError: onError
-                )
-            } else {
+                let source = editorStore.sceneEditingPreviewProject
                 EditorScreenMotionStage(
                     screenImage: playbackController.pausedScreenImage,
-                    height: 170
+                    canvas: source.canvas, motion: source.motion,
+                    style: source.motion.defaultScreenMotion ?? AppPreferences.rememberedScreenMotionCreationStyle
                 )
 
                 MotionInspectorScopeHeader(
@@ -2037,6 +2185,7 @@ struct EditorInspectorView: View, Equatable {
                 }
 
                 motionCreationDefaults
+                lensControls(followsPointer: false)
             }
         }
     }
@@ -2063,161 +2212,165 @@ struct EditorInspectorView: View, Equatable {
                 let zoomTrack = ZoomAnimationTrack(
                     editorStore.previewProject.zoomAnimations, outputDuration: timelineDuration
                 ).forTarget(animation.target)
-                let timeline = editorStore.previewProject.timeline
-                let video = animation.target == .overlayVideo ? timeline.focusMapVideo(for: animation, at: playbackTime) : nil
-                if !timeline.videoClips.isEmpty || animation.target == .overlayVideo {
-                    EditorInspectorSection("缩放对象", icon: .zoom) {
-                        EditorSegmentedControl(options: ZoomTarget.allCases, title: { $0 == .recording ? "主画面" : "叠加视频" },
-                            selection: Binding(get: { animation.target }, set: { target in
-                                guard target != animation.target else { return }
-                                var changed = animation
-                                changed.target = target
-                                if target == .overlayVideo { changed.origin = .manual }
-                                updateZoomAnimation(changed)
-                            }))
-                    }
-                }
-                if animation.target == .overlayVideo && video == nil {
-                    Text("此处没有可缩放的叠加视频").font(.caption).foregroundStyle(EditorTheme.secondaryText)
-                } else {
-                    ZoomFocusMap(
-                        mediaSession: mediaSession,
-                        outputTime: video.map { clip in
-                            if clip.timing.contains(playbackTime), playbackTime >= animation.startTime,
-                               playbackTime < animation.effectEndTime { return playbackTime }
-                            return max(animation.startTime, clip.timing.startTime)
-                        } ?? animation.startTime,
-                        sourcePixelSize: video.map { CGSize(width: 1, height: $0.aspect) } ?? sourcePixelSize,
-                        overlay: video,
-                        focus: displayedZoomFocusBinding(index),
-                        refreshesDuringPlayback: animation.origin == .automatic,
-                        isPlaying: playbackController.isPlaying,
-                        onEditingChanged: {
-                            updateEditorContinuousInteraction(
-                                store: editorStore, isEditing: $0,
-                                commandScope: .selection,
-                                actionName: "调整缩放焦点",
-                                onError: onError
-                            )
-                        },
-                        onEditingCancelled: { editorStore.cancelInteraction() },
-                        onTextPreviewValidityChanged: {
-                            updateEditorTextPreviewValidity(
-                                store: editorStore, isValid: $0,
-                                commandScope: .selection, selection: .zoom(animation.id),
-                                actionName: "调整缩放焦点"
-                            )
+                if shotPage != .timing {
+                    sliderRow(
+                        animation.paceMode == .slowPush ? "终点比例" : "放大比例",
+                        label: animation.paceMode == .slowPush ? "终点" : "放大",
+                        value: zoomAnimationDoubleBinding(index, keyPath: \.scale),
+                        resetValue: editorStore.project.motion.defaultZoomScale ?? AppPreferences.rememberedZoomCreationScale,
+                        range: 1...6, format: .multiplier, showsCanvasValue: true
+                    )
+                    let timeline = editorStore.previewProject.timeline
+                    let video = animation.target == .overlayVideo ? timeline.focusMapVideo(for: animation, at: playbackTime) : nil
+                    if !timeline.videoClips.isEmpty || animation.target == .overlayVideo {
+                        EditorInspectorSection("缩放对象", icon: .zoom) {
+                            EditorSegmentedControl(options: ZoomTarget.allCases, title: { $0 == .recording ? "主画面" : "叠加视频" },
+                                selection: Binding(get: { animation.target }, set: { target in
+                                    guard target != animation.target else { return }
+                                    var changed = animation
+                                    changed.target = target
+                                    if target == .overlayVideo { changed.origin = .manual }
+                                    updateZoomAnimation(changed)
+                                }))
                         }
-                    )
-                }
-                if animation.origin == .automatic && animation.target == .recording {
-                    EditorInfoNote(
-                        systemImage: "cursorarrow.motionlines",
-                        lines: [appLocalized("录制鼠标位置 · 调整焦点切换为手动定位")]
-                    )
-                }
-
-                EditorInspectorSection("缩放曲线", icon: .speed) {
-                    EditorSegmentedControl(
-                        options: [ZoomPaceMode.slowPush, .pullBack, .hold],
-                        title: { $0.libraryTitle },
-                        selection: Binding(
-                            get: { animation.paceMode },
-                            set: { mode in
-                                guard mode != animation.paceMode else { return }
-                                updateZoomAnimation(editorStore.changingPace(of: animation, to: mode))
+                    }
+                    if animation.target == .overlayVideo && video == nil {
+                        Text("此处没有可缩放的叠加视频").font(.caption).foregroundStyle(EditorTheme.secondaryText)
+                    } else {
+                        ZoomFocusMap(
+                            mediaSession: mediaSession,
+                            outputTime: video.map { clip in
+                                if clip.timing.contains(playbackTime), playbackTime >= animation.startTime,
+                                   playbackTime < animation.effectEndTime { return playbackTime }
+                                return max(animation.startTime, clip.timing.startTime)
+                            } ?? animation.startTime,
+                            sourcePixelSize: video.map { CGSize(width: 1, height: $0.aspect) } ?? sourcePixelSize,
+                            overlay: video,
+                            focus: displayedZoomFocusBinding(index),
+                            refreshesDuringPlayback: animation.origin == .automatic,
+                            isPlaying: playbackController.isPlaying,
+                            onEditingChanged: {
+                                updateEditorContinuousInteraction(
+                                    store: editorStore, isEditing: $0,
+                                    commandScope: .selection,
+                                    actionName: "调整缩放焦点",
+                                    onError: onError
+                                )
+                            },
+                            onEditingCancelled: { editorStore.cancelInteraction() },
+                            onTextPreviewValidityChanged: {
+                                updateEditorTextPreviewValidity(
+                                    store: editorStore, isValid: $0,
+                                    commandScope: .selection, selection: .zoom(animation.id),
+                                    actionName: "调整缩放焦点"
+                                )
                             }
                         )
-                    )
-                    EditorZoomEnvelope(
-                        editorStore: editorStore,
-                        animation: zoomTrack.animations.first(where: { $0.id == animation.id }) ?? animation,
-                        track: zoomTrack,
-                        scale: zoomAnimationDoubleBinding(index, keyPath: \.scale),
-                        enter: zoomAnimationTransitionDurationBinding(index, entering: true),
-                        exit: zoomAnimationTransitionDurationBinding(index, entering: false),
-                        playbackTime: playbackTime,
-                        onError: onError
-                    )
-                    EditorParameterGroup {
-                        sliderRow(
-                            animation.paceMode == .slowPush ? "终点比例" : "放大比例",
-                            label: animation.paceMode == .slowPush ? "终点" : "放大",
-                            value: zoomAnimationDoubleBinding(index, keyPath: \.scale),
-                            range: 1...6, format: .multiplier,
-                            showsCanvasValue: true
+                    }
+                    if animation.origin == .automatic && animation.target == .recording {
+                        EditorInfoNote(
+                            systemImage: "cursorarrow.motionlines",
+                            lines: [appLocalized("录制鼠标位置 · 调整焦点切换为手动定位")]
                         )
-                        if animation.paceMode == .hold {
-                            sliderRow(
-                                "进入时长", label: "进入",
-                                value: zoomAnimationTransitionDurationBinding(index, entering: true),
-                                range: 0...3, format: .seconds,
-                                showsCanvasValue: true
-                            )
-                        }
-                        if animation.paceMode != .pullBack {
-                            sliderRow(
-                                "退出时长", label: "退出",
-                                value: zoomAnimationTransitionDurationBinding(index, entering: false),
-                                range: 0...3, format: .seconds,
-                                showsCanvasValue: true
-                            )
-                        }
                     }
-                    .padding(.top, 4)
-                    if animation.paceMode == .slowPush {
-                        let startScale = zoomTrack.adjacentPreviousClip(to: animation)?.scale ?? 1
-                        Text(String(
-                            format: appLocalized("整段从 %@ 缓缓推进至 %@（退出设 0s 可保持到结尾）"),
-                            EditorSliderValueFormat.multiplier.text(for: startScale),
-                            EditorSliderValueFormat.multiplier.text(for: animation.scale)
-                        ))
-                        .font(.appUI(size: 11))
-                        .foregroundStyle(EditorTheme.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if animation.paceMode == .pullBack {
-                        Text(appLocalized("先聚焦，再沿整段拉回原景。拖动曲线上的圆点调整起始倍率。"))
+                } else {
+                    EditorInspectorSection("缩放曲线", icon: .speed) {
+                        EditorSegmentedControl(
+                            options: [ZoomPaceMode.slowPush, .pullBack, .hold],
+                            title: { $0.libraryTitle },
+                            selection: Binding(
+                                get: { animation.paceMode },
+                                set: { mode in
+                                    guard mode != animation.paceMode else { return }
+                                    updateZoomAnimation(editorStore.changingPace(of: animation, to: mode))
+                                }
+                            )
+                        )
+                        EditorZoomEnvelope(
+                            editorStore: editorStore,
+                            animation: zoomTrack.animations.first(where: { $0.id == animation.id }) ?? animation,
+                            track: zoomTrack,
+                            scale: zoomAnimationDoubleBinding(index, keyPath: \.scale),
+                            enter: zoomAnimationTransitionDurationBinding(index, entering: true),
+                            exit: zoomAnimationTransitionDurationBinding(index, entering: false),
+                            playbackTime: playbackTime,
+                            onError: onError
+                        )
+                        EditorParameterGroup {
+                            if animation.paceMode == .hold {
+                                sliderRow(
+                                    "进入时长", label: "进入",
+                                    value: zoomAnimationTransitionDurationBinding(index, entering: true),
+                                    resetValue: editorStore.project.motion.defaultZoomTransitionDuration,
+                                    range: 0...3, format: .seconds,
+                                    showsCanvasValue: true
+                                )
+                            }
+                            if animation.paceMode != .pullBack {
+                                sliderRow(
+                                    "退出时长", label: "退出",
+                                    value: zoomAnimationTransitionDurationBinding(index, entering: false),
+                                    resetValue: editorStore.project.motion.defaultZoomTransitionDuration,
+                                    range: 0...3, format: .seconds,
+                                    showsCanvasValue: true
+                                )
+                            }
+                        }
+                        .padding(.top, 4)
+                        if animation.paceMode == .slowPush {
+                            let startScale = zoomTrack.adjacentPreviousClip(to: animation)?.scale ?? 1
+                            Text(String(
+                                format: appLocalized("整段从 %@ 缓缓推进至 %@（退出设 0s 可保持到结尾）"),
+                                EditorSliderValueFormat.multiplier.text(for: startScale),
+                                EditorSliderValueFormat.multiplier.text(for: animation.scale)
+                            ))
                             .font(.appUI(size: 11))
                             .foregroundStyle(EditorTheme.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        zoomTransitionAvailability(animation)
+                        }
+                        if animation.paceMode == .pullBack {
+                            Text(appLocalized("先聚焦，再沿整段拉回原景。拖动曲线上的圆点调整起始倍率。"))
+                                .font(.appUI(size: 11))
+                                .foregroundStyle(EditorTheme.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            zoomTransitionAvailability(animation)
+                        }
+                        Button {
+                            applySelectedZoomScaleToAll(animation.scale)
+                        } label: {
+                            EditorSymbolLabel("将倍率应用到全部缩放", systemImage: "square.stack.3d.up")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.editorQuiet)
+                        .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
+                        .disabled(editorStore.previewProject.zoomAnimations.count < 2)
+                        .help("应用倍率到全部缩放")
                     }
-                    Button {
-                        applySelectedZoomScaleToAll(animation.scale)
-                    } label: {
-                        EditorSymbolLabel("将倍率应用到全部缩放", systemImage: "square.stack.3d.up")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.editorQuiet)
-                    .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
-                    .disabled(editorStore.previewProject.zoomAnimations.count < 2)
-                    .help("应用倍率到全部缩放")
-                }
 
-                EditorInspectorSection("片段时间", icon: .clock, showsTitle: false) {
-                    EditorDisclosure(
-                        "片段时间",
-                        detail: String(
-                            format: appLocalized("开始 %@ · 范围 %@"),
-                            EditorSliderValueFormat.seconds.text(for: animation.startTime),
-                            EditorSliderValueFormat.seconds.text(for: animation.duration)
-                        )
-                    ) {
-                        VStack(spacing: 9) {
-                            zoomTimeStepper(
-                                "开始位置",
-                                value: zoomAnimationStartBinding(index),
-                                range: 0...max(timelineDuration - 0.16, 0),
-                                resolvedValue: { resolvedZoomStartValue(index, proposed: $0) }
+                    EditorInspectorSection("片段时间", icon: .clock, showsTitle: false) {
+                        EditorDisclosure(
+                            "片段时间",
+                            detail: String(
+                                format: appLocalized("开始 %@ · 范围 %@"),
+                                EditorSliderValueFormat.seconds.text(for: animation.startTime),
+                                EditorSliderValueFormat.seconds.text(for: animation.duration)
                             )
-                            zoomTimeStepper(
-                                "片段长度",
-                                value: zoomAnimationDurationBinding(index),
-                                range: 0.16...max(timelineDuration, 0.16),
-                                resolvedValue: { resolvedZoomDurationValue(index, proposed: $0) }
-                            )
+                        ) {
+                            VStack(spacing: 9) {
+                                zoomTimeStepper(
+                                    "开始位置",
+                                    value: zoomAnimationStartBinding(index),
+                                    range: 0...max(timelineDuration - 0.16, 0),
+                                    resolvedValue: { resolvedZoomStartValue(index, proposed: $0) }
+                                )
+                                zoomTimeStepper(
+                                    "片段长度",
+                                    value: zoomAnimationDurationBinding(index),
+                                    range: 0.16...max(timelineDuration, 0.16),
+                                    resolvedValue: { resolvedZoomDurationValue(index, proposed: $0) }
+                                )
+                            }
                         }
                     }
                 }
@@ -2244,23 +2397,11 @@ struct EditorInspectorView: View, Equatable {
                     action: { editorStore.selection = .zoomTrack }
                 )
             } else {
-                // Selection stays on the timeline. When its track is hidden,
-                // reveal that workspace before offering the creation gesture.
-                if visibleTimelineTracks.contains(.zoom) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        EditorZoomStage(
-                            screenImage: playbackController.pausedScreenImage,
-                            height: 170
-                        )
-                        EditorSymbolLabel(
-                            "在左侧「运镜」添加缩放，或在运镜轨道上拖出一段范围。",
-                            systemImage: "timeline.selection"
-                        )
-                        .font(.appUI(size: 12))
-                        .foregroundStyle(EditorTheme.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
+                EditorMovementShelf(store: editorStore, session: mediaSession, clock: restingClock) { pace in
+                    visibleTimelineTracks.insert(.zoom)
+                    onMovement(pace)
+                }
+                if !visibleTimelineTracks.contains(.zoom) {
                     HStack(spacing: 10) {
                         EditorSymbolLabel("运镜轨道已隐藏", systemImage: "eye.slash")
                             .font(EditorTypography.controlLabel)
@@ -2304,6 +2445,7 @@ struct EditorInspectorView: View, Equatable {
                     \.defaultZoomTransitionDuration,
                     actionName: "调整默认过渡时长"
                 ),
+                resetValue: MotionStyle().defaultZoomTransitionDuration,
                 range: 0...3,
                 interactionScope: .motion,
                 format: .seconds

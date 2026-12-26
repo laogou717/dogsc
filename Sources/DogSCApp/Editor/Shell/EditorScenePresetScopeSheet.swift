@@ -47,8 +47,8 @@ struct EditorScenePresetScopeSheet: View {
                     HStack(spacing: 6) { AppLineIcon(kind: .aspect, size: 13); Text(ratioChange) }
                         .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
                 }
-                if preset.look != nil {
-                    Text("各段保留自己的裁剪、声音和运镜。")
+                if (preset.formatVersion ?? 1) >= 3 {
+                    Text(appLocalized(count == segments.count ? "同时应用全片按键提示和交互音效" : "只更新所选片段的外观，保留全片按键提示和音效"))
                         .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
                 }
                 ScrollView {

@@ -305,10 +305,9 @@ private struct RecorderMemoView: View {
                 control("textformat.size.larger", title: "放大提词器字号", enabled: store.fontSize < 40) {
                     store.fontSize = min(40, store.fontSize + 2)
                 }
-                Slider(value: $store.opacity, in: 0.55...1)
-                    .tint(EditorTheme.focus).controlSize(.mini)
+                EditorSlider(value: $store.opacity, range: 0.55...1, resetValue: 0.92,
+                             formatValue: { $0.formatted(.percent.precision(.fractionLength(0))) })
                     .frame(width: 58).padding(.horizontal, 8)
-                    .help("背景不透明度")
                     .accessibilityLabel("提词器背景不透明度")
                 control("xmark", title: "收起提词器", action: onClose)
             }

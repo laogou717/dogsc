@@ -72,7 +72,7 @@ if [[ -f ".github/release-notes/v${preview_version}.md" ]]; then
   cp ".github/release-notes/v${preview_version}.md" "$app/Contents/Resources/UpdatePreview.md"
 fi
 cp Resources/AppIcon.icns "$app/Contents/Resources/"
-for resource in en.lproj zh-Hans.lproj Fonts Onboarding Support Agent; do
+for resource in en.lproj zh-Hans.lproj Fonts Support Agent; do
   ditto "Resources/$resource" "$app/Contents/Resources/$resource"
   diff -qr "Resources/$resource" "$app/Contents/Resources/$resource"
 done

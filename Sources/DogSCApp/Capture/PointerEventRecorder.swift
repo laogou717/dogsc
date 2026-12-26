@@ -11,10 +11,12 @@ struct PointerRecordingStart: Equatable, Sendable {
 @MainActor
 struct PointerCaptureFrameSource {
     let tracksDynamicFrame: Bool
+    let windowID: CGWindowID?
     private let resolve: @MainActor () -> CGRect?
 
-    private init(tracksDynamicFrame: Bool, resolve: @escaping @MainActor () -> CGRect?) {
+    private init(tracksDynamicFrame: Bool, windowID: CGWindowID? = nil, resolve: @escaping @MainActor () -> CGRect?) {
         self.tracksDynamicFrame = tracksDynamicFrame
+        self.windowID = windowID
         self.resolve = resolve
     }
 
@@ -26,7 +28,7 @@ struct PointerCaptureFrameSource {
         windowID: UInt32,
         frameProvider: @escaping @MainActor (UInt32) -> CGRect?
     ) -> PointerCaptureFrameSource {
-        PointerCaptureFrameSource(tracksDynamicFrame: true) {
+        PointerCaptureFrameSource(tracksDynamicFrame: true, windowID: windowID) {
             frameProvider(windowID)
         }
     }
@@ -60,7 +62,8 @@ enum PointerCoordinateMapper {
               frame.width.isFinite,
               frame.height.isFinite,
               frame.width > 0,
-              frame.height > 0 else { return nil }
+              frame.height > 0, point.x >= frame.minX, point.x <= frame.maxX,
+              point.y >= frame.minY, point.y <= frame.maxY else { return nil }
         return NormalizedPoint(
             x: min(max((point.x - frame.minX) / frame.width, 0), 1),
             y: min(max(1 - (point.y - frame.minY) / frame.height, 0), 1)
@@ -87,7 +90,7 @@ struct PointerEventOrderingState {
     }
 }
 
-private final class PointerEventBuffer: @unchecked Sendable {
+final class PointerEventBuffer: @unchecked Sendable {
     private static let relevantPointerModifierFlags: CGEventFlags = [
         .maskCommand, .maskAlternate, .maskControl, .maskShift,
         .maskAlphaShift, .maskSecondaryFn,
@@ -161,6 +164,19 @@ private final class PointerEventBuffer: @unchecked Sendable {
                 cursorAssetID: assetID
             )
         )
+    }
+
+    func recordInput(_ activity: KeyboardActivity, timestamp: TimeInterval) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let startedAtUptime, pausedAtUptime == nil else { return false }
+        let time = timestamp - startedAtUptime - accumulatedPausedDuration
+        guard time.isFinite, time >= 0 else { return false }
+        // Keyboard markers share the clock and file format only. They never
+        // drive the cursor, so no pointer coordinate needs to be sampled.
+        appendRecordLocked(.init(time: time, location: .init(x: 0.5, y: 0.5),
+                                 kind: .move, keyboardActivity: activity))
+        return true
     }
 
     func updateCaptureFrame(_ frame: CGRect) {
@@ -254,6 +270,7 @@ private final class PointerEventBuffer: @unchecked Sendable {
         case .rightMouseDown: type = .rightMouseDown
         case .leftMouseDragged: type = .leftMouseDragged
         case .rightMouseDragged: type = .rightMouseDragged
+        case .otherMouseDragged: type = .otherMouseDragged
         default: type = .mouseMoved
         }
         if let cgEvent = event.cgEvent {
@@ -303,13 +320,23 @@ private final class PointerEventBuffer: @unchecked Sendable {
         guard let normalized = PointerCoordinateMapper.normalized(
             point: appKitLocation,
             in: captureFrame
-        ) else { return }
+        ) else {
+            if kind != .move {
+                // The stop button may be outside a captured window. Remember
+                // the click order only, so the final in-window action survives.
+                var marker = PointerEventRecord(time: time, location: .init(x: 0, y: 0), kind: kind)
+                marker.outsideCaptureClick = true
+                appendRecordLocked(marker)
+            }
+            return
+        }
         appendRecordLocked(PointerEventRecord(
             time: time,
             location: normalized,
             kind: kind,
             modifiers: Self.pointerModifiers(from: flags),
-            cursorAssetID: currentCursorAssetID
+            cursorAssetID: currentCursorAssetID,
+            isDragging: kind == .move && type != .mouseMoved ? true : nil
         ))
     }
 
@@ -473,6 +500,8 @@ final class PointerEventRecorder {
     private var frameSource: PointerCaptureFrameSource?
     private var frameRefreshTimer: Timer?
     private var cursorShapeTimer: Timer?
+    let keyboardSignal = RecordingKeyboardSignal()
+    private var keyboard: RecordingKeyboardHints?
     private var lastObservedSystemCursor: NSCursor?
     private var previousMouseCoalescingEnabled: Bool?
 
@@ -485,6 +514,7 @@ final class PointerEventRecorder {
         .mouseMoved,
         .leftMouseDragged,
         .rightMouseDragged,
+        .otherMouseDragged,
         .leftMouseDown,
         .rightMouseDown,
     ]
@@ -517,6 +547,11 @@ final class PointerEventRecorder {
         if frameSource.tracksDynamicFrame {
             installFrameRefreshTimer()
         }
+        if UserDefaults.standard.bool(forKey: AppPreferences.recordsKeyboardHintsKey) {
+            keyboard = RecordingKeyboardHints(windowID: frameSource.windowID, captureFrame: initialFrame,
+                                              buffer: buffer, signal: keyboardSignal)
+            keyboard?.start(at: hostTime)
+        }
         installCursorShapeTimer()
         if !(await installEventTap()) { installMonitorFallback() }
         guard !Task.isCancelled else {
@@ -532,6 +567,10 @@ final class PointerEventRecorder {
         frameRefreshTimer = nil
         cursorShapeTimer?.invalidate()
         cursorShapeTimer = nil
+        keyboard?.pause()
+        keyboard = nil
+        keyboardSignal.enabled = false
+        keyboardSignal.clear()
         lastObservedSystemCursor = nil
         eventTapRunner?.stop()
         eventTapRunner = nil
@@ -552,14 +591,18 @@ final class PointerEventRecorder {
     }
 
     func pause() {
+        keyboard?.pause()
+        keyboardSignal.clear()
         buffer.pause(at: CMClockGetTime(CMClockGetHostTimeClock()).seconds)
     }
 
     func resume(at timing: RecordingResumeTiming? = nil) {
+        let hostTime = timing?.hostTime ?? CMClockGetTime(CMClockGetHostTimeClock()).seconds
         buffer.resume(
-            at: timing?.hostTime ?? CMClockGetTime(CMClockGetHostTimeClock()).seconds,
+            at: hostTime,
             accumulatedPauseDuration: timing?.accumulatedPauseDuration
         )
+        keyboard?.start(at: hostTime)
         sampleSystemCursorShape(force: true)
     }
 
@@ -578,6 +621,7 @@ final class PointerEventRecorder {
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.sampleSystemCursorShape(force: false)
+                self?.keyboard?.refreshSignal(at: CMClockGetTime(CMClockGetHostTimeClock()).seconds)
             }
         }
         RunLoop.main.add(timer, forMode: .common)

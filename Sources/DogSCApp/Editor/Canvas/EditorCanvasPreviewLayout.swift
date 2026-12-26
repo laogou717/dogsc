@@ -60,6 +60,7 @@ extension CanvasPreview {
         let cursorMetrics = CursorAssetLibrary.resolvedAsset(
             for: evaluatedProject.cursorStyle.assetID
         )?.metrics
+        let comparing = showsEditingControls && editorStore.comparesScreenEffects
         let frameScene = FrameSceneEvaluator.scene(
             project: baseProject,
             time: playbackTime,
@@ -85,7 +86,8 @@ extension CanvasPreview {
             cameraTimeline: mediaPlan?.camera,
             recordingSourceID: sourceID,
             geometrySourceAspectRatio: geometryAspect,
-            layoutAspectRatio: previewAspectRatio
+            layoutAspectRatio: previewAspectRatio,
+            bypassScreenEffects: comparing
         )
         let makeEvaluation: (CGSize) -> CanvasPlaybackEvaluationContext = { rasterSize in
             CanvasPlaybackEvaluationContext(
@@ -110,7 +112,8 @@ extension CanvasPreview {
                 primaryPlan: mediaPlan?.primary,
                 recordingGeometry: recordingGeometry,
                 aspectTransitions: transitions,
-                layoutAspectRatio: previewAspectRatio
+                layoutAspectRatio: previewAspectRatio,
+                bypassScreenEffects: comparing
             )
         }
         let previewEvaluation = makeEvaluation(previewRasterCanvasSize)

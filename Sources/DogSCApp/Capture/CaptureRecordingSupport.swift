@@ -57,12 +57,16 @@ enum MicrophoneRecorderError: LocalizedError, Sendable {
 /// Recovery follows the canonical error presentation in the current language.
 /// Legacy Chinese prefixes remain compatible with earlier message producers.
 enum RecorderSetupErrorRecovery: Equatable, Sendable {
+    case replacedBuild
+    case screenRecording
     case projectFolder
     case camera
     case microphone
     case none
 
     static func forMessage(_ message: String) -> Self {
+        if message == ScreenCaptureAccessIssue.replacedBuild.localizedDescription { return .replacedBuild }
+        if message == ScreenCaptureAccessIssue.notAuthorized.localizedDescription { return .screenRecording }
         if message.hasPrefix("保存目录不可用")
             || message.hasPrefix(appLocalized("保存目录不可用")) {
             return .projectFolder
@@ -80,6 +84,7 @@ enum RecorderSetupErrorRecovery: Equatable, Sendable {
 
     static func isPermissionMessage(_ message: String) -> Bool {
         message.contains("权限")
+            || forMessage(message) == .screenRecording
             || forMessage(message) == .camera
             || forMessage(message) == .microphone
             || message == appLocalized("没有屏幕录制权限。请在系统设置中允许后重新启动。")

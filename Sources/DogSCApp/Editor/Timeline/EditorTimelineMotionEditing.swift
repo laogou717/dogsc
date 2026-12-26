@@ -99,7 +99,7 @@ extension EditorTimelineView {
                 .frame(width: clipWidth, height: motionClipHeight)
                 .editorClipDragFeedback(motionTrackDrag == .move(clip.id) && motionGestureOrigin?.clip.track == clip.track
                                         && liftedEffectID != clip.id)
-                .opacity(motionTrackDrag == .move(clip.id) && liftedEffectID == clip.id ? 0.23 : 1)
+                .opacity(motionTrackDrag == .move(clip.id) && liftedEffectID == clip.id ? 0 : 1)
                 .projectingSplit(placement)
                 .timelineSlotOffset(x: startX, reordering: primaryReorderDraft != nil)
                 .transition(.identity)
@@ -147,6 +147,8 @@ extension EditorTimelineView {
             // 悬浮空白处显示创建起点：拖动形成区间，单击添加默认长度片段。
             EditorTimelineCreateIndicator(
                 hover: laneHover,
+                ownership: gestureOwnership,
+                suspended: timelineMediaDragActive || cameraSyncAnchorDrag != nil,
                 x: { motionCreateIndicatorX(location: $0.motion[track], track: track, clips: clips,
                                             width: width, duration: duration) },
                 fill: (track == .screen ? EditorTimelineHue.motion3D : .cameraMotion).solid,
@@ -507,13 +509,7 @@ extension EditorTimelineView {
         do {
             switch track {
             case .screen:
-                let clip = style?.clip(timing: timing) ?? ScreenMotionClip(
-                    timing: timing,
-                    target: ScreenMotionState(
-                        position: NormalizedPoint(x: 0.5, y: 0.5),
-                        scale: 1.2
-                    )
-                )
+                let clip = MotionInspectorLogic.screenClip(timing: timing, style: style, canvas: editorStore.sceneEditingProject.canvas)
                 try editorStore.insertScreenMotion(clip, actionName: "添加屏幕 3D")
                 activateTimelineSelection(.screenMotion(clip.id))
             case .camera:
@@ -562,7 +558,7 @@ extension EditorTimelineView {
             selection = .cameraMotion(clip.id)
             tool = .editCameraMotion
         }
-        editorStore.beginInteraction(tool: tool, selection: selection)
+        editorStore.beginInteraction(tool: tool, selection: selection, commandScope: .motionTiming)
         timelineInteractionID = editorStore.interaction?.id
         var partnerOrigins: [EditorMotionPartnerOrigin] = []
         if let groupID = clip.groupID {
@@ -625,13 +621,18 @@ extension EditorTimelineView {
             ? editorStore.previewProject.timeline.screenMotionClips.first(where: { $0.id == clip.id })?.timing
             : editorStore.previewProject.timeline.cameraMotionClips.first(where: { $0.id == clip.id })?.timing
         guard current != timing else { return }
+        let baseline = editorStore.project.timeline
         editorStore.updateTimelineInteraction(updatesTimeline: liftedEffectID == nil) { project in
+            // Always derive the partner and dormant returns from the press,
+            // including when the user drags back to the original position.
+            project.timeline.screenMotionClips = baseline.screenMotionClips
+            project.timeline.cameraMotionClips = baseline.cameraMotionClips
             switch clip.track {
             case .screen:
                 guard let index = project.timeline.screenMotionClips.firstIndex(where: {
                     $0.id == clip.id
                 }) else { return }
-                project.timeline.screenMotionClips[index].timing = timing
+                project.retimeScreenMotion(at: index, to: timing)
                 // 相接关系被这次拖动改变时，同步修复结尾片段的回落时长：
                 // 不再相接（成为结尾）且没有回落时长的片段补上默认回落。
                 for patch in EditorTimelineMath.motionReturnNormalizations(
@@ -741,7 +742,7 @@ extension EditorTimelineView {
                 ), let index = project.timeline.screenMotionClips.firstIndex(where: {
                     $0.id == partner.id
                 }) else { continue }
-                project.timeline.screenMotionClips[index].timing = newTiming
+                project.retimeScreenMotion(at: index, to: newTiming)
                 for patch in EditorTimelineMath.motionReturnNormalizations(
                     afterEditing: partner.id,
                     among: project.timeline.screenMotionClips,
@@ -843,8 +844,17 @@ extension EditorTimelineView {
                 ),
                 motion: editorStore.sceneEditingProject.motion
             )
-            let left = ScreenMotionClip(timing: pieces.left, target: baked, groupID: clip.groupID)
-            let right = ScreenMotionClip(timing: pieces.right, target: clip.target, groupID: clip.groupID)
+            // A split keeps follow, posture, pace and optical settings. The
+            // original entrance belongs only to the piece containing it.
+            var left = clip
+            left.timing = pieces.left
+            left.target = baked
+            var right = clip
+            right.id = UUID()
+            right.timing = pieces.right
+            right.entrance = nil
+            right.lensOverride = editorStore.project.carriedLens(from: clip.timing.startTime, to: right.timing.startTime,
+                override: clip.lensOverride, texture: clip.textureOverride)
             timeline.screenMotionClips.remove(at: index)
             timeline.screenMotionClips.append(contentsOf: [left, right])
             timeline.screenMotionClips.sort { $0.timing.startTime < $1.timing.startTime }
@@ -1001,7 +1011,7 @@ extension EditorTimelineView {
         switch track {
         case .screen:
             guard let index = project.timeline.screenMotionClips.firstIndex(where: { $0.id == id }) else { return }
-            project.timeline.screenMotionClips[index].timing = newTiming
+            project.retimeScreenMotion(at: index, to: newTiming)
             for patch in EditorTimelineMath.motionReturnNormalizations(
                 afterEditing: id,
                 among: project.timeline.screenMotionClips,
@@ -1038,5 +1048,15 @@ extension EditorTimelineView {
         } catch {
             onError(error.localizedDescription)
         }
+    }
+}
+
+private extension RecorderProject {
+    mutating func retimeScreenMotion(at index: Int, to timing: TransitionTiming) {
+        let clip = timeline.screenMotionClips[index]
+        let look = carriedLens(from: clip.timing.startTime, to: timing.startTime,
+                               override: clip.lensOverride, texture: clip.textureOverride)
+        timeline.screenMotionClips[index].lensOverride = look
+        timeline.screenMotionClips[index].timing = timing
     }
 }

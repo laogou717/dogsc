@@ -42,7 +42,7 @@ public struct SegmentSceneStyle: Codable, Equatable, Sendable {
         // source's crop, which is what the picture already showed.
         canvas.crop = .full
         camera = try c.decodeIfPresent(CameraStyle.self, forKey: .camera) ?? CameraStyle()
-        cursor = try c.decodeIfPresent(CursorStyle.self, forKey: .cursor) ?? CursorStyle()
+        cursor = try c.decodeIfPresent(CursorStyle.self, forKey: .cursor) ?? CursorStyle(size: CursorStyle.legacySize)
         motion = try c.decodeIfPresent(MotionStyle.self, forKey: .motion) ?? MotionStyle()
         presetID = try c.decodeIfPresent(UUID.self, forKey: .presetID)
         presetName = try c.decodeIfPresent(String.self, forKey: .presetName)

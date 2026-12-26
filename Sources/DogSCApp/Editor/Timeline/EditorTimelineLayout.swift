@@ -4,12 +4,12 @@ import RecorderCore
 import SwiftUI
 import Combine
 
-fileprivate struct EditorTimelineControlButtonStyle: ButtonStyle {
+struct EditorTimelineControlButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> Body {
         Body(configuration: configuration)
     }
 
-    fileprivate struct Body: View {
+    struct Body: View {
         @Environment(\.isEnabled) private var isEnabled
         @State private var isHovered = false
         let configuration: Configuration
@@ -68,9 +68,6 @@ extension EditorTimelineView {
             .action("在播放头添加字幕", systemImage: "captions.bubble") { editorStore.addSubtitleAtPlayhead() },
             .action("在播放头插入黑场", systemImage: "rectangle.fill", isEnabled: !sourceDurations.isEmpty) {
                 insertBlackAtPlayhead()
-            },
-            .action("在播放头定格", systemImage: "pause.rectangle", isEnabled: canFreezeAtPlayhead) {
-                freezeAtPlayhead()
             }
         ]) {
             TimelineGlyph(kind: .plus, size: 16)
@@ -121,6 +118,16 @@ extension EditorTimelineView {
                 .help(appLocalized(currentTimelineSplitHelp))
                 .accessibilityLabel(appLocalized(currentTimelineSplitAccessibilityLabel))
                 .accessibilityIdentifier("editor.timeline.split")
+            }
+
+            EditorViewScope {
+                Button { freezeAtPlayhead() } label: {
+                    TimelineGlyph(kind: .freezeFrame, size: 16).frame(width: 28, height: 28)
+                }
+                .disabled(timelineDuration <= 0 || !canFreezeAtPlayhead)
+                .help(appLocalized("在播放头定格"))
+                .accessibilityLabel(appLocalized("定格"))
+                .accessibilityIdentifier("editor.timeline.freeze")
             }
 
             EditorViewScope {
@@ -184,12 +191,12 @@ extension EditorTimelineView {
                     ? appLocalized("已显示完整时间线")
                     : appLocalized("缩小时间线，显示更多内容"))
                 .accessibilityLabel("缩小时间线")
-                EditorSlider(value: zoomSliderPosition, range: 0...1, showsFloatingValue: false, livePosition: zoomControl.slider, onEditingChanged: { editing in
+                EditorSlider(value: zoomSliderPosition, range: 0...1, resetValue: 0, showsFloatingValue: false, livePosition: zoomControl.slider, onEditingChanged: { editing in
                     if editing { timelineZoomInputCoalescer.cancel() }
                     (timelineScrollView?.documentView as? NativeTimelineDocument)?.setSliderEditing(editing)
                 })
                     .frame(width: layout.compactTimelineControls ? 64 : 96)
-                    .help("向左显示更多内容，向右放大查看细节")
+                    .help(appLocalized("向左显示更多内容，向右放大查看细节") + " · " + appLocalized("双击显示完整时间线"))
                     .accessibilityLabel("时间线缩放")
                     .accessibilityValue("\(Int((settledZoom * 100).rounded()))%")
                 Button { enqueueTimelineZoom(scaleBy: 1.5) } label: {
@@ -207,12 +214,28 @@ extension EditorTimelineView {
     }
 
     func timelineControls() -> some View {
-        return HStack(spacing: 4) {
+        Group {
+            if playbackController.voiceover.isActive {
+                EditorVoiceoverStatus(session: playbackController.voiceover)
+            } else {
+                standardTimelineControls()
+            }
+        }
+        .frame(height: timelineControlsHeight)
+    }
+
+    private func standardTimelineControls() -> some View {
+        HStack(spacing: 4) {
             timelineToolPicker.padding(.trailing, 6)
             timelineEditButtons
                 .firstUseTourTarget("editor.cuts", in: .editor, highlight: .rounded(7))
             recordingMarkerMenu
             timelineAddMenu
+            EditorVoiceoverButton(player: playbackController, store: editorStore, clock: restingClock, onError: onError) {
+                if isPostLaneHidden(.audio) { setPostLane(.audio, visible: true) }
+                if isLaneGroupCollapsed(.audio) { toggleLaneGroup(.audio) }
+            }
+            .disabled(isCameraSyncEditing || editorStore.selection == .crop)
             if !layout.compactTimelineControls { controlDivider }
             TimelineAssistantButton(compact: layout.iconOnlyTimelineControls)
             Spacer(minLength: 8)
@@ -363,8 +386,14 @@ extension EditorTimelineView {
     var timelineLabels: some View {
         VStack(spacing: 0) {
             timelineTrackManager
-                .frame(height: timelineRulerHeight)
+                .frame(height: timelineScaleHeight)
                 .timelineRowDivider(strong: true)
+            if showsKeyboardRow {
+                EditorTimelineLaneLabel(title: "按键", symbol: .keyboard,
+                    onHide: { editorStore.showsKeyboardTrack = false }, collapsed: timelineLabelsCollapsed)
+                    .frame(height: keyboardRowHeight)
+                    .timelineRowDivider(strong: false)
+            }
             ForEach(upperLanes, id: \.self) { lane in postLaneLabel(lane) }
                 .transaction { $0.animation = nil }
             timelineLabel("画面", symbol: .pictureTrack, tint: EditorTimelineHue.primary.solid,
@@ -437,6 +466,11 @@ extension EditorTimelineView {
             VStack(spacing: 0) {
                 EditorViewScope { timelineRuler(width: width, duration: duration, cutX: cutX) }
                     .timelineRowDivider(strong: true)
+                if showsKeyboardRow {
+                    EditorViewScope { keyboardTimeline(width: width, duration: duration) }
+                        .frame(width: width, height: keyboardRowHeight)
+                        .timelineRowDivider(strong: false)
+                }
                 ForEach(upperLanes, id: \.self) { lane in
                     EditorViewScope { addedLaneTimeline(lane, width: width, duration: duration) }
                         .editorTimelineEdits()
@@ -515,7 +549,7 @@ extension EditorTimelineView {
                     scrollView: timelineScrollView,
                     duration: duration,
                     canvasHeight: timelineCanvasHeight,
-                    badgeY: timelineRulerHeight - 22,
+                    badgeY: timelineScaleHeight - 22,
                     isEnabled: gestureOwnership.activeIntent == nil
                         && hoveredCut == nil && draggedPrimarySegmentID == nil && isHoverPreviewEnabled
                 )
@@ -534,8 +568,8 @@ extension EditorTimelineView {
         .coordinateSpace(name: editorTimelineDocumentCoordinateSpace)
         .padding(.horizontal, TimelineAxis.inset)
         .onDrop(of: EditorMediaDrag.types, delegate: TimelineMediaDropDelegate(
-            inspect: { item in recordingDropPreview.begin(item: item,
-                project: editorStore.project, durations: sourceDurations) },
+            inspect: { item, audio in recordingDropPreview.begin(item: item,
+                project: editorStore.project, durations: sourceDurations, isAudio: audio) },
             update: { point, isRecording in
                 updateMediaDrop(at: TimelineAxis.mediaPoint(point), isRecording: isRecording, width: width, duration: duration)
             }, exit: clearMediaDrop,
@@ -571,12 +605,12 @@ extension EditorTimelineView {
         )
         return ZStack(alignment: .topLeading) {
             rulerInput(width: width, duration: duration, visibleRange: visibleTimeRange)
-                .frame(width: TimelineAxis.documentWidth(width), height: timelineRulerHeight)
+                .frame(width: TimelineAxis.documentWidth(width), height: timelineScaleHeight)
                 .frame(width: width)
             EditorViewScope {
                 TimelineRulerSelection(bands: rulerSelection(), viewport: preparedRange,
                                        pointsPerSecond: width / max(duration, 0.001))
-                    .frame(height: timelineRulerHeight)
+                    .frame(height: timelineScaleHeight)
             }
             // The ruler is a small, viewport-bounded drawing. Rendering it in
             // the current display pass avoids the blank asynchronous frame
@@ -584,7 +618,7 @@ extension EditorTimelineView {
             TimelineLaneDrawing(content: EditorRulerTicks(
                 width: width, duration: duration, preparedRange: preparedRange))
             .equatable()
-            .frame(width: max(preparedRange.upperBound - preparedRange.lowerBound, 1), height: timelineRulerHeight)
+            .frame(width: max(preparedRange.upperBound - preparedRange.lowerBound, 1), height: timelineScaleHeight)
             .offset(x: preparedRange.lowerBound)
             .allowsHitTesting(false)
             if let cutX {
@@ -593,12 +627,12 @@ extension EditorTimelineView {
                     .foregroundStyle(.white)
                     .frame(width: 18, height: 18)
                     .background(Circle().fill(EditorTheme.accent))
-                    .offset(x: cutX - 9, y: timelineRulerHeight - 20)
+                    .offset(x: cutX - 9, y: timelineScaleHeight - 20)
                     .allowsHitTesting(false)
                     .zIndex(31)
             }
         }
-        .frame(width: width, height: timelineRulerHeight)
+        .frame(width: width, height: timelineScaleHeight)
     }
 
     func clampedTimelineVisibleDocumentRange(width: CGFloat) -> ClosedRange<CGFloat> {
@@ -702,7 +736,7 @@ extension EditorTimelineView {
             } else if let marker = press.marker {
                 seekRecordingMarker(marker)
             } else if press.playheadOffset == nil, beginTimelineGesture(.scrub) {
-                if !press.extendsSelection { clearTimelineSelection() }
+                if !press.extendsSelection, editorStore.selectedKeyboardID == nil { clearTimelineSelection() }
                 playbackController.seek(to: rulerTime(atX: point.x, width: width, duration: duration), pausing: true)
                 endTimelineGesture(.scrub)
             }
@@ -741,25 +775,28 @@ private struct TimelineAssistantButton: View {
     let compact: Bool
     @State private var running = false
     @State private var stopping = false
-    @State private var label = ""
 
     var body: some View {
         HStack(spacing: 1) {
             Button { EditorMenuBridge.shared.showAssistantRequest.send() } label: {
-                HStack(spacing: 6) {
-                    AppLineIcon(kind: .sparkle, size: 17).foregroundStyle(EditorTheme.focus)
-                    if !compact {
-                        Text(running ? label : appLocalized("AI 剪辑"))
-                            .font(.appUI(size: 12.5, weight: .semibold)).lineLimit(1)
-                            .foregroundStyle(running ? EditorTheme.focus : EditorTheme.primaryText)
-                            .frame(maxWidth: running ? 118 : nil, alignment: .leading)
-                            .id(running ? label : "").transition(.monoReplacement)
+                Group {
+                    if running {
+                        AssistantCompactStatus(work: AgentChatModel.shared.work, compact: compact)
+                    } else {
+                        HStack(spacing: 6) {
+                            AppLineIcon(kind: .sparkle, size: 17).foregroundStyle(EditorTheme.focus)
+                            if !compact {
+                                Text(appLocalized("AI 剪辑"))
+                                    .font(.appUI(size: 12.5, weight: .semibold)).lineLimit(1)
+                                    .foregroundStyle(EditorTheme.primaryText)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 6).frame(height: 28).contentShape(Rectangle())
             }
             .buttonStyle(EditorTimelineControlButtonStyle())
-            .help(running ? label : appLocalized("告诉助手你想怎么剪辑"))
+            .help(appLocalized(running ? "查看工作过程" : "告诉助手你想怎么剪辑"))
             .accessibilityLabel(appLocalized("AI 剪辑"))
             .accessibilityIdentifier("editor.timeline.assistant")
             if running {
@@ -775,11 +812,7 @@ private struct TimelineAssistantButton: View {
         }
         .background(EditorTheme.focus.opacity(running ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 9))
         .animation(SpringMotion.snappy, value: running)
-        .animation(SpringMotion.standard, value: label)
         .onReceive(AgentChatModel.shared.$isRunning.removeDuplicates()) { running = $0 }
         .onReceive(AgentChatModel.shared.$isStopping.removeDuplicates()) { stopping = $0 }
-        .onReceive(AgentChatModel.shared.$activity.map { $0?.title }.removeDuplicates()) {
-            label = $0 ?? appLocalized("正在思考")
-        }
     }
 }

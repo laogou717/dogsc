@@ -43,7 +43,9 @@ public enum AutoZoomPlanner {
         for pointerEvents: [PointerEventRecord],
         zoomScale: Double = 1.6,
         easing: ZoomEasingPreset = .spring,
-        transitionDuration: TimeInterval = 0.7
+        transitionDuration: TimeInterval = 0.7,
+        discardLastClick: Bool = true,
+        anticipation: Double = 0.18
     ) -> [ZoomAnimationClip] {
         var clicks = pointerEvents.compactMap { event -> PointerClick? in
             guard event.kind == .leftClick || event.kind == .rightClick else { return nil }
@@ -51,7 +53,7 @@ public enum AutoZoomPlanner {
         }
         // The last click of a recording is the one that stops it (the stop
         // button or shortcut menu). It is not content and gets no zoom.
-        if let last = clicks.indices.max(by: { clicks[$0].time < clicks[$1].time }) {
+        if discardLastClick, let last = clicks.indices.max(by: { clicks[$0].time < clicks[$1].time }) {
             clicks.remove(at: last)
         }
         let duration = min(max(transitionDuration, 0), 5)
@@ -60,7 +62,8 @@ public enum AutoZoomPlanner {
             zoomScale: zoomScale,
             enterDuration: duration,
             exitDuration: duration,
-            easing: easing
+            easing: easing,
+            anticipation: anticipation
         )
         let extended = extendingAutomaticHoldsThroughPointerActivity(
             planned,
@@ -313,9 +316,11 @@ public enum AutoZoomPlanner {
     ) -> [ZoomAnimationClip] {
         guard !planned.isEmpty, !clicks.isEmpty else { return planned }
         let normalizedEvents = PointerEventTimelineOrdering.normalized(pointerEvents)
-        let orderedEvents = normalizedEvents.allSatisfy { $0.time >= 0 }
+        // Keyboard beats share the recording clock, but never keep a
+        // camera hold alive after the pointer has stopped moving.
+        let orderedEvents = normalizedEvents.allSatisfy { $0.time >= 0 && $0.keyboardActivity == nil }
             ? normalizedEvents
-            : normalizedEvents.filter { $0.time >= 0 }
+            : normalizedEvents.filter { $0.time >= 0 && $0.keyboardActivity == nil }
         let orderedClicks = orderedValidClicks(clicks)
         var result = planned.map { clip in
             var clip = clip
@@ -480,7 +485,8 @@ public enum AutoZoomPlanner {
         exitDuration: TimeInterval = 0.7,
         clickGroupGap: TimeInterval = 1.4,
         safeInset: Double = 0.12,
-        easing: ZoomEasingPreset = .spring
+        easing: ZoomEasingPreset = .spring,
+        anticipation: Double = 0.18
     ) -> [ZoomAnimationClip] {
         let ordered = orderedValidClicks(clicks)
         var temporalGroups: [[PointerClick]] = []
@@ -514,7 +520,7 @@ public enum AutoZoomPlanner {
             guard !focusGroups.isEmpty else { continue }
             var starts: [TimeInterval] = []
             starts.reserveCapacity(focusGroups.count)
-            starts.append(max(first.time - enterDuration * 0.18, earliestNextStart, 0))
+            starts.append(max(first.time - enterDuration * min(max(anticipation, 0), 1), earliestNextStart, 0))
             for focusGroup in focusGroups.dropFirst() {
                 let minimumStart = (starts.last ?? 0) + 0.16
                 starts.append(max(focusGroup.firstTime - enterDuration, minimumStart))

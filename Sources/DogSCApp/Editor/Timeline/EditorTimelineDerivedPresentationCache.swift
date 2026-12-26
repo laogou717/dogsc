@@ -55,6 +55,7 @@ final class EditorTimelineDerivedPresentationCache {
     // MARK: Added-material lanes (EDT-061)
 
     private struct OverlayKey: Equatable {
+        let effects: [ScreenEffectClip]
         let mosaics: [MosaicClip]
         let stickers: [StickerClip]
         let animations: [AnimationClip]
@@ -84,7 +85,7 @@ final class EditorTimelineDerivedPresentationCache {
         let base = store.project
         let timeline = reordering ?? base.timeline
         let key = OverlayKey(
-            mosaics: timeline.mosaicClips, stickers: timeline.stickerClips, animations: timeline.animationClips,
+            effects: timeline.screenEffectClips, mosaics: timeline.mosaicClips, stickers: timeline.stickerClips, animations: timeline.animationClips,
             assets: timeline.mediaAssets,
             audio: timeline.audioClips, subtitles: timeline.subtitleCues, videos: timeline.videoClips,
             recordingNames: Dictionary(uniqueKeysWithValues: base.additionalSources.map { ($0.id, $0.name) })
@@ -118,6 +119,8 @@ final class EditorTimelineDerivedPresentationCache {
 
         let audioLanes: [Int]
         let audibleLanes: Set<Int>
+        let voiceoverLanes: Set<Int>
+        let otherAudioLanes: Set<Int>
         let contents: [TimelineLane: Set<EditorTimelineHue>]
 
         func rows(forLayer index: Int) -> [TimelineLane] {
@@ -150,6 +153,7 @@ final class EditorTimelineDerivedPresentationCache {
     /// Natural track height for one combination of visible lanes; every clip
     /// view reads `trackScale`, so this must not re-walk the lanes each time.
     struct NaturalHeightKey: Equatable {
+        let recordingLane: Int?
         let tracks: Int
         let hidden: String
         let cameraSync: Bool
@@ -172,19 +176,24 @@ final class EditorTimelineDerivedPresentationCache {
         var counts: [TimelinePostLane: Int] = [:]
         // Resolve mixed rows, ordering and counts together, once per edit.
         var audible = Set<Int>()
+        var voice = Set<Int>(), other = Set<Int>()
         var contents = [TimelineLane: Set<EditorTimelineHue>]()
         for clip in clips {
             let lane = clip.lane
             counts[lane.visibilityGroup, default: 0] += 1
             contents[lane, default: []].insert(clip.hue)
-            if case let .audio(index) = lane, !clip.isMuted { audible.insert(index) }
+            if case let .audio(index) = lane {
+                if !clip.isMuted { audible.insert(index) }
+                if clip.isVoiceover { voice.insert(index) } else { other.insert(index) }
+            }
         }
         let visual = Set(contents.keys.compactMap(\.visualLayer)).sorted(by: >)
         let audio = contents.keys.compactMap { if case let .audio(i) = $0 { i } else { nil } }
         let summary = LaneSummary(counts: counts, visualLayers: visual,
                                   titleLayers: visual.filter { contents[.titles($0)] != nil },
                                   pictureLayers: visual.filter { contents[.layer($0)] != nil },
-                                  audioLanes: audio.sorted(), audibleLanes: audible, contents: contents)
+                                  audioLanes: audio.sorted(), audibleLanes: audible,
+                                  voiceoverLanes: voice, otherAudioLanes: other, contents: contents)
         cachedLaneSummary = summary
         return summary
     }
@@ -359,6 +368,7 @@ final class EditorTimelineDerivedPresentationCache {
         for clip in timeline.zoomClips { mark(clip.startTime, clip.endTime, .zoom) }
         for clip in timeline.screenMotionClips { mark(clip.timing.startTime, clip.timing.endTime, .motion3D) }
         for clip in timeline.cameraMotionClips { mark(clip.timing.startTime, clip.timing.endTime, .cameraMotion) }
+        for clip in timeline.screenEffectClips { mark(clip.timing.startTime, clip.timing.endTime, .screenEffect) }
         for clip in timeline.mosaicClips { mark(clip.timing.startTime, clip.timing.endTime, .region) }
         for clip in timeline.audioClips { mark(clip.timing.startTime, clip.timing.endTime, clip.kind == .effect ? .soundEffect : .audio) }
         overview = (revision, duration, segments, result)

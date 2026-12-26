@@ -52,8 +52,7 @@ extension ProjectValidationError: LocalizedError {
 /// value the user authored.
 public enum ProjectValidator {
     public static func validate(_ style: CanvasStyle) throws {
-        guard style.pictureColor.isValid,
-              finite(style.padding, in: 0...1_000),
+        guard finite(style.padding, in: 0...1_000),
               finite(style.contentScale, in: 0.05...8),
               finite(style.contentPosition.x, in: 0...1),
               finite(style.contentPosition.y, in: 0...1),
@@ -126,6 +125,9 @@ public enum ProjectValidator {
         }
         if let screenMotion = style.defaultScreenMotion, !screenMotion.isValid {
             throw ProjectValidationError.invalidMotion(reason: "新屏幕 3D 动画的参数无法稳定求值。")
+        }
+        guard style.lens.isValid else {
+            throw ProjectValidationError.invalidMotion(reason: "运镜的跟随阈值、效果强度或景深角度超出范围。")
         }
         guard finite(style.screenSpringMass, in: 0.01...20),
               finite(style.screenSpringStiffness, in: 1...5_000),

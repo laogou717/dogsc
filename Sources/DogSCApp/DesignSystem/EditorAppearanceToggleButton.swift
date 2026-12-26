@@ -3,6 +3,7 @@ import SwiftUI
 /// One action at the workspace edge; the three-way System preference stays
 /// in Settings. Resolve System through the effective scheme on first click.
 struct EditorAppearanceToggleButton: View {
+    var iconSize: CGFloat = 18
     @AppStorage(AppPreferences.appearancePreferenceKey)
     private var preference = AppAppearancePreference.dark
     @Environment(\.colorScheme) private var colorScheme
@@ -19,7 +20,7 @@ struct EditorAppearanceToggleButton: View {
             AppPreferences.applyAppearancePreferenceToOpenWindows()
         } label: {
             SkyDaylight(phase: isDark ? 1 : 0)
-                .frame(width: 18, height: 18)
+                .frame(width: iconSize, height: iconSize)
                 .foregroundStyle(EditorTheme.bodyText)
                 .animation(reducesMotion ? nil : SpringMotion.envelope, value: isDark)
                 .frame(width: 30, height: 30)

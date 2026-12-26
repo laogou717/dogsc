@@ -109,6 +109,10 @@ struct ExportSheet: View {
         self.playbackController = playbackController
     }
 
+    // Preserve the preview width while making space for longer English labels.
+    private var english: Bool { AppLocalization.shared.locale.language.languageCode?.identifier == "en" }
+    private var optionsWidth: CGFloat { english ? 358 : 300 }
+
     private enum Phase { case options, running, done }
 
     private var phase: Phase {
@@ -136,14 +140,14 @@ struct ExportSheet: View {
                     case .done: doneColumn
                     }
                 }
-                .frame(width: 358, height: 400)
+                .frame(width: optionsWidth, height: 420)
             }
             .padding(.horizontal, 22)
             .padding(.top, 16)
             .padding(.bottom, 6)
             footer
         }
-        .frame(width: 820)
+        .frame(width: 460 + optionsWidth)
         .fixedSize(horizontal: false, vertical: true)
         .background(EditorTheme.panelSurface)
         .appControlFocusAppearance()
@@ -214,21 +218,17 @@ struct ExportSheet: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            AppLineIcon(kind: .arrowUpRight, size: 18).foregroundStyle(EditorTheme.focus)
             Text(appLocalized(exportScope.outputRange == nil || phase != .options ? "导出" : "导出选区"))
                 .font(.appUI(size: 17, weight: .semibold))
                 .foregroundStyle(EditorTheme.primaryText)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            EditorAppearanceToggleButton()
             Button { closeSheet() } label: { AppLineIcon(kind: .close, size: 16) }
                 .buttonStyle(.editorDismissIcon(size: 28))
                 .help(appLocalized(exporter.isExporting ? "关闭，导出在后台继续 (Esc)" : "关闭 (Esc)"))
                 .accessibilityLabel(appLocalized("关闭导出面板"))
         }
-        .padding(.leading, 22).padding(.trailing, 16)
-        .frame(height: 60)
-        .overlay(alignment: .bottom) { Rectangle().fill(EditorTheme.hairline).frame(height: 1) }
+        .padding(.leading, 22).padding(.trailing, 16).padding(.top, 16)
     }
 
     private var footer: some View {
@@ -243,7 +243,7 @@ struct ExportSheet: View {
                     .buttonStyle(.appSheet(.ghost, large: true))
                 Button { startExport() } label: {
                     HStack(spacing: 6) {
-                        AppLineIcon(kind: .arrowUpRight, size: 16)
+                        AppLineIcon(kind: .export, size: 16)
                         Text("导出")
                     }
                 }
@@ -398,7 +398,7 @@ struct ExportSheet: View {
             fact("时长", Self.clockText(previewDuration))
             if isVideo {
                 resolutionFact(isVideo: true)
-                fact("帧率", "\(outputFrameRate.rawValue) fps")
+                fact("帧率", "\(outputFrameRate.rawValue)")
             }
             fact("编码", isVideo ? selectedVideoCodec.displayName : "AAC")
             fact("格式", isVideo ? "MP4" : "M4A")
@@ -499,13 +499,14 @@ struct ExportSheet: View {
     // MARK: - Options
 
     private var optionsColumn: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            AppSegmentedChoice(
-                options: ExportOutputKind.allCases, selection: $selectedOutputKind,
-                label: { $0 == .video ? "视频" : "仅声音" },
-                icon: { $0 == .video ? .film : .waveform },
-                note: { $0 == .video ? "MP4" : "M4A" }, optionMinWidth: nil, fillsWidth: true
-            )
+        VStack(alignment: .leading, spacing: 16) {
+            option("导出") {
+                HStack(spacing: 8) {
+                    outputKindCard(.video, title: "视频", detail: "画面和混音 · MP4", icon: .camera)
+                    outputKindCard(.audio, title: "仅声音", detail: "剪辑后的混音 · M4A", icon: .waveform)
+                }
+            }
+            .accessibilityElement(children: .contain)
             .accessibilityLabel(appLocalized("导出格式"))
             outputDetails
                 .appContentReveal(on: selectedOutputKind)
@@ -513,35 +514,89 @@ struct ExportSheet: View {
     }
 
     private var outputDetails: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             if selectedOutputKind == .video {
-                ExportVideoChoices(resolution: resolutionBinding, rate: frameRateBinding,
-                                   codec: videoCodecBinding, quality: qualityBinding,
-                                   savedRate: outputFrameRate, compact: false)
-                Text(appLocalized(selectedQuality.detail))
-                    .font(.appUI(size: 12, weight: .regular))
-                    .foregroundStyle(EditorTheme.secondaryText)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .fixedSize(horizontal: false, vertical: true)
+                option("分辨率") {
+                    AppSegmentedChoice(
+                        options: CanvasResolution.allCases,
+                        selection: resolutionBinding,
+                        label: { $0 == .source ? "原始" : $0.rawValue },
+                        optionMinWidth: nil, fillsWidth: true
+                    )
+                }
+                HStack(alignment: .top, spacing: 10) {
+                    compactOption("帧率", note: outputFrameRate == .fps30 ? "更小" : "更流畅") {
+                        AppSegmentedChoice(
+                            options: ExportVideoChoices.rates(including: outputFrameRate),
+                            selection: frameRateBinding,
+                            label: { "\($0.rawValue)" },
+                            optionMinWidth: nil, fillsWidth: true,
+                            compact: !OutputFrameRate.exportProductChoices.contains(outputFrameRate)
+                        )
+                    }.frame(width: english ? 164 : 122)
+                    compactOption("编码", note: selectedVideoCodec == .hevc ? "更省空间" : "兼容好") {
+                        AppSegmentedChoice(
+                            options: ExportVideoCodec.allCases,
+                            selection: videoCodecBinding,
+                            label: { $0.displayName },
+                            optionMinWidth: nil, fillsWidth: true
+                        )
+                    }
+                }
+                option("画质", showsEstimate: true) {
+                    AppSegmentedChoice(
+                        options: ExportQuality.allCases,
+                        selection: qualityBinding,
+                        label: { $0.displayName },
+                        optionMinWidth: nil, fillsWidth: true, compact: english
+                    )
+                    Text(appLocalized(selectedQuality.detail))
+                        .font(.appUI(size: 11.5))
+                        .foregroundStyle(EditorTheme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } else {
                 Text(appLocalized("将时间线上启用的声音混合为一个 M4A 文件。"))
-                    .font(.appUI(size: 13))
+                    .font(.appUI(size: 12.5))
                     .foregroundStyle(EditorTheme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Rectangle().fill(EditorTheme.hairline).frame(height: 1)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(appLocalized("文件"))
-                        .font(.appUI(size: 13, weight: .medium))
-                        .foregroundStyle(EditorTheme.primaryText)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 0)
-                    if let estimate = outputEstimate { exportEstimate(estimate) }
+            option("文件", showsEstimate: selectedOutputKind == .audio) {
+                VStack(alignment: .leading, spacing: 6) {
+                    fileNameField
+                    placeRow
                 }
-                fileNameField
-                placeRow
             }
+        }
+    }
+
+    private func compactOption<Content: View>(_ title: String, note: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(appLocalized(title)).font(.appUI(size: 12.5, weight: .medium))
+                Spacer(minLength: 0)
+                Text(appLocalized(note)).font(.appUI(size: 11.5))
+                    .lineLimit(1).minimumScaleFactor(0.85)
+            }
+            .foregroundStyle(EditorTheme.secondaryText)
+            content()
+        }
+    }
+
+    private func option<Content: View>(_ title: String, showsEstimate: Bool = false,
+                                       @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(appLocalized(title))
+                    .font(.appUI(size: 12.5, weight: .medium))
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .accessibilityAddTraits(.isHeader)
+                if showsEstimate, let estimate = outputEstimate {
+                    Spacer(minLength: 0)
+                    exportEstimate(estimate)
+                }
+            }
+            content()
         }
     }
 
@@ -568,6 +623,37 @@ struct ExportSheet: View {
         .help(appLocalized("按当前画质、分辨率、编码和帧率估算，实际大小随内容变化"))
     }
 
+    private func outputKindCard(_ kind: ExportOutputKind, title: String, detail: String, icon: AppLineIcon.Kind) -> some View {
+        let selected = selectedOutputKind == kind
+        let shape = RoundedRectangle(cornerRadius: EditorInterfaceRadius.card, style: .continuous)
+        return Button {
+            selectedOutputKind = kind
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    AppLineIcon(kind: icon, size: 13)
+                    Text(appLocalized(title))
+                }
+                .font(.appUI(size: 13.5, weight: .medium))
+                .foregroundStyle(selected ? EditorTheme.focus : EditorTheme.primaryText)
+                Text(appLocalized(detail))
+                    .font(.appUI(size: 11.5, weight: .medium))
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .lineLimit(1).minimumScaleFactor(0.85)
+            }
+            .padding(.horizontal, EditorInterfaceSpacing.tileInset).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? EditorTheme.selectionWash : .clear, in: shape)
+            .overlay(shape.strokeBorder(selected ? EditorTheme.accent : EditorTheme.hairline,
+                                        lineWidth: selected ? 1.5 : 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.card))
+        .appButtonKeyboardFocus(in: shape)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .animation(SpringMotion.standard, value: selected)
+    }
+
     private var fileNameField: some View {
         HStack(spacing: 0) {
             if isEditingOutputName {
@@ -591,15 +677,17 @@ struct ExportSheet: View {
                 Text(selectedOutputURL?.deletingPathExtension().lastPathComponent ?? projectDisplayName)
                     .font(.appUI(size: 14))
                     .foregroundStyle(EditorTheme.primaryText)
-                    .lineLimit(1).truncationMode(.middle)
+                    .lineLimit(1).minimumScaleFactor(0.85).truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
+                    .help(selectedOutputURL?.lastPathComponent ?? projectDisplayName)
                     .onTapGesture(count: 2) { beginOutputNameEditing() }
             }
             Text("." + selectedOutputKind.fileExtension)
                 .font(.appUI(size: 14))
                 .foregroundStyle(EditorTheme.tertiaryText)
-                .padding(.trailing, 4)
+                .padding(.horizontal, 4)
+                .fixedSize()
             Button { isEditingOutputName ? (_ = commitOutputNameEditing()) : beginOutputNameEditing() } label: {
                 AppLineIcon(kind: isEditingOutputName ? .check : .pencil, size: 13)
             }

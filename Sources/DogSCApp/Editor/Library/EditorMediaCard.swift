@@ -4,36 +4,180 @@ import ImageIO
 import RecorderCore
 import SwiftUI
 
-/// The thumbnail owns its height. Overlay controls never stretch a grid row.
+/// Grid artwork can be as small as 64 × 40. Shrink the badges, never
+/// their hit targets. Leave enough height for the time in the other corner.
+struct EditorMediaTileMetrics {
+    let width: CGFloat
+    static let hitSize: CGFloat = 22
+    private var scale: CGFloat { min(1, max(0, (width - 64) / 82)) }
+    // Keep continuous tile sizing, but give both the plate and its glyph
+    // whole-point sides. Otherwise SwiftUI rounds their two edges separately
+    // at each grid origin and identical stars can be a pixel wider or taller.
+    var iconPlate: CGFloat { (13 + 8 * scale).rounded(.down) }
+    func symbolSize(for symbol: AppLineIcon.Kind) -> CGFloat {
+        let star = symbol == .star || symbol == .starFilled
+        return (iconPlate * (star ? 0.74 : 0.66)).rounded()
+    }
+    var iconPadding: CGFloat { max(0, 4.5 - (Self.hitSize - iconPlate) / 2) }
+    var timeFont: CGFloat { 9 + 2 * scale }
+    var timeInset: CGFloat { 3 + 2 * scale }
+    var actionGap: CGFloat { 3 * scale }
+}
+
 struct EditorMediaThumbnail<Content: View>: View {
     var selected = false
-    /// A bin that no longer has focus keeps its selection, the way a list
-    /// does, but stops wearing the accent: an accent ring on a card the
-    /// keyboard no longer talks to reads as "this is what you are editing".
     var isFocused = true
+    var hovered = false
     @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
-        Rectangle().fill(EditorTheme.controlWell)
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let lift = hovered && !reduce && !SpringMotion.reducesMotion
+        // Each artwork clips its own pixels before drawing trim handles.
+        // Clipping this container would cut off both ears.
+        shape.fill(EditorTheme.controlWell)
             .aspectRatio(1.6, contentMode: .fit)
             .overlay { content() }
-            .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(selected ? (isFocused ? EditorTheme.accent : EditorTheme.chrome(0.22)) : .clear,
-                                  lineWidth: 1.5)
+                shape.strokeBorder(selected ? (isFocused ? EditorTheme.accent : EditorTheme.chrome(0.22))
+                                    : EditorTheme.hairline, lineWidth: selected ? 1.5 : 0.65)
+                    .allowsHitTesting(false)
+            }
+            .offset(y: lift ? -1.5 : 0)
+            .shadow(color: .black.opacity(hovered ? 0.11 : 0), radius: hovered ? 4 : 0, y: hovered ? 3 : 0)
+            .animation(reduce ? nil : SpringMotion.snappy, value: hovered)
+    }
+}
+
+/// The same skim path for a recording and an imported movie. The guide
+/// tracks the pointer immediately while decoding is quantized and cancellable.
+struct EditorMediaSkim: ViewModifier {
+    let source: EditorMediaExcerpt?
+    let hovered: Bool
+    var magnifies = true
+    var showsDuration = false
+    var loadsFileDuration = true
+    let width: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.editorIsActive) private var editorIsActive
+    @State private var hoverFraction: CGFloat?
+    @State private var overEdge = false
+    @State private var trim: MediaTrim?
+    @State private var frame: NSImage?
+    private var fraction: CGFloat? {
+        if let trim, let source, source.duration > 0 { return trim.time / source.duration }
+        return hoverFraction
+    }
+
+    private struct Request: Equatable {
+        let path: String
+        let step: Int
+    }
+
+    private var request: Request? {
+        guard (hovered || overEdge || trim != nil), editorIsActive, let fraction, let path = source?.path else { return nil }
+        return Request(path: path, step: min(39, Int(fraction * 40)))
+    }
+
+    func body(content: Content) -> some View {
+        let active = (hovered || overEdge || trim != nil) && editorIsActive
+        let bleed: CGFloat = source == nil ? 0 : MediaBinSpacing.columns / 2
+        let magnify = active && source == nil && magnifies && !reduce && !SpringMotion.reducesMotion
+        content
+            .overlay {
+                if active, let frame {
+                    GeometryReader { g in
+                        Image(nsImage: frame).resizable().scaledToFill()
+                            .frame(width: g.size.width, height: g.size.height)
+                    }.allowsHitTesting(false)
+                }
+            }
+            .scaleEffect(magnify ? 1.043 : 1)
+            .animation(SpringMotion.snappy, value: magnify)
+            .clipShape(RoundedRectangle(cornerRadius: width < 64 ? 4 : 9, style: .continuous))
+            .overlay {
+                if active, trim == nil, let fraction {
+                    GeometryReader { g in
+                        Capsule().fill(.white)
+                            .frame(width: 1.5, height: max(1, g.size.height - 10))
+                            .shadow(color: .black.opacity(0.5), radius: 1)
+                            .offset(x: MediaExcerptScale(width: g.size.width, duration: 1, video: true).x(fraction) - 0.75, y: 5)
+                            .transaction { $0.animation = nil }
+                    }.allowsHitTesting(false)
+                }
+            }
+            .padding(.horizontal, bleed)
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                // Keep the skim frame when moving onto the star or the plus.
+                // Only leaving the whole card should bring the poster back.
+                guard source != nil, editorIsActive, case let .active(point) = phase else {
+                    overEdge = false
+                    return
+                }
+                overEdge = true
+                hoverFraction = MediaExcerptScale(width: width, duration: 1, video: true).time(point.x - bleed)
+            }
+            .padding(.horizontal, -bleed)
+            .onChange(of: active) { _, active in
+                if !active { hoverFraction = nil; frame = nil }
+            }
+            .overlay {
+                if let source {
+                    GeometryReader { g in
+                        let scale = MediaExcerptScale(width: g.size.width, duration: source.duration, video: true)
+                        EditorMediaRangeHandles(source: source, scale: scale, height: g.size.height,
+                                                hovered: active, trim: $trim)
+                    }
+                }
+            }
+            .overlay(alignment: width < 104 ? .topLeading : .bottomTrailing) {
+                if showsDuration, let source, source.duration > 0 {
+                    // Small cards keep the star and timestamp on one line.
+                    // During a trim the edge time replaces the duration.
+                    let inset = EditorMediaTileMetrics(width: width).timeInset
+                    let available = width - (width < 104 ? EditorMediaTileMetrics.hitSize + 2 : 0)
+                    let selectedTime = trim?.time ?? source.range.map { $0.upperBound - $0.lowerBound }
+                    let label = selectedTime.map { EditorMediaTimeBadge.precise($0, width: width) }
+                        ?? EditorMediaTimeBadge.duration(source.duration)
+                    EditorMediaTimeBadge(text: label, tileWidth: width)
+                        .padding(inset)
+                        .frame(maxWidth: max(1, available), alignment: width < 104 ? .leading : .trailing)
+                        .allowsHitTesting(false)
+                }
+            }
+            .task(id: source?.path) {
+                // A recording supplies the screen track's duration itself.
+                guard loadsFileDuration, let source else { return }
+                let seconds = await MediaThumbnailCache.shared.duration(for: source.path)
+                if !Task.isCancelled { source.loadDuration(seconds) }
+            }
+            .task(id: request) {
+                guard let request else { frame = nil; return }
+                let image = await MediaThumbnailCache.shared.videoFrame(path: request.path,
+                                                                         fraction: Double(request.step) / 40)
+                if !Task.isCancelled { frame = image }
             }
     }
 }
 
 struct EditorMediaTimeBadge: View {
     let text: String
+    var tileWidth: CGFloat = 150
     var body: some View {
+        let metrics = EditorMediaTileMetrics(width: tileWidth)
         Text(verbatim: text)
-            .font(.appUI(size: 11, weight: .semibold)).monospacedDigit()
+            .font(.appUI(size: metrics.timeFont, weight: .semibold)).monospacedDigit()
             .lineLimit(1).minimumScaleFactor(0.76)
-            .foregroundStyle(.white).padding(.horizontal, 5).padding(.vertical, 2)
-            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .foregroundStyle(.white).padding(.horizontal, metrics.timeInset).frame(height: metrics.timeFont + 5)
+            .background(.black.opacity(0.60), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .allowsHitTesting(false)
+    }
+
+    static func precise(_ seconds: TimeInterval, width: CGFloat) -> String {
+        if width >= 104 { return EditorView.transportTimestamp(seconds) }
+        return seconds < 10 ? String(format: "%.2f s", seconds) : duration(seconds)
     }
 
     static func duration(_ seconds: TimeInterval) -> String {
@@ -44,83 +188,103 @@ struct EditorMediaTimeBadge: View {
     }
 }
 
-/// Shared quick actions for recordings and ordinary library assets.
-struct EditorMediaCornerButton: View {
-    let symbol: String
-    let help: String
-    var tint: Color = .white
-    let action: () -> Void
+/// One hover/press treatment for the name-row plus and the actions over
+/// artwork. Only the visible plate responds, its hit rectangle stays fixed.
+private struct MediaActionStyle: ButtonStyle {
+    let corner: CGFloat
+    let accent: Bool
+    var overArtwork = false
 
-    var body: some View {
-        Button(action: action) {
-            EditorSymbol(symbol, size: 9)
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(tint)
-                .frame(width: EditorMediaCardActions.size, height: EditorMediaCardActions.size)
-                .background(RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                    .fill(.black.opacity(0.6)))
+    func makeBody(configuration: Configuration) -> some View {
+        Surface(label: configuration.label, pressed: configuration.isPressed,
+                corner: corner, accent: accent, overArtwork: overArtwork)
+    }
+
+    private struct Surface: View {
+        let label: ButtonStyleConfiguration.Label
+        let pressed: Bool
+        let corner: CGFloat
+        let accent: Bool
+        let overArtwork: Bool
+        @Environment(\.isEnabled) private var enabled
+        @Environment(\.pixelLength) private var pixelLength
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var hot = false
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+            let ink = accent ? EditorTheme.onAccentFill : overArtwork ? .white : EditorTheme.bodyText
+            let isDown = pressed && !reduceMotion && !SpringMotion.reducesMotion
+            label
+                .foregroundStyle(ink)
+                .background(accent ? EditorTheme.accent : overArtwork ? Color.black.opacity(0.66) : .clear, in: shape)
+                .overlay {
+                    shape.fill(ink.opacity(pressed ? 0.17 : hot ? 0.085 : 0))
+                    if overArtwork {
+                        shape.strokeBorder(.white.opacity(accent ? 0.94 : 0.35), lineWidth: pixelLength)
+                    }
+                }
+                .shadow(color: .black.opacity(overArtwork ? 0.17 : 0), radius: 1, y: 0.5)
+                .opacity(enabled ? (pressed ? 0.91 : accent || overArtwork ? 1 : 0.68) : 0.35)
+                .scaleEffect(isDown ? (accent ? 0.977 : 0.947) : 1)
+                .frame(minWidth: EditorMediaTileMetrics.hitSize, minHeight: EditorMediaTileMetrics.hitSize)
                 .contentShape(Rectangle())
+                .appKeyboardFocus(in: shape)
+                .onHover { hot = $0 }
+                .animation(SpringMotion.fade, value: hot)
+                .animation(SpringMotion.fade, value: accent)
+                .animation(pressed ? SpringMotion.contact : SpringMotion.snappy, value: pressed)
         }
-        .buttonStyle(.plain)
-        .help(appLocalized(help))
-        .accessibilityLabel(appLocalized(help))
     }
 }
 
-/// In the grid placement is always visible beside the name, leaving the
-/// frame unobstructed for scrubbing. List rows keep their compact actions.
 struct MediaInsertButton: View {
+    let hovered: Bool
+    var label = "添加到播放头"
     let action: () -> Void
-    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
-            AppLineIcon(kind: .plus, size: 14)
-                .foregroundStyle(hovered ? EditorTheme.focus : EditorTheme.secondaryText)
-                .frame(width: 20, height: 20)
-                .background(hovered ? EditorTheme.selectionWash : .clear,
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .contentShape(Rectangle())
+            AppLineIcon(kind: .plus, size: 14).frame(width: 23, height: 23)
         }
-        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 6, showsHover: false))
-        .onHover { value in withAnimation(SpringMotion.fade) { hovered = value } }
-        .accessibilityLabel(appLocalized("添加到播放头"))
-        .help(appLocalized("添加到播放头"))
+        .buttonStyle(MediaActionStyle(corner: 7, accent: hovered))
+        .accessibilityLabel(appLocalized(label))
+        .help(appLocalized(label))
     }
 }
 
-/// The one row of quick actions a media card carries: add at the playhead,
-/// audition, favourite. Removing is not among them — it is Delete and the
-/// context menu — and a tile squeezed to its minimum width keeps the actions
-/// that fit instead of spilling them past its edge.
 struct EditorMediaCardActions: View {
     struct Item: Identifiable {
         let id: String
-        let symbol: String
+        let symbol: AppLineIcon.Kind
         let help: String
-        var tint: Color = .white
+        var selected = false
         let action: () -> Void
     }
 
-    static let size: CGFloat = 20
-    static let spacing: CGFloat = 3
-
     let items: [Item]
-    /// Width the row may use. 0 means "no limit" (a list row, a wide card).
-    var available: CGFloat = 0
-
-    private var fitting: [Item] {
-        guard available > 0 else { return items }
-        let count = Int((available + Self.spacing) / (Self.size + Self.spacing))
-        return Array(items.prefix(max(count, 0)))
-    }
+    /// A list row has no tile-width constraint.
+    var tileWidth: CGFloat?
 
     var body: some View {
-        HStack(spacing: Self.spacing) {
-            ForEach(fitting) { item in
-                EditorMediaCornerButton(symbol: item.symbol, help: item.help, tint: item.tint, action: item.action)
+        let sizes = EditorMediaTileMetrics(width: tileWidth ?? 150)
+        let side = sizes.iconPlate
+        HStack(spacing: sizes.actionGap) {
+            ForEach(items) { item in
+                Button(action: item.action) {
+                    AppLineIcon(kind: item.symbol, size: sizes.symbolSize(for: item.symbol))
+                        .frame(width: side, height: side)
+                }
+                .buttonStyle(MediaActionStyle(corner: side * 0.31,
+                                             accent: item.selected || item.symbol == .plus,
+                                             overArtwork: tileWidth != nil))
+                .help(appLocalized(item.help))
+                .accessibilityLabel(appLocalized(item.help))
+                .accessibilityAddTraits(item.selected ? .isSelected : [])
+                .transition(.opacity)
             }
         }
+        .padding([.trailing, .top], tileWidth == nil ? 0 : sizes.iconPadding)
     }
 }
 
@@ -137,6 +301,7 @@ final class EditorAssetMonitor: ObservableObject {
         let asset: MediaAsset
         /// Absolute, so a library file and a project asset preview alike.
         let path: String
+        var audioOrigin: EditorMediaDrag.AudioOrigin = .project
         var recording: RecordingSource? = nil
         var audio: AudioStyle? = nil
         var camera: CameraStyle? = nil
@@ -148,20 +313,23 @@ final class EditorAssetMonitor: ObservableObject {
     let playback = EditorAssetPreviewPlayback()
     var isPreviewing: Bool { previewing != nil }
 
-    func preview(_ asset: MediaAsset, at path: String) {
-        let next = Previewing(asset: asset, path: path)
-        guard previewing != next else { return }
+    func preview(_ asset: MediaAsset, at path: String, audio: EditorMediaExcerpt? = nil,
+                 audioOrigin: EditorMediaDrag.AudioOrigin = .project, video: EditorMediaExcerpt? = nil) {
+        let next = Previewing(asset: asset, path: path, audioOrigin: audioOrigin)
+        guard previewing != next || playback.mediaSource !== (audio ?? video) else { return }
+        let continueListening = audio?.isPlaying == true
         previewing = next
-        playback.load(kind: asset.kind, path: path, name: asset.name)
+        playback.load(kind: asset.kind, path: path, name: asset.name, audio: audio, video: video)
+        if continueListening { playback.audition(from: nil) }
     }
 
-    func previewRecording(_ source: RecordingSource, name: String, audio: AudioStyle, camera: CameraStyle) {
+    func previewRecording(_ source: RecordingSource, name: String, audio: AudioStyle, camera: CameraStyle, video: EditorMediaExcerpt? = nil) {
         guard let url = RecordingSourcePresentation.url(source) else { return }
         let next = Previewing(asset: MediaAsset(id: source.id, path: url.path, kind: .video, name: name),
             path: url.path, recording: source, audio: audio, camera: camera)
-        guard previewing != next else { return }
+        guard previewing != next || playback.mediaSource !== video else { return }
         previewing = next
-        playback.loadRecording(source, audio: audio, camera: camera)
+        playback.loadRecording(source, audio: audio, camera: camera, video: video)
     }
 
     /// Back to the edit. Safe to call from anywhere, including on every click
@@ -190,9 +358,16 @@ final class EditorAssetMonitor: ObservableObject {
 /// session and never the project, so nothing about them is saved or undoable.
 @MainActor
 final class EditorAssetPreviewPlayback: ObservableObject {
-    @Published private(set) var time: TimeInterval = 0
+    private let audioSeek = EditorAudioSeek()
+    private(set) var mediaSource: EditorMediaExcerpt?
+    var audioSource: EditorMediaExcerpt? { kind == .audio ? mediaSource : nil }
+    @Published private(set) var time: TimeInterval = 0 {
+        didSet { audioSource?.position = time }
+    }
     @Published private(set) var duration: TimeInterval = 0
-    @Published private(set) var isPlaying = false
+    @Published private(set) var isPlaying = false {
+        didSet { audioSource?.isPlaying = isPlaying }
+    }
     @Published private(set) var markIn: TimeInterval?
     @Published private(set) var markOut: TimeInterval?
     /// Off by default: one pass, then the file stays where it stopped.
@@ -220,9 +395,10 @@ final class EditorAssetPreviewPlayback: ObservableObject {
     /// A still has no length, so it gets no transport.
     var hasTransport: Bool { kind != nil && kind != .image }
 
-    func loadRecording(_ source: RecordingSource, audio: AudioStyle, camera: CameraStyle) {
+    func loadRecording(_ source: RecordingSource, audio: AudioStyle, camera: CameraStyle, video: EditorMediaExcerpt? = nil) {
         unload()
         kind = .video
+        mediaSource = video
         path = ProjectFiles.resolve(source.media.screen.relativePath)
         let loadingPath = path
         MediaAudition.shared.stop()
@@ -237,6 +413,8 @@ final class EditorAssetPreviewPlayback: ObservableObject {
                 cameraPlayer = result.camera.map { Self.makePlayer($0, muted: true) }
                 installPlayer(result.item)
                 duration = result.duration
+                mediaSource?.loadDuration(duration)
+                syncMediaRange()
                 recordingCameraStyle = camera
             } catch is CancellationError { }
             catch {
@@ -277,11 +455,11 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         guard duration > 0, markIn != nil || markOut != nil else { return nil }
         let start = min(max(markIn ?? 0, 0), duration)
         let end = min(max(markOut ?? duration, start), duration)
-        guard end - start >= 0.05 else { return nil }
+        guard end - start >= 0.05 - 1e-8 else { return nil }
         return start...end
     }
 
-    func load(kind: MediaAssetKind, path: String, name: String) {
+    func load(kind: MediaAssetKind, path: String, name: String, audio: EditorMediaExcerpt? = nil, video: EditorMediaExcerpt? = nil) {
         unload()
         self.kind = kind
         self.path = path
@@ -293,16 +471,28 @@ final class EditorAssetPreviewPlayback: ObservableObject {
             let url = URL(fileURLWithPath: path)
             let item = AVPlayerItem(url: url)
             installPlayer(item)
+            mediaSource = kind == .audio ? audio : video
+            if let mediaSource {
+                if kind == .audio { player?.automaticallyWaitsToMinimizeStalling = true }
+                duration = mediaSource.duration
+                syncMediaRange()
+            }
             // The real length of the file, so a long recording shows how long
             // it is and the bar can be dragged across all of it.
             loader = Task { [weak self] in
                 let seconds = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
                 guard !Task.isCancelled, let self, self.path == path else { return }
                 guard seconds.isFinite, seconds > 0 else {
+                    pause()
                     loadError = appLocalized("无法读取素材时长")
                     return
                 }
+                let waiting = duration <= 0
                 duration = seconds
+                if let mediaSource {
+                    mediaSource.loadDuration(seconds)
+                    if waiting { syncMediaRange() }
+                }
             }
         case .animation:
             motionScene = MediaThumbnailCache.motionScene(
@@ -316,6 +506,9 @@ final class EditorAssetPreviewPlayback: ObservableObject {
     }
 
     func unload() {
+        audioSeek.cancel()
+        audioSource?.isPlaying = false
+        mediaSource = nil
         loader?.cancel(); loader = nil
         readinessObservers.removeAll()
         clock?.cancel(); clock = nil
@@ -343,14 +536,40 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         loops = false
     }
 
+    private var playRange: ClosedRange<Double>? {
+        if let audioSource { return audioSource.playbackRange }
+        return markedRange
+    }
+
+    /// Shelf clicks and the large waveform use the same player while
+    /// monitoring this file, including the first click while loading.
+    func audition(from point: Double?) {
+        guard let audioSource, loadError == nil else { return }
+        if point == nil && isPlaying { pause(); return }
+        let target = audioSource.start(at: point)
+        guard duration > 0 else {
+            audioSource.position = target
+            isPlaying = true
+            return
+        }
+        time = target
+        play()
+    }
+
     func toggle() { isPlaying ? pause() : play() }
 
     func play() {
         guard hasTransport, duration > 0 else { return }
-        let start = markedRange?.lowerBound ?? 0
-        let end = markedRange?.upperBound ?? duration
+        MediaAudition.shared.stop()
+        let start = playRange?.lowerBound ?? 0
+        let end = playRange?.upperBound ?? duration
         // Playing from the end, or from outside the marked span, starts again
         // at the top of what is going to be added.
+        if let audioSource {
+            isPlaying = true
+            seek(to: audioSource.start(at: nil))
+            return
+        }
         if time >= end - 0.01 || time < start - 0.01 { seek(to: start) }
         isPlaying = true
         if player != nil { startWhenReady() } else { startClock() }
@@ -396,8 +615,13 @@ final class EditorAssetPreviewPlayback: ObservableObject {
 
     func pause() {
         readinessObservers.removeAll()
+        if let audioSource, isPlaying, !audioSeek.pending, let seconds = player?.currentTime().seconds, seconds.isFinite {
+            time = min(seconds, audioSource.listeningBounds.upperBound)
+        }
+        audioSeek.cancel()
         isPlaying = false
         player?.pause()
+        if audioSource != nil { player?.currentItem?.forwardPlaybackEndTime = .invalid }
         cameraPlayer?.pause()
         clock?.cancel(); clock = nil
     }
@@ -406,7 +630,12 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         guard hasTransport else { return }
         let clamped = min(max(target, 0), max(duration, 0))
         time = clamped
-        if let player {
+        if let player, audioSource != nil {
+            audioSeek.start(player, at: clamped, until: playRange?.upperBound, play: isPlaying) { [weak self] in
+                self?.pause()
+                self?.loadError = appLocalized("无法播放素材")
+            }
+        } else if let player {
             player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600),
                         toleranceBefore: .zero, toleranceAfter: .zero)
             cameraPlayer?.seek(to: CMTime(seconds: clamped, preferredTimescale: 600),
@@ -422,20 +651,52 @@ final class EditorAssetPreviewPlayback: ObservableObject {
     func markInHere() {
         markIn = time
         if let out = markOut, out <= time { markOut = nil }
+        updateMediaMarks()
     }
 
     func markOutHere() {
         markOut = time
         if let start = markIn, start >= time { markIn = nil }
+        updateMediaMarks()
     }
 
     func clearMarks() {
         markIn = nil
         markOut = nil
+        updateMediaMarks()
+    }
+
+    private func updateMediaMarks() {
+        mediaSource?.setRange(markedRange)
+        guard let audioSource, isPlaying else { return }
+        if audioSeek.pending {
+            seek(to: time)
+        } else if let end = audioSource.range?.upperBound, time >= end {
+            reachedEnd()
+        } else {
+            player?.currentItem?.forwardPlaybackEndTime = audioSource.range.map {
+                CMTime(seconds: $0.upperBound, preferredTimescale: 48_000)
+            } ?? .invalid
+        }
+    }
+
+    /// The bin handles and the monitor's I/O shortcuts edit the same span.
+    func syncMediaRange() {
+        guard let mediaSource, duration > 0 else { return }
+        markIn = mediaSource.range?.lowerBound
+        markOut = mediaSource.range?.upperBound
+        seek(to: audioSource?.position ?? mediaSource.bounds.lowerBound)
     }
 
     private func advanced(to seconds: TimeInterval) {
         guard readinessObservers.isEmpty, seconds.isFinite else { return }
+        if audioSource != nil {
+            guard isPlaying, !audioSeek.pending, duration > 0,
+                  let now = player?.currentTime().seconds, now.isFinite else { return }
+            time = min(max(now, 0), duration)
+            if let end = playRange?.upperBound, time >= end { reachedEnd() }
+            return
+        }
         time = min(max(seconds, 0), max(duration, seconds))
         guard isPlaying, let end = markedRange?.upperBound, time >= end - 0.01 else { return }
         reachedEnd()
@@ -444,8 +705,17 @@ final class EditorAssetPreviewPlayback: ObservableObject {
     /// The end of the file, or of the marked span: one pass and stop, unless
     /// the viewer asked for a loop.
     private func reachedEnd() {
-        guard loops else { pause(); return }
-        seek(to: markedRange?.lowerBound ?? 0)
+        if audioSource != nil && (!isPlaying || audioSeek.pending) { return }
+        guard loops else {
+            pause()
+            if let audioSource {
+                audioSource.rewind()
+                seek(to: audioSource.position)
+            }
+            return
+        }
+        if let audioSource { time = audioSource.listeningBounds.lowerBound }
+        else { seek(to: markedRange?.lowerBound ?? 0) }
         play()
     }
 
@@ -593,6 +863,8 @@ struct EditorAssetMonitorContent: View {
             case .audio:
                 if let error = playback.loadError {
                     Text(error).foregroundStyle(.white).padding()
+                } else if let source = playback.audioSource {
+                    EditorMonitoredAudio(previewing: previewing, source: source, playback: playback)
                 } else { EditorAssetAudioStage(samples: waveform, playback: playback) }
             }
         }
@@ -614,10 +886,10 @@ struct EditorAssetMonitorContent: View {
                 if !Task.isCancelled {
                     image = decoded
                 }
-            case .audio:
+            case .audio where playback.audioSource == nil:
                 waveform = await MediaThumbnailCache.shared.waveform(
                     for: MediaAsset(path: previewing.path, kind: .audio, name: previewing.asset.name))
-            case .video, .animation:
+            case .video, .animation, .audio:
                 break
             }
         }
@@ -632,8 +904,35 @@ struct EditorAssetMonitorContent: View {
     }
 }
 
-/// The audio stage: the waveform with the playhead on it and the marked span
-/// washed in, so a sound reads the way the video does.
+/// Give long files the full monitor width for the same range handles.
+private struct EditorMonitoredAudio: View {
+    let previewing: EditorAssetMonitor.Previewing
+    let source: EditorMediaExcerpt
+    let playback: EditorAssetPreviewPlayback
+    @State private var hovered = false
+    @State private var hint: Double?
+
+    var body: some View {
+        EditorAudioWaveform(source: source, title: previewing.asset.displayName, hovered: hovered,
+                            audition: playback.audition, provider: {
+            let item = previewing.audioOrigin.item(previewing.asset, range: source.range)
+            return EditorMediaDrag.provider(for: item, isAudio: true)
+        }, hint: $hint)
+        .frame(height: 132)
+        .onHover { hovered = $0 }
+        .overlay(alignment: .bottom) {
+            if let hint, !source.isPlaying {
+                Text(verbatim: EditorView.transportTimestamp(hint))
+                    .font(EditorTypography.caption).monospacedDigit().foregroundStyle(.white)
+                    .offset(y: 22).allowsHitTesting(false)
+            }
+        }
+        .padding(.horizontal, 40)
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+/// Standalone exported audio has its own transport and no editable excerpt.
 private struct EditorAssetAudioStage: View {
     let samples: [Double]
     @ObservedObject var playback: EditorAssetPreviewPlayback

@@ -236,6 +236,8 @@ enum PointerEventJSONLScanner {
             var kind: PointerEventKind?
             var modifiers: [PointerModifier]?
             var cursor: CursorAssetID??
+            var dragging: Bool?
+            var keyboardActivity: KeyboardActivity?
             repeat {
                 guard let key = string(), consume(0x3A) else { return nil }
                 switch key {
@@ -254,6 +256,18 @@ enum PointerEventJSONLScanner {
                 case "cursorAssetID" where cursor == nil:
                     guard let value = cursorAssetID() else { return nil }
                     cursor = .some(value)
+                case "keyboardActivity" where keyboardActivity == nil:
+                    guard let value = string().flatMap(KeyboardActivity.init(rawValue:)) else { return nil }
+                    keyboardActivity = value
+                case "isDragging" where dragging == nil:
+                    skipWhitespace()
+                    if end - pointer >= 4, memcmp(pointer, "true", 4) == 0 {
+                        dragging = true
+                        pointer += 4
+                    } else if end - pointer >= 5, memcmp(pointer, "false", 5) == 0 {
+                        dragging = false
+                        pointer += 5
+                    } else { return nil }
                 default:
                     return nil
                 }
@@ -264,7 +278,9 @@ enum PointerEventJSONLScanner {
                 location: location,
                 kind: kind,
                 modifiers: modifiers ?? [],
-                cursorAssetID: cursor ?? nil
+                cursorAssetID: cursor ?? nil,
+                isDragging: dragging,
+                keyboardActivity: keyboardActivity
             )
         }
     }
@@ -275,8 +291,9 @@ enum PointerEventJSONLScanner {
 /// dictionary sorting and temporary `Data` allocations during long stops.
 enum PointerEventJSONLSerializer {
     private static let cursorPrefix = Data("{\"cursorAssetID\":\"".utf8)
-    private static let cursorToKind = Data("\",\"kind\":\"".utf8)
-    private static let noCursorKindPrefix = Data("{\"kind\":\"".utf8)
+    private static let dragTrue = Data("\"isDragging\":true,".utf8)
+    private static let dragFalse = Data("\"isDragging\":false,".utf8)
+    private static let kindPrefix = Data("\"kind\":\"".utf8)
     private static let kindToLocationX = Data("\",\"location\":{\"x\":".utf8)
     private static let locationXToY = Data(",\"y\":".utf8)
     private static let locationToModifiers = Data("},\"modifiers\":[".utf8)
@@ -297,7 +314,9 @@ enum PointerEventJSONLSerializer {
     }
 
     static func append(_ event: PointerEventRecord, to buffer: inout Data) -> Bool {
-        guard event.time.isFinite,
+        // Sparse keyboard markers use Codable. The fast path only emits
+        // fields it understands and must never silently strip new metadata.
+        guard event.keyboardActivity == nil, event.time.isFinite,
               event.location.x.isFinite,
               event.location.y.isFinite else { return false }
         let kindRaw = event.kind.rawValue
@@ -307,10 +326,13 @@ enum PointerEventJSONLSerializer {
             buffer.append(cursorPrefix)
             var s = cursorRaw
             s.withUTF8 { buffer.append(contentsOf: $0) }
-            buffer.append(cursorToKind)
+            buffer.append(0x22)
+            buffer.append(0x2C)
         } else {
-            buffer.append(noCursorKindPrefix)
+            buffer.append(0x7B)
         }
+        if let dragging = event.isDragging { buffer.append(dragging ? dragTrue : dragFalse) }
+        buffer.append(kindPrefix)
         var kindStr = kindRaw
         kindStr.withUTF8 { buffer.append(contentsOf: $0) }
         buffer.append(kindToLocationX)

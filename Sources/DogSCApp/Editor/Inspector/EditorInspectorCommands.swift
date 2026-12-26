@@ -27,10 +27,7 @@ extension EditorInspectorView {
             onError("播放头附近没有空间添加屏幕 3D，请先移动播放头。")
             return
         }
-        let clip = style?.clip(timing: timing) ?? ScreenMotionClip(
-            timing: timing,
-            target: MotionInspectorLogic.screenTarget(at: timing.startTime, in: editorStore.project)
-        )
+        let clip = MotionInspectorLogic.screenClip(timing: timing, style: style, canvas: editorStore.sceneEditingProject.canvas)
         performEditorCommand {
             try editorStore.insertScreenMotion(clip, actionName: "在播放头添加屏幕 3D")
             visibleTimelineTracks.insert(.screenMotion)
@@ -304,9 +301,16 @@ extension EditorInspectorView {
                 let time = playbackController.outputTime
                 let sampleTime = time >= clip.startTime && time < clip.endTime
                     ? time : clip.startTime
+                let project = editorStore.previewProject
+                var motion = project.motion
+                motion.lens = project.recordingLens(for: clip)
+                if motion.lens.mode != .classic {
+                    let crop = project.screenCanvas(atOutputTime: sampleTime, recordingSourceID: nil).crop
+                    return pointer.automaticCameraFocus(at: sampleTime, clip: clip, motion: motion, crop: crop)
+                }
                 return pointer.evaluation(
                     at: sampleTime,
-                    motion: editorStore.sceneEditingPreviewProject.motion,
+                    motion: project.motion,
                     style: editorStore.sceneEditingPreviewProject.cursorStyle,
                     automaticEntry: clip
                 ).position ?? authoredFocus.wrappedValue
@@ -348,7 +352,11 @@ extension EditorInspectorView {
                       editorStore.project.timeline.screenMotionClips[index].origin != value
                 else { return }
                 var updated = editorStore.project
-                updated.timeline.screenMotionClips[index].origin = value
+                let reference = updated.trackingReference(
+                    for: updated.timeline.screenMotionClips[index], at: playbackController.outputTime,
+                    pointer: mediaSession.mediaPlan?.pointer
+                )
+                updated.timeline.screenMotionClips[index].setPointerFollow(value == .automatic, trackingAt: reference)
                 do {
                     try editorStore.replaceProject(
                         with: updated,

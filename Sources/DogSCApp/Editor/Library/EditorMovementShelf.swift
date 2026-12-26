@@ -61,9 +61,9 @@ struct EditorMovementShelf: View {
     let store: EditorStore
     let session: EditorMediaSession?
     let clock: EditorPlaybackRestingClock?
-    let command: (EditorShelfCommand) -> Void
+    let onSelect: (ZoomPaceMode) -> Void
 
-    @Environment(\.libraryPageActive) private var active
+    @Environment(\.editorIsActive) private var active
     @State private var still: NSImage?
     private struct Reference: Equatable {
         let generation: UInt64
@@ -93,7 +93,7 @@ struct EditorMovementShelf: View {
             .padding(.horizontal, 5).padding(.bottom, 2)
             ForEach([ZoomPaceMode.slowPush, .pullBack, .hold]) { choice in
                 MovementChoice(mode: choice, selected: current == choice, inserting: current == nil, still: still) {
-                    command(.movement(choice))
+                    onSelect(choice)
                 }
             }
         }

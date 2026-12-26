@@ -38,7 +38,8 @@ extension EditorTimelineView {
         // cheap identity of the clip cache plus visibility is a sound key.
         _ = overlayTimelineClips
         let key = EditorTimelineDerivedPresentationCache.NaturalHeightKey(
-            tracks: visibleTracks.rawValue, hidden: hiddenPostLanesRaw + "#" + laneGroupLayoutKey + "#drop:\(timelineMediaDragActive)",
+            recordingLane: playbackController.voiceover.recordingLane,
+            tracks: visibleTracks.rawValue, hidden: hiddenPostLanesRaw + "#" + laneGroupLayoutKey + "#drop:\(draggingVisual)-\(draggingSound)",
             cameraSync: showsCameraSyncTimeline, primary: basePrimaryVideoHeight,
             motion: baseMotionHeight, overlays: derivedPresentationCache.overlayGeneration
         )
@@ -59,7 +60,11 @@ extension EditorTimelineView {
     var motionTimelineHeight: CGFloat { baseMotionHeight * trackScale }
     var zoomTimelineHeight: CGFloat { baseMotionHeight * trackScale }
     var zoomBarHeight: CGFloat { zoomTimelineHeight - 2 * TimelineRowMetrics.inset(for: zoomTimelineHeight) }
-    var timelineRulerHeight: CGFloat { layout.value(regular: 32, compact: 28) }
+    var timelineScaleHeight: CGFloat { layout.value(regular: 32, compact: 28) }
+    // The temporary row shares the ruler's fixed-height region. Everything
+    // below (including native hit testing and drag previews) uses this origin.
+    var keyboardRowHeight: CGFloat { showsKeyboardRow ? layout.value(regular: 34, compact: 30) : 0 }
+    var timelineRulerHeight: CGFloat { timelineScaleHeight + keyboardRowHeight }
     var timelineControlsHeight: CGFloat { layout.value(regular: 48, compact: 42) }
     var timelineOverviewHeight: CGFloat { layout.value(regular: 30, compact: 26) }
     var timelineDividerHeight: CGFloat { 1 }
@@ -201,6 +206,7 @@ extension EditorTimelineView {
         clearMediaDrop()
         overlayCreateRange = nil
         overlayCreateStart = nil
+        overlayCreateLane = nil
         // Recovery is allowed to retire its own draft only. A delayed mouse-up
         // must never cancel a crop/inspector interaction started since then.
         if let owned = timelineInteractionID, editorStore.interaction?.id == owned {

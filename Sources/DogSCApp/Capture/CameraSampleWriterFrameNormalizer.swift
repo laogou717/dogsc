@@ -7,6 +7,8 @@ import VideoToolbox
 /// The writer therefore keeps one aspect-preserving contract for the whole file.
 final class CameraSampleWriterFrameNormalizer {
     private var transferSession: VTPixelTransferSession?
+    private var pool: CVPixelBufferPool?
+    private var writerFormat: CMVideoFormatDescription?
     private var fitsSourceInsideCanvas = false
     private(set) var width: Int?
     private(set) var height: Int?
@@ -70,13 +72,24 @@ final class CameraSampleWriterFrameNormalizer {
 
     func normalizedImageBuffer(
         _ imageBuffer: CVPixelBuffer,
-        pool: CVPixelBufferPool?,
         roleName: String
     ) throws -> CVPixelBuffer {
-        guard let width, let height else { return imageBuffer }
+        guard let width, let height, let pixelFormat else { return imageBuffer }
         guard needsNormalization(imageBuffer) else { return imageBuffer }
 
         try prepareTransferSession(roleName: roleName)
+        if pool == nil {
+            let attributes: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+            ]
+            guard CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &pool) == kCVReturnSuccess else {
+                throw CameraRecorderError.recordingFailed(roleName, "摄像头画面规格转换缓冲池尚未准备")
+            }
+        }
         guard let transferSession,
               let pool else {
             throw CameraRecorderError.recordingFailed(
@@ -96,6 +109,7 @@ final class CameraSampleWriterFrameNormalizer {
                 String(format: appLocalized("无法申请摄像头等比裁切缓冲（%@）"), "\(allocationStatus)")
             )
         }
+        CVBufferRemoveAllAttachments(destination)
         CVBufferPropagateAttachments(imageBuffer, destination)
         let transferStatus = VTPixelTransferSessionTransferImage(
             transferSession,
@@ -111,11 +125,45 @@ final class CameraSampleWriterFrameNormalizer {
         return destination
     }
 
+    /// A UVC source can change its image attachments without changing its pixel
+    /// layout. Check the actual buffer *after* scaling. A format mismatch here
+    /// is recoverable, but inside the writer's pixel buffer adaptor it can
+    /// invalidate the entire file with kCMSampleBufferError_InvalidMediaFormat.
+    func writerSample(
+        from imageBuffer: CVPixelBuffer,
+        presentationTime: CMTime,
+        roleName: String
+    ) throws -> CMSampleBuffer? {
+        let image = try normalizedImageBuffer(imageBuffer, roleName: roleName)
+        let timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: presentationTime,
+                                        decodeTimeStamp: .invalid)
+        for _ in 0..<2 {
+            do {
+                let format: CMVideoFormatDescription
+                if let cached = writerFormat, CMVideoFormatDescriptionMatchesImageBuffer(cached, imageBuffer: image) {
+                    format = cached
+                } else {
+                    format = try CMVideoFormatDescription(imageBuffer: image)
+                    writerFormat = format
+                }
+                return try CMSampleBuffer(imageBuffer: image, formatDescription: format, sampleTiming: timing)
+            } catch let error as NSError where error.domain == NSOSStatusErrorDomain
+                && error.code == Int(kCMSampleBufferError_InvalidMediaFormat) {
+                // An attachment may have changed between matching and wrapping.
+                // Retry once here, never on an invalidated writer.
+                writerFormat = nil
+            }
+        }
+        return nil
+    }
+
     func reset() {
         if let transferSession {
             VTPixelTransferSessionInvalidate(transferSession)
         }
         transferSession = nil
+        pool = nil
+        writerFormat = nil
         width = nil
         height = nil
         pixelFormat = nil

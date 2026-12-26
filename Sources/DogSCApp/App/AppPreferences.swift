@@ -72,6 +72,7 @@ private func appTimelineTrackName(_ track: ProjectTimelineTrack) -> String {
     case .zoom: appLocalized("缩放")
     case .screenMotion: appLocalized("屏幕 3D")
     case .cameraMotion: appLocalized("摄像运动")
+    case .screenEffect: appLocalized("画面效果")
     case .mosaic: appLocalized("打码")
     case .sticker: appLocalized("贴图")
     case .animation: appLocalized("动效")
@@ -310,6 +311,7 @@ enum AppPreferences {
     static let appearancePreferenceKey = "app.appearance"
     static let exportCompletionSoundEnabledKey =
         "cn.laogou.dogsc.export-completion-sound-enabled"
+    static let recordsKeyboardHintsKey = "cn.laogou.dogsc.capture.keyboard-hints"
     static let audioLoudnessNormalizationEnabledKey =
         "cn.laogou.dogsc.audio-loudness-normalization-enabled"
     static let previewResolutionModeKey = "editor.previewResolutionMode"
@@ -353,6 +355,7 @@ enum AppPreferences {
         "editor.sticker.last-used-creation-defaults.v1"
     private static let zoomCreationScaleKey =
         "editor.zoom.last-used-creation-scale.v1"
+    private static let cursorThemeKey = "recording.last-picked-cursor-theme.v1"
     /// Same key the timeline's magnet toggle stores (default off).
     static let editorTimelineSnappingEnabledKey = "editorTimelineSnappingEnabled"
     /// Defaults for newly created recordings. Existing media keeps its authored timing.
@@ -490,6 +493,19 @@ enum AppPreferences {
         let stored = defaults.double(forKey: zoomCreationScaleKey)
         guard stored.isFinite else { return 1.6 }
         return min(max(stored, 1), 6)
+    }
+
+    /// Only an explicit choice in the cursor picker sets this value. Recorded
+    /// roles, visibility changes and opening a project never choose a theme.
+    static func rememberedCursorTheme(in defaults: UserDefaults = .standard) -> CursorAssetID? {
+        guard let raw = defaults.string(forKey: cursorThemeKey) else { return nil }
+        let id = CursorAssetID(rawValue: raw)
+        return CursorAssetLibrary.isSelectableTheme(id) ? id : nil
+    }
+
+    static func rememberCursorTheme(_ id: CursorAssetID, in defaults: UserDefaults = .standard) {
+        guard CursorAssetLibrary.isSelectableTheme(id) else { return }
+        defaults.set(id.rawValue, forKey: cursorThemeKey)
     }
 
     static var rememberedScreenMotionCreationStyle: ScreenMotionCreationStyle? {

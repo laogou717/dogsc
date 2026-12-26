@@ -11,6 +11,7 @@ public enum ProjectTimelineTrack: String, Equatable, Sendable {
     case screenMotion
     case cameraMotion
     case mosaic
+    case screenEffect
     case sticker
     case animation
 }
@@ -96,6 +97,7 @@ private extension ProjectTimelineTrack {
         case .screenMotion: "屏幕 3D"
         case .cameraMotion: "摄像运动"
         case .mosaic: "打码"
+        case .screenEffect: "画面效果"
         case .sticker: "贴图"
         case .animation: "动效"
         }
@@ -259,6 +261,7 @@ public enum ProjectTimelineEditing {
 
         var result = timeline
         result.sourceSequence = .edited(segments)
+        result.keyboardEdits?.split(resolved.id, at: resolved.sourceStart + splitSourceOffset, right: newRightSegmentID)
         if let overrides = timeline.primarySegmentAudioOverrides[resolved.id] {
             result.primarySegmentAudioOverrides[newRightSegmentID] = overrides
         }
@@ -441,6 +444,9 @@ public enum ProjectTimelineEditing {
             oldMap: oldMap,
             newStarts: newStarts,
             outputDuration: newMap.outputDuration
+        )
+        result.screenEffectClips = remappedTimed(
+            timeline.screenEffectClips, oldMap: oldMap, newStarts: newStarts, outputDuration: newMap.outputDuration
         )
         result.mosaicClips = remappedTimed(
             timeline.mosaicClips,
@@ -689,6 +695,7 @@ public enum ProjectTimelineEditing {
         segments.remove(at: previousIndex + 1)
         var result = timeline
         result.sourceSequence = .edited(segments)
+        result.keyboardEdits?.merge(nextSegmentID, into: previousSegmentID)
         result.primarySegmentAudioOverrides.removeValue(forKey: nextSegmentID)
         try validate(result, sourceDurations: sourceDurations)
         return result
@@ -936,6 +943,15 @@ public enum ProjectTimelineEditing {
         try validateZoomClips(timeline.zoomClips)
         try validateScreenMotionClips(timeline.screenMotionClips)
         try validateCameraMotionClips(timeline.cameraMotionClips)
+        var effectIDs = Set<UUID>()
+        for clip in timeline.screenEffectClips {
+            guard effectIDs.insert(clip.id).inserted else {
+                throw ProjectTimelineEditingError.duplicateClipID(track: .screenEffect, id: clip.id)
+            }
+            guard valid(clip.timing), clip.lens.isValid else {
+                throw ProjectTimelineEditingError.invalidClip(track: .screenEffect, id: clip.id)
+            }
+        }
         try validateMosaicClips(timeline.mosaicClips)
         try validateStickerClips(timeline.stickerClips)
         try validateAnimationClips(timeline.animationClips)
@@ -963,6 +979,7 @@ public enum ProjectTimelineEditing {
         result.zoomClips = timeline.zoomClips.map { inserting($0, at: insertionTime, duration: duration) }
         result.screenMotionClips = timeline.screenMotionClips.map { inserting($0, at: insertionTime, duration: duration) }
         result.cameraMotionClips = timeline.cameraMotionClips.map { inserting($0, at: insertionTime, duration: duration) }
+        result.screenEffectClips = timeline.screenEffectClips.map { insertingTimed($0, at: insertionTime, duration: duration) }
         result.mosaicClips = timeline.mosaicClips.map { insertingTimed($0, at: insertionTime, duration: duration) }
         result.stickerClips = timeline.stickerClips.map { insertingTimed($0, at: insertionTime, duration: duration) }
         result.animationClips = timeline.animationClips.map { insertingTimed($0, at: insertionTime, duration: duration) }

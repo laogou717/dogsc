@@ -6,12 +6,20 @@ struct TimelineGlyph: View {
     enum Kind: CaseIterable {
         case pointer, cut, hand, undo, redo, trash, minus, plus, split
         case title, pictureTrack, layers, video, freezeFrame, caption, spark, zoom, music, wave, picture, cube
-        case motion, focus, eyeOff, sound, mute, fit, stack, magnet, locked, unlocked
-        case down, right, left, copy, duplicate, eye, check
+        case motion, lens, focus, eyeOff, sound, mute, fit, stack, magnet, locked, unlocked
+        case down, right, left, copy, duplicate, eye, check, keyboard
 
         fileprivate var path: Path {
             var p = Path()
             switch self {
+            case .keyboard:
+                p.addRoundedRect(in: CGRect(x: 2, y: 5, width: 20, height: 14), cornerSize: CGSize(width: 3, height: 3))
+                for x: CGFloat in [6, 10, 14, 18] {
+                    p.move(to: CGPoint(x: x, y: 10))
+                    p.addLine(to: CGPoint(x: x, y: 10.25))
+                }
+                p.move(to: CGPoint(x: 8, y: 14))
+                p.addLine(to: CGPoint(x: 16, y: 14))
             case .pointer:
                 p.move(to: CGPoint(x: 4.5, y: 3.5))
                 p.addLine(to: CGPoint(x: 20, y: 13.3))
@@ -290,6 +298,9 @@ struct TimelineGlyph: View {
                 p.move(to: CGPoint(x: 17, y: 22))
                 p.addLine(to: CGPoint(x: 21, y: 19))
                 p.addLine(to: CGPoint(x: 19, y: 15))
+            case .lens:
+                p.addEllipse(in: CGRect(x: 3.5, y: 3.5, width: 17, height: 17))
+                p.addEllipse(in: CGRect(x: 8.5, y: 8.5, width: 7, height: 7))
             case .focus:
                 p.move(to: CGPoint(x: 3, y: 9))
                 p.addLine(to: CGPoint(x: 3, y: 5))

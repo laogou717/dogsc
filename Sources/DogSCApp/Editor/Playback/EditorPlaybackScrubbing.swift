@@ -9,6 +9,7 @@ extension EditorPlaybackController {
     /// seeks chase the latest target after the previous seek completes. Mouse-up is exact.
     func beginScrubbing() {
         guard !scrubIsActive, let primaryPlayer else { return }
+        if MediaAudition.shared.effect.belongs(to: self) { MediaAudition.shared.effect.stop() }
         // 按下拖动（标尺、总览、裁剪手柄）接管传输层，悬浮预览立即让位。
         endHoverPreview(restoreTransport: false)
         playbackStartToken &+= 1

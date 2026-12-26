@@ -179,6 +179,23 @@ public enum OpeningSequencePreset: String, CaseIterable, Codable, Identifiable, 
     case converge = "聚拢"
     case sideSlide = "侧滑"
     case light3D = "轻 3D"
+    case rise3D = "升起"
+    case orbit3D = "侧旋"
+    case focusIn = "入焦"
+
+    // Old projects keep their original per-element choreography.
+    case spotlight = "聚光"
+    case triptych = "三联"
+    case headline = "大字"
+
+    public static let gallery: [Self] = [.spotlight, .triptych, .headline]
+    public var isEditorial: Bool { Self.gallery.contains(self) }
+
+    public func progress(_ linear: Double, curve: ElementMotionCurve) -> Double {
+        let t = min(1, max(0, linear))
+        if (self == .rise3D || self == .orbit3D || self == .focusIn), curve == .smooth { return RecordingLens.ease.value(at: t) }
+        return ElementMotionEvaluator.progress(t, curve: curve)
+    }
 
     public var id: String { rawValue }
 }
@@ -200,6 +217,7 @@ public struct OpeningSequence: Codable, Equatable, Sendable {
 
     public var isEnabled: Bool
     public var preset: OpeningSequencePreset
+    public var headline: String?
     public var motionCurve: ElementMotionCurve
     public var duration: TimeInterval
     public var stagger: TimeInterval
@@ -208,15 +226,17 @@ public struct OpeningSequence: Codable, Equatable, Sendable {
 
     public init(
         isEnabled: Bool = false,
-        preset: OpeningSequencePreset = .light3D,
-        motionCurve: ElementMotionCurve = .swift,
-        duration: TimeInterval = 2.2,
-        stagger: TimeInterval = 0.16,
+        preset: OpeningSequencePreset = .spotlight,
+        headline: String? = nil,
+        motionCurve: ElementMotionCurve = .smooth,
+        duration: TimeInterval = 1.5,
+        stagger: TimeInterval = 0.14,
         includedElements: [OpeningSequenceElement] = OpeningSequenceElement.allCases,
         elementOrder: [OpeningSequenceElement] = [.screen, .camera, .stickers]
     ) {
         self.isEnabled = isEnabled
         self.preset = preset
+        self.headline = headline
         self.motionCurve = motionCurve
         self.duration = min(max(duration.isFinite ? duration : 2.2, 0.4), 8)
         self.stagger = min(max(stagger.isFinite ? stagger : 0.16, 0), 1.2)
@@ -263,6 +283,7 @@ public struct OpeningSequence: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case isEnabled
         case preset
+        case headline
         case motionCurve
         case duration
         case stagger
@@ -276,6 +297,7 @@ public struct OpeningSequence: Codable, Equatable, Sendable {
             isEnabled: try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false,
             preset: try container.decodeIfPresent(OpeningSequencePreset.self, forKey: .preset)
                 ?? .light3D,
+            headline: try container.decodeIfPresent(String.self, forKey: .headline),
             motionCurve: try container.decodeIfPresent(
                 ElementMotionCurve.self,
                 forKey: .motionCurve
@@ -504,6 +526,7 @@ public enum ScreenMotionStyle: String, CaseIterable, Codable, Identifiable, Send
 
 public enum CursorMotionStyle: String, CaseIterable, Codable, Identifiable, Sendable {
     case smooth = "平滑"
+    case glide = "灵动"
     case medium = "适中"
     case rapid = "快速"
     case none = "无"
@@ -543,7 +566,23 @@ public struct CursorAssetID: RawRepresentable, Codable, Hashable, Identifiable, 
     public static let systemClosedHand = CursorAssetID(rawValue: "system.closed-hand")
     public static let systemNotAllowed = CursorAssetID(rawValue: "system.not-allowed")
     public static let touchDot = CursorAssetID(rawValue: "system.touch-dot")
+    public static let roundedArrow = CursorAssetID(rawValue: "dogsc.rounded-arrow")
     public static let hidden = CursorAssetID(rawValue: "system.hidden")
+
+    public static let roundedArrowWhite = CursorAssetID(rawValue: "dogsc.rounded-arrow.white")
+    public var isRoundedArrow: Bool { self == .roundedArrow || self == .roundedArrowWhite }
+    public var isIllustrated: Bool { isRoundedArrow || rawValue.hasPrefix("dogsc.ink.") }
+    public static let contextualRoles: [Self] = [
+        .systemPointingHand, .systemIBeam, .systemOpenHand, .systemClosedHand, .systemCrosshair, .systemNotAllowed
+    ]
+
+    /// Only the theme is persisted. The role follows the recorded shape,
+    /// using a separate namespace so variants never become picker choices.
+    public func resolving(recorded: Self?) -> Self {
+        if self == .automatic { return recorded ?? .systemArrow }
+        guard isIllustrated, let recorded, Self.contextualRoles.contains(recorded) else { return self }
+        return Self(rawValue: "dogsc.role." + rawValue + "." + recorded.rawValue)
+    }
 
     // 已退役的生成样式 ID：保留常量仅供旧项目解码，资源目录中已无
     // 对应资产，解析时统一回落到系统箭头。
@@ -588,7 +627,29 @@ public enum CursorClickEffectStyle: String, Codable, CaseIterable, Sendable {
 }
 
 public struct CursorStyle: Codable, Equatable, Sendable {
-    public var assetID: CursorAssetID
+    public static let recordingSize = 1.3
+    static let legacySize = 1.25
+
+    public var assetID: CursorAssetID {
+        didSet { if assetID != .hidden { hiddenStyle = nil } }
+    }
+
+    // Remember the selection per scene across undo and reopen. Older readers
+    // still see a hidden cursor while the visibility switch is off.
+    private var hiddenStyle: CursorAssetID?
+    public var isVisible: Bool {
+        get { assetID != .hidden }
+        set {
+            guard isVisible != newValue else { return }
+            if newValue {
+                assetID = hiddenStyle ?? .automatic
+            } else {
+                hiddenStyle = assetID
+                assetID = .hidden
+            }
+        }
+    }
+
     public var size: Double
     public var hideWhenIdle: Bool
     public var idleDelay: Double
@@ -596,9 +657,8 @@ public struct CursorStyle: Codable, Equatable, Sendable {
     public var clickColor: HexColor?
     public var clickOpacity: Double
     public var clickScale: Double
-    /// User-facing strength of the hotspot-anchored cursor body swing.
-    /// The visible presets run from `2` through `4`; `.none` on the motion
-    /// style is the single explicit way to disable the effect.
+    /// Preserve authored tilt on existing projects. New recordings use the
+    /// restrained default and adjust lean automatically with movement.
     public var motionTiltStrength: Double
     /// The cursor bitmap briefly presses in (hotspot-anchored) on mouse-down.
     /// Independent of `clickEffectStyle`, so it coexists with every ripple.
@@ -617,7 +677,7 @@ public struct CursorStyle: Codable, Equatable, Sendable {
 
     public init(
         assetID: CursorAssetID = .automatic,
-        size: Double = 1.25,
+        size: Double = CursorStyle.recordingSize,
         hideWhenIdle: Bool = false,
         idleDelay: Double = 1.2,
         clickEffectStyle: CursorClickEffectStyle = .ripple,
@@ -640,7 +700,7 @@ public struct CursorStyle: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case assetID, appearance, size, hideWhenIdle, idleDelay
+        case assetID, hiddenStyle, appearance, size, hideWhenIdle, idleDelay
         case showsClickEffect, clickEffectStyle, clickColor, clickOpacity, clickScale
         case motionTiltStrength, pressesOnClick
     }
@@ -670,7 +730,7 @@ public struct CursorStyle: Codable, Equatable, Sendable {
         }
         self.init(
             assetID: decodedAssetID ?? Self.assetID(for: legacyAppearance ?? .arrow),
-            size: try container.decodeIfPresent(Double.self, forKey: .size) ?? 1.25,
+            size: try container.decodeIfPresent(Double.self, forKey: .size) ?? Self.legacySize,
             hideWhenIdle: try container.decodeIfPresent(Bool.self, forKey: .hideWhenIdle) ?? false,
             idleDelay: try container.decodeIfPresent(Double.self, forKey: .idleDelay) ?? 1.2,
             clickEffectStyle: effectiveStyle,
@@ -686,11 +746,17 @@ public struct CursorStyle: Codable, Equatable, Sendable {
                 forKey: .pressesOnClick
             ) ?? true
         )
+        if assetID == .hidden, let prior = try container.decodeIfPresent(CursorAssetID.self, forKey: .hiddenStyle),
+           prior != .hidden, !prior.rawValue.isEmpty {
+            hiddenStyle = prior
+        }
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(assetID, forKey: .assetID)
+        try container.encodeIfPresent(hiddenStyle, forKey: .hiddenStyle)
+        if motionTiltStrength != 2 { try container.encode(motionTiltStrength, forKey: .motionTiltStrength) }
         try container.encode(size, forKey: .size)
         try container.encode(hideWhenIdle, forKey: .hideWhenIdle)
         try container.encode(idleDelay, forKey: .idleDelay)
@@ -768,27 +834,7 @@ public struct NormalizedCrop: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// A look belongs to the scene's primary picture. Other artwork, the
-/// pointer and a talking-head inset keep their own colours.
-public struct PictureColor: Codable, Equatable, Sendable {
-    public enum Look: String, Codable, CaseIterable, Sendable {
-        case natural, vivid, monochrome
-    }
-
-    public var look: Look
-    public var saturation: Double
-
-    public init(look: Look = .natural, saturation: Double = 1) {
-        self.look = look
-        self.saturation = saturation
-    }
-
-    public var isNeutral: Bool { look == .natural && saturation == 1 }
-    public var isValid: Bool { saturation.isFinite && (0...1.8).contains(saturation) }
-}
-
 public struct CanvasStyle: Codable, Equatable, Sendable {
-    public var pictureColor = PictureColor()
     public var aspectRatio: CanvasAspectRatio
     public var customAspectRatio: CanvasCustomAspectRatio
     public var backgroundSource: BackgroundSource
@@ -896,7 +942,6 @@ public struct CanvasStyle: Codable, Equatable, Sendable {
         case screenFrameTitle
         case screenFrameBrowserAddress
         case patternScale
-        case pictureColor
         case patternOpacity
     }
 
@@ -953,7 +998,6 @@ public struct CanvasStyle: Codable, Equatable, Sendable {
             String.self,
             forKey: .screenFrameBrowserAddress
         ) ?? "").prefix(240))
-        pictureColor = try container.decodeIfPresent(PictureColor.self, forKey: .pictureColor) ?? PictureColor()
         patternScale = min(max(
             try container.decodeIfPresent(Double.self, forKey: .patternScale) ?? 1,
             0.4
@@ -994,7 +1038,6 @@ public struct CanvasStyle: Codable, Equatable, Sendable {
         try container.encode(screenFrameBrowserAddress, forKey: .screenFrameBrowserAddress)
         // Keep existing projects and their cache keys byte-for-byte
         // compatible when the editor has not changed the picture.
-        if !pictureColor.isNeutral { try container.encode(pictureColor, forKey: .pictureColor) }
         try container.encode(patternScale, forKey: .patternScale)
         try container.encode(patternOpacity, forKey: .patternOpacity)
     }
@@ -1098,6 +1141,13 @@ public extension CanvasStyle {
 }
 
 public struct AudioStyle: Codable, Equatable, Sendable {
+    /// Programme-only choices. Existing projects retain their authored mix.
+    public var matchExportLoudness = false
+    public var motionSounds = false
+    public var clickSounds = false
+    public var typingSounds = false
+    public var soundMix = InteractionSoundMix()
+
     public var isSystemMuted: Bool
     public var isMicrophoneMuted: Bool
     public var systemVolume: Double {
@@ -1121,6 +1171,7 @@ public struct AudioStyle: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case systemVolume, microphoneVolume, isSystemMuted, isMicrophoneMuted
+        case matchExportLoudness, motionSounds, clickSounds, typingSounds, interactionVolume, soundMix
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1131,6 +1182,29 @@ public struct AudioStyle: Codable, Equatable, Sendable {
             isSystemMuted: try container.decodeIfPresent(Bool.self, forKey: .isSystemMuted) ?? false,
             isMicrophoneMuted: try container.decodeIfPresent(Bool.self, forKey: .isMicrophoneMuted) ?? false
         )
+        matchExportLoudness = try container.decodeIfPresent(Bool.self, forKey: .matchExportLoudness) ?? false
+        motionSounds = try container.decodeIfPresent(Bool.self, forKey: .motionSounds) ?? false
+        clickSounds = try container.decodeIfPresent(Bool.self, forKey: .clickSounds) ?? false
+        typingSounds = try container.decodeIfPresent(Bool.self, forKey: .typingSounds) ?? false
+        if let saved = try container.decodeIfPresent(InteractionSoundMix.self, forKey: .soundMix) {
+            soundMix = saved
+        } else {
+            if let savedVolume = try container.decodeIfPresent(Double.self, forKey: .interactionVolume) {
+                soundMix = InteractionSoundMix(volume: savedVolume)
+            } else {
+                // The previous default was omitted on disk. Only migrate
+                // active sounds so a clean recording gets today's defaults.
+                if motionSounds { soundMix.motionVolume = 0.32 }
+                if clickSounds { soundMix.clickVolume = 0.32 }
+                if typingSounds { soundMix.typingVolume = 0.32 }
+            }
+            if motionSounds { soundMix.motion = .original }
+            if typingSounds {
+                soundMix.typing = .felt
+                // Preserve the gain of projects mixed with the old 0.28 stroke.
+                soundMix.typingVolume *= 0.28 / InteractionSoundMix.feltStrokeGain
+            }
+        }
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -1139,6 +1213,15 @@ public struct AudioStyle: Codable, Equatable, Sendable {
         try container.encode(microphoneVolume, forKey: .microphoneVolume)
         try container.encode(isSystemMuted, forKey: .isSystemMuted)
         try container.encode(isMicrophoneMuted, forKey: .isMicrophoneMuted)
+        if matchExportLoudness { try container.encode(true, forKey: .matchExportLoudness) }
+        if motionSounds { try container.encode(true, forKey: .motionSounds) }
+        if clickSounds { try container.encode(true, forKey: .clickSounds) }
+        if typingSounds { try container.encode(true, forKey: .typingSounds) }
+        // Store active voices even at their defaults to distinguish new mixes
+        // from documents that predate selectable sounds.
+        if motionSounds || clickSounds || typingSounds || soundMix != InteractionSoundMix() {
+            try container.encode(soundMix, forKey: .soundMix)
+        }
     }
 }
 
@@ -1232,6 +1315,12 @@ public struct MotionStyle: Codable, Equatable, Sendable {
     /// app's remembered magnification until they author or apply a preset.
     public var defaultZoomScale: Double?
     public var defaultScreenMotion: ScreenMotionCreationStyle?
+    // Keep legacy/default styles byte-compatible in prepared-video keys.
+    private var storedLens: RecordingLens?
+    public var lens: RecordingLens {
+        get { storedLens ?? RecordingLens() }
+        set { storedLens = newValue == RecordingLens() ? nil : newValue }
+    }
 
     public init(
         screen: ScreenMotionStyle = .focused,
@@ -1245,7 +1334,8 @@ public struct MotionStyle: Codable, Equatable, Sendable {
         defaultZoomEasing: ZoomEasingPreset = .spring,
         defaultZoomTransitionDuration: TimeInterval = 0.7,
         defaultZoomScale: Double? = nil,
-        defaultScreenMotion: ScreenMotionCreationStyle? = nil
+        defaultScreenMotion: ScreenMotionCreationStyle? = nil,
+        lens: RecordingLens = RecordingLens()
     ) {
         self.screen = screen
         self.cursor = cursor
@@ -1259,6 +1349,7 @@ public struct MotionStyle: Codable, Equatable, Sendable {
         self.defaultZoomTransitionDuration = min(max(defaultZoomTransitionDuration, 0), 5)
         self.defaultZoomScale = defaultZoomScale
         self.defaultScreenMotion = defaultScreenMotion
+        self.storedLens = lens == RecordingLens() ? nil : lens
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1266,6 +1357,7 @@ public struct MotionStyle: Codable, Equatable, Sendable {
         case screenSpringMass, screenSpringStiffness, screenSpringDamping
         case cursorSpringMass, cursorSpringStiffness, cursorSpringDamping
         case defaultZoomEasing, defaultZoomTransitionDuration, defaultZoomScale, defaultScreenMotion
+        case storedLens = "lens"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1285,7 +1377,8 @@ public struct MotionStyle: Codable, Equatable, Sendable {
                 forKey: .defaultZoomTransitionDuration
             ) ?? 0.7,
             defaultZoomScale: try container.decodeIfPresent(Double.self, forKey: .defaultZoomScale),
-            defaultScreenMotion: try container.decodeIfPresent(ScreenMotionCreationStyle.self, forKey: .defaultScreenMotion)
+            defaultScreenMotion: try container.decodeIfPresent(ScreenMotionCreationStyle.self, forKey: .defaultScreenMotion),
+            lens: try container.decodeIfPresent(RecordingLens.self, forKey: .storedLens) ?? RecordingLens()
         )
     }
 }

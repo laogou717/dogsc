@@ -263,7 +263,8 @@ public struct RecorderProject: Codable, Equatable, Sendable {
             OpeningSequence.self,
             forKey: .openingSequence
         ) ?? OpeningSequence()
-        cursorStyle = try container.decodeIfPresent(CursorStyle.self, forKey: .cursorStyle) ?? CursorStyle()
+        cursorStyle = try container.decodeIfPresent(CursorStyle.self, forKey: .cursorStyle)
+            ?? CursorStyle(size: CursorStyle.legacySize)
         exportSettings = try container.decode(ExportSettings.self, forKey: .exportSettings)
         timeline = try container.decode(ProjectTimeline.self, forKey: .timeline)
         media = try container.decodeIfPresent(ProjectMediaManifest.self, forKey: .media)

@@ -141,6 +141,12 @@ extension EditorTimelineView {
         for clip in overlayTimelineClips where !excluded.contains(clip.id) {
             points += [clip.timing.startTime, clip.timing.endTime]
         }
+        if showsKeyboardRow {
+            for clip in keyboardRowClips {
+                if case let .keyboardTrim(id, _) = gestureOwnership.activeIntent, id == clip.id { continue }
+                points += [clip.startTime, clip.endTime]
+            }
+        }
         points += recordingMarkers.map(\.outputTime)
         if gestureOwnership.activeIntent != .scrub { points.append(playbackTime) }
         return points.filter { $0 >= 0 && $0 <= duration }

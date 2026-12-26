@@ -13,7 +13,6 @@ final class CameraSourceFraming {
     private var nativeSamples = 0
     private var paddedSamples = 0
     private var lastSwitch = -Double.infinity
-    private var cropPool: CVPixelBufferPool?
     private let cropper = CameraSampleWriterFrameNormalizer()
 
     init(requestNativeSize: @escaping (Int, Int) -> Bool) {
@@ -31,7 +30,7 @@ final class CameraSourceFraming {
             settleUntil = now
             nativeSamples = 0
             paddedSamples = 0
-            cropPool = nil
+            cropper.reset()
         }
         guard min(width, height) >= 32, Double(max(width, height)) > Double(min(width, height)) * 1.2 else { return sample }
         let short = min(width, height)
@@ -44,7 +43,7 @@ final class CameraSourceFraming {
             case .native:
                 paddedSamples = 0
                 nativeSamples = min(3, nativeSamples + 1)
-                cropPool = nil
+                cropper.reset()
                 settleUntil = now
                 if confirming && nativeSamples < 3 { return nil }
             case .uncertain:
@@ -126,17 +125,13 @@ final class CameraSourceFraming {
 
     private func cropped(_ sample: CMSampleBuffer, image: CVPixelBuffer, width: Int, height: Int) -> CMSampleBuffer? {
         do {
-            if cropPool == nil {
-                let pixelFormat = CVPixelBufferGetPixelFormatType(image)
-                let attrs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
-                    kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
-                    kCVPixelBufferIOSurfacePropertiesKey as String: [:], kCVPixelBufferMetalCompatibilityKey as String: true]
+            let pixelFormat = CVPixelBufferGetPixelFormatType(image)
+            if cropper.width != width || cropper.height != height || cropper.pixelFormat != pixelFormat {
                 try cropper.prepareContract(width: width, height: height, pixelFormat: pixelFormat,
                     sourceWidth: CVPixelBufferGetWidth(image), sourceHeight: CVPixelBufferGetHeight(image),
                     sourcePixelFormat: pixelFormat, roleName: MovieCaptureRole.camera.displayName)
-                guard CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &cropPool) == kCVReturnSuccess else { return nil }
             }
-            let output = try cropper.normalizedImageBuffer(image, pool: cropPool, roleName: MovieCaptureRole.camera.displayName)
+            let output = try cropper.normalizedImageBuffer(image, roleName: MovieCaptureRole.camera.displayName)
             CVBufferRemoveAttachment(output, kCVImageBufferCleanApertureKey)
             let format = try CMVideoFormatDescription(imageBuffer: output)
             return try CMSampleBuffer(imageBuffer: output, formatDescription: format,

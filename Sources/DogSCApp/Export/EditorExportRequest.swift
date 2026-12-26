@@ -306,6 +306,7 @@ private extension RecorderProject {
                timeline.primarySegmentAudioOverrides[previous.id] == timeline.primarySegmentAudioOverrides[cut.id] {
                 runs[runs.count - 1].sourceDuration += cut.sourceDuration
                 result.timeline.primarySegmentAudioOverrides[cut.id] = nil
+                result.timeline.keyboardEdits?.merge(cut.id, into: previous.id)
             } else {
                 runs.append(cut)
             }

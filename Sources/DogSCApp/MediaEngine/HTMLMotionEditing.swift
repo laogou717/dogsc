@@ -54,10 +54,29 @@ enum HTMLMotionEditing {
         var affectedClipIDs: Set<UUID> = []
     }
 
+    // Expand before deduplication. The saved revision must keep working offline
+    // even if the app's motion library changes or the project moves elsewhere.
+    static func embeddingMotionLibrary(in page: String, libraryURL: URL?) throws -> String {
+        let marker = "<!--dogsc-motion-v1-->"
+        guard let range = page.range(of: marker) else { return page }
+        let tag = "<script id=\"dogsc-motion-v1\">"
+        guard !page[range.upperBound...].contains(marker), !page.contains(tag) else {
+            throw failure("Include the DogSCMotion library only once, before the scene script.")
+        }
+        guard let libraryURL, let script = try? String(contentsOf: libraryURL, encoding: .utf8),
+              !script.isEmpty, !script.localizedCaseInsensitiveContains("</script") else {
+            throw failure("DogSCMotion v1 is unavailable. Supply a standalone HTML scene or update DogSC.")
+        }
+        return page.replacingCharacters(in: range, with: tag + "\n" + script + "\n</script>")
+    }
+
     private static func validated(_ html: String) throws -> String {
-        let content = try MotionTemplateLibrary.embedReferencedSamples(in: HTMLMotionPage.authoredPage(html))
+        let page = try embeddingMotionLibrary(in: HTMLMotionPage.authoredPage(html),
+            libraryURL: Bundle.main.url(forResource: "DogSCMotion", withExtension: "js", subdirectory: "Agent"))
+        let content = try MotionTemplateLibrary.embedReferencedSamples(in: page)
         guard content.contains("<") else { throw failure("html must contain a complete HTML motion page.") }
         _ = try MotionSoundScore.read(in: content)
+        _ = try HTMLMotion.declaredCameraSlot(in: content)
         return content
     }
 

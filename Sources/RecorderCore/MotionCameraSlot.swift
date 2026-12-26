@@ -3,6 +3,10 @@ import Foundation
 /// A real camera aperture in an HTML template's aspect-fit design canvas.
 /// Bounds use top-left coordinates; radius is a fraction of the shorter edge.
 public struct MotionCameraSlot: Codable, Equatable, Sendable {
+    /// Older templates always refer to the recording's auxiliary camera. An
+    /// imported talking head has no such track, so it must opt in explicitly.
+    public enum Source: String, Codable, Sendable { case camera, mainTrack }
+    public var source: Source?
     public var x, y, width, height: Double
     public var aspect, radius: Double
     public var aboveGraphics: Bool
@@ -10,6 +14,8 @@ public struct MotionCameraSlot: Codable, Equatable, Sendable {
     /// Omitted values inherit the recording's own framing.
     public var contentPosition: NormalizedPoint?
     public var contentScale: Double?
+
+    var usesRecordingCamera: Bool { source != .mainTrack && isValid }
 
     public var isValid: Bool {
         x >= 0 && y >= 0 && width > 0 && height > 0 &&

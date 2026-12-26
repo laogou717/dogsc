@@ -104,7 +104,7 @@ extension PreparedVideoPlan {
     /// sections than the individual fragments saved around an edited caption.
     static func resolve(request: EditorExportRequest, dimensions: CGSize, cursors: [CursorAssetID: CursorAssetMetrics],
                         history: [String: PreparedVideoLayout], sections: [String: PreparedVideoLayout],
-                        previous: [String: PreparedVideoLayout] = [:], reviewing: Bool = false,
+                        previous: [String: PreparedVideoLayout] = [:], shortSectionsIn: Range<TimeInterval>? = nil,
                         fingerprintOrigin: PreparedVideoOwner? = nil) -> Self? {
         // Prefer the original layout of either completed movie on a full
         // hit. Resolving partial/shifted coverage then uses both histories,
@@ -112,13 +112,13 @@ extension PreparedVideoPlan {
         for sections in [sections, previous] where !sections.isEmpty {
             guard let spans = PreparedMovieIndex.spans(Array(sections.values), request: request),
                   let packed = Self(request: request, dimensions: dimensions, cursors: cursors,
-                                    history: history, exactSpans: spans, fingerprintOrigin: fingerprintOrigin) else { continue }
+                                    history: sections, exactSpans: spans, fingerprintOrigin: fingerprintOrigin) else { continue }
             if packed.parts.allSatisfy({ part in
                 guard let key = part.key else { return false }
                 return sections[key.id] == key.layout
             }) { return packed }
         }
         return Self(request: request, dimensions: dimensions, cursors: cursors, history: history,
-                    reviewing: reviewing, fingerprintOrigin: fingerprintOrigin)
+                    shortSectionsIn: shortSectionsIn, fingerprintOrigin: fingerprintOrigin)
     }
 }

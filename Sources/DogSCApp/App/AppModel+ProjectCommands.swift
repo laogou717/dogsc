@@ -5,7 +5,6 @@ import CoreGraphics
 import Foundation
 import OSLog
 import RecorderCore
-import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 private let projectOpenLogger = Logger(
@@ -825,6 +824,7 @@ extension AppModel {
         cancelPendingRecordingRestart()
         guard phase == .setup else { return }
         RecorderPopoverPresenter.shared.dismiss()
+        if source.captureSource.capturesDesktop, !checkRecordingBuild() { return }
         guard hasRequiredRecordingPermissions else {
             captureSetup.stopPresentation()
             beginRequiredPermissionOnboardingIfNeeded()
@@ -833,11 +833,38 @@ extension AppModel {
         captureSetup.selectSource(source, intent: intent)
     }
 
+    func checkRecordingBuild() -> Bool {
+        guard RunningAppBuild.current.checkForReplacement() else { return true }
+        captureSetup.stopPresentation()
+        errorMessage = ScreenCaptureAccessIssue.replacedBuild.localizedDescription
+        return false
+    }
+
+    func openUpdatedRecorder() {
+        guard purpose == .recording, phase == .setup, RunningAppBuild.current.wasReplaced else { return }
+        Task { @MainActor [weak self] in
+            guard let self, phase == .setup else { return }
+            do {
+                try await RunningAppBuild.current.openReplacement()
+                // Close only an idle, obsolete recorder. Any open editor,
+                // unsaved session or background job stays with its owner.
+                guard phase == .setup, !cameraStudioIsPresented, currentSession == nil,
+                      !WindowCoordinator.hasRecordingProjectEditor, !AgentChatModel.shared.needsTerminationWait,
+                      !isMediaExchangeRunning else { return }
+                NSApp.terminate(nil)
+            } catch {
+                errorMessage = appLocalized("无法打开新版。请保存项目，退出旧版后重新打开 DogSC。")
+            }
+        }
+    }
+
     func refreshCaptureReadiness() {
         refreshRequiredRecordingPermissions()
     }
 
     func refreshRequiredRecordingPermissions() {
+        // An obsolete process must not reset onboarding shared by the new app.
+        guard !RunningAppBuild.current.checkForReplacement() else { return }
         captureSetup.refreshReadiness()
         let accessibilityGranted = AXIsProcessTrusted()
         if hasAccessibilityPermission != accessibilityGranted {
@@ -881,7 +908,7 @@ extension AppModel {
     /// modal. The first-run page owns cadence; returning from System Settings
     /// and its one-second idle loop both converge on this same verification.
     func verifyRequiredRecordingPermissions() async {
-        guard phase == .setup, !isCheckingRequiredPermissions else { return }
+        guard phase == .setup, !isCheckingRequiredPermissions, !RunningAppBuild.current.wasReplaced else { return }
         captureSetup.refreshReadiness()
         let accessibilityGranted = AXIsProcessTrusted()
         if hasAccessibilityPermission != accessibilityGranted {
@@ -898,14 +925,17 @@ extension AppModel {
         isCheckingRequiredPermissions = true
         defer { isCheckingRequiredPermissions = false }
         do {
-            _ = try await SCShareableContent.excludingDesktopWindows(
-                false,
+            _ = try await ScreenCaptureAccess.content(
+                excludingDesktopWindows: false,
                 onScreenWindowsOnly: true
             )
             hasVerifiedScreenRecordingPermission = true
         } catch {
+            guard !RunningAppBuild.current.wasReplaced, !Task.isCancelled else { return }
             hasVerifiedScreenRecordingPermission = false
-            setRequiredPermissionOnboardingCompleted(false)
+            if (error as? ScreenCaptureAccessIssue) == .notAuthorized {
+                setRequiredPermissionOnboardingCompleted(false)
+            }
         }
     }
 

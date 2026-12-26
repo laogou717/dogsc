@@ -823,6 +823,8 @@ extension AppModel {
     }
 
     func resetTransientRecordingState() {
+        preparingInterruptedError = nil
+        recordingInterruption = nil
         recordingPerformanceMonitor = nil
         recordingURL = nil
         cameraRecordingURL = nil
@@ -880,8 +882,8 @@ extension AppModel {
             errorMessage = String(format: appLocalized("录制意外停止，正在安全结束并保留已经写入的素材：%@"), detailedErrorDescription(error))
             return
         }
-        guard phase == .recording else { return }
-        errorMessage = String(format: appLocalized("录制意外停止，正在安全结束并保留已经写入的素材：%@"), detailedErrorDescription(error))
+        guard phase == .recording, recordingInterruption == nil else { return }
+        recordingInterruption = detailedErrorDescription(error)
         stopRecording()
     }
 }

@@ -273,6 +273,7 @@ struct EditorMediaRequest: Equatable, Sendable {
     let pointerEvents: [PointerEventRecord]
     /// EDT-054: music/effects are part of the prepared composition.
     var audioClips: [AudioClip] = []
+    var interactionSound = InteractionSoundPlan()
     /// Speech ranges (subtitle cues) that ducking music dips under; only
     /// relevant when a music clip ducks.
     var speech: [OverlayTiming] = []
@@ -299,16 +300,16 @@ struct EditorMediaRequest: Equatable, Sendable {
         self.pointerEvents = pointerEvents
     }
 
+    private func matchesPointerEvents(_ other: Self) -> Bool {
+        if let pointerEventsID, let id = other.pointerEventsID { return pointerEventsID == id }
+        return pointerEvents == other.pointerEvents
+    }
+
     /// Camera clock corrections are intentionally not part of the expensive
     /// media-preparation identity. They do not change a file, primary cut,
     /// waveform or audio mix; treating every 40 ms nudge as a new request used
     /// to reopen all three long assets and rebuild every AVComposition.
     static func == (lhs: EditorMediaRequest, rhs: EditorMediaRequest) -> Bool {
-        let pointersMatch: Bool = if let lhsID = lhs.pointerEventsID, let rhsID = rhs.pointerEventsID {
-            lhsID == rhsID
-        } else {
-            lhs.pointerEvents == rhs.pointerEvents
-        }
         return lhs.editorSessionID == rhs.editorSessionID
             && lhs.packageURL == rhs.packageURL
             && lhs.source == rhs.source
@@ -316,8 +317,9 @@ struct EditorMediaRequest: Equatable, Sendable {
             && lhs.microphone == rhs.microphone
             && lhs.sourceSequence.matchesStructure(of: rhs.sourceSequence)
             && mediaManifestMatchesForPreparation(lhs.mediaManifest, rhs.mediaManifest)
-            && pointersMatch
+            && lhs.matchesPointerEvents(rhs)
             && lhs.matchesAudioPlacement(rhs.audioClips)
+            && lhs.interactionSound == rhs.interactionSound
             && lhs.additionalSources == rhs.additionalSources
     }
 
@@ -332,6 +334,7 @@ struct EditorMediaRequest: Equatable, Sendable {
               editorSessionID == old.editorSessionID, source != nil,
               sourceSequence.matchesStructure(of: old.sourceSequence),
               mediaManifest == old.mediaManifest, audioClips == old.audioClips, speech == old.speech,
+              interactionSound == old.interactionSound,
               pointerEvents == old.pointerEvents, additionalSources.count == old.additionalSources.count
         else { return false }
         let oldPath = before.standardizedFileURL.resolvingSymlinksInPath().path
@@ -367,6 +370,7 @@ struct EditorMediaRequest: Equatable, Sendable {
     /// the same editor and file versions, with the same declared audio/video.
     func canReuseSourceTracks(from other: EditorMediaRequest) -> Bool {
         editorSessionID == other.editorSessionID
+            && matchesPointerEvents(other)
             && source == other.source
             && camera == other.camera
             && microphone == other.microphone
@@ -739,15 +743,20 @@ final class EditorMediaSession {
                 }
                 let previousRequest = previous.request
                 let previousBox = SendablePayloadBox(payload: previous.payload)
-                if let rebuiltBox = try await Task.detached(priority: .userInitiated, operation: { () -> SendablePayloadBox? in
+                let rebuild = Task.detached(priority: .userInitiated) { () -> SendablePayloadBox? in
                     try Task.checkCancellation()
                     guard request.canReuseSourceTracks(from: previousRequest) else { return nil }
                     try Task.checkCancellation()
-                    guard let rebuilt = try TimelinePreviewCompositionLoader.rebuild(
+                    guard let rebuilt = try await TimelinePreviewCompositionLoader.rebuild(
                         request: request, reusing: previousBox.payload
                     ) else { return nil }
                     return SendablePayloadBox(payload: rebuilt)
-                }).value {
+                }
+                let rebuiltBox = try await withTaskCancellationHandler(operation: {
+                    try await rebuild.value
+                }, onCancel: { rebuild.cancel() })
+                try Task.checkCancellation()
+                if let rebuiltBox {
                     payload = rebuiltBox.payload
                 } else {
                     payload = try await preparation(request)

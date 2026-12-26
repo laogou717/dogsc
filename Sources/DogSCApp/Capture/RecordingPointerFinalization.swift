@@ -8,6 +8,13 @@ import RecorderCore
 struct RecordingPointerFinalizationResult: Equatable, Sendable {
     let events: [PointerEventRecord]
     let automaticZoomAnimations: [ZoomAnimationClip]
+
+    func applyKeyboardVisibility(to project: inout RecorderProject) {
+        // Only newly recorded takes have opted in. Opening an existing
+        // project (including one with hidden hints) never changes it.
+        let recorded = events.contains { $0.keyboardActivity != nil }
+        project.timeline.showsKeyboardHints = recorded ? (project.timeline.showsKeyboardHints ?? true) : nil
+    }
 }
 
 enum RecordingPointerFinalization {
@@ -19,8 +26,11 @@ enum RecordingPointerFinalization {
         transitionDuration: TimeInterval
     ) throws -> RecordingPointerFinalizationResult {
         try Task.checkCancellation()
+        let lastClickOutside = events.last(where: { $0.kind != .move })?.outsideCaptureClick == true
+        let visibleEvents = events.contains(where: { $0.outsideCaptureClick })
+            ? events.filter { !$0.outsideCaptureClick } : events
         let aligned = PointerTimelineAlignment.align(
-            events,
+            visibleEvents,
             startOffset: startOffset,
             sourceStartTime: sourceStartTime
         )
@@ -28,7 +38,9 @@ enum RecordingPointerFinalization {
         let animations = AutoZoomPlanner.makeAnimations(
             for: aligned,
             easing: easing,
-            transitionDuration: transitionDuration
+            transitionDuration: transitionDuration,
+            discardLastClick: !lastClickOutside,
+            anticipation: 0.50
         )
         try Task.checkCancellation()
         return RecordingPointerFinalizationResult(

@@ -27,7 +27,7 @@ public struct CursorAssetMetrics: Equatable, Sendable {
     public var intrinsicSize: CursorAssetSize
     public var clickColor: HexColor
     /// Image-space height that maps to the user's canonical cursor size.
-    /// System shapes share the arrow's reference, preserving native proportions.
+    /// The asset's transparent margins do not determine its visible size.
     public var scaleReferenceHeight: Double
 
     public init(

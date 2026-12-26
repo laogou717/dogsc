@@ -110,6 +110,7 @@ struct EditorFloatBarSlider: View {
     let title: String
     @Binding var value: Double
     let range: ClosedRange<Double>
+    let resetValue: Double
     let formatValue: (Double) -> String
     let onEditingChanged: (Bool) -> Void
 
@@ -119,7 +120,7 @@ struct EditorFloatBarSlider: View {
                 .font(.appUI(size: 12))
                 .foregroundStyle(EditorTheme.secondaryText)
                 .fixedSize()
-            EditorSlider(value: $value, range: range, formatValue: formatValue, onEditingChanged: onEditingChanged)
+            EditorSlider(value: $value, range: range, resetValue: resetValue, formatValue: formatValue, onEditingChanged: onEditingChanged)
                 .frame(width: 72)
         }
         .padding(.horizontal, 6)
@@ -229,7 +230,7 @@ extension CanvasPreview {
             let quad = scene.screen.projectedQuad.bounds
             return FloatBarTarget(
                 key: "screenMotion", kind: .screenMotion(clip),
-                bounds: CGRect(x: quad.x, y: quad.y, width: quad.width, height: quad.height),
+                bounds: CGRect(x: quad.x, y: quad.y - 38, width: quad.width, height: quad.height + 38),
                 estimatedWidth: 260
             )
         default:
@@ -276,6 +277,7 @@ extension CanvasPreview {
                     fallback: editsSpotlight ? clip.spotlightDimming : clip.intensity
                 ),
                 range: editsSpotlight ? 0...0.75 : 0...1,
+                resetValue: editsSpotlight ? MosaicClip.inspectorDefaults.spotlightDimming : MosaicClip.inspectorDefaults.intensity,
                 formatValue: { "\(Int(($0 * 100).rounded()))%" },
                 onEditingChanged: { editing in
                     finishQuickOverlayInteraction(

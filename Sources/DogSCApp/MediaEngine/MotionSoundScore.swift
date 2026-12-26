@@ -23,11 +23,13 @@ struct MotionSoundScore: Equatable {
         let at: Double
         let type: String
         let volume: Double
+        let rate: Double?
     }
 
     let cues: [Cue]
-    /// Interleaved stereo PCM, decoded from the page's own named WAV samples.
+    /// Interleaved stereo PCM. An authored WAV takes priority over a palette voice.
     let customSamples: [String: [Int16]]
+    let paletteNames: Set<String>
     static let rate = 24_000
     // Leave headroom on the existing 0–100% placement fader.
     static let defaultVolume = 0.65
@@ -43,26 +45,38 @@ struct MotionSoundScore: Equatable {
         NSError(domain: "DogSC.Sound", code: 2, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    static func read(in html: String) throws -> Self? {
-        guard let range = try jsonRange(id: "dogsc-sound", in: html) else { return nil }
+    static func readCues(in html: String) throws -> [Cue] {
+        guard let range = try jsonRange(id: "dogsc-sound", in: html) else { return [] }
         let cues = try JSONDecoder().decode([Cue].self, from: Data(html[range].utf8))
-        guard !cues.isEmpty else { return nil }
         guard cues.count <= 1024, cues.allSatisfy({ $0.at.isFinite && (0...3600).contains($0.at)
-            && $0.volume.isFinite && (0...1.5).contains($0.volume) }) else {
+            && $0.volume.isFinite && (0...1.5).contains($0.volume)
+            && (0.75...1.25).contains($0.rate ?? 1) }) else {
             throw NSError(domain: "DogSC.Sound", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                "Invalid dogsc-sound score. Use local seconds within one hour and cue volume from 0 to 1.5."])
+                "Invalid dogsc-sound score. Use local seconds within one hour, volume 0–1.5 and optional rate 0.75–1.25."])
         }
+        return cues
+    }
+
+    static func read(in html: String) throws -> Self? {
+        let cues = try readCues(in: html)
+        guard !cues.isEmpty else { return nil }
         var custom: [String: [Int16]] = [:]
+        let names = Set(cues.map(\.type))
         if let range = try jsonRange(id: "dogsc-samples", in: html) {
             let bank = try JSONDecoder().decode([String: String].self, from: Data(html[range].utf8))
-            for name in Set(cues.map(\.type)) {
+            for name in names {
                 if let uri = bank[name] { custom[name] = try decodeWAV(uri) }
             }
         }
-        guard cues.allSatisfy({ custom[$0.type] != nil || Voice(rawValue: $0.type) != nil }) else {
-            throw invalid("The score refers to an unknown sample. Supply its WAV in dogsc-samples.")
+        var palette = Set<String>()
+        for name in names where custom[name] == nil && Voice(rawValue: name) == nil {
+            guard let sample = MotionSoundPalette.sample(named: name) else {
+                throw invalid("Unknown sample '\(String(name.prefix(64)))'. Use a built-in voice or supply its WAV in dogsc-samples.")
+            }
+            custom[name] = sample
+            palette.insert(name)
         }
-        return Self(cues: cues, customSamples: custom)
+        return Self(cues: cues, customSamples: custom, paletteNames: palette)
     }
 
     /// Accept PCM WAV chunks in any order, including optional metadata.
@@ -122,14 +136,45 @@ struct MotionSoundScore: Equatable {
         return (voice, samples.map { Int16(($0 * scale).rounded()) })
     })
 
-    /// Short dry voices embedded only in the browser player, outside authored HTML.
-    static let browserBank: String = {
-        let bank = samples.reduce(into: [String: String]()) { bank, item in
-            bank[item.key.rawValue] = item.value.withUnsafeBytes { Data($0).base64EncodedString() }
+    /// Keep only used voices in the offline player. Never send sample data
+    /// back through the authored-page editing path.
+    var browserBank: String {
+        var bank = [String: String]()
+        for name in Set(cues.map(\.type)) {
+            if paletteNames.contains(name), let pcm = customSamples[name] {
+                bank[name] = pcm.withUnsafeBytes { Data($0).base64EncodedString() }
+            } else if customSamples[name] == nil, let voice = Voice(rawValue: name), let mono = Self.samples[voice] {
+                bank[name] = mono.flatMap { [$0, $0] }.withUnsafeBytes { Data($0).base64EncodedString() }
+            }
         }
         let data = try! JSONEncoder().encode(bank)
         return String(decoding: data, as: UTF8.self)
-    }()
+    }
+
+    /// Fractional frame index in interleaved mono or stereo PCM. Keep pitches
+    /// and channel alignment identical in the score and standalone effects.
+    static func frame(in pcm: [Int16], at x: Double, channels: Int) -> (Float, Float) {
+        let base = min(Int(x) * channels, pcm.count - channels)
+        let next = min(base + channels, pcm.count - channels)
+        let f = Float(x - floor(x))
+        func sample(_ c: Int) -> Float {
+            let a = Float(pcm[base + c]), b = Float(pcm[next + c])
+            return a + (b - a) * f
+        }
+        let left = sample(0)
+        return (left, channels == 1 ? left : sample(1))
+    }
+
+    /// Length counts interleaved Int16 samples, not frames.
+    static func wavHeader(length: Int, channels: Int) -> Data {
+        var data = Data()
+        func label(_ s: String) { data.append(contentsOf: s.utf8) }
+        func write<T: FixedWidthInteger>(_ n: T) { withUnsafeBytes(of: n.littleEndian) { data.append(contentsOf: $0) } }
+        label("RIFF"); write(UInt32(36 + length * 2)); label("WAVEfmt "); write(UInt32(16))
+        write(UInt16(1)); write(UInt16(channels)); write(UInt32(Self.rate)); write(UInt32(2 * channels * Self.rate))
+        write(UInt16(2 * channels)); write(UInt16(16)); label("data"); write(UInt32(length * 2))
+        return data
+    }
 
     func file(in package: URL) throws -> URL {
         let encoder = JSONEncoder()
@@ -151,21 +196,31 @@ struct MotionSoundScore: Equatable {
             guard let voice = Voice(rawValue: name), let mono = Self.samples[voice] else { throw Self.invalid("Missing sample: " + name) }
             bank[name] = channels == 1 ? mono : mono.flatMap { [$0, $0] }
         }
-        let events = cues.map { (Int(($0.at * Double(Self.rate)).rounded()) * channels, bank[$0.type]!, $0.volume) }
-        let length = events.map { $0.0 + $0.1.count }.max() ?? 0
-        var data = Data()
-        func label(_ s: String) { data.append(contentsOf: s.utf8) }
-        func write<T: FixedWidthInteger>(_ n: T) { withUnsafeBytes(of: n.littleEndian) { data.append(contentsOf: $0) } }
-        label("RIFF"); write(UInt32(36 + length * 2)); label("WAVEfmt "); write(UInt32(16))
-        write(UInt16(1)); write(UInt16(channels)); write(UInt32(Self.rate)); write(UInt32(2 * channels * Self.rate))
-        write(UInt16(2 * channels)); write(UInt16(16)); label("data"); write(UInt32(length * 2))
+        let events = cues.map { cue in
+            let pcm = bank[cue.type]!, speed = cue.rate ?? 1
+            let start = Int((cue.at * Double(Self.rate)).rounded()) * channels
+            let frames = Int(ceil(Double(pcm.count / channels) / speed))
+            return (start: start, end: start + frames * channels, pcm: pcm, speed: speed, gain: Float(cue.volume))
+        }
+        let length = events.map(\.end).max() ?? 0
+        var data = Self.wavHeader(length: length, channels: channels)
         // Mix bounded blocks so a late cue does not allocate a second long Float buffer.
         for start in stride(from: 0, to: length, by: 8192) {
             let end = min(start + 8192, length)
             var block = [Float](repeating: 0, count: end - start)
-            for (at, sample, gain) in events where at < end && at + sample.count > start {
-                for i in max(start, at)..<min(end, at + sample.count) {
-                    block[i - start] += Float(sample[i - at]) * Float(gain)
+            for event in events where event.start < end && event.end > start {
+                let span = max(start, event.start)..<min(end, event.end)
+                if event.speed == 1 {
+                    for i in span { block[i - start] += Float(event.pcm[i - event.start]) * event.gain }
+                    continue
+                }
+                // Interpolate by frame, keeping stereo pairs in phase. Avoid making
+                // an entire new copy of the sample for each speed variation.
+                for i in stride(from: span.lowerBound, to: span.upperBound, by: channels) {
+                    let x = Double((i - event.start) / channels) * event.speed
+                    let (l, r) = Self.frame(in: event.pcm, at: x, channels: channels)
+                    block[i - start] += l * event.gain
+                    if channels == 2 { block[i + 1 - start] += r * event.gain }
                 }
             }
             let pcm = block.map { Int16(clamping: Int($0.rounded())).littleEndian }

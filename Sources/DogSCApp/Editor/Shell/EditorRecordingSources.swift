@@ -33,6 +33,7 @@ extension RecordingSourcePresentation {
 
 struct RecordingSourceLibraryCard: View {
     let source: RecordingSource
+    var excerpt: EditorMediaExcerpt? = nil
     let name: String
     let color: Color?
     var knownDuration: TimeInterval? = nil
@@ -42,8 +43,7 @@ struct RecordingSourceLibraryCard: View {
     var select: () -> Void = {}
     var favorite = false
     var toggleFavorite: () -> Void = {}
-    /// Width the hover actions may use, as for any other media card.
-    var actionWidth: CGFloat = 0
+    var tileWidth: CGFloat = 110
     var showsList = false
     var isRenaming = false
     var finishRename: (String?) -> Void = { _ in }
@@ -54,33 +54,38 @@ struct RecordingSourceLibraryCard: View {
     /// The same set every media card shows: place it, keep it.
     private var actions: [EditorMediaCardActions.Item] {
         var items: [EditorMediaCardActions.Item] = []
-        if showsList && isHovered { items.append(.init(id: "insert", symbol: "plus", help: "插入到主轨", action: insert)) }
+        if showsList && isHovered { items.append(.init(id: "insert", symbol: .plus, help: "插入到主轨", action: insert)) }
         if isHovered || favorite {
-            items.append(.init(id: "favorite", symbol: favorite ? "star.fill" : "star",
+            items.append(.init(id: "favorite", symbol: favorite ? .starFilled : .star,
                                help: favorite ? "取消收藏" : "收藏，所有项目都能在素材库里找到它",
-                               tint: favorite ? EditorTheme.focus : .white, action: toggleFavorite))
+                               selected: favorite, action: toggleFavorite))
         }
         return items
     }
+    private var displayDuration: String {
+        if let range = excerpt?.range { return EditorView.transportTimestamp(range.upperBound - range.lowerBound) }
+        return EditorMediaTimeBadge.duration(knownDuration ?? duration)
+    }
+
     private var gridCard: some View {
         VStack(alignment: .leading, spacing: 4) {
-            EditorMediaThumbnail(selected: selected, isFocused: isFocused) {
+            EditorMediaThumbnail(selected: selected && excerpt?.range == nil && !isHovered, isFocused: isFocused, hovered: isHovered) {
                 RecordingSourceThumbnail(url: url)
-                .overlay(alignment: .topTrailing) {
-                    EditorMediaCardActions(items: actions, available: actionWidth).padding(4)
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    EditorMediaTimeBadge(text: EditorMediaTimeBadge.duration(knownDuration ?? duration)).padding(4)
-                }
+                    .modifier(EditorMediaSkim(source: isRenaming ? nil : excerpt, hovered: isHovered,
+                                              showsDuration: true, loadsFileDuration: false, width: tileWidth))
+                    .overlay(alignment: .topTrailing) {
+                        EditorMediaCardActions(items: actions, tileWidth: tileWidth)
+                    }
             }
             HStack(spacing: 5) {
                 if let color { RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 8, height: 8) }
                 if isRenaming {
                     nameField
                 } else {
-                    Text(name).font(.appUI(size: 12, weight: .medium)).lineLimit(1)
+                    Text(name).font(.appUI(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(isHovered ? EditorTheme.primaryText : EditorTheme.bodyText)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    MediaInsertButton(action: insert)
+                    MediaInsertButton(hovered: isHovered, label: "插入到主轨", action: insert)
                 }
             }.foregroundStyle(EditorTheme.bodyText)
         }
@@ -90,11 +95,10 @@ struct RecordingSourceLibraryCard: View {
         HStack(spacing: 8) {
             RecordingSourceThumbnail(url: url)
                 .frame(width: 52, height: 32)
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .modifier(EditorMediaSkim(source: isRenaming ? nil : excerpt, hovered: isHovered, magnifies: false, loadsFileDuration: false, width: 52))
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     if let color { RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 8, height: 8) }
-                    if favorite { EditorSymbol("star.fill", size: 8).foregroundStyle(EditorTheme.focus) }
                     if isRenaming {
                         nameField
                     } else {
@@ -103,11 +107,11 @@ struct RecordingSourceLibraryCard: View {
                 }.foregroundStyle(EditorTheme.primaryText)
                 HStack(spacing: 4) {
                     Text(appLocalized("录制"))
-                    Text(EditorMediaTimeBadge.duration(knownDuration ?? duration)).monospacedDigit()
+                    Text(displayDuration).monospacedDigit()
                 }.font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
             }
             Spacer(minLength: 4)
-            if isHovered && !isRenaming { EditorMediaCardActions(items: actions) }
+            if (isHovered || favorite) && !isRenaming { EditorMediaCardActions(items: actions) }
         }
         .padding(.horizontal, 6).padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -127,9 +131,9 @@ struct RecordingSourceLibraryCard: View {
                 card
             } else {
                 card
-                    .contentShape(Rectangle())
+                    .contentShape(MediaCardHitRegion(video: !showsList && excerpt != nil))
                     .onTapGesture(perform: select)
-                    .onDrag { EditorMediaDrag.provider(for: .recording(source.id)) }
+                    .onDrag { EditorMediaDrag.provider(for: .recording(source.id, excerpt?.range)) }
                     .help(name)
                     .accessibilityElement(children: .combine)
                     .accessibilityAction(named: Text(appLocalized("插入到主轨")), insert)
@@ -139,9 +143,11 @@ struct RecordingSourceLibraryCard: View {
             withAnimation(SpringMotion.fade) { isHovered = inside }
         }
         .task(id: url) {
-            guard knownDuration == nil, let url else { return }
+            if let knownDuration { excerpt?.loadDuration(knownDuration); return }
+            guard let url else { return }
             if let track = try? await TimelinePreviewCompositionLoader.loadTrack(at: url, mediaType: .video, role: "录制") {
                 duration = track.timeRange.duration.seconds
+                excerpt?.loadDuration(duration)
             }
         }
     }

@@ -44,13 +44,20 @@ struct PreparedVideoLayout: Codable, Hashable, Sendable {
 /// before reading an indexed piece from there.
 struct PreparedPicture {
     let digest: SHA256.Digest
+    private static let hex = Array("0123456789abcdef".utf8)
 
     func id(at frame: Int) -> String {
         var hash = SHA256()
         hash.update(data: Data(digest))
         var address = UInt64(frame).bigEndian
         withUnsafeBytes(of: &address) { hash.update(bufferPointer: $0) }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(64)
+        for byte in hash.finalize() {
+            bytes.append(Self.hex[Int(byte >> 4)])
+            bytes.append(Self.hex[Int(byte & 15)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 }
 
@@ -86,7 +93,9 @@ struct PreparedVideoFingerprint {
     private let encoder: JSONEncoder
     private let shared: SHA256
     private let recordings: [UUID: Data]
-    private let pointerSources: Set<UUID>
+    private let recordedShapes: [UUID: Set<CursorAssetID>]
+    private let cursorFields: [CursorAssetID: Data]
+    private let legacyCatalogs: [(ids: Set<CursorAssetID>, prefix: SHA256)]
     private let map: TimelineMap
     private let pointer: ProjectPointerTrack
     private let namespace: PreparedVideoNamespace
@@ -107,14 +116,40 @@ struct PreparedVideoFingerprint {
         try hash.append(namespace.origin ?? namespace.owner, using: encoder)
         var sound = hash
         try hash.append(dimensions, using: encoder)
-        for (id, cursor) in cursors.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
-            try hash.append(Cursor(name: id.rawValue, hotspot: cursor.hotspot, size: cursor.intrinsicSize,
-                                   color: cursor.clickColor, referenceHeight: cursor.scaleReferenceHeight), using: encoder)
-        }
         shared = hash
 
+        // The catalogue is UI state. Only measurements and colours the cut
+        // can draw belong in its cache key. Encode them once per plan.
+        var fields: [CursorAssetID: Data] = [:]
+        for (id, cursor) in cursors {
+            var field = Data()
+            try field.appendField(Cursor(name: id.rawValue, hotspot: cursor.hotspot, size: cursor.intrinsicSize,
+                                         color: cursor.clickColor, referenceHeight: cursor.scaleReferenceHeight), using: encoder)
+            fields[id] = field
+        }
+        cursorFields = fields
+
+        // Prior builds signed every shape, even ones absent from the edit.
+        // Reproduce those exact prefixes for reads only. A missing shape or
+        // a changed measurement must never authorize an old picture.
+        let systems: Set<CursorAssetID> = [
+            .systemArrow, .systemPointingHand, .systemCrosshair, .systemIBeam,
+            .systemOpenHand, .systemClosedHand, .systemNotAllowed, .touchDot
+        ]
+        let rounded = systems.union([.roundedArrow])
+        let ink: [CursorIllustrations] = [.orbit, .glove, .puppy, .rabbit, .lantern, .fir, .pencil, .arcade]
+        let illustrated = rounded.union(ink.map(\.id))
+        legacyCatalogs = [illustrated, rounded, systems].compactMap { ids in
+            guard ids.isSubset(of: fields.keys) else { return nil }
+            var prefix = hash
+            for id in ids.sorted(by: { $0.rawValue < $1.rawValue }) {
+                if let field = fields[id] { prefix.update(data: field) }
+            }
+            return (ids, prefix)
+        }
+
         var recordings: [UUID: Data] = [:]
-        var pointerSources = Set<UUID>()
+        var shapes: [UUID: Set<CursorAssetID>] = [:]
         for (id, source) in plan.sources.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
             try Task.checkCancellation()
             var picture = SHA256()
@@ -123,7 +158,9 @@ struct PreparedVideoFingerprint {
             try picture.append(manifest, using: encoder)
             let visible: [MediaTimeRange?] = [source.videoRange, source.cameraRange]
             try picture.append(visible.map { $0.map { [$0.start, $0.duration] } }, using: encoder)
-            if !source.pointerEvents.isEmpty { pointerSources.insert(id) }
+            if !source.pointerEvents.isEmpty {
+                shapes[id] = Set(source.pointerEvents.lazy.map { $0.cursorAssetID ?? .systemArrow })
+            }
             try picture.append(source.pointerEvents, using: encoder)
             recordings[id] = Data(picture.finalize())
 
@@ -133,7 +170,7 @@ struct PreparedVideoFingerprint {
             try sound.append(audible.map { $0.map { [$0.start, $0.duration] } }, using: encoder)
         }
         self.recordings = recordings
-        self.pointerSources = pointerSources
+        self.recordedShapes = shapes
         for cut in plan.timelineMap.segments {
             try Task.checkCancellation()
             try sound.append([cut.id, cut.sourceID], using: encoder)
@@ -144,53 +181,155 @@ struct PreparedVideoFingerprint {
         sourceSignature = Data(sound.finalize())
     }
 
+    // Compare the visible events on this span, including short overlaps
+    // needed to ease into and out of a run. An audio-only exception must
+    // never invalidate a rendered picture. IDs can change on a razor cut.
+    private struct Hint: Encodable {
+        let start: Double
+        let end: Double
+        let activity: KeyboardActivity
+    }
+
+    private func visibleHints(in span: PreparedVideoSpan, edits: KeyboardHintEdits?) -> [Hint] {
+        let markers = pointer.keyboardWindows(edits: edits)
+        let start = span.range.start
+        var low = 0, high = markers.count
+        while low < high {
+            let mid = (low + high) / 2
+            if markers[mid].endTime < start - 0.39 { low = mid + 1 } else { high = mid }
+        }
+        var hints: [Hint] = []
+        for marker in markers[low...] {
+            if marker.startTime > span.range.end + 0.205 { break }
+            hints.append(Hint(start: pictureTime(marker.startTime - start), end: pictureTime(marker.endTime - start),
+                              activity: marker.activity))
+        }
+        return hints
+    }
+
     func picture(span: PreparedVideoSpan, project: RecorderProject, cuts: ArraySlice<ResolvedRecordingSegment>,
-                 contextStart: Double, versions: Set<EditorMediaFileVersion>) throws -> PreparedPicture {
-        var hash = shared
+                 contextStart: Double, versions: Set<EditorMediaFileVersion>,
+                 matches: ((PreparedPicture) -> Bool)? = nil) throws -> PreparedPicture {
+        var payload = Data()
+        var used = Set<CursorAssetID>()
         let start = span.range.start
         let end = span.range.end + 1
-        try hash.append(span.frameCount, using: encoder)
-        try hash.append(pictureTime(span.range.duration), using: encoder)
+        try payload.appendField(span.frameCount, using: encoder)
+        try payload.appendField(pictureTime(span.range.duration), using: encoder)
+        if project.timeline.showsKeyboardHints == true {
+            let hints = visibleHints(in: span, edits: project.timeline.keyboardEdits)
+            if !hints.isEmpty {
+                try payload.appendField("keyboard-graphite-v3", using: encoder)
+                try payload.appendField(project.timeline.keyboardHintStyle ?? KeyboardHintStyle(), using: encoder)
+                if hints.contains(where: { $0.activity == .typing }) {
+                    try payload.appendField(appLocalized("正在输入"), using: encoder)
+                }
+                try payload.appendField(hints, using: encoder)
+            }
+        }
         let opening = project.openingSequence.isEnabled && start < project.openingSequence.duration
         var fixed = opening
+        let overrides = project.timeline.zoomClips.compactMap(\.textureOverride)
+            + project.timeline.screenMotionClips.compactMap(\.textureOverride)
+        let lenses = project.timeline.zoomClips.compactMap(\.lensOverride)
+            + project.timeline.screenMotionClips.compactMap(\.lensOverride)
+            + project.timeline.screenEffectClips.map(\.lens)
+        let looks = [project.motion.lens.texture] + cuts.compactMap { $0.sceneStyle?.motion.lens.texture }
+            + overrides.map(\.style) + lenses.map(\.texture)
+        // A range flush with either end of the movie omits that feather.
+        // Its span-relative timings can be identical after a ripple edit.
+        if !project.timeline.screenEffectClips.isEmpty {
+            let edges = project.timeline.screenEffectClips.map {
+                [$0.timing.startTime <= 0, $0.timing.endTime >= map.outputDuration]
+            }
+            try payload.appendField(edges, using: encoder)
+        }
+        if !lenses.isEmpty { try payload.appendField("shot-lens-v1", using: encoder) }
+        if looks.contains(where: \.animates) { fixed = true }
+        if looks.contains(.crt) { try payload.appendField("crt-geometry-v1", using: encoder) }
+        if looks.contains(where: { $0 == .vhs || $0 == .prism || $0 == .macro }) {
+            try payload.appendField("screen-texture-v3", using: encoder)
+        }
         let followsPointer = project.timeline.zoomClips.contains { $0.origin == .automatic }
             || project.timeline.screenMotionClips.contains { $0.origin == .automatic }
         var sampleCursor = false
         for cut in cuts {
-            if let recording = recordings[cut.sourceID], cut.media == nil { hash.update(data: recording) }
+            if let recording = recordings[cut.sourceID], cut.media == nil { payload.append(recording) }
             // Automatic camera motion integrates pointer history. For other
             // takes compare the cursor that is actually drawn after smoothing
             // and idle hiding, even across a deleted interval.
-            let hasPointer = cut.media == nil && pointerSources.contains(cut.sourceID)
-            let needsWholeTake = followsPointer && hasPointer
-            if hasPointer && !needsWholeTake && !sampleCursor,
-               !pointer.hidesCursor(throughout: span.range, style: cut.sceneStyle?.cursor ?? project.cursorStyle) {
-                sampleCursor = true
+            let hasPointer = cut.media == nil && recordedShapes[cut.sourceID] != nil
+            let style = cut.sceneStyle?.cursor ?? project.cursorStyle
+            let visible = hasPointer && !pointer.hidesCursor(throughout: span.range, style: style)
+            if visible, cut.outputStart < span.range.end, cut.outputEnd > start {
+                if style.assetID == .automatic || style.assetID.isIllustrated {
+                    for role in recordedShapes[cut.sourceID] ?? [] {
+                        used.insert(style.assetID.resolving(recorded: role))
+                    }
+                } else {
+                    used.insert(style.assetID)
+                }
             }
+            let needsWholeTake = followsPointer && hasPointer
+            if visible && !needsWholeTake { sampleCursor = true }
             let lower = needsWholeTake ? cut.outputStart : max(cut.outputStart, contextStart)
             let upper = needsWholeTake ? cut.outputEnd : min(cut.outputEnd, end)
             let source = cut.sourceStart + (lower - cut.outputStart) * cut.playbackRate
-            try hash.append(cut.sourceID, using: encoder)
-            try hash.append([pictureTime(lower - start), pictureTime(upper - start),
+            try payload.appendField(cut.sourceID, using: encoder)
+            try payload.appendField([pictureTime(lower - start), pictureTime(upper - start),
                              pictureTime(source), cut.playbackRate], using: encoder)
-            try hash.append(cut.media, using: encoder)
-            try hash.append(cut.sceneStyle, using: encoder)
-            try hash.append(cut.crop, using: encoder)
+            try payload.appendField(cut.media, using: encoder)
+            try payload.appendField(cut.sceneStyle, using: encoder)
+            try payload.appendField(cut.crop, using: encoder)
             if (cut.sceneStyle?.canvas ?? project.canvas).backgroundSource.usesProgrammeClock { fixed = true }
+        }
+        if project.motion.lens.mode != .classic || lenses.contains(where: { $0.mode != .classic }) ||
+            cuts.contains(where: { ($0.sceneStyle?.motion.lens.mode ?? .classic) != .classic }) {
+            if followsPointer { try payload.appendField("fixed-hold-v3", using: encoder) }
+        }
+        if !project.timeline.screenMotionClips.isEmpty {
+            try payload.appendField("screen-optics-v4", using: encoder)
+        }
+        if project.motion.lens.usesDiagonalFocus || lenses.contains(where: { $0.usesDiagonalFocus }) || cuts.contains(where: { $0.sceneStyle?.motion.lens.usesDiagonalFocus == true }) {
+            try payload.appendField("canvas-depth-v5", using: encoder)
+        }
+        if !used.isEmpty { try payload.appendField("cursor-exposure-v1", using: encoder) }
+        if used.contains(where: { $0.rawValue.hasPrefix("dogsc.role.") }) {
+            try payload.appendField("cursor-role-outline-v2", using: encoder)
         }
         if !followsPointer {
             let samples = sampleCursor ? try visibleCursor(span, project: project) : Data()
-            hash.update(data: Data(SHA256.hash(data: samples)))
+            payload.append(Data(SHA256.hash(data: samples)))
         }
         // A moving background is sampled on the programme clock, even
         // when all other content moved exactly with the source recording.
-        if fixed { try hash.append(span.firstFrame, using: encoder) }
+        if fixed { try payload.appendField(span.firstFrame, using: encoder) }
         var local = project
+        local.timeline.keyboardEdits = nil
+        local.timeline.showsKeyboardHints = nil
+        local.timeline.keyboardHintStyle = nil
         let boundaries = local.timeline.makeRelative(to: span, fps: project.exportSettings.frameRate.rawValue)
-        try hash.append(boundaries, using: encoder)
-        try hash.append(local, using: encoder)
-        try hash.append(versions.map(namespace.version).sorted { $0.standardizedPath < $1.standardizedPath }, using: encoder)
-        return PreparedPicture(digest: hash.finalize())
+        try payload.appendField(boundaries, using: encoder)
+        try payload.appendField(local, using: encoder)
+        try payload.appendField(versions.map(namespace.version).sorted { $0.standardizedPath < $1.standardizedPath }, using: encoder)
+        func finish(_ prefix: SHA256) -> PreparedPicture {
+            var hash = prefix
+            hash.update(data: payload)
+            return PreparedPicture(digest: hash.finalize())
+        }
+        var prefix = shared
+        // Retired and unknown cursor IDs fall back to the system arrow.
+        if used.contains(where: { cursorFields[$0] == nil }) { used.insert(.systemArrow) }
+        for id in used.sorted(by: { $0.rawValue < $1.rawValue }) {
+            if let field = cursorFields[id] { prefix.update(data: field) }
+        }
+        let current = finish(prefix)
+        guard !legacyCatalogs.isEmpty, let matches, !matches(current) else { return current }
+        for legacy in legacyCatalogs where used.isSubset(of: legacy.ids) && used != legacy.ids {
+            let prior = finish(legacy.prefix)
+            if matches(prior) { return prior }
+        }
+        return current
     }
 
     /// Store only the digest. Include the exact local frame, visual pose,
@@ -208,6 +347,7 @@ struct PreparedVideoFingerprint {
             let shape = sample.recordedCursorAssetID?.rawValue.utf8
             let numbers = [Double(offset), pictureTime(sample.location.x), pictureTime(sample.location.y),
                            pictureTime(sample.rotationRadians), pictureTime(sample.pressScale),
+                           pictureTime(sample.velocity.x), pictureTime(sample.velocity.y),
                            pictureTime(sample.clickPhase?.progress ?? -1), sample.isClicking ? 1 : 0,
                            Double(shape?.count ?? -1)]
             numbers.withUnsafeBytes { data.append(contentsOf: $0) }
@@ -252,6 +392,11 @@ private extension ProjectTimeline {
         }
         for i in subtitleCues.indices { subtitleCues[i].timing = shiftedTiming(subtitleCues[i].timing, caption: true) }
         for i in mosaicClips.indices { mosaicClips[i].timing = shiftedTiming(mosaicClips[i].timing) }
+        screenEffectClips = screenEffectClips.map { clip in
+            var local = clip
+            local.timing = shiftedTiming(clip.timing)
+            return local
+        }
         for i in stickerClips.indices { stickerClips[i].timing = shiftedTiming(stickerClips[i].timing) }
         for i in animationClips.indices { animationClips[i].timing = shiftedTiming(animationClips[i].timing) }
         videoClips = videoClips.map { clip in
@@ -292,11 +437,13 @@ struct PreparedMovieKey: Sendable {
         private(set) var system: Bool
         private(set) var microphone: Bool
         private(set) var external: [AudioClip]
+        private(set) var interaction: [InteractionSoundPlan.Cue]
 
         init(_ media: TimelineCompositionBundle) {
             system = media.systemAudioTrack != nil
             microphone = media.microphoneAudioTrack != nil
             external = media.externalAudio.map(\.clip)
+            interaction = media.interactionSource?.cues ?? []
         }
 
         /// Preview retains muted tracks and applies gain changes in place.
@@ -364,8 +511,12 @@ struct PreparedMovieKey: Sendable {
         // must not freeze a silent fallback into a later successful export.
         try hash.append([audio.system, audio.microphone], using: encoder)
         try hash.append(audio.external, using: encoder)
+        if !audio.interaction.isEmpty {
+            try hash.append("interaction-banks-v3", using: encoder)
+            try hash.append(audio.interaction, using: encoder)
+        }
         if clips.contains(where: \.ducksUnderSpeech) {
-            try hash.append(project.timeline.subtitleCues.map(\.timing), using: encoder)
+            try hash.append(project.timeline.speechForDucking, using: encoder)
         }
         var files = Set(keys.flatMap(\.versions))
         if let mic = request.assets.microphone { files.insert(mic.version) }
@@ -408,6 +559,17 @@ struct PreparedMovieKey: Sendable {
             $0.fileNumber != nil && $0.modificationDate != nil &&
                 EditorMediaFileVersion(url: URL(fileURLWithPath: $0.standardizedPath)) == $0
         }
+    }
+}
+
+private extension Data {
+    /// Same length-prefixed representation as SHA256.append. A compatibility
+    /// lookup reuses the encoded fields and pointer samples of the first pass.
+    mutating func appendField(_ value: some Encodable, using encoder: JSONEncoder) throws {
+        let data = try encoder.encode(value)
+        var length = UInt64(data.count).bigEndian
+        Swift.withUnsafeBytes(of: &length) { append(contentsOf: $0) }
+        append(data)
     }
 }
 

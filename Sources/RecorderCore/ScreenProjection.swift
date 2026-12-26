@@ -185,6 +185,28 @@ public struct ProjectedScreenQuad: Equatable, Sendable {
 /// orthographic projection; larger values increase depth without changing an
 /// unrotated card.
 public enum ScreenProjection {
+    /// The two columns of the tilted plane before roll. The third component
+    /// is signed depth in camera-distance units per screen width (or height).
+    struct Tilt: Equatable, Sendable {
+        var x: SIMD3<Double>
+        var y: SIMD3<Double>
+
+        init(pitch: Double, yaw: Double, perspective: Double) {
+            let rx = degreesToRadians(pitch), ry = degreesToRadians(yaw)
+            let depth = min(max(perspective, 0), 2)
+            let k = depth > 0 ? max(depth, 0.000_1) / 2 : 0
+            x = SIMD3(cos(ry), 0, -sin(ry) * k)
+            y = SIMD3(sin(rx) * sin(ry), cos(rx), sin(rx) * cos(ry) * k)
+        }
+
+        func blended(to other: Self, fraction: Double) -> Self {
+            var result = self
+            result.x += (other.x - x) * fraction
+            result.y += (other.y - y) * fraction
+            return result
+        }
+    }
+
     public static func project(
         rect: CompositionRect,
         rotationX: Double,
@@ -193,6 +215,12 @@ public enum ScreenProjection {
         perspective: Double,
         anchor: CompositionPoint? = nil
     ) -> ProjectedScreenQuad {
+        project(rect: rect, tilt: Tilt(pitch: rotationX, yaw: rotationY, perspective: perspective),
+                rotationZ: rotationZ, anchor: anchor)
+    }
+
+    static func project(rect: CompositionRect, tilt: Tilt, rotationZ: Double,
+                        anchor: CompositionPoint?) -> ProjectedScreenQuad {
         let safeWidth = max(rect.width, 0)
         let safeHeight = max(rect.height, 0)
         let fallbackAnchor = CompositionPoint(x: rect.midX, y: rect.midY)
@@ -204,47 +232,17 @@ public enum ScreenProjection {
             fallbackAnchor
         }
         let maximumDimension = max(rect.width, rect.height, 1)
-        let depth = min(max(perspective, 0), 2)
-        let cameraDistance = depth > 0
-            ? maximumDimension * 2 / max(depth, 0.000_1)
-            : .infinity
-
-        let rx = degreesToRadians(rotationX)
-        let ry = degreesToRadians(rotationY)
         let rz = degreesToRadians(rotationZ)
-        let sinX = sin(rx)
-        let cosX = cos(rx)
-        let sinY = sin(ry)
-        let cosY = cos(ry)
         let sinZ = sin(rz)
         let cosZ = cos(rz)
 
         func point(_ x: Double, _ y: Double) -> CompositionPoint {
-            // Rotate around X, then Y, then Z. The screen starts on z=0.
-            let xAfterX = x
-            let yAfterX = y * cosX
-            let zAfterX = y * sinX
-
-            let xAfterY = xAfterX * cosY + zAfterX * sinY
-            let yAfterY = yAfterX
-            let zAfterY = -xAfterX * sinY + zAfterX * cosY
-
-            let xAfterZ = xAfterY * cosZ - yAfterY * sinZ
-            let yAfterZ = xAfterY * sinZ + yAfterY * cosZ
-
-            let projectionScale: Double
-            if cameraDistance.isFinite {
-                // Keep the denominator away from zero for authored extremes;
-                // validation can constrain controls without the renderer ever
-                // producing NaN/Infinity.
-                let denominator = max(
-                    cameraDistance - zAfterY,
-                    cameraDistance * 0.12
-                )
-                projectionScale = cameraDistance / denominator
-            } else {
-                projectionScale = 1
-            }
+            // Roll follows the shortest angular arc, even at a half turn.
+            // Interpolating already-rolled corners could collapse the quad.
+            let p = tilt.x * x + tilt.y * y
+            let xAfterZ = p.x * cosZ - p.y * sinZ
+            let yAfterZ = p.x * sinZ + p.y * cosZ
+            let projectionScale = 1 / max(1 - p.z / maximumDimension, 0.12)
             return CompositionPoint(
                 x: pivot.x + xAfterZ * projectionScale,
                 y: pivot.y + yAfterZ * projectionScale

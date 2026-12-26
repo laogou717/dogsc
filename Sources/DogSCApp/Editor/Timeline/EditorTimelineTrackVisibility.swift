@@ -141,7 +141,7 @@ extension EditorTimelineView {
     }
 
     private var visibleOptionalTrackCount: Int {
-        var count = 0
+        var count = showsKeyboardRow ? 1 : 0
         if visibleTracks.contains(.zoom) { count += 1 }
         if visibleTracks.contains(.screenMotion) { count += 1 }
         if visibleTracks.contains(.cameraMotion) { count += 1 }
@@ -159,13 +159,14 @@ extension EditorTimelineView {
 
     /// True when some available lane is hidden, so "全部显示" has work to do.
     private var hasHiddenAvailableTrack: Bool {
+        if keyboardRowAvailable && !showsKeyboardRow { return true }
         if motionGroupFolded || upperLanes.contains(.groupHeader(.layers))
             || lowerLanes.contains(.groupHeader(.audio)) || lowerLanes.contains(.groupHeader(.effects)) { return true }
         let tl = editorStore.previewProject.timeline
         if !visibleTracks.contains(.zoom) { return true }
         if !visibleTracks.contains(.screenMotion) { return true }
         if cameraTrackAvailable, !visibleTracks.contains(.cameraMotion) { return true }
-        if !tl.mosaicClips.isEmpty, visibleTracks.intersection(.overlays).isEmpty { return true }
+        if (!tl.mosaicClips.isEmpty || !tl.screenEffectClips.isEmpty), visibleTracks.intersection(.overlays).isEmpty { return true }
         return TimelinePostLane.allCases.contains {
             $0 != .effects && postLaneClipCount($0) > 0 && isPostLaneHidden($0)
         }
@@ -176,10 +177,11 @@ extension EditorTimelineView {
         let tl = editorStore.previewProject.timeline
         withAnimation(SpringMotion.settle) {
             collapsedTimelineGroupsRaw = ""
+            if keyboardRowAvailable { editorStore.showsKeyboardTrack = true }
             visibleTracks.insert(.zoom)
             visibleTracks.insert(.screenMotion)
             if cameraTrackAvailable { visibleTracks.insert(.cameraMotion) }
-            if !tl.mosaicClips.isEmpty { visibleTracks.formUnion(.overlays) }
+            if (!tl.mosaicClips.isEmpty || !tl.screenEffectClips.isEmpty) { visibleTracks.formUnion(.overlays) }
         }
         for lane in TimelinePostLane.allCases where lane != .effects && postLaneClipCount(lane) > 0 {
             setPostLane(lane, visible: true)
@@ -197,6 +199,14 @@ extension EditorTimelineView {
                 .frame(height: 26, alignment: .leading)
                 .help(appLocalized("隐藏只收起编辑区，不会停用效果"))
 
+            if keyboardRowAvailable {
+                TimelineTrackMenuRow(title: "按键", symbol: .keyboard, hue: EditorTheme.secondaryText,
+                    count: keyboardRowClips.count, isOn: showsKeyboardRow, isEnabled: true,
+                    help: appLocalized("选中提示后可拖动两端，或用 Q、W 修剪，S 分割，D 删除。")) {
+                        cancelActiveTimelineGesture()
+                        editorStore.showsKeyboardTrack.toggle()
+                    }
+            }
             timelineTrackVisibilityRow(
                 "运镜", hue: .zoom, track: .zoom,
                 clipCount: editorStore.previewProject.zoomAnimations.count
@@ -212,9 +222,9 @@ extension EditorTimelineView {
                 disabledDetail: "无摄像头素材"
             )
             timelineTrackVisibilityRow(
-                "柔化与突出", hue: .region, track: .overlays,
-                clipCount: editorStore.previewProject.timeline.mosaicClips.count,
-                isEnabled: !editorStore.previewProject.timeline.mosaicClips.isEmpty,
+                "画面效果", hue: .region, track: .overlays,
+                clipCount: postLaneClipCount(.effects),
+                isEnabled: postLaneClipCount(.effects) > 0,
                 disabledDetail: "添加后自动出现"
             )
             ForEach(TimelinePostLane.allCases.filter { $0 != .effects }, id: \.self) { lane in
@@ -306,13 +316,13 @@ extension EditorTimelineView {
                 .transition(.timelineLane)
         default:
             let hue = laneHue(lane)
-            let isFirst = lane == upperLanes.first || lane == .effects ||
+            let isFirst = lane == upperLanes.first || (lane.group == .effects && lane == lowerLanes.first) ||
                 (lane.group == .audio && lane == audioLanes.first.map(TimelineLane.audio))
             let canFold = isFirst && lane.group != .subtitles && !timelineMediaDragActive
             let reorder = lane.group == .layers && visualLayers.count > 1
             let hide: (() -> Void)? = switch lane {
             case .subtitles: { setPostLane(.subtitles, visible: false) }
-            case .effects: { setTimelineTrack(.overlays, visible: false) }
+            case .screenEffects, .effects: { setTimelineTrack(.overlays, visible: false) }
             case .layer where !reorder, .titles where !reorder: { setPostLane(lane.visibilityGroup, visible: false) }
             default: nil
             }
@@ -351,7 +361,7 @@ extension EditorTimelineView {
                 }
             }
         case let .audio(index):
-            let muted = !laneSummary.audibleLanes.contains(index)
+            let muted = laneSummary.contents[lane] != nil && !laneSummary.audibleLanes.contains(index)
             TimelineLaneMenu(symbol: muted ? .mute : .sound, hint: "音轨声音与显示") {
                 // Batch changes are explicit. Opening or hiding a lane must
                 // never modify the user's mix.
@@ -385,6 +395,7 @@ extension EditorTimelineView {
         guard !ids.isEmpty else { return }
         var timeline = editorStore.project.timeline
         timeline.subtitleCues.removeAll { ids.contains($0.id) }
+        timeline.screenEffectClips.removeAll { ids.contains($0.id) }
         timeline.mosaicClips.removeAll { ids.contains($0.id) }
         timeline.stickerClips.removeAll { ids.contains($0.id) }
         timeline.animationClips.removeAll { ids.contains($0.id) }
