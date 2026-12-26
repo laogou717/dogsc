@@ -366,31 +366,103 @@
 
   setWipe();
   updateClock();
-  const screen=$('.screen-shot img'), shots=$$('[data-shot]');
-  let nextShot;
-  whenNear($('.screen-shot'), () => {
-    if (!nextShot) screen.src = screen.dataset.src;
-  }, 64);
-  async function showShot(button) {
-    const key = nextShot = button.dataset.shot;
-    const probe=new Image();
-    probe.src='assets/'+key+'.webp';
-    try { await probe.decode(); } catch { if(!probe.naturalWidth) return; }
-    if(nextShot!==key) return;
-    one(shots,button);
-    screen.src=probe.src;
-    screen.alt=button.dataset.alt;
-    $('#shot-desc').textContent=button.dataset.desc;
-    const clip = $('.studio-play');
-    clip.dataset.film = button.dataset.scene;
-    clip.href = 'assets/dogsc-tour.mp4#t=' + button.dataset.scene;
-    clip.setAttribute('aria-label','播放样片片段，' + button.textContent.trim());
-    const more = $('.studio-links .textlink');
-    more.href = 'guide.html#' + button.dataset.guide;
-    $('span',more).textContent = button.dataset.action;
+  const panel = $('.screen-shot'), picker = $('.use-cases'), shots = $$('[data-shot]');
+  const desc = $('#shot-desc'), clip = $('.studio-play'), more = $('.studio-links .textlink');
+  const film = $('#film'), cuts = $$('[data-start]'), errorBox = $('.movie-help');
+  const economical = navigator.connection?.saveData || /(^|-)2g$/.test(navigator.connection?.effectiveType);
+  // Overlay the captions in one grid cell so line wrapping never moves the controls.
+  const captions = shots.map(button => {
+    const line = document.createElement('span');
+    line.textContent = button.dataset.desc;
+    line.setAttribute('aria-hidden', button.getAttribute('aria-pressed') !== 'true');
+    return line;
+  });
+  desc.replaceChildren(...captions);
+  const previews = new Map();
+  let current = $('img', panel), selected, shown, upgrade, selection = 0;
+
+  function loadShot(src, priority) {
+    const image = new Image(2496, 1632);
+    image.fetchPriority = priority;
+    image.decoding = 'async';
+    image.src = src;
+    return image.decode().then(() => image, () => image.naturalWidth ? image : null);
   }
-  shots.forEach(btn=>btn.addEventListener('click',()=>showShot(btn)));
-  const film=$('#film'), cuts=$$('[data-start]'), errorBox=$('.movie-help');
+  function preview(button, priority = 'low') {
+    if (!previews.has(button)) {
+      const task = loadShot('assets/preview/' + button.dataset.shot + '.webp', priority);
+      previews.set(button, task);
+      task.then(image => { if (!image) previews.delete(button); });
+    }
+    return previews.get(button);
+  }
+  function selectShot(button) {
+    selected = button;
+    const data = button.dataset, index = shots.indexOf(button);
+    one(shots, button);
+    picker.style.setProperty('--column', index % 4);
+    picker.style.setProperty('--row', Math.floor(index / 4));
+    captions.forEach((line, i) => line.setAttribute('aria-hidden', i !== index));
+    clip.dataset.film = data.scene;
+    clip.href = 'assets/dogsc-tour.mp4#t=' + data.scene;
+    clip.setAttribute('aria-label', '播放样片片段，' + button.textContent.trim());
+    more.href = 'guide.html#' + data.guide;
+    $('span', more).textContent = data.action;
+    panel.dataset.full = 'assets/' + data.shot + '.webp';
+    panel.dataset.zoom = data.alt;
+  }
+
+  // Only fade the old picture, with a decoded, opaque successor underneath.
+  function displayShot(button, image) {
+    if (selected !== button || current === image) return;
+    $('.leaving', panel)?.remove();
+    image.classList.remove('leaving');
+    image.removeAttribute('aria-hidden');
+    image.alt = button.dataset.alt;
+    if (shown && shown !== button && !reducedMotion.matches) {
+      current.before(image);
+      current.classList.add('leaving');
+      current.setAttribute('aria-hidden', 'true');
+    } else {
+      current.replaceWith(image);
+    }
+    current = image;
+    shown = button;
+  }
+  panel.addEventListener('animationend', event => {
+    if (event.target.classList.contains('leaving')) event.target.remove();
+  });
+
+  async function showShot(button) {
+    if (selected === button) return;
+    const token = ++selection;
+    clearTimeout(upgrade);
+    selectShot(button);
+    const small = shown === button ? current : await preview(button, 'high');
+    if (token !== selection) return;
+    if (small) displayShot(button, small);
+    if (small && (economical || panel.clientWidth * devicePixelRatio <= small.naturalWidth)) return;
+    // Skip large downloads if the visitor is still switching examples.
+    upgrade = setTimeout(async () => {
+      const full = await loadShot(panel.dataset.full, small ? 'low' : 'high');
+      if (token !== selection) return;
+      if (full) displayShot(button, full);
+      else if (!small && shown) selectShot(shown);
+      else if (!small) selected = null;
+    }, small ? 220 : 0);
+  }
+  shots.forEach(button => {
+    button.addEventListener('click', () => showShot(button));
+    if (!economical) {
+      button.addEventListener('pointerenter', () => preview(button));
+      button.addEventListener('focus', () => preview(button));
+    }
+  });
+  whenNear(panel, () => {
+    if (!selected) showShot(shots[0]);
+    if (!economical && !film.open) shots.forEach(button => preview(button));
+  }, 120);
+
   const movieStatus = $('.buffering',film);
   function showMovieState() {
     movieStatus.hidden = !film.open || movie.paused || movie.ended || !!movie.error ||
@@ -401,7 +473,8 @@
   }
   function illuminate(){
     const active=cuts.filter(b=>Number(b.dataset.start)<=movie.currentTime+.01).pop();
-    one(cuts,active||cuts[0]);
+    const chapter = active || cuts[0];
+    if (chapter.getAttribute('aria-pressed') !== 'true') one(cuts, chapter);
   }
   const stopOthers=()=>{
     if(wantsPlayback) hold();
@@ -412,7 +485,7 @@
     stopOthers();
     if (!film.open) film.showModal();
     errorBox.hidden=true;
-    movie.currentTime=t;
+    if (movie.currentTime !== t) movie.currentTime=t;
     illuminate();
     try {
       const playback = movie.play();

@@ -112,8 +112,8 @@
   function present(next) {
     index = (next + shots.length) % shots.length;
     const item = shots[index], img = item.querySelector('img');
-    // The narrow timeline crop is only for the article. Always open the full strip.
-    const whole = !!item.querySelector('source');
+    // Open the full screenshot for both lightweight previews and cropped guide illustrations.
+    const whole = item.dataset.full || item.querySelector('source');
     const width = (!whole && img.naturalWidth) || Number(img.getAttribute('width')) || img.width;
     const height = (!whole && img.naturalHeight) || Number(img.getAttribute('height')) || img.height;
     photo.style.setProperty('--aspect',width/height);
@@ -127,8 +127,8 @@
       if (region) picture.after(region.cloneNode());
     }
     picture.width=width;picture.height=height;
-    picture.src=whole ? img.src : img.currentSrc || img.src;
-    picture.alt=img.alt;
+    picture.src=item.dataset.full || (whole ? img.src : img.currentSrc || img.src);
+    picture.alt=item.dataset.full ? item.dataset.zoom : img.alt;
     photoTitle.textContent=item.dataset.zoom || img.alt;
     zoom(false);
     if (!photo.open) photo.showModal();
