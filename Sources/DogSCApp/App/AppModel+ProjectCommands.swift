@@ -1170,7 +1170,7 @@ extension AppModel {
             enabled,
             forKey: CaptureDevicePreferenceKey.microphoneEnabled
         )
-        guard phase == .setup else { return }
+        guard phase == .setup, !deferredInputResume else { return }
         applySavedMicrophonePreferenceForSetup()
     }
 
@@ -1231,7 +1231,7 @@ extension AppModel {
     }
 
     func restorePreferredCaptureDevicesIfAvailable() {
-        guard phase.allowsAutomaticLiveInputRestoration else { return }
+        guard phase.allowsAutomaticLiveInputRestoration, !deferredInputResume else { return }
         // Device restoration also runs after project-open failures. Keep that
         // pending notice until the user acknowledges it or chooses a device.
         let defaults = UserDefaults.standard

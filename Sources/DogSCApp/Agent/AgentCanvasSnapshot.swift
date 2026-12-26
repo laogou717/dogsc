@@ -88,8 +88,8 @@ final class AgentCanvasSnapshot: @unchecked Sendable {
             cameraMotionTrack: CameraMotionTrack(project.timeline.cameraMotionClips),
             stickerTrack: StickerTransitionTrack(project.timeline.stickerClips), cameraTimeline: media.plan.camera,
             recordingSourceID: slice.media == nil ? slice.sourceID : nil,
-            geometrySourceAspectRatio: transitions.sourceAspectRatio(atOutputTime: time,
-                sourceID: slice.media == nil ? slice.sourceID : nil),
+            recordingMatches: media.plan.recordingMatches,
+            recordingAspects: transitions,
             layoutAspectRatio: media.layoutAspectRatio(for: project.canvas))
         let image: CIImage
         if sourceOnly {

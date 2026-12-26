@@ -51,7 +51,6 @@ extension CanvasPreview {
             ? tracks.stickers : StickerTransitionTrack(evaluatedProject.timeline.stickerClips)
         let mediaPlan = mediaSession.mediaPlan
         let transitions = aspectCache.transitions(for: project, primary: mediaPlan?.primary, geometry: recordingGeometry)
-        let geometryAspect = transitions?.sourceAspectRatio(atOutputTime: playbackTime, sourceID: sourceID)
         let pointerEvaluation = mediaPlan?.pointer.evaluation(
             at: playbackTime,
             motion: evaluatedProject.motion,
@@ -85,7 +84,8 @@ extension CanvasPreview {
             overlayIndex: tracks.overlays,
             cameraTimeline: mediaPlan?.camera,
             recordingSourceID: sourceID,
-            geometrySourceAspectRatio: geometryAspect,
+            recordingMatches: mediaPlan?.recordingMatches ?? [:],
+            recordingAspects: transitions,
             layoutAspectRatio: previewAspectRatio,
             bypassScreenEffects: comparing
         )
@@ -112,6 +112,7 @@ extension CanvasPreview {
                 primaryPlan: mediaPlan?.primary,
                 recordingGeometry: recordingGeometry,
                 aspectTransitions: transitions,
+                recordingMatches: mediaPlan?.recordingMatches ?? [:],
                 layoutAspectRatio: previewAspectRatio,
                 bypassScreenEffects: comparing
             )

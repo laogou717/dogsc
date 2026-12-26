@@ -287,7 +287,7 @@ extension EditorTimelineView {
         }
         .frame(width: width, height: lane.height, alignment: .topLeading)
         .contentShape(.interaction, hit)
-        .gesture(primarySegmentPointerGesture(segment: nil, duration: lane.duration))
+        .gesture(primarySegmentPointerGesture(segment: nil))
         .contextMenu {
             EditorDeferredMenuContent {
                 // A right-click can arrive without a preceding hover (e.g.
@@ -395,7 +395,7 @@ extension EditorTimelineView {
             Color.clear
                 .frame(width: hitWidth, height: primaryVideoHeight, alignment: .topLeading)
                 .contentShape(Rectangle())
-                .gesture(primarySegmentPointerGesture(segment: segment, duration: duration))
+                .gesture(primarySegmentPointerGesture(segment: segment))
                 .contextMenu {
                     EditorDeferredMenuContent { primarySegmentContextMenu(segment: segment) }
                 }

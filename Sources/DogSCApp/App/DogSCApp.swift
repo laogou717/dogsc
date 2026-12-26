@@ -63,6 +63,9 @@ private struct DogSCSettingsScene: Scene {
         // EditorWindowController continues to own the full editor window.
         Settings { AppSettingsView() }
         .commands {
+            // There is no Help Book. Do not recreate a dead Help command
+            // when SwiftUI rebuilds the menu for a nonactivating panel.
+            CommandGroup(replacing: .help) {}
             CommandGroup(replacing: .appSettings) {
                 Button(appLocalized("设置…")) {
                     AppSettingsWindowController.shared.show()
@@ -222,13 +225,59 @@ enum WindowCoordinator {
         source === model && permissionWindowController?.isOnWelcomePage == true
     }
 
-    static func returnToRecorder(from window: NSWindow?) {
-        guard let window else { return }
-        editorWindowController.requestClose(window, returningTo: .recorder)
+    static let recorderControl = EditorRecorderControl()
+    private static var hidesRecorderBesideEditor = false
+
+    static func toggleRecorder(from window: NSWindow?) {
+        guard let window, editorWindowController.owns(window), !AppDialogPresenter.isPresenting,
+              let editor = activeEditorModel, let recorder = model else { return }
+        if editor === recorder {
+            // Split only on the first request. The existing editor window,
+            // document, undo stack, playhead and media graph stay in place.
+            guard recordingProjectEditor.adopt(editor) else { return }
+            let next = AppModel(playheadHistory: editor.playheadHistory)
+            next.refreshCaptureReadiness()
+            install(model: next)
+            apply(phase: next.phase, model: next)
+            return
+        }
+        if permissionWindowController?.isManualGuideActive == true {
+            permissionWindowController?.bringToFront()
+        } else if let cameraStudio {
+            cameraStudio.window?.makeKeyAndOrderFront(nil)
+        } else if recorder.phase == .recordingComplete {
+            completionWindowController.bringToFront()
+        } else if recorder.phase != .setup {
+            recorderPanelController?.bringToFront()
+        } else if hidesRecorderBesideEditor {
+            hidesRecorderBesideEditor = false
+            recorder.refreshCaptureReadiness()
+            apply(phase: recorder.phase, model: recorder)
+        } else {
+            hideRecorderBesideEditor()
+        }
+    }
+
+    @discardableResult
+    static func hideRecorderBesideEditor() -> Bool {
+        guard let model, model.phase == .setup, !hidesRecorderBesideEditor,
+              recordingProjectEditor.presentedModel != nil, !model.cameraStudioIsPresented,
+              !model.captureSetup.isPresentingSelection, !AppDialogPresenter.isPresenting,
+              permissionWindowController?.isManualGuideActive != true else { return false }
+        hidesRecorderBesideEditor = true
+        model.cancelPendingRecordingRestart()
+        RecorderPopoverPresenter.shared.dismiss()
+        RecorderMemoController.shared.suspend()
+        model.deferredInputResume = true
+        model.suspendLiveInputIndicators()
+        apply(phase: model.phase, model: model)
+        editorWindowController.bringToFront()
+        return true
     }
 
     static func showRecorderHome(returningFrom editor: AppModel? = nil) {
-        guard let model, editor == nil || editor === model,
+        guard let model, editor == nil || editor === model ||
+                (editor === recordingProjectEditor.model && hidesRecorderBesideEditor),
               model.phase == .setup, !model.cameraStudioIsPresented,
               let permissionWindowController else { return }
         RecorderPopoverPresenter.shared.dismiss()
@@ -261,7 +310,7 @@ enum WindowCoordinator {
 
     static func resumeWorkspaceAfterPermissionGuide(replay: Bool) {
         guard let model else { return }
-        if model.phase == .setup, model.deferredInputResume {
+        if model.phase == .setup, model.deferredInputResume, !hidesRecorderBesideEditor {
             model.resumeLiveInputIndicatorsForSetup()
         }
         if replay {
@@ -270,7 +319,7 @@ enum WindowCoordinator {
         }
         apply(phase: model.phase, model: model)
         bringCurrentWindowFront()
-        let kind: FirstUseTourKind = model.phase == .editor ? .editor : .recorder
+        let kind: FirstUseTourKind = model.phase == .editor || hidesRecorderBesideEditor ? .editor : .recorder
         FirstUseTourController.controller(for: kind).resume()
     }
 
@@ -281,7 +330,9 @@ enum WindowCoordinator {
     private static var recorderPanelController: RecorderPanelController?
     private static var permissionWindowController: RequiredPermissionWindowController?
     private static var presentationObservation: AnyCancellable?
-    private static weak var model: AppModel?
+    private static var model: AppModel?
+    static var recorderModel: AppModel? { model }
+    private static var recordingMarkerHotKey: RecordingMarkerHotKey?
     /// A project opened by Finder or the Dock recent-items menu should appear
     /// on the system main display. AppKit's global frame autosave otherwise
     /// restores the last editor display for every project, which makes a cold
@@ -289,9 +340,15 @@ enum WindowCoordinator {
     private static var pendingExternalProjectVisibleFrame: NSRect?
 
     static func install(model: AppModel) {
+        presentationObservation = nil
+        recordingMarkerHotKey?.invalidate()
+        permissionWindowController?.shutdown()
+        recorderPanelController?.shutdown()
+        hidesRecorderBesideEditor = false
         self.model = model
+        recordingMarkerHotKey = RecordingMarkerHotKey(model: model)
         recordingProjectEditor.onPresentationChange = { [weak model] in
-            guard let model else { return }
+            guard let model, self.model === model else { return }
             apply(phase: model.phase, model: model)
         }
         recordingProjectEditor.onFailure = { [weak model] message in
@@ -319,12 +376,14 @@ enum WindowCoordinator {
             // main-queue turn so all related properties hold their new values.
             .receive(on: DispatchQueue.main)
             .sink { [weak model] in
-                guard let model else { return }
+                guard let model, self.model === model else { return }
                 apply(phase: model.phase, model: model)
             }
     }
 
     private static func apply(phase: AppPhase, model: AppModel) {
+        if !hasRecordingProjectEditor || phase != .setup { hidesRecorderBesideEditor = false }
+        updateRecorderControl()
         if model.showsRequiredPermissionGate || (phase != .setup && phase != .preparing && phase != .recording) {
             RecorderMemoController.shared.suspend()
         }
@@ -359,15 +418,6 @@ enum WindowCoordinator {
             cameraStudio = nil
             controller.close()
         }
-        if model.showsRequiredPermissionGate {
-            completionWindowController.close()
-            editorWindowController.closeForPhaseChange()
-            recorderPanelController.hide()
-            permissionWindowController.present()
-            return
-        }
-
-        if phase != .editor { permissionWindowController.hide() }
         if let editor = recordingProjectEditor.presentedModel {
             // Recorder notifications must not steal focus from a recording
             // or force a still-valid editor to recreate its playback graph.
@@ -385,6 +435,22 @@ enum WindowCoordinator {
         } else if !editorWindowController.isDeparting {
             editorWindowController.closeForPhaseChange()
         }
+        // Readiness, permission polls and app activation can all re-enter
+        // apply. A deliberate hide lasts until an explicit show or editor close.
+        if hidesRecorderBesideEditor {
+            recorderPanelController.hide()
+            permissionWindowController.hide()
+            return
+        }
+        if model.showsRequiredPermissionGate {
+            completionWindowController.close()
+            recorderPanelController.hide()
+            permissionWindowController.present()
+            return
+        }
+
+        if phase == .setup, model.deferredInputResume { model.resumeLiveInputIndicatorsForSetup() }
+        if phase != .editor { permissionWindowController.hide() }
         if phase == .editor { permissionWindowController.hide(animated: true) }
         if model.cameraStudioIsPresented {
             if cameraStudio == nil {
@@ -444,6 +510,12 @@ enum WindowCoordinator {
 
     static var hasRecordingProjectEditor: Bool { recordingProjectEditor.model != nil }
 
+    private static func updateRecorderControl() {
+        guard let model else { return }
+        recorderControl.update(recorder: model, besideEditor: hasRecordingProjectEditor,
+                               hidden: hidesRecorderBesideEditor)
+    }
+
     /// Start the visual exit only after all user decisions. Saving runs
     /// concurrently; a failed save returns to the same editable session.
     static func leaveEditor(for model: AppModel) -> WindowDissolve? {
@@ -484,7 +556,7 @@ enum WindowCoordinator {
             editorWindowController.bringToFront()
             return true
         }
-        recordingProjectEditor.openProject(at: packageURL)
+        recordingProjectEditor.openProject(at: packageURL, playheadHistory: recorder.playheadHistory)
         return true
     }
 
@@ -497,14 +569,16 @@ enum WindowCoordinator {
     }
 
     static func beginCaptureSourceSelection(source: RecorderSourceMode) {
+        updateRecorderControl()
         RecorderMemoController.shared.suspend()
         recorderPanelController?.setCaptureSelectionActive(true, source: source)
     }
 
     static func endCaptureSourceSelection(restoringRecorder: Bool = true) {
+        updateRecorderControl()
         // Selection cleanup also runs during permission onboarding. Never
         // restore the recorder or memo before the permission page hands off.
-        let shouldRestoreRecorder = restoringRecorder
+        let shouldRestoreRecorder = restoringRecorder && !hidesRecorderBesideEditor
             && model?.phase == .setup && model?.cameraStudioIsPresented != true
             && model?.showsRequiredPermissionGate == false
             && permissionWindowController?.isManualGuideActive != true
@@ -519,7 +593,7 @@ enum WindowCoordinator {
     }
 
     static func restoreCaptureSourceSelectionFocus() {
-        guard let model, model.phase == .setup,
+        guard let model, model.phase == .setup, !hidesRecorderBesideEditor,
               !model.showsRequiredPermissionGate,
               permissionWindowController?.isManualGuideActive != true else { return }
         endCaptureSourceSelection()
@@ -530,7 +604,7 @@ enum WindowCoordinator {
     }
 
     static func toggleRecorderMemo() {
-        guard let model, model.phase == .setup || model.phase == .recording,
+        guard let model, !hidesRecorderBesideEditor, model.phase == .setup || model.phase == .recording,
               let owner = recorderPanelController?.window else { return }
         RecorderMemoController.shared.toggle(relativeTo: owner)
     }
@@ -631,6 +705,8 @@ enum WindowCoordinator {
     static func shutdown() {
         RecorderMemoController.shared.shutdown()
         presentationObservation = nil
+        recordingMarkerHotKey?.invalidate()
+        recordingMarkerHotKey = nil
         cameraStudio?.close()
         cameraStudio = nil
         completionWindowController.close()
@@ -640,6 +716,7 @@ enum WindowCoordinator {
         permissionWindowController = nil
         recorderPanelController?.shutdown()
         recorderPanelController = nil
+        model?.shutdownForApplicationTermination()
         model = nil
     }
 }
@@ -756,7 +833,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
         window.appearance = AppPreferences.appearancePreference.appKitAppearance
-        window.backgroundColor = .windowBackgroundColor
+        window.backgroundColor = SkyInk.page
         window.hasShadow = true
         window.animationBehavior = .none
         window.isMovableByWindowBackground = false
@@ -846,6 +923,10 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         windowController != nil && self.model === model && !isDeparting
     }
 
+    func owns(_ window: NSWindow) -> Bool {
+        windowController?.window === window && !isDeparting && !isRequestingProjectClose
+    }
+
     func bringToFront() {
         guard let window = windowController?.window else { return }
         NSApplication.shared.activate(ignoringOtherApps: true)
@@ -916,7 +997,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         return false
     }
 
-    func requestClose(_ sender: NSWindow, returningTo landing: AppModel.EditorLanding? = nil) {
+    private func requestClose(_ sender: NSWindow) {
         guard sender === windowController?.window, !isRequestingProjectClose, !isClosingForPhaseChange else { return }
         persistWindowFrameState(sender)
         isRequestingProjectClose = true
@@ -925,7 +1006,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         // above; cancelling the alert leaves the editor exactly as it was.
         Task { @MainActor [weak self, weak sender] in
             guard let self, let sender, sender === self.windowController?.window else { return }
-            self.model?.requestCloseProject(returningTo: landing)
+            self.model?.requestCloseProject()
             if self.model?.phase == .editor {
                 self.isRequestingProjectClose = false
             }

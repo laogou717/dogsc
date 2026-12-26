@@ -1040,8 +1040,8 @@ extension EditorTimelineView {
         }
 
         let actionName = edge == .left
-            ? (track == .screen ? "Q 修剪屏幕动画" : "Q 修剪摄像头动画")
-            : (track == .screen ? "W 修剪屏幕动画" : "W 修剪摄像头动画")
+            ? (track == .screen ? "修剪屏幕动画开头" : "修剪摄像头动画开头")
+            : (track == .screen ? "修剪屏幕动画结尾" : "修剪摄像头动画结尾")
         do {
             try editorStore.replaceProject(with: project, actionName: actionName)
             seekTimeline(to: edge == .left ? newTiming.startTime : newTiming.endTime)

@@ -7,6 +7,7 @@ import SwiftUI
 struct EditorGroupInspector: View {
     let editorStore: EditorStore
     let items: Set<EditorSelection>
+    var onChooseWallpaper: (() async -> BackgroundSource?)? = nil
 
     static func title(for items: Set<EditorSelection>, timeline: ProjectTimeline) -> String {
         let names = Set(items.map { name(of: $0, timeline: timeline) })
@@ -32,64 +33,26 @@ struct EditorGroupInspector: View {
         }
     }
 
-    private var mosaicIDs: [UUID] {
-        items.compactMap { if case .mosaic(let id) = $0 { id } else { nil } }
+    var batch: EditorBatchProperties {
+        .init(items: items, recordingDuration: editorStore.recordingDurations()[RecordingSource.primaryID])
     }
-
-    private var mosaics: [MosaicClip] {
-        let ids = Set(mosaicIDs)
-        return editorStore.previewProject.timeline.mosaicClips.filter { ids.contains($0.id) }
+    var project: RecorderProject { editorStore.previewProject }
+    var timeline: ProjectTimeline { project.timeline }
+    var subtitles: Set<UUID> {
+        Set(items.compactMap { if case let .subtitle(id) = $0 { id } else { nil } })
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if !mosaics.isEmpty, mosaics.count == items.count {
-                EditorInspectorSection("外观", icon: .halfCircle) {
-                    GroupSliderRow(title: "强度", values: mosaics.map(\.intensity), range: 0...1,
-                                   resetValue: MosaicClip.inspectorDefaults.intensity, percent: true) { v in
-                        changeMosaics("调整强度") { $0.intensity = v }
-                    }
-                    GroupSliderRow(title: "圆角", values: mosaics.map(\.cornerRadius), range: 0...0.5,
-                                   resetValue: MosaicClip.inspectorDefaults.cornerRadius, percent: true) { v in
-                        changeMosaics("调整圆角") { $0.cornerRadius = v }
-                    }
-                    if mosaics.allSatisfy({ $0.style == .spotlight }) {
-                        GroupSliderRow(title: "四周暗度", values: mosaics.map(\.spotlightDimming), range: 0...1,
-                                   resetValue: MosaicClip.inspectorDefaults.spotlightDimming, percent: true) { v in
-                            changeMosaics("调整暗度") { $0.spotlightDimming = v }
-                        }
-                    }
+        VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
+            primarySections
+            overlaySections
+            motionSections
+            soundSections
+            if !subtitles.isEmpty {
+                EditorInspectorSection("字幕样式", icon: .subtitle, detail: count(subtitles.count)) {
+                    EditorSubtitleStyleControls(editorStore: editorStore, selectedIDs: subtitles)
                 }
-                EditorInspectorSection("时间", icon: .clock) {
-                    HStack(spacing: EditorPropertyRowMetrics.gap) {
-                        Text(appLocalized("淡入淡出"))
-                            .font(.appUI(size: 13)).foregroundStyle(EditorTheme.secondaryText)
-                            .frame(width: EditorPropertyRowMetrics.labelWidth, alignment: .leading)
-                        let styles = Set(mosaics.map(\.transitionStyle))
-                        EditorSegmentedControl(
-                            options: MosaicTransitionStyle.allCases,
-                            title: { style in
-                                switch style {
-                                case .none: "无"
-                                case .linear: "线性"
-                                case .smooth: "平滑"
-                                }
-                            },
-                            selection: Binding(
-                                get: { styles.count == 1 ? styles.first! : .none },
-                                set: { style in changeMosaics("调整淡入淡出") { $0.transitionStyle = style } }
-                            )
-                        )
-                        .opacity(styles.count == 1 ? 1 : 0.6)
-                    }
-                }
-            } else {
-                Text(appLocalized("这些片段类型不同，没有共有的属性。可以一起移动或删除。"))
-                    .font(.appUI(size: 12.5))
-                    .foregroundStyle(EditorTheme.tertiaryText)
-                    .padding(.vertical, 12)
             }
-
             HStack {
                 Spacer()
                 Button(String(format: appLocalized("删除 %d 个"), items.count), role: .destructive) {
@@ -97,73 +60,64 @@ struct EditorGroupInspector: View {
                 }
                 .buttonStyle(.editorDestructive)
             }
-            .padding(.top, 12)
+        }
+        .id(items)
+        .accessibilityIdentifier("editor.inspector.multiple")
+    }
+
+    func count(_ n: Int) -> String? {
+        n == items.count ? nil : String(format: appLocalized("选中 %d 个"), n)
+    }
+
+    @ViewBuilder
+    func slider(_ title: String, _ field: EditorBatchField<Double>, _ range: ClosedRange<Double>,
+                _ reset: Double, _ format: EditorSliderValueFormat = .percent) -> some View {
+        let values = field.read(project)
+        if let first = values.first {
+            let mixed = values.contains { abs($0 - first) > 0.000_01 }
+            EditorTransactionalSliderRow(editorStore: editorStore, title: title,
+                value: Binding(get: { first }, set: { value in
+                    guard editorStore.groupSelection == items else { return }
+                    editorStore.updateInteraction { field.write(&$0, value) }
+                }),
+                range: range, resetValue: reset, commandScope: .project,
+                format: format, mixedValues: mixed, onError: { editorStore.reportError?($0) })
         }
     }
 
-    private func changeMosaics(_ action: String, _ body: @escaping (inout MosaicClip) -> Void) {
-        let ids = Set(mosaicIDs)
-        commitTimelineEdit(editorStore, action: action) { timeline in
-            for index in timeline.mosaicClips.indices where ids.contains(timeline.mosaicClips[index].id) {
-                body(&timeline.mosaicClips[index])
-            }
+    @discardableResult
+    func set<Value>(_ field: EditorBatchField<Value>, _ value: Value, action: String) -> Bool {
+        guard editorStore.groupSelection == items else { return false }
+        editorStore.beginContinuousInteraction(commandScope: .project)
+        editorStore.updateInteraction { field.write(&$0, value) }
+        do { try editorStore.commitInteraction(actionName: appLocalized(action)) }
+        catch {
+            editorStore.cancelInteraction()
+            editorStore.reportError?(error.localizedDescription)
+            return false
+        }
+        return true
+    }
+
+    @ViewBuilder
+    func toggle(_ title: String, _ field: EditorBatchField<Bool>) -> some View {
+        let values = field.read(project)
+        if !values.isEmpty {
+            let mixed = values.contains(true) && values.contains(false)
+            EditorToggle(isOn: Binding(get: { values.allSatisfy { $0 } },
+                                       set: { set(field, $0, action: title) }),
+                         title: mixed ? appLocalized(title) + "  —" : title)
         }
     }
 
     private func removeAll() {
-        let picked = items
-        commitTimelineEdit(editorStore, action: String(format: appLocalized("删除 %d 个"), picked.count)) { timeline in
-            func has(_ make: (UUID) -> EditorSelection, _ id: UUID) -> Bool { picked.contains(make(id)) }
-            timeline.screenEffectClips.removeAll { has(EditorSelection.screenEffect, $0.id) }
-            timeline.mosaicClips.removeAll { has(EditorSelection.mosaic, $0.id) }
-            timeline.stickerClips.removeAll { has(EditorSelection.sticker, $0.id) }
-            timeline.animationClips.removeAll { has(EditorSelection.animation, $0.id) }
-            timeline.audioClips.removeAll { has(EditorSelection.audioClip, $0.id) }
-            timeline.subtitleCues.removeAll { has(EditorSelection.subtitle, $0.id) }
-            timeline.videoClips.removeAll { has(EditorSelection.videoClip, $0.id) }
-        }
-        editorStore.groupSelection = []
-        editorStore.selection = nil
-    }
-}
-
-/// A slider row over several values: the shared value, or "—" with the
-/// thumb at the start when they differ. Written once on release.
-private struct GroupSliderRow: View {
-    let title: String
-    let values: [Double]
-    let range: ClosedRange<Double>
-    let resetValue: Double
-    var percent = false
-    let onCommit: (Double) -> Void
-    @State private var draft: Double?
-
-    private var shared: Double? {
-        guard let first = values.first, values.allSatisfy({ abs($0 - first) < 0.0005 }) else { return nil }
-        return first
-    }
-
-    var body: some View {
-        EditorSliderRowLayout {
-            Text(appLocalized(title))
-                .font(.appUI(size: 13)).foregroundStyle(EditorTheme.secondaryText)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(verbatim: (draft ?? shared).map { percent ? "\(Int(($0 * 100).rounded()))%" : String(format: "%.1f", $0) } ?? "—")
-                .font(.appUI(size: 12.5, design: .monospaced))
-                .foregroundStyle((draft ?? shared) == nil ? EditorTheme.tertiaryText : EditorTheme.primaryText)
-                .padding(.horizontal, 7)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                .background(EditorTheme.chrome(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            EditorSlider(
-                value: Binding(get: { draft ?? shared ?? range.lowerBound }, set: { draft = $0 }),
-                range: range,
-                resetValue: resetValue,
-                showsFloatingValue: false,
-                onEditingChanged: { editing in
-                    if !editing, let draft { onCommit(draft); self.draft = nil }
-                }
-            )
-        }
+        guard editorStore.groupSelection == items else { return }
+        do {
+            try editorStore.commitInteraction()
+            let next = try EditorTimelineView.removingSelection(items: items, primary: batch.primaryIDs,
+                keepLast: true, from: editorStore.project, sourceDurations: editorStore.recordingDurations())
+            try editorStore.replaceTimeline(with: next, actionName: appLocalized("删除所选"))
+            editorStore.clearWorkspaceSelection()
+        } catch { editorStore.reportError?(error.localizedDescription) }
     }
 }

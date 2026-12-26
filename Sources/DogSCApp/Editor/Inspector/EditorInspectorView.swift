@@ -448,7 +448,8 @@ struct EditorInspectorView: View, Equatable {
                             canvasOverview
                                 .id(inspectorScrollContext)
                         } else if isGroupSelection {
-                            EditorGroupInspector(editorStore: editorStore, items: editorStore.groupSelection)
+                            EditorGroupInspector(editorStore: editorStore, items: editorStore.groupSelection,
+                                                 onChooseWallpaper: onChooseWallpaper)
                         } else {
                             if stackLevel == .settings {
                                 if let id = sceneScopeContextSegmentID { sceneScopeContext(id) }
@@ -1806,7 +1807,7 @@ struct EditorInspectorView: View, Equatable {
                         icon: "scissors",
                         disabled: !canSplitPrimarySegmentFromInspector(context: context),
                         help: canSplitPrimarySegmentFromInspector(context: context)
-                            ? "在播放头处分割（S）"
+                            ? String(format: appLocalized("在播放头处分割（%@）"), editorStore.shortcuts[.split].label)
                             : "把播放头移进这个片段内部后才能分割"
                     ) {
                         splitPrimarySegmentFromInspector(context: context)

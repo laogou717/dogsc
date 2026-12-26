@@ -7,9 +7,9 @@ import SwiftUI
 /// Closing or preparing another take keeps this one. Only the trash action
 /// schedules deletion, after a short undo window.
 enum RecordingCompletionLayout {
-    static let width: CGFloat = 464
+    static let width: CGFloat = 358
     static let stripWidth: CGFloat = 288
-    static let inset: CGFloat = 14
+    static let inset: CGFloat = 10
     static let radius: CGFloat = 18
     static let saveLinger: TimeInterval = 3
     static let undoWindow: TimeInterval = 5
@@ -32,6 +32,7 @@ final class RecordingCompletionCardModel: ObservableObject {
 /// A finished take stays outside the editor until the user chooses its next step.
 @MainActor
 final class RecordingCompletionWindowController {
+    static let windowIdentifier = NSUserInterfaceItemIdentifier("dogsc.recording-completion")
     private var panel: RecordingCompletionPanel?
     private var host: NSHostingView<RecordingCompletionCard>?
     private var sessionID: UUID?
@@ -55,7 +56,7 @@ final class RecordingCompletionWindowController {
         let window = RecordingCompletionPanel(contentRect: .zero,
             styleMask: [.borderless], backing: .buffered, defer: false)
         appLocalizeWindowTitle(window, "录制完成")
-        window.identifier = NSUserInterfaceItemIdentifier("dogsc.recording-completion")
+        window.identifier = Self.windowIdentifier
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
@@ -386,13 +387,14 @@ private struct RecordingCompletionCard: View {
 
     private var take: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 DogMark(size: 17)
-                Text(appLocalized("回看")).font(.appUI(size: 14, weight: .semibold))
+                Text(appLocalized("回看")).font(.appUI(size: 14, weight: .semibold)).fixedSize()
                 Rectangle().fill(EditorTheme.hairline).frame(width: 1, height: 13)
                 Text(model.project.title)
                     .font(.appUI(size: 12, weight: .medium)).foregroundStyle(EditorTheme.secondaryText)
                     .lineLimit(1).truncationMode(.middle)
+                    .help(model.project.title)
                 Spacer(minLength: 4)
                 EditorAppearanceToggleButton()
                 Button(action: save) {
@@ -401,7 +403,7 @@ private struct RecordingCompletionCard: View {
                 .buttonStyle(CompletionIconButtonStyle())
                 .accessibilityLabel(appLocalized("保存并关闭")).help(appLocalized("保存并关闭"))
                 .disabled(model.isResolvingCompletedRecording)
-            }.padding(.bottom, 9)
+            }.padding(.bottom, 6)
 
             RecordedTakeReview(model: model, playback: card.playback, poster: card.thumbnail,
                                loading: loadingPreview, metadata: metadata, width: width - RecordingCompletionLayout.inset * 2)
@@ -418,60 +420,74 @@ private struct RecordingCompletionCard: View {
                 .frame(height: 56).padding(.horizontal, 6).padding(.top, 8)
             }
 
-            Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.top, 6)
-            HStack(spacing: 8) {
-                Button(action: trash) {
-                    AppLineIcon(kind: .trash, size: 15)
-                        .foregroundStyle(EditorTheme.secondaryText)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(CompletionIconButtonStyle())
-                .help(appLocalized("移到废纸篓")).accessibilityLabel(appLocalized("移到废纸篓"))
-                Button(action: anotherTake) {
-                    HStack(spacing: 6) {
-                        AppLineIcon(kind: .refresh, size: 14)
-                        if width >= 430 {
-                            Text(appLocalized("再录一段")).font(.appUI(size: 12, weight: .medium))
-                                .lineLimit(1).minimumScaleFactor(0.84)
-                        }
-                    }
-                    .padding(.horizontal, 8).frame(height: 32)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(CompletionIconButtonStyle())
-                .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 7))
-                .help(appLocalized("保留本次录制，再确认下一段的录制范围"))
-                .accessibilityLabel(appLocalized("再录一段"))
-                .accessibilityIdentifier("recording.completion.again")
-                Spacer(minLength: 4)
-                Button(action: save) {
-                    if width < 370 {
-                        AppLineIcon(kind: .check, size: 15).frame(width: 36)
-                    } else {
-                        Text(model.recorderTransitionStage == .savingProject
-                            ? model.recorderTransitionStage.title : appLocalized("保存项目"))
-                            .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 14)
-                    }
-                }
-                .buttonStyle(CompletionButtonStyle(primary: false))
-                .help(appLocalized("保存并关闭")).accessibilityLabel(appLocalized("保存项目"))
-                .accessibilityIdentifier("recording.completion.save")
-                Button(action: edit) {
-                    HStack(spacing: 6) {
-                        Text(appLocalized("进入剪辑台")).lineLimit(1).minimumScaleFactor(0.82)
-                        AppLineIcon(kind: .arrowRight, size: 12)
-                    }
-                    .padding(.horizontal, 14)
-                }
-                .buttonStyle(CompletionButtonStyle(primary: true))
-                .accessibilityIdentifier("recording.completion.edit")
+            Rectangle().fill(EditorTheme.hairline).frame(height: 1)
+            ViewThatFits(in: .horizontal) {
+                actions(.full)
+                actions(.labels)
+                actions(.compact)
+                actions(.icons)
             }
             .disabled(model.isResolvingCompletedRecording)
-            .padding(.top, 12)
+            .padding(.top, 8)
         }
         .padding(RecordingCompletionLayout.inset)
         .frame(width: width)
+    }
+
+    /// Omit decorative icons before abbreviating localized button labels.
+    private enum ActionLayout { case full, labels, compact, icons }
+
+    private func actions(_ layout: ActionLayout) -> some View {
+        let showAgainTitle = layout == .full || layout == .labels
+        let buttonInset: CGFloat = layout == .full ? 9 : 7
+        return HStack(spacing: 4) {
+            Button(action: trash) {
+                AppLineIcon(kind: .trash, size: 15)
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(CompletionIconButtonStyle())
+            .help(appLocalized("移到废纸篓")).accessibilityLabel(appLocalized("移到废纸篓"))
+            Button(action: anotherTake) {
+                HStack(spacing: 6) {
+                    if layout != .labels { AppLineIcon(kind: .refresh, size: 14) }
+                    if showAgainTitle {
+                        Text(appLocalized("再录一段")).font(.appUI(size: 12, weight: .medium))
+                            .lineLimit(1).minimumScaleFactor(0.84)
+                    }
+                }
+                .padding(.horizontal, showAgainTitle ? 4 : 9).frame(height: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(CompletionIconButtonStyle())
+            .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 7))
+            .help(appLocalized("保留本次录制，再确认下一段的录制范围"))
+            .accessibilityLabel(appLocalized("再录一段"))
+            .accessibilityIdentifier("recording.completion.again")
+            Spacer(minLength: 4)
+            Button(action: save) {
+                if layout == .icons {
+                    AppLineIcon(kind: .check, size: 15).frame(width: 36)
+                } else {
+                    Text(model.recorderTransitionStage == .savingProject
+                        ? model.recorderTransitionStage.title : appLocalized("保存项目"))
+                        .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, buttonInset)
+                }
+            }
+            .buttonStyle(CompletionButtonStyle(primary: false))
+            .help(appLocalized("保存并关闭")).accessibilityLabel(appLocalized("保存项目"))
+            .accessibilityIdentifier("recording.completion.save")
+            Button(action: edit) {
+                HStack(spacing: 6) {
+                    Text(appLocalized("进入剪辑台")).lineLimit(1).minimumScaleFactor(0.82)
+                    if layout == .full { AppLineIcon(kind: .arrowRight, size: 12) }
+                }
+                .padding(.horizontal, buttonInset)
+            }
+            .buttonStyle(CompletionButtonStyle(primary: true))
+            .accessibilityIdentifier("recording.completion.edit")
+        }
     }
 
     // MARK: The strip after a choice
@@ -567,15 +583,15 @@ private struct CompletionCountdown: View {
     }
 }
 
-/// Editor-sized buttons: 36 high, 8 corners; one filled accent action.
+/// Keep the edit action prominent in the compact review footer.
 private struct CompletionButtonStyle: ButtonStyle {
     let primary: Bool
-    var height: CGFloat = 36
+    var height: CGFloat = 32
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.appUI(size: primary || height >= 36 ? 14 : 13, weight: .semibold))
+            .font(.appUI(size: 13, weight: .semibold))
             .foregroundStyle(primary ? EditorTheme.onAccentFill : EditorTheme.primaryText)
             .frame(height: height)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)

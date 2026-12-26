@@ -238,19 +238,34 @@ final class EditorTimelineDerivedPresentationCache {
     }
     private var markerInput: RecordingMarkerInput?
     private var mappedMarkers: [EditorRecordingMarker] = []
+    private var markerIntervals: [(start: TimeInterval, maximumEnd: TimeInterval)] = []
 
     func recordingMarkers(_ markers: [RecordingMarker], map: TimelineMap) -> [EditorRecordingMarker] {
         let input = RecordingMarkerInput(markers: markers, map: map)
         guard markerInput != input else { return mappedMarkers }
         markerInput = input
-        var mapped: [EditorRecordingMarker] = []
-        for marker in markers {
-            for position in map.outputPositions(forSourceTime: marker.sourceTime, sourceID: marker.resolvedSourceID) {
-                mapped.append(EditorRecordingMarker(marker: marker, outputTime: position.time, segmentID: position.segmentID))
-            }
+        mappedMarkers = EditorRecordingMarker.mapped(markers, in: map)
+        var end: TimeInterval = 0
+        markerIntervals = mappedMarkers.map {
+            end = max(end, $0.outputEnd)
+            return ($0.outputTime, end)
         }
-        mappedMarkers = mapped.sorted { $0.outputTime == $1.outputTime ? $0.marker.number < $1.marker.number : $0.outputTime < $1.outputTime }
         return mappedMarkers
+    }
+
+    func visibleMarkers(_ markers: [RecordingMarker], map: TimelineMap,
+                        within range: ClosedRange<TimeInterval>, draft: EditorRecordingMarker?) -> [EditorRecordingMarker] {
+        let mapped = recordingMarkers(markers, map: map)
+        let candidates = EditorTimelineViewportPresentation.visibleIntervalIndices(
+            in: markerIntervals, timeRange: range, startTime: \.start, endTime: \.maximumEnd)
+        var visible = candidates.compactMap { index -> EditorRecordingMarker? in
+            let item = mapped[index]
+            return item.id != draft?.id && item.range.overlaps(range) ? item : nil
+        }
+        // Keep the moving button on top with a stable identity. It must
+        // not truncate its own label or reorder the others as it crosses.
+        if let draft { visible.append(draft) }
+        return visible
     }
 
     private struct WaveformPlanInput: Equatable {

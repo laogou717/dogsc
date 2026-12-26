@@ -20,6 +20,25 @@ final class ExportPreparationPacer: @unchecked Sendable {
     private var nextFrame = 0.0
     private var playing = false
     private var idleOnly = false
+    private enum PartState { case inactive, writing, closing }
+    private var partState = PartState.inactive
+
+    /// Only a background picture section can be shortened. Never shorten an
+    /// audio mix, a prepared movie assembly or a user-requested export.
+    struct Yielded: Error {}
+    var checkpointRequested: Bool { condition.withLock { partState == .closing } }
+
+    func beginPart() { condition.withLock { partState = .writing } }
+    func endPart() { condition.withLock { partState = .inactive } }
+
+    func requestCheckpoint() -> Bool {
+        condition.withLock {
+            guard partState != .inactive else { return false }
+            partState = .closing
+            condition.broadcast()
+            return true
+        }
+    }
 
     init(now: Double = CACurrentMediaTime(), review: PlaybackPreparation? = nil) {
         currentReview = review
@@ -183,7 +202,7 @@ final class ExportPreparationPacer: @unchecked Sendable {
     func waitForFrame(_ cancellation: ExportCancellationLatch, outputTime: Double? = nil) -> Bool {
         condition.lock()
         defer { condition.unlock() }
-        while !cancellation.isRequested {
+        while !cancellation.isRequested, partState != .closing {
             let now = CACurrentMediaTime()
             var delay = 0.020
             switch budgetLocked(at: now) {

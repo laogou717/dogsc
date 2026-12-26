@@ -10,7 +10,7 @@ let captureSelectionAccentNSColor = NSColor(calibratedWhite: 1, alpha: 1)
 
 // Keep the same surface in the native and SwiftUI pickers.
 let captureSelectionInkNSColor = SkyInk.title
-let captureSelectionSurfaceNSColor = SkyInk.raised
+let captureSelectionSurfaceNSColor = SkyInk.tools
 /// The fill of the action that starts a take.
 let captureSelectionPlatinumNSColor = SkyInk.action
 

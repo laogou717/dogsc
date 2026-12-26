@@ -975,7 +975,10 @@ enum EditorTimelineDeleteTarget: Equatable {
         case let .audioClip(id): self = .audioClip(id)
         case let .subtitle(id): self = .subtitle(id)
         case let .videoClip(id): self = .videoClip(id)
-        default: return nil
+        // Keep this exhaustive so adding a new selection requires a decision
+        // about deletion, clipboard operations and multi-selection.
+        case nil, .canvas, .screen, .keyboard, .crop, .zoomTrack, .screenMotionTrack, .cursor, .camera, .audio:
+            return nil
         }
     }
 }
@@ -996,7 +999,7 @@ enum EditorTimelineSplitTarget: Equatable {
     case videoClip(UUID)
 
     init?(selection: EditorSelection?) {
-        switch selection {
+        switch EditorTimelineDeleteTarget(selection: selection) {
         case let .zoom(id): self = .zoom(id)
         case let .screenMotion(id): self = .screenMotion(id)
         case let .cameraMotion(id): self = .cameraMotion(id)
@@ -1007,7 +1010,7 @@ enum EditorTimelineSplitTarget: Equatable {
         case let .audioClip(id): self = .audioClip(id)
         case let .subtitle(id): self = .subtitle(id)
         case let .videoClip(id): self = .videoClip(id)
-        default: return nil
+        case nil, .primarySegment: return nil
         }
     }
 }
@@ -1081,6 +1084,7 @@ enum EditorTimelineSelectionReveal {
 /// owns no project or playback state; local hit zones still perform the edit.
 enum EditorTimelineGestureIntent: Equatable {
     case scrub
+    case marker(UUID)
     case marquee
     case primaryMove(UUID)
     case keyboardTrim(KeyboardHintClip.ID, leading: Bool)
@@ -1111,17 +1115,35 @@ struct EditorTimelineRulerPress {
     let marker: EditorRecordingMarker?
     let canToggleMarker: Bool
     let extendsSelection: Bool
+    let stretchesMarker: Bool
+    private let startsInMarkerSpace: Bool
+    var markerDraft: EditorRecordingMarker?
 
     init(start: CGPoint, playheadX: CGFloat, visibleRange: ClosedRange<CGFloat>,
-         marker: EditorRecordingMarker?, event: NSEvent) {
+         marker: EditorRecordingMarker?, event: NSEvent, markerHeight: CGFloat) {
         self.start = start
         self.marker = marker
+        stretchesMarker = event.modifierFlags.contains(.option)
         canToggleMarker = event.clickCount == 2 &&
             event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty
         extendsSelection = !event.modifierFlags.intersection([.shift, .command]).isEmpty
-        let hitsKnob = visibleRange.contains(playheadX)
-            && TimelinePlayheadGeometry.knobHitArea(centerX: playheadX).contains(start)
+        startsInMarkerSpace = marker == nil && start.y < markerHeight
+        let hitsKnob = !startsInMarkerSpace && visibleRange.contains(playheadX)
+            && TimelinePlayheadGeometry.knobHitArea(centerX: playheadX).offsetBy(dx: 0, dy: markerHeight).contains(start)
         playheadOffset = hitsKnob ? playheadX - start.x : nil
+    }
+
+    /// Decide once, before the first seek or selection. AppKit may deliver a
+    /// fast diagonal pull as a single event already inside the first lane.
+    func initialDrag(to point: CGPoint, scaleHeight: CGFloat, ended: Bool) -> EditorTimelineGestureIntent? {
+        if playheadOffset != nil { return .scrub }
+        // The space above the ticks is a reliable way to begin a marquee,
+        // even if the first motion is sideways or directly above the knob.
+        if startsInMarkerSpace || extendsSelection { return .marquee }
+        let dx = abs(point.x - start.x), dy = point.y - start.y
+        if dy >= 6, point.y >= scaleHeight || dy >= dx * 0.5 { return .marquee }
+        if dx >= 12 || ended { return .scrub }
+        return nil
     }
 }
 

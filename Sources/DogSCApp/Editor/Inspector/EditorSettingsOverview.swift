@@ -346,15 +346,20 @@ private struct InspectorInlineGroup<Controls: View>: View {
     }
 }
 
-extension EditorInspectorView {
-    var backgroundSummary: String {
-        switch screenAppearanceCanvas.backgroundSource {
+extension BackgroundSource {
+    var inspectorSummary: String {
+        switch self {
         case let .pattern(preset): appLocalized(preset.displayName)
         case let .dynamicFlow(preset): appLocalized(preset.displayName)
         case .projectImage, .systemImage: appLocalized("图片")
         case .projectVideo, .systemVideo: appLocalized("动态壁纸")
         }
     }
+
+}
+
+extension EditorInspectorView {
+    var backgroundSummary: String { screenAppearanceCanvas.backgroundSource.inspectorSummary }
 
     var motionSummary: String {
         let project = editorStore.previewProject

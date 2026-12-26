@@ -17,11 +17,15 @@ final class RecorderPanelTransition {
         window.ignoresMouseEvents = false
         if !window.isVisible { window.alphaValue = animated ? 0 : 1 }
         window.orderFrontRegardless()
+        // Showing the same setup view again need not cause a SwiftUI update,
+        // a move or an occlusion notification. Restore its child explicitly.
+        window.editorShortcut?.schedule()
         animate(window, to: 1, animated: animated)
     }
 
     func hide(_ window: RecorderPanel, animated: Bool) {
         window.ignoresMouseEvents = true
+        window.editorShortcut?.schedule()
         guard wantsVisible || !animated else { return }
         revision &+= 1
         wantsVisible = false

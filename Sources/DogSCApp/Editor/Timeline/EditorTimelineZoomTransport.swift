@@ -506,8 +506,7 @@ extension EditorTimelineView {
     func installDeleteKeyMonitor() {
         guard deleteKeyMonitor == nil else { return }
         deleteKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { event in
-            guard event.window?.identifier?.rawValue
-                    == "cn.laogou.dogsc.editor-window" else { return event }
+            guard event.window?.identifier == recorderEditorWindowIdentifier, NSApp.modalWindow == nil else { return event }
 
             // The crop monitor owns navigation until it commits or cancels.
             // This AppKit monitor outlives SwiftUI's disabled timeline.
@@ -520,11 +519,19 @@ extension EditorTimelineView {
 
             if event.type == .leftMouseDown {
                 if isTimelinePress(event) {
+                    // Clicking inside an inline name editor moves its caret.
+                    if let field = TimelineMarkerNameField.editing(in: event.window),
+                       field.bounds.contains(field.convert(event.locationInWindow, from: nil)) { return event }
                     // Clicking a clip ends text/bin editing before shortcuts run.
                     if event.modifierFlags.contains(.control) {
                         clipboardContextTime = clipboardTime(at: event.locationInWindow, in: event.window)
                     }
                     pressHadMediaSelection = !editorStore.mediaSelection.ids.isEmpty
+                    // Selecting the same motion again does not change its ID.
+                    // A timeline press still gives control back to the clip.
+                    if MotionElementEditor.shared.selectedTarget(in: editorStore) != nil {
+                        MotionElementEditor.shared.selected = []
+                    }
                     event.window?.makeFirstResponder(nil)
                     editorStore.claimTimelineKeyboardFocus()
                     // Any click on the timeline means the viewer is back to
@@ -540,11 +547,17 @@ extension EditorTimelineView {
                 return event
             }
 
-            if let textView = event.window?.firstResponder as? NSTextView,
-               textView.isEditable {
+            let clipboardModifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if let textView = event.window?.firstResponder as? NSTextView, textView.isEditable {
+                // Esc normally belongs to the field editor's completion UI.
+                // Leave marked text to the input method before cancelling a rename.
+                if event.keyCode == 53, clipboardModifiers.isEmpty, !textView.hasMarkedText(),
+                   let field = TimelineMarkerNameField.editing(in: event.window) {
+                    field.finish(save: false)
+                    return nil
+                }
                 return event
             }
-            let clipboardModifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
             // Selectable SwiftUI text can own the selection while a timeline clip remains selected.
             if clipboardModifiers == [.command] || clipboardModifiers == [.control],
                event.charactersIgnoringModifiers?.lowercased() == "c",
@@ -556,92 +569,92 @@ extension EditorTimelineView {
             }
             guard !editorStore.mediaLibraryHasKeyboardFocus else { return event }
 
-            let editingModifiers = event.modifierFlags.intersection([
-                .command, .control, .option,
-            ])
-            if event.window?.firstResponder is EditorSliderKeyboardView,
-               (123...126).contains(event.keyCode) {
+            guard event.window?.firstResponder is NSTextField == false,
+                  event.window?.firstResponder is EditorShortcutCaptureView == false else { return event }
+            if event.window?.firstResponder is EditorSliderKeyboardView, (123...126).contains(event.keyCode) {
                 return event
             }
-            if !event.isARepeat {
-                if clipboardModifiers == [.command], canDuplicateTimelineClips {
-                    if event.keyCode == 2 { // ⌘D
-                        duplicateTimelineClips()
-                        return nil
-                    }
-                    if event.keyCode == 7 { // ⌘X
-                        cutTimelineClips()
-                        return nil
-                    }
-                }
-                if event.keyCode == 8, clipboardModifiers == [.command] {
-                    let targets = timelineCopyTargets()
-                    guard !targets.isEmpty else { return event }
-                    copyTimelineClips(targets)
-                    return nil
-                }
-                if event.keyCode == 9, clipboardModifiers == [.command], clipClipboard.hasClip {
-                    pasteTimelineClip(at: clipboardInsertionTime)
-                    return nil
-                }
-                if event.keyCode == 9, clipboardModifiers == [.command, .shift],
-                   clipClipboard.supportsAttributes(editorStore.selection) {
-                    pasteTimelineAttributes(editorStore.selection)
-                    return nil
-                }
+            if MotionElementEditor.shared.ownsAdjustmentKey(event, in: editorStore) { return event }
+            if event.keyCode == 53, timelineTool != .select, clipboardModifiers.isEmpty {
+                setTimelineTool(.select)
+                return nil
             }
-            let hasEditingModifier = !editingModifiers.isEmpty
-            let stepCount = event.modifierFlags.contains(.shift) ? 5 : 1
-
-            switch event.keyCode {
-            case 123 where !hasEditingModifier: // Left arrow
-                stepTimeline(byFrames: -stepCount)
+            guard let action = editorStore.shortcuts.action(for: event) else { return event }
+            if let step = action.frameStep {
+                stepTimeline(byFrames: step)
                 return nil
-            case 124 where !hasEditingModifier: // Right arrow
-                stepTimeline(byFrames: stepCount)
-                return nil
-            case 125, 126:
-                guard !hasEditingModifier, let map = timelineMap else { return event }
-                let time = EditorCutNavigation.target(map, from: playbackController.latestOutputTime, forward: event.keyCode == 125)
+            }
+            if action == .previousCut || action == .nextCut {
+                guard let map = timelineMap else { return event }
+                let time = EditorCutNavigation.target(map, from: playbackController.latestOutputTime, forward: action == .nextCut)
                 playbackController.endHoverPreview()
                 playbackController.seek(to: time, pausing: true)
                 timelineScrollView?.revealTimelinePlayhead(
                     mediaContentWidth: timelineContentWidth, outputTime: time, duration: map.outputDuration)
                 return nil
-            case 12 where !hasEditingModifier && !event.isARepeat: // Q
-                rippleDeleteBeforePlayhead()
-                return nil
-            case 13 where !hasEditingModifier && !event.isARepeat: // W
-                rippleDeleteAfterPlayhead()
-                return nil
-            case 2 where !hasEditingModifier && !event.isARepeat: // D
-                return removeCurrentTimelineSelection() ? nil : event
-            case 46 where clipboardModifiers.isEmpty && !event.isARepeat: // M
-                toggleRecordingMarker(at: playbackTime)
-                return nil
-            case 1 where !hasEditingModifier && !event.isARepeat: // S
-                splitCurrentTimelineSelectionAtPlayhead()
-                return nil
-            case 51 where !event.isARepeat, // Delete
-                 117 where !event.isARepeat: // Forward delete
-                return removeCurrentTimelineSelection() ? nil : event
-            default:
-                return event
             }
+            guard !event.isARepeat else { return event }
+            switch action {
+            case .select: setTimelineTool(.select)
+            case .blade: setTimelineTool(.cut)
+            case .hand: setTimelineTool(timelineTool == .hand ? .select : .hand)
+            case .snap: isSnappingEnabled.toggle()
+            case .fit:
+                guard gestureOwnership.activeIntent == nil else { return event }
+                timelineZoomInputCoalescer.cancel()
+                zoomTimeline(to: 1, pointerViewportX: nil)
+            case .duplicate where canDuplicateTimelineClips: duplicateTimelineClips()
+            case .cut where canDuplicateTimelineClips: cutTimelineClips()
+            case .copy:
+                let targets = timelineCopyTargets()
+                guard !targets.isEmpty else { return event }
+                copyTimelineClips(targets)
+            case .paste where clipClipboard.hasClip: pasteTimelineClip(at: clipboardInsertionTime)
+            case .pasteAttributes: pasteTimelineAttributes(nil)
+            case .trimBefore: rippleDeleteBeforePlayhead()
+            case .trimAfter: rippleDeleteAfterPlayhead()
+            case .remove: return removeCurrentTimelineSelection() ? nil : event
+            case .marker: toggleRecordingMarker(at: playbackTime)
+            case .split: splitCurrentTimelineSelectionAtPlayhead()
+            default: return event
+            }
+            return nil
         }
     }
 
-    /// Both `D` and the physical delete keys remove the current precise
-    /// timeline selection. Keeping one router prevents one shortcut from
-    /// silently falling back to the primary video lane.
-    var canRemoveCurrentTimelineSelection: Bool {
-        selectedKeyboardClip != nil || selectedCameraSyncAnchorID != nil
-            || groupSelectionCount > 1
-            || EditorTimelineDeleteTarget(selection: editorStore.selection) != nil
+    /// Resolve the visible selection once for buttons, keyboard commands
+    /// and clipboard eligibility. A child never falls back to its parent.
+    private enum CommandTarget {
+        case marker(UUID)
+        case cameraSync(UUID)
+        case motionElements
+        case keyboard(KeyboardHintClip)
+        case group
+        case clip(EditorTimelineDeleteTarget)
     }
 
+    private var commandTarget: CommandTarget? {
+        if editorStore.timelineMarkerSelection != nil {
+            return selectedRecordingMarker.map { .marker($0.marker.id) }
+        }
+        if let selectedCameraSyncAnchorID { return .cameraSync(selectedCameraSyncAnchorID) }
+        if MotionElementEditor.shared.selectedTarget(in: editorStore) != nil { return .motionElements }
+        if case .keyboard = editorStore.selection { return selectedKeyboardClip.map(CommandTarget.keyboard) }
+        if groupSelectionCount > 1 { return .group }
+        return EditorTimelineDeleteTarget(selection: editorStore.selection).map(CommandTarget.clip)
+    }
+
+    var hasTimelineClipSelection: Bool {
+        switch commandTarget {
+        case .group, .clip: true
+        case nil, .marker, .cameraSync, .motionElements, .keyboard: false
+        }
+    }
+
+    var canRemoveCurrentTimelineSelection: Bool { commandTarget != nil }
+
     var currentTimelineDeleteHelp: String {
-        String(format: appLocalized("%@（D 或 Delete）"), appLocalized(currentTimelineDeleteAccessibilityLabel))
+        String(format: appLocalized("%@（%@ 或 Delete）"), appLocalized(currentTimelineDeleteAccessibilityLabel), editorStore.shortcuts[.remove].label)
     }
 
     private var selectedRegionIsSpotlight: Bool {
@@ -650,10 +663,17 @@ extension EditorTimelineView {
     }
 
     var currentTimelineDeleteAccessibilityLabel: String {
-        if case .keyboard = editorStore.selection { return "移除此处按键" }
-        if groupSelectionCount > 1 { return "删除所选" }
-        if selectedCameraSyncAnchorID != nil { return "删除选中的摄像头同步点" }
-        switch EditorTimelineDeleteTarget(selection: editorStore.selection) {
+        let clip: EditorTimelineDeleteTarget
+        switch commandTarget {
+        case nil: return "删除当前时间线选中项"
+        case .marker: return "删除录制标记"
+        case .cameraSync: return "删除选中的摄像头同步点"
+        case .motionElements: return "隐藏动效元素"
+        case .keyboard: return "移除此处按键"
+        case .group: return "删除所选"
+        case let .clip(target): clip = target
+        }
+        switch clip {
         case .primarySegment: return "删除选中的主片段"
         case .zoom: return "删除选中的缩放动画"
         case .screenMotion: return "删除选中的屏幕 3D"
@@ -665,35 +685,35 @@ extension EditorTimelineView {
         case .audioClip: return "删除选中的音频"
         case .subtitle: return "删除选中的字幕"
         case .videoClip: return "删除选中的视频"
-        case nil: return "删除当前时间线选中项"
         }
     }
 
     @discardableResult
     func removeCurrentTimelineSelection() -> Bool {
-        if case .keyboard = editorStore.selection {
-            guard let clip = selectedKeyboardClip, gestureOwnership.activeIntent == nil else { return false }
+        guard let target = commandTarget else { return false }
+        guard gestureOwnership.activeIntent == nil, rulerPress == nil,
+              cameraSyncAnchorDrag == nil, !marqueeModel.isActive else { return true }
+        switch target {
+        case let .marker(id):
+            removeRecordingMarker(id)
+        case let .cameraSync(id):
+            Task { @MainActor in
+                guard selectedCameraSyncAnchorID == id else { return }
+                removeCameraSyncAnchor(id: id)
+            }
+        case .motionElements:
+            MotionElementEditor.shared.hideSelected(in: editorStore)
+        case let .keyboard(clip):
             applyKeyboardAction(.remove, to: clip)
-            return true
-        }
-        if groupSelectionCount > 1 {
+        case .group:
             let items = multiSelection, primary = selectedPrimarySegmentIDs
             Task { @MainActor in
                 guard items == multiSelection, primary == selectedPrimarySegmentIDs else { return }
                 removeGroupSelection()
             }
-            return true
+        case let .clip(clip):
+            Task { @MainActor in removeTimelineTarget(clip) }
         }
-        if let selectedCameraSyncAnchorID {
-            Task { @MainActor in
-                removeCameraSyncAnchor(id: selectedCameraSyncAnchorID)
-            }
-            return true
-        }
-        guard let target = EditorTimelineDeleteTarget(selection: editorStore.selection) else {
-            return false
-        }
-        Task { @MainActor in removeTimelineTarget(target) }
         return true
     }
 
@@ -753,30 +773,30 @@ extension EditorTimelineView {
     }
 
     var currentTimelineSplitHelp: String {
-        if case .keyboard = editorStore.selection { return "在播放头处分割按键提示（S）" }
+        if case .keyboard = editorStore.selection { return "在播放头处分割按键提示（%@）" }
         switch EditorTimelineSplitTarget(selection: editorStore.selection) {
         case .zoom:
-            return "在播放头处分割选中的缩放动画（S）"
+            return "在播放头处分割选中的缩放动画（%@）"
         case .screenMotion:
-            return "在播放头处分割选中的屏幕 3D（S）"
+            return "在播放头处分割选中的屏幕 3D（%@）"
         case .cameraMotion:
-            return "在播放头处分割选中的摄像运动（S）"
+            return "在播放头处分割选中的摄像运动（%@）"
         case .screenEffect:
-            return "在播放头处分割选中的画面效果（S）"
+            return "在播放头处分割选中的画面效果（%@）"
         case .mosaic:
-            return selectedRegionIsSpotlight ? "在播放头处分割选中的突出（S）" : "在播放头处分割选中的柔化（S）"
+            return selectedRegionIsSpotlight ? "在播放头处分割选中的突出（%@）" : "在播放头处分割选中的柔化（%@）"
         case .sticker:
-            return "在播放头处分割选中的贴图（S）"
+            return "在播放头处分割选中的贴图（%@）"
         case .animation:
-            return "在播放头处分割选中的动效（S）"
+            return "在播放头处分割选中的动效（%@）"
         case .audioClip:
-            return "在播放头处分割选中的音频（S）"
+            return "在播放头处分割选中的音频（%@）"
         case .subtitle:
-            return "在播放头处分割选中的字幕（S）"
+            return "在播放头处分割选中的字幕（%@）"
         case .videoClip:
-            return "在播放头处分割选中的视频（S）"
+            return "在播放头处分割选中的视频（%@）"
         case nil:
-            return "在播放头处分割主片段（S）；按住 ⌥ 点击片段可直接切开"
+            return "在播放头处分割主片段（%@）；按住 ⌥ 点击片段可直接切开"
         }
     }
 
@@ -926,7 +946,7 @@ extension EditorTimelineView {
             return
         }
         do {
-            try editorStore.replaceTimeline(with: timeline, actionName: keepsEnd ? "Q 删除播放头之前" : "W 删除播放头之后")
+            try editorStore.replaceTimeline(with: timeline, actionName: keepsEnd ? "删除播放头之前" : "删除播放头之后")
         } catch {
             onError(error.localizedDescription)
         }
@@ -964,7 +984,7 @@ extension EditorTimelineView {
         do {
             try editorStore.replaceZoom(
                 resized,
-                actionName: edge == .left ? "Q 修剪缩放开始" : "W 修剪缩放结束"
+                actionName: edge == .left ? "修剪缩放开头" : "修剪缩放结尾"
             )
             seekTimeline(to: edge == .left ? resized.startTime : resized.endTime)
         } catch {
@@ -1003,24 +1023,7 @@ extension EditorTimelineView {
         case let .videoClip(id):
             trimPostProductionClip(.videoClip(id), keepsEnd: true, at: editTime)
         case nil:
-            guard let segment = timelineMap?.segment(atOutputTime: editTime),
-                  editTime > segment.outputStart + timelineFrameDuration / 2,
-                  segment.outputEnd - editTime >= minimumPrimarySegmentDuration else { return }
-            do {
-                try editorStore.trimPrimarySegment(
-                    id: segment.id,
-                    edge: .left,
-                    toOutputTime: editTime,
-                    sourceDurations: sourceDurations,
-                    actionName: "Q 波纹删除"
-                )
-                primaryTrimDraft = nil
-                primaryRetimeDraft = nil
-                selectPrimarySegment(segment.id)
-                seekToEditPoint(segment.outputStart)
-            } catch {
-                onError(error.localizedDescription)
-            }
+            rippleTrimPrimarySegment(.left)
         }
     }
 
@@ -1055,24 +1058,7 @@ extension EditorTimelineView {
         case let .videoClip(id):
             trimPostProductionClip(.videoClip(id), keepsEnd: false, at: editTime)
         case nil:
-            guard let segment = timelineMap?.segment(atOutputTime: editTime),
-                  editTime - segment.outputStart >= minimumPrimarySegmentDuration,
-                  segment.outputEnd - editTime > timelineFrameDuration / 2 else { return }
-            do {
-                try editorStore.trimPrimarySegment(
-                    id: segment.id,
-                    edge: .right,
-                    toOutputTime: editTime,
-                    sourceDurations: sourceDurations,
-                    actionName: "W 波纹删除"
-                )
-                primaryTrimDraft = nil
-                primaryRetimeDraft = nil
-                selectPrimarySegment(segment.id)
-                seekTimeline(to: editTime)
-            } catch {
-                onError(error.localizedDescription)
-            }
+            rippleTrimPrimarySegment(.right)
         }
     }
 

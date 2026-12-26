@@ -413,8 +413,14 @@ struct PreparedVideoPlan: Sendable {
             // A following zoom can depend on pointer input since its entry.
             // Include the entire chain of short, still-settling aspect changes.
             var context = start
-            for zoom in scoped.timeline.zoomClips where zoom.origin == .automatic {
-                context = min(context, zoom.startTime - 1)
+            for zoom in scoped.timeline.zoomClips {
+                if zoom.origin == .automatic {
+                    context = min(context, zoom.startTime - 1)
+                } else if zoom.target == .recording, !project.additionalSources.isEmpty,
+                          zoom.endTime < range.start, zoom.effectEndTime >= range.start {
+                    // A long return can be interrupted by an earlier source cut.
+                    context = min(context, zoom.endTime - 1)
+                }
             }
             for motion in scoped.timeline.screenMotionClips where motion.origin == .automatic {
                 context = min(context, motion.timing.startTime - 1)
@@ -850,6 +856,24 @@ actor PreparedVideoCache {
         guard clonefile(url.path, copy.path, UInt32(CLONE_NOFOLLOW)) == 0 else { return }
         let movie = PreparedVideoFile(directory: directory, span: index.key.span, url: copy)
         _ = try storeMovie(movie, index: index)
+    }
+
+    /// Authorize a smaller, independently decodable section only while the
+    /// original request is current. A different plan may already own the cache.
+    func storePrefix(_ file: PreparedVideoFile, for prefix: PreparedVideoKey,
+                     replacing original: PreparedVideoKey) throws -> Bool {
+        guard wanted.contains(original.id), matched[original.id] == nil,
+              original.isCurrent, prefix.owner == original.owner, prefix.package == original.package,
+              prefix.span.firstFrame == original.span.firstFrame,
+              prefix.span.frameCount > 0, prefix.span.frameCount < original.span.frameCount
+        else { return false }
+        let added = wanted.insert(prefix.id).inserted
+        defer {
+            if added, matched[prefix.id] == nil { wanted.remove(prefix.id) }
+        }
+        guard try store(file, for: prefix) else { return false }
+        wanted.remove(original.id)
+        return true
     }
 
     func store(_ file: PreparedVideoFile, for key: PreparedVideoKey) throws -> Bool {

@@ -45,7 +45,7 @@ struct AgentTimelineWork: Equatable, Sendable {
     var phase: Phase
     var spans: [Span]
     var revision: UInt64 = 0
-    /// The affected objects, used only to find a common visible row.
+    /// One target per span in output order. Removed clips have no visible target.
     var targets: [EditorSelection] = []
 
     /// Committed positions use the new output clock. Keep the original
@@ -199,6 +199,7 @@ final class AgentTimelineActivity {
         for c in t.zoomClips where ids.contains(c.id) { add(.zoom(c.id), c.startTime, c.endTime) }
         for c in t.screenMotionClips where ids.contains(c.id) { add(.screenMotion(c.id), c.timing.startTime, c.timing.endTime) }
         for c in t.cameraMotionClips where ids.contains(c.id) { add(.cameraMotion(c.id), c.timing.startTime, c.timing.endTime) }
+        for c in t.screenEffectClips where ids.contains(c.id) { add(.screenEffect(c.id), c.timing.startTime, c.timing.endTime) }
         for c in t.mosaicClips where ids.contains(c.id) { add(.mosaic(c.id), c.timing.startTime, c.timing.endTime) }
         for c in t.videoClips where ids.contains(c.id) { add(.videoClip(c.id), c.timing.startTime, c.timing.endTime) }
         for c in t.stickerClips where ids.contains(c.id) { add(.sticker(c.id), c.timing.startTime, c.timing.endTime) }
@@ -230,12 +231,15 @@ final class AgentTimelineActivity {
         }
         guard spans.count == ids.count, duration.isFinite, duration > 0,
               spans.allSatisfy({ $0.start >= 0 && $0.end >= $0.start && $0.end <= duration + 0.001 }) else { return }
-        active[index].targets = targets
+        // Traversal is by kind, not by time. Keep each ID attached to its
+        // interval when interleaving tracks or repeated asset placements.
+        let order = spans.indices.sorted { spans[$0].start < spans[$1].start }
+        let ordered = order.map { spans[$0] }
+        active[index].targets = targets.isEmpty ? [] : order.map { targets[$0] }
         if reading {
-            resolve(spans, call: call)
+            resolve(ordered, call: call)
         } else {
-            active[index].commit = .init(revision: store.timelineRevision, duration: duration,
-                                         spans: spans.sorted { $0.start < $1.start })
+            active[index].commit = .init(revision: store.timelineRevision, duration: duration, spans: ordered)
         }
     }
 

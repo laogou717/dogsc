@@ -49,7 +49,8 @@ extension EditorTimelineView {
             width: 8192, outputStart: 0, outputDuration: timelineDuration, sourceSegments: segments
         ).request : nil
         return TimelineScaleScene(
-            layout: layout, segments: segments, markers: recordingMarkers.map(\.outputTime),
+            layout: layout, segments: segments, markers: recordingMarkers, selectedMarkerID: editorStore.timelineMarkerSelection,
+            scaleHeight: timelineScaleHeight,
             active: multiSelection.union([editorStore.selection].compactMap { $0 }),
             primarySelection: editorStore.scenePresetPreviewSegmentIDs ?? selectedPrimarySegmentIDs,
             bands: rulerSelection(), zoom: timelineZoomSegments, profiles: derivedPresentationCache.zoomProfiles,
@@ -71,7 +72,9 @@ extension EditorTimelineView {
 struct TimelineScaleScene {
     var layout: AgentTimelineLayout
     var segments: [ResolvedRecordingSegment]
-    var markers: [TimeInterval]
+    var markers: [EditorRecordingMarker]
+    var selectedMarkerID: String? = nil
+    let scaleHeight: CGFloat
     let active: Set<EditorSelection>
     let primarySelection: Set<UUID>
     let bands: [TimelineSelectionBand]

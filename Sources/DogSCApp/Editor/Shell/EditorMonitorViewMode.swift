@@ -66,7 +66,7 @@ extension EditorView {
             viewButton(expanded ? .narrowMonitor : .wideMonitor,
                        label: expanded ? "恢复两侧面板" : "收起两侧面板",
                        identifier: "editor.monitor.wide", active: expanded, action: toggleWideMonitor)
-            viewButton(.expand, label: "专注预览（⇧⌘F）", identifier: "editor.monitor.focus", action: toggleFocusedMonitor)
+            viewButton(.expand, label: String(format: appLocalized("专注预览（%@）"), editorStore.shortcuts[.focus].label), identifier: "editor.monitor.focus", action: toggleFocusedMonitor)
         }
     }
 
@@ -90,7 +90,7 @@ extension EditorView {
     }
 
     func handleMonitorKey(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.control, .command, .shift, .option])
+        let command = editorStore.shortcuts.action(for: event)
         let mode = editorStore.monitorMode
         if event.keyCode == 53, mode.hidesSides, !isCropping, !assetMonitor.isPreviewing,
            !showsQuickPrompt && !showsScenePresetPopover && !isEditingTitle,
@@ -104,18 +104,19 @@ extension EditorView {
         }
         guard !isCropping, !assetMonitor.isPreviewing,
               (event.window?.firstResponder as? NSTextView)?.isEditable != true else { return false }
-        if event.charactersIgnoringModifiers?.lowercased() == "f", modifiers == [.command, .shift] {
+        if command == .focus {
             if !event.isARepeat { toggleFocusedMonitor() }
             return true
         }
-        if mode.focused, modifiers.isEmpty || modifiers == [.shift] {
-            switch event.keyCode {
-            case 123: stepTransport(byFrames: modifiers.isEmpty ? -1 : -5)
-            case 124: stepTransport(byFrames: modifiers.isEmpty ? 1 : 5)
-            case 125, 126: stepToCut(forward: event.keyCode == 125)
-            default: return false
+        if mode.focused {
+            if let step = command?.frameStep {
+                stepTransport(byFrames: step)
+                return true
             }
-            return true
+            if command == .previousCut || command == .nextCut {
+                stepToCut(forward: command == .nextCut)
+                return true
+            }
         }
         return false
     }

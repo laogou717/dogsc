@@ -261,6 +261,7 @@ extension EditorView {
         spaceKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.window?.identifier?.rawValue
                     == "cn.laogou.dogsc.editor-window", NSApp.modalWindow == nil,
+                  !(event.window?.firstResponder is EditorShortcutCaptureView),
                   !event.targetsPresentedContent, !FirstUseTourController.ownsNavigation(event) else { return event }
             if playbackController.voiceover.isActive,
                event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
@@ -295,28 +296,20 @@ extension EditorView {
                 editorStore.cropSession.nudge(event.keyCode, large: event.modifierFlags.contains(.shift), in: editorStore)
                 return nil
             }
-            if event.keyCode == 7, // X
-               exportModifiers == [.option],
-               !event.isARepeat {
-                guard event.window?.identifier?.rawValue
-                        == "cn.laogou.dogsc.editor-window" else { return event }
-                if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSTextView,
-                   textView.isEditable {
-                    return event
-                }
-                presentSelectedPrimaryRangeExport()
-                return nil
-            }
-            guard event.keyCode == 49, !event.isARepeat else { return event }
-            if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSTextView,
-               textView.isEditable {
+            guard !event.isARepeat, (event.window?.firstResponder as? NSTextView)?.isEditable != true else {
                 return event
             }
             if isCropping {
-                guard exportModifiers.isEmpty else { return event }
+                guard event.keyCode == 49, exportModifiers.isEmpty else { return event }
                 editorStore.cropSession.togglePreview()
                 return nil
             }
+            let command = editorStore.shortcuts.action(for: event)
+            if command == .exportSelection {
+                presentSelectedPrimaryRangeExport()
+                return nil
+            }
+            guard command == .play else { return event }
             // Previewing a bin file borrows the monitor, and with it Space:
             // the key must drive the picture the viewer is looking at.
             if EditorAssetMonitor.shared.isPreviewing {
@@ -373,6 +366,9 @@ extension EditorView {
     func synchronizePrimarySegmentSelection(with selection: EditorSelection?) {
         guard case let .primarySegment(id) = selection else {
             // ⇧/⌘-adding a clip keeps the primary segments already selected.
+            // A completed mixed box is authoritative even after the user
+            // releases the modifier or selects another member of the box.
+            if let selection, editorStore.timelineGroupDraft.contains(selection) { return }
             let modifiers = NSEvent.modifierFlags
             if selection != nil, modifiers.contains(.shift) || modifiers.contains(.command) { return }
             editorStore.selectedPrimarySegmentIDs.removeAll()

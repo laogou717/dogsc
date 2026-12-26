@@ -328,7 +328,7 @@ private struct RecorderMemoView: View {
         }
         .foregroundStyle(EditorTheme.primaryText)
         // Only the sheet fades. Fading the entire NSWindow would also wash out text.
-        .background(EditorTheme.panelRaised.opacity(store.opacity), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(EditorTheme.toolSurface.opacity(store.opacity), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(alignment: .bottomTrailing) {
             // An invisible corner still resizes; nothing is drawn for it.

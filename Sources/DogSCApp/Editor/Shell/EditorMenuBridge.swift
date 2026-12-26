@@ -55,7 +55,7 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
     /// ⌘K: the one-line AI prompt over the canvas.
     let showAssistantRequest = PassthroughSubject<Void, Never>()
     let recentProjectsRequest = PassthroughSubject<Void, Never>()
-    let returnToRecorderRequest = PassthroughSubject<Void, Never>()
+    let toggleRecorderRequest = PassthroughSubject<Void, Never>()
     let quickPromptRequest = PassthroughSubject<Void, Never>()
     /// AppKit cannot close the editor window while a SwiftUI sheet is still
     /// attached. Route Quit through the live editor once so it can dismiss
@@ -77,8 +77,17 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
         setEditorMenuItemsVisible(false)
     }
 
+    func hasVisibleFileMenu(in menu: NSMenu) -> Bool {
+        guard let file = menu.items.first(where: { $0.identifier == fileMenuIdentifier }) else { return false }
+        return !file.isHidden && file.title == appLocalized("文件")
+            && file.submenu?.items.contains { $0.action == #selector(openProjectFromMenu(_:)) } == true
+    }
+
     func installMainMenuItems() {
-        guard let mainMenu = NSApplication.shared.mainMenu else { return }
+        guard let mainMenu = NSApplication.shared.mainMenu, mainMenu.numberOfItems > 0 else { return }
+        // A scene rebuild can reuse the File root for Help. Remove it before
+        // looking for our identifier so the command is restored in this pass.
+        removeUnavailableHelpMenu(from: mainMenu)
         if !mainMenu.items.contains(where: { $0.identifier == fileMenuIdentifier }) {
             let fileMenu = NSMenu(title: appLocalized("文件"))
             fileMenu.addItem(makeItem(
@@ -97,6 +106,7 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
             mainMenu.insertItem(root, at: 1)
         }
         if let root = mainMenu.items.first(where: { $0.identifier == fileMenuIdentifier }) {
+            root.isHidden = false
             root.title = appLocalized("文件")
             root.submenu?.title = root.title
             root.submenu?.items.first(where: {
@@ -119,7 +129,6 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
         }
         installEditItems(in: mainMenu)
         localizeStandardMenuItems(in: mainMenu)
-        removeUnavailableHelpMenu(from: mainMenu)
     }
 
     private func installFolderShortcuts(in fileMenu: NSMenu) {

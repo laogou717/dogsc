@@ -129,7 +129,7 @@ enum LegacyMotionDefaultsUpgrade {
 
 @MainActor
 final class AppModel: ObservableObject {
-    let purpose: AppModelPurpose
+    private(set) var purpose: AppModelPurpose
     @Published var phase: AppPhase = .setup
     @Published var recorderTransitionStage = RecorderTransitionStage.idle
     let workspace: ProjectWorkspace
@@ -207,7 +207,7 @@ final class AppModel: ObservableObject {
     // Keep its entrance until a close succeeds, including across save retries.
     enum EditorLanding { case home, recorder }
     var editorLanding: EditorLanding = .recorder
-    let playheadHistory = EditorPlayheadHistory()
+    let playheadHistory: EditorPlayheadHistory
     var deferredInputResume = false
     @Published var editorContextRevision: UInt64 = 0
     @Published var isMediaExchangeRunning = false
@@ -291,10 +291,11 @@ final class AppModel: ObservableObject {
     var stopRequestedDuringPauseTransition = false
     var pauseStartedAt: Date?
     var accumulatedPausedDuration: TimeInterval = 0
-    convenience init() {
+    convenience init(playheadHistory: EditorPlayheadHistory = EditorPlayheadHistory()) {
         self.init(
             workspace: ProjectWorkspace(),
-            captureSetup: CaptureSetupController()
+            captureSetup: CaptureSetupController(),
+            playheadHistory: playheadHistory
         )
         project = EditorStylePresetStore.newRecording(capture: configuration)
         applySavedSystemAudioPreference()
@@ -303,8 +304,10 @@ final class AppModel: ObservableObject {
     init(
         workspace: ProjectWorkspace,
         captureSetup: CaptureSetupController? = nil,
-        purpose: AppModelPurpose = .recording
+        purpose: AppModelPurpose = .recording,
+        playheadHistory: EditorPlayheadHistory = EditorPlayheadHistory()
     ) {
+        self.playheadHistory = playheadHistory
         self.purpose = purpose
         self.workspace = workspace
         self.captureSetup = captureSetup ?? CaptureSetupController()
@@ -376,6 +379,21 @@ final class AppModel: ObservableObject {
         }
         captureDeviceLifecycle.start()
         refreshRecentProjects()
+    }
+
+    /// Keep every editor binding (including a pending save/export) pointing
+    /// at this document. Only the idle recorder's role changes hands.
+    func detachRecorderForEditing() -> Bool {
+        guard purpose == .recording, phase == .editor, currentSession != nil,
+              recordingRuns.active == nil, !cameraStudioIsPresented else { return false }
+        suspendLiveInputIndicators()
+        captureSetup.onSelectionPresentationStarted = nil
+        captureSetup.onSelectionPresentationEnded = nil
+        captureSetup.onFocusRestorationRequested = nil
+        captureSetup.onScreenDevicesRefresh = nil
+        captureSetup.onStartRequested = nil
+        purpose = .editing
+        return true
     }
 
     var cameraReadiness: RecorderCameraReadiness {

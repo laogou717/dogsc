@@ -1086,6 +1086,7 @@ private struct EditorAssetPreviewBarLeading: View {
 /// — the picture is a file being auditioned, not a cut being trimmed.
 private struct EditorAssetPreviewBarCenter: View {
     @ObservedObject var playback: EditorAssetPreviewPlayback
+    let playKey: String
 
     var body: some View {
         HStack(spacing: 6) {
@@ -1098,7 +1099,7 @@ private struct EditorAssetPreviewBarCenter: View {
             }
             .buttonStyle(EditorMonitorPlayButtonStyle())
             .disabled(playback.duration <= 0)
-            .help(appLocalized(playback.isPlaying ? "暂停（空格）" : "播放（空格）"))
+            .help(String(format: appLocalized(playback.isPlaying ? "暂停（%@）" : "播放（%@）"), playKey))
             .accessibilityLabel(appLocalized(playback.isPlaying ? "暂停" : "播放"))
             EditorAssetPreviewBarButton(title: "出点", help: "设为出点（O）") { playback.markOutHere() }
         }
@@ -1110,6 +1111,7 @@ private struct EditorAssetPreviewBarCenter: View {
 struct EditorAssetPreviewControls: View {
     let previewing: EditorAssetMonitor.Previewing
     @ObservedObject var playback: EditorAssetPreviewPlayback
+    let playKey: String
     let width: CGFloat
     let stacked: Bool
     let onReturn: () -> Void
@@ -1125,7 +1127,7 @@ struct EditorAssetPreviewControls: View {
                             name.frame(maxWidth: max(100, width / 2 - 270))
                         }
                     }
-                    EditorAssetPreviewBarCenter(playback: playback)
+                    EditorAssetPreviewBarCenter(playback: playback, playKey: playKey)
                     HStack(spacing: 6) {
                         repeatButton
                         if !stacked { actions }

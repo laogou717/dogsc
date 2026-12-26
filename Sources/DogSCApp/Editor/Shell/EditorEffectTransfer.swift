@@ -33,7 +33,8 @@ private enum EditorClipPayload: Codable {
 
     func supportsAttributes(_ selection: EditorSelection?) -> Bool {
         switch (self, selection) {
-        case (.zoom, .zoom), (.screen, .screenMotion), (.camera, .cameraMotion),
+        case let (.primary(segments, _), .primarySegment): segments.count == 1
+        case (.subtitle, .subtitle), (.video, .videoClip), (.zoom, .zoom), (.screen, .screenMotion), (.camera, .cameraMotion),
              (.screenEffect, .screenEffect), (.mosaic, .mosaic), (.sticker, .sticker), (.animation, .animation), (.audio, .audioClip): true
         default: false
         }
@@ -57,6 +58,10 @@ private struct EditorCopiedSelection: Codable {
     let items: [Item]
     let projectURL: URL?
     let sessionID: EditorSessionID?
+    // Full-clip paste keeps inheritance. Attribute paste needs the resolved
+    // appearance as it was at Copy, even for a cut with no local overrides.
+    var primaryAppearance: SegmentSceneStyle?
+    var subtitleAppearance: SubtitleStyle?
 
     var attributeSource: EditorClipPayload? {
         items.count == 1 ? items[0].payload : nil
@@ -101,11 +106,13 @@ final class EditorClipClipboard {
         copiedSelection()?.attributeSource?.supportsAttributes(selection) == true
     }
 
+    func attributeTargets(in selections: Set<EditorSelection>) -> Set<EditorSelection> {
+        guard let source = copiedSelection()?.attributeSource else { return [] }
+        return selections.filter { source.supportsAttributes($0) }
+    }
+
     static func isClip(_ selection: EditorSelection?) -> Bool {
-        switch selection {
-        case .primarySegment, .zoom, .screenMotion, .cameraMotion, .screenEffect, .mosaic, .sticker, .animation, .audioClip, .subtitle, .videoClip: true
-        default: false
-        }
+        EditorTimelineDeleteTarget(selection: selection) != nil
     }
 
     /// Build the selection in memory. Duplicating may share all the same
@@ -188,8 +195,14 @@ final class EditorClipClipboard {
         }
         // Never remove part of a stale selection on Cut.
         guard !items.isEmpty, count == selections.count else { throw EditorClipPasteError.changedSelection }
-        let snapshot = EditorCopiedSelection(items: items, projectURL: context.hostActions.projectPackageURL()?.standardizedFileURL,
+        var snapshot = EditorCopiedSelection(items: items, projectURL: context.hostActions.projectPackageURL()?.standardizedFileURL,
                                              sessionID: store.sessionID)
+        if count == 1, case let .primary(parts, _) = snapshot.attributeSource, let part = parts.first {
+            snapshot.primaryAppearance = part.sceneStyle ?? SegmentSceneStyle(project: store.project.sceneProject(for: part))
+        }
+        if case let .subtitle(cue) = snapshot.attributeSource {
+            snapshot.subtitleAppearance = cue.styleOverride ?? timeline.subtitleStyle
+        }
         // Primary-only groups are packed. For non-adjacent cuts the insertion
         // point is the end of the last original, not the end of the packed copy.
         let end = items.reduce(primaryEnd) { max($0, $1.start + $1.payload.duration) }
@@ -213,16 +226,83 @@ final class EditorClipClipboard {
     }
 
     func pasteAttributes(into store: EditorStore, selection: EditorSelection?) throws {
-        guard let selection, let source = copiedSelection()?.attributeSource, source.supportsAttributes(selection) else { return }
+        guard let selection else { return }
+        try pasteAttributes(into: store, selections: [selection])
+    }
+
+    /// Resolve targets once, apply only compatible attributes, then validate
+    /// and publish the entire change as a single undoable timeline command.
+    @discardableResult
+    func pasteAttributes(into store: EditorStore, selections: Set<EditorSelection>,
+                         projectURL: URL? = nil) throws -> Int {
+        guard let copied = copiedSelection(), let source = copied.attributeSource else { return 0 }
+        let targets = selections.filter { source.supportsAttributes($0) }
+        guard !targets.isEmpty else { return 0 }
         try store.commitInteraction()
         var timeline = store.project.timeline
+        if case let .primary(parts, overrides) = source, let original = parts.first {
+            var segments: [RecordingSegment]
+            switch timeline.sourceSequence {
+            case .edited(let parts): segments = parts
+            case .fullRecording:
+                let map = try TimelineMap(sourceSequence: .fullRecording, sourceDurations: store.recordingDurations())
+                segments = [.init(id: TimelineMap.fullRecordingSegmentID, sourceStart: 0, sourceDuration: map.outputDuration)]
+            }
+            let style = copied.primaryAppearance ?? original.sceneStyle
+            if let style, copied.sessionID != store.sessionID,
+               copied.projectURL == nil || copied.projectURL != projectURL?.standardizedFileURL {
+                switch style.canvas.backgroundSource {
+                case .projectImage, .projectVideo: throw EditorClipPasteError.differentProject
+                default: break
+                }
+            }
+            var updated = 0
+            for index in segments.indices where targets.contains(.primarySegment(segments[index].id)) {
+                let id = segments[index].id
+                segments[index].sceneStyle = style
+                if segments[index].media != nil {
+                    segments[index].media?.usesFrameStyle = original.media?.usesFrameStyle ?? true
+                }
+                // Only the mix is portable. A detached audio relationship,
+                // media identity, local crop and timing belong to the target.
+                var mix = overrides[original.id] ?? PrimarySegmentAudioOverrides()
+                mix.videoAudio = timeline.primarySegmentAudioOverrides[id]?.videoAudio
+                timeline.primarySegmentAudioOverrides[id] = mix.isEmpty ? nil : mix
+                updated += 1
+            }
+            guard updated == targets.count else { throw EditorClipPasteError.changedSelection }
+            timeline.sourceSequence = .edited(segments)
+        } else if case let .subtitle(cue) = source {
+            let style = copied.subtitleAppearance ?? cue.styleOverride ?? timeline.subtitleStyle
+            let indices = timeline.subtitleCues.indices.filter { targets.contains(.subtitle(timeline.subtitleCues[$0].id)) }
+            guard indices.count == targets.count else { throw EditorClipPasteError.changedSelection }
+            for index in indices {
+                timeline.subtitleCues[index].styleOverride = style == timeline.subtitleStyle ? nil : style
+            }
+        } else {
+            for target in targets {
+                try applyAttributes(source, to: target, in: &timeline)
+            }
+            try finishPlacement(in: &timeline, selections: Array(targets), includePredecessor: false,
+                                defaultTransition: store.project.motion.defaultZoomTransitionDuration)
+        }
+        try store.replaceTimeline(with: timeline, actionName: appLocalized("粘贴属性"))
+        return targets.count
+    }
+
+    private func applyAttributes(_ source: EditorClipPayload, to selection: EditorSelection,
+                                 in timeline: inout ProjectTimeline) throws {
         switch (source, selection) {
         case let (.zoom(source), .zoom(id)):
-            guard let index = timeline.zoomClips.firstIndex(where: { $0.id == id }) else { return }
+            guard let index = timeline.zoomClips.firstIndex(where: { $0.id == id }) else { throw EditorClipPasteError.changedSelection }
             let target = timeline.zoomClips[index]
             var copy = source
             copy.movementGroupID = nil
             copy.id = target.id
+            // The target layer belongs to this shot. Overlay video has no
+            // recorded pointer, so it always uses the authored focus.
+            copy.target = target.target
+            if target.target == .overlayVideo { copy.origin = .manual }
             copy.startTime = target.startTime
             copy.endTime = target.endTime
             copy.enterDuration = source.preferredEnterDuration ?? source.enterDuration
@@ -233,7 +313,7 @@ final class EditorClipClipboard {
             copy.exitProgressOffset = 0
             timeline.zoomClips[index] = copy
         case let (.screen(source), .screenMotion(id)):
-            guard let index = timeline.screenMotionClips.firstIndex(where: { $0.id == id }) else { return }
+            guard let index = timeline.screenMotionClips.firstIndex(where: { $0.id == id }) else { throw EditorClipPasteError.changedSelection }
             let target = timeline.screenMotionClips[index]
             var copy = source
             copy.id = target.id
@@ -241,7 +321,7 @@ final class EditorClipClipboard {
             preservePlacement(of: target.timing, in: &copy.timing)
             timeline.screenMotionClips[index] = copy
         case let (.camera(source), .cameraMotion(id)):
-            guard let index = timeline.cameraMotionClips.firstIndex(where: { $0.id == id }) else { return }
+            guard let index = timeline.cameraMotionClips.firstIndex(where: { $0.id == id }) else { throw EditorClipPasteError.changedSelection }
             let target = timeline.cameraMotionClips[index]
             var copy = source
             copy.id = target.id
@@ -249,16 +329,16 @@ final class EditorClipClipboard {
             preservePlacement(of: target.timing, in: &copy.timing)
             timeline.cameraMotionClips[index] = copy
         case let (.screenEffect(source), .screenEffect(id)):
-            guard let index = timeline.screenEffectClips.firstIndex(where: { $0.id == id }) else { return }
+            guard let index = timeline.screenEffectClips.firstIndex(where: { $0.id == id }) else { throw EditorClipPasteError.changedSelection }
             timeline.screenEffectClips[index].lens = source.lens
         case let (.mosaic(source), .mosaic(id)):
-            guard let index = timeline.mosaicClips.firstIndex(where: { $0.id == id }) else { return }
+            guard let index = timeline.mosaicClips.firstIndex(where: { $0.id == id }) else { throw EditorClipPasteError.changedSelection }
             var copy = source
             copy.id = id
             copy.timing = timeline.mosaicClips[index].timing
             timeline.mosaicClips[index] = copy
         case let (.sticker(source), .sticker(id)):
-            guard let index = timeline.stickerClips.firstIndex(where: { $0.id == id }) else { return }
+            guard let index = timeline.stickerClips.firstIndex(where: { $0.id == id }) else { throw EditorClipPasteError.changedSelection }
             let target = timeline.stickerClips[index]
             var copy = source
             copy.id = target.id
@@ -271,30 +351,36 @@ final class EditorClipClipboard {
             copy.layerIndex = target.layerIndex
             timeline.stickerClips[index] = copy
         case let (.animation(source), .animation(id)):
-            guard let index = timeline.animationClips.firstIndex(where: { $0.id == id }) else { return }
-            let target = timeline.animationClips[index]
-            var copy = source
-            copy.id = target.id
-            copy.timing = target.timing
-            copy.sourcePath = target.sourcePath
-            copy.layerIndex = target.layerIndex
-            copy.timeOffset = target.timeOffset
-            copy.playbackRate = target.playbackRate
-            copy.soundtrack = target.soundtrack
-            copy.mainTrackStyle = target.mainTrackStyle
-            timeline.animationClips[index] = copy
+            guard let index = timeline.animationClips.firstIndex(where: { $0.id == id }) else { throw EditorClipPasteError.changedSelection }
+            // Authored element edits and properties can contain the actual
+            // title or image. Transfer the placement, never the document.
+            timeline.animationClips[index].position = source.position
+            timeline.animationClips[index].width = source.width
+            timeline.animationClips[index].opacity = source.opacity
+        case let (.video(source), .videoClip(id)):
+            guard let index = timeline.videoClips.firstIndex(where: { $0.id == id }) else { throw EditorClipPasteError.changedSelection }
+            var video = timeline.videoClips[index]
+            video.position = source.position
+            video.width = source.width
+            video.opacity = source.opacity
+            video.maskShape = source.maskShape
+            video.maskCornerRadius = source.maskCornerRadius
+            video.contentScale = source.contentScale
+            video.contentPosition = source.contentPosition
+            video.cameraMode = source.cameraMode
+            video.volume = source.volume
+            timeline.videoClips[index] = video
         case let (.audio(source), .audioClip(id)):
-            guard let index = timeline.audioClips.firstIndex(where: { $0.id == id }) else { return }
-            timeline.audioClips[index].volume = source.volume
-            timeline.audioClips[index].fadeIn = source.fadeIn
-            timeline.audioClips[index].fadeOut = source.fadeOut
-            timeline.audioClips[index].kind = source.kind
-        default: return
+            guard let index = timeline.audioClips.firstIndex(where: { $0.id == id }) else { throw EditorClipPasteError.changedSelection }
+            var audio = timeline.audioClips[index]
+            audio.volume = source.volume
+            audio.fadeIn = min(source.fadeIn, audio.timing.duration)
+            audio.fadeOut = min(source.fadeOut, audio.timing.duration)
+            audio.isMuted = source.isMuted
+            audio.ducksUnderSpeech = source.ducksUnderSpeech
+            timeline.audioClips[index] = audio
+        default: throw EditorClipPasteError.changedSelection
         }
-        try finishPlacement(in: &timeline, selections: [selection], includePredecessor: false,
-                            defaultTransition: store.project.motion.defaultZoomTransitionDuration)
-        try store.replaceTimeline(with: timeline, actionName: appLocalized("粘贴属性"))
-        store.selection = selection
     }
 
     func pasteClip(into store: EditorStore, context: EditorSessionContext,
@@ -659,8 +745,9 @@ extension EditorTimelineView {
     }
 
     func timelineCopyTargets(clicked: EditorSelection? = nil) -> Set<EditorSelection> {
-        Self.timelineCopyTargets(focus: editorStore.selection, items: multiSelection,
-                                 primaryIDs: selectedPrimarySegmentIDs, clicked: clicked)
+        guard clicked != nil || hasTimelineClipSelection else { return [] }
+        return Self.timelineCopyTargets(focus: editorStore.selection, items: multiSelection,
+                                        primaryIDs: selectedPrimarySegmentIDs, clicked: clicked)
     }
 
     static func timelineCopyTargets(focus: EditorSelection?, items: Set<EditorSelection>,
@@ -677,13 +764,18 @@ extension EditorTimelineView {
     }
 
     func pasteTimelineAttributes(_ selection: EditorSelection?) {
-        do { try clipClipboard.pasteAttributes(into: editorStore, selection: selection) }
-        catch { onError(error.localizedDescription) }
+        do {
+            let targets = timelineCopyTargets(clicked: selection)
+            let count = try clipClipboard.pasteAttributes(into: editorStore, selections: targets,
+                                                         projectURL: context.hostActions.projectPackageURL())
+            let text = count > 0 ? String(format: appLocalized("已向 %d 个片段粘贴属性"), count)
+                                 : appLocalized("先复制一个片段，再选中同类片段粘贴属性")
+            attributeNotice = (UUID(), text)
+        } catch { onError(error.localizedDescription) }
     }
 
     var canDuplicateTimelineClips: Bool {
-        selectedCameraSyncAnchorID == nil && clipPasteTask == nil &&
-            (groupSelectionCount > 1 || EditorClipClipboard.isClip(editorStore.selection))
+        clipPasteTask == nil && hasTimelineClipSelection
     }
 
     func duplicateTimelineClips(clicked: EditorSelection? = nil) {
@@ -794,14 +886,17 @@ extension EditorTimelineView {
 
     @ViewBuilder func clipClipboardMenu(for selection: EditorSelection) -> some View {
         Button("复制片段") { copyTimelineClips(timelineCopyTargets(clicked: selection)) }
-            .keyboardShortcut("c", modifiers: .command)
+            .keyboardShortcut(editorStore.shortcuts[.copy].shortcut)
         Button(appLocalized("制作副本")) { duplicateTimelineClips(clicked: selection) }
-            .keyboardShortcut("d", modifiers: .command)
+            .keyboardShortcut(editorStore.shortcuts[.duplicate].shortcut)
         Button("粘贴片段") { pasteTimelineClip(at: clipboardContextTime ?? clipboardInsertionTime) }
-            .keyboardShortcut("v", modifiers: .command)
+            .keyboardShortcut(editorStore.shortcuts[.paste].shortcut)
             .disabled(!clipClipboard.hasClip)
-        Button("粘贴属性") { pasteTimelineAttributes(selection) }
-            .keyboardShortcut("v", modifiers: [.command, .shift])
-            .disabled(!clipClipboard.supportsAttributes(selection))
+        let destinations = clipClipboard.attributeTargets(in: timelineCopyTargets(clicked: selection))
+        let label = destinations.count > 1 ? String(format: appLocalized("粘贴属性到 %d 个片段"), destinations.count)
+                                          : appLocalized("粘贴属性")
+        Button(label) { pasteTimelineAttributes(selection) }
+            .keyboardShortcut(editorStore.shortcuts[.pasteAttributes].shortcut)
+            .disabled(destinations.isEmpty)
     }
 }

@@ -48,7 +48,14 @@ struct ExportRenderInputs {
                 try await writer.run()
             }
             try Task.checkCancellation()
-            return PreparedVideoFile(directory: directory, span: span, url: url)
+            let written: PreparedVideoSpan
+            if let count = writer.checkpointFrames {
+                written = try .covering(first: span.firstFrame, count: count, end: span.range.end,
+                                        rate: request.project.exportSettings.frameRate)
+            } else {
+                written = span
+            }
+            return PreparedVideoFile(directory: directory, span: written, url: url)
         } catch {
             try? FileManager.default.removeItem(at: url)
             throw error
@@ -347,6 +354,8 @@ struct ExportRenderInputs {
             let saved = frames
             let started = ContinuousClock.now
             let file: PreparedVideoFile
+            pacer?.beginPart()
+            defer { pacer?.endPart() }
             do {
                 file = try await inputs.renderPart(part.span, directory: cache.workspace(), cursors: cursors,
                                                    idle: true, pacer: pacer, progress: { fraction in
@@ -359,6 +368,9 @@ struct ExportRenderInputs {
                     let rendered = first..<(first + min(count, part.span.frameCount))
                     Task { @MainActor in onRendering(saved, rendered) }
                 })
+            } catch is CancellationError where pacer?.checkpointRequested == true && !Task.isCancelled {
+                // No frames submitted before losing the playback lease.
+                throw ExportPreparationPacer.Yielded()
             } catch {
                 // Preserve throughput on uninterrupted runs. If a long section
                 // was abandoned, shorten only that interval on the next idle pass.
@@ -367,10 +379,19 @@ struct ExportRenderInputs {
                 }
                 throw error
             }
-            guard try await cache.store(file, for: key) else { break }
+            if file.span != part.span {
+                // The shorter movie must never be stored under the original full-length key.
+                guard let prefix = PreparedVideoPlan(request: request, dimensions: inputs.canvasSize,
+                    cursors: cursors.mapValues(\.metrics), exactSpans: [file.span],
+                    fingerprintOrigin: plan.namespace.origin)?.parts.first?.key,
+                    try await cache.storePrefix(file, for: prefix, replacing: key) else { break }
+            } else {
+                guard try await cache.store(file, for: key) else { break }
+            }
             ready[part.span.firstFrame] = file
             frames += file.span.frameCount
             await onCoverage?(cache.coverage(total: plan.frameCount))
+            if pacer?.checkpointRequested == true { throw ExportPreparationPacer.Yielded() }
         }
         if !reviewing, frames == plan.frameCount, let movieKey {
             do {

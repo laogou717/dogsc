@@ -78,6 +78,7 @@ enum RecorderPanelPolicy {
 @MainActor
 final class RecorderPanelController: NSObject, NSWindowDelegate {
     private let model: AppModel
+    private let activateApplication: @MainActor () -> Void
     private let panel: RecorderPanel
     private let hostingView: RecorderHostingView<RecorderMainWindowRoot>
     private var hasPositionedPanel = false
@@ -94,8 +95,11 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         category: "recorder-panel"
     )
 
-    init(model: AppModel) {
+    init(model: AppModel, activateApplication: @escaping @MainActor () -> Void = {
+        NSApp.activate(ignoringOtherApps: true)
+    }) {
         self.model = model
+        self.activateApplication = activateApplication
         currentPhase = model.phase
         let initialSize = RecorderPanelPolicy.contentSize(
             for: model.phase)
@@ -114,6 +118,7 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         contentPresentationRevision &+= 1
         hostingView.rootView = makeRoot(for: model.phase)
         configurePanel()
+        panel.onUserInteraction = { [weak self] in self?.focusSetupForInteraction() }
         panel.onTransportKey = { [weak self] keyCode in
             self?.transportKey(keyCode) ?? false
         }
@@ -125,10 +130,25 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         currentPhase == .setup && selectionIsActive && selectionSource != .device
     }
 
+    private func focusSetupForInteraction() {
+        guard currentPhase == .setup, model.phase == .setup, !selectionIsActive,
+              !model.captureSetup.isPresentingSelection, !model.cameraStudioIsPresented,
+              !model.showsRequiredPermissionGate, !AppDialogPresenter.isPresenting,
+              panel.isVisible, !panel.ignoresMouseEvents, panel.attachedSheet == nil,
+              NSApp.modalWindow == nil else { return }
+        // A nonactivating panel can hold key focus while another process
+        // still owns the menu bar. Test the foreground application separately.
+        if !NSRunningApplication.current.isActive { activateApplication() }
+        if !panel.isKeyWindow { panel.makeKey() }
+    }
+
     private func transportKey(_ keyCode: UInt16) -> Bool {
         guard !selectionIsActive, model.phase == currentPhase, !model.cameraStudioIsPresented,
               model.errorMessage == nil, !AppDialogPresenter.isPresenting,
               RecorderPopoverPresenter.shared.identifier == nil else { return false }
+        if currentPhase == .setup, keyCode == 53 {
+            return WindowCoordinator.hideRecorderBesideEditor()
+        }
         switch RecorderTransportKey(phase: currentPhase, stage: model.recorderTransitionStage, keyCode: keyCode) {
         case .begin:
             let savedMode = UserDefaults.standard.string(forKey: RecorderSourceMode.preferenceKey) ?? ""
@@ -251,7 +271,7 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             transition.show(panel, animated: true)
         }
         if phase == .setup, shouldActivateSetup {
-            NSApplication.shared.activate(ignoringOtherApps: true)
+            activateApplication()
             panel.makeKeyAndOrderFront(nil)
         }
     }
@@ -292,7 +312,7 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
     func bringToFront() {
         guard currentPhase != .editor, !hidesSetupForSelection else { return }
         transition.show(panel, animated: !panel.isVisible)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        activateApplication()
         panel.makeKeyAndOrderFront(nil)
     }
 
@@ -386,7 +406,16 @@ enum RecorderTransportKey {
 }
 
 final class RecorderPanel: NSPanel {
+    var onUserInteraction: (() -> Void)?
     var onTransportKey: ((UInt16) -> Bool)?
+    weak var editorShortcut: RecorderEditorShortcut.Anchor?
+
+    // Keep the same nonactivating panel during capture. In setup, activate
+    // before AppKit hands the original press to a control or WindowDragGesture.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, event.window === self { onUserInteraction?() }
+        super.sendEvent(event)
+    }
 
     /// Only unhandled keys from this window are transport commands. Never
     /// observe a bare Return or Space in the app the user is recording.

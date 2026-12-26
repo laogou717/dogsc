@@ -45,7 +45,7 @@ final class TimelineReorderProjection: NSObject {
         scene.camera = cache.cameraMotionClips(clips: timeline.cameraMotionClips, duration: duration)
         if !scene.markers.isEmpty,
            let map = try? TimelineMap(sourceSequence: timeline.sourceSequence, sourceDurations: durations) {
-            scene.markers = cache.recordingMarkers(store.project.recordingMarkers, map: map).map(\.outputTime)
+            scene.markers = cache.recordingMarkers(store.project.recordingMarkers, map: map)
         }
 
         // Overlapping audio or captions can temporarily require an extra row.

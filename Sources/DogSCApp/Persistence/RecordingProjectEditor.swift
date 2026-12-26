@@ -17,7 +17,15 @@ final class RecordingProjectEditor {
         return model
     }
 
-    func openProject(at url: URL) {
+    /// The editor was opened first. Retain it in place instead of saving
+    /// and loading a second instance of the same package.
+    func adopt(_ editor: AppModel) -> Bool {
+        guard model == nil, !isCrossingSaveBarrier, editor.detachRecorderForEditing() else { return false }
+        observe(editor)
+        return true
+    }
+
+    func openProject(at url: URL, playheadHistory: EditorPlayheadHistory) {
         guard !isCrossingSaveBarrier else { return }
         if let model {
             guard model.phase == .editor,
@@ -30,7 +38,12 @@ final class RecordingProjectEditor {
             return
         }
 
-        let editor = AppModel(workspace: ProjectWorkspace(), purpose: .editing)
+        let editor = AppModel(workspace: ProjectWorkspace(), purpose: .editing, playheadHistory: playheadHistory)
+        observe(editor)
+        editor.requestOpenProject(at: url)
+    }
+
+    private func observe(_ editor: AppModel) {
         model = editor
         phaseObservation = editor.$phase
             .dropFirst()
@@ -43,7 +56,6 @@ final class RecordingProjectEditor {
                 }
                 self.onPresentationChange?()
             }
-        editor.requestOpenProject(at: url)
     }
 
     /// Explicitly editing the newly completed take replaces the old editor

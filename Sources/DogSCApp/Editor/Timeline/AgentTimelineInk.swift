@@ -15,6 +15,7 @@ final class AgentTimelineInk {
     private let sheen = CAGradientLayer()
     private let sheenMask = CAShapeLayer()
     private let reveal = CALayer()
+    private let beyondDrag = CALayer()
     private let hand = AgentTimelinePointer()
     private var visible = false
     private var resumeUntil: TimeInterval = 0
@@ -30,7 +31,9 @@ final class AgentTimelineInk {
         sheen.endPoint = CGPoint(x: 1, y: 0.5)
         sheen.opacity = 0
         reveal.backgroundColor = NSColor.black.cgColor
-        reveal.anchorPoint = CGPoint(x: 0, y: 0)
+        reveal.anchorPoint = .zero
+        beyondDrag.backgroundColor = NSColor.black.cgColor
+        reveal.addSublayer(beyondDrag)
         for line in [marks, left, right] {
             line.fillColor = nil
             line.lineCap = .round
@@ -88,16 +91,17 @@ final class AgentTimelineInk {
             root.opacity = 1
             if animate && !resume { root.tween("opacity", from: opacity, to: 1, duration: 0.15) }
         }
-        let timing = hand.place(cue, projection: projection, bounds: bounds, scale: scale,
+        let startTime = CACurrentMediaTime()
+        let timing = hand.place(cue, projection: projection, bounds: bounds, scale: scale, startTime: startTime,
                                 continuing: visible || resume, animate: animate)
         visible = true
         stopBand()
         band.isHidden = projection.rects.isEmpty
-        guard let first = projection.rects.first, let last = projection.rects.last else { return }
+        guard !projection.rects.isEmpty else { return }
         let kind = cue.kind
-        let height = first.height
         let accent = SkyInk.action
-        band.frame = CGRect(x: 0, y: first.minY, width: bounds.width, height: height)
+        let extent = projection.rects.reduce(CGRect.null) { $0.union($1) }
+        band.frame = CGRect(x: 0, y: extent.minY, width: bounds.width, height: extent.height)
         for shape in [fill, marks, left, right] {
             shape.frame = band.bounds
             shape.contentsScale = scale
@@ -108,6 +112,8 @@ final class AgentTimelineInk {
         var lastChevron: CGFloat = -.infinity
         for rect in projection.rects {
             let x = rect.midX
+            let height = rect.height
+            let top = rect.minY - extent.minY
             if join {
                 stroke.move(to: .init(x: x, y: 1))
                 stroke.addLine(to: .init(x: x, y: height - 1))
@@ -123,12 +129,16 @@ final class AgentTimelineInk {
                 }
                 continue
             }
-            let w = max(rect.width, kind == .inspect ? 9 : 2)
-            let frame = CGRect(x: x - w / 2, y: 0, width: w, height: height)
-            let corner = min(5, height / 2, w / 2)
+            let w = rect.width == 0 ? (kind == .inspect ? CGFloat(9) : 2) : rect.width
+            let frame = CGRect(x: x - w / 2, y: top, width: w, height: height)
+            let corner = min(EditorTimelineClipGeometry.corner, height / 2, w / 2)
             tint.addRoundedRect(in: frame, cornerWidth: corner, cornerHeight: corner)
             if kind.isSelection {
-                stroke.addRoundedRect(in: frame, cornerWidth: corner, cornerHeight: corner)
+                // Draw inside the face. Even at a seam, the dotted line
+                // cannot bleed into the neighbouring clip's thumbnail.
+                let outline = frame.insetBy(dx: min(0.7, w / 3), dy: 0.7)
+                let radius = max(0, corner - 0.7)
+                stroke.addRoundedRect(in: outline, cornerWidth: radius, cornerHeight: radius)
             } else if kind == .inspect {
                 stroke.move(to: .init(x: x, y: 1))
                 stroke.addLine(to: .init(x: x, y: height - 1))
@@ -137,12 +147,12 @@ final class AgentTimelineInk {
                     stroke.addLine(to: .init(x: x + 3, y: y))
                 }
             } else {
-                stroke.move(to: .init(x: frame.minX + 0.6, y: height - 1))
-                stroke.addLine(to: .init(x: frame.maxX - 0.6, y: height - 1))
+                stroke.move(to: .init(x: frame.minX + min(0.7, w / 2), y: frame.maxY - 1))
+                stroke.addLine(to: .init(x: frame.maxX - min(0.7, w / 2), y: frame.maxY - 1))
             }
         }
         fill.path = tint
-        fill.fillColor = accent.withAlphaComponent(kind == .prepare ? 0.075 : (kind.isSelection ? 0.19 : 0.13)).cgColor
+        fill.fillColor = accent.withAlphaComponent(kind.isSelection ? 0.038 : 0.07).cgColor
         marks.path = stroke
         marks.lineWidth = kind.isCaption ? 2 : 1.4
         marks.strokeColor = accent.withAlphaComponent(kind == .prepare ? 0.45 : 0.96).cgColor
@@ -160,16 +170,20 @@ final class AgentTimelineInk {
             for (part, offset) in [(left, -8), (right, 8)] {
                 part.tween("transform.translation.x", from: offset, to: 0, duration: 0.32, delay: timing.arrival)
             }
-        } else if let start = projection.dragFrom, projection.rects.count == 1 {
-            reveal.frame = band.bounds.insetBy(dx: -2, dy: -2)
+        } else if let start = projection.dragFrom {
+            // The moving edge follows the tip, including when the range
+            // spans several faces. Other ranges remain independently visible.
+            let end = projection.tip.x
+            reveal.frame = CGRect(x: 0, y: 0, width: end, height: band.bounds.height)
+            beyondDrag.frame = CGRect(x: end + 1, y: 0, width: max(0, bounds.width - end - 1), height: band.bounds.height)
             band.mask = reveal
-            reveal.tween("bounds.size.width", from: start + 4, to: projection.tip.x + 4,
-                         duration: timing.drag, delay: timing.dragStart, curve: AgentPointerMotion.point)
+            reveal.tween("bounds.size.width", from: start, to: end,
+                         duration: timing.drag, delay: timing.dragStart, curve: AgentPointerMotion.point, startTime: startTime)
         } else if kind == .listen || kind.isCaption || kind.isClip || kind == .prepare {
             // One soft pass inside the actual ranges. No looping playhead
             // or inferred percentage during an open-ended recognition job.
-            let minX = max(first.minX - 1, 0)
-            sheen.frame = CGRect(x: minX, y: 0, width: max(4, last.maxX - minX + 1), height: height)
+            let minX = max(extent.minX - 1, 0)
+            sheen.frame = CGRect(x: minX, y: 0, width: max(4, extent.maxX - minX + 1), height: extent.height)
             sheen.colors = [accent.withAlphaComponent(0).cgColor, accent.withAlphaComponent(0.30).cgColor,
                             accent.withAlphaComponent(0).cgColor]
             sheenMask.frame = band.bounds.offsetBy(dx: -minX, dy: 0)
@@ -189,28 +203,29 @@ extension CALayer {
     }
 
     fileprivate func tween(_ key: String, from: Any, to: Any, duration: Double, delay: Double = 0,
-                           curve: CAMediaTimingFunction? = nil) {
+                           curve: CAMediaTimingFunction? = nil, startTime: CFTimeInterval? = nil) {
         let animation = CABasicAnimation(keyPath: key)
         animation.fromValue = from
         animation.toValue = to
         animation.duration = duration
         animation.timingFunction = curve ?? CALayer.agentEase
-        if delay > 0 {
-            animation.beginTime = convertTime(CACurrentMediaTime(), from: nil) + delay
+        if delay > 0 || startTime != nil {
+            animation.beginTime = convertTime(startTime ?? CACurrentMediaTime(), from: nil) + delay
             animation.fillMode = .backwards
         }
         add(animation, forKey: key)
     }
 
     fileprivate func keys(_ key: String, values: [Any], times: [NSNumber], duration: Double, delay: Double = 0,
-                          curves: [CAMediaTimingFunction]? = nil) {
+                          curves: [CAMediaTimingFunction]? = nil, startTime: CFTimeInterval? = nil) {
         let animation = CAKeyframeAnimation(keyPath: key)
         animation.values = values
         animation.keyTimes = times
         animation.duration = duration
+        animation.timingFunction = CAMediaTimingFunction(name: .linear)
         animation.timingFunctions = curves ?? Array(repeating: CALayer.agentEase, count: times.count - 1)
-        if delay > 0 {
-            animation.beginTime = convertTime(CACurrentMediaTime(), from: nil) + delay
+        if delay > 0 || startTime != nil {
+            animation.beginTime = convertTime(startTime ?? CACurrentMediaTime(), from: nil) + delay
             animation.fillMode = .backwards
         }
         add(animation, forKey: key)
@@ -296,13 +311,13 @@ private final class AgentTimelinePointer {
     }
 
     func place(_ cue: AgentTimelineCue, projection: AgentTimelineLayout.Projection,
-               bounds: CGRect, scale: CGFloat, continuing: Bool, animate: Bool) -> Timing {
+               bounds: CGRect, scale: CGFloat, startTime: CFTimeInterval, continuing: Bool, animate: Bool) -> Timing {
         let previous = cursor.presentation()?.position ?? cursor.position
         let previousTag = tag.presentation()?.position ?? tag.position
         stop()
         var tip = projection.tip
         let up = tip.y + 36 > bounds.height
-        if cue.kind.isClip, up, let row = projection.rects.first, row.height > 4 {
+        if cue.kind.isClip, up, let row = projection.rects.first(where: { $0.contains(tip) }), row.height > 4 {
             tip.y = row.minY + 1
         }
         let edge = projection.edge
@@ -342,15 +357,11 @@ private final class AgentTimelinePointer {
         let sy: CGFloat = up ? -1 : 1
         arrow.setAffineTransform(CGAffineTransform(scaleX: sx, y: sy))
         press.isHidden = !pointer
-        let gap: CGFloat = pointer ? 11 : 6
-        // Give the badge its own path so a change of side near an edge
-        // cannot jump or carry it off-screen during a long drag.
+        // Keep the verb on the scale, clear of track text, even when
+        // the pointer is on a tightly packed row or near either edge.
         func badge(at point: CGPoint) -> CGPoint {
-            let side: CGFloat = point.x + width + 16 > bounds.width ? -1 : 1
-            let proposed = point.x + side * (gap + width / 2)
-            let x = min(max(proposed, width / 2 + 3), bounds.width - width / 2 - 3)
-            let y = min(max(point.y + (pointer ? 23 * sy : 0), 12), bounds.height - 12)
-            return CGPoint(x: x, y: y)
+            let x = min(max(point.x, width / 2 + 3), bounds.width - width / 2 - 3)
+            return CGPoint(x: x, y: 14)
         }
         tag.position = badge(at: tip)
         cursor.position = tip
@@ -400,7 +411,7 @@ private final class AgentTimelinePointer {
             var badges = points.map(badge)
             badges[0] = tagStart
             for (part, path) in [(cursor, points), (tag, badges)] {
-                part.keys("position", values: path.map { NSValue(point: $0) }, times: keys, duration: elapsed, curves: curves)
+                part.keys("position", values: path.map { NSValue(point: $0) }, times: keys, duration: elapsed, curves: curves, startTime: startTime)
             }
         } else if drag > 0 {
             let total = timing.dragStart + drag
@@ -408,22 +419,22 @@ private final class AgentTimelinePointer {
             let curves = [travel, CAMediaTimingFunction(name: .linear), AgentPointerMotion.point]
             for (part, origin, point) in [(cursor, start, contact), (tag, tagStart, badge(at: contact))] {
                 part.keys("position", values: [origin, point, point, part.position].map { NSValue(point: $0) },
-                          times: times, duration: total, curves: curves)
+                          times: times, duration: total, curves: curves, startTime: startTime)
             }
         } else {
-            cursor.tween("position", from: NSValue(point: start), to: NSValue(point: tip), duration: approach, curve: travel)
-            tag.tween("position", from: NSValue(point: tagStart), to: NSValue(point: tag.position), duration: approach, curve: travel)
+            cursor.tween("position", from: NSValue(point: start), to: NSValue(point: tip), duration: approach, curve: travel, startTime: startTime)
+            tag.tween("position", from: NSValue(point: tagStart), to: NSValue(point: tag.position), duration: approach, curve: travel, startTime: startTime)
         }
         // Reading is a hover. Only the selection and editing paths press down.
         guard !inspection else { return timing }
         ripple.position = contact
-        ripple.tween("transform.scale", from: 0.32, to: 1.28, duration: 0.38, delay: approach)
-        ripple.keys("opacity", values: [0, 0.80, 0], times: [0, 0.13, 1], duration: 0.38, delay: approach)
+        ripple.tween("transform.scale", from: 0.32, to: 1.28, duration: 0.38, delay: approach, startTime: startTime)
+        ripple.keys("opacity", values: [0, 0.80, 0], times: [0, 0.13, 1], duration: 0.38, delay: approach, startTime: startTime)
         let release = timing.dragStart + drag - approach + 0.06
         let duration = release + 0.14
         press.keys("transform.scale", values: [1, 0.812, 0.812, 1],
                    times: [0, NSNumber(value: 0.06 / duration), NSNumber(value: release / duration), 1],
-                   duration: duration, delay: approach - 0.06)
+                   duration: duration, delay: approach - 0.06, startTime: startTime)
         return timing
     }
 

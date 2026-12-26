@@ -45,6 +45,8 @@ struct HexColorDraft: Equatable {
 struct EditorHexColorInput: View {
     let title: String
     let value: HexColor
+    let mixedValues: Bool
+    let onCancelMixedEdit: (() -> Void)?
     let onEditingChanged: (Bool) -> Void
     let onPreview: (HexColor) -> Void
 
@@ -53,15 +55,22 @@ struct EditorHexColorInput: View {
     @State private var showsPicker = false
     @State private var interactionIsActive = false
     @FocusState private var textIsFocused: Bool
+    @State private var startedMixed = false
+    @State private var editedText = false
+    private var placeholder: Bool { mixedValues && !editedText }
 
     init(
         title: String,
         value: HexColor,
+        mixedValues: Bool = false,
+        onCancelMixedEdit: (() -> Void)? = nil,
         onEditingChanged: @escaping (Bool) -> Void = { _ in },
         onPreview: @escaping (HexColor) -> Void
     ) {
         self.title = title
         self.value = value
+        self.mixedValues = mixedValues
+        self.onCancelMixedEdit = onCancelMixedEdit
         self.onEditingChanged = onEditingChanged
         self.onPreview = onPreview
         _draft = State(initialValue: HexColorDraft(committed: value))
@@ -82,7 +91,10 @@ struct EditorHexColorInput: View {
                 HStack(spacing: 7) {
                     Button(action: presentColorPicker) {
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color(hex: draft.parsed ?? draft.committed))
+                            .fill(placeholder ? EditorTheme.chrome(0.1) : Color(hex: draft.parsed ?? draft.committed))
+                            .overlay {
+                                if placeholder { Text("—").font(.appUI(size: 10)).foregroundStyle(EditorTheme.secondaryText) }
+                            }
                             .frame(width: 16, height: 16)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -100,9 +112,9 @@ struct EditorHexColorInput: View {
                     }
 
                     TextField(
-                        "#RRGGBB",
+                        placeholder ? "—" : "#RRGGBB",
                         text: Binding(
-                            get: { draft.text },
+                            get: { placeholder ? "" : draft.text },
                             set: { updateTextDraft($0) }
                         )
                     )
@@ -114,14 +126,22 @@ struct EditorHexColorInput: View {
                     .onExitCommand {
                         pickerDraft = draft.committed
                         draft.cancel()
-                        onPreview(draft.committed)
+                        if startedMixed {
+                            editedText = false
+                            onCancelMixedEdit?()
+                        } else {
+                            onPreview(draft.committed)
+                        }
                         textIsFocused = false
                     }
                     .onChange(of: textIsFocused) { _, isFocused in
                         if isFocused {
+                            startedMixed = mixedValues
                             beginColorInteraction()
                         } else {
-                            finishTextEditing()
+                            if !startedMixed || editedText { finishTextEditing() }
+                            startedMixed = false
+                            editedText = false
                             endColorInteraction()
                         }
                     }
@@ -176,7 +196,7 @@ struct EditorHexColorInput: View {
     }
 
     private func submitTextDraft() {
-        guard let color = draft.parsed else { return }
+        guard !placeholder, let color = draft.parsed else { return }
         pickerDraft = color
         onPreview(color)
         draft.rebase(color)
@@ -194,6 +214,7 @@ struct EditorHexColorInput: View {
     }
 
     private func updateTextDraft(_ text: String) {
+        editedText = true
         draft.updateText(text)
         guard let color = draft.parsed else { return }
         beginColorInteraction()
@@ -232,6 +253,7 @@ struct EditorTransactionalColorInput: View {
     let actionName: String
     let onError: (String) -> Void
     var presentsPalette = false
+    var mixedValues = false
     @State private var ownedInteractionID: UUID?
 
     var body: some View {
@@ -246,6 +268,11 @@ struct EditorTransactionalColorInput: View {
                 EditorHexColorInput(
                     title: title,
                     value: value.wrappedValue,
+                    mixedValues: mixedValues,
+                    onCancelMixedEdit: {
+                        guard let ownedInteractionID, editorStore.interaction?.id == ownedInteractionID else { return }
+                        editorStore.cancelInteraction()
+                    },
                     onEditingChanged: updateInteraction
                 ) { color in
                     value.wrappedValue = color

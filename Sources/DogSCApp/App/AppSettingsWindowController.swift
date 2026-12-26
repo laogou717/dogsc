@@ -124,6 +124,7 @@ final class AppSettingsWindowController {
         let origin = source ?? NSApp.keyWindow ?? NSApp.mainWindow
         let owner = origin === window ? window.parent : origin
         let editor = owner?.identifier == recorderEditorWindowIdentifier && owner?.isVisible == true ? owner : nil
+        if RecorderPopoverPresenter.shared.identifier != nil { RecorderPopoverPresenter.shared.dismiss() }
         if let screen = editor?.screen ?? origin?.screen ?? NSScreen.main,
            isOpening || editor !== window.parent || window.screen !== screen || !screen.visibleFrame.intersects(window.frame) {
             detach(window)
@@ -141,6 +142,9 @@ final class AppSettingsWindowController {
                 editor.addChildWindow(window, ordered: .above)
             }
         }
+        // AppKit resets a child to its parent's level on attachment. Apply the
+        // capture order afterwards, including on repeated visits to About.
+        window.level = CaptureWindowLevelPolicy.settingsLevel(among: NSApp.windows)
         self.controller = controller
         presentationRequest += 1
         let request = presentationRequest
@@ -179,7 +183,7 @@ final class AppSettingsWindowController {
         appLocalizeWindowTitle(window, "设置", prefix: applicationName)
         window.contentViewController = hostingController
         window.appearance = nil
-        window.backgroundColor = SkyInk.raised
+        window.backgroundColor = SkyInk.tools
         window.isMovableByWindowBackground = true
         window.isOpaque = false
         window.titlebarAppearsTransparent = true
@@ -190,8 +194,8 @@ final class AppSettingsWindowController {
         window.isRestorable = false
         window.tabbingMode = .disallowed
         window.animationBehavior = .documentWindow
-        // Settings follows ordinary app-window ordering. It must not pin
-        // itself above the desktop or other apps when the user switches away.
+        // show() raises the card only when there are floating capture tools.
+        // Never pin it over other apps when switching away.
         window.level = .normal
         window.hidesOnDeactivate = true
         window.contentMinSize = Self.minimumSize

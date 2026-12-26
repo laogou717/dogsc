@@ -62,6 +62,7 @@ public struct ResolvedRecordingSegment: Equatable, Identifiable, Sendable {
     }
 
     public var isInserted: Bool { media != nil }
+    public var insertedMarkerSourceID: UUID? { media.map { $0.markerOriginID ?? id } }
 
     public var sourceEnd: TimeInterval { sourceStart + sourceDuration }
     public var outputDuration: TimeInterval { sourceDuration / playbackRate }
@@ -244,11 +245,24 @@ public struct TimelineMap: Equatable, Sendable {
         outputPositions(forSourceTime: time, sourceID: RecordingSource.primaryID).first?.time
     }
 
+    /// Inserts are eligible for editorial marks only. Keep recording-only
+    /// queries (pointer events, camera and sound) isolated from their clocks.
+    public func outputPositions(for marker: RecordingMarker) -> [RecordingOutputPosition] {
+        if let origin = marker.insertedSourceID {
+            return outputPositions(at: marker.sourceTime) { $0.insertedMarkerSourceID == origin }
+        }
+        return outputPositions(forSourceTime: marker.sourceTime, sourceID: marker.resolvedSourceID)
+    }
+
     public func outputPositions(forSourceTime time: TimeInterval, sourceID: UUID) -> [RecordingOutputPosition] {
+        outputPositions(at: time) { !$0.isInserted && $0.sourceID == sourceID }
+    }
+
+    private func outputPositions(at time: TimeInterval,
+                                 matching includes: (ResolvedRecordingSegment) -> Bool) -> [RecordingOutputPosition] {
         guard time.isFinite else { return [] }
         return segments.compactMap { segment in
-            guard !segment.isInserted, segment.sourceID == sourceID,
-                  time >= segment.sourceStart, time < segment.sourceEnd else { return nil }
+            guard includes(segment), time >= segment.sourceStart, time < segment.sourceEnd else { return nil }
             let mapped = segment.outputStart + (time - segment.sourceStart) / segment.playbackRate
             return RecordingOutputPosition(segmentID: segment.id, time: mapped)
         }

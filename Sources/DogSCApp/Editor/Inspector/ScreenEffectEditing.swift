@@ -102,16 +102,7 @@ func editorScreenEffectBinding(store: EditorStore, target: ScreenEffectTarget,
         }, set: { timeline, value in
             guard let index = timeline.screenEffectClips.firstIndex(where: { $0.id == id }) else { return }
             let clip = timeline.screenEffectClips[index]
-            let changed = value.editedComponents(from: store.previewProject.rangeLens(clip)).intersection(.appearance)
-            guard !changed.isEmpty else { return }
-            // Store just this interval's edits. Keeping a copy of the current
-            // scene would also fingerprint unrelated movement and texture.
-            let fields = clip.components.union(changed)
-            var delta = value
-            delta.overrides = fields
-            var local = delta.resolved(over: RecordingLens())
-            local.overrides = fields
-            timeline.screenEffectClips[index].lens = local
+            timeline.screenEffectClips[index].lens = clip.applying(value, over: store.previewProject.rangeLens(clip))
         }, actionName: action, onError: onError)
     case .segment:
         binding = editorMotionBinding(store: store, keyPath: \.lens, actionName: action, onError: onError)
@@ -132,4 +123,18 @@ func editorScreenEffectBinding(store: EditorStore, target: ScreenEffectTarget,
         if copy.effectScope == nil { copy.effectScope = binding.wrappedValue.editingScope }
         binding.wrappedValue = copy
     })
+}
+
+extension ScreenEffectClip {
+    /// Preserve inherited components when the inspector touches a single field.
+    func applying(_ value: RecordingLens, over base: RecordingLens) -> RecordingLens {
+        let changed = value.editedComponents(from: base).intersection(.appearance)
+        guard !changed.isEmpty else { return lens }
+        let fields = components.union(changed)
+        var delta = value
+        delta.overrides = fields
+        var local = delta.resolved(over: RecordingLens())
+        local.overrides = fields
+        return local
+    }
 }

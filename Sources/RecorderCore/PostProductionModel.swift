@@ -472,6 +472,9 @@ public struct SubtitleCue: Codable, Equatable, Identifiable, Sendable, TimedOver
     public var timing: OverlayTiming
     public var text: String
     public var secondaryText: String?
+    /// Optional per-cue appearance. Existing documents continue to inherit
+    /// the subtitle track; a selected edit never changes a neighbour's text.
+    public var styleOverride: SubtitleStyle?
 
     /// Repeated timeline subtraction can leave an exact caption boundary a
     /// few floating-point steps above the frame's timestamp. Use one lookup

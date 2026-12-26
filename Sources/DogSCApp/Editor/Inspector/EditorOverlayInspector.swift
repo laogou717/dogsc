@@ -757,6 +757,6 @@ extension MosaicClip {
     static let inspectorDefaults = MosaicClip(timing: .init(startTime: 0))
 }
 
-private extension StickerClip {
+extension StickerClip {
     static let inspectorDefaults = StickerClip(timing: .init(startTime: 0), relativePath: "")
 }

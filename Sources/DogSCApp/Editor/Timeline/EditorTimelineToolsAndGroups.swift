@@ -5,8 +5,7 @@ import SwiftUI
 // MARK: - Tools: 选择 (A) / 切割 (B) / 平移 (H)
 
 extension EditorTimelineView {
-    /// The tool monitor may consume a shortcut before the edit monitor
-    /// sees it. Finish even a queued pan before installing new hit targets.
+    /// Finish even a queued pan before dispatching a new key or press.
     func settleTimelineForInput() {
         timelineZoomInputCoalescer.flush()
         timelineViewportUpdate.flush()
@@ -26,52 +25,6 @@ extension EditorTimelineView {
         // A mouse-down can already be queued behind the shortcut. The
         // outer SwiftUI host owns the tool layer in the scroll document.
         timelineScrollView?.window?.contentView?.layoutSubtreeIfNeeded()
-    }
-
-    func installTimelineToolKeyMonitor() {
-        guard toolKeyMonitor == nil else { return }
-        toolKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard event.window?.identifier?.rawValue == "cn.laogou.dogsc.editor-window",
-                  !event.targetsPresentedContent, !event.isARepeat,
-                  !editorStore.cropPresentation.isActive, !editorStore.monitorMode.focused,
-                  !editorStore.mediaLibraryHasKeyboardFocus,
-                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
-            else { return event }
-            if let textView = event.window?.firstResponder as? NSTextView, textView.isEditable {
-                return event
-            }
-            if event.window?.firstResponder is NSTextField { return event }
-            switch event.keyCode {
-            case 0: // A
-                setTimelineTool(.select)
-                return nil
-            case 11: // B
-                setTimelineTool(.cut)
-                return nil
-            case 4: // H
-                setTimelineTool(timelineTool == .hand ? .select : .hand)
-                return nil
-            case 3: // F
-                guard gestureOwnership.activeIntent == nil else { return event }
-                timelineZoomInputCoalescer.cancel()
-                zoomTimeline(to: 1, pointerViewportX: nil)
-                return nil
-            case 45: // N
-                isSnappingEnabled.toggle()
-                return nil
-            case 53 where timelineTool != .select:
-                setTimelineTool(.select)
-                return nil
-            default:
-                return event
-            }
-        }
-    }
-
-    func removeTimelineToolKeyMonitor() {
-        guard let toolKeyMonitor else { return }
-        NSEvent.removeMonitor(toolKeyMonitor)
-        self.toolKeyMonitor = nil
     }
 
     /// Cut: "点哪切哪". Splits whatever clip lies under the click at that

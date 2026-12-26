@@ -193,13 +193,14 @@ struct EditorSegmentedControl<Option: Hashable>: View {
     var accessibilityTitle: ((Option) -> String)? = nil
     var optionHelp: ((Option) -> String)? = nil
     @Binding var selection: Option
+    var mixedValues = false
     @Namespace private var segmentNamespace
     @State private var hoveredOption: Option?
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(options, id: \.self) { option in
-                let isSelected = selection == option
+                let isSelected = !mixedValues && selection == option
                 let localizedTitle = appLocalized(title(option))
                 AppChoiceButton(isSelected: isSelected) {
                     withAnimation(SpringMotion.snappy) {

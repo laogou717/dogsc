@@ -820,7 +820,6 @@ struct EditorTimelineView: View {
     }
     /// 选择 (A) / 切割 (B).
     @State var timelineTool: EditorTimelineTool = .select
-    @State var toolKeyMonitor: Any?
     /// Folded lane groups (画面叠加 / 柔化与突出), comma separated.
     @AppStorage("editor.timeline.collapsedGroups") var collapsedTimelineGroupsRaw = "effects"
     /// "还有 N 层 · 展开" was clicked: show every picture layer.
@@ -881,7 +880,7 @@ struct EditorTimelineView: View {
     @State var mainTrackDropX: CGFloat?
     @State var recordingDropPreview = EditorRecordingDropPreview()
     /// EDT-055: clips selected together (besides primary segments, which keep
-    /// their own set). The inspector follows `editorStore.selection`.
+    /// their own set). The inspector receives the full group on release.
     var multiSelection: Set<EditorSelection> {
         get { editorStore.timelineGroupDraft }
         nonmutating set {
@@ -910,6 +909,7 @@ struct EditorTimelineView: View {
     @State var deleteKeyMonitor: Any?
     @State var clipboardContextTime: TimeInterval?
     @State var clipPasteTask: Task<Void, Never>?
+    @State var attributeNotice: (id: UUID, text: String)?
     @State var systemWaveforms: [UUID: EditorTimelineWaveformData] = [:]
     @State var microphoneWaveforms: [UUID: EditorTimelineWaveformData] = [:]
     @State private var resolvedFiles: EditorTimelineMediaFiles?
@@ -1239,7 +1239,8 @@ struct EditorTimelineView: View {
                             isEmphasized: gestureOwnership.activeIntent == .scrub
                         )
                     }
-                    .frame(height: timelineDocumentHeight)
+                    .frame(height: max(0, timelineDocumentHeight - timelineMarkerHeight))
+                    .padding(.top, timelineMarkerHeight)
                     .allowsHitTesting(false)
                 }
                 .overlay(alignment: .topLeading) {
@@ -1349,6 +1350,20 @@ struct EditorTimelineView: View {
         }
         .transaction(value: timelineLabelsCollapsed) { $0.animation = nil }
         .frame(height: timelineHeight)
+        .overlay(alignment: .top) {
+            if let notice = attributeNotice {
+                Text(notice.text)
+                    .font(EditorTypography.caption)
+                    .foregroundStyle(EditorTheme.primaryText)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, 5).allowsHitTesting(false)
+                    .task(id: notice.id) {
+                        try? await Task.sleep(for: .seconds(1.8))
+                        if !Task.isCancelled, attributeNotice?.id == notice.id { attributeNotice = nil }
+                    }
+            }
+        }
         .onChange(of: preferredPanelHeight, initial: true) { _, height in
             // Live window resizing must follow the pointer, without repeatedly
             // starting the track-expansion animation or disabling gestures.
@@ -1424,7 +1439,7 @@ struct EditorTimelineView: View {
         // so sweeping across 50 clips does not rebuild the whole EditorView per clip.
         .background {
             EditorViewScope {
-                Color.clear.onChange(of: multiSelection, initial: true) { _, group in
+                Color.clear.onChange(of: inspectorGroup, initial: true) { _, group in
                     guard !marqueeModel.isActive else { return }
                     if editorStore.groupSelection != group { editorStore.groupSelection = group }
                 }
@@ -1465,7 +1480,6 @@ struct EditorTimelineView: View {
             dismissCameraSyncSelection()
         }
         .onAppear(perform: installDeleteKeyMonitor)
-        .onAppear(perform: installTimelineToolKeyMonitor)
         .onAppear(perform: installHoverTrackingMonitor)
         .onAppear(perform: installModifierFlagsMonitor)
         .onAppear(perform: installPrimarySegmentDragCompletionMonitors)
@@ -1520,7 +1534,6 @@ struct EditorTimelineView: View {
             playbackController.cancelCameraSyncAudition()
             timelineZoomInputCoalescer.cancel()
             removeDeleteKeyMonitor()
-            removeTimelineToolKeyMonitor()
             removeHoverTrackingMonitor()
             removeModifierFlagsMonitor()
             removePrimarySegmentDragCompletionMonitors()

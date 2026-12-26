@@ -60,7 +60,9 @@ extension EditorTimelineView {
     var motionTimelineHeight: CGFloat { baseMotionHeight * trackScale }
     var zoomTimelineHeight: CGFloat { baseMotionHeight * trackScale }
     var zoomBarHeight: CGFloat { zoomTimelineHeight - 2 * TimelineRowMetrics.inset(for: zoomTimelineHeight) }
-    var timelineScaleHeight: CGFloat { layout.value(regular: 32, compact: 28) }
+    // Keep the scrub ruler in place when the first or last bookmark changes.
+    var timelineMarkerHeight: CGFloat { TimelineMarkerStrip.height }
+    var timelineScaleHeight: CGFloat { timelineMarkerHeight + layout.value(regular: 32, compact: 28) }
     // The temporary row shares the ruler's fixed-height region. Everything
     // below (including native hit testing and drag previews) uses this origin.
     var keyboardRowHeight: CGFloat { showsKeyboardRow ? layout.value(regular: 34, compact: 30) : 0 }
@@ -177,7 +179,7 @@ extension EditorTimelineView {
 
     func cancelActiveTimelineGesture() {
         interactionMotion.reset()
-        finishTimelineMarquee()
+        cancelTimelineMarquee()
         if gestureOwnership.activeIntent?.seeksDuringDrag == true {
             playbackController.endScrubbing()
         }

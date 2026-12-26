@@ -3,12 +3,33 @@ import SwiftUI
 
 /// A single searchable reference for the sheet and the settings page.
 struct EditorShortcutReference: View {
+    var shortcuts = EditorShortcutMap.shared
     @State private var query = ""
+    @State private var recording: EditorShortcutAction?
+    @State private var error: String?
 
     private struct Entry: Identifiable {
-        var id: String { keys }
+        var id: String { command?.rawValue ?? action }
         let keys: String
         let action: String
+        let command: EditorShortcutAction?
+
+        init(keys: String, action: String) {
+            self.keys = keys
+            self.action = action
+            command = nil
+        }
+
+        init(_ command: EditorShortcutAction) {
+            self.command = command
+            self.keys = ""
+            self.action = command.title
+        }
+
+        @MainActor func label(_ shortcuts: EditorShortcutMap) -> String {
+            guard let command else { return appLocalized(keys) }
+            return shortcuts[command].label + (command == .remove ? " / Delete" : "")
+        }
     }
 
     private struct Group {
@@ -19,14 +40,11 @@ struct EditorShortcutReference: View {
 
     private static let groups: [Group] = [
         Group(title: "剪辑", icon: .scissors, entries: [
-            Entry(keys: "S", action: "在播放头切开片段"),
-            Entry(keys: "M", action: "在播放头添加或移除录制标记"),
-            Entry(keys: "D / Delete", action: "删除当前选中项"),
-            Entry(keys: "Q", action: "向前修剪，移除播放头前的部分"),
-            Entry(keys: "W", action: "向后修剪，移除播放头后的部分"),
-            Entry(keys: "A / B / H", action: "选择 / 切割 / 平移时间线"),
-            Entry(keys: "N", action: "开启或关闭吸附"),
-            Entry(keys: "F", action: "显示完整时间线"),
+            Entry(.split), Entry(.marker), Entry(.remove), Entry(.trimBefore), Entry(.trimAfter),
+            Entry(.select), Entry(.blade), Entry(.hand), Entry(.snap), Entry(.fit),
+            Entry(keys: "拖动时间尺上方的留白", action: "框选片段，横拖刻度可定位播放头"),
+            Entry(keys: "⌥ 点击或拖动标记", action: "展开为范围"),
+            Entry(keys: "双击范围标记", action: "编辑标记名称"),
             Entry(keys: "← ↑ ↓ →（裁切）", action: "按像素移动选区，按住 ⇧ 移动 10 像素"),
             Entry(keys: "空格（裁切）", action: "预览选区，再按继续裁切"),
             Entry(keys: "拖动中按 ⌥ / ⌘", action: "临时关闭吸附"),
@@ -35,20 +53,14 @@ struct EditorShortcutReference: View {
             Entry(keys: "悬停剪切缝", action: "合并或还原该处剪切"),
         ]),
         Group(title: "播放与浏览", icon: .play, entries: [
-            Entry(keys: "空格", action: "播放 / 暂停"),
-            Entry(keys: "⇧⌘F", action: "专注预览，按 Esc 返回"),
-            Entry(keys: "↑ / ↓", action: "上一个 / 下一个剪辑点"),
-            Entry(keys: "← / →", action: "向前 / 向后移动 1 帧"),
-            Entry(keys: "Shift + ← / →", action: "向前 / 向后移动 5 帧"),
+            Entry(.play), Entry(.focus), Entry(.previousCut), Entry(.nextCut),
+            Entry(.previousFrame), Entry(.nextFrame), Entry(.backFive), Entry(.forwardFive),
             Entry(keys: "悬停时间线", action: "预览所指帧，不移动播放头"),
             Entry(keys: "拖动总览条", action: "快速定位播放头与可视范围"),
             Entry(keys: "滚轮 / 捏合", action: "以指针为锚缩放时间线"),
         ]),
         Group(title: "运镜与轨道", icon: .layers, entries: [
-            Entry(keys: "⌘D", action: "在所选片段后制作副本"),
-            Entry(keys: "⌘C / ⌘X", action: "复制 / 剪切所选片段"),
-            Entry(keys: "⌘V", action: "在指针或播放头位置粘贴片段"),
-            Entry(keys: "⌘⇧V", action: "向选中的同类组件粘贴属性，保留位置与时长"),
+            Entry(.duplicate), Entry(.copy), Entry(.cut), Entry(.paste), Entry(.pasteAttributes),
             Entry(keys: "拖动缩放轨空白", action: "创建缩放片段"),
             Entry(keys: "拖动运动轨空白", action: "创建屏幕 3D / 摄像运动"),
             Entry(keys: "双击同步轨空白", action: "添加摄像头同步点"),
@@ -58,7 +70,7 @@ struct EditorShortcutReference: View {
             Entry(keys: "⌘⇧Z", action: "重做"),
             Entry(keys: "⌘O", action: "打开项目"),
             Entry(keys: "⌘E", action: "导出成片"),
-            Entry(keys: "⌥X", action: "导出选中的主片段范围"),
+            Entry(.exportSelection),
             Entry(keys: "⌥⌘L", action: "显示 / 隐藏素材面板"),
             Entry(keys: "⌥⌘I", action: "导入录屏项目"),
             Entry(keys: "⌘F", action: "在素材面板搜索"),
@@ -87,7 +99,7 @@ struct EditorShortcutReference: View {
         return Self.groups.compactMap { group in
             if appLocalized(group.title).localizedStandardContains(term) { return group }
             let entries = group.entries.filter { entry in
-                appLocalized(entry.keys).localizedStandardContains(term)
+                entry.label(shortcuts).localizedStandardContains(term)
                     || appLocalized(entry.action).localizedStandardContains(term)
             }
             return entries.isEmpty ? nil : Group(title: group.title, icon: group.icon, entries: entries)
@@ -98,8 +110,7 @@ struct EditorShortcutReference: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 AppLineIcon(kind: .search, size: 15)
-                TextField(appLocalized("搜索快捷键或操作"), text: $query)
-                    .textFieldStyle(.plain)
+                EditorPromptField(title: appLocalized("搜索快捷键或操作"), text: $query)
                     .font(.appUI(size: 13))
                     .foregroundStyle(EditorTheme.primaryText)
                 if !query.isEmpty {
@@ -114,6 +125,21 @@ struct EditorShortcutReference: View {
             .padding(.horizontal, 10)
             .frame(height: 32)
             .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            HStack(spacing: 8) {
+                Text(appLocalized("点击按键可更改快捷键，按 Esc 取消"))
+                    .font(EditorTypography.helper)
+                    .foregroundStyle(EditorTheme.secondaryText)
+                Spacer(minLength: 0)
+                Button(appLocalized("恢复默认")) {
+                    recording = nil
+                    error = nil
+                    shortcuts.resetAll()
+                }
+                .buttonStyle(.editorGhost)
+                .disabled(!shortcuts.hasChanges)
+            }
+            .padding(.top, 8)
 
             let matches = results
             if matches.isEmpty {
@@ -132,10 +158,21 @@ struct EditorShortcutReference: View {
                                     .foregroundStyle(EditorTheme.bodyText)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
-                                SettingsKeyCap(key: entry.keys)
+                                if let command = entry.command {
+                                    keyButton(command, label: entry.label(shortcuts))
+                                } else {
+                                    SettingsKeyCap(key: entry.keys)
+                                }
                             }
                             .frame(minHeight: 34)
-                            .accessibilityElement(children: .combine)
+                            if let command = entry.command, recording == command, let error {
+                                Text(error)
+                                    .font(EditorTypography.helper)
+                                    .foregroundStyle(EditorTheme.secondaryText)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.bottom, 6)
+                            }
                         }
                     }
                     .padding(.vertical, 8)
@@ -143,6 +180,106 @@ struct EditorShortcutReference: View {
             }
         }
     }
+    private func keyButton(_ command: EditorShortcutAction, label: String) -> some View {
+        let listening = recording == command
+        let prompt = command.standard == .unassigned && shortcuts[command] != .unassigned
+            ? appLocalized("按新快捷键，⌫ 清除") : appLocalized("按下新快捷键…")
+        return Button {
+            error = nil
+            recording = listening ? nil : command
+        } label: {
+            SwiftUI.Group {
+                if listening {
+                    Text(prompt)
+                        .font(.appUI(size: 12, weight: .medium))
+                        .foregroundStyle(EditorTheme.focus)
+                        .padding(.horizontal, 7)
+                        .frame(height: 24)
+                        .background(EditorTheme.selectionWash, in: RoundedRectangle(cornerRadius: 6))
+                } else {
+                    SettingsKeyCap(key: label)
+                        .overlay(RoundedRectangle(cornerRadius: 5)
+                            .strokeBorder(EditorTheme.focus.opacity(shortcuts[command] == command.standard ? 0 : 0.6)))
+                }
+            }
+            .frame(minWidth: 32, minHeight: 28, alignment: .trailing)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.editorToolbarPress)
+        .accessibilityLabel(appLocalized(command.title))
+        .accessibilityValue(listening ? prompt : label)
+        .accessibilityIdentifier("editor.shortcuts." + command.rawValue)
+        .background {
+            if listening {
+                EditorShortcutCapture { chord in
+                    guard recording == command else { return }
+                    if let chord, let message = shortcuts.assign(chord, to: command) {
+                        error = message
+                    } else {
+                        recording = nil
+                        error = nil
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Accept key equivalents before the responder chain activates a menu.
+/// Removing the view or clicking outside releases the capture immediately.
+private struct EditorShortcutCapture: NSViewRepresentable {
+    let receive: (EditorKeyChord?) -> Void
+
+    func makeNSView(context: Context) -> EditorShortcutCaptureView {
+        let view = EditorShortcutCaptureView()
+        view.receive = receive
+        return view
+    }
+
+    func updateNSView(_ view: EditorShortcutCaptureView, context: Context) {
+        view.receive = receive
+    }
+
+    static func dismantleNSView(_ view: EditorShortcutCaptureView, coordinator: ()) {
+        view.receive = nil
+        if view.window?.firstResponder === view { view.window?.makeFirstResponder(nil) }
+    }
+}
+
+final class EditorShortcutCaptureView: NSView {
+    var receive: ((EditorKeyChord?) -> Void)?
+    override var acceptsFirstResponder: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.receive != nil else { return }
+            self.window?.makeFirstResponder(self)
+        }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window?.firstResponder !== self else { return }
+            self.receive?(nil)
+        }
+        return true
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown, window?.firstResponder === self, receive != nil else { return false }
+        keyDown(with: event)
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard !event.isARepeat else { return }
+        receive?(event.keyCode == 53 ? nil : EditorKeyChord(event))
+    }
+
+    override func cancelOperation(_ sender: Any?) { receive?(nil) }
 }
 
 struct EditorShortcutCheatsheet: View {

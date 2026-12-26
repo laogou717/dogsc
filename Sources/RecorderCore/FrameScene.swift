@@ -802,6 +802,8 @@ public enum FrameSceneEvaluator {
         overlayIndex: OverlayPlaybackIndex? = nil,
         cameraTimeline: TimelineMediaPlan? = nil,
         recordingSourceID: UUID? = nil,
+        recordingMatches: [UUID: NormalizedCrop] = [:],
+        recordingAspects: RecordingAspectTransitions? = nil,
         geometrySourceAspectRatio: Double? = nil,
         layoutAspectRatio: Double? = nil,
         color: FrameColorContract = .sdrDesktop,
@@ -829,6 +831,8 @@ public enum FrameSceneEvaluator {
             overlayIndex: overlayIndex,
             cameraTimeline: cameraTimeline,
             recordingSourceID: recordingSourceID,
+            recordingMatches: recordingMatches,
+            recordingAspects: recordingAspects,
             geometrySourceAspectRatio: geometrySourceAspectRatio,
             layoutAspectRatio: layoutAspectRatio,
             color: color,
@@ -860,6 +864,8 @@ public enum FrameSceneEvaluator {
         overlayIndex: OverlayPlaybackIndex? = nil,
         cameraTimeline: TimelineMediaPlan? = nil,
         recordingSourceID: UUID? = nil,
+        recordingMatches: [UUID: NormalizedCrop] = [:],
+        recordingAspects: RecordingAspectTransitions? = nil,
         geometrySourceAspectRatio: Double? = nil,
         layoutAspectRatio: Double? = nil,
         color: FrameColorContract = .sdrDesktop,
@@ -874,7 +880,13 @@ public enum FrameSceneEvaluator {
         // Resolve both sides against the authored global defaults. Applying
         // the incoming override first would erase an outgoing inherited style.
         let boundary = project.timeline.recordingSegmentBoundary(atOutputTime: time)
-        let settledCanvas = project.screenCanvas(atOutputTime: time, recordingSourceID: recordingSourceID, boundary: boundary)
+        let sampleTime = time.isFinite ? max(time, 0) : 0
+        let allZooms = zoomTrack?.bounded(to: outputDuration)
+            ?? ZoomAnimationTrack(project.zoomAnimations, outputDuration: outputDuration)
+        let resolvedScreenTrack = screenMotionTrack ?? ScreenMotionTrack(project.timeline.screenMotionClips)
+        let recordingZooms = allZooms.forTarget(.recording)
+        let settledCanvas = project.screenCanvas(atOutputTime: time, recordingSourceID: recordingSourceID,
+            boundary: boundary, zooms: recordingZooms, spatial: resolvedScreenTrack)
         let settledCamera = project.settledCamera(atOutputTime: time, boundary: boundary, cameraTimeline: cameraTimeline)
         let cameraBase = cameraAspect.flatMap {
             project.cameraAppearanceTransitionSample(atOutputTime: time, cameraAspectRatio: $0,
@@ -888,6 +900,7 @@ public enum FrameSceneEvaluator {
         let insertedMedia = boundary.segment?.media
         let sourceAspectRatio = insertedMedia?.sourceAspectRatio ?? sourceAspectRatio
         let geometrySourceAspectRatio = insertedMedia?.imagePath != nil ? nil : geometrySourceAspectRatio
+            ?? recordingAspects?.sourceAspectRatio(atOutputTime: time, sourceID: recordingSourceID)
         if insertedMedia?.imagePath != nil, insertedMedia?.usesFrameStyle == false {
             // A flat image still uses the fitted source geometry, padding and
             // authored transform. Only recording frame chrome is omitted.
@@ -904,17 +917,15 @@ public enum FrameSceneEvaluator {
         if let source = activeSource {
             project.media = source.media
         }
-        let sampleTime = time.isFinite ? max(time, 0) : 0
-        let allZooms = zoomTrack?.bounded(to: outputDuration)
-            ?? ZoomAnimationTrack(project.zoomAnimations, outputDuration: outputDuration)
-        let recordingTrack = allZooms.forTarget(.recording)
         // Keep the editor’s two independently authored tracks separate.
         // The scene under the playhead still controls canvas, camera and cursor.
+        let (recordingTrack, returning) = recordingZooms.recordingPlayback(
+            at: sampleTime, boundary: boundary, project: sourceProject, spatial: resolvedScreenTrack)
         let zoomShots = recordingTrack.authoredShots(at: sampleTime)
-        let resolvedScreenTrack = screenMotionTrack ?? ScreenMotionTrack(project.timeline.screenMotionClips)
         let spatialShot = resolvedScreenTrack.lastStartedClip(at: sampleTime)
         let currentLens = project.motion.lens
-        let zoomMotion = project.motion.withShotLens(zoomShots.map {
+        let zoomStyle = returning.map { $0.previous.sceneStyle?.motion ?? sourceProject.motion } ?? project.motion
+        let zoomMotion = zoomStyle.withShotLens(zoomShots.map {
             sourceProject.recordingLens(for: $0.current, currentScene: currentLens)
         })
         let spatialMotion = project.motion.withShotLens(spatialShot.map {
@@ -923,7 +934,8 @@ public enum FrameSceneEvaluator {
         let resolvedZoomTrack: ZoomAnimationTrack
         if let pointerTrack, zoomMotion.lens.mode != .classic {
             resolvedZoomTrack = pointerTrack.lensCache.track(
-                recordingTrack, crop: project.canvas.crop.clamped(), pointer: pointerTrack,
+                recordingTrack, crop: returning.map { sourceProject.resolvedCrop(for: $0.previous) }
+                    ?? project.canvas.crop.clamped(), pointer: pointerTrack,
                 project: sourceProject, spatial: resolvedScreenTrack)
         } else {
             resolvedZoomTrack = recordingTrack
@@ -994,7 +1006,10 @@ public enum FrameSceneEvaluator {
             canvasWidth: width,
             canvasHeight: height
         )
-        let geometry = CompositionSceneEvaluator.evaluate(
+        let handoff = activeScreenMotionClip == nil ? RecordingHandoff(at: sampleTime, boundary: boundary,
+            project: sourceProject, clip: activeZoomClip, track: resolvedZoomTrack, motion: zoomMotion,
+            spatial: resolvedScreenTrack, matches: recordingMatches) : nil
+        var geometry = CompositionSceneEvaluator.evaluate(
             project: project,
             time: sampleTime,
             canvasWidth: width,
@@ -1011,8 +1026,13 @@ public enum FrameSceneEvaluator {
             zoomTrack: resolvedZoomTrack,
             screenMotionTrack: resolvedScreenTrack,
             cameraMotionTrack: cameraMotionTrack,
-            cameraMotionBase: cameraBase, zoomMotion: zoomMotion, spatialMotion: spatialMotion
+            cameraMotionBase: cameraBase, zoomMotion: zoomMotion, spatialMotion: spatialMotion,
+            matchedRegion: handoff?.region
         )
+        returning?.apply(to: &geometry.screen, project: sourceProject, zooms: resolvedZoomTrack,
+            motion: zoomMotion, spatial: resolvedScreenTrack, pointer: pointerTrack, aspects: recordingAspects,
+            sourceAspect: sourceAspectRatio, layoutAspect: layoutAspectRatio,
+            size: canvasSize, styleScale: styleScale)
         // The opening roster must remain stable for its whole duration. Using
         // the current frame's active clips made every earlier element change
         // delay and duration when a sticker or camera appeared mid-opening.
@@ -1189,7 +1209,9 @@ public enum FrameSceneEvaluator {
             // Keep the last pointer position when its glyph hides on idle.
             // Manual 3D controls the screen pose, not the depth-of-field target.
             let hotspot = pointer.cursor?.location ?? pointer.position
-            let focus = hotspot.flatMap(screen.pointerOnScreenPlane) ?? anchor
+            let target = hotspot.flatMap(screen.pointerOnScreenPlane) ?? anchor
+            let focus = handoff?.focus(at: sampleTime, target: target, screen: screen,
+                project: sourceProject, pointer: pointerTrack) ?? target
             screen.focalPoint = mapper?.project(focus) ?? screen.lensCenter
             screen.vignette = lens.vignette
             if lens.depth > 0, let center = screen.focalPoint {
@@ -1246,7 +1268,7 @@ public enum FrameSceneEvaluator {
                 screen.zoomBlur = min(5, abs(after.scale - before.scale) * 135) * exposure
             }
         }
-        if let geometrySourceAspectRatio, abs(geometrySourceAspectRatio - sourceAspectRatio) > 0.000_001 {
+        if returning != nil || abs((geometrySourceAspectRatio ?? sourceAspectRatio) - sourceAspectRatio) > 0.000_001 {
             let crop = project.canvas.crop.clamped()
             screen.contentAspectRatio = sourceAspectRatio * crop.width / crop.height
         }
@@ -1521,11 +1543,12 @@ public enum FrameSceneEvaluator {
                 matched = overlapping.first { $0.timing.contains(cueTime) && !$0.text.isEmpty }
             }
             return matched.map {
-                FrameSubtitleScene(
+                let style = $0.styleOverride ?? project.timeline.subtitleStyle
+                return FrameSubtitleScene(
                     cueID: $0.id,
                     text: $0.text,
-                    secondaryText: project.timeline.subtitleStyle.showsSecondary ? $0.secondaryText : nil,
-                    style: project.timeline.subtitleStyle,
+                    secondaryText: style.showsSecondary ? $0.secondaryText : nil,
+                    style: style,
                     elapsed: max(sampleTime - $0.timing.startTime, 0),
                     remaining: max($0.timing.endTime - sampleTime, 0)
                 )

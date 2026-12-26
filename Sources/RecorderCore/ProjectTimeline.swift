@@ -9,6 +9,9 @@ public struct InsertedMedia: Codable, Equatable, Sendable {
     public var path: String
     public enum StillRole: String, Codable, Sendable { case freeze, overlayTail }
     public var stillRole: StillRole?
+    /// Before the first split, the segment ID identifies this insert's clock.
+    /// Both halves retain it across further splits, trims and reordering.
+    public internal(set) var markerOriginID: UUID?
     /// Still media consumes one image regardless of its authored trim range.
     public var editableDuration: TimeInterval { stillRole == nil ? fileDuration : .greatestFiniteMagnitude }
     public var fileDuration: TimeInterval
@@ -65,12 +68,13 @@ public struct InsertedMedia: Codable, Equatable, Sendable {
         self.soundPath = soundPath
     }
 
-    private enum CodingKeys: String, CodingKey { case stillRole, cameraSlot, path, fileDuration, name, usesFrameStyle, motionPath, imagePath, properties, soundPath, elementEdits, screenAppearance, sourceAspectRatio, overlayOrigin, transferSound }
+    private enum CodingKeys: String, CodingKey { case stillRole, markerOriginID, cameraSlot, path, fileDuration, name, usesFrameStyle, motionPath, imagePath, properties, soundPath, elementEdits, screenAppearance, sourceAspectRatio, overlayOrigin, transferSound }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         path = try c.decode(String.self, forKey: .path)
         stillRole = try c.decodeIfPresent(StillRole.self, forKey: .stillRole)
+        markerOriginID = try c.decodeIfPresent(UUID.self, forKey: .markerOriginID)
         fileDuration = try c.decode(TimeInterval.self, forKey: .fileDuration)
         name = try c.decode(String.self, forKey: .name)
         usesFrameStyle = try c.decodeIfPresent(Bool.self, forKey: .usesFrameStyle) ?? false

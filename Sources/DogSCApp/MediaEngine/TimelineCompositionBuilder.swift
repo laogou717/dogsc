@@ -579,7 +579,8 @@ enum TimelinePreviewCompositionLoader {
         var tracks = previous.sourceTracks
         let referenced = referencedSourceIDs(request.sourceSequence)
         guard referenced.isSubset(of: Set(tracks.recordings.keys)) else { return nil }
-        let plan = try mediaPlan(request: request, recordings: tracks.recordings)
+        var plan = try mediaPlan(request: request, recordings: tracks.recordings)
+        plan.recordingMatches = try await RecordingMatch.regions(for: request, plan: plan)
         guard Set(plan.primary.slices.compactMap { $0.media?.path }).isSubset(of: Set(tracks.inserted.keys)) else { return nil }
         let neededAudioClips = request.audioClips + TimelineCompositionBuilder.insertedAudioClips(plan.primary)
         guard Set(neededAudioClips.map(\.sourcePath)).isSubset(of: Set(tracks.externalAudio.keys)) else { return nil }
@@ -620,7 +621,8 @@ enum TimelinePreviewCompositionLoader {
                 throw error.attributed(to: sourceLabel(id, input))
             }
         }
-        let plan = try mediaPlan(request: request, recordings: recordings)
+        var plan = try mediaPlan(request: request, recordings: recordings)
+        plan.recordingMatches = try await RecordingMatch.regions(for: request, plan: plan)
         let neededAudioClips = request.audioClips + TimelineCompositionBuilder.insertedAudioClips(plan.primary)
         async let insertedTask = TimelineCompositionBuilder.loadInsertedVideo(for: plan.primary)
         async let externalAudioTask = TimelineCompositionBuilder.loadExternalAudio(for: neededAudioClips)

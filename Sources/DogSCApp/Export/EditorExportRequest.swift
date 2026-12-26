@@ -260,11 +260,13 @@ struct EditorExportSnapshot: Sendable {
     let generation: UInt64
     let request: EditorMediaRequest
     let sources: [UUID: RecordingSourceMedia]
+    let recordingMatches: [UUID: NormalizedCrop]
 
     init(_ media: EditorPreparedMedia) {
         generation = media.generation
         request = media.request
         sources = media.plan.sources
+        recordingMatches = media.plan.recordingMatches
     }
 }
 
@@ -384,8 +386,9 @@ enum EditorExportRequestBuilder {
                 cameraRange: source.cameraRange, microphoneRange: source.microphoneRange,
                 pointerEvents: source.pointerEvents)
         }
-        let currentMediaPlan = try ProjectTimelineMediaPlan(
+        var currentMediaPlan = try ProjectTimelineMediaPlan(
             sourceSequence: project.timeline.sourceSequence, sources: refreshedSources)
+        currentMediaPlan.recordingMatches = preparedMedia.recordingMatches
         let validatedOutputRange: MediaTimeRange?
         if let outputRange {
             let tolerance = max(currentMediaPlan.outputDuration.ulp * 8, 0.000_001)

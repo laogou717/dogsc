@@ -250,6 +250,9 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private var effectPrewarmPlans: [FrameRenderPlan] = []
     private var suppressCameraContent = false
     private var suppressScreenContent = false
+    // The clock movie under main-track HTML has no picture of its own.
+    // SharedFrameRenderer supplies the actual screen from the sought page.
+    private let motionBacking = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 2, height: 2))
     private var screenFrame: CIImage?
     private var screenFrameSegmentID: UUID?
     private var screenFrameSourceID: UUID?
@@ -336,6 +339,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private var upcomingMotions: [(start: TimeInterval, input: PreviewMotionInput)] = []
     private var warmingTargets = Set<MotionElementTarget>()
     private var motionLookahead: Task<Void, Never>?
+    private var motionExit: (sliceID: UUID, task: Task<Void, Never>?)?
     private var lookaheadID: UInt64 = 0
     private var motionStarts: [PreviewMotionStart] = []
     private var motionEnds: [MotionElementTarget: TimeInterval] = [:]
@@ -559,9 +563,16 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         // An image's 1 fps movie is only a clock. Its first sample can arrive
         // well after a fractional cut, so resolve the original before the
         // slice ownership check, including on a paused seek.
+        let isMotionClock = semanticScene.insertedMotion != nil
+            && currentScreenSlice?.media?.motionPath == semanticScene.insertedMotion?.sourcePath
+            && renderTick?.sourceFrame?.usesPrimaryFrameForCamera != true
         let decoded: CIImage?
         if let image = semanticScene.insertedImage {
             decoded = ImageMediaFrameCache.shared.frame(at: assetURL(image.sourcePath), time: image.localTime)
+        } else if isMotionClock {
+            // Don't wait for a black video sample before starting WebKit.
+            // The pending-motion check below holds the previous drawable.
+            decoded = motionBacking
         } else if let renderTick, let screenOutput {
             decoded = decodedFrame(
                 output: screenOutput,
@@ -615,7 +626,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         // controller intentionally releases its CIImage when playback starts;
         // retaining the CIImage here bridges that release to the decoder's
         // first resumed pixel without presenting an empty drawable.
-        if usesPausedFrame, semanticScene.insertedImage == nil || decoded == nil, let pausedScreenFrame,
+        if usesPausedFrame, !isMotionClock, semanticScene.insertedImage == nil || decoded == nil, let pausedScreenFrame,
            pausedScreenFrameSegmentID == currentScreenSlice?.segmentID {
             screenFrame = pausedScreenFrame
             screenFrameSegmentID = pausedScreenFrameSegmentID
@@ -812,6 +823,15 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         // layout. Otherwise the last landscape drawable stays in portrait bounds.
         switch submitted {
         case .submitted:
+            if isMotionClock, let slice = currentScreenSlice, motionExit?.sliceID != slice.id,
+               let source = playbackSource, let provider = playbackFrameProvider,
+               let context = queueContext, let device = previewLayer.device,
+               (0.5...2).contains(slice.outputEnd - semanticScene.time) {
+                motionExit?.task?.cancel()
+                let task = Self.prepareRecordingReturn(after: slice, source: source,
+                    provider: provider, job: job, context: context, device: device)
+                motionExit = (slice.id, task)
+            }
             lastSubmittedSignature = signature
             lastSubmittedPrewarmPlans = effectPrewarmPlans
         case .superseded:
@@ -859,6 +879,8 @@ extension SharedPreviewEngine {
     }
 
     private func resetMotionLookahead() {
+        motionExit?.task?.cancel()
+        motionExit = nil
         motionLookahead?.cancel()
         motionLookahead = nil
         lookaheadID &+= 1

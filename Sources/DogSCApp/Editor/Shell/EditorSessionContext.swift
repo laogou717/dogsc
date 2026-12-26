@@ -297,6 +297,7 @@ struct EditorSessionContext {
         request.audioClips = project.timeline.programAudioClips(audio: project.audio)
         request.interactionSound = InteractionSoundPlan(project: project)
         request.speech = project.timeline.speechForDucking
+        request.matchCuts = project.recordingMatchCuts
         for source in project.additionalSources {
             let cacheKey = AdditionalSourceCacheKey(
                 id: source.id,

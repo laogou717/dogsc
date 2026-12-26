@@ -142,7 +142,7 @@ struct AppSettingsView: View {
         }
         .frame(idealWidth: AppSettingsWindowController.preferredSize.width,
                idealHeight: AppSettingsWindowController.preferredSize.height)
-        .background(EditorTheme.panelRaised)
+        .background(EditorTheme.toolSurface)
         .ignoresSafeArea(.container, edges: .top)
         .appControlFocusAppearance()
         .onChange(of: appearancePreference) { _, _ in

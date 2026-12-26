@@ -25,7 +25,7 @@ final class EditorTimelineMagneticSnap {
     }
 
     func resolve(_ proposed: TimeInterval, offsets: [TimeInterval], initial: [TimeInterval],
-                 pointsPerSecond: Double, modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags,
+                 pointsPerSecond: Double, modifiers: NSEvent.ModifierFlags,
                  targets: () -> [TimeInterval]) -> TimeInterval {
         guard proposed.isFinite, pointsPerSecond > 0 else { return proposed }
         let capture = 7 / pointsPerSecond
@@ -147,17 +147,22 @@ extension EditorTimelineView {
                 points += [clip.startTime, clip.endTime]
             }
         }
-        points += recordingMarkers.map(\.outputTime)
+        for item in recordingMarkers {
+            if gestureOwnership.activeIntent == .marker(item.marker.id) { continue }
+            points.append(item.outputTime)
+            if item.outputEnd > item.outputTime { points.append(item.outputEnd) }
+        }
         if gestureOwnership.activeIntent != .scrub { points.append(playbackTime) }
         return points.filter { $0 >= 0 && $0 <= duration }
     }
 
     func magneticTime(_ time: TimeInterval, width: CGFloat, duration: TimeInterval,
                       offsets: [TimeInterval] = [0], initial: [TimeInterval] = [],
-                      legalTargets: ClosedRange<TimeInterval>? = nil) -> TimeInterval {
+                      legalTargets: ClosedRange<TimeInterval>? = nil,
+                      modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags) -> TimeInterval {
         guard isSnappingEnabled else { timelineSnap.reset(); return time }
         return timelineSnap.resolve(time, offsets: offsets, initial: initial,
-            pointsPerSecond: Double(width) / max(duration, 0.001)) {
+            pointsPerSecond: Double(width) / max(duration, 0.001), modifiers: modifiers) {
                 let targets = magneticTargets(duration: duration)
                 guard let legalTargets else { return targets }
                 return targets.filter(legalTargets.contains)

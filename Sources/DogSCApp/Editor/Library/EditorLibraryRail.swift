@@ -42,7 +42,7 @@ struct EditorLibraryRail: View {
             EditorShelfUtilities()
         }
         .frame(width: Self.width)
-        .background(EditorTheme.panelRaised)
+        .background(EditorTheme.toolSurface)
     }
 
     private func item(_ page: Page, compact: Bool, showsLabel: Bool) -> some View {
@@ -95,6 +95,7 @@ struct EditorLibraryRail: View {
 /// Keep progress updates local to the footer, independent of shelf selection.
 private struct EditorShelfUtilities: View {
     @ObservedObject private var dialog = AppUpdateController.shared.updateDialog
+    @ObservedObject private var recorder = WindowCoordinator.recorderControl
 
     var body: some View {
         let page = dialog.page
@@ -105,12 +106,19 @@ private struct EditorShelfUtilities: View {
                 SidebarUpdateButton(page: page, progress: dialog.progress)
                     .transition(.scale(scale: 0.8).combined(with: .opacity))
             }
-            Button { EditorMenuBridge.shared.returnToRecorderRequest.send() } label: {
+            Button { EditorMenuBridge.shared.toggleRecorderRequest.send() } label: {
                 AppLineIcon(kind: .record, size: 17).frame(width: 34, height: 34).contentShape(Rectangle())
             }
             .foregroundStyle(EditorTheme.focus)
-            .help(appLocalized("关闭当前项目，返回录制条"))
-            .accessibilityLabel(appLocalized("返回录制条"))
+            .background {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(EditorTheme.selectionWash)
+                    .opacity(recorder.action == .show ? 0 : 1)
+            }
+            .disabled(recorder.action == .selecting)
+            .help(recorder.action.title)
+            .accessibilityLabel(recorder.action.title)
+            .accessibilityAddTraits(recorder.action == .show ? [] : .isSelected)
             .accessibilityIdentifier("editor.recorder")
             Button { EditorMenuBridge.shared.recentProjectsRequest.send() } label: {
                 AppLineIcon(kind: .projects, size: 16).frame(width: 34, height: 34).contentShape(Rectangle())
@@ -160,7 +168,7 @@ private struct SidebarUpdateButton: View {
             AppLineIcon(kind: .download, size: 20)
                 .overlay(alignment: .topTrailing) {
                     Circle().fill(EditorTheme.accent).frame(width: 6, height: 6)
-                        .background(Circle().fill(EditorTheme.panelRaised).padding(-1.5))
+                        .background(Circle().fill(EditorTheme.toolSurface).padding(-1.5))
                         .offset(x: 2, y: -2)
                 }
         case .downloading, .preparing, .waiting, .installing:

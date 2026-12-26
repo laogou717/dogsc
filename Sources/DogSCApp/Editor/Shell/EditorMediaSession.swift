@@ -274,6 +274,7 @@ struct EditorMediaRequest: Equatable, Sendable {
     /// EDT-054: music/effects are part of the prepared composition.
     var audioClips: [AudioClip] = []
     var interactionSound = InteractionSoundPlan()
+    var matchCuts = Set<UUID>()
     /// Speech ranges (subtitle cues) that ducking music dips under; only
     /// relevant when a music clip ducks.
     var speech: [OverlayTiming] = []
@@ -319,6 +320,7 @@ struct EditorMediaRequest: Equatable, Sendable {
             && mediaManifestMatchesForPreparation(lhs.mediaManifest, rhs.mediaManifest)
             && lhs.matchesPointerEvents(rhs)
             && lhs.matchesAudioPlacement(rhs.audioClips)
+            && lhs.matchCuts == rhs.matchCuts
             && lhs.interactionSound == rhs.interactionSound
             && lhs.additionalSources == rhs.additionalSources
     }
@@ -334,7 +336,7 @@ struct EditorMediaRequest: Equatable, Sendable {
               editorSessionID == old.editorSessionID, source != nil,
               sourceSequence.matchesStructure(of: old.sourceSequence),
               mediaManifest == old.mediaManifest, audioClips == old.audioClips, speech == old.speech,
-              interactionSound == old.interactionSound,
+              interactionSound == old.interactionSound, matchCuts == old.matchCuts,
               pointerEvents == old.pointerEvents, additionalSources.count == old.additionalSources.count
         else { return false }
         let oldPath = before.standardizedFileURL.resolvingSymlinksInPath().path
@@ -809,7 +811,8 @@ final class EditorMediaSession {
         let requestedGeneration = cameraTimingGeneration
         do {
             let updatedRequest = ready.request.updatingCameraReferences(request.cameraReferences)
-            let plan = try TimelinePreviewCompositionLoader.mediaPlan(request: updatedRequest, recordings: tracks.recordings)
+            var plan = try TimelinePreviewCompositionLoader.mediaPlan(request: updatedRequest, recordings: tracks.recordings)
+            plan.recordingMatches = ready.plan.recordingMatches
             let camera = try TimelineCompositionBuilder.buildCamera(plan: plan.camera,
                 sources: tracks.recordings.compactMapValues(\.camera))
             try Task.checkCancellation()

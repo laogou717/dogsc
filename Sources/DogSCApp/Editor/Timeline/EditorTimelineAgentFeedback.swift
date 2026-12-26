@@ -1,4 +1,5 @@
 import Foundation
+import RecorderCore
 
 extension AgentTimelineWork.Action {
     var isCommit: Bool {
@@ -98,9 +99,11 @@ struct AgentTimelineFocus {
     private mutating func show(_ cue: AgentTimelineCue, now: TimeInterval, finished: Bool) {
         current = cue
         pending = nil
-        // Allow a read to reach its target before the next read takes over.
-        // A real edit still interrupts immediately.
-        holdUntil = now + (cue.kind.isCommit ? 0.62 : cue.kind.isInspection ? 0.42 : cue.kind.isSelection ? 0.38 : 0.15)
+        // A selection needs the full approach + press + drag before a read
+        // can take over. A committed edit still interrupts immediately.
+        let hold = cue.kind.isSelection ? cue.kind.acknowledgment
+            : cue.kind.isCommit ? 0.62 : cue.kind.isInspection ? 0.42 : 0.15
+        holdUntil = now + hold
         expires = finished ? now + cue.kind.acknowledgment : nil
     }
 }
@@ -117,6 +120,7 @@ struct AgentTimelineLayout: Equatable {
     var subtitleHeight: CGFloat?
     var waveformOnly: Bool
     var tracks: [Track] = []
+    var primarySegments: [ResolvedRecordingSegment] = []
 
     /// Reference the editor's already packed rows. Looking up a single
     /// placed clip uses the same ID index as hit testing, even in stacked lanes.
@@ -162,13 +166,17 @@ struct AgentTimelineLayout: Equatable {
     func project(_ cue: AgentTimelineCue, width: CGFloat, offset: CGFloat) -> Projection? {
         guard cue.revision == revision, abs(cue.duration - duration) < 0.001,
               duration > 0, documentWidth > 0, width > 2 else { return nil }
-        let lane = track(for: cue)
+        let fallback = track(for: cue.kind)
         let scale = documentWidth / CGFloat(duration)
         var rects: [CGRect] = []
         var nearest: (distance: CGFloat, edge: Projection.Edge)?
         var focus: CGRect?
         var best = CGFloat.infinity
-        for span in cue.spans {
+        let viewport = CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
+        let isRange = cue.kind.isSelection || cue.kind == .listen || cue.kind == .prepare
+        let paired = cue.targets.count == cue.spans.count
+
+        for (index, span) in cue.spans.enumerated() {
             let left = CGFloat(span.start) * scale - offset
             let right = CGFloat(span.end) * scale - offset
             if right < 0 {
@@ -179,37 +187,72 @@ struct AgentTimelineLayout: Equatable {
                 if left - width < (nearest?.distance ?? .infinity) { nearest = (left - width, .right(span.start)) }
                 break
             }
-            let a = max(0, left), b = min(width, right)
-            let rect = CGRect(x: a, y: lane.lowerBound, width: max(0, b - a), height: lane.upperBound - lane.lowerBound)
-            // A batch often contains hundreds of cuts. Keep a single pointer
-            // near the centre of the visible part and mark all affected ranges.
-            let distance = abs(rect.midX - width / 2)
-            if distance < best { best = distance; focus = rect }
-            // Merge only marks closer than a display point at this zoom.
-            if let last = rects.last, rect.minX <= last.maxX + 0.75 {
-                let end = max(last.maxX, rect.maxX)
-                rects[rects.count - 1].size.width = end - last.minX
+            let target = paired ? cue.targets[index] : nil
+            let lane = target.flatMap(row) ?? fallback
+            let interval = CGRect(x: left, y: lane.lowerBound, width: max(0, right - left),
+                                  height: lane.upperBound - lane.lowerBound)
+            if isRange, !primarySegments.isEmpty, right > left {
+                // Preserve an exact partial cut inside a clip. At each seam
+                // intersect with the same face the filmstrip actually draws.
+                let lower = max(span.start, offset / scale)
+                let upper = min(span.end, (offset + width) / scale)
+                guard upper > lower else { continue }
+                let indices = EditorTimelineViewportPresentation.visibleIntervalIndices(
+                    in: primarySegments, timeRange: lower...upper,
+                    startTime: \.outputStart, endTime: \.outputEnd)
+                for i in indices {
+                    let segment = primarySegments[i]
+                    let frame = CGRect(x: segment.outputStart * scale - offset, y: interval.minY,
+                                       width: max(1, segment.outputDuration * scale), height: interval.height)
+                    let rect = EditorTimelineClipGeometry.face(frame).intersection(interval).intersection(viewport)
+                    if rect.width > 0 { rects.append(rect) }
+                }
+            } else if right > left {
+                var frame = interval
+                if (cue.kind.isClip || cue.kind.isCaption), lane != underRuler {
+                    frame = EditorTimelineClipGeometry.selectableFace(frame, selection: target)
+                }
+                let clipped = frame.intersection(viewport)
+                if clipped.width > 0 { rects.append(clipped) }
             } else {
-                rects.append(rect)
+                // A review sample or committed join marks an instant.
+                rects.append(interval)
             }
         }
-        let y = cue.kind.isCaption || cue.kind.isClip
-            ? lane.upperBound - 1
-            : lane.lowerBound + (lane.upperBound - lane.lowerBound) * 0.36
+        for rect in rects {
+            let distance = abs(rect.midX - width / 2)
+            if distance < best { best = distance; focus = rect }
+        }
         guard let focus else {
             guard let nearest else { return nil }
             let x: CGFloat = if case .left = nearest.edge { 0 } else { width }
-            return Projection(rects: [], tip: CGPoint(x: x, y: y), edge: nearest.edge)
+            return Projection(rects: [], tip: CGPoint(x: x, y: fallback.lowerBound), edge: nearest.edge)
         }
-        let drag = cue.kind.isSelection && focus.width > 16 && focus.width < width * 0.75
+        let y = cue.kind.isCaption || cue.kind.isClip ? focus.maxY - 1 : focus.minY + focus.height * 0.36
         if cue.kind == .inspect, rects.count > 1,
            let first = rects.first?.midX, let last = rects.last?.midX, last - first > 32 {
             let middle = rects[rects.count / 2].midX
             let stops = middle - first > 32 && last - middle > 32 ? [first, middle, last] : [first, last]
             return Projection(rects: rects, tip: CGPoint(x: last, y: y), reviewStops: stops)
         }
-        let x = drag ? focus.maxX : focus.minX
-        return Projection(rects: rects, tip: CGPoint(x: x, y: y), dragFrom: drag ? focus.minX : nil)
+        // Sweep only through the focused, contiguous group. Other cuts get
+        // static outlines, never a simulated drag across an untouched gap.
+        if cue.kind.isSelection, focus.width > 0 {
+            var start = focus.minX, end = focus.maxX
+            let gap = 2 * EditorTimelineClipGeometry.halfGap + 0.01
+            for rect in rects.reversed() where rect.minX < start {
+                guard rect.maxX >= start - gap else { break }
+                start = rect.minX
+            }
+            for rect in rects where rect.maxX > end {
+                guard rect.minX <= end + gap else { break }
+                end = rect.maxX
+            }
+            if end - start > 16, end - start < width * 0.75 {
+                return Projection(rects: rects, tip: CGPoint(x: end, y: y), dragFrom: start)
+            }
+        }
+        return Projection(rects: rects, tip: CGPoint(x: focus.minX, y: y))
     }
 
     func row(_ target: EditorSelection) -> ClosedRange<CGFloat>? {
@@ -220,16 +263,11 @@ struct AgentTimelineLayout: Equatable {
         return nil
     }
 
-    private func track(for cue: AgentTimelineCue) -> ClosedRange<CGFloat> {
-        let kind = cue.kind
-        let underRuler = (ruler - 3)...ruler
-        if kind.isClip {
-            // Several placements can share a source. Highlight each on the
-            // correct row, or the common ruler when they span different rows.
-            guard let first = cue.targets.first, let common = row(first),
-                  cue.targets.dropFirst().allSatisfy({ row($0) == common }) else { return underRuler }
-            return common
-        }
+    private var underRuler: ClosedRange<CGFloat> { (ruler - 3)...ruler }
+
+    private func track(for kind: AgentTimelineWork.Action) -> ClosedRange<CGFloat> {
+        // Hidden, deleted and folded clips have no reliable onscreen row.
+        if kind.isClip { return underRuler }
         if kind.isCaption {
             // The subtitle lane can be hidden or just about to appear.
             // Mark time under the ruler without opening a lane for the user.
@@ -282,6 +320,6 @@ extension EditorTimelineView {
         return .init(revision: editorStore.timelineRevision, duration: duration, documentWidth: width,
                      ruler: timelineRulerHeight, primaryTop: primaryTop, primaryHeight: primaryTimelineHeight,
                      subtitleHeight: upper.contains(.subtitles) ? rowPitch(for: .subtitles) : nil,
-                     waveformOnly: usesWaveformClips, tracks: tracks)
+                     waveformOnly: usesWaveformClips, tracks: tracks, primarySegments: primaryDisplaySegments)
     }
 }

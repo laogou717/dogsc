@@ -317,12 +317,19 @@ extension CanvasPreview {
                                 if overlayDragSelection != selection {
                                     onCanvasFocused()
                                     overlayDragSelection = selection
-                                    overlayDragOrigin = NormalizedPoint(x: 0, y: editorStore.project.timeline.subtitleStyle.bottomMargin)
+                                    overlayDragOrigin = NormalizedPoint(x: 0, y: subtitle.style.bottomMargin)
                                     editorStore.beginInteraction(tool: .select, selection: selection)
                                 }
                                 guard let origin = overlayDragOrigin else { return }
                                 let margin = min(max(origin.y - value.translation.height / max(canvasSize.height, 1), 0.01), 0.9)
-                                editorStore.updateInteraction { $0.timeline.subtitleStyle.bottomMargin = margin }
+                                let ids = Set(editorStore.groupSelection.compactMap { item -> UUID? in
+                                    if case let .subtitle(id) = item { return id }; return nil
+                                })
+                                editorStore.updateInteraction {
+                                    $0.timeline.updateSubtitleStyle(ids: ids.contains(subtitle.cueID) ? ids : [subtitle.cueID]) {
+                                        $0.bottomMargin = margin
+                                    }
+                                }
                             }
                         }
                         .onEnded { value in

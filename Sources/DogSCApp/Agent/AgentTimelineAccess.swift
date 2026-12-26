@@ -133,6 +133,7 @@ enum AgentTimelineAccess {
         try append(t.audioClips, kind: "audio")
         try append(t.subtitleCues, kind: "subtitle")
         let map = try TimelineMap(sourceSequence: t.sourceSequence, sourceDurations: durations)
+        rows += markerObjects(project, map: map, ids: ids)
         for segment in map.segments where ids == nil || ids!.contains(segment.id) {
             var row: [String: Any] = ["id": segment.id.uuidString, "kind": "main",
                 "start": segment.outputStart, "end": segment.outputEnd,

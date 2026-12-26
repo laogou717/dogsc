@@ -776,7 +776,7 @@ extension EditorTimelineView {
             .disabled(!clipClipboard.hasClip)
         Button(appLocalized("在播放头分割")) { splitCurrentTimelineSelectionAtPlayhead() }
             .disabled(!canSplitCurrentTimelineSelectionAtPlayhead)
-            .help(appLocalized(currentTimelineSplitHelp))
+            .help(String(format: appLocalized(currentTimelineSplitHelp), editorStore.shortcuts[.split].label))
             .accessibilityLabel(appLocalized(currentTimelineSplitAccessibilityLabel))
         Divider()
         Button(appLocalized("在播放头添加字幕")) { editorStore.addSubtitleAtPlayhead() }

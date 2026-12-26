@@ -3,7 +3,7 @@ import SwiftUI
 
 enum PermissionOnboardingStyle {
     static let size = DogLanding.card
-    static let background = SkyInk.raised
+    static let background = SkyInk.tools
     static let buttonRadius: CGFloat = 11
 }
 
@@ -24,7 +24,7 @@ struct RequiredRecordingPermissionView: View {
         GeometryReader { proxy in
             let factor = DogLanding.scale(in: proxy.size)
             ZStack {
-                LinearGradient(colors: [EditorTheme.backgroundDeep, EditorTheme.panelRaised],
+                LinearGradient(colors: [EditorTheme.backgroundDeep, EditorTheme.toolSurface],
                                startPoint: .leading, endPoint: .center)
                     .allowsHitTesting(false)
                 DogPortrait()
@@ -53,7 +53,7 @@ struct RequiredRecordingPermissionView: View {
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .ignoresSafeArea(.container, edges: .top)
-        .background(EditorTheme.panelRaised)
+        .background(EditorTheme.toolSurface)
         .allowsHitTesting(!presentation.isIntroAnimating && !presentation.isOpeningProject)
         .firstUseTour(.permissions, enabled: presentation.showsSteps && presentation.showsAccess && presentation.isTourReady)
         .accessibilityElement(children: .contain)

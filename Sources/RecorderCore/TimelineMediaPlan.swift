@@ -305,6 +305,9 @@ public struct ProjectTimelineMediaPlan: Equatable, Sendable {
     public let systemAudio: TimelineMediaPlan?
     public let camera: TimelineMediaPlan?
     public let microphone: TimelineMediaPlan?
+    /// Verified source-space matches keyed by incoming occurrence. A derived
+    /// media measurement, never authored into the project or its undo state.
+    public var recordingMatches: [UUID: NormalizedCrop] = [:]
     public let pointer: ProjectPointerTrack
     public let sources: [UUID: RecordingSourceMedia]
     public var sourceTimeOffsets: [UUID: TimeInterval] { sources.mapValues { $0.videoRange.start } }

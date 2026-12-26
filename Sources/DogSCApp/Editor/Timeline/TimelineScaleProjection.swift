@@ -77,7 +77,7 @@ final class TimelineScaleProjection: TimelineFilmView {
     }
 
     private func ruler() {
-        let h = scene.layout.ruler
+        let h = scene.scaleHeight
         for band in scene.bands where reflow == nil && band.end > visible.lowerBound && band.start < visible.upperBound {
             let left = max(0, x(band.start))
             let right = min(bounds.width, x(band.end))
@@ -87,17 +87,28 @@ final class TimelineScaleProjection: TimelineFilmView {
         let left = max(0, -origin - 96)
         let range = left...max(left, min(width, bounds.width - origin + 80))
         EditorRulerTicks(width: width, duration: scene.layout.duration, preparedRange: range)
-            .draw(in: self, origin: origin, height: h) { time in
+            .draw(in: self, origin: origin, height: h, top: TimelineMarkerStrip.height) { time in
                 if let cached = rulerLabels[time] { return cached }
                 let label = EditorRulerTicks.label(time)
                 rulerLabels[time] = label
                 return label
             }
+        guard !scene.markers.isEmpty else { return }
         let marks = CGMutablePath()
-        for time in scene.markers where visible.contains(time) {
-            marks.addPath(TimelineRecordingBookmarkShape().path(in: CGRect(x: x(time) - 4, y: 0, width: 8, height: 9)).cgPath)
+        let wash = panel.text.copy(alpha: 0.07) ?? panel.minor
+        for (index, item) in scene.markers.enumerated() where item.range.overlaps(visible) {
+            let next = index + 1 < scene.markers.count ? x(scene.markers[index + 1].outputTime) : bounds.maxX + 10
+            let mark = TimelineMarkerStrip(start: x(item.outputTime), end: x(item.outputEnd), rightLimit: next)
+            if item.id == scene.selectedMarkerID { fill(mark.caps, panel.zoomLine) }
+            else { marks.addPath(mark.glyph(filled: false)) }
+            guard let title = item.rangeLabel else { continue }
+            rect(mark.band.intersection(bounds), wash, 0)
+            let area = mark.textRect(width: labels.width(title, panel.font, panel.body),
+                                     visible: 0...bounds.width)
+            guard !area.isEmpty else { continue }
+            text(title, x: area.minX, mid: area.midY, width: area.width, font: panel.font, color: panel.body)
         }
-        fill(marks, panel.body)
+        fill(marks, panel.muted)
     }
 
     var primaryBand: CGRect {

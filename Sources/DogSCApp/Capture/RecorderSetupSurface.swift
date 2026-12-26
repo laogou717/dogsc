@@ -81,7 +81,7 @@ struct RecorderSetupSurface: View {
         let modes = CaptureSource.allCases
         let index = modes.firstIndex(of: mode) ?? 0
         let position = wheelPosition.flatMap { ($0 - index).isMultiple(of: modes.count) ? $0 : nil } ?? index
-        return HStack(spacing: 8) {
+        return HStack(spacing: 0) {
             ZStack {
                 ForEach(Array(modes.enumerated()), id: \.offset) { i, item in
                     modeLabel(item).modifier(RecorderWheelFace(
@@ -95,8 +95,9 @@ struct RecorderSetupSurface: View {
             RecorderGlyph(.arrows, 10)
                 .foregroundStyle(wheelHovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
                 .scaleEffect(y: wheelHovered && !reduceMotion ? 1.1 : 1)
+                .frame(width: RecorderModeWheelInput.arrowColumnWidth)
         }
-        .padding(.horizontal, 10)
+        .padding(.leading, 10)
         .frame(height: 40)
         .background(wheelHovered ? EditorTheme.selectionWash : .clear,
                     in: RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous))
@@ -105,7 +106,7 @@ struct RecorderSetupSurface: View {
             RecorderModeWheelInput(label: appLocalized(Self.label(for: mode))) { step in roll(step) }
         }
         .onHover { wheelHovered = $0 }
-        .help(appLocalized("点击或滚动切换录制模式"))
+        .help(RecorderModeWheelInput.helpText)
     }
 
     private func modeLabel(_ source: CaptureSource) -> some View {
@@ -182,7 +183,9 @@ struct RecorderModeGlyph: View {
 /// The wheel's input surface: scroll to roll either way, click or press the
 /// arrow keys to step. One AppKit view so the first click lands even while
 /// another app is frontmost.
-private struct RecorderModeWheelInput: NSViewRepresentable {
+struct RecorderModeWheelInput: NSViewRepresentable {
+    static let arrowColumnWidth: CGFloat = 28
+    static var helpText: String { appLocalized("上箭头选上一项，其他位置选下一项，也可滚动切换") }
     @Environment(\.locale) private var locale
     let label: String
     let onStep: (Int) -> Void
@@ -192,7 +195,7 @@ private struct RecorderModeWheelInput: NSViewRepresentable {
         _ = locale
         view.onStep = onStep
         view.setAccessibilityLabel(appLocalized("录制模式"))
-        view.setAccessibilityHelp(appLocalized("点击或滚动切换录制模式"))
+        view.setAccessibilityHelp(Self.helpText)
         view.setAccessibilityValue(label)
     }
 
@@ -210,27 +213,44 @@ private struct RecorderModeWheelInput: NSViewRepresentable {
         override var acceptsFirstResponder: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override var mouseDownCanMoveWindow: Bool { false }
-        override func mouseDown(with event: NSEvent) { onStep(1) }
+        override func mouseDown(with event: NSEvent) {
+            let point = convert(event.locationInWindow, from: nil)
+            let inArrows = point.x >= bounds.maxX - RecorderModeWheelInput.arrowColumnWidth
+            let upperHalf = isFlipped ? point.y < bounds.midY : point.y > bounds.midY
+            onStep(inArrows && upperHalf ? -1 : 1)
+        }
 
         override func scrollWheel(with event: NSEvent) {
             // A trackpad reports many small deltas; a mouse wheel reports lines.
             if event.phase == .began { travel = 0 }
             travel += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 14
             let notch: CGFloat = 26
+            // Scrolling has no mouse-down. Only a deliberate step should
+            // focus the bar, never trackpad noise or residual momentum.
+            if abs(travel) >= notch, event.momentumPhase.isEmpty {
+                (window as? RecorderPanel)?.onUserInteraction?()
+            }
             while travel >= notch { travel -= notch; onStep(-1) }
             while travel <= -notch { travel += notch; onStep(1) }
         }
 
         override func keyDown(with event: NSEvent) {
             switch event.keyCode {
-            case 125, 124: onStep(1)
-            case 126, 123: onStep(-1)
+            case 125, 124: performStep(1)
+            case 126, 123: performStep(-1)
             default: super.keyDown(with: event)
             }
         }
-        override func accessibilityPerformIncrement() -> Bool { onStep(1); return true }
-        override func accessibilityPerformDecrement() -> Bool { onStep(-1); return true }
-        override func accessibilityPerformPress() -> Bool { onStep(1); return true }
+
+        @discardableResult private func performStep(_ direction: Int) -> Bool {
+            (window as? RecorderPanel)?.onUserInteraction?()
+            onStep(direction)
+            return true
+        }
+
+        override func accessibilityPerformIncrement() -> Bool { performStep(1) }
+        override func accessibilityPerformDecrement() -> Bool { performStep(-1) }
+        override func accessibilityPerformPress() -> Bool { performStep(1) }
     }
 }
 

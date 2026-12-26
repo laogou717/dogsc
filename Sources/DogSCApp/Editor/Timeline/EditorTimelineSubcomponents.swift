@@ -15,7 +15,7 @@ struct EditorRulerTicks: TimelineLaneContent {
     }
 
     @MainActor func draw(in view: TimelineDrawingView, origin: CGFloat, height: CGFloat,
-                         label: (TimeInterval) -> String) {
+                         top: CGFloat = 0, label: (TimeInterval) -> String) {
         let layers = EditorTimelineRulerPresentation.scaleLayers(duration: duration, width: width)
         let step = layers.max { $0.opacity < $1.opacity }?.majorStep
         let scale = width / max(duration, 0.001)
@@ -37,7 +37,7 @@ struct EditorRulerTicks: TimelineLaneContent {
                     let measured = view.labels.width(title, panel.time, panel.muted)
                     start = min(start, origin + width - clearance - measured)
                 }
-                view.text(title, x: max(origin, start + 0.5), mid: 16, width: 90, font: panel.time, color: panel.muted)
+                view.text(title, x: max(origin, start + 0.5), mid: top + 16, width: 90, font: panel.time, color: panel.muted)
             }
             view.fill(major, panel.major, opacity: level.opacity)
             view.fill(minor, panel.minor, opacity: level.opacity)

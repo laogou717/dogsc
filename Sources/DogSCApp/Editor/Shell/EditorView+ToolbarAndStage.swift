@@ -566,6 +566,7 @@ extension EditorView {
             } else if let previewing = assetMonitor.previewing {
                 monitorStrip(width: width) {
                     EditorAssetPreviewControls(previewing: previewing, playback: assetMonitor.playback,
+                                               playKey: editorStore.shortcuts[.play].label,
                                                width: width, stacked: stacked) {
                         assetMonitor.returnToProgramme()
                     }
@@ -651,7 +652,8 @@ extension EditorView {
                 }
             }
             .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
-            .help("上一帧（←；Shift+← 移动 5 帧）")
+            .help(String(format: appLocalized("上一帧（%@） · 后退 5 帧（%@）"),
+                         editorStore.shortcuts[.previousFrame].label, editorStore.shortcuts[.backFive].label))
             .accessibilityLabel("上一帧")
             // The one solid control: an ink disc, the glyph in the panel tone.
             Button {
@@ -665,7 +667,7 @@ extension EditorView {
             .buttonStyle(EditorMonitorPlayButtonStyle())
             .onHover { inside in if inside { playbackController.anticipatePlayback() } }
             .disabled(!playbackController.acceptsPlaybackIntent)
-            .help(appLocalized(playbackController.isPlaying ? "暂停（空格）" : "播放（空格）"))
+            .help(String(format: appLocalized(playbackController.isPlaying ? "暂停（%@）" : "播放（%@）"), editorStore.shortcuts[.play].label))
             .accessibilityLabel(appLocalized(playbackController.isPlaying ? "暂停" : "播放"))
             Button { stepTransport(byFrames: 1) } label: {
                 EditorMonitorBarButtonSurface(accessibilityTitle: "下一帧", iconOnly: true) {
@@ -673,7 +675,8 @@ extension EditorView {
                 }
             }
             .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
-            .help("下一帧（→；Shift+→ 移动 5 帧）")
+            .help(String(format: appLocalized("下一帧（%@） · 前进 5 帧（%@）"),
+                         editorStore.shortcuts[.nextFrame].label, editorStore.shortcuts[.forwardFive].label))
             .accessibilityLabel("下一帧")
         }
     }

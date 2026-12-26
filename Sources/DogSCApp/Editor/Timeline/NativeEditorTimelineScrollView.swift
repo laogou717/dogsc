@@ -470,8 +470,14 @@ private struct NativeTimelineHostedContent<Content: View>: View {
 struct NativeTimelineRulerInput: NSViewRepresentable {
     let markers: ArraySlice<EditorRecordingMarker>
     let scale: CGFloat
+    var visibleTimeRange: ClosedRange<TimeInterval>? = nil
+    var optionHeld = false
+    var selected: String? = nil
+    var dragging: String? = nil
     let onSeek: (EditorRecordingMarker) -> Void
     let onRemove: (EditorRecordingMarker) -> Void
+    let onClearAll: () -> Void
+    var onRename: ((EditorRecordingMarker, String) -> Void)? = nil
     let onPointer: (NSEvent, CGPoint, EditorRecordingMarker?) -> Void
 
     func makeNSView(context: Context) -> InputView { InputView() }
@@ -480,32 +486,143 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
         view.update(self, enabled: context.environment.isEnabled)
     }
 
-    static func dismantleNSView(_ view: InputView, coordinator: ()) { view.input = nil }
+    static func dismantleNSView(_ view: InputView, coordinator: ()) {
+        view.clearPreview()
+        view.input = nil
+        view.nameField?.finish(save: false)
+    }
 
     final class InputView: NSView {
         fileprivate var input: NativeTimelineRulerInput?
         private var buttons = [String: MarkerButton]()
+        private weak var previewButton: MarkerButton?
+        private var tracking: NSTrackingArea?
+        private(set) var nameField: TimelineMarkerNameField?
         override var isFlipped: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            guard tracking == nil else { return }
+            let area = NSTrackingArea(rect: .zero,
+                options: [.inVisibleRect, .mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow],
+                owner: self, userInfo: nil)
+            addTrackingArea(area)
+            tracking = area
+        }
+
+        override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+        override func mouseMoved(with event: NSEvent) {
+            updatePreview(at: event.locationInWindow, option: event.modifierFlags.contains(.option))
+        }
+        override func mouseExited(with event: NSEvent) { clearPreview() }
+
+        fileprivate func clearPreview() {
+            previewButton?.previewSplit(false)
+            previewButton = nil
+        }
+
+        // Use the very same hit-test as mouse-down, including the nearest
+        // handle rule for overlapping ranges. Only one bookmark may react.
+        private func updatePreview(at location: CGPoint, option: Bool) {
+            guard option, let input, input.dragging == nil, nameField == nil,
+                  visibleRect.contains(convert(location, from: nil)),
+                  let hit = hitTest(superview?.convert(location, from: nil) ?? location) as? MarkerButton else {
+                clearPreview()
+                return
+            }
+            guard hit !== previewButton else { return }
+            clearPreview()
+            previewButton = hit
+            hit.previewSplit(true)
+        }
 
         // One ruler owns the visible controls. A zoom moves the surviving
         // buttons without rebuilding a SwiftUI button, overlay and menu per
         // occurrence. Repeated takes of the same mark need separate controls.
         func update(_ next: NativeTimelineRulerInput, enabled: Bool) {
             input = enabled ? next : nil
-            guard !buttons.isEmpty || !next.markers.isEmpty else { return }
+            guard !buttons.isEmpty || !next.markers.isEmpty || nameField != nil else { return }
             var current = [String: MarkerButton]()
             var ordered = [MarkerButton]()
-            for marker in next.markers {
+            let clip = next.visibleTimeRange.map {
+                (TimelineAxis.inset + CGFloat($0.lowerBound) * next.scale - 18)...(TimelineAxis.inset + CGFloat($0.upperBound) * next.scale + 18)
+            }
+            for index in next.markers.indices {
+                let marker = next.markers[index]
                 let id = marker.id
                 let button = buttons.removeValue(forKey: id) ?? MarkerButton()
-                button.update(marker, x: TimelineAxis.inset + marker.outputTime * next.scale, enabled: enabled)
+                // The draft is drawn last. Do not use its moving edges
+                // as a layout constraint for the stationary captions.
+                let moving = id == next.dragging
+                let nextX = index + 1 < next.markers.endIndex && next.markers[index + 1].id != next.dragging
+                    ? TimelineAxis.inset + next.markers[index + 1].outputTime * next.scale : .greatestFiniteMagnitude
+                button.update(marker, x: TimelineAxis.inset + marker.outputTime * next.scale,
+                              end: TimelineAxis.inset + marker.outputEnd * next.scale, nextX: nextX,
+                              clip: clip,
+                              enabled: enabled, selected: id == next.selected, dragging: moving)
                 current[id] = button
                 ordered.append(button)
             }
-            // Preserve front-to-back hit order for tightly spaced marks.
-            if !subviews.elementsEqual(ordered, by: { $0 === $1 }) { subviews = ordered }
             buttons = current
+            var controls: [NSView] = ordered
+            if let field = nameField {
+                if enabled, let button = current[field.item.id], button.marker?.marker == field.item.marker {
+                    placeEditor(field, over: button)
+                    controls.append(field.backdrop)
+                    controls.append(field)
+                } else {
+                    field.finish(save: false)
+                }
+            }
+            // Preserve front-to-back hit order for tightly spaced marks.
+            if !subviews.elementsEqual(controls, by: { $0 === $1 }) { subviews = controls }
+            // Option may change while the pointer is stationary.
+            if next.optionHeld, let window, window.isKeyWindow {
+                updatePreview(at: window.mouseLocationOutsideOfEventStream, option: true)
+            } else { clearPreview() }
+        }
+
+        private func placeEditor(_ field: TimelineMarkerNameField, over button: MarkerButton) {
+            field.place(in: button.strip, viewport: visibleRect)
+        }
+
+        fileprivate func rename(_ item: EditorRecordingMarker) {
+            guard item.rangeLabel != nil, input?.onRename != nil, let button = buttons[item.id], let window else { return }
+            clearPreview()
+            nameField?.finish(save: true)
+            let field = TimelineMarkerNameField(item: item)
+            button.isRenaming = true
+            field.onFinish = { [weak self, weak button] value in
+                button?.isRenaming = false
+                self?.nameField = nil
+                if let value { self?.input?.onRename?(item, value) }
+            }
+            nameField = field
+            addSubview(field.backdrop)
+            addSubview(field)
+            placeEditor(field, over: button)
+            if window.makeFirstResponder(field) {
+                field.currentEditor()?.selectAll(nil)
+            } else { field.finish(save: false) }
+        }
+
+        // A later range can cross an earlier handle. Prefer the nearest
+        // actual handle to the bar behind it, preserving z-order for ties.
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            let hit = super.hitTest(point)
+            guard let front = hit as? MarkerButton, buttons.count > 1 else { return hit }
+            let x = convert(point, from: superview).x
+            var best = front
+            var distance = front.distanceToHandle(x)
+            for case let other as MarkerButton in subviews.reversed() where other !== front {
+                let candidate = other.distanceToHandle(x)
+                if candidate <= 9 && candidate < distance {
+                    best = other
+                    distance = candidate
+                }
+            }
+            return best
         }
 
         // Always deliver the second press. Until mouse-up it may become a
@@ -515,20 +632,39 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
         override func mouseUp(with event: NSEvent) { forward(event) }
 
         fileprivate func forward(_ event: NSEvent, marker: EditorRecordingMarker? = nil) {
+            if event.type == .leftMouseDown {
+                updatePreview(at: event.locationInWindow, option: event.modifierFlags.contains(.option))
+            }
             input?.onPointer(event, convert(event.locationInWindow, from: nil), marker)
         }
     }
 
-    /// Route pointer events to the same scrub gesture as the bare ruler,
-    /// while leaving keyboard and assistive activation to the native button.
+    /// Only the marker row owns these targets. The ruler and knob beneath
+    /// remain usable even when the playhead lines up with a range boundary.
     final class MarkerButton: NSButton {
-        private var marker: EditorRecordingMarker?
+        fileprivate private(set) var marker: EditorRecordingMarker?
+        private var renamePress: CGPoint?
+        fileprivate private(set) var startX: CGFloat = 0
+        private var endX: CGFloat = 0
+        private var nextX: CGFloat = 0
+        fileprivate var isRenaming = false {
+            didSet { needsDisplay = true }
+        }
+        private(set) var showsSplitPreview = false
+        private(set) var selected = false
+        private var dragging = false
+        private static let splitPreview = CGPoint(x: -2.75, y: 2.75)
+        private static let splitDuration: CFTimeInterval = 0.16
+        private var fromOffsets = CGPoint.zero
+        private var toOffsets = CGPoint.zero
+        private var started: CFTimeInterval = 0
+        private var link: CADisplayLink?
         private var ruler: InputView? { superview as? InputView }
-        private static let notch = TimelineRecordingBookmarkShape()
-            .path(in: CGRect(x: 5, y: 0, width: 8, height: 9)).cgPath
+        private var caption: String?
+        private var captionWidth: CGFloat = 0
 
         init() {
-            super.init(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
+            super.init(frame: .zero)
             isBordered = false
             title = ""
             target = self
@@ -536,24 +672,142 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
             focusRingType = .exterior
             setAccessibilityElement(true)
             setAccessibilityRole(.button)
+            setAccessibilityHelp(appLocalized("⌥ 点击或拖动展开，双击范围改名"))
         }
 
         required init?(coder: NSCoder) { nil }
         override var isFlipped: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-        func update(_ next: EditorRecordingMarker, x: CGFloat, enabled: Bool) {
-            if marker?.marker.number != next.marker.number || marker?.outputTime != next.outputTime {
-                let label = next.label
-                let time = next.timestamp
-                setAccessibilityLabel(label)
-                setAccessibilityValue(time)
-                toolTip = label + " · " + time
+        // Only the two painted caps move. The hit area, caption, source time
+        // and the original grab point stay put until a real edit is committed.
+        fileprivate func previewSplit(_ visible: Bool) {
+            guard showsSplitPreview != visible else { return }
+            showsSplitPreview = visible
+            if startX == endX {
+                transition(to: visible ? Self.splitPreview : .zero, animated: visible)
+            }
+            window?.invalidateCursorRects(for: self)
+            needsDisplay = true
+        }
+
+        // Draw from elapsed time, even after the window missed display ticks.
+        private var offsets: CGPoint {
+            guard link != nil else { return toOffsets }
+            let t = min(max((CACurrentMediaTime() - started) / Self.splitDuration, 0), 1)
+            let remaining = CGFloat(pow(1 - t, 3))
+            return CGPoint(x: toOffsets.x + (fromOffsets.x - toOffsets.x) * remaining,
+                           y: toOffsets.y + (fromOffsets.y - toOffsets.y) * remaining)
+        }
+
+        private func transition(to target: CGPoint, animated: Bool, from initial: CGPoint? = nil) {
+            let start = initial ?? offsets
+            link?.invalidate()
+            link = nil
+            needsDisplay = true
+            toOffsets = target
+            guard animated, start != target, let window, window.occlusionState.contains(.visible),
+                  !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+            fromOffsets = start
+            started = CACurrentMediaTime()
+            let clock = window.displayLink(target: self, selector: #selector(advanceSplit(_:)))
+            link = clock
+            clock.add(to: .main, forMode: .common)
+        }
+
+        @objc private func advanceSplit(_ clock: CADisplayLink) {
+            needsDisplay = true
+            if CACurrentMediaTime() - started >= Self.splitDuration {
+                clock.invalidate()
+                link = nil
+            }
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil {
+                link?.invalidate()
+                link = nil
+                toOffsets = .zero
+                showsSplitPreview = false
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        func update(_ next: EditorRecordingMarker, x: CGFloat, end: CGFloat, nextX: CGFloat,
+                    clip: ClosedRange<CGFloat>?,
+                    enabled: Bool, selected: Bool, dragging: Bool) {
+            if selected, !dragging, !self.dragging, let previousMark = marker,
+               previousMark.marker.duration == nil, next.marker.duration != nil, end > x {
+                // Animate a click-open from the original tip, also when
+                // it opens to the left at the end of the program.
+                let current = offsets
+                let start = CGPoint(x: current.x + startX - x, y: current.y + endX - end)
+                transition(to: .zero, animated: true, from: start)
+            } else if (link != nil || offsets != .zero) && (dragging || x != startX || end != endX) {
+                transition(to: .zero, animated: false)
+            }
+            if dragging {
+                if !self.dragging { toolTip = nil }
+            } else if self.dragging || marker?.marker != next.marker || marker?.outputTime != next.outputTime
+                        || marker?.outputEnd != next.outputEnd {
+                let timestamp = next.timestamp
+                setAccessibilityLabel(next.label)
+                setAccessibilityValue(timestamp)
+                toolTip = next.rangeLabel.map { $0 + " · " + timestamp } ?? timestamp
             }
             marker = next
+            // Do not recenter a moving name around changing time digits.
+            let title = next.rangeLabel
+            if title != caption {
+                caption = title
+                captionWidth = title.map { TimelineMarkerStrip.measure($0) } ?? 0
+                needsDisplay = true
+            }
             if isEnabled != enabled { isEnabled = enabled }
-            let left = x - bounds.midX
-            if frame.minX != left { setFrameOrigin(CGPoint(x: left, y: 0)) }
+            if self.selected != selected || self.dragging != dragging {
+                self.selected = selected
+                setAccessibilitySelected(selected)
+                self.dragging = dragging
+                window?.invalidateCursorRects(for: self)
+                needsDisplay = true
+            }
+
+            // A range may last hours. Keep its backing store bounded by the
+            // buffered viewport, without manufacturing handles at clip edges.
+            let radius = TimelineMarkerStrip.hitRadius
+            let left = min(end, max(x, clip?.lowerBound ?? x))
+            let right = max(left, min(end, clip?.upperBound ?? end))
+            let targetFrame = CGRect(x: left - radius, y: 0, width: radius * 2 + right - left,
+                                     height: TimelineMarkerStrip.height)
+            if frame != targetFrame || startX != x || endX != end || self.nextX != nextX {
+                startX = x
+                endX = end
+                self.nextX = nextX
+                frame = targetFrame
+                needsDisplay = true
+            }
+        }
+
+        fileprivate var strip: TimelineMarkerStrip {
+            TimelineMarkerStrip(start: startX, end: endX, rightLimit: nextX)
+        }
+
+        fileprivate func distanceToHandle(_ x: CGFloat) -> CGFloat {
+            min(abs(x - startX), abs(x - endX))
+        }
+
+        override func resetCursorRects() {
+            guard isEnabled else { return }
+            if showsSplitPreview { addCursorRect(bounds, cursor: .resizeLeftRight); return }
+            addCursorRect(bounds, cursor: .openHand)
+            if endX > startX {
+                let inner = TimelineMarkerStrip.edgeHitWidth(span: endX - startX)
+                for x in [startX, endX] where x >= frame.minX && x <= frame.maxX {
+                    let edge = CGRect(x: x - frame.minX - (x == startX ? 6 : inner),
+                                      y: 0, width: 6 + inner, height: bounds.height)
+                    addCursorRect(edge, cursor: .resizeLeftRight)
+                }
+            }
         }
 
         override func accessibilityPerformPress() -> Bool {
@@ -569,10 +823,40 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
 
         override func draw(_ dirtyRect: NSRect) {
             guard let context = NSGraphicsContext.current?.cgContext else { return }
-            context.setFillColor(NSColor(EditorTheme.bodyText).cgColor)
-            context.setAlpha(isHighlighted ? 0.55 : 1)
-            context.addPath(Self.notch)
+            let offset = offsets
+            let geometry = TimelineMarkerStrip(start: startX - frame.minX + offset.x, end: endX - frame.minX + offset.y,
+                                               rightLimit: nextX - frame.minX)
+            let filled = selected || isRenaming || dragging
+            let active = filled || showsSplitPreview
+            let ink = active ? SkyInk.focus : SkyInk.body
+            context.setAlpha(isEnabled ? 1 : 0.55)
+            if dragging && geometry.isRange {
+                // Mask underlying characters when the draft crosses a label.
+                context.setFillColor(SkyInk.sheet.cgColor)
+                context.fill(geometry.band.intersection(bounds))
+            }
+            if geometry.isRange {
+                let wash = active ? SkyInk.action.withAlphaComponent(0.12) : SkyInk.title.withAlphaComponent(0.07)
+                context.setFillColor(wash.cgColor)
+                context.fill(geometry.band.intersection(bounds))
+            }
+            context.setFillColor((active ? SkyInk.focus : SkyInk.mark).cgColor)
+            context.addPath(geometry.glyph(filled: filled))
             context.fillPath()
+            guard !isRenaming, let caption else { return }
+            // Anchor to the final interval. Wait until both caps have
+            // cleared the whole name before revealing it during a split.
+            let visible = visibleRect.offsetBy(dx: frame.minX, dy: 0)
+            let rect = strip.textRect(width: captionWidth, visible: visible.minX...visible.maxX)
+                .offsetBy(dx: -frame.minX, dy: 0)
+            guard !rect.isEmpty, geometry.band.contains(rect) else { return }
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byTruncatingTail
+            let font = TimelineMarkerStrip.font
+            let text = NSAttributedString(string: caption, attributes: [.font: font, .foregroundColor: ink,
+                                                                        .paragraphStyle: style])
+            text.draw(in: CGRect(x: rect.minX, y: (rect.midY - text.size().height / 2).rounded(),
+                                 width: rect.width, height: rect.height))
         }
 
         override var focusRingMaskBounds: NSRect { bounds }
@@ -580,15 +864,45 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
             NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
         }
 
-        override func mouseDown(with event: NSEvent) { ruler?.forward(event, marker: marker) }
-        override func mouseDragged(with event: NSEvent) { ruler?.forward(event, marker: marker) }
-        override func mouseUp(with event: NSEvent) { ruler?.forward(event, marker: marker) }
+        override func mouseDown(with event: NSEvent) {
+            renamePress = event.clickCount == 2 && event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty
+                ? event.locationInWindow : nil
+            ruler?.forward(event, marker: marker)
+        }
+        override func mouseDragged(with event: NSEvent) {
+            if let start = renamePress, EditorTimelineView.isTimelinePointerDrag(from: start, to: event.locationInWindow) {
+                renamePress = nil
+            }
+            ruler?.forward(event, marker: marker)
+        }
+        override func mouseUp(with event: NSEvent) {
+            ruler?.forward(event, marker: marker)
+            if let start = renamePress, !EditorTimelineView.isTimelinePointerDrag(from: start, to: event.locationInWindow) {
+                rename()
+            }
+            renamePress = nil
+        }
+
+        @objc private func rename() {
+            guard let marker else { return }
+            if endX > startX {
+                ruler?.rename(marker)
+            } else if !showsSplitPreview, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                // Echo the Option gesture without silently changing the point's duration.
+                transition(to: .zero, animated: true, from: Self.splitPreview)
+            }
+        }
 
         override func menu(for event: NSEvent) -> NSMenu? {
             guard isEnabled else { return nil }
             let menu = NSMenu()
             menu.addItem(withTitle: appLocalized("跳转到标记"), action: #selector(seek), keyEquivalent: "").target = self
+            if endX > startX, ruler?.input?.onRename != nil {
+                menu.addItem(withTitle: appLocalized("重命名标记"), action: #selector(rename), keyEquivalent: "").target = self
+            }
             menu.addItem(withTitle: appLocalized("删除录制标记"), action: #selector(remove), keyEquivalent: "").target = self
+            menu.addItem(.separator())
+            menu.addItem(withTitle: appLocalized("清除所有标记"), action: #selector(clearAllMarkers), keyEquivalent: "").target = self
             return menu
         }
 
@@ -597,6 +911,9 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
         }
         @objc private func remove() {
             if let marker { ruler?.input?.onRemove(marker) }
+        }
+        @objc private func clearAllMarkers() {
+            ruler?.input?.onClearAll()
         }
     }
 }

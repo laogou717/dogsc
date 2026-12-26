@@ -390,9 +390,9 @@ struct EditorView: View {
             playbackController.pause()
             showsRecentProjects = true
         }
-        .onReceive(EditorMenuBridge.shared.returnToRecorderRequest) { _ in
-            guard !isCropping, !isEditingTitle else { return }
-            WindowCoordinator.returnToRecorder(from: editorWindow)
+        .onReceive(EditorMenuBridge.shared.toggleRecorderRequest) { _ in
+            guard !isCropping, !isEditingTitle, recordingImportTask == nil else { return }
+            WindowCoordinator.toggleRecorder(from: editorWindow)
         }
         .sheet(isPresented: $showsRecentProjects, onDismiss: openSelectedProject) {
             recentProjectsPanel
@@ -780,7 +780,27 @@ struct EditorMediaSessionSync: View, Equatable {
                 let project = editorStore.project
                 playbackController.anticipateOpening(request, audio: project.audio,
                     recordsSystemAudio: project.capture.recordsSystemAudio)
+                var priming: Task<Void, Never>?
+                if playbackController.isPreviewActive, !playbackController.isPlaying,
+                   case .edited(let clips) = request.sourceSequence, let first = clips.first,
+                   first.media?.motionPath != nil, playbackController.outputTime < first.outputDuration,
+                   mediaSession.prepared?.plan.primary.slices.first?.segmentID != first.id {
+                    let time = playbackController.outputTime
+                    let primary = mediaSession.sourceDisplaySize(for: RecordingSource.primaryID)
+                    let canvas = primary == nil ? nil : mediaSession.canvasSourceSize(for: project)
+                    priming = Task(priority: .userInitiated) { @MotionPreparationActor in
+                        guard HTMLMotionPreviewBuffer.lifted == nil, !Task.isCancelled,
+                              PreviewMotionBudget.canPrefetch(thermalState: ProcessInfo.processInfo.thermalState,
+                                                              lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+                        else { return }
+                        let aspect = await PreviewMotionLookup.openingSize(project: project, at: time,
+                            primary: primary, source: request.source?.url, canvasSource: canvas)
+                        HTMLMotionPreviewBuffer.prepareOpening(first, at: time, root: request.packageURL, aspect: aspect)
+                    }
+                }
                 await mediaSession.prepare(request)
+                // Once the player is ready its own preview owns any new work.
+                priming?.cancel()
                 if !Task.isCancelled, case .failed = mediaSession.lifecycle {
                     playbackController.cancelSupersededPlayback(for: nil)
                     playbackController.outputWarmup.cancel()

@@ -306,11 +306,13 @@ final class EditorExportPreparation {
                 if pause != reason { pause = reason }
                 if worker == nil || !paused {
                     blockedSince = nil
-                } else if resource != nil || (playback.isPlaying && pacer.requiresIdle) ||
-                            pacer.review?.load.yielded == true || now - (blockedSince ?? now) >= 3 {
-                    // A short interaction can resume the same writer. On a
-                    // long pause release decoders, WebKit and hardware buffers.
+                } else if resource != nil {
+                    // Recording, power and memory restrictions take priority over saving a section.
                     worker?.cancel()
+                } else if (playback.isPlaying && pacer.requiresIdle) ||
+                            pacer.review?.load.yielded == true || now - (blockedSince ?? now) >= 3 {
+                    // Release the renderers, retaining a closed, playable prefix when possible.
+                    if !pacer.requestCheckpoint() { worker?.cancel() }
                 } else if blockedSince == nil {
                     blockedSince = now
                 }
@@ -390,7 +392,8 @@ final class EditorExportPreparation {
                 waitingForSpace = false
                 continue
             }
-            if task.isCancelled {
+            let yielded = if case .failure(is ExportPreparationPacer.Yielded) = result { true } else { false }
+            if task.isCancelled || yielded {
                 pacer.requireIdle(false)
                 continue
             }

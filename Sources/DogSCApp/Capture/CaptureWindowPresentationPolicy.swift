@@ -19,6 +19,20 @@ enum CaptureWindowLevelPolicy {
         rawValue: NSWindow.Level.floating.rawValue + 2
     )
 
+    /// A settings card can cover idle capture tools, but the countdown and
+    /// recording controls must remain reachable. Ignore unrelated utility panels.
+    @MainActor
+    static func settingsLevel(among windows: [NSWindow]) -> NSWindow.Level {
+        let hasFloatingTool = windows.contains { window in
+            guard window.isVisible, window.level == .floating else { return false }
+            return window.identifier == recorderMainWindowIdentifier
+                || window.identifier == RecorderEditorShortcut.identifier
+                || window.identifier == cameraPreviewWindowIdentifier
+                || window.identifier == RecordingCompletionWindowController.windowIdentifier
+        }
+        return hasFloatingTool ? overlayLevel : .normal
+    }
+
     static func level(for role: CaptureWindowPresentationRole) -> NSWindow.Level {
         switch role {
         case .recorderMemo:

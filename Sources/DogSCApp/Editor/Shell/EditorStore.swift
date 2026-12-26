@@ -107,7 +107,12 @@ final class EditorStore {
     // Keep live marquee membership separate from the settled inspector group.
     // Empty clicks outside the timeline must clear both, even with no lead clip.
     var timelineGroupDraft: Set<EditorSelection> = []
-    var cameraSyncSelection: UUID?
+    /// The ruler selects a particular use of a source marker. Like a camera
+    /// sync anchor, it owns commands without adding an inspector page.
+    var timelineMarkerSelection: EditorRecordingMarker.ID?
+    var cameraSyncSelection: UUID? {
+        didSet { if cameraSyncSelection != nil { timelineMarkerSelection = nil } }
+    }
     let canvasParameter = CanvasParameterFeedback()
     /// Active direct mask-framing mode on the monitor camera bubble; mirrored
     /// by the right inspector to auto-expand the "蒙版内取景" disclosure.
@@ -137,6 +142,7 @@ final class EditorStore {
         if !timelineGroupDraft.isEmpty { timelineGroupDraft.removeAll() }
         if !groupSelection.isEmpty { groupSelection.removeAll() }
         if cameraSyncSelection != nil { cameraSyncSelection = nil }
+        if timelineMarkerSelection != nil { timelineMarkerSelection = nil }
         if selection != nil, !cropPresentation.isActive { selection = nil }
     }
 
@@ -222,6 +228,7 @@ final class EditorStore {
         didSet { primaryHighlights.replace(with: scenePresetPreviewSegmentIDs ?? selectedPrimarySegmentIDs) }
     }
     var sceneEditingSegmentID: UUID?
+    @ObservationIgnored var shortcuts = EditorShortcutMap.shared
     var groupSelection: Set<EditorSelection> = []
     /// Timeline, selection export and scene preset commands share the same
     /// membership. The workspace layout itself does not depend on membership.
@@ -234,7 +241,10 @@ final class EditorStore {
 
     let timelineFocus = EditorTimelineFocus()
     var selection: EditorSelection? {
-        didSet { timelineFocus.update(selection) }
+        didSet {
+            timelineFocus.update(selection)
+            if selection != nil, timelineMarkerSelection != nil { timelineMarkerSelection = nil }
+        }
         willSet {
             guard newValue != selection, interaction != nil else { return }
             resolveInteractionBeforeReplacement()
@@ -322,7 +332,7 @@ final class EditorStore {
             }
         }
         guard !timelineGroupDraft.isEmpty || !groupSelection.isEmpty else { return }
-        var valid = Set<EditorSelection>()
+        var valid = Set(selectedPrimarySegmentIDs.map(EditorSelection.primarySegment))
         valid.formUnion(timeline.zoomClips.lazy.map { .zoom($0.id) })
         valid.formUnion(timeline.cameraMotionClips.lazy.map { .cameraMotion($0.id) })
         valid.formUnion(timeline.screenMotionClips.lazy.map { .screenMotion($0.id) })

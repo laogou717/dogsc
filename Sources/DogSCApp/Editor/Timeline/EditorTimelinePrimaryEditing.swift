@@ -62,10 +62,12 @@ extension EditorTimelineView {
         videoAudioMenu(for: .primarySegment(segment.id))
         Divider()
         Button {
+            guard canSplitPrimarySegment(segment) else { return }
             splitPrimarySegmentAtPlayhead()
         } label: {
             EditorSymbolLabel("在播放头处分割", systemImage: "scissors")
         }
+        .keyboardShortcut(editorStore.shortcuts[.split].shortcut)
         .disabled(!canSplitPrimarySegment(segment))
 
         Divider()
@@ -77,18 +79,20 @@ extension EditorTimelineView {
         Divider()
 
         Button {
-            rippleDeleteBeforePlayhead()
+            rippleTrimPrimarySegment(.left, id: segment.id)
         } label: {
-            EditorSymbolLabel("波纹删除播放头之前（Q）", systemImage: "delete.left")
+            EditorSymbolLabel("波纹删除播放头之前", systemImage: "delete.left")
         }
-        .disabled(!canRippleDeleteBeforePlayhead(in: segment))
+        .keyboardShortcut(editorStore.shortcuts[.trimBefore].shortcut)
+        .disabled(primaryRippleCandidate(.left)?.id != segment.id)
 
         Button {
-            rippleDeleteAfterPlayhead()
+            rippleTrimPrimarySegment(.right, id: segment.id)
         } label: {
-            EditorSymbolLabel("波纹删除播放头之后（W）", systemImage: "delete.right")
+            EditorSymbolLabel("波纹删除播放头之后", systemImage: "delete.right")
         }
-        .disabled(!canRippleDeleteAfterPlayhead(in: segment))
+        .keyboardShortcut(editorStore.shortcuts[.trimAfter].shortcut)
+        .disabled(primaryRippleCandidate(.right)?.id != segment.id)
 
         let previousJunction = primarySegmentJunctions.first(where: { $0.nextSegmentID == segment.id })
         let nextJunction = primarySegmentJunctions.first(where: { $0.previousSegmentID == segment.id })
@@ -519,6 +523,31 @@ extension EditorTimelineView {
         return (segment, leading ? .left : .right)
     }
 
+    /// Both sides of the visible seam extend/shorten the preceding clip.
+    /// Only an explicit grip inside the next face trims its head. Query the
+    /// committed timeline, including while preview media is still rebuilding.
+    private func trailingOwner(at x: CGFloat, width: CGFloat, map: TimelineMap) -> ResolvedRecordingSegment? {
+        guard width > 0, map.outputDuration > 0, map.segments.count > 1 else { return nil }
+        let scale = width / map.outputDuration
+        let radius = EditorTimelineClipGeometry.halfGap + 1
+        var lo = 0, hi = map.segments.count - 1
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if map.segments[mid].outputEnd * scale < x - radius { lo = mid + 1 } else { hi = mid }
+        }
+        // Constrain the hit band for tiny slices. Never steal the body or
+        // the opposite handle, even if several cuts share a screen pixel.
+        while lo + 1 < map.segments.count {
+            let left = map.segments[lo], right = map.segments[lo + 1]
+            let dx = left.outputEnd * scale - x
+            if dx > radius { break }
+            let limit = min(radius, min(left.outputDuration, right.outputDuration) * scale / 3)
+            if abs(dx) <= limit { return left }
+            lo += 1
+        }
+        return nil
+    }
+
     func primaryTrimEdge(at localX: CGFloat, segmentWidth: CGFloat) -> RecordingSegmentTrimEdge? {
         // Leave a usable body on short clips; only actual endpoints resize.
         let edgeWidth = min(12, segmentWidth / 3)
@@ -548,12 +577,14 @@ extension EditorTimelineView {
         guard (top..<(top + primaryVideoHeight)).contains(point.y), width > 0,
               (0...width).contains(point.x), let map = timelineMap, map.outputDuration > 0 else { return event }
         let duration = map.outputDuration
-        if let grip = primaryOutsideGrip(at: point, laneWidth: width, duration: duration) {
-            guard grip.edge == .right else { return event }
-        } else {
-            guard let segment = map.segment(atOutputTime: point.x / width * duration) else { return event }
-            let frame = primaryFrame(segment, scale: width / duration)
-            guard primaryTrimEdge(at: point.x - frame.minX, segmentWidth: frame.width) == .right else { return event }
+        if trailingOwner(at: point.x, width: width, map: map) == nil {
+            if let grip = primaryOutsideGrip(at: point, laneWidth: width, duration: duration) {
+                guard grip.edge == .right else { return event }
+            } else {
+                guard let segment = map.segment(atOutputTime: point.x / width * duration) else { return event }
+                let frame = primaryFrame(segment, scale: width / duration)
+                guard primaryTrimEdge(at: point.x - frame.minX, segmentWidth: frame.width) == .right else { return event }
+            }
         }
         return NSEvent.mouseEvent(with: .leftMouseDown, location: event.locationInWindow,
             modifierFlags: event.modifierFlags.subtracting(.control), timestamp: event.timestamp,
@@ -561,16 +592,19 @@ extension EditorTimelineView {
             clickCount: event.clickCount, pressure: event.pressure) ?? event
     }
 
-    func primarySegmentPointerGesture(segment cell: ResolvedRecordingSegment?,
-                                      duration: TimeInterval) -> some Gesture {
+    func primarySegmentPointerGesture(segment cell: ResolvedRecordingSegment?) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(editorTimelineDocumentCoordinateSpace))
             .onChanged { value in
                 if primaryPointerSession == nil {
                     guard gestureOwnership.activeIntent == nil else { return }
                     let laneWidth = primaryInteractionWidth
-                    guard let segment = cell ?? timelineMap?.segment(
-                        atOutputTime: value.startLocation.x / laneWidth * duration
-                    ) else { return }
+                    guard let map = timelineMap, map.outputDuration > 0 else { return }
+                    let duration = map.outputDuration
+                    let x = value.startLocation.x
+                    guard let segment = map.segment(atOutputTime: x / laneWidth * duration)
+                        ?? (x >= laneWidth && x - laneWidth < 1 ? map.segments.last : nil) else { return }
+                    let seam = timelinePressModifiers.contains(.option) ? nil
+                        : trailingOwner(at: x, width: laneWidth, map: map)
                     let originX = CGFloat(segment.outputStart / max(duration, 0.001)) * laneWidth
                     let segmentWidth = CGFloat(segment.outputDuration / max(duration, 0.001)) * laneWidth
                     let grip = primaryOutsideGrip(at: value.startLocation, laneWidth: laneWidth, duration: duration)
@@ -583,8 +617,8 @@ extension EditorTimelineView {
                     } : nil
                     primaryPointerSession = PrimarySegmentPointerSession(
                         cellID: cell?.id, pressedID: segment.id,
-                        segment: grip?.segment ?? segment,
-                        edge: edge,
+                        segment: seam ?? grip?.segment ?? segment,
+                        edge: seam == nil ? edge : .right,
                         modifiers: timelinePressModifiers, junction: junction,
                         laneWidth: laneWidth, duration: duration, startX: value.startLocation.x
                     )
@@ -790,26 +824,34 @@ extension EditorTimelineView {
         primarySplitCandidate?.id == segment.id
     }
 
-    func canRippleDeleteBeforePlayhead(
-        in segment: ResolvedRecordingSegment
-    ) -> Bool {
-        let editTime = effectiveTimelineEditTime
-        guard timelineMap?.segment(atOutputTime: editTime)?.id == segment.id else {
-            return false
-        }
-        return editTime > segment.outputStart + timelineFrameDuration / 2
-            && segment.outputEnd - editTime >= minimumPrimarySegmentDuration
+    private func primaryRippleCandidate(_ edge: RecordingSegmentTrimEdge) -> ResolvedRecordingSegment? {
+        let time = effectiveTimelineEditTime
+        guard let segment = timelineMap?.segment(atOutputTime: time) else { return nil }
+        let before = time - segment.outputStart, after = segment.outputEnd - time
+        let removed = edge == .left ? before : after
+        let kept = edge == .left ? after : before
+        guard removed > timelineFrameDuration / 2, kept >= minimumPrimarySegmentDuration else { return nil }
+        return segment
     }
 
-    func canRippleDeleteAfterPlayhead(
-        in segment: ResolvedRecordingSegment
-    ) -> Bool {
-        let editTime = effectiveTimelineEditTime
-        guard timelineMap?.segment(atOutputTime: editTime)?.id == segment.id else {
-            return false
+    /// A context menu owns its segment even if a different lane has the
+    /// keyboard focus. Revalidate the playhead when the menu action runs.
+    func rippleTrimPrimarySegment(_ edge: RecordingSegmentTrimEdge, id: UUID? = nil) {
+        guard let segment = primaryRippleCandidate(edge), id == nil || segment.id == id else { return }
+        let time = effectiveTimelineEditTime
+        do {
+            try editorStore.trimPrimarySegment(
+                id: segment.id, edge: edge, toOutputTime: time, sourceDurations: sourceDurations,
+                actionName: edge == .left ? "波纹删除播放头之前" : "波纹删除播放头之后"
+            )
+            primaryTrimDraft = nil
+            primaryRetimeDraft = nil
+            selectPrimarySegment(segment.id)
+            if edge == .left { seekToEditPoint(segment.outputStart) }
+            else { seekTimeline(to: time) }
+        } catch {
+            onError(error.localizedDescription)
         }
-        return editTime - segment.outputStart >= minimumPrimarySegmentDuration
-            && segment.outputEnd - editTime > timelineFrameDuration / 2
     }
 
     func selectPrimarySegment(_ id: UUID) {
@@ -866,7 +908,8 @@ extension EditorTimelineView {
     func prepareEmptyTimelineClick() {
         // The first click on a creation lane only deselects. A deliberate
         // drag can still draw a range, or a second click can insert a clip.
-        emptyClickClearsSelection = editorStore.hasSelectedClips || pressHadMediaSelection
+        emptyClickClearsSelection = editorStore.hasSelectedClips || editorStore.timelineMarkerSelection != nil
+            || pressHadMediaSelection
             || !editorStore.mediaSelection.ids.isEmpty
         clearTimelineSelection()
     }

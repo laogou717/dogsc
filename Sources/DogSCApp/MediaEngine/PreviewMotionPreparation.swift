@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import RecorderCore
 
@@ -49,6 +50,18 @@ struct PreviewMotionPace {
             // frames on two pages, then stall when the idle cache runs out.
             capacity = max(capacity, PreviewAnimationCadence.framesPerSecond / 2)
         }
+    }
+
+    /// Keep the same CSS layout and clip clock when a full-viewport page
+    /// outruns the available WebKit workers. Only the moving raster shrinks.
+    static func playbackSize(for size: CGSize) -> CGSize {
+        let viewport = HTMLMotionRenderer.viewport(for: size)
+        let pixels = viewport.width * viewport.height
+        let scale = min(1, sqrt(CGFloat(1_600 * 900) / pixels))
+        let width = max(2, (viewport.width * scale / 2).rounded(.down) * 2)
+        guard width < size.width else { return size }
+        let sample = CGSize(width: width, height: width * viewport.height / viewport.width)
+        return HTMLMotionRenderer.viewport(for: sample) == viewport ? sample : size
     }
 
     var workers: Int {
@@ -144,6 +157,15 @@ enum PreviewMotionBudget {
     }
     static let allowance = 128 * 1_024 * 1_024
 
+    /// Always leave room for an exact paused frame. The other slots may
+    /// be much cheaper, particularly on displays using wide-color stills.
+    static func mixedFrameCount(budget: Int, originalBytes: Int, originals: Int, playbackBytes: Int) -> Int {
+        let slots = max(1, budget / originalBytes)
+        guard originals <= slots else { return min(12, slots) }
+        let retained = max(1, originals)
+        return min(12, retained + max(0, budget - retained * originalBytes) / playbackBytes)
+    }
+
     // Extra pages and idle work depend on power and temperature.
     // A visible frame always gets its normal resolution and playback budget.
     static func canPrefetch(thermalState: ProcessInfo.ThermalState, lowPower: Bool) -> Bool {
@@ -188,14 +210,37 @@ enum PreviewMotionBudget {
 struct PreviewMotionLookup: Sendable {
     let surfaceWidth: CGFloat
 
+    /// Match the compositor's source crop, aspect and pixel rounding. A
+    /// 16:9 canvas can contain a taller HTML page, cropped at both edges.
+    static func openingSize(project: RecorderProject, at time: TimeInterval,
+                            primary: CGSize?, source: URL?, canvasSource: CGSize?) async -> CGSize {
+        var original = primary
+        if original == nil, let source {
+            original = try? await TimelinePreviewCompositionLoader.loadTrack(
+                at: source, mediaType: .video, role: "屏幕").displaySize
+        }
+        let screen = original ?? CGSize(width: 1920, height: 1080)
+        let canvas = canvasSource ?? screen
+        let pixels = project.canvas.pixelDimensions(resolution: .source, sourcePixelSize:
+            CanvasDimensions(width: Int(canvas.width.rounded()), height: Int(canvas.height.rounded())))
+        let aspect = project.timeline.insertedMedia(atOutputTime: time)?.sourceAspectRatio
+            ?? screen.width / max(1, screen.height)
+        let scene = FrameSceneEvaluator.scene(project: project, time: time,
+            canvasSize: .init(width: Double(pixels.width), height: Double(pixels.height)),
+            sourceAspectRatio: aspect)
+        return HTMLMotion.insertedPixelSize(scene)
+    }
+
     func inputs(for scene: FrameScene, segmentID: UUID?) -> [PreviewMotionInput] {
         let canvasWidth = max(CGFloat(scene.canvasSize.width), 1)
         let scale = surfaceWidth > 0 ? min(surfaceWidth / canvasWidth, 1) : 1
         var inputs: [PreviewMotionInput] = []
         if let motion = scene.insertedMotion, let segmentID {
             let full = HTMLMotion.insertedPixelSize(scene)
-            let size = CGSize(width: max((full.width * scale).rounded(), 2),
-                              height: max((full.height * scale).rounded(), 2))
+            // Round only the capture width. Preserve the export aspect
+            // through both preview sizes so CSS breakpoints cannot move.
+            let width = max((full.width * scale).rounded(), 2)
+            let size = CGSize(width: width, height: max(width * full.height / full.width, 2))
             inputs.append(.init(target: .mainTrack(segmentID), path: motion.sourcePath, properties: motion.properties,
                                 edits: motion.elementEdits, time: motion.localTime, size: size,
                                 playbackRate: motion.playbackRate))

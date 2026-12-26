@@ -111,10 +111,7 @@ struct ShotOptics {
         // operations. Keep the preceding look through the gap, then dissolve.
         let joined = camera.map { $0.startTime < shot.startTime && $0.endTime >= shot.endTime } ?? false
         guard together || joined else { return next }
-        let duration = min(shot.duration, together
-            ? (shot.paceMode == .hold ? (shot.enterDuration > 0.001 ? shot.enterDuration
-                 : motion.defaultZoomTransitionDuration) : shot.duration)
-            : 0.18)
+        let duration = together ? shot.handoffDuration(motion: motion) : min(shot.duration, 0.18)
         guard duration > 0.0001, time < shot.startTime + duration else { return next }
         let local = max(0, (time - shot.startTime) / duration)
         let progress: Double

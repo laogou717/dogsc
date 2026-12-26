@@ -1,5 +1,40 @@
 import SwiftUI
 
+/// In dark windows AppKit dims the placeholder even with a custom ink.
+/// Keep a native field and draw just its hint behind the insertion point.
+struct EditorPromptField: View {
+    let title: String
+    @Binding var text: String
+    var axis: Axis = .horizontal
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var editing: Bool
+    @State private var composing = false
+
+    var body: some View {
+        TextField(scheme == .dark ? "" : title, text: $text, axis: axis)
+            .textFieldStyle(.plain)
+            .focused($editing)
+            .accessibilityLabel(Text(verbatim: title))
+            .onChange(of: editing) { if !editing { composing = false } }
+            // Marked text isn't in the binding yet. Track it across appearance
+            // changes, even when the system draws the light placeholder.
+            .onReceive(NotificationCenter.default.publisher(for: NSText.didChangeNotification)) { note in
+                guard editing, let editor = note.object as? NSTextView,
+                      editor.window?.firstResponder === editor else { return }
+                composing = editor.hasMarkedText()
+            }
+            .background(alignment: axis == .vertical ? .topLeading : .leading) {
+                if scheme == .dark && text.isEmpty && !composing {
+                    Text(verbatim: title)
+                        .foregroundStyle(EditorTheme.tertiaryText)
+                        .lineLimit(axis == .vertical ? 2 : 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+    }
+}
+
 // MARK: - Slider
 
 /// One drag/one undo command, with a thin track and a raised thumb. The

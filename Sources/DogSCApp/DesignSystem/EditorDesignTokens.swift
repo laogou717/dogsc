@@ -5,12 +5,16 @@ import SwiftUI
 /// and SwiftUI. Keep footage, authored colours and the identity artwork out
 /// of the interface palette. Resolve to CGColor in the owning view's appearance.
 enum SkyInk {
-    static let page      = pair(0xF2F2F2, 0x141414)
-    private static let lightSheet = rgb(0xFCFCFC), darkSheet = rgb(0x1E1E1E)
+    static let page      = pair(0xF2F2F2, 0x0A0A0A)
+    private static let lightSheet = rgb(0xFCFCFC), darkSheet = rgb(0x141414)
+    private static let lightRaised = rgb(0xFFFFFF)
     private static let lightTitle = rgb(0x181C24), darkTitle = rgb(0xF4F6F9)
     static let sheet     = adaptive(lightSheet, darkSheet)
-    static let raised    = pair(0xFFFFFF, 0x2D2D2D)
-    static let inset     = pair(0xEBEBEB, 0x0F0F0F)
+    // Permanent tools keep their white backing in light mode. In dark mode
+    // they sit flush with the panels, leaving the lighter ink for cards.
+    static let tools     = adaptive(lightRaised, darkSheet)
+    static let raised    = adaptive(lightRaised, rgb(0x222222))
+    static let inset     = pair(0xEBEBEB, 0x090909)
     static let title     = adaptive(lightTitle, darkTitle)
     static let body      = pair(0x3C424B, 0xCFD4DB)
     static let secondary = pair(0x5B626D, 0xAAB2BD)
@@ -51,6 +55,7 @@ enum SkyInk {
 public enum EditorTheme {
     public static let backgroundDeep = Color(nsColor: SkyInk.page)
     public static let panelSurface = Color(nsColor: SkyInk.sheet)
+    static let toolSurface = Color(nsColor: SkyInk.tools)
     public static let panelRaised = Color(nsColor: SkyInk.raised)
     static let chromeBar = panelSurface
     static let stage = backgroundDeep

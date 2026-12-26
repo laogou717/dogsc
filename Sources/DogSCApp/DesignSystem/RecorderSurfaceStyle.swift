@@ -37,13 +37,13 @@ struct RecorderSurface: ViewModifier {
         let shell = RecorderStyle.shell(radius: radius)
         if castsShadow {
             content.background {
-                shell.fill(EditorTheme.panelRaised)
+                shell.fill(EditorTheme.toolSurface)
                     .shadow(color: EditorTheme.softShadow.opacity(0.6), radius: 20, y: 8)
                     .overlay { shell.strokeBorder(EditorTheme.hairline, lineWidth: 1) }
                     .allowsHitTesting(false)
             }
         } else {
-            content.background(EditorTheme.panelRaised).clipShape(shell)
+            content.background(EditorTheme.toolSurface).clipShape(shell)
         }
     }
 }

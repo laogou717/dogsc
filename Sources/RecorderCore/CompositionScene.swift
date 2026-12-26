@@ -181,7 +181,8 @@ public enum CompositionSceneEvaluator {
         cameraMotionTrack: CameraMotionTrack? = nil,
         cameraMotionBase: CameraMotionSample? = nil,
         zoomMotion: MotionStyle? = nil,
-        spatialMotion: MotionStyle? = nil
+        spatialMotion: MotionStyle? = nil,
+        matchedRegion: NormalizedCrop? = nil
     ) -> CompositionSceneEvaluation {
         let width = max(canvasWidth, 2)
         let height = max(canvasHeight, 2)
@@ -292,7 +293,7 @@ public enum CompositionSceneEvaluator {
         var zoom = recordingZoom.sample(
             at: sampleTime, motion: zoomMotion, automaticFocus: automaticZoomFocus,
             inheritedAutomaticFocus: inheritedAutomaticZoomFocus,
-            reanchorAutomaticEntry: reanchorAutomaticEntry
+            reanchorAutomaticEntry: reanchorAutomaticEntry, matchedRegion: matchedRegion
         )
         let viewport: ZoomViewportTransform
         if let junction, blending {

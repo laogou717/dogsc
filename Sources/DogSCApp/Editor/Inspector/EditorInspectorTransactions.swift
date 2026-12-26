@@ -268,6 +268,7 @@ struct EditorTransactionalSliderRow: View {
     var format: EditorSliderValueFormat = .decimal2
     var accessibilityTitle: String? = nil
     var showsCanvasValue = false
+    var mixedValues = false
     @State private var readoutID = UUID()
     let onError: (String) -> Void
     @State private var isSliderEditing = false
@@ -297,7 +298,7 @@ struct EditorTransactionalSliderRow: View {
                 .accessibilityHidden(true)
             EditorInspectorParameterReadout(
                 title: parameterTitle,
-                valueText: format.text(for: value.wrappedValue),
+                valueText: mixedValues ? "—" : format.text(for: value.wrappedValue),
                 isEditing: isSliderEditing || isTextEditing,
                 editConfiguration: EditorInspectorParameterEditConfiguration(
                     draftText: format.editingText(for: value.wrappedValue),
@@ -328,7 +329,7 @@ struct EditorTransactionalSliderRow: View {
             )
             .disabled(isTextEditing)
             .accessibilityLabel(appLocalized(parameterTitle))
-            .accessibilityValue(format.text(for: value.wrappedValue))
+            .accessibilityValue(mixedValues ? appLocalized("多个值") : format.text(for: value.wrappedValue))
         }
     }
 

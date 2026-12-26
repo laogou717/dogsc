@@ -125,11 +125,22 @@ public extension RecorderProject {
                   duration: max(SegmentAppearanceTransition.duration, SegmentAppearanceTransition.cameraDuration)) != nil,
               case var .edited(segments) = timeline.sourceSequence,
               let index = segments.firstIndex(where: { $0.id == previous.id }) else { return self }
-        segments[index].sceneStyle = SegmentSceneStyle(
-            project: sceneProject(forSegmentID: current.id),
-            presetID: previous.sceneStyle?.presetID,
-            presetName: previous.sceneStyle?.presetName
-        )
+        if boundary.changesRecording {
+            // Both a connected move and a zoom return need the outgoing
+            // screen, motion and pointer even on a single-frame step.
+            // Only the camera inspector still needs its authored pose here.
+            let incoming = current.sceneStyle?.camera ?? camera
+            guard (previous.sceneStyle?.camera ?? camera) != incoming else { return self }
+            var style = previous.sceneStyle ?? SegmentSceneStyle(project: sceneProject(for: previous))
+            style.camera = incoming
+            segments[index].sceneStyle = style
+        } else {
+            segments[index].sceneStyle = SegmentSceneStyle(
+                project: sceneProject(for: current),
+                presetID: previous.sceneStyle?.presetID,
+                presetName: previous.sceneStyle?.presetName
+            )
+        }
         var result = self
         result.timeline.sourceSequence = .edited(segments)
         return result
@@ -173,9 +184,11 @@ public extension RecorderProject {
         screenCanvas(atOutputTime: time, recordingSourceID: recordingSourceID, boundary: timeline.recordingSegmentBoundary(atOutputTime: time))
     }
 
-    internal func screenCanvas(atOutputTime time: TimeInterval, recordingSourceID: UUID?, boundary: RecordingSegmentBoundary) -> CanvasStyle {
+    internal func screenCanvas(atOutputTime time: TimeInterval, recordingSourceID: UUID?,
+                               boundary: RecordingSegmentBoundary, zooms: ZoomAnimationTrack? = nil,
+                               spatial: ScreenMotionTrack? = nil) -> CanvasStyle {
         var result = screenCanvas(segment: boundary.segment,
-                                  recordingSourceID: recordingSourceID)
+                                  recordingSourceID: recordingSourceID ?? boundary.segment?.resolvedSourceID)
         // Static appearance differing across a cut used to read as a dropped
         // frame. Settle it over the same window a source's aspect uses, from
         // the clip that was on screen, so the two morphs stay in step.
@@ -183,6 +196,12 @@ public extension RecorderProject {
               SegmentAppearanceTransition.canSettle(from: previous, to: current),
               let progress = SegmentAppearanceTransition.progress(at: time, boundary: boundary.start)
         else { return result }
+        // A window and a display each have their own fitted size and crop.
+        // Easing one take's placement over the other invents a second zoom.
+        if boundary.changesRecording, !boundary.carriesFraming(
+            zooms: zooms ?? ZoomAnimationTrack(zoomAnimations).forTarget(.recording),
+            spatial: spatial ?? ScreenMotionTrack(timeline.screenMotionClips)
+        ) { return result }
         let from = screenCanvas(segment: previous,
                                 recordingSourceID: previous.resolvedSourceID)
         result.blend(from: from, progress: progress)

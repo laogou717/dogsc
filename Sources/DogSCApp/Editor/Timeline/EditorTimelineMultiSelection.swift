@@ -24,15 +24,22 @@ final class TimelineMarqueeModel {
     }
 
     private(set) var rect: CGRect?
-    @ObservationIgnored private(set) var isActive = false
+    struct Origin {
+        let id = UUID()
+        let revision: UInt64
+        let items: Set<EditorSelection>
+        let primary: Set<UUID>
+    }
+    @ObservationIgnored private(set) var origin: Origin?
+    var isActive: Bool { origin != nil }
     @ObservationIgnored private var start: CGPoint = .zero
     @ObservationIgnored private(set) var baseItems: Set<EditorSelection> = []
     @ObservationIgnored private(set) var basePrimary: Set<UUID> = []
     @ObservationIgnored private var targets: [Target] = []
     @ObservationIgnored private var lastHit: (items: Set<EditorSelection>, primary: Set<UUID>)?
 
-    func begin(at point: CGPoint, baseItems: Set<EditorSelection>, basePrimary: Set<UUID>, targets: [Target]) {
-        isActive = true
+    func begin(at point: CGPoint, origin: Origin, baseItems: Set<EditorSelection>, basePrimary: Set<UUID>, targets: [Target]) {
+        self.origin = origin
         start = point
         self.baseItems = baseItems
         self.basePrimary = basePrimary
@@ -56,7 +63,9 @@ final class TimelineMarqueeModel {
     }
 
     func end() {
-        isActive = false
+        origin = nil
+        baseItems = []
+        basePrimary = []
         rect = nil
         targets = []
         lastHit = nil
@@ -101,12 +110,7 @@ struct TimelineClipsShape: Shape {
 extension EditorTimelineView {
     /// Clips that can join a group selection (primary segments keep their own set).
     static func isGroupSelectable(_ selection: EditorSelection) -> Bool {
-        switch selection {
-        case .zoom, .screenMotion, .cameraMotion, .screenEffect, .mosaic, .sticker, .animation, .audioClip, .subtitle, .videoClip:
-            true
-        default:
-            false
-        }
+        EditorTimelineSplitTarget(selection: selection) != nil
     }
 
     /// Everything selected together, primary segments included.
@@ -193,19 +197,23 @@ extension EditorTimelineView {
             }
     }
 
-    func updateTimelineMarquee(from start: CGPoint, to location: CGPoint, width: CGFloat, duration: TimeInterval) {
+    func updateTimelineMarquee(from start: CGPoint, to location: CGPoint, width: CGFloat, duration: TimeInterval,
+                               extending: Bool? = nil) {
         if !marqueeModel.isActive {
             guard Self.isTimelinePointerDrag(from: start, to: location), beginTimelineGesture(.marquee) else { return }
-            let additive = !timelinePressModifiers.intersection([.shift, .command]).isEmpty
+            let additive = extending ?? !timelinePressModifiers.intersection([.shift, .command]).isEmpty
             let baseItems = additive ? itemsForExtendingSelection : []
             playbackController.pause(revealingPlayhead: false)
             playbackController.endHoverPreview()
-            marqueeModel.begin(at: start, baseItems: baseItems,
+            let origin = TimelineMarqueeModel.Origin(revision: editorStore.timelineRevision, items: multiSelection,
+                                                    primary: selectedPrimarySegmentIDs)
+            marqueeModel.begin(at: start, origin: origin, baseItems: baseItems,
                                basePrimary: additive ? selectedPrimarySegmentIDs : [],
                                targets: marqueeTargets(width: width, duration: duration))
         }
+        guard let id = marqueeModel.origin?.id else { return }
         EditorDragFrameCoalescer.shared.submit {
-            guard marqueeModel.isActive, let hit = marqueeModel.update(to: location) else { return }
+            guard marqueeModel.origin?.id == id, let hit = marqueeModel.update(to: location) else { return }
             var instant = Transaction(animation: nil)
             instant.disablesAnimations = true
             withTransaction(instant) {
@@ -237,10 +245,29 @@ extension EditorTimelineView {
         }
     }
 
+    /// Publish the same membership as the clipboard, without its single-focus
+    /// fallback. A single picture clip keeps its normal inspector.
+    var inspectorGroup: Set<EditorSelection> {
+        if multiSelection.isEmpty && selectedPrimarySegmentIDs.count <= 1 { return [] }
+        return multiSelection.union(selectedPrimarySegmentIDs.lazy.map(EditorSelection.primarySegment))
+    }
+
+    func cancelTimelineMarquee() {
+        guard let origin = marqueeModel.origin else { return }
+        // The focus and inspector were never published during the sweep.
+        // Do not put removed IDs back after an intervening structural edit.
+        if origin.revision == editorStore.timelineRevision {
+            multiSelection = origin.items
+            selectedPrimarySegmentIDs = origin.primary
+        }
+        marqueeModel.end()
+        endTimelineGesture(.marquee)
+    }
+
     func finishTimelineMarquee() {
         guard marqueeModel.isActive else { return }
-        if editorStore.groupSelection != multiSelection {
-            editorStore.groupSelection = multiSelection
+        if editorStore.groupSelection != inspectorGroup {
+            editorStore.groupSelection = inspectorGroup
         }
         if let first = timelineMap?.segments.first(where: { selectedPrimarySegmentIDs.contains($0.id) }) {
             editorStore.selection = .primarySegment(first.id)
@@ -269,45 +296,53 @@ extension EditorTimelineView {
     /// Every selectable clip's rectangle in timeline document coordinates.
     func marqueeTargets(width: CGFloat, duration: TimeInterval) -> [TimelineMarqueeModel.Target] {
         guard width > 0, duration > 0 else { return [] }
-        func x(_ time: TimeInterval) -> CGFloat { CGFloat(time / duration) * width }
-        func rect(_ start: TimeInterval, _ end: TimeInterval, _ top: CGFloat, _ height: CGFloat) -> CGRect {
-            CGRect(x: x(start), y: top, width: max(x(end) - x(start), 3), height: height)
-        }
-        var targets: [TimelineMarqueeModel.Target] = []
-        for lane in upperLanes + lowerLanes {
-            let top = laneTop(lane)
-            for (row, clips) in laneRows(lane).enumerated() {
-                for clip in clips {
-                    targets.append(.init(rect: rect(clip.timing.startTime, clip.timing.endTime,
-                                                    top + rowInset(for: lane) + CGFloat(row) * rowPitch(for: lane),
-                                                    rowPitch(for: lane) - 2 * rowInset(for: lane)),
-                                         item: clip.kind.selection(id: clip.id), primary: nil))
-                }
-            }
-        }
-        for segment in primaryDisplaySegments {
-            targets.append(.init(rect: rect(segment.outputStart, segment.outputEnd, primaryLaneTop, primaryTimelineHeight),
-                                 item: nil, primary: segment.id))
-        }
-        var top = primaryLaneTop + primaryTimelineHeight + (showsCameraSyncTimeline ? cameraSyncTimelineHeight : 0)
+        let scale = width / duration
+        let layout = agentTimelineLayout(duration: duration, width: width)
+        let locks = editorStore.trackLocks.tracks
         let timeline = editorStore.project.timeline
-        if showsZoomTimeline {
-            for clip in timeline.zoomClips {
-                targets.append(.init(rect: rect(clip.startTime, clip.endTime, top, zoomTimelineHeight), item: .zoom(clip.id), primary: nil))
+        var targets: [TimelineMarqueeModel.Target] = []
+        func append(_ selection: EditorSelection, _ start: TimeInterval, _ end: TimeInterval,
+                    top: CGFloat, height: CGFloat) {
+            let box = CGRect(x: start * scale, y: top, width: (end - start) * scale, height: height)
+            let face = EditorTimelineClipGeometry.selectableFace(box, selection: selection)
+            if case let .primarySegment(id) = selection {
+                targets.append(.init(rect: face, item: nil, primary: id))
+            } else {
+                targets.append(.init(rect: face, item: selection, primary: nil))
             }
-            top += zoomTimelineHeight
         }
-        if showsScreenMotionTimeline {
-            for clip in timeline.screenMotionClips {
-                targets.append(.init(rect: rect(clip.timing.startTime, clip.timing.endTime, top, motionTimelineHeight),
-                                     item: .screenMotion(clip.id), primary: nil))
+        if !locks.contains(.primary) {
+            let inset = EditorTimelineClipGeometry.pictureInset
+            for segment in layout.primarySegments {
+                append(.primarySegment(segment.id), segment.outputStart, segment.outputEnd,
+                       top: layout.primaryTop + inset, height: layout.primaryHeight - inset * 2)
             }
-            top += motionTimelineHeight
         }
-        if showsCameraMotionTimeline {
-            for clip in timeline.cameraMotionClips {
-                targets.append(.init(rect: rect(clip.timing.startTime, clip.timing.endTime, top, motionTimelineHeight),
-                                     item: .cameraMotion(clip.id), primary: nil))
+        for track in layout.tracks {
+            let inset = TimelineRowMetrics.inset(for: track.rowHeight)
+            let top = track.top + inset, height = track.rowHeight - 2 * inset
+            switch track.kind {
+            case .post(let lane):
+                guard let lock = TimelineTrackLock(lane), !locks.contains(lock) else { continue }
+                for (row, clips) in track.rows.enumerated() {
+                    for clip in clips {
+                        append(clip.kind.selection(id: clip.id), clip.timing.startTime, clip.timing.endTime,
+                               top: top + CGFloat(row) * track.rowHeight, height: height)
+                    }
+                }
+            case .zoom where !locks.contains(.zoom):
+                for clip in timeline.zoomClips {
+                    append(.zoom(clip.id), clip.startTime, clip.endTime, top: top, height: height)
+                }
+            case .screenMotion where !locks.contains(.screenMotion):
+                for clip in timeline.screenMotionClips {
+                    append(.screenMotion(clip.id), clip.timing.startTime, clip.timing.endTime, top: top, height: height)
+                }
+            case .cameraMotion where !locks.contains(.cameraMotion):
+                for clip in timeline.cameraMotionClips {
+                    append(.cameraMotion(clip.id), clip.timing.startTime, clip.timing.endTime, top: top, height: height)
+                }
+            default: continue
             }
         }
         return targets
@@ -356,8 +391,14 @@ extension EditorTimelineView {
     /// Delete retains a final primary clip. Cut must remove the entire
     /// copied selection or leave both the timeline and clipboard untouched.
     func removingSelection(items: Set<EditorSelection>, primary: Set<UUID>, keepLast: Bool) throws -> ProjectTimeline {
-        var timeline = editorStore.project.timeline
-        let defaultReturn = editorStore.project.motion.defaultZoomTransitionDuration
+        try Self.removingSelection(items: items, primary: primary, keepLast: keepLast,
+                                   from: editorStore.project, sourceDurations: sourceDurations)
+    }
+
+    static func removingSelection(items: Set<EditorSelection>, primary: Set<UUID>, keepLast: Bool,
+                                  from project: RecorderProject, sourceDurations: [UUID: TimeInterval]) throws -> ProjectTimeline {
+        var timeline = project.timeline
+        let defaultReturn = project.motion.defaultZoomTransitionDuration
         var zoomIDs = Set<UUID>()
         var screenMotionIDs = Set<UUID>()
         var cameraMotionIDs = Set<UUID>()
@@ -393,7 +434,7 @@ extension EditorTimelineView {
         if !subtitleIDs.isEmpty { timeline.subtitleCues.removeAll { subtitleIDs.contains($0.id) } }
         if !videoIDs.isEmpty { timeline.videoClips.removeAll { videoIDs.contains($0.id) } }
         if !primary.isEmpty {
-            guard let map = timelineMap else { throw EditorClipPasteError.changedSelection }
+            let map = try TimelineMap(sourceSequence: timeline.sourceSequence, sourceDurations: sourceDurations)
             let removable = map.segments.filter { primary.contains($0.id) }.map(\.id)
             guard primary.count == removable.count else { throw EditorClipPasteError.changedSelection }
             if !keepLast, removable.count == map.segments.count {

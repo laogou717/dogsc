@@ -44,7 +44,10 @@ final class AgentBridgeServer {
     init(store: EditorStore? = nil, playback: EditorPlaybackController? = nil) {
         self.store = store
         self.playback = playback
-        if let store { previewDuration = store.outputDuration }
+        if let store {
+            previewDuration = store.outputDuration
+            recordingDurations = store.recordingDurations
+        }
         if let playback {
             recordingDurations = { [weak playback] in playback?.preparedMedia?.plan.timelineMap.sourceDurations ?? [:] }
         }
@@ -242,6 +245,11 @@ final class AgentBridgeServer {
         if !t.subtitleCues.isEmpty { labels.append(String(format: appLocalized("%lld 条字幕"), Int64(t.subtitleCues.count))) }
         let motion = t.zoomClips.count + t.screenMotionClips.count
         if motion > 0 { labels.append(String(format: appLocalized("%lld 处运镜"), Int64(motion))) }
+        if !store.project.recordingMarkers.isEmpty,
+           let map = try? TimelineMap(sourceSequence: t.sourceSequence, sourceDurations: recordingDurations()) {
+            let count = EditorRecordingMarker.mapped(store.project.recordingMarkers, in: map).count
+            if count > 0 { labels.append(String(format: appLocalized("%lld 处标记"), Int64(count))) }
+        }
         let mediaCount = store.projectBinAssets.count
         if mediaCount > 0 { labels.append(String(format: appLocalized("%lld 个素材"), Int64(mediaCount))) }
         return labels
@@ -256,6 +264,12 @@ final class AgentBridgeServer {
 
     static func changes(from a: RecorderProject, to b: RecorderProject) -> [AgentChatModel.Change] {
         var out = changes(from: a.timeline, to: b.timeline)
+        if a.recordingMarkers != b.recordingMarkers {
+            let previous = Set(a.recordingMarkers.map(\.id))
+            let added = b.recordingMarkers.filter { !previous.contains($0.id) }.count
+            let value = added > 0 ? String(format: appLocalized("新增 %lld 个"), Int64(added)) : appLocalized("已调整")
+            out.append(.init(label: appLocalized("标记"), value: value))
+        }
         var settingsChanged: [String] = []
         if a.canvas != b.canvas { settingsChanged.append(appLocalized("画布")) }
         if a.camera != b.camera { settingsChanged.append(appLocalized("摄像头")) }
@@ -653,6 +667,8 @@ final class AgentBridgeServer {
         case "timeline.insertBlack": appLocalized("在主轨道插入了黑场")
         case "timeline.cut": String(format: appLocalized("剪掉了 %lld 处"), Int64((result as? [String: Any])?["removed"] as? Int ?? 0))
         case "timeline.remove": String(format: appLocalized("删除了 %lld 个片段"), Int64((result as? [String: Any])?["removed"] as? Int ?? 0))
+        case "marker.add":
+            appLocalized((result as? [String: Any])?["added"] as? Bool == true ? "添加了时间线标记" : "此处已有相同标记")
         case "zoom.add": appLocalized("添加了一段缩放")
         case "motion3d.add": appLocalized("添加了一段 3D 运镜")
         case "highlight.add": appLocalized((params["style"] as? String) == "blur" ? "添加了一处柔化" : "添加了一处聚光")
@@ -1130,7 +1146,8 @@ final class AgentBridgeServer {
         let t = store.project.timeline
         let motionNames = HTMLMotionEditing.DisplayNames(assets: t.mediaAssets)
         var main: [[String: Any]] = []
-        if !recordingDurations().isEmpty, let map = try? TimelineMap(sourceSequence: t.sourceSequence, sourceDurations: recordingDurations()) {
+        let map = try? TimelineMap(sourceSequence: t.sourceSequence, sourceDurations: recordingDurations())
+        if let map {
             for s in map.segments {
                 var row: [String: Any] = ["id": s.id.uuidString, "start": s.outputStart, "end": s.outputStart + s.outputDuration]
                 if !s.isInserted {
@@ -1169,6 +1186,7 @@ final class AgentBridgeServer {
             "outputDuration": outputDuration(),
             "revision": try AgentTimelineAccess.revision(store.project),
             "mainTrack": main,
+            "markers": AgentTimelineAccess.markerRows(store.project, map: map),
             "zooms": t.zoomClips.map { span($0.startTime, $0.endTime).merging(
                 ["id": $0.id.uuidString, "target": $0.target.rawValue, "scale": $0.scale, "x": $0.focus.x, "y": $0.focus.y,
                  "enterDuration": $0.enterDuration,
@@ -1658,7 +1676,7 @@ final class AgentBridgeServer {
         case "html.create":
             return (result as? [String: Any])?["start"] as? Double
         case "timeline.addAudio", "timeline.addVideo", "timeline.addSticker", "timeline.insertBlack",
-             "zoom.add", "motion3d.add", "highlight.add":
+             "zoom.add", "motion3d.add", "highlight.add", "marker.add":
             return (p["start"] as? NSNumber)?.doubleValue ?? 0
         case "canvas.snapshot":
             return (result as? [String: Any])?["time"] as? Double
@@ -1676,6 +1694,9 @@ final class AgentBridgeServer {
             let start = n("start") ?? 0
             if let d = n("duration") { return span(start, start + d) }
             return clock(start)
+        case "marker.add":
+            guard let start = n("start") else { return nil }
+            return n("end").map { span(start, $0) } ?? clock(start)
         case "app.help": return p["topic"] as? String
         case "html.create":
             guard let data = result as? [String: Any], let start = data["start"] as? Double,
@@ -1977,7 +1998,7 @@ final class AgentBridgeServer {
             let value = n.doubleValue
             return value.isFinite ? value : nil
         }
-        if ["timeline.update", "timeline.cut", "audio.previewCuts", "timeline.remove", "subtitles.updateText",
+        if ["marker.add", "timeline.update", "timeline.cut", "audio.previewCuts", "timeline.remove", "subtitles.updateText",
             "subtitles.set", "subtitles.fromWords", "subtitles.alignToSpeech"].contains(method) {
             guard store.interaction == nil else {
                 throw BridgeError(message: "An edit is in progress. Wait for it to finish and read the timeline again.")
@@ -1995,6 +2016,8 @@ final class AgentBridgeServer {
             let folders = try outputFolders(create: false).mapValues(\.path)
             let t = store.project.timeline
             let motions = Self.motionSummary(t)
+            let durations = recordingDurations()
+            let map = try? TimelineMap(sourceSequence: t.sourceSequence, sourceDurations: durations)
             let assets = try projectAssets()
             assets.reload()
             let usage = AgentTimelineAccess.motionUsage(motions, entries: assets.entries)
@@ -2009,7 +2032,8 @@ final class AgentBridgeServer {
                 "libraryFolders": folders, // Older external skills use this key for generated output.
                 "title": store.project.title,
                 "outputDuration": duration,
-                "footage": AgentTimelineAccess.footage(project: store.project, durations: recordingDurations()),
+                "footage": AgentTimelineAccess.footage(project: store.project, durations: durations),
+                "markers": AgentTimelineAccess.markerRows(store.project, map: map),
                 "playhead": playback?.outputTime ?? 0,
                 "animations": t.animationClips.count,
                 "audioClips": t.audioClips.count,
@@ -2213,6 +2237,9 @@ final class AgentBridgeServer {
         case "subtitles.set":
             guard let raw = p["cues"] as? [[String: Any]] else { throw BridgeError(message: "cues is required") }
             let previous = store.project.timeline.subtitleCues
+            let localStyles = Dictionary(previous.compactMap { cue in
+                cue.styleOverride.map { (cue.id, $0) }
+            }, uniquingKeysWith: { first, _ in first })
             let cues: [SubtitleCue] = try raw.map { item in
                 guard let start = (item["start"] as? NSNumber)?.doubleValue,
                       let end = (item["end"] as? NSNumber)?.doubleValue, end > start,
@@ -2228,8 +2255,10 @@ final class AgentBridgeServer {
                 } else {
                     id = previous.first { abs($0.timing.startTime - start) < 0.000_001 && abs($0.timing.endTime - end) < 0.000_001 }?.id ?? UUID()
                 }
-                return SubtitleCue(id: id, timing: OverlayTiming(startTime: start, duration: end - start),
+                var cue = SubtitleCue(id: id, timing: OverlayTiming(startTime: start, duration: end - start),
                     text: text, secondaryText: (item["secondary"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+                cue.styleOverride = localStyles[id]
+                return cue
             }
             try Self.validateSubtitleTimes(cues, duration: duration)
             timelineActivity.resolve(cues.map { .init(start: $0.timing.startTime, end: $0.timing.endTime) })
@@ -2238,10 +2267,12 @@ final class AgentBridgeServer {
             return ["count": cues.count, "note": "Supplied text and times preserved. Use subtitles_update_text for local corrections."] as [String: Any]
         case "subtitles.style":
             var timeline = store.project.timeline
-            if let v = num("fontScale") { timeline.subtitleStyle.fontScale = v }
-            if let v = num("bottomMargin") { timeline.subtitleStyle.bottomMargin = v }
-            if let v = num("backgroundOpacity") { timeline.subtitleStyle.backgroundOpacity = v }
-            if let v = p["showsSecondary"] as? Bool { timeline.subtitleStyle.showsSecondary = v }
+            timeline.updateSubtitleStyle(ids: nil) { style in
+                if let v = num("fontScale") { style.fontScale = v }
+                if let v = num("bottomMargin") { style.bottomMargin = v }
+                if let v = num("backgroundOpacity") { style.backgroundOpacity = v }
+                if let v = p["showsSecondary"] as? Bool { style.showsSecondary = v }
+            }
             try store.replaceTimeline(with: timeline, actionName: "AI 调整字幕样式")
             return ["ok": true]
         case "audio.export":
@@ -2443,6 +2474,8 @@ final class AgentBridgeServer {
                 placed(id)
             }
             return ["ok": true, "start": start]
+        case "marker.add":
+            return try AgentTimelineAccess.addMarker(p, to: store, durations: recordingDurations())
         case "timeline.get":
             let description = try timelineDescription()
             if currentTurn != nil, let call = AgentOperationLog.callID {

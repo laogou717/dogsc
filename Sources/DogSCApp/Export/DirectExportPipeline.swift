@@ -88,6 +88,7 @@ final class DirectExportPipeline: @unchecked Sendable {
     private let motionSession = ExportHTMLMotionSession()
     private let videoDecoder = VideoOverlayDecoder()
     private var videoScope = VideoOverlayDecoder.Scope() // videoQueue only
+    private let recordingMatches: [UUID: NormalizedCrop]
     private let aspectTransitions: RecordingAspectTransitions
     private let primaryPlan: TimelineMediaPlan
     private let cameraPlan: TimelineMediaPlan?
@@ -213,6 +214,9 @@ final class DirectExportPipeline: @unchecked Sendable {
     private let cancellation = ExportCancellationLatch()
     private var watchdog: ExportActivityWatchdog?
     private var frameIndex = 0
+    // The video queue sets this once and drains every submitted frame.
+    // Read only after the video group has left, or after run() succeeds.
+    private(set) var checkpointFrames: Int?
     private var currentCameraPixelBuffer: CVPixelBuffer?
     private var currentCameraSourceID: UUID?
     private let cameraBeautyTracker = CameraBeautyTracker()
@@ -301,6 +305,7 @@ final class DirectExportPipeline: @unchecked Sendable {
             seconds: outputFrameSchedule.duration,
             preferredTimescale: 1_000_000_000
         )
+        recordingMatches = media.plan.recordingMatches
         self.aspectTransitions = RecordingAspectTransitions(primary: media.plan.primary,
             sourceAspectRatios: media.recordingSources.compactMapValues { tracks in
                 tracks.screen.displaySize.map { Double($0.width / max($0.height, 1)) }
@@ -573,7 +578,8 @@ final class DirectExportPipeline: @unchecked Sendable {
                     // non-frame-aligned selection. End the file at the authored
                     // boundary, rather than at the end of that packet.
                     writer.endSession(atSourceTime: CMTime(
-                        seconds: outputFrameSchedule.duration,
+                        seconds: checkpointFrames.map { Double($0) / Double(frameRate.rawValue) }
+                            ?? outputFrameSchedule.duration,
                         preferredTimescale: 1_000_000_000
                     ))
                     writer.finishWriting { [self] in
@@ -641,6 +647,7 @@ final class DirectExportPipeline: @unchecked Sendable {
         if let preparedVideo { return copyPreparedVideo(preparedVideo) }
         guard let adaptor else { return finishVideo(error: VideoExporterError.cannotCreateSession) }
         let totalFrames = outputFrameSchedule.frameCount
+        var submittedAll: Bool { frameIndex >= totalFrames || checkpointFrames != nil }
         guard totalFrames > 0 else {
             finishVideo(error: nil)
             return
@@ -690,7 +697,7 @@ final class DirectExportPipeline: @unchecked Sendable {
         while !hasVideoFinished,
               !isCancellationRequested,
               videoInput.isReadyForMoreMediaData,
-              (frameIndex < totalFrames || !inFlightFrames.isEmpty) {
+              (!submittedAll || !inFlightFrames.isEmpty) {
             var transientFailure = false
             autoreleasepool {
                 if writer.status == .failed {
@@ -702,13 +709,22 @@ final class DirectExportPipeline: @unchecked Sendable {
                 // If the ring is full or all frames are submitted, retire the
                 // oldest completed GPU render into VideoToolbox first.
                 let limit = preparationPacer?.inFlightLimit ?? maxInFlightFrames
-                if inFlightFrames.count >= limit || frameIndex >= totalFrames {
+                if inFlightFrames.count >= limit || submittedAll {
                     _ = drainOldestInFlight(transientFailure: &transientFailure)
                     return
                 }
 
                 if let preparationPacer, !preparationPacer.waitForFrame(cancellation,
-                    outputTime: renderRange.start + Double(frameIndex) / Double(frameRate.rawValue)) { return }
+                    outputTime: renderRange.start + Double(frameIndex) / Double(frameRate.rawValue)) {
+                    if preparationPacer.checkpointRequested {
+                        if frameIndex == 0 {
+                            finishVideo(error: CancellationError())
+                        } else {
+                            checkpointFrames = frameIndex
+                        }
+                    }
+                    return
+                }
                 let frame: DecodedFrame
                 do {
                     if let next = preparedFrame {
@@ -933,7 +949,7 @@ final class DirectExportPipeline: @unchecked Sendable {
             }
         }
 
-        if (frameIndex >= totalFrames && inFlightFrames.isEmpty) || isCancellationRequested {
+        if (submittedAll && inFlightFrames.isEmpty) || isCancellationRequested {
             finishVideo(error: nil)
         }
     }
@@ -1078,8 +1094,8 @@ final class DirectExportPipeline: @unchecked Sendable {
             stickerTrack: stickerTrack,
             cameraTimeline: cameraPlan,
             recordingSourceID: slice.media == nil ? slice.sourceID : nil,
-            geometrySourceAspectRatio: aspectTransitions.sourceAspectRatio(
-                atOutputTime: targetSeconds, sourceID: slice.media == nil ? slice.sourceID : nil),
+            recordingMatches: recordingMatches,
+            recordingAspects: aspectTransitions,
             layoutAspectRatio: layoutAspectRatio
         )
 

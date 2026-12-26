@@ -278,7 +278,7 @@ private struct CameraStudioView: View {
             }
             .padding(.horizontal, width < 450 ? 12 : 18).frame(height: Self.footerHeight)
         }
-        .background(EditorTheme.panelRaised).foregroundStyle(EditorTheme.primaryText)
+        .background(EditorTheme.toolSurface).foregroundStyle(EditorTheme.primaryText)
     }
 
     private var cameraChoice: some View {

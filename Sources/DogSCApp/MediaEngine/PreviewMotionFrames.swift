@@ -110,7 +110,8 @@ final class PreviewMotionFrames: @unchecked Sendable {
             let fallback = s.lastFrame.flatMap { frame in
                 frame.index >= floor && (playbackEpoch == nil || frame.index <= s.wanted + 1) ? frame.image : nil
             }
-            let pixels = exact && !failed ? s.frames[s.wanted] : fallback
+            let original = s.frames[s.wanted].flatMap { $0.playbackOnly ? nil : $0 }
+            let pixels = exact && !failed ? original : fallback
             // A file can come back at the same path (e.g. an atomic save).
             // Recheck on the next sampled frame, never poll an idle project.
             let now = ProcessInfo.processInfo.systemUptime
@@ -185,7 +186,7 @@ final class PreviewMotionFrames: @unchecked Sendable {
             let presented = s.playbackEpoch == nil ? nil : s.lastFrame?.index
             let exact = s.exact
             func visible(_ values: [Int: PreparedMotionFrame]) -> CIImage? {
-                if exact { return values[wanted]?.image }
+                if exact { return values[wanted].flatMap { $0.playbackOnly ? nil : $0.image } }
                 return Self.readyIndex(in: values.keys, wanted: wanted, floor: floor,
                                        presented: presented).flatMap { values[$0]?.image }
             }

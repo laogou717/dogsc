@@ -81,7 +81,7 @@ public enum RecordingSourceEditing {
                 defaultTransitionDuration: project.motion.defaultZoomTransitionDuration)
         }
         result.additionalSources.removeAll { $0.id == sourceID }
-        result.recordingMarkers.removeAll { $0.resolvedSourceID == sourceID }
+        result.recordingMarkers.removeAll { $0.insertedSourceID == nil && $0.resolvedSourceID == sourceID }
         try ProjectValidator.validate(result)
         return result
     }
@@ -95,7 +95,7 @@ public enum RecordingSourceEditing {
     ) -> (project: RecorderProject, droppedSegments: Int) {
         let available = Set(project.additionalSources.map(\.id)).union([RecordingSource.primaryID])
         var result = project
-        result.recordingMarkers.removeAll { !available.contains($0.resolvedSourceID) }
+        result.recordingMarkers.removeAll { $0.insertedSourceID == nil && !available.contains($0.resolvedSourceID) }
         guard case let .edited(segments) = project.timeline.sourceSequence else { return (result, 0) }
         let kept = segments.filter { $0.media != nil || available.contains($0.resolvedSourceID) }
         guard kept.count < segments.count else { return (result, 0) }

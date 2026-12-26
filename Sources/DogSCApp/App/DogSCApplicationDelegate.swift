@@ -9,7 +9,7 @@ final class DogSCApplicationDelegate: NSObject,
     NSApplicationDelegate,
     NSMenuDelegate,
     NSMenuItemValidation {
-    private var model: AppModel?
+    private var model: AppModel? { WindowCoordinator.recorderModel }
     /// Finder may deliver an `open urls` event before
     /// `applicationDidFinishLaunching`. Dropping it leaves the recorder bar
     /// open even though the user explicitly double-clicked a project.
@@ -17,8 +17,10 @@ final class DogSCApplicationDelegate: NSObject,
     private var didFinishLaunching = false
     private let settingsWindowController = AppSettingsWindowController.shared
     private var settingsShortcutMonitor: Any?
-    private var recordingMarkerHotKey: RecordingMarkerHotKey?
-    private var keyWindowObservation: NSObjectProtocol?
+    private var mainMenuObservation: NSKeyValueObservation?
+    private weak var observedMainMenu: NSMenu?
+    private var menuRefreshPending = false
+    private var refreshingMenu = false
     private var languageBinding: AppLanguageBinding?
     private var isWaitingForRecordingCompletionDecision = false
 
@@ -58,8 +60,6 @@ final class DogSCApplicationDelegate: NSObject,
         // CFBundleIconFile -> AppIcon.icns），Dock、切换器与编辑器工具栏
         // 统一使用打包图标，不再在运行时更换。
         let model = AppModel()
-        self.model = model
-        recordingMarkerHotKey = RecordingMarkerHotKey(model: model)
         WindowCoordinator.install(model: model)
         // Keep the MCP launcher and installed skills pointing at this copy.
         AgentIntegrations.shared.refreshStableFiles()
@@ -76,7 +76,8 @@ final class DogSCApplicationDelegate: NSObject,
         }
         installStatusItem()
         installSettingsShortcutMonitor()
-        installKeyWindowMenuRefresh()
+        NotificationCenter.default.addObserver(self, selector: #selector(scheduleMenuRefresh),
+            name: NSWindow.didBecomeKeyNotification, object: nil)
         languageBinding = AppLanguageBinding { [weak self] in
             guard let self else { return }
             self.refreshMainMenuBindings()
@@ -176,21 +177,15 @@ final class DogSCApplicationDelegate: NSObject,
     func applicationWillTerminate(_ notification: Notification) {
         PreparedVideoDirectory.removeOnTermination()
         AgentChatModel.shared.closeIdleSessionsForTermination()
-        recordingMarkerHotKey?.invalidate()
-        recordingMarkerHotKey = nil
         if let settingsShortcutMonitor {
             NSEvent.removeMonitor(settingsShortcutMonitor)
             self.settingsShortcutMonitor = nil
         }
-        if let keyWindowObservation {
-            NotificationCenter.default.removeObserver(keyWindowObservation)
-            self.keyWindowObservation = nil
-        }
+        mainMenuObservation?.invalidate()
+        NotificationCenter.default.removeObserver(self)
         // Tear down UI first so editor display links/players receive
         // onDisappear, then synchronously release idle capture device graphs.
         WindowCoordinator.shutdown()
-        model?.shutdownForApplicationTermination()
-        model = nil
         if let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
             self.statusItem = nil
@@ -472,7 +467,7 @@ final class DogSCApplicationDelegate: NSObject,
         guard settingsShortcutMonitor == nil else { return }
         settingsShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) {
             [weak self] event in
-            guard NSApp.modalWindow == nil else { return event }
+            guard NSApp.modalWindow == nil, !(event.window?.firstResponder is EditorShortcutCaptureView) else { return event }
             let modifiers = event.modifierFlags.intersection([
                 .command, .shift, .option, .control,
             ])
@@ -533,24 +528,44 @@ final class DogSCApplicationDelegate: NSObject,
         })?.title = appLocalized("首次使用引导…")
     }
 
-    /// SwiftUI can replace scene-contributed menu items when a sheet becomes
-    /// key or hands focus back to its parent window. Reapply the small AppKit
-    /// menu contract after that transition settles so File does not disappear
-    /// and the unavailable generated Help menu cannot return.
-    private func installKeyWindowMenuRefresh() {
-        guard keyWindowObservation == nil else { return }
-        keyWindowObservation = NotificationCenter.default.addObserver(
-            forName: NSWindow.didBecomeKeyNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            DispatchQueue.main.async {
-                self?.refreshMainMenuBindings()
+    /// Dragging a nonactivating recorder can rebuild the scene menu without
+    /// another key-window change. Watch only the root, not every submenu edit.
+    private func observeMainMenu() {
+        if mainMenuObservation == nil {
+            mainMenuObservation = NSApp.observe(\.mainMenu) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.scheduleMenuRefresh() }
             }
+        }
+        let menu = NSApp.mainMenu
+        guard observedMainMenu !== menu else { return }
+        let center = NotificationCenter.default
+        for name in [NSMenu.didAddItemNotification, NSMenu.didRemoveItemNotification, NSMenu.didChangeItemNotification] {
+            if let previous = observedMainMenu { center.removeObserver(self, name: name, object: previous) }
+            if let menu { center.addObserver(self, selector: #selector(scheduleMenuRefresh), name: name, object: menu) }
+        }
+        observedMainMenu = menu
+    }
+
+    @objc private func scheduleMenuRefresh(_ notification: Notification? = nil) {
+        // AppKit posts one notification per mutation. Let the scene finish
+        // its batch and ignore mutations made by our own installation.
+        guard !menuRefreshPending, !refreshingMenu else { return }
+        if notification?.name == NSMenu.didChangeItemNotification, let menu = observedMainMenu,
+           NSApp.helpMenu == nil, EditorMenuBridge.shared.hasVisibleFileMenu(in: menu) { return }
+        menuRefreshPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.menuRefreshPending else { return }
+            self.refreshMainMenuBindings()
         }
     }
 
     func refreshMainMenuBindings() {
+        guard !refreshingMenu else { return }
+        menuRefreshPending = false
+        refreshingMenu = true
+        defer { refreshingMenu = false }
+        observeMainMenu()
+        guard let menu = NSApp.mainMenu, menu.numberOfItems > 0 else { return }
         installApplicationMenuActions()
         EditorMenuBridge.shared.installMainMenuItems()
         installProjectMediaMenu()

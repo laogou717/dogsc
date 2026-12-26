@@ -10,8 +10,9 @@ import UniformTypeIdentifiers
 
 /// One undoable edit of the timeline from an inspector control.
 @MainActor
-func commitTimelineEdit(_ store: EditorStore, action: String, _ body: @escaping (inout ProjectTimeline) -> Void) {
-    _ = store.beginContinuousInteraction(commandScope: .selection)
+func commitTimelineEdit(_ store: EditorStore, action: String, scope: EditorInteractionCommandScope = .selection,
+                        _ body: @escaping (inout ProjectTimeline) -> Void) {
+    _ = store.beginContinuousInteraction(commandScope: scope)
     store.updateInteraction { project in body(&project.timeline) }
     do { _ = try store.commitInteraction(actionName: action) }
     catch {
@@ -579,27 +580,53 @@ extension EditorStore {
 
 }
 
-/// The look shared by every subtitle. Lives on the left 字幕 page beside the
-/// lines it styles; the right inspector stays free for the picture.
+extension ProjectTimeline {
+    /// Nil denotes the explicit "all subtitles" control. Updating that
+    /// control changes the requested property even on styled cues, leaving
+    /// their other differences alone. An empty selection never means "all".
+    mutating func updateSubtitleStyle(ids: Set<UUID>?, _ update: (inout SubtitleStyle) -> Void) {
+        if ids == nil { update(&subtitleStyle) }
+        for index in subtitleCues.indices {
+            let cue = subtitleCues[index]
+            guard ids?.contains(cue.id) ?? (cue.styleOverride != nil) else { continue }
+            var next = cue.styleOverride ?? subtitleStyle
+            update(&next)
+            subtitleCues[index].styleOverride = next == subtitleStyle ? nil : next
+        }
+    }
+}
+
 struct EditorSubtitleStyleControls: View {
     let editorStore: EditorStore
+    var selectedIDs: Set<UUID>? = nil
     @State private var showsFonts = false
 
-    private var style: SubtitleStyle { editorStore.previewProject.timeline.subtitleStyle }
+    private var styles: [SubtitleStyle] {
+        let timeline = editorStore.previewProject.timeline
+        guard let selectedIDs else { return [timeline.subtitleStyle] }
+        return timeline.subtitleCues.compactMap {
+            selectedIDs.contains($0.id) ? ($0.styleOverride ?? timeline.subtitleStyle) : nil
+        }
+    }
+    private var style: SubtitleStyle { styles.first ?? editorStore.previewProject.timeline.subtitleStyle }
 
     private func styleSlider(_ title: String, _ keyPath: WritableKeyPath<SubtitleStyle, Double>,
                              _ range: ClosedRange<Double>) -> some View {
-        timelineSlider(editorStore, title, range, resetValue: SubtitleStyle()[keyPath: keyPath], format: .percent,
-            get: { $0.subtitleStyle[keyPath: keyPath] },
-            set: { timeline, value in timeline.subtitleStyle[keyPath: keyPath] = value })
+        let values = styles.map { $0[keyPath: keyPath] }
+        return EditorTransactionalSliderRow(editorStore: editorStore, title: title,
+            value: Binding(get: { style[keyPath: keyPath] }, set: { value in
+                editorStore.updateInteraction { $0.timeline.updateSubtitleStyle(ids: selectedIDs) { $0[keyPath: keyPath] = value } }
+            }), range: range, resetValue: SubtitleStyle()[keyPath: keyPath], commandScope: .project, format: .percent,
+            mixedValues: Set(values).count > 1, onError: { editorStore.reportError?($0) })
     }
 
     private func setStyle(_ action: String, _ body: @escaping (inout SubtitleStyle) -> Void) {
-        commitTimelineEdit(editorStore, action: action) { body(&$0.subtitleStyle) }
+        commitTimelineEdit(editorStore, action: action, scope: .project) { $0.updateSubtitleStyle(ids: selectedIDs, body) }
     }
 
     private var fontName: String {
-        style.fontFamily ?? {
+        let style = self.style
+        return style.fontFamily ?? {
             switch style.font {
             case .system: appLocalized("系统默认")
             case .rounded: appLocalized("系统圆体")
@@ -611,17 +638,24 @@ struct EditorSubtitleStyleControls: View {
 
     private var colorBinding: Binding<HexColor> {
         Binding(
-            get: { editorStore.previewProject.timeline.subtitleStyle.textColor },
-            set: { color in editorStore.updateInteraction { $0.timeline.subtitleStyle.textColor = color } }
+            get: { style.textColor },
+            set: { color in
+                editorStore.updateInteraction { $0.timeline.updateSubtitleStyle(ids: selectedIDs) { $0.textColor = color } }
+            }
         )
     }
 
     var body: some View {
+        let selected = styles
+        let allBold = selected.allSatisfy(\.bold)
+        let allSecondary = selected.allSatisfy(\.showsSecondary)
+        let mixedFont = selected.contains { $0.fontFamily != selected.first?.fontFamily ||
+            ($0.fontFamily == nil && $0.font != selected.first?.font) }
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Button { showsFonts = true } label: {
                     HStack {
-                        Text(fontName).lineLimit(1)
+                        Text(mixedFont ? "—" : fontName).lineLimit(1)
                         Spacer(minLength: 4)
                         AppLineIcon(kind: .chevronDown, size: 9)
                             .foregroundStyle(EditorTheme.secondaryText)
@@ -636,30 +670,41 @@ struct EditorSubtitleStyleControls: View {
                 .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
                 .help(appLocalized("字体"))
                 .editorPopover(isPresented: $showsFonts, arrowEdge: .trailing) {
-                    FontFamilyPicker(selected: style.fontFamily) { family in
-                        setStyle("更改字幕字体") { $0.fontFamily = family }
+                    FontFamilyPicker(selected: style.fontFamily, mixedValues: mixedFont) { family in
+                        setStyle("更改字幕字体") {
+                            $0.fontFamily = family
+                            if family == nil { $0.font = .system }
+                        }
                     }
                 }
-                Button { setStyle("切换字幕粗体") { $0.bold.toggle() } } label: {
+                Button {
+                    setStyle("切换字幕粗体") { $0.bold = !allBold }
+                } label: {
                     Text("B")
                         .font(.appUI(size: 13, weight: .bold))
                         .frame(width: 28, height: 28)
-                        .background(style.bold ? EditorTheme.selectionWash : EditorTheme.controlWell,
+                        .background(allBold ? EditorTheme.selectionWash : EditorTheme.controlWell,
                                     in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
                 }
                 .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
                 .foregroundStyle(EditorTheme.primaryText)
                 .help(appLocalized("粗体"))
                 .accessibilityLabel(appLocalized("粗体"))
-                .accessibilityAddTraits(style.bold ? .isSelected : [])
+                .overlay(alignment: .bottom) {
+                    if !allBold && selected.contains(where: \.bold) {
+                        Capsule().fill(EditorTheme.secondaryText).frame(width: 8, height: 1.5).padding(.bottom, 3)
+                    }
+                }
+                .accessibilityAddTraits(allBold ? .isSelected : [])
             }
             EditorTransactionalColorInput(
                 editorStore: editorStore,
                 title: "文字颜色",
                 value: colorBinding,
-                commandScope: .selection,
+                commandScope: .project,
                 actionName: "更改字幕颜色",
-                onError: { editorStore.reportError?($0) }
+                onError: { editorStore.reportError?($0) },
+                mixedValues: selected.contains { $0.textColor != selected.first?.textColor }
             )
             styleSlider("字号", \.fontScale, 0.02...0.09)
             styleSlider("底框", \.backgroundOpacity, 0...1)
@@ -675,18 +720,32 @@ struct EditorSubtitleStyleControls: View {
                     case .typewriter: appLocalized("打字")
                     }
                 },
-                selection: Binding(get: { style.entrance }, set: { value in setStyle("更改字幕动画") { $0.entrance = value } })
+                selection: Binding(get: { style.entrance }, set: { value in setStyle("更改字幕动画") { $0.entrance = value } }),
+                mixedValues: selected.contains { $0.entrance != selected.first?.entrance }
             )
             EditorToggle(isOn: Binding(
-                get: { style.showsSecondary },
+                get: { allSecondary },
                 set: { value in setStyle("切换第二语言") { $0.showsSecondary = value } }
-            ), title: "显示第二语言")
+            ), title: !allSecondary && selected.contains(where: \.showsSecondary)
+                ? appLocalized("显示第二语言") + "  —" : "显示第二语言")
+            if let selectedIDs, editorStore.previewProject.timeline.subtitleCues.contains(where: {
+                selectedIDs.contains($0.id) && $0.styleOverride != nil
+            }) {
+                Button(appLocalized("恢复全片字幕样式")) {
+                    commitTimelineEdit(editorStore, action: "恢复全片字幕样式", scope: .project) { timeline in
+                        for i in timeline.subtitleCues.indices where selectedIDs.contains(timeline.subtitleCues[i].id) {
+                            timeline.subtitleCues[i].styleOverride = nil
+                        }
+                    }
+                }
+                .buttonStyle(.editorGhost)
+            }
         }
     }
 }
 
 /// Right inspector for a selected subtitle: its words (and second
-/// language), its time, and the style shared by every subtitle.
+/// language), its time, and its individual appearance.
 struct EditorSubtitleInspector: View {
     let editorStore: EditorStore
     let selectedID: UUID?
@@ -714,7 +773,7 @@ struct EditorSubtitleInspector: View {
                         onCommit: { value in setText(cue.id, value, secondary: false) }
                     )
                     .id("text-\(cue.id)-\(cue.text)")
-                    if editorStore.previewProject.timeline.subtitleStyle.showsSecondary {
+                    if (cue.styleOverride ?? editorStore.previewProject.timeline.subtitleStyle).showsSecondary {
                         EditorCommittingTextField(
                             title: appLocalized("第二语言"),
                             text: cue.secondaryText ?? "",
@@ -726,8 +785,8 @@ struct EditorSubtitleInspector: View {
                         .font(EditorTypography.helper.monospacedDigit())
                         .foregroundStyle(EditorTheme.tertiaryText)
                 }
-                EditorInspectorSection("全部字幕的样式", icon: .subtitle) {
-                    EditorSubtitleStyleControls(editorStore: editorStore)
+                EditorInspectorSection("本条字幕的样式", icon: .subtitle) {
+                    EditorSubtitleStyleControls(editorStore: editorStore, selectedIDs: [cue.id])
                 }
                 Button(role: .destructive) {
                     do { try editorStore.removeSelectedOverlay(actionName: "删除字幕") }
@@ -764,6 +823,7 @@ final class EditorFontFamilyCatalog: ObservableObject {
 /// Every installed font family, searchable, each shown in its own face.
 struct FontFamilyPicker: View {
     let selected: String?
+    var mixedValues = false
     var defaultTitle = "系统默认"
     let onPick: (String?) -> Void
     @State private var query = ""
@@ -777,7 +837,8 @@ struct FontFamilyPicker: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 EditorSymbol("magnifyingglass", size: 11).font(.system(size: 11)).foregroundStyle(EditorTheme.secondaryText)
-                TextField(appLocalized("搜索字体"), text: $query).textFieldStyle(.plain).font(.appUI(size: 12))
+                EditorPromptField(title: appLocalized("搜索字体"), text: $query)
+                    .font(.appUI(size: 12))
             }
             .padding(10)
             Rectangle().fill(EditorTheme.hairline).frame(height: 1)
@@ -796,7 +857,7 @@ struct FontFamilyPicker: View {
     }
 
     private func row(_ family: String?, title: String) -> some View {
-        let isSelected = family == selected
+        let isSelected = !mixedValues && family == selected
         return Button { onPick(family) } label: {
             HStack {
                 Text(title).font(family.map { .custom($0, size: 13) } ?? .appUI(size: 13)).lineLimit(1)
@@ -1009,8 +1070,11 @@ private struct EditorSubtitleLine: View, @MainActor Equatable {
         // nudged to the nearest space or punctuation so no word is cut.
         let secondary = original.secondaryText.map { Self.splitSecondary($0, share: Double(offset) / Double(max(text.count, 1))) }
         first.secondaryText = secondary?.0
-        let second = SubtitleCue(timing: OverlayTiming(startTime: at, duration: max(original.timing.endTime - at, 0.1)),
-                                 text: tail, secondaryText: secondary?.1)
+        var second = original
+        second.id = UUID()
+        second.timing = OverlayTiming(startTime: at, duration: max(original.timing.endTime - at, 0.1))
+        second.text = tail
+        second.secondaryText = secondary?.1
         timeline.subtitleCues[i] = first
         timeline.subtitleCues.insert(second, at: i + 1)
         do {

@@ -245,13 +245,14 @@ public enum ProjectTimelineEditing {
             throw ProjectTimelineEditingError.segmentNotFound(resolved.id)
         }
         segments[index].sourceDuration = splitSourceOffset
+        segments[index].media?.markerOriginID = resolved.insertedMarkerSourceID
         segments.insert(
             RecordingSegment(
                 id: newRightSegmentID,
                 sourceStart: resolved.sourceStart + splitSourceOffset,
                 sourceDuration: resolved.sourceDuration - splitSourceOffset,
                 playbackRate: resolved.playbackRate,
-                media: resolved.media,
+                media: segments[index].media,
                 sourceID: resolved.sourceID,
                 sceneStyle: resolved.sceneStyle,
                 crop: resolved.crop
@@ -764,16 +765,17 @@ public enum ProjectTimelineEditing {
             } else {
                 let sourceOffset = (requestedTime - resolved.outputStart) * resolved.playbackRate
                 segments[index].sourceDuration = sourceOffset
+                segments[index].media?.markerOriginID = resolved.insertedMarkerSourceID
                 let rightID = UUID()
                 segments.insert(RecordingSegment(
                     id: rightID,
                     sourceStart: resolved.sourceStart + sourceOffset,
                     sourceDuration: resolved.sourceDuration - sourceOffset,
                     playbackRate: resolved.playbackRate,
-                    media: resolved.media,
+                    media: segments[index].media,
                     sourceID: resolved.sourceID,
-                sceneStyle: resolved.sceneStyle,
-                crop: resolved.crop
+                    sceneStyle: resolved.sceneStyle,
+                    crop: resolved.crop
                 ), at: index + 1)
                 overrides[rightID] = overrides[resolved.id]
                 insertIndex = index + 1

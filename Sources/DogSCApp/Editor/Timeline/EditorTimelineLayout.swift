@@ -35,6 +35,13 @@ struct EditorTimelineControlButtonStyle: ButtonStyle {
     }
 }
 
+/// Keep canvas-element observation local to the two selection commands.
+private struct TimelineSelectionCommands<Content: View>: View {
+    @ObservedObject private var elements = MotionElementEditor.shared
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
+}
+
 extension EditorTimelineView {
     func timelineLaneSurface(
         isFocused: Bool
@@ -115,7 +122,7 @@ extension EditorTimelineView {
                     TimelineGlyph(kind: .split, size: 16).frame(width: 28, height: 28)
                 }
                 .disabled(!canSplitCurrentTimelineSelectionAtPlayhead)
-                .help(appLocalized(currentTimelineSplitHelp))
+                .help(String(format: appLocalized(currentTimelineSplitHelp), editorStore.shortcuts[.split].label))
                 .accessibilityLabel(appLocalized(currentTimelineSplitAccessibilityLabel))
                 .accessibilityIdentifier("editor.timeline.split")
             }
@@ -130,17 +137,15 @@ extension EditorTimelineView {
                 .accessibilityIdentifier("editor.timeline.freeze")
             }
 
-            EditorViewScope {
+            TimelineSelectionCommands {
                 Button { duplicateTimelineClips() } label: {
                     TimelineGlyph(kind: .duplicate, size: 16).frame(width: 29, height: 29)
                 }
                 .disabled(!canDuplicateTimelineClips)
-                .help(appLocalized("在所选片段后制作副本（⌘D）"))
+                .help(String(format: appLocalized("在所选片段后制作副本（%@）"), editorStore.shortcuts[.duplicate].label))
                 .accessibilityLabel(appLocalized("制作副本"))
                 .accessibilityIdentifier("editor.timeline.duplicate")
-            }
 
-            EditorViewScope {
                 Button {
                     _ = removeCurrentTimelineSelection()
                 } label: {
@@ -176,7 +181,7 @@ extension EditorTimelineView {
                 zoomTimeline(to: 1, pointerViewportX: nil)
             }
             .disabled(settledZoom <= 1.01)
-            .help(appLocalized("显示完整时间线（F）"))
+            .help(String(format: appLocalized("显示完整时间线（%@）"), editorStore.shortcuts[.fit].label))
             .accessibilityLabel("显示完整时间线")
             .accessibilityIdentifier("editor.timeline.zoom-to-fit")
 
@@ -248,7 +253,7 @@ extension EditorTimelineView {
                 }
                 .help(appLocalized(isSnappingEnabled
                     ? "吸附到播放头、片段边缘和字幕起止。拖动中按住 ⌥ 或 ⌘ 可临时关闭。"
-                    : "吸附已关闭，点击开启") + "  N")
+                    : "吸附已关闭，点击开启") + "  " + editorStore.shortcuts[.snap].label)
                 .accessibilityLabel("时间线吸附")
                 .accessibilityValue(appLocalized(isSnappingEnabled ? "开关状态 · 开启" : "开关状态 · 关闭"))
 
@@ -260,9 +265,8 @@ extension EditorTimelineView {
                         playbackController.endHoverPreview()
                     }
                 }
-                .help(appLocalized(isHoverPreviewEnabled
-                    ? "扫视已开启。指针只预览画面，S、Q、W 在播放头处剪辑"
-                    : "扫视：开启后指针扫过时间线即在画布显示该帧"))
+                .help(isHoverPreviewEnabled ? editorStore.shortcuts.skimmingHelp
+                      : appLocalized("扫视：开启后指针扫过时间线即在画布显示该帧"))
                 .accessibilityLabel("时间线悬浮预览")
                 .accessibilityValue(appLocalized(isHoverPreviewEnabled ? "开关状态 · 开启" : "开关状态 · 关闭"))
                 .accessibilityIdentifier("editor.timeline.hover-preview-toggle")
@@ -348,11 +352,11 @@ extension EditorTimelineView {
         timelineSegment(
             [
                 (title: "选择", icon: .pointer, value: EditorTimelineTool.select,
-                 help: "选择（A）：点选、拖动移动、拖两端修剪", id: "editor.timeline.tool.select"),
+                 help: String(format: appLocalized("选择（%@）：点选、拖动移动、拖两端修剪"), editorStore.shortcuts[.select].label), id: "editor.timeline.tool.select"),
                 (title: "切割", icon: .cut, value: EditorTimelineTool.cut,
-                 help: "切割（B）：点哪切哪，可以连续切；按 A 或 Esc 回到选择", id: "editor.timeline.tool.cut"),
+                 help: String(format: appLocalized("切割（%@）：点哪切哪，可以连续切，按 %@ 或 Esc 回到选择"), editorStore.shortcuts[.blade].label, editorStore.shortcuts[.select].label), id: "editor.timeline.tool.cut"),
                 (title: "平移", icon: .hand, value: EditorTimelineTool.hand,
-                 help: "平移（H） · 拖动查看其他位置，按 A 或 Esc 回到选择", id: "editor.timeline.tool.hand"),
+                 help: String(format: appLocalized("平移（%@） · 拖动查看其他位置，按 %@ 或 Esc 回到选择"), editorStore.shortcuts[.hand].label, editorStore.shortcuts[.select].label), id: "editor.timeline.tool.hand"),
             ],
             selection: timelineTool,
             namespaceID: "timeline-tool"
@@ -385,8 +389,9 @@ extension EditorTimelineView {
 
     var timelineLabels: some View {
         VStack(spacing: 0) {
+            Color.clear.frame(height: timelineMarkerHeight).accessibilityHidden(true)
             timelineTrackManager
-                .frame(height: timelineScaleHeight)
+                .frame(height: timelineScaleHeight - timelineMarkerHeight)
                 .timelineRowDivider(strong: true)
             if showsKeyboardRow {
                 EditorTimelineLaneLabel(title: "按键", symbol: .keyboard,
@@ -604,9 +609,12 @@ extension EditorTimelineView {
             visibleRange: visibleRange
         )
         return ZStack(alignment: .topLeading) {
-            rulerInput(width: width, duration: duration, visibleRange: visibleTimeRange)
-                .frame(width: TimelineAxis.documentWidth(width), height: timelineScaleHeight)
-                .frame(width: width)
+            // Moving a marker should refresh only the ruler buttons.
+            EditorViewScope {
+                rulerInput(width: width, duration: duration, visibleRange: visibleTimeRange)
+                    .frame(width: TimelineAxis.documentWidth(width), height: timelineScaleHeight)
+                    .frame(width: width)
+            }
             EditorViewScope {
                 TimelineRulerSelection(bands: rulerSelection(), viewport: preparedRange,
                                        pointsPerSecond: width / max(duration, 0.001))
@@ -618,8 +626,9 @@ extension EditorTimelineView {
             TimelineLaneDrawing(content: EditorRulerTicks(
                 width: width, duration: duration, preparedRange: preparedRange))
             .equatable()
-            .frame(width: max(preparedRange.upperBound - preparedRange.lowerBound, 1), height: timelineScaleHeight)
-            .offset(x: preparedRange.lowerBound)
+            .frame(width: max(preparedRange.upperBound - preparedRange.lowerBound, 1),
+                   height: timelineScaleHeight - timelineMarkerHeight)
+            .offset(x: preparedRange.lowerBound, y: timelineMarkerHeight)
             .allowsHitTesting(false)
             if let cutX {
                 TimelineGlyph(kind: .cut, size: 16)
@@ -716,9 +725,11 @@ extension EditorTimelineView {
                 let bounds = scroll.timelineVisibleMediaRect
                 return bounds.width > 1 ? bounds.minX...bounds.maxX : nil
             } ?? (0...width)
+            if let marker { selectRecordingMarker(marker) }
+            else if editorStore.timelineMarkerSelection != nil { editorStore.timelineMarkerSelection = nil }
             rulerPress = EditorTimelineRulerPress(
                 start: point, playheadX: CGFloat(progress) * width, visibleRange: visibleRange,
-                marker: marker, event: event
+                marker: marker, event: event, markerHeight: timelineMarkerHeight
             )
             return
         }
@@ -728,45 +739,46 @@ extension EditorTimelineView {
         let ended = event.type == .leftMouseUp
         defer { if ended { rulerPress = nil } }
         let intent = gestureOwnership.activeIntent
+        if let marker = press.marker {
+            handleMarkerPointer(press, marker: marker, at: point, width: width, duration: duration,
+                                ended: ended, modifiers: event.modifierFlags)
+            return
+        }
+        // Resolve the modifier state of this exact mouse event. During a
+        // delayed mouse-up the physical keys may already have changed.
+        func rulerTime(atX x: CGFloat) -> TimeInterval {
+            let time = EditorTimelineMath.clampedTime(atX: Double(x), width: Double(width), duration: duration)
+            return magneticTime(snappedTimelineTime(time), width: width, duration: duration, modifiers: event.modifierFlags)
+        }
         if intent == nil && !Self.isTimelinePointerDrag(from: press.start, to: point) {
             guard ended else { return }
             if press.canToggleMarker {
-                if let marker = press.marker { removeRecordingMarker(marker.marker.id) }
-                else { toggleRecordingMarker(at: rulerTime(atX: press.start.x, width: width, duration: duration)) }
-            } else if let marker = press.marker {
-                seekRecordingMarker(marker)
+                toggleRecordingMarker(at: rulerTime(atX: press.start.x))
             } else if press.playheadOffset == nil, beginTimelineGesture(.scrub) {
                 if !press.extendsSelection, editorStore.selectedKeyboardID == nil { clearTimelineSelection() }
-                playbackController.seek(to: rulerTime(atX: point.x, width: width, duration: duration), pausing: true)
+                playbackController.seek(to: rulerTime(atX: point.x), pausing: true)
                 endTimelineGesture(.scrub)
             }
             return
         }
 
-        // Dragging along the ruler always previews. Keep a downward pull
-        // into the tracks (or a selection modifier) for box selection. Once
-        // a drag has started, returning to the origin stays a drag.
-        let pullsDown = point.y - press.start.y > abs(point.x - press.start.x)
-        let startsBox = press.playheadOffset == nil && press.marker == nil && !press.canToggleMarker
-            && (press.extendsSelection || pullsDown)
-        if intent == .marquee || (intent == nil && startsBox) {
+        // An acquired gesture owns every subsequent event, including mouse-up
+        // outside the ruler. Never issue a speculative seek to undo it later.
+        guard let drag = intent ?? press.initialDrag(to: point, scaleHeight: timelineScaleHeight, ended: ended) else { return }
+        if drag == .marquee {
+            updateTimelineMarquee(from: press.start, to: point, width: width, duration: duration,
+                                  extending: press.extendsSelection)
             if ended { finishTimelineBackgroundPress(from: press.start, to: point, width: width, duration: duration) }
-            else { updateTimelineMarquee(from: press.start, to: point, width: width, duration: duration) }
             return
         }
-
+        guard drag == .scrub else { return }
         guard beginTimelineGesture(.scrub) else { return }
         let x = point.x + (press.playheadOffset ?? 0)
-        playbackController.updateScrubbing(to: rulerTime(atX: x, width: width, duration: duration))
+        playbackController.updateScrubbing(to: rulerTime(atX: x))
         if ended {
             playbackController.endScrubbing()
             endTimelineGesture(.scrub)
         }
-    }
-
-    private func rulerTime(atX x: CGFloat, width: CGFloat, duration: TimeInterval) -> TimeInterval {
-        let time = EditorTimelineMath.clampedTime(atX: Double(x), width: Double(width), duration: duration)
-        return magneticTime(snappedTimelineTime(time), width: width, duration: duration)
     }
 }
 

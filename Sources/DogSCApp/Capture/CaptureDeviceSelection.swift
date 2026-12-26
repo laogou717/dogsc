@@ -348,7 +348,7 @@ private struct IOSDeviceSelectionCard: View {
         .padding(14)
         .foregroundStyle(EditorTheme.primaryText)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(EditorTheme.panelRaised)
+        .background(EditorTheme.toolSurface)
         .clipShape(RoundedRectangle(cornerRadius: RecorderStyle.cardRadius, style: .continuous))
         .appControlFocusAppearance()
     }

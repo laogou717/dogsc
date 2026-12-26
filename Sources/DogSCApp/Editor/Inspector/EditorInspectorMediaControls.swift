@@ -864,7 +864,7 @@ extension EditorInspectorView {
                 EditorToggle(isOn: Binding(get: { editorStore.showsKeyboardTrack },
                                            set: { editorStore.showsKeyboardTrack = $0 }), title: "展开按键轨道")
                     .accessibilityIdentifier("editor.keyboard.track")
-                    .help(appLocalized("选中提示后可拖动两端，或用 Q、W 修剪，S 分割，D 删除。"))
+                    .help(editorStore.shortcuts.keyboardTrackHelp)
                 Divider().padding(.vertical, 3)
             } else if let prepared = mediaSession.prepared {
                 let trimmed = prepared.payload.sourceTracks.recordedKeyboardActivity

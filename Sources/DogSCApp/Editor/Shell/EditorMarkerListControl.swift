@@ -3,6 +3,7 @@ import SwiftUI
 
 /// The ruler, keyboard and panel all address the same source markers.
 struct EditorMarkerListControl: View {
+    let markerKey: EditorKeyChord
     let markers: [EditorRecordingMarker]
     let hasHidden: Bool
     let canMark: Bool
@@ -10,11 +11,24 @@ struct EditorMarkerListControl: View {
     let toggle: () -> Void
     let seek: (EditorRecordingMarker) -> Void
     let remove: (UUID) -> Void
+    let clearAll: () -> Void
     @State private var isPresented = false
+
+    private var markerHelp: String {
+        let hint = appLocalized("在播放头添加或移除录制标记")
+        return markerKey == .unassigned ? hint : hint + " (\(markerKey.label))"
+    }
+
+    private var emptyHint: String {
+        if !canMark { return appLocalized("移到主轨片段上添加标记") }
+        if hasHidden { return appLocalized("标记所在素材已被剪掉，恢复剪辑后可重新定位") }
+        if markerKey == .unassigned { return appLocalized("双击时间尺添加标记") }
+        return String(format: appLocalized("双击时间尺或按 %@ 添加标记"), markerKey.label)
+    }
 
     var body: some View {
         Button { isPresented.toggle() } label: {
-            AppLineIcon(kind: .bookmark, size: 16)
+            AppLineIcon(kind: .bookmark, size: 14)
                 .foregroundStyle(isMarked || isPresented ? EditorTheme.focus : EditorTheme.secondaryText)
                 .frame(width: 28, height: 28)
                 .background(isPresented ? EditorTheme.selectionWash : .clear,
@@ -24,7 +38,7 @@ struct EditorMarkerListControl: View {
         .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 7, showsHover: !isPresented))
         .editorPopoverKeyboardEntry { isPresented = true }
         .editorPopover(isPresented: $isPresented) { card }
-        .help(appLocalized("在播放头添加或移除录制标记") + " (M)")
+        .help(markerHelp)
         .accessibilityLabel(appLocalized("录制标记"))
         .accessibilityValue(String(markers.count))
         .accessibilityIdentifier("editor.timeline.markers")
@@ -53,7 +67,9 @@ struct EditorMarkerListControl: View {
                     Text(appLocalized(isMarked ? "删除录制标记" : "添加录制标记"))
                         .font(.appUI(size: 12, weight: .medium))
                     Spacer(minLength: 6)
-                    Text("M").font(EditorTypography.caption).foregroundStyle(EditorTheme.secondaryText)
+                    if markerKey != .unassigned {
+                        Text(markerKey.label).font(EditorTypography.caption).foregroundStyle(EditorTheme.secondaryText)
+                    }
                 }
                 .padding(.horizontal, 10).frame(height: 32)
                 .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -63,8 +79,7 @@ struct EditorMarkerListControl: View {
             .disabled(!canMark)
             .accessibilityIdentifier("editor.timeline.toggleMarker")
             if !canMark || markers.isEmpty {
-                Text(appLocalized(!canMark ? "移到录制片段上添加标记" :
-                    (hasHidden ? "标记所在素材已被剪掉，恢复剪辑后可重新定位" : "双击时间尺或按 M 添加标记")))
+                Text(emptyHint)
                     .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 7).padding(.vertical, 4)
             }
@@ -75,7 +90,10 @@ struct EditorMarkerListControl: View {
                             EditorMarkerListRow(item: item, select: {
                                 isPresented = false
                                 seek(item)
-                            }, remove: { remove(item.marker.id) })
+                            }, remove: { remove(item.marker.id) }, clearAll: {
+                                isPresented = false
+                                clearAll()
+                            })
                         }
                     }
                 }
@@ -85,7 +103,7 @@ struct EditorMarkerListControl: View {
         }
         .foregroundStyle(EditorTheme.primaryText)
         .padding(10)
-        .frame(width: 274)
+        .frame(width: markers.contains { $0.outputEnd > $0.outputTime } ? 338 : 274)
     }
 }
 
@@ -93,6 +111,7 @@ private struct EditorMarkerListRow: View {
     let item: EditorRecordingMarker
     let select: () -> Void
     let remove: () -> Void
+    let clearAll: () -> Void
     @State private var hovered = false
 
     var body: some View {
@@ -101,9 +120,9 @@ private struct EditorMarkerListRow: View {
                 HStack(spacing: 9) {
                     AppLineIcon(kind: .bookmark, size: 15)
                         .foregroundStyle(EditorTheme.focus)
-                    Text(item.label).font(.appUI(size: 12, weight: .medium))
+                    Text(item.label).font(.appUI(size: 12, weight: .medium)).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 6)
-                    Text(item.timestamp)
+                    Text(item.timestamp).fixedSize()
                         .font(.appUI(size: 11, weight: .medium, design: .monospaced))
                         .padding(.horizontal, 7).padding(.vertical, 4)
                         .background(EditorTheme.chrome(0.035), in: RoundedRectangle(cornerRadius: 4))
@@ -128,6 +147,12 @@ private struct EditorMarkerListRow: View {
             .padding(.trailing, 5)
         }
         .background(EditorTheme.chrome(hovered ? EditorStateWash.hover : 0), in: RoundedRectangle(cornerRadius: 6))
+        .contextMenu {
+            Button(appLocalized("跳转到标记"), action: select)
+            Button(appLocalized("删除录制标记"), role: .destructive, action: remove)
+            Divider()
+            Button(appLocalized("清除所有标记"), role: .destructive, action: clearAll)
+        }
         .onHover { hovered = $0 }
     }
 }

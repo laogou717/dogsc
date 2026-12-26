@@ -98,6 +98,7 @@ struct PreparedVideoFingerprint {
     private let legacyCatalogs: [(ids: Set<CursorAssetID>, prefix: SHA256)]
     private let map: TimelineMap
     private let pointer: ProjectPointerTrack
+    private let recordingMatches: [UUID: NormalizedCrop]
     private let namespace: PreparedVideoNamespace
     let sourceSignature: Data
 
@@ -109,6 +110,7 @@ struct PreparedVideoFingerprint {
         self.encoder = encoder
         map = plan.timelineMap
         pointer = plan.pointer
+        recordingMatches = plan.recordingMatches
         var hash = SHA256()
         try hash.append(["picture-v3", Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
                          Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""],
@@ -216,6 +218,13 @@ struct PreparedVideoFingerprint {
         let end = span.range.end + 1
         try payload.appendField(span.frameCount, using: encoder)
         try payload.appendField(pictureTime(span.range.duration), using: encoder)
+        // Retire prepared pixels from the old cross-recording zoom blend
+        // without dropping unrelated sections, single-take projects or audio.
+        if zip(cuts, cuts.dropFirst()).contains(where: { a, b in
+            a.media == nil && b.media == nil && a.sourceID != b.sourceID
+        }) {
+            try payload.appendField("recording-cut-v3", using: encoder)
+        }
         if project.timeline.showsKeyboardHints == true {
             let hints = visibleHints(in: span, edits: project.timeline.keyboardEdits)
             if !hints.isEmpty {
@@ -254,6 +263,10 @@ struct PreparedVideoFingerprint {
             || project.timeline.screenMotionClips.contains { $0.origin == .automatic }
         var sampleCursor = false
         for cut in cuts {
+            if let region = recordingMatches[cut.id] {
+                try payload.appendField("matched-screen-v1", using: encoder)
+                try payload.appendField(region, using: encoder)
+            }
             if let recording = recordings[cut.sourceID], cut.media == nil { payload.append(recording) }
             // Automatic camera motion integrates pointer history. For other
             // takes compare the cursor that is actually drawn after smoothing
@@ -291,7 +304,8 @@ struct PreparedVideoFingerprint {
             try payload.appendField("screen-optics-v4", using: encoder)
         }
         if project.motion.lens.usesDiagonalFocus || lenses.contains(where: { $0.usesDiagonalFocus }) || cuts.contains(where: { $0.sceneStyle?.motion.lens.usesDiagonalFocus == true }) {
-            try payload.appendField("canvas-depth-v5", using: encoder)
+            let crossesSources = cuts.contains { $0.sourceID != cuts.first?.sourceID }
+            try payload.appendField(crossesSources ? "canvas-depth-v6" : "canvas-depth-v5", using: encoder)
         }
         if !used.isEmpty { try payload.appendField("cursor-exposure-v1", using: encoder) }
         if used.contains(where: { $0.rawValue.hasPrefix("dogsc.role.") }) {

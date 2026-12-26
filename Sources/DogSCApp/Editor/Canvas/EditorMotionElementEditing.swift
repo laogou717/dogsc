@@ -142,6 +142,36 @@ final class MotionElementEditor: ObservableObject {
 
     var isActive: Bool { target != nil }
 
+    /// The element inspector can stay mounted while a different timeline
+    /// item has focus. Only an exact match can intercept a clip command.
+    func selectedTarget(in store: EditorStore) -> MotionElementTarget? {
+        guard let target, !selected.isEmpty, target.selection == store.selection,
+              store.timelineMarkerSelection == nil, store.cameraSyncSelection == nil,
+              store.groupSelection.count <= 1,
+              store.timelineGroupDraft.count + store.selectedPrimarySegmentIDs.count <= 1 else { return nil }
+        return target
+    }
+
+    func ownsAdjustmentKey(_ event: NSEvent, in store: EditorStore) -> Bool {
+        guard event.keyCode == 53 || (123...126).contains(event.keyCode),
+              selectedTarget(in: store) != nil else { return false }
+        let chord = EditorKeyChord(event)
+        if event.keyCode == 53 { return chord.modifiers.isEmpty }
+        guard chord.modifiers.subtracting(.shift).isEmpty else { return false }
+        // Preserve an explicit remap, but let the canvas nudge the selected
+        // elements instead of also stepping frames or jumping to a cut.
+        return store.shortcuts.action(for: chord).map { $0.standard == chord } ?? true
+    }
+
+    func hideSelected(in store: EditorStore) {
+        guard let target = selectedTarget(in: store) else { return }
+        let ids = selected
+        store.changeMotionElementEdits(target, actionName: "隐藏动效元素") { edits in
+            for id in ids { edits[id, default: MotionElementEdit()].hidden = true }
+        }
+        selected = []
+    }
+
     func begin(_ target: MotionElementTarget) {
         guard self.target != target else { return }
         clearPreview(refresh: true)
@@ -481,6 +511,11 @@ struct MotionElementEditingLayer: View {
         if let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .leftMouseUp {
             pressedClickCount = event.clickCount
         } else { pressedClickCount = 1 }
+        if editorStore.cameraSyncSelection != nil || !editorStore.groupSelection.isEmpty ||
+            !editorStore.timelineGroupDraft.isEmpty || editorStore.selectedPrimarySegmentIDs.count > 1 {
+            editorStore.clearWorkspaceSelection()
+        }
+        editorStore.claimTimelineKeyboardFocus()
         if editorStore.selection != placement.target.selection {
             editorStore.selection = placement.target.selection
         }
@@ -545,28 +580,25 @@ struct MotionElementEditingLayer: View {
     private func installKeys() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard editor.isActive, !event.targetsPresentedContent else { return event }
+            guard editor.target == placement.target, event.window?.identifier == recorderEditorWindowIdentifier,
+                  NSApp.modalWindow == nil, !event.targetsPresentedContent, !FirstUseTourController.ownsNavigation(event),
+                  !editorStore.mediaLibraryHasKeyboardFocus, !editorStore.cropPresentation.isActive,
+                  !editorStore.monitorMode.focused, !(event.window?.firstResponder is NSTextField),
+                  !(event.window?.firstResponder is EditorShortcutCaptureView),
+                  !(event.window?.firstResponder is EditorSliderKeyboardView) else { return event }
             if let text = event.window?.firstResponder as? NSTextView, text.isEditable { return event }
             if pressed != nil || dragID != nil || marquee != nil {
                 if event.keyCode == 53 { cancelGesture() }
                 return nil
             }
+            guard editor.ownsAdjustmentKey(event, in: editorStore) else { return event }
             let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
             switch event.keyCode {
             case 53: // Esc
                 guard !editor.selected.isEmpty else { return event }
                 editor.selected = []
                 return nil
-            case 51, 117: // Delete, Forward Delete
-                guard !editor.selected.isEmpty else { return event }
-                let ids = editor.selected
-                editorStore.changeMotionElementEdits(placement.target, actionName: "隐藏动效元素") { edits in
-                    for id in ids { var e = edits[id] ?? MotionElementEdit(); e.hidden = true; edits[id] = e }
-                }
-                editor.selected = []
-                return nil
             case 123, 124, 125, 126: // ← → ↓ ↑
-                guard !editor.selected.isEmpty else { return event }
                 let delta: CGSize = switch event.keyCode {
                 case 123: CGSize(width: -step, height: 0)
                 case 124: CGSize(width: step, height: 0)

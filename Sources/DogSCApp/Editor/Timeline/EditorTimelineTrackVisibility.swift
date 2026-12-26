@@ -202,7 +202,7 @@ extension EditorTimelineView {
             if keyboardRowAvailable {
                 TimelineTrackMenuRow(title: "按键", symbol: .keyboard, hue: EditorTheme.secondaryText,
                     count: keyboardRowClips.count, isOn: showsKeyboardRow, isEnabled: true,
-                    help: appLocalized("选中提示后可拖动两端，或用 Q、W 修剪，S 分割，D 删除。")) {
+                    help: editorStore.shortcuts.keyboardTrackHelp) {
                         cancelActiveTimelineGesture()
                         editorStore.showsKeyboardTrack.toggle()
                     }

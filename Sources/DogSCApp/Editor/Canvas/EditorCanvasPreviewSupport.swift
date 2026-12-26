@@ -34,6 +34,7 @@ struct CanvasPlaybackEvaluationContext: Equatable, Sendable {
     var primaryPlan: TimelineMediaPlan? = nil
     var recordingGeometry: [UUID: EditorRecordingGeometry] = [:]
     var aspectTransitions: RecordingAspectTransitions? = nil
+    var recordingMatches: [UUID: NormalizedCrop] = [:]
     var layoutAspectRatio: Double? = nil
     var bypassScreenEffects = false
 
@@ -112,7 +113,8 @@ struct CanvasPlaybackEvaluationContext: Equatable, Sendable {
             overlayIndex: overlayIndex,
             cameraTimeline: cameraPlan,
             recordingSourceID: sourceID,
-            geometrySourceAspectRatio: aspectTransitions?.sourceAspectRatio(atOutputTime: time, sourceID: sourceID),
+            recordingMatches: recordingMatches,
+            recordingAspects: aspectTransitions,
             layoutAspectRatio: layoutAspectRatio,
             bypassScreenEffects: bypassScreenEffects
         )

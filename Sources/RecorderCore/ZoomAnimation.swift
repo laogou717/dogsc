@@ -372,6 +372,7 @@ public struct ManualZoomViewportTransition: Equatable, Sendable {
     public var progress: Double
     var fromTracked = false
     var toTracked = false
+    var matchedRegion: NormalizedCrop?
 }
 
 public struct ZoomSample: Equatable, Sendable {
@@ -431,7 +432,15 @@ public struct ZoomViewportTransform: Equatable, Sendable {
             var fromSample = ZoomSample(scale: transition.fromScale,
                 focus: transition.fromFocus, framingProgress: 1)
             if transition.fromTracked { fromSample.trackingScale = transition.fromScale }
-            let from = make(from: fromSample, crop: crop, covering: visibleRect)
+            var from = make(from: fromSample, crop: crop, covering: visibleRect)
+            if let box = transition.matchedRegion {
+                // Invert the incoming monitor's scale and offset *after*
+                // framing the outgoing endpoint. Every point in that monitor
+                // now maps to its previous canvas position, including edges.
+                from.scale /= box.width
+                from.translation.x += (0.5 - box.x - box.width / 2) * from.scale
+                from.translation.y += (0.5 - box.y - box.height / 2) * from.scale
+            }
             var toSample = ZoomSample(scale: transition.toScale,
                 focus: transition.toFocus, framingProgress: 1)
             if transition.toTracked { toSample.trackingScale = transition.toScale }
@@ -512,6 +521,34 @@ public struct ZoomAnimationTrack: Equatable, Sendable {
     public func forTarget(_ target: ZoomTarget) -> Self {
         if let track = targetTracks[target] { return track }
         return authoredAnimations.first?.target == target ? self : Self.empty
+    }
+
+    /// Find the first change of recording during this exit. Sampling starts
+    /// from the same cut after a seek, even if the next take is split again.
+    func recordingPlayback(at time: Double, boundary: RecordingSegmentBoundary,
+                           project: RecorderProject, spatial: ScreenMotionTrack)
+        -> (track: Self, returning: RecordingZoomReturn?) {
+        guard !project.additionalSources.isEmpty, boundary.start > 0,
+              let clip = activeClip(at: time), boundary.isAtOrAfter(clip.endTime) else { return (self, nil) }
+        var edge = boundary
+        var cuts: [RecordingZoomReturn.Cut] = []
+        while edge.start > 0, edge.isAtOrAfter(clip.endTime) {
+            if edge.changesRecording, let previous = edge.previous, let next = edge.segment {
+                if spatial.junction(at: time, zooms: self)?.entering3D == true { return (self, nil) }
+                guard clip.exitDuration > 0.001, clip.paceMode != .pullBack,
+                      spatial.activeClip(at: time) == nil,
+                      project.source(previous.resolvedSourceID)?.capture.source != .cameraOnly,
+                      project.source(next.resolvedSourceID)?.capture.source != .cameraOnly
+                else { return (Self.empty, nil) }
+                cuts.append(.init(start: edge.start, previous: previous))
+            }
+            let prior = project.timeline.recordingSegmentBoundary(
+                atOutputTime: edge.start - TimelineMediaPlan.boundaryProbeOffset)
+            guard prior.start < edge.start else { break }
+            edge = prior
+        }
+        guard let first = cuts.popLast() else { return (self, nil) }
+        return (self, RecordingZoomReturn(first: first, laterCuts: cuts))
     }
 
     // Index only actual split runs. Selection and editing still see the
@@ -613,7 +650,8 @@ public struct ZoomAnimationTrack: Equatable, Sendable {
         motion: MotionStyle = MotionStyle(),
         automaticFocus: NormalizedPoint? = nil,
         inheritedAutomaticFocus: NormalizedPoint? = nil,
-        reanchorAutomaticEntry: Bool = false
+        reanchorAutomaticEntry: Bool = false,
+        matchedRegion: NormalizedCrop? = nil
     ) -> ZoomSample {
         let index = activeClipIndex(at: time)
         let move = index.flatMap { joined[$0] }
@@ -625,7 +663,8 @@ public struct ZoomAnimationTrack: Equatable, Sendable {
             motion: motion,
             automaticFocus: automaticFocus,
             inheritedAutomaticFocus: inheritedAutomaticFocus,
-            reanchorAutomaticEntry: reanchorAutomaticEntry
+            reanchorAutomaticEntry: reanchorAutomaticEntry,
+            matchedRegion: matchedRegion
         )
     }
 
@@ -719,7 +758,8 @@ public enum ZoomInterpolator {
         motion: MotionStyle,
         automaticFocus: NormalizedPoint?,
         inheritedAutomaticFocus: NormalizedPoint?,
-        reanchorAutomaticEntry: Bool
+        reanchorAutomaticEntry: Bool,
+        matchedRegion: NormalizedCrop? = nil
     ) -> ZoomSample {
         let center = NormalizedPoint(x: 0.5, y: 0.5)
         let ordered = orderedAnimations
@@ -778,16 +818,10 @@ public enum ZoomInterpolator {
             let linear = offset + (1 - offset) * local
             zoomProgress = ZoomBezierCurve.slowPush.value(at: linear)
         } else {
-            let requestedEnterDuration: TimeInterval
-            if inheritedStart != nil, clip.enterDuration <= 0.001 {
-                // Older split clips were persisted with a zero enter duration.
-                // Preserve those projects but render the hand-off with the current
-                // project default instead of producing a one-frame jump.
-                requestedEnterDuration = motion.defaultZoomTransitionDuration
-            } else {
-                requestedEnterDuration = clip.enterDuration
-            }
-            let effectiveEnterDuration = min(requestedEnterDuration, clip.duration)
+            // Legacy split shots can inherit a zero-duration entrance. Use
+            // the same hand-off clock for framing, optics and registration.
+            let effectiveEnterDuration = inheritedStart != nil && clip.paceMode == .hold
+                ? clip.handoffDuration(motion: motion) : min(clip.enterDuration, clip.duration)
             if effectiveEnterDuration > 0.001, time < clip.startTime + effectiveEnterDuration {
                 let local = (time - clip.startTime) / effectiveEnterDuration
                 let offset = reanchorAutomaticEntry ? 0 : clip.enterProgressOffset
@@ -822,18 +856,23 @@ public enum ZoomInterpolator {
             // focus before framing/clamping reaches the edges too early.
             let fromTracked = motion.lens.mode != .classic && adjacentPrevious?.usesRecordingLens == true
             let toTracked = motion.lens.mode != .classic && clip.usesRecordingLens
+            let matchedRegion = matchedRegion.flatMap { $0.canFrameRecording(at: inheritedStart.scale) ? $0 : nil }
             let manualTransition: ManualZoomViewportTransition? =
-                (clip.origin == .manual || fromTracked || toTracked)
+                (clip.origin == .manual || fromTracked || toTracked || matchedRegion != nil)
                 ? ManualZoomViewportTransition(
                     fromScale: inheritedStart.scale, fromFocus: inheritedStart.focus,
                     toScale: clip.scale, toFocus: targetFocus, progress: zoomProgress,
-                    fromTracked: fromTracked, toTracked: toTracked
+                    fromTracked: fromTracked, toTracked: toTracked, matchedRegion: matchedRegion
                 ) : nil
+            let entryFocus = matchedRegion.map { region in
+                NormalizedPoint(x: region.x + inheritedStart.focus.x * region.width,
+                                y: region.y + inheritedStart.focus.y * region.height)
+            } ?? inheritedStart.focus
             return ZoomSample(
                 scale: interpolate(inheritedStart.scale, clip.scale, zoomProgress),
                 focus: NormalizedPoint(
-                    x: interpolate(inheritedStart.focus.x, targetFocus.x, zoomProgress),
-                    y: interpolate(inheritedStart.focus.y, targetFocus.y, zoomProgress)
+                    x: interpolate(entryFocus.x, targetFocus.x, zoomProgress),
+                    y: interpolate(entryFocus.y, targetFocus.y, zoomProgress)
                 ),
                 framingProgress: 1,
                 manualViewportTransition: manualTransition

@@ -95,7 +95,7 @@ struct RecordedTakeReview: View {
             }
             .font(.appUI(size: 12, weight: .medium))
             .foregroundStyle(EditorTheme.secondaryText)
-            .padding(.horizontal, 2).frame(height: 46)
+            .padding(.horizontal, 2).frame(height: 40)
         }
         .onChange(of: playback.duration) { _, value in
             guard waiting, value > 0 else { return }

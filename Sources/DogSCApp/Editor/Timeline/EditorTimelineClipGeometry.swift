@@ -12,6 +12,20 @@ enum EditorTimelineClipGeometry {
         frame.insetBy(dx: min(halfGap, max(0, (frame.width - 1) / 2)), dy: 0)
     }
 
+    /// Shared by marquee hit testing and AI outlines. Each row keeps its
+    /// actual minimum painted width. Clip the result to the viewport last.
+    static func selectableFace(_ frame: CGRect, selection: EditorSelection?) -> CGRect {
+        var box = frame
+        let minimum: CGFloat = switch selection {
+        case .zoom: 14
+        case .screenMotion, .cameraMotion: 7
+        case .primarySegment: 1
+        default: 3
+        }
+        box.size.width = max(minimum, box.width)
+        return face(box)
+    }
+
     // The sampling pitch depends on the film height. Snap once, before
     // computing tile counts, so a fractional point cannot add or lose a tile.
     static func filmHeight(_ rowHeight: CGFloat, hasWaveform: Bool, scale: CGFloat) -> CGFloat {

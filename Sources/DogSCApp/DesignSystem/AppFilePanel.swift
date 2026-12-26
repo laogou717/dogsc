@@ -55,10 +55,14 @@ enum AppFilePanel {
     }
 
     private static func presentationOwner(_ preferred: NSWindow?) -> NSWindow? {
-        var owner = preferred ?? NSApp.keyWindow ?? NSApp.mainWindow
-        // Transient child panels must not turn an editor picker into a
-        // standalone window. Prefer their stable parent document window.
-        while let parent = owner?.parent { owner = parent }
+        // A nonactivating recorder can temporarily leave the app without a
+        // key window. The visible Settings card still owns its folder picker.
+        var owner = preferred ?? NSApp.keyWindow ?? NSApp.windows.first {
+            $0.identifier == AppSettingsWindowController.windowIdentifier && $0.isVisible
+        } ?? NSApp.mainWindow
+        // Stop at Settings even when it is attached to the editor.
+        while owner?.identifier != AppSettingsWindowController.windowIdentifier,
+              let parent = owner?.parent { owner = parent }
         if owner is NSSavePanel || owner?.isVisible != true { owner = NSApp.mainWindow }
         return owner
     }
@@ -163,7 +167,8 @@ enum AppFilePanel {
                     }
                 }
                 timing?.mark("present.begin")
-                if let owner, owner.isVisible, owner.level == .normal {
+                if let owner, owner.isVisible,
+                   owner.level == .normal || owner.identifier == AppSettingsWindowController.windowIdentifier {
                     timing?.mark("present.sheet")
                     panel.animationBehavior = .default
                     panel.beginSheetModal(for: owner, completionHandler: finished)

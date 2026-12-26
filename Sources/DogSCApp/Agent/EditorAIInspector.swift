@@ -708,10 +708,9 @@ private struct AgentComposerView: View {
                 }
                 .scrollIndicators(.never)
             }
-            TextField(appLocalized(chat.messages.isEmpty ? "描述你想要的修改，⌘V 粘贴截图…"
-                                    : chat.isRunning ? "补充说明，或问问它在做什么…" : "继续说…"),
-                      text: $draft, axis: .vertical)
-                .textFieldStyle(.plain)
+            let hint = chat.messages.isEmpty ? "描述你想要的修改，⌘V 粘贴截图…"
+                : chat.isRunning ? "补充说明，或问问它在做什么…" : "继续说…"
+            EditorPromptField(title: appLocalized(hint), text: $draft, axis: .vertical)
                 .font(.appUI(size: 14))
                 .foregroundStyle(EditorTheme.primaryText)
                 .lineLimit(2...8)
@@ -1893,8 +1892,7 @@ struct EditorQuickPrompt: View {
         HStack(spacing: 10) {
             AppLineIcon(kind: .sparkle, size: 15)
                 .foregroundStyle(EditorTheme.accent)
-            TextField(appLocalized(chat.provider == nil ? "先在左侧 AI 页连接一个 AI" : "让 AI 修改这个视频…"), text: $draft)
-                .textFieldStyle(.plain)
+            EditorPromptField(title: appLocalized(chat.provider == nil ? "先在左侧 AI 页连接一个 AI" : "让 AI 修改这个视频…"), text: $draft)
                 .font(.appUI(size: 15))
                 .foregroundStyle(EditorTheme.primaryText)
                 .focused($focused)

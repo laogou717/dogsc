@@ -830,7 +830,9 @@ struct EditorMediaLibrary: View, Equatable {
     private var searchField: some View {
         HStack(spacing: 6) {
             AppLineIcon(kind: .search, size: 12).foregroundStyle(EditorTheme.tertiaryText)
-            TextField(appLocalized("搜索素材"), text: Binding(get: { query }, set: { query = $0; clearMediaSelection() })).textFieldStyle(.plain).font(.appUI(size: 13))
+            EditorPromptField(title: appLocalized("搜索素材"),
+                              text: Binding(get: { query }, set: { query = $0; clearMediaSelection() }))
+                .font(.appUI(size: 13))
                 .focused($searchFocused)
                 .onAppear { searchFocused = true }
                 .onExitCommand {

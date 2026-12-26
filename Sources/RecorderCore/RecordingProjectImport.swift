@@ -42,8 +42,10 @@ public enum RecordingProjectImport {
             durations[id] = duration
         }
         result.recordingMarkers += imported.recordingMarkers.compactMap { marker in
-            sourceIDs[marker.resolvedSourceID].map {
-                RecordingMarker(sourceTime: marker.sourceTime, number: marker.number, sourceID: $0)
+            guard marker.insertedSourceID == nil else { return nil }
+            return sourceIDs[marker.resolvedSourceID].map {
+                RecordingMarker(sourceTime: marker.sourceTime, number: marker.number, sourceID: $0,
+                                duration: marker.duration, name: marker.name)
             }
         }
         try ProjectTimelineEditing.validate(result.timeline, sourceDurations: durations)

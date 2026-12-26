@@ -1,14 +1,46 @@
 import AppKit
 import SwiftUI
 
+/// Only the two shortcuts observe this, not the canvas or the playback graph.
+@MainActor
+final class EditorRecorderControl: ObservableObject {
+    enum Action {
+        case show, hide, focus, review, selecting
+
+        var title: String {
+            switch self {
+            case .show: appLocalized("显示录制条")
+            case .hide: appLocalized("隐藏录制条")
+            case .focus: appLocalized("显示录制控件")
+            case .review: appLocalized("回看录制")
+            case .selecting: appLocalized("正在选择录制范围")
+            }
+        }
+    }
+
+    @Published private(set) var action: Action = .show
+
+    func update(recorder: AppModel, besideEditor: Bool, hidden: Bool) {
+        let next: Action
+        if !besideEditor || hidden { next = .show }
+        else if recorder.phase == .recordingComplete { next = .review }
+        else if recorder.phase != .setup || recorder.cameraStudioIsPresented { next = .focus }
+        else if recorder.captureSetup.isPresentingSelection { next = .selecting }
+        else { next = .hide }
+        if action != next { action = next }
+    }
+}
+
 /// With no project to resume, use the same slot for the project picker.
 private struct EditorShortcut: Equatable {
     let project: URL?
     let title: String
+    let hidesRecorder: Bool
 
-    @MainActor init(project: URL?) {
+    @MainActor init(project: URL?, hidesRecorder: Bool) {
         self.project = project
-        title = appLocalized(project == nil ? "打开项目…" : "继续剪辑")
+        self.hidesRecorder = hidesRecorder
+        title = hidesRecorder ? appLocalized("隐藏录制条") : appLocalized(project == nil ? "打开项目…" : "继续剪辑")
     }
 
     @MainActor var panelWidth: CGFloat {
@@ -27,7 +59,7 @@ private struct RecorderEditorButton: View {
             width: shortcut.panelWidth, height: 36, cornerRadius: 13, action: resume
         ) {
             HStack(spacing: 6) {
-                AppLineIcon(kind: shortcut.project == nil ? .folder : .editorLayout, size: 15)
+                AppLineIcon(kind: shortcut.hidesRecorder ? .chevronDown : (shortcut.project == nil ? .folder : .editorLayout), size: 15)
                     .foregroundStyle(EditorTheme.focus)
                 Text(shortcut.title).font(.appUI(size: 12, weight: .medium)).lineLimit(1)
                     .foregroundStyle(EditorTheme.primaryText)
@@ -44,6 +76,7 @@ struct RecorderEditorShortcut: NSViewRepresentable {
     static let identifier = NSUserInterfaceItemIdentifier("recorder.editorShortcut")
     @ObservedObject var model: AppModel
     @ObservedObject private var menu = RecorderPopoverPresenter.shared
+    @ObservedObject private var control = WindowCoordinator.recorderControl
 
     func makeNSView(context: Context) -> Anchor { Anchor() }
     func updateNSView(_ view: Anchor, context: Context) {
@@ -52,8 +85,8 @@ struct RecorderEditorShortcut: NSViewRepresentable {
             view.update(nil, model: model)
             return
         }
-        let project = WindowCoordinator.activeEditorModel?.currentSession?.packageURL ?? model.recentProjects.first
-        view.update(EditorShortcut(project: project), model: model)
+        let hides = control.action == .hide
+        view.update(EditorShortcut(project: hides ? nil : model.recentProjects.first, hidesRecorder: hides), model: model)
     }
 
     static func frame(for width: CGFloat, owner: NSRect, visible: NSRect) -> NSRect {
@@ -83,6 +116,7 @@ struct RecorderEditorShortcut: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
+            (window as? RecorderPanel)?.editorShortcut = self
             for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification,
                          NSWindow.didChangeScreenNotification, NSWindow.didChangeOcclusionStateNotification] {
                 NotificationCenter.default.addObserver(self, selector: #selector(schedule),
@@ -92,6 +126,9 @@ struct RecorderEditorShortcut: NSViewRepresentable {
         }
 
         func detach() {
+            if let owner = window as? RecorderPanel, owner.editorShortcut === self {
+                owner.editorShortcut = nil
+            }
             NotificationCenter.default.removeObserver(self)
             dismiss()
         }
@@ -104,7 +141,7 @@ struct RecorderEditorShortcut: NSViewRepresentable {
             schedule()
         }
 
-        @objc private func schedule() {
+        @objc func schedule() {
             guard !scheduled, panel != nil || label != nil else { return }
             scheduled = true
             DispatchQueue.main.async { [weak self] in
@@ -114,7 +151,7 @@ struct RecorderEditorShortcut: NSViewRepresentable {
         }
 
         private func place() {
-            guard let label, let owner = window, owner.isVisible, let screen = owner.screen,
+            guard let label, let owner = window, owner.isVisible, !owner.ignoresMouseEvents, let screen = owner.screen,
                   let model, model.phase == .setup, !model.captureSetup.isPresentingSelection else {
                 dismiss()
                 return
@@ -138,7 +175,8 @@ struct RecorderEditorShortcut: NSViewRepresentable {
             if displayed != label {
                 let row = RecorderEditorButton(shortcut: label) { [weak model] in
                     guard let model, model.phase == .setup else { return }
-                    if let url = label.project { model.requestOpenProject(at: url) }
+                    if label.hidesRecorder { WindowCoordinator.hideRecorderBesideEditor() }
+                    else if let url = label.project { model.requestOpenProject(at: url) }
                     else { model.openProjectPicker() }
                 }
                 let host = NSHostingView(rootView: row.appControlFocusAppearance())
@@ -147,9 +185,9 @@ struct RecorderEditorShortcut: NSViewRepresentable {
                 displayed = label
             }
             if child.frame != frame { child.setFrame(frame, display: false) }
-            if panel == nil {
+            if panel == nil || child.parent !== owner || !child.isVisible {
                 child.contentView?.layoutSubtreeIfNeeded()
-                owner.addChildWindow(child, ordered: .above)
+                if child.parent !== owner { owner.addChildWindow(child, ordered: .above) }
                 animateRecorderOverlayIn(child)
                 child.orderFrontRegardless()
                 panel = child
