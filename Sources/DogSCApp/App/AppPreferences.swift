@@ -585,6 +585,8 @@ enum AppPreferences {
         let rawValue = UserDefaults.standard.string(
             forKey: CaptureDevicePreferenceKey.systemAudioScope
         )
+        // Older English builds persisted the visible label instead of the enum key.
+        if rawValue == "Selected Window App" { return .selectedApplication }
         return rawValue.flatMap(SystemAudioScope.init(rawValue:)) ?? .all
     }
 

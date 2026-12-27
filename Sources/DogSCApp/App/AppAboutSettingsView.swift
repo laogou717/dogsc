@@ -4,6 +4,7 @@ import SwiftUI
 /// Icon, version, updates, feedback, source, support and the first-use guide.
 struct AppAboutSettingsView: View {
     @ObservedObject private var updateController = AppUpdateController.shared
+    @ObservedObject private var updateDialog = AppUpdateController.shared.updateDialog
     @ObservedObject private var guideAccess = FirstLaunchGuideAccess.shared
     @State private var showsSupportSheet = false
 
@@ -33,14 +34,17 @@ struct AppAboutSettingsView: View {
                     ))
                     .disabled(!updateController.isFormalRelease)
                     .accessibilityLabel(appLocalized("自动检查更新"))
+                    .help(appLocalized(updateController.availabilityDescription))
                 }
-                SettingsRow("检查更新", detail: updateController.canPreview ? "开发版仅预览，不会安装更新" : updateController.statusMessage, last: true) {
-                    Button(appLocalized(updateController.canPreview ? "预览更新弹窗" : (updateController.isChecking ? "取消" : "立即检查"))) {
+                SettingsRow("检查更新", detail: updateController.checkDetail, last: true) {
+                    let hasUpdate = !updateDialog.page.title.isEmpty
+                    let action = hasUpdate ? "查看更新" : (updateController.isChecking ? "取消" : "立即检查")
+                    Button(appLocalized(updateController.canPreview ? "预览更新弹窗" : action)) {
                         if updateController.canPreview { updateController.previewUpdate() }
                         else { updateController.checkForUpdates() }
                     }
                         .buttonStyle(.appSheet)
-                        .disabled(!updateController.canPreview && !updateController.isReady)
+                        .disabled(!updateController.canPreview && !hasUpdate && !updateController.canCheckForUpdates && !updateController.isChecking)
                 }
             }
             SettingsGroup {

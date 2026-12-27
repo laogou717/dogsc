@@ -291,14 +291,20 @@ final class AppModel: ObservableObject {
     var stopRequestedDuringPauseTransition = false
     var pauseStartedAt: Date?
     var accumulatedPausedDuration: TimeInterval = 0
-    convenience init(playheadHistory: EditorPlayheadHistory = EditorPlayheadHistory()) {
+    convenience init(
+        playheadHistory: EditorPlayheadHistory = EditorPlayheadHistory(),
+        recordingSetup: CaptureConfiguration = CaptureConfiguration()
+    ) {
         self.init(
             workspace: ProjectWorkspace(),
-            captureSetup: CaptureSetupController(),
+            captureSetup: CaptureSetupController(configuration: recordingSetup),
             playheadHistory: playheadHistory
         )
-        project = EditorStylePresetStore.newRecording(capture: configuration)
+        if configuration.recordsMicrophone && !AppPreferences.isDefaultMicrophoneRecordingEnabled {
+            captureSetup.setMicrophone(nil)
+        }
         applySavedSystemAudioPreference()
+        project = EditorStylePresetStore.newRecording(capture: configuration)
     }
 
     init(

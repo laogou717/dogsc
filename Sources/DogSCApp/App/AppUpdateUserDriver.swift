@@ -65,10 +65,9 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
         let notesLink = Self.webURL(item.fullReleaseNotesURL) ?? Self.webURL(item.releaseNotesURL)
             ?? URL(string: "https://github.com/laogou717/dogsc/releases/tag/v" + item.displayVersionString)
         let textFormat = ["plain-text", "markdown"].contains(item.itemDescriptionFormat ?? "")
-        // An automatic offer must stay quiet until explicitly opened in
-        // Settings. Information-only releases have no download action.
+        // An offer is also available to people who never open the editor.
+        // The rail and the panel share this one Sparkle decision.
         let display: UpdateDialog.Stage = item.isInformationOnlyUpdate ? .none : .offer
-        if !inFront && display != .none { dialog.useSidebar() }
         dialog.show(.init(title: "发现新版本", version: versionLine, notes: textFormat ? item.itemDescription ?? "" : "",
                           notesLink: notesLink, secondary: .init("稍后") { reply(.dismiss) }, primary: primary, stage: display),
                     inFront: inFront)
@@ -190,7 +189,7 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
     }
 
     func showUpdateInFocus() {
-        if !dialog.usesSidebar { dialog.focus() }
+        if !dialog.usesSidebar && !dialog.isWaitingToPresent { dialog.focus() }
     }
 
     func dismissUpdateInstallation() {

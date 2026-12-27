@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// One nonmodal window follows the update from the first choice through relaunch.
@@ -40,19 +41,50 @@ final class UpdateDialog: ObservableObject {
     // Settings and the rail must not dismiss the offer or start another check.
     private(set) var usesSidebar = false
     private var window: KeyPanel?
-    private var activation: NSObjectProtocol?
+    private var activation: AnyCancellable?
+    private var retry: Task<Void, Never>?
+    var isWaitingToPresent: Bool { activation != nil || retry != nil }
+    var isVisible: Bool { window?.isVisible == true }
+
+    enum Presentation { case inactive, busy, ready }
+    private let automaticPresentation: @MainActor () -> Presentation
+
+    init(automaticPresentation: @escaping @MainActor () -> Presentation = {
+        guard NSApp.isActive else { return .inactive }
+        guard NSRunningApplication.current.ownsMenuBar, !WindowCoordinator.updateRequiresWaiting,
+              WindowCoordinator.recorderModel?.captureSetup.isPresentingSelection != true,
+              RecorderPopoverPresenter.shared.identifier == nil,
+              NSApp.modalWindow == nil, NSApp.keyWindow?.attachedSheet == nil,
+              NSApp.keyWindow?.sheetParent == nil, NSEvent.pressedMouseButtons == 0 else { return .busy }
+        return .ready
+    }) {
+        self.automaticPresentation = automaticPresentation
+    }
 
     func show(_ page: Page, inFront: Bool = true) {
-        self.page = page
+        stopWaitingForActivation()
         progress = nil
+        self.page = page
         guard !usesSidebar else { return }
-        if inFront || NSApp.isActive {
+        if inFront { focus() }
+        else { presentWhenIdle() }
+    }
+
+    private func presentWhenIdle() {
+        stopWaitingForActivation()
+        switch automaticPresentation() {
+        case .ready:
             focus()
-        } else if activation == nil {
-            // A scheduled check must not take focus from the app being recorded.
-            activation = NotificationCenter.default.addObserver(
-                forName: NSApplication.didBecomeActiveNotification, object: NSApp, queue: .main
-            ) { [weak self] _ in MainActor.assumeIsolated { self?.focus() } }
+        case .inactive:
+            // Sleep until the user comes back. No polling in other apps.
+            activation = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification, object: NSApp)
+                .sink { [weak self] _ in self?.presentWhenIdle() }
+        case .busy:
+            retry = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.presentWhenIdle()
+            }
         }
     }
 
@@ -64,6 +96,7 @@ final class UpdateDialog: ObservableObject {
         // Sparkle can reply asynchronously. Consume a choice before invoking it,
         // so a double click or a stale keyboard event cannot answer twice.
         if !action.repeatable {
+            stopWaitingForActivation()
             page.secondary = nil
             page.primary = nil
         }
@@ -72,6 +105,7 @@ final class UpdateDialog: ObservableObject {
 
     func replaceNotes(_ notes: String) {
         page.notes = notes
+        if let window { fit(window) }
     }
 
     func useSidebar() {
@@ -94,27 +128,38 @@ final class UpdateDialog: ObservableObject {
             panel.hasShadow = true
             panel.animationBehavior = .none
             panel.isMovableByWindowBackground = true
-            panel.hidesOnDeactivate = false
+            panel.hidesOnDeactivate = true
             panel.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
-            let host = NSHostingController(rootView: UpdateDialogCard(dialog: self))
-            panel.contentViewController = host
-            let size = host.view.fittingSize
-            panel.setContentSize(size)
-            panel.center()
-            if let owner, let bounds = owner.screen?.visibleFrame, owner.isVisible {
-                panel.setFrameOrigin(NSPoint(
-                    x: min(max(bounds.minX, owner.frame.midX - size.width / 2), bounds.maxX - size.width),
-                    y: min(max(bounds.minY, owner.frame.midY - size.height / 2), bounds.maxY - size.height)
-                ))
-            }
+            panel.level = CaptureWindowLevelPolicy.settingsLevel(among: NSApp.windows)
             panel.onCancel = { [weak self] in
                 guard let self else { return }
                 if page.secondary != nil { choose(.secondary, on: page.id) }
                 else if page.canAcknowledgeOnClose { choose(.primary, on: page.id) }
             }
             window = panel
+            fit(panel, openingFrom: owner)
+        } else if let window {
+            fit(window)
         }
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func fit(_ panel: KeyPanel, openingFrom owner: NSWindow? = nil) {
+        let initial = panel.contentViewController == nil
+        // Measure the new stage before installing it. A reused host can still
+        // report the preceding stage's size until the next layout pass.
+        let host = NSHostingController(rootView: UpdateDialogCard(dialog: self))
+        host.sizingOptions = []
+        let measured = host.sizeThatFits(in: UpdateDialogCard.maximumSize)
+        let size = NSSize(width: ceil(measured.width), height: ceil(measured.height))
+        let anchor = initial ? (owner?.isVisible == true ? owner?.frame : nil) : panel.frame
+        panel.contentViewController = host
+        if let bounds = (owner?.screen ?? panel.screen ?? NSScreen.main)?.visibleFrame {
+            panel.setFrame(AppSettingsWindowController.frame(size: size, centeredOn: anchor, in: bounds), display: true)
+        } else {
+            panel.setContentSize(size)
+        }
+        panel.invalidateShadow()
     }
 
     private func hidePanel() {
@@ -133,8 +178,9 @@ final class UpdateDialog: ObservableObject {
     }
 
     private func stopWaitingForActivation() {
-        if let activation { NotificationCenter.default.removeObserver(activation) }
         activation = nil
+        retry?.cancel()
+        retry = nil
     }
 
     private final class KeyPanel: NSPanel {
@@ -146,74 +192,94 @@ final class UpdateDialog: ObservableObject {
 }
 
 struct UpdateDialogCard: View {
+    static let maximumSize = CGSize(width: 360, height: 238)
     @ObservedObject var dialog: UpdateDialog
 
     var body: some View {
         let page = dialog.page
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                DogMark(size: 52).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(appLocalized(page.title)).font(.appUI(size: 20, weight: .semibold))
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 11) {
+                DogMark(size: 38)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(appLocalized(page.title)).font(.appUI(size: 16, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
                     if !page.version.isEmpty {
-                        Text(verbatim: page.version).font(.appUI(size: 14)).foregroundStyle(EditorTheme.secondaryText)
+                        Text(verbatim: page.version).font(.appUI(size: 12.5)).foregroundStyle(EditorTheme.secondaryText)
                     }
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.bottom, 14)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(page.notes.split(whereSeparator: \.isNewline).enumerated()), id: \.offset) { _, line in
-                        let text = line.trimmingCharacters(in: .whitespaces)
-                        let bullet = ["- ", "* ", "• "].contains { text.hasPrefix($0) }
-                        if !text.isEmpty {
-                            HStack(alignment: .firstTextBaseline, spacing: 9) {
-                                if bullet { Text("•").foregroundStyle(EditorTheme.tertiaryText).accessibilityHidden(true) }
-                                Text(verbatim: bullet ? String(text.dropFirst(2)) : text)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                    if page.notes.isEmpty, let url = page.notesLink {
-                        Link(appLocalized("查看更新说明"), destination: url)
-                    }
+            if !page.notes.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    notes(page.notes)
+                    ScrollView { notes(page.notes) }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(maxHeight: 108)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .font(.appUI(size: 13))
+            } else if let url = page.notesLink {
+                Link(appLocalized("查看更新说明"), destination: url).font(.appUI(size: 13))
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .font(.appUI(size: 14))
             if page.showsProgress {
-                HStack(spacing: 12) {
-                    ProgressView(value: dialog.progress).progressViewStyle(.linear)
-                        .tint(EditorTheme.accent)
+                HStack(spacing: 10) {
                     if let progress = dialog.progress {
+                        // Show the same sample as the label, even when the
+                        // download just finished and extraction starts at 0.
+                        GeometryReader { area in
+                            Capsule().fill(EditorTheme.chrome(0.09))
+                                .overlay(alignment: .leading) {
+                                    Capsule().fill(EditorTheme.accent).frame(width: area.size.width * progress)
+                                }
+                        }
+                        .frame(height: 5)
+                        .accessibilityHidden(true)
                         Text(progress, format: .percent.precision(.fractionLength(0)))
-                            .font(.appUI(size: 13, weight: .medium)).monospacedDigit()
-                            .foregroundStyle(EditorTheme.focus).frame(minWidth: 42, alignment: .trailing)
-                            .contentTransition(.numericText(value: progress))
+                            .font(.appUI(size: 12, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(EditorTheme.focus).frame(width: 38, alignment: .trailing)
+                    } else {
+                        ProgressView().progressViewStyle(.linear).tint(EditorTheme.accent)
                     }
-                }.padding(.vertical, 8)
-            }
-            Rectangle().fill(EditorTheme.hairline).frame(height: 1).padding(.vertical, 12)
-            HStack(spacing: 8) {
-                Spacer()
-                if let action = page.secondary {
-                    Button(appLocalized(action.title)) { dialog.choose(.secondary, on: page.id) }
-                        .buttonStyle(.appSheet).keyboardShortcut(.cancelAction)
                 }
-                if let action = page.primary {
-                    Button(appLocalized(action.title)) { dialog.choose(.primary, on: page.id) }
-                        .buttonStyle(.appSheetPrimary).keyboardShortcut(.defaultAction)
+                .frame(height: 16)
+            }
+            if page.secondary != nil || page.primary != nil {
+                HStack(spacing: 8) {
+                    Spacer()
+                    if let action = page.secondary {
+                        Button(appLocalized(action.title)) { dialog.choose(.secondary, on: page.id) }
+                            .buttonStyle(.appSheet).keyboardShortcut(.cancelAction)
+                    }
+                    if let action = page.primary {
+                        Button(appLocalized(action.title)) { dialog.choose(.primary, on: page.id) }
+                            .buttonStyle(.appSheetPrimary).keyboardShortcut(.defaultAction)
+                    }
                 }
             }
         }
-        .padding(20)
-        .frame(width: 460, height: 260, alignment: .topLeading)
+        .padding(16)
+        .frame(width: Self.maximumSize.width, alignment: .leading)
         .foregroundStyle(EditorTheme.primaryText)
         .background(EditorTheme.panelRaised)
         .clipShape(RoundedRectangle(cornerRadius: EditorInterfaceRadius.floating, style: .continuous))
         .appControlFocusAppearance()
+    }
+
+    private func notes(_ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(Array(value.split(whereSeparator: \.isNewline).enumerated()), id: \.offset) { _, line in
+                let text = line.trimmingCharacters(in: .whitespaces)
+                let bullet = ["- ", "* ", "• "].contains { text.hasPrefix($0) }
+                if text.hasPrefix("### ") {
+                    Text(verbatim: String(text.dropFirst(4))).fontWeight(.semibold)
+                } else if !text.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        if bullet { Text("•").foregroundStyle(EditorTheme.tertiaryText).accessibilityHidden(true) }
+                        Text(verbatim: bullet ? String(text.dropFirst(2)) : text)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

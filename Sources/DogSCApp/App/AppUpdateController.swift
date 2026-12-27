@@ -13,10 +13,10 @@ final class AppUpdateController: ObservableObject {
 
     static let formalBundleIdentifier = "cn.laogou.dogsc"
 
-    @Published private(set) var isReady = false
+    @Published private(set) var canCheckForUpdates = false
     @Published private(set) var automaticallyChecksForUpdates = false
 
-    @Published private(set) var statusMessage: String?
+    @Published private var statusMessage: String?
     @Published private(set) var isChecking = false
 
     private var updater: SPUUpdater?
@@ -47,10 +47,28 @@ final class AppUpdateController: ObservableObject {
     var availabilityDescription: String {
         if isFormalRelease {
             return automaticallyChecksForUpdates
-                ? "每天自动检查 GitHub Release；发现新版后可直接下载、替换并重新打开。"
-                : "自动检查已关闭；仍可随时手动检查并直接安装新版。"
+                ? "启动时检查更新，持续运行时每天检查一次。发现新版会提示你，确认后才下载。"
+                : "自动检查已关闭，仍可手动检查更新。"
         }
-        return "开发版不会替换正式版；发布后的 DogSC 才会连接 GitHub 更新源。"
+        return "开发版不检查更新"
+    }
+
+    var checkDetail: String? {
+        if canPreview { return "开发版仅预览，不会安装更新" }
+        if !updateDialog.page.title.isEmpty { return updateDialog.page.title }
+        if updater != nil, !canCheckForUpdates {
+            return "正在检查更新…"
+        }
+        return statusMessage
+    }
+
+    static func startUpdateCycle(_ updater: SPUUpdater) throws {
+        try updater.start()
+        // Sparkle schedules its first timer on the next run loop. Start the
+        // launch check here so it shares that cycle, even after a recent check.
+        if updater.automaticallyChecksForUpdates {
+            updater.checkForUpdatesInBackground()
+        }
     }
 
     func startIfEligible() {
@@ -60,10 +78,12 @@ final class AppUpdateController: ObservableObject {
 
         let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: userDriver, delegate: nil)
         do {
-            try updater.start()
+            try Self.startUpdateCycle(updater)
             self.updater = updater
             automaticallyChecksForUpdates = updater.automaticallyChecksForUpdates
-            isReady = true
+            updater.publisher(for: \.canCheckForUpdates)
+                .removeDuplicates()
+                .assign(to: &$canCheckForUpdates)
         } catch {
             statusMessage = error.localizedDescription
         }
@@ -76,9 +96,9 @@ final class AppUpdateController: ObservableObject {
             updateDialog.focus()
         } else if isChecking {
             userDriver.cancelCheck()
-        } else {
+        } else if let updater, updater.canCheckForUpdates {
             NSApp.activate(ignoringOtherApps: true)
-            updater?.checkForUpdates()
+            updater.checkForUpdates()
         }
     }
 
@@ -170,5 +190,8 @@ final class AppUpdateController: ObservableObject {
         startIfEligible()
         updater?.automaticallyChecksForUpdates = enabled
         automaticallyChecksForUpdates = enabled
+        if !enabled, updateDialog.isWaitingToPresent {
+            updateDialog.choose(.secondary, on: updateDialog.page.id)
+        }
     }
 }

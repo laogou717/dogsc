@@ -79,7 +79,7 @@ enum RecorderPanelPolicy {
 final class RecorderPanelController: NSObject, NSWindowDelegate {
     private let model: AppModel
     private let activateApplication: @MainActor () -> Void
-    private let panel: RecorderPanel
+    private var panel: RecorderPanel
     private let hostingView: RecorderHostingView<RecorderMainWindowRoot>
     private var hasPositionedPanel = false
     private var currentPhase: AppPhase
@@ -96,7 +96,7 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
     )
 
     init(model: AppModel, activateApplication: @escaping @MainActor () -> Void = {
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }) {
         self.model = model
         self.activateApplication = activateApplication
@@ -108,20 +108,11 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             rootView: RecorderMainWindowRoot(model: model, phase: model.phase)
         )
         hostingView.sizingOptions = []
-        panel = RecorderPanel(
-            contentRect: NSRect(origin: .zero, size: initialSize),
-            styleMask: [RecorderPanelPolicy.styleMask, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
+        panel = RecorderPanel(frame: NSRect(origin: .zero, size: initialSize), activates: model.phase == .setup)
         super.init()
         contentPresentationRevision &+= 1
         hostingView.rootView = makeRoot(for: model.phase)
         configurePanel()
-        panel.onUserInteraction = { [weak self] in self?.focusSetupForInteraction() }
-        panel.onTransportKey = { [weak self] keyCode in
-            self?.transportKey(keyCode) ?? false
-        }
     }
 
     var window: NSPanel { panel }
@@ -136,9 +127,9 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
               !model.showsRequiredPermissionGate, !AppDialogPresenter.isPresenting,
               panel.isVisible, !panel.ignoresMouseEvents, panel.attachedSheet == nil,
               NSApp.modalWindow == nil else { return }
-        // A nonactivating panel can hold key focus while another process
-        // still owns the menu bar. Test the foreground application separately.
-        if !NSRunningApplication.current.isActive { activateApplication() }
+        // A scroll over the source picker doesn't produce a mouse-down.
+        // Key focus alone doesn't tell us who owns the system menu.
+        if !NSRunningApplication.current.ownsMenuBar { activateApplication() }
         if !panel.isKeyWindow { panel.makeKey() }
     }
 
@@ -210,6 +201,9 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             hide()
             return
         }
+        if !hidesSetupForSelection {
+            useActivatingPanel(phase == .setup && !selectionIsActive)
+        }
         let contentSize = phaseChanged ? fallbackSize : measuredSize ?? fallbackSize
 
         panel.level = CaptureWindowLevelPolicy.level(for: .recorderPanel(
@@ -270,7 +264,7 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         if phaseChanged || !panel.isVisible || panel.alphaValue < 1 {
             transition.show(panel, animated: true)
         }
-        if phase == .setup, shouldActivateSetup {
+        if phase == .setup, !selectionIsActive, shouldActivateSetup {
             activateApplication()
             panel.makeKeyAndOrderFront(nil)
         }
@@ -325,7 +319,33 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         panel.close()
     }
 
+    // AppKit assigns the nonactivating behavior when a panel is created.
+    // Give idle setup native first-click activation, and keep one passive
+    // window from device selection through countdown, capture and finishing.
+    private func useActivatingPanel(_ activates: Bool) {
+        guard panel.activatesOnClick != activates else { return }
+        motion.settle()
+        let frame = panel.frame
+        let visible = panel.isVisible && !panel.ignoresMouseEvents
+        let wasKey = panel.isKeyWindow
+        transition.hide(panel, animated: false)
+        panel.delegate = nil
+        panel.identifier = nil
+        panel.contentView = nil
+        panel.close()
+        panel = RecorderPanel(frame: frame, activates: activates)
+        configurePanel()
+        if visible {
+            transition.show(panel, animated: false)
+            if wasKey && NSApp.isActive { panel.makeKey() }
+        }
+    }
+
     private func configurePanel() {
+        panel.onUserInteraction = { [weak self] in self?.focusSetupForInteraction() }
+        panel.onTransportKey = { [weak self] keyCode in
+            self?.transportKey(keyCode) ?? false
+        }
         panel.identifier = recorderMainWindowIdentifier
         hostingView.autoresizingMask = [.width, .height]
         panel.contentView = hostingView
@@ -368,7 +388,9 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
     }
 
     func windowWillMove(_ notification: Notification) {
-        // A manual drag owns position until mouse-up.
+        // A native window drag may begin before the content gets a press.
+        // Programmatic size changes and the passive transport never activate.
+        if NSEvent.pressedMouseButtons & 1 != 0 { focusSetupForInteraction() }
         motion.settle()
     }
 
@@ -406,12 +428,17 @@ enum RecorderTransportKey {
 }
 
 final class RecorderPanel: NSPanel {
+    convenience init(frame: NSRect, activates: Bool) {
+        let mask = RecorderPanelPolicy.styleMask
+        self.init(contentRect: frame, styleMask: activates ? mask : mask.union(.nonactivatingPanel),
+                  backing: .buffered, defer: false)
+    }
+
     var onUserInteraction: (() -> Void)?
     var onTransportKey: ((UInt16) -> Bool)?
     weak var editorShortcut: RecorderEditorShortcut.Anchor?
 
-    // Keep the same nonactivating panel during capture. In setup, activate
-    // before AppKit hands the original press to a control or WindowDragGesture.
+    // Preserve the original press for the control or WindowDragGesture.
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown, event.window === self { onUserInteraction?() }
         super.sendEvent(event)
@@ -430,5 +457,6 @@ final class RecorderPanel: NSPanel {
     }
 
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
+    var activatesOnClick: Bool { !styleMask.contains(.nonactivatingPanel) }
+    override var canBecomeMain: Bool { activatesOnClick }
 }

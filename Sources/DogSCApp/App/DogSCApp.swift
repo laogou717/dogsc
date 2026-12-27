@@ -235,7 +235,7 @@ enum WindowCoordinator {
             // Split only on the first request. The existing editor window,
             // document, undo stack, playhead and media graph stay in place.
             guard recordingProjectEditor.adopt(editor) else { return }
-            let next = AppModel(playheadHistory: editor.playheadHistory)
+            let next = AppModel(playheadHistory: editor.playheadHistory, recordingSetup: editor.configuration)
             next.refreshCaptureReadiness()
             install(model: next)
             apply(phase: next.phase, model: next)

@@ -1157,9 +1157,9 @@
 "选择成片导出位置" = "Choose Export Folder";
 "无法设置项目位置：%@" = "Could not set the project folder: %@";
 "无法设置导出位置：%@" = "Could not set the export folder: %@";
-"开发版不会替换正式版；发布后的 DogSC 才会连接 GitHub 更新源。" = "This development build does not replace the release app. Release builds use GitHub updates.";
-"每天自动检查 GitHub Release；发现新版后可直接下载、替换并重新打开。" = "Check GitHub Releases daily. Available updates can be downloaded, installed and reopened.";
-"自动检查已关闭；仍可随时手动检查并直接安装新版。" = "Automatic checks are off. You can check manually and install an update at any time.";
+"启动时检查更新，持续运行时每天检查一次。发现新版会提示你，确认后才下载。" = "Check at launch and once a day while DogSC stays open. You’ll be notified of new versions and can choose when to download.";
+"查看更新" = "View Update";
+"自动检查已关闭，仍可手动检查更新。" = "Automatic checks are off. You can still check for updates manually.";
 "在访达中显示" = "Show in Finder";
 "在访达中显示%@" = "Show %@ in Finder";
 "前往授权" = "Authorize…";
@@ -2463,6 +2463,8 @@
 "正在制作动效" = "Making the motion";
 "正在预览动效" = "Previewing the motion";
 "正在制作音效" = "Making a sound effect";
+"正在用 Sound 生成音频" = "Generating audio with Sound";
+"正在检查 Sound 生成结果" = "Checking Sound generation status";
 "正在添加音频" = "Adding audio";
 "正在放置素材" = "Placing media";
 "正在插入黑场" = "Inserting black";

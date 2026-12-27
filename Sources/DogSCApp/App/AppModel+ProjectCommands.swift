@@ -334,7 +334,13 @@ extension AppModel {
         applyRecordingSurfaceDefaults()
         applySavedSystemAudioPreference()
         applySavedMicrophonePreferenceForSetup(clearingError: false)
-        if configuration.recordsCamera,
+        resumeConfiguredIndicators(restartCamera: true)
+    }
+
+    private func resumeConfiguredIndicators(restartCamera: Bool) {
+        // Finishing a take can stop the preview without clearing its completed
+        // startup task. A mere catalog refresh must not restart a live preview.
+        if configuration.recordsCamera, restartCamera || cameraPreviewTask == nil,
            let cameraID = configuration.cameraDeviceID,
            let device = availableCameras.first(where: { $0.id == cameraID }) {
             selectCamera(device, clearingError: false)
@@ -680,7 +686,8 @@ extension AppModel {
                 }
                 milestone("snapshot loaded")
                 try Task.checkCancellation()
-                try applyProjectOpenSnapshot(loaded)
+                ProjectStore.registerRecentProject(loaded.normalizedURL)
+                applyProjectOpenSnapshot(loaded)
                 if fromHome { editorLanding = .home }
                 milestone("project applied")
                 recorderTransitionStage = .idle
@@ -741,22 +748,16 @@ extension AppModel {
         }
     }
 
-    private func applyProjectOpenSnapshot(
-        _ loaded: ProjectOpenSnapshot
-    ) throws {
-        ProjectStore.registerRecentProject(loaded.normalizedURL)
+    func applyProjectOpenSnapshot(_ loaded: ProjectOpenSnapshot) {
         workspace.activate(
             session: loaded.session,
             isSaved: loaded.isSaved
         )
+        // project.capture describes the recorded media. The next take keeps
+        // the live setup, including devices the user explicitly switched off.
         project = loaded.project
         offersDiscardForUntouchedRecording = false
         currentRecordingHasEditorChanges = false
-        // REC-003: opening an old editing project must not silently switch the
-        // next live recording back to its historical/missing codec.
-        var nextCaptureConfiguration = loaded.project.capture
-        nextCaptureConfiguration.captureCodec = captureSetup.configuration.captureCodec
-        captureSetup.replaceConfiguration(nextCaptureConfiguration)
         recordingURL = loaded.recordingURL
         cameraRecordingURL = loaded.cameraRecordingURL
         microphoneRecordingURL = loaded.microphoneRecordingURL
@@ -1185,7 +1186,7 @@ extension AppModel {
         )
         if let scope {
             defaults.set(
-                appLocalized(scope.rawValue),
+                scope.rawValue,
                 forKey: CaptureDevicePreferenceKey.systemAudioScope
             )
         }
@@ -1215,23 +1216,19 @@ extension AppModel {
             }
             return
         }
-        if configuration.recordsMicrophone,
-           let selectedID = configuration.microphoneDeviceID,
-           availableMicrophones.contains(where: { $0.id == selectedID }) {
-            return
-        }
+        // Settings may have selected another microphone while editing.
         let preferredID = UserDefaults.standard.string(
             forKey: CaptureDevicePreferenceKey.microphoneID
         )
-        let device = preferredID.flatMap { preferredID in
-            availableMicrophones.first(where: { $0.id == preferredID })
-        } ?? availableMicrophones.first
-        guard let device else { return }
+        let device = availableMicrophones.first { $0.id == preferredID }
+            ?? availableMicrophones.first { $0.id == configuration.microphoneDeviceID }
+            ?? availableMicrophones.first
+        guard let device, !configuration.recordsMicrophone || configuration.microphoneDeviceID != device.id else { return }
         selectMicrophone(device, clearingError: clearingError)
     }
 
     func restorePreferredCaptureDevicesIfAvailable() {
-        guard phase.allowsAutomaticLiveInputRestoration, !deferredInputResume else { return }
+        guard purpose == .recording, phase.allowsAutomaticLiveInputRestoration, !deferredInputResume else { return }
         // Device restoration also runs after project-open failures. Keep that
         // pending notice until the user acknowledges it or chooses a device.
         let defaults = UserDefaults.standard
@@ -1243,16 +1240,10 @@ extension AppModel {
            let device = availableCameras.first(where: { $0.id == preferredID }) {
             selectCamera(device, clearingError: false)
         }
-        if !configuration.recordsMicrophone,
-           defaults.bool(forKey: CaptureDevicePreferenceKey.microphoneEnabled) {
-            let preferredID = defaults.string(
-                forKey: CaptureDevicePreferenceKey.microphoneID
-            )
-            let device = preferredID.flatMap { preferredID in
-                availableMicrophones.first(where: { $0.id == preferredID })
-            } ?? availableMicrophones.first
-            if let device { selectMicrophone(device, clearingError: false) }
-        }
+        applySavedMicrophonePreferenceForSetup(clearingError: false)
+        // A recorder split from the editor keeps the live camera choice, but
+        // has no camera session until its first device catalog has arrived.
+        resumeConfiguredIndicators(restartCamera: false)
     }
 
     func saveCameraPreference(_ device: CaptureDeviceInfo?) {
