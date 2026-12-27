@@ -1313,6 +1313,14 @@ final class AgentChatModel: ObservableObject {
 
     /// What the model is doing, from the tool it called.
     nonisolated static func toolTitle(_ raw: String) -> String {
+        let soundTool = raw.replacingOccurrences(of: "mcp__codex_apps__", with: "")
+        switch soundTool {
+        case "sound.generate_audio", "sound_generate_audio", "sound.extend_audio", "sound_extend_audio":
+            return appLocalized("正在用 Sound 生成音频")
+        case "sound.get_audio_result", "sound_get_audio_result":
+            return appLocalized("正在检查 Sound 生成结果")
+        default: break
+        }
         let name = (Self.toolNames[raw] ?? raw).replacingOccurrences(of: "mcp__dogsc__", with: "").replacingOccurrences(of: "dogsc.", with: "")
             .replacingOccurrences(of: "dogsc__", with: "")
         switch name {
@@ -1445,6 +1453,12 @@ final class AgentChatModel: ObservableObject {
 
     // MARK: Codex
 
+    // The CLI can expose Sound through deferred tools even when its plugin
+    // skill is absent from the initial skills list. Keep config isolation.
+    static let codexAudioBriefing = """
+    当前使用 Codex。视频、动效和字幕需要生成新声音时，使用 OpenAI Sound（audiogen:generate-audio）。若工具未列出，搜索 connector_openai_audiogen 的 sound.generate_audio、sound.extend_audio 和 sound.get_audio_result。若技能未列出，可查找 Codex 已安装的官方 audiogen 插件中的 skills/generate-audio/SKILL.md。无法使用时说明缺口，继续独立的画面工作，勿改用本地合成。
+    """
+
     private func runCodex(endpoint: AgentBridgeEndpoint, executable: String?, request: String, attachments: [Attachment], history: [Message]) {
         let runningTurn = turnID
         guard let executable else {
@@ -1456,7 +1470,7 @@ final class AgentChatModel: ObservableObject {
             return
         }
         let prompt = Self.staticSystemBriefing(workspace: workspace)
-            + "\n\n" + Self.historyBlock(history)
+            + "\n\n" + Self.codexAudioBriefing + "\n\n" + Self.historyBlock(history)
             + "User request:\n" + request + Self.attachmentNote(attachments)
         let replyURL = FileManager.default.temporaryDirectory.appendingPathComponent("dogsc-agent-\(UUID().uuidString).txt")
         var arguments = [
@@ -1464,6 +1478,7 @@ final class AgentChatModel: ObservableObject {
             "--cd", workspace.path, "--sandbox", "workspace-write",
             "-c", "mcp_servers.dogsc.command=\(Self.tomlQuoted(Self.mcpPath))",
             "-c", "mcp_servers.dogsc.args=[\(endpoint.arguments.map(Self.tomlQuoted).joined(separator: ","))]",
+            "-c", "mcp_servers.dogsc.env.DOGSC_CODEX_SOUND=\"1\"",
             "-c", "mcp_servers.dogsc.default_tools_approval_mode=\"approve\"",
             "-c", "mcp_servers.dogsc.tool_timeout_sec=900",
             "--output-last-message", replyURL.path,

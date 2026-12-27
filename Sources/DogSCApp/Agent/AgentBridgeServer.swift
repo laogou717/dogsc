@@ -1639,14 +1639,15 @@ final class AgentBridgeServer {
                     "how ", "where ", "manual", "shortcut", "panel", "menu"]
         if help.contains(where: lower.contains) { return nil }
         // “口播包装” and “字幕动效” describe the subject of a motion request.
-        if ["包装", "动效", "motion", "packaging"].contains(where: lower.contains) {
+        if ["包装", "动效", "音效", "配乐", "配音", "环境声", "生成音频", "motion", "packaging",
+            "sound", "audiogen", "voiceover", "music", "sfx"].contains(where: lower.contains) {
             return "Skill-MotionPackaging"
         }
         if ["口播", "speech", "停顿", "去废话", "剪辑规范"].contains(where: lower.contains) {
             return "Skill-SpeechCut"
         }
         if ["字幕", "subtitle", "caption"].contains(where: lower.contains) { return "Skill-Subtitles" }
-        if ["音效", "模板", "sound"].contains(where: lower.contains) {
+        if lower.contains("模板") {
             return "Skill-MotionPackaging"
         }
         return nil
@@ -2330,7 +2331,8 @@ final class AgentBridgeServer {
                 throw BridgeError(message: "A mainTrack camera slot needs the video under it. Use placement: overlay with a full-frame background.")
             }
             let file = try HTMLMotionEditing.create(name: (p["name"] as? String) ?? "", html: html,
-                copy: (p["copy"] as? Bool) ?? false, template: template, timeline: store.project.timeline, library: try projectAssets())
+                copy: (p["copy"] as? Bool) ?? false, template: template, timeline: store.project.timeline,
+                library: try projectAssets(), allowNewLocalSounds: p["allowNewLocalSounds"] as? Bool ?? true)
             let url = file.url
             let name = (file.entry.name as NSString).deletingPathExtension
             var temporarySound: URL?
@@ -2392,7 +2394,8 @@ final class AgentBridgeServer {
                 id = parsed
             } else { id = nil }
             let result = try HTMLMotionEditing.update(id: id, path: p["path"] as? String,
-                html: html, store: store, library: try projectAssets())
+                html: html, store: store, library: try projectAssets(),
+                allowNewLocalSounds: p["allowNewLocalSounds"] as? Bool ?? true)
             timelineActivity.locateClips(result.affectedClipIDs, in: store, durations: recordingDurations())
             return ["path": result.path, "assetId": result.assetID.uuidString, "unchanged": result.unchanged] as [String: Any]
         case "html.preview":

@@ -143,6 +143,9 @@ func previewImages(method: String, result: Any?) -> [[String: Any]] {
     }
 }
 
+// One stdio process serves one client. The in-app Codex session identifies
+// itself explicitly, external Codex clients send their name at initialize.
+var usesCodexSound = ProcessInfo.processInfo.environment["DOGSC_CODEX_SOUND"] == "1"
 while let line = readLine(strippingNewline: true) {
     guard let data = line.data(using: .utf8),
           let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -159,6 +162,10 @@ while let line = readLine(strippingNewline: true) {
     guard let id = message["id"] else { continue } // other notifications need no reply
     switch method {
     case "initialize":
+        if let client = params["clientInfo"] as? [String: Any],
+           let name = client["name"] as? String, name.lowercased().hasPrefix("codex") {
+            usesCodexSound = true
+        }
         var result: [String: Any] = [
             "protocolVersion": params["protocolVersion"] as? String ?? "2024-11-05",
             "capabilities": ["tools": [:]],
@@ -169,14 +176,25 @@ while let line = readLine(strippingNewline: true) {
     case "ping":
         send(["jsonrpc": "2.0", "id": id, "result": [:]])
     case "tools/list":
-        send(["jsonrpc": "2.0", "id": id, "result": ["tools": AgentToolCatalog.mcpToolDictionaries()]])
+        send(["jsonrpc": "2.0", "id": id, "result": ["tools": AgentToolCatalog.mcpToolDictionaries(forCodex: usesCodexSound)]])
     case "tools/call":
         let name = params["name"] as? String ?? ""
         guard let methodName = AgentToolCatalog.methodByToolName[name] else {
             send(["jsonrpc": "2.0", "id": id, "error": ["code": -32602, "message": "Unknown tool \(name)"]])
             continue
         }
-        startBridgeCall(requestID: id, method: methodName, params: params["arguments"] as? [String: Any] ?? [:])
+        var arguments = params["arguments"] as? [String: Any] ?? [:]
+        if usesCodexSound && (name == "sound_create" || (name == "html_create" && arguments["sound"] != nil)) {
+            sendToolResult(id: id, method: methodName, result: nil, error:
+                "Use OpenAI Sound (audiogen:generate-audio) for new audio. Pass its local WAV to html_create.soundPath or timeline_add_audio.path. If unavailable, report the missing sound and continue independent edits.")
+            continue
+        }
+        if usesCodexSound && (name == "html_create" || name == "html_update") {
+            // The editor can distinguish new synthesized cues from preserved
+            // template sounds, embedded recordings and edits to existing cues.
+            arguments["allowNewLocalSounds"] = false
+        }
+        startBridgeCall(requestID: id, method: methodName, params: arguments)
     default:
         send(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Method not found"]])
     }

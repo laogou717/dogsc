@@ -7,11 +7,32 @@ extension AgentTimelineAccess {
     /// marks as actionable notes, or use a recording's time as program time.
     static func markerRows(_ project: RecorderProject, map: TimelineMap?) -> [[String: Any]] {
         guard let map else { return [] }
-        return EditorRecordingMarker.mapped(project.recordingMarkers, in: map).map(markerRow)
+        return EditorRecordingMarker.mapped(project.recordingMarkers, in: map).map { item in
+            var row = markerRow(item)
+            // A previous pass may have placed an overlay at this occurrence.
+            // Matching bounds are evidence to inspect, never proof of completion.
+            if hasNote(item.marker), item.outputEnd > item.outputTime {
+                let tolerance = 1.0 / 120_000
+                let ids = project.timeline.animationClips.compactMap { clip -> String? in
+                    guard abs(clip.timing.startTime - item.outputTime) <= tolerance,
+                          abs(clip.timing.endTime - item.outputEnd) <= tolerance else { return nil }
+                    return clip.id.uuidString
+                }
+                if !ids.isEmpty { row["sameRangeMotionIDs"] = ids }
+            }
+            return row
+        }
+    }
+
+    // Keep the localized display label for older clients. It may be generated
+    // by the ruler and must not be mistaken for a note written by the editor.
+    private static func hasNote(_ marker: RecordingMarker) -> Bool {
+        marker.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
     private static func markerRow(_ item: EditorRecordingMarker) -> [String: Any] {
         ["id": item.marker.id.uuidString, "number": item.marker.number, "name": item.label,
+         "hasNote": hasNote(item.marker),
          "type": item.marker.duration == nil ? "point" : "range",
          "segmentID": item.segmentID.uuidString, "start": item.outputTime, "end": item.outputEnd]
     }
@@ -27,6 +48,7 @@ extension AgentTimelineAccess {
                 ["segmentID": $0.segmentID.uuidString, "start": $0.outputTime, "end": $0.outputEnd]
             }
             let value: [String: Any] = ["number": marker.number, "name": first.label,
+                "hasNote": hasNote(marker),
                 "type": marker.duration == nil ? "point" : "range", "occurrences": times]
             return ["id": marker.id.uuidString, "kind": "marker", "value": value]
         }

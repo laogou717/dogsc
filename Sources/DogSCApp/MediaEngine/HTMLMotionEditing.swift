@@ -70,14 +70,31 @@ enum HTMLMotionEditing {
         return page.replacingCharacters(in: range, with: tag + "\n" + script + "\n</script>")
     }
 
-    private static func validated(_ html: String) throws -> String {
+    private static func validated(_ html: String) throws -> (String, MotionSoundScore?) {
         let page = try embeddingMotionLibrary(in: HTMLMotionPage.authoredPage(html),
             libraryURL: Bundle.main.url(forResource: "DogSCMotion", withExtension: "js", subdirectory: "Agent"))
         let content = try MotionTemplateLibrary.embedReferencedSamples(in: page)
         guard content.contains("<") else { throw failure("html must contain a complete HTML motion page.") }
-        _ = try MotionSoundScore.read(in: content)
+        let score = try MotionSoundScore.read(in: content)
         _ = try HTMLMotion.declaredCameraSlot(in: content)
-        return content
+        return (content, score)
+    }
+
+    /// A visual revision may retime or remove legacy cues. Only additional
+    /// locally synthesized sounds need to go through the host generator.
+    private static func checkLocalSounds(_ score: MotionSoundScore?, replacing previous: MotionSoundScore? = nil) throws {
+        guard let score else { return }
+        func counts(_ value: MotionSoundScore) -> [String: Int] {
+            var result: [String: Int] = [:]
+            for cue in value.cues where value.customSamples[cue.type] == nil || value.paletteNames.contains(cue.type) {
+                result[cue.type, default: 0] += 1
+            }
+            return result
+        }
+        let available = previous.map(counts) ?? [:]
+        if counts(score).contains(where: { $0.value > available[$0.key, default: 0] }) {
+            throw failure("Keep existing cues only. Generate new audio with OpenAI Sound (audiogen:generate-audio). Use html_create.soundPath for a new motion or timeline_add_audio for an existing one.")
+        }
     }
 
     private static func failure(_ message: String) -> NSError {
@@ -95,8 +112,9 @@ enum HTMLMotionEditing {
     }
 
     static func create(name rawName: String, html: String, copy: Bool = false,
-                       template: URL? = nil, timeline: ProjectTimeline? = nil, library: AssetLibrary) throws -> File {
-        let content = try validated(html)
+                       template: URL? = nil, timeline: ProjectTimeline? = nil, library: AssetLibrary,
+                       allowNewLocalSounds: Bool = true) throws -> File {
+        let (content, score) = try validated(html)
         let cleaned = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         let stem = HTMLMotion.isHTMLMotion(cleaned) ? (cleaned as NSString).deletingPathExtension : cleaned
         var name = AssetLibrary.sanitized(stem.isEmpty ? template?.deletingPathExtension().lastPathComponent ?? "动效" : stem)
@@ -111,6 +129,7 @@ enum HTMLMotionEditing {
                 throw failure("A current motion already has this name. Revise it with html_update using its clip/asset id, or use copy:true for an independent asset.")
             }
         }
+        if !allowNewLocalSounds && template == nil { try checkLocalSounds(score) }
         if copy {
             let base = name
             let names = Set(library.entries.filter { $0.kind == .animation }.map { ($0.name as NSString).deletingPathExtension })
@@ -165,9 +184,9 @@ enum HTMLMotionEditing {
     }
 
     static func update(id: UUID? = nil, path: String? = nil, html: String,
-                       store: EditorStore, library: AssetLibrary) throws -> Update {
+                       store: EditorStore, library: AssetLibrary, allowNewLocalSounds: Bool = true) throws -> Update {
         try Task.checkCancellation()
-        let content = try validated(html)
+        let (content, newScore) = try validated(html)
         guard (id == nil) != (path == nil) else { throw failure("Supply exactly one current clip/asset id or path.") }
         let before = store.project.timeline
         let segments: [RecordingSegment]
@@ -201,6 +220,8 @@ enum HTMLMotionEditing {
                 entry.references(ProjectFiles.resolve($0.path))
             })?.id ?? entry.id, unchanged: true)
         }
+        let oldScore = try MotionSoundScore.read(in: original)
+        if !allowNewLocalSounds { try checkLocalSounds(newScore, replacing: oldScore) }
         let matching = (entry.revisionPaths ?? []).first {
             (try? String(contentsOfFile: $0, encoding: .utf8)).map { HTMLMotionPage.authoredPage($0) == content } == true
         }
@@ -232,8 +253,6 @@ enum HTMLMotionEditing {
         var next = before
         let oldSlot = HTMLMotion.cameraSlot(in: original)
         let slot = HTMLMotion.cameraSlot(in: content)
-        let oldScore = try MotionSoundScore.read(in: original)
-        let newScore = try MotionSoundScore.read(in: content)
         var oldSoundPath: String?
         var newSoundPath: String?
         if oldScore != newScore {
