@@ -229,16 +229,18 @@ enum ProjectCommand: Equatable, Sendable {
             guard before.zoomAnimations != after.zoomAnimations else { return nil }
             var timeline = before.timeline
             timeline.zoomClips = after.zoomAnimations
+            timeline.shotCreationLens = after.timeline.shotCreationLens
             return replacingTimeline(in: before, with: timeline)
         case let .screenMotion(id):
             guard let edited = after.timeline.screenMotionClips.first(where: { $0.id == id }) else {
                 throw ProjectCommandError.invalidTimeline(reason: "屏幕 3D 草稿不完整。")
             }
-            let isolatedTimeline = try ProjectTimelineEditing.replacingScreenMotion(
+            var isolatedTimeline = try ProjectTimelineEditing.replacingScreenMotion(
                 id: id,
                 in: before.timeline,
                 with: edited
             )
+            isolatedTimeline.shotCreationLens = after.timeline.shotCreationLens
             return replacingTimeline(in: before, with: isolatedTimeline)
         case let .cameraMotion(id):
             guard let edited = after.timeline.cameraMotionClips.first(where: { $0.id == id }) else {

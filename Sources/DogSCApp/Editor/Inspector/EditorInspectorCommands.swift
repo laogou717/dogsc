@@ -146,9 +146,9 @@ extension EditorInspectorView {
                 timeline.screenMotionClips[index].target = screenTarget
                 timeline.screenMotionClips[index].groupID = pairID
             } else {
-                timeline.screenMotionClips.append(
-                    ScreenMotionClip(timing: timing, target: screenTarget, groupID: pairID)
-                )
+                var shot = ScreenMotionClip(timing: timing, target: screenTarget, groupID: pairID)
+                shot.lensOverride = editorStore.lensForNewShot
+                timeline.screenMotionClips.append(shot)
             }
             timeline.screenMotionClips.sort { $0.timing.startTime < $1.timing.startTime }
         }

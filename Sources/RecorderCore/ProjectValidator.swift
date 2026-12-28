@@ -158,6 +158,11 @@ public enum ProjectValidator {
     }
 
     public static func validate(_ timeline: ProjectTimeline) throws {
+        if let lens = timeline.shotCreationLens {
+            guard lens.isValid, let fields = lens.overrides, fields.isSubset(of: [.focus, .vignette]) else {
+                throw ProjectValidationError.invalidMotion(reason: "新运镜的景深或暗角设置无效。")
+            }
+        }
         do {
             try ProjectTimelineEditing.validate(timeline)
         } catch let error as ProjectTimelineEditingError {

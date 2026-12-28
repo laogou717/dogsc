@@ -72,8 +72,7 @@ final class PreparedTimelineAudio {
         var sources: [AudioSourceKey: Source] = [:]
         var peaks: [CMPersistentTrackID: Float] = [:]
         var versions: [URL: EditorMediaFileVersion] = [:]
-        let microphoneID = bundle.microphoneAudioTrack?.trackID
-        let systemID = bundle.systemAudioTrack?.trackID
+        let audioRoles = Dictionary(uniqueKeysWithValues: bundle.recordingAudio.map { ($0.track.trackID, $0.role) })
         let voiceSourceIDs = Set(bundle.plan.sources.compactMap { id, source in
             source.manifest?.microphone != nil || source.microphoneRange != nil ? id : nil
         })
@@ -89,12 +88,12 @@ final class PreparedTimelineAudio {
                 guard let url = segment.sourceURL else { throw VideoExporterError.exportFailed("声音素材地址无效") }
                 let version = versions[url] ?? EditorMediaFileVersion(url: url)
                 versions[url] = version
-                let recordingID = original.trackID == systemID ? bundle.recordingSources.first {
+                let recordingID = audioRoles[original.trackID] == .system ? bundle.recordingSources.first {
                     $0.value.systemAudio?.asset.url.standardizedFileURL.path == version.standardizedPath
                         && $0.value.systemAudio?.track.trackID == segment.sourceTrackID
                 }?.key : nil
-                let boosts = original.trackID == microphoneID || detachedVoiceTracks.contains(original.trackID)
-                    || (original.trackID == systemID && recordingID.map { !voiceSourceIDs.contains($0) } == true)
+                let boosts = audioRoles[original.trackID] == .microphone || detachedVoiceTracks.contains(original.trackID)
+                    || (audioRoles[original.trackID] == .system && recordingID.map { !voiceSourceIDs.contains($0) } == true)
                 let key = AudioSourceKey(file: version, trackID: segment.sourceTrackID, boostsLoudness: normalized && boosts)
                 keys.append(key)
                 if seen.insert(key).inserted {

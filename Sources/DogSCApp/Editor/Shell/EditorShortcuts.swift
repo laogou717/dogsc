@@ -33,7 +33,7 @@ enum EditorShortcutAction: String, CaseIterable, Identifiable {
         case .copy: "复制所选片段"
         case .cut: "剪切所选片段"
         case .paste: "在指针或播放头位置粘贴片段"
-        case .pasteAttributes: "向所选同类片段粘贴属性，保留时间和素材"
+        case .pasteAttributes: "选择要粘贴的属性，保留同类片段的时间和素材"
         case .exportSelection: "导出选中的主片段范围"
         }
     }
@@ -166,6 +166,22 @@ final class EditorShortcutMap {
 
     subscript(_ action: EditorShortcutAction) -> EditorKeyChord { custom[action] ?? action.standard }
 
+    // A secondary chord is available only while the command still uses its
+    // default and the user hasn't assigned that chord to another command.
+    private static let alternatives: [EditorShortcutAction: EditorKeyChord] = [
+        .copy: .init(8, .control),
+        .pasteAttributes: .init(9, [.command, .shift])
+    ]
+
+    func shortcutLabel(for command: EditorShortcutAction) -> String {
+        let primary = self[command].label
+        if let alternate = Self.alternatives[command], action(for: alternate) == command,
+           alternate != self[command] {
+            return primary + " / " + alternate.label
+        }
+        return command == .remove ? primary + " / Delete" : primary
+    }
+
     var keyboardTrackHelp: String {
         String(format: appLocalized("选中提示后可拖动两端，或用 %@、%@ 修剪，%@ 分割，%@ 删除。"),
                self[.trimBefore].label, self[.trimAfter].label, self[.split].label, self[.remove].label)
@@ -179,9 +195,9 @@ final class EditorShortcutMap {
     func action(for chord: EditorKeyChord) -> EditorShortcutAction? {
         guard chord != .unassigned else { return nil }
         if let action = EditorShortcutAction.allCases.first(where: { self[$0] == chord }) { return action }
-        // Existing projects' users can keep using the former paste chord
-        // until they explicitly assign either the action or that key.
-        if chord == EditorKeyChord(9, [.command, .shift]), custom[.pasteAttributes] == nil { return .pasteAttributes }
+        for (action, alternate) in Self.alternatives where alternate == chord && custom[action] == nil {
+            return action
+        }
         if chord == EditorKeyChord(51) || chord == EditorKeyChord(117) { return .remove }
         return nil
     }

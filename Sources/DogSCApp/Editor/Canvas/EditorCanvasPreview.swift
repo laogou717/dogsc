@@ -184,7 +184,6 @@ struct CanvasPreview: View {
     @State var gapGuides: (CanvasOverlayAlignment.Axis, CanvasOverlayAlignment.Axis)?
     @State var canvasSnapGuideX: Double?
     @State var canvasSnapGuideY: Double?
-    @GestureState var cropPointerActive = false
     @State var overlayDragOrigin: NormalizedPoint?
     @State var overlayDragSelection: EditorSelection?
     @State var overlayPressPreviousSelection: EditorSelection?
@@ -291,6 +290,7 @@ struct CanvasPreview: View {
 
     private var liveSource: PreviewPlaybackSource? {
         guard var source = playbackController.previewPlaybackSource else { return nil }
+        if isCropping || transientAspectRatio != nil { source.timelinePreview = nil }
         if let pass = playbackController.playbackPreparation,
            pass.revision == editorStore.exportRevision, pass.timing == mediaSession.cameraTimingRevision,
            pass.generation == source.generation, pass.discontinuity == source.discontinuityID,
@@ -612,7 +612,9 @@ struct CanvasPreview: View {
             }
             SharedRenderedPreviewView(
                 presentationMode: isCropping ? 1 : 0,
-                holdsDisplayedFrame: playbackController.awaitsPictureEdit(editorStore.project.timeline.sourceSequence),
+                holdsDisplayedFrame: playbackController.awaitsPictureEdit(
+                    editorStore.project.timeline.sourceSequence, canvasGeneration: mediaSession.prepared?.generation),
+                awaitingCameraFrame: playbackController.frameClock.isDecodingCamera,
                 assetRootURL: assetRootURL,
                 motionStarts: project.timeline.animationClips.map {
                     PreviewMotionStart(time: $0.timing.startTime, overlayID: $0.id,

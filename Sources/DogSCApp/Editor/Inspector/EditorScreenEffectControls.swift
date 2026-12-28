@@ -116,11 +116,12 @@ extension EditorInspectorView {
             let customized = !editorStore.previewProject.timeline.localComponents(for: selection)
                 .intersection(.appearance).isEmpty
             HStack {
-                Text(appLocalized("仅此运镜")).font(EditorTypography.controlLabel)
+                Text(appLocalized("当前运镜")).font(EditorTypography.controlLabel)
                 Spacer()
                 Text(appLocalized(customized ? "单独设置" : "沿用默认效果"))
                     .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
             }
+            .help(appLocalized("本项目新建的缩放和屏幕 3D 会沿用你上次调整的景深和暗角。"))
         } else {
             VStack(alignment: .leading, spacing: 9) {
                 EditorSegmentedControl(options: ScreenEffectCoverage.allCases, title: {

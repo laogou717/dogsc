@@ -105,7 +105,7 @@ struct EditorCropTransportControls<Clock: View>: View {
                 AppLineIcon(kind: .refresh, size: 15).frame(width: 28, height: 28)
             }
             .buttonStyle(.editorToolbarPress)
-            .disabled(draft.clamped() == .full && session.aspect == .free)
+            .disabled((session.liveCrop ?? draft).clamped() == .full && session.aspect == .free)
             .help(appLocalized("还原为完整画面"))
             .accessibilityLabel(appLocalized("还原为完整画面"))
             .accessibilityIdentifier("editor.crop.reset")
@@ -113,7 +113,7 @@ struct EditorCropTransportControls<Clock: View>: View {
     }
 
     private var pixels: some View {
-        Text(EditorCropGeometry.pixelSizeText(draft, source: session.sourceSize))
+        Text(EditorCropGeometry.pixelSizeText(session.liveCrop ?? draft, source: session.sourceSize))
             .font(.appUI(size: 12, weight: .semibold).monospacedDigit())
             .foregroundStyle(EditorTheme.secondaryText)
             .accessibilityIdentifier("editor.crop.pixels")

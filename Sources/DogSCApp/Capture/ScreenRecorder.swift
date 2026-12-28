@@ -26,7 +26,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
     var onNativeStreamDidResume: (@MainActor (RecordingRunID, RecordingResumeTiming) -> Void)?
     var usesNativePauseSessions: Bool { usesNativeRecordingOutput }
     private let surfaceVisibilityGate = AsyncOperationGate()
-    private let editorWindowRefresh = CaptureEditorWindowRefresh()
+    private let surfaceRefresh = CaptureSurfaceRefresh()
     private let maximumH264CaptureDimensions: CaptureDimensions
 
     private let sampleQueue = DispatchQueue(
@@ -93,14 +93,9 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             throw ScreenRecorderError.alreadyActive(activeRunID)
         }
         do {
-            let content: SCShareableContent
-            if let preparedContent {
-                content = preparedContent
-            } else {
-                guard let catalog = try await ScreenCaptureAccess.recordingContent(for: configuration.source)
-                else { throw ScreenRecorderError.unsupportedSource }
-                content = catalog
-            }
+            guard let content = try await ScreenCaptureAccess.recordingContent(
+                for: configuration.source, reusing: preparedContent
+            ) else { throw ScreenRecorderError.unsupportedSource }
             try await performStart(run: run, configuration: configuration, outputURL: outputURL, content: content)
         } catch {
             await rollbackFailedStart(run: run)
@@ -121,7 +116,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         let streamConfiguration = SCStreamConfiguration()
         let sourceWidth: Int
         let sourceHeight: Int
-        var includedEditorWindowIDs: Set<UInt32> = []
+        var selection = CaptureSurfaceSelection()
         var sourceRect: CGRect?
 
         switch configuration.source {
@@ -136,7 +131,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
                 configuration: configuration
             )
             filter = surfaceFilter.filter
-            includedEditorWindowIDs = surfaceFilter.editorWindowIDs
+            selection = surfaceFilter.selection
             let pixelScale = max(CGFloat(filter.pointPixelScale), 1)
 
             if configuration.source == .area {
@@ -157,8 +152,10 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         case .window:
             guard let windowID = configuration.windowID,
                   let window = content.windows.first(where: { $0.windowID == windowID }),
-                  window.owningApplication?.processID != getpid()
-                    || CaptureEditorWindows.shared.includes(windowID) else {
+                  let owner = window.owningApplication,
+                  CaptureWindowSelectionPolicy.permitsCapture(
+                      id: windowID, ownerPID: owner.processID, bundleIdentifier: owner.bundleIdentifier
+                  ) else {
                 throw ScreenRecorderError.noWindow
             }
             filter = SCContentFilter(desktopIndependentWindow: window)
@@ -467,12 +464,12 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         lastStopUsedNativeRecordingOutput = false
         secondaryStreamTerminalError = nil
         captureSurfaceFilterLogger.notice(
-            "recording filter active: requested=\(configuration.source.rawValue, privacy: .public), style=\(filter.style.rawValue), editorExceptions=\(includedEditorWindowIDs.count)"
+            "recording filter active: requested=\(configuration.source.rawValue, privacy: .public), style=\(filter.style.rawValue), editorExceptions=\(selection.editorWindowIDs.count)"
         )
-        editorWindowRefresh.start(
+        surfaceRefresh.start(
             runID: run.runID,
             configuration: configuration,
-            appliedWindowIDs: includedEditorWindowIDs
+            applied: selection
         ) { [weak self] runID in
             guard let self else { throw CancellationError() }
             try await self.applySurfaceVisibilityUpdate(runID: runID)
@@ -505,7 +502,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
     }
 
     private func rollbackFailedStart(run: ScreenRecorderRunToken) async {
-        editorWindowRefresh.stop(for: run.runID)
+        surfaceRefresh.stop(for: run.runID)
         endPerformanceActivity()
         if #available(macOS 14.2, *),
            let tap = coreAudioSystemAudioTap as? CoreAudioSystemAudioTap {
@@ -555,8 +552,8 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         runID: RecordingRunID,
         configuration: CaptureConfiguration
     ) async throws {
-        let previous = editorWindowRefresh.configuration(for: runID)
-        editorWindowRefresh.updateConfiguration(configuration, for: runID)
+        let previous = surfaceRefresh.configuration(for: runID)
+        surfaceRefresh.updateConfiguration(configuration, for: runID)
         // A native update replaces the stream. Mint its identity after entering
         // the gate so a queued change cannot target the retired predecessor.
         let update = usesNativeRecordingOutput ? nil : runSafety.makeSurfaceUpdate(for: runID)
@@ -570,9 +567,9 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
                 runSafety.surfaceUpdateDecision(for: $0, isCancelled: false) == .apply
             } ?? (runSafety.activeRunID == runID && isCapturing)
             if mayRestore,
-               editorWindowRefresh.configuration(for: runID) == configuration,
+               surfaceRefresh.configuration(for: runID) == configuration,
                let previous {
-                editorWindowRefresh.updateConfiguration(previous, for: runID)
+                surfaceRefresh.updateConfiguration(previous, for: runID)
             }
             throw error
         }
@@ -589,7 +586,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
                 try await refreshPausedNativeSurface(runID: runID)
                 return
             }
-            guard let configuration = editorWindowRefresh.configuration(for: runID),
+            guard let configuration = surfaceRefresh.configuration(for: runID),
                   let update = requestedUpdate ?? runSafety.makeSurfaceUpdate(for: runID)
             else { throw ScreenRecorderError.runNotActive(runID) }
             try ensureSurfaceUpdateMayApply(update)
@@ -601,7 +598,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
     }
 
     private func refreshPausedNativeSurface(runID: RecordingRunID) async throws {
-        guard let configuration = editorWindowRefresh.configuration(for: runID),
+        guard let configuration = surfaceRefresh.configuration(for: runID),
               configuration.source == .display || configuration.source == .area else { return }
         let content = try await SCShareableContent.excludingDesktopWindows(
             false, onScreenWindowsOnly: false
@@ -609,7 +606,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         try Task.checkCancellation()
         guard runSafety.activeRunID == runID, isCapturing, isPaused, stream == nil,
               nativeCaptureSettings != nil,
-              editorWindowRefresh.configuration(for: runID) == configuration else {
+              surfaceRefresh.configuration(for: runID) == configuration else {
             throw CancellationError()
         }
         let display = try preferredDisplay(
@@ -619,8 +616,8 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             content: content, display: display, configuration: configuration
         )
         nativeCaptureSettings?.filter = surfaceFilter.filter
-        editorWindowRefresh.didApply(
-            surfaceFilter.editorWindowIDs, configuration: configuration, for: runID
+        surfaceRefresh.didApply(
+            surfaceFilter.selection, configuration: configuration, for: runID
         )
     }
 
@@ -664,9 +661,9 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             configuration: configuration
         )
         try ensureSurfaceUpdateMayApply(update)
-        guard editorWindowRefresh.needsUpdate(
+        guard surfaceRefresh.needsUpdate(
             configuration: configuration,
-            windowIDs: surfaceFilter.editorWindowIDs
+            selection: surfaceFilter.selection
         ) else { return }
         let filter = surfaceFilter.filter
         if usesNativeRecordingOutput {
@@ -702,10 +699,10 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             }
         }
         captureSurfaceFilterLogger.notice(
-            "filter applied: requested=\(configuration.source.rawValue, privacy: .public), style=\(filter.style.rawValue), display=\(display.displayID), editorExceptions=\(surfaceFilter.editorWindowIDs.count)"
+            "filter applied: requested=\(configuration.source.rawValue, privacy: .public), style=\(filter.style.rawValue), display=\(display.displayID), editorExceptions=\(surfaceFilter.selection.editorWindowIDs.count)"
         )
-        editorWindowRefresh.didApply(
-            surfaceFilter.editorWindowIDs,
+        surfaceRefresh.didApply(
+            surfaceFilter.selection,
             configuration: configuration,
             for: update.run.runID
         )
@@ -917,7 +914,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         }
         isCapturing = false
         isPaused = false
-        editorWindowRefresh.stop(for: runID)
+        surfaceRefresh.stop(for: runID)
         return try await withSurfaceVisibilityGate {
             try await performStop(stream: self.stream, run: run, discarding: discarding)
         }
@@ -1016,7 +1013,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             _ = runSafety.end(run)
         }
         var warnings: [String] = []
-        if let failure = editorWindowRefresh.failureMessage { warnings.append(failure) }
+        if let failure = surfaceRefresh.failureMessage { warnings.append(failure) }
         if let streamStopError {
             warnings.append(appErrorDescription(streamStopError))
         }
@@ -1192,7 +1189,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
     }
 
     private func enterTerminalState(runID: RecordingRunID, error: any Error) {
-        editorWindowRefresh.stop(for: runID)
+        surfaceRefresh.stop(for: runID)
         isCapturing = false
         isPaused = false
         measurementTask?.cancel()

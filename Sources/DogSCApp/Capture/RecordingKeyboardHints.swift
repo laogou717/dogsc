@@ -68,13 +68,41 @@ enum KeyboardBeat {
 
         /// Query only the focused control's metadata, off the recording UI
         /// thread. A missing or read-only editor isn't evidence of typing.
-        static func current(in pid: pid_t) -> Self {
+        static func current(in pid: pid_t, includeWindow: Bool) -> (control: Self, window: CGRect?) {
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.045)
             var focused: CFTypeRef?
             guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-                  let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return .unavailable }
-            return inspect(focused as! AXUIElement, allowAncestor: true)
+                  let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return (.unavailable, nil) }
+            let element = focused as! AXUIElement
+            let control = inspect(element, allowAncestor: true)
+            guard includeWindow, control != .secure else { return (control, nil) }
+            return (control, windowBounds(of: element, application: app))
+        }
+
+        // AX and the Window Server both report these bounds in screen points
+        // from the top left. A floating panel can precede the actual editor
+        // in stacking order, even when they belong to the same process.
+        private static func windowBounds(of control: AXUIElement, application: AXUIElement) -> CGRect? {
+            var window: CFTypeRef?
+            if AXUIElementCopyAttributeValue(control, kAXWindowAttribute as CFString, &window) != .success {
+                AXUIElementCopyAttributeValue(application, kAXFocusedWindowAttribute as CFString, &window)
+            }
+            guard let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+            let element = window as! AXUIElement
+            AXUIElementSetMessagingTimeout(element, 0.045)
+            var values: CFArray?
+            var origin = CGPoint.zero
+            var size = CGSize.zero
+            guard AXUIElementCopyMultipleAttributeValues(element, [kAXPositionAttribute, kAXSizeAttribute] as CFArray,
+                                                         [], &values) == .success,
+                  let pair = values as? [AnyObject], pair.count == 2,
+                  pair.allSatisfy({ CFGetTypeID($0) == AXValueGetTypeID() }),
+                  AXValueGetValue(pair[0] as! AXValue, .cgPoint, &origin),
+                  AXValueGetValue(pair[1] as! AXValue, .cgSize, &size),
+                  origin.x.isFinite, origin.y.isFinite, size.width > 0, size.height > 0,
+                  size.width.isFinite, size.height.isFinite else { return nil }
+            return CGRect(origin: origin, size: size)
         }
 
         private static func inspect(_ element: AXUIElement, allowAncestor: Bool) -> Self {
@@ -109,6 +137,28 @@ enum KeyboardBeat {
             return classify(role: role, subrole: subrole, enabled: items[2] as? Bool,
                             editable: editable, writableText: writable.boolValue, webEditor: webEditor)
         }
+    }
+}
+
+struct KeyboardFocusWindow: Sendable, Equatable {
+    let id: CGWindowID
+    let bounds: CGRect
+    var layer: Int = 0
+
+    /// Only consider visible windows of the frontmost process. Use an
+    /// event's window number when available (global events often have 0).
+    /// Never select a different same-size window merely because it is being
+    /// recorded. If AX has no geometry, retain the strict front-window rule.
+    static func resolve(_ windows: [Self], eventID: CGWindowID?, focusedBounds: CGRect?) -> CGWindowID? {
+        let target = eventID.flatMap { id in windows.first { $0.id == id } }
+        guard let focusedBounds else { return target?.id ?? windows.first(where: { $0.layer == 0 })?.id }
+        func matches(_ window: Self) -> Bool {
+            let bounds = window.bounds
+            return abs(bounds.minX - focusedBounds.minX) <= 2 && abs(bounds.minY - focusedBounds.minY) <= 2 &&
+                abs(bounds.maxX - focusedBounds.maxX) <= 2 && abs(bounds.maxY - focusedBounds.maxY) <= 2
+        }
+        if let target { return matches(target) ? target.id : nil }
+        return windows.first(where: matches)?.id
     }
 }
 
@@ -158,7 +208,7 @@ final class RecordingKeyboardHints {
               let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid() else { return }
         focusQueue.async { [windowID, captureFrame] in
             guard !IsSecureEventInputEnabled(),
-                  Self.recordedWindow(of: pid, windowID: windowID, in: captureFrame) != nil else { return }
+                  !Self.visibleWindows(of: pid, windowID: windowID, in: captureFrame).isEmpty else { return }
             KeyboardBeat.Focus.prepare(in: pid)
         }
     }
@@ -187,18 +237,23 @@ final class RecordingKeyboardHints {
               let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid(),
               let beat = KeyboardBeat.candidate(flags: event.modifierFlags, isRepeat: event.isARepeat,
                                                 key: Int(event.keyCode)) else { return }
-        confirm(beat, at: instant, pid: pid, since: activeSince)
+        confirm(beat, at: instant, pid: pid, since: activeSince,
+                eventID: windowID == nil ? nil : CGWindowID(exactly: event.windowNumber))
     }
 
     private func confirm(_ beat: KeyboardActivity, at instant: Double, pid: pid_t, since start: Double,
-                         retryWindow: CGWindowID? = nil) {
+                         eventID: CGWindowID?, retryWindow: CGWindowID? = nil) {
         // Only an anonymous candidate crosses the queue boundary. Keep the
         // physical press time even if accessibility responds a frame later.
         focusQueue.async { [weak self, windowID, captureFrame] in
-            guard !IsSecureEventInputEnabled(),
-                  let front = Self.recordedWindow(of: pid, windowID: windowID, in: captureFrame),
+            guard !IsSecureEventInputEnabled() else { return }
+            let windows = Self.visibleWindows(of: pid, windowID: windowID, in: captureFrame)
+            guard !windows.isEmpty else { return }
+            let (focus, bounds) = KeyboardBeat.Focus.current(in: pid, includeWindow: windowID != nil)
+            guard focus != .secure,
+                  let front = KeyboardFocusWindow.resolve(windows, eventID: eventID, focusedBounds: bounds),
+                  windowID == nil || windowID == front,
                   retryWindow == nil || retryWindow == front else { return }
-            let focus = KeyboardBeat.Focus.current(in: pid)
             if focus == .unavailable, retryWindow == nil { KeyboardBeat.Focus.prepare(in: pid) }
             Task { @MainActor [weak self] in
                 // Only a temporarily missing focus can be retried. Never
@@ -210,7 +265,7 @@ final class RecordingKeyboardHints {
                       NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
                 if focus == .unavailable {
                     if retryWindow == nil {
-                        self.confirm(beat, at: instant, pid: pid, since: start, retryWindow: front)
+                        self.confirm(beat, at: instant, pid: pid, since: start, eventID: eventID, retryWindow: front)
                     } else {
                         self.signal.unconfirmed(at: ProcessInfo.processInfo.systemUptime)
                     }
@@ -221,22 +276,28 @@ final class RecordingKeyboardHints {
         }
     }
 
-    // Consult the frontmost ordinary window of the active app only on a
-    // beat. A parked cursor is not evidence of where someone is typing.
-    nonisolated private static func recordedWindow(of pid: pid_t, windowID: CGWindowID?, in frame: CGRect) -> CGWindowID? {
+    nonisolated private static func visibleWindows(of pid: pid_t, windowID: CGWindowID?,
+                                                   in frame: CGRect) -> [KeyboardFocusWindow] {
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                  kCGNullWindowID) as? [[String: Any]]
-        let front = windows?.first {
-            ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid &&
-            ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 &&
-            (($0[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 0) > 0.01
+                                                  kCGNullWindowID) as? [[String: Any]] ?? []
+        var candidates = [KeyboardFocusWindow]()
+        for info in windows {
+            guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                  let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 0 > 0.01,
+                  let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  layer == 0 || id == windowID,
+                  let rect = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: rect as CFDictionary), !bounds.isEmpty else { continue }
+            let item = KeyboardFocusWindow(id: id, bounds: bounds, layer: layer)
+            if windowID == nil {
+                return includesFocus(windowID: nil, in: frame, frontID: id, bounds: bounds,
+                                     mainDisplayHeight: CGDisplayBounds(CGMainDisplayID()).height) ? [item] : []
+            }
+            candidates.append(item)
         }
-        let number = (front?[kCGWindowNumber as String] as? NSNumber)?.uint32Value
-        let bounds = (front?[kCGWindowBounds as String] as? NSDictionary).flatMap {
-            CGRect(dictionaryRepresentation: $0 as CFDictionary)
-        }
-        return includesFocus(windowID: windowID, in: frame, frontID: number,
-                             bounds: bounds, mainDisplayHeight: CGDisplayBounds(CGMainDisplayID()).height) ? number : nil
+        guard candidates.contains(where: { $0.id == windowID }) else { return [] }
+        return candidates
     }
 
     nonisolated static func includesFocus(windowID: CGWindowID?, in frame: CGRect, frontID: CGWindowID?,

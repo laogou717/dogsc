@@ -227,6 +227,11 @@ extension EditorTimelineView {
             }
         }
         .frame(height: timelineControlsHeight)
+        .task(id: attributeNotice?.id) {
+            guard let notice = attributeNotice else { return }
+            try? await Task.sleep(for: .seconds(2.4))
+            if !Task.isCancelled, attributeNotice?.id == notice.id { attributeNotice = nil }
+        }
     }
 
     private func standardTimelineControls() -> some View {
@@ -244,6 +249,23 @@ extension EditorTimelineView {
             if !layout.compactTimelineControls { controlDivider }
             TimelineAssistantButton(compact: layout.iconOnlyTimelineControls)
             Spacer(minLength: 8)
+                .overlay {
+                    // Let the controls determine available width. Feedback
+                    // never displaces a button or covers the ruler below.
+                    if let notice = attributeNotice {
+                        ViewThatFits(in: .horizontal) {
+                            Text(notice.text).fixedSize()
+                            Text(notice.compact).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(EditorTypography.caption)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(EditorTheme.primaryText)
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(.regularMaterial, in: Capsule())
+                        .accessibilityLabel(notice.text)
+                        .allowsHitTesting(false)
+                    }
+                }
 
             HStack(spacing: 4) {
                 timelineDisplayModePicker
@@ -630,6 +652,9 @@ extension EditorTimelineView {
                    height: timelineScaleHeight - timelineMarkerHeight)
             .offset(x: preparedRange.lowerBound, y: timelineMarkerHeight)
             .allowsHitTesting(false)
+            TimelinePreviewStrip(cache: playbackController.timelinePreviews, viewport: preparedRange,
+                                 pointsPerSecond: width / max(duration, 0.001))
+                .offset(x: preparedRange.lowerBound, y: timelineScaleHeight - 5)
             if let cutX {
                 TimelineGlyph(kind: .cut, size: 16)
                     .font(.appUI(size: 10, weight: .bold))
@@ -748,11 +773,14 @@ extension EditorTimelineView {
         // delayed mouse-up the physical keys may already have changed.
         func rulerTime(atX x: CGFloat) -> TimeInterval {
             let time = EditorTimelineMath.clampedTime(atX: Double(x), width: Double(width), duration: duration)
-            return magneticTime(snappedTimelineTime(time), width: width, duration: duration, modifiers: event.modifierFlags)
+            let target = magneticTime(time, width: width, duration: duration, modifiers: event.modifierFlags)
+            return timelineSnap.targetTime == nil ? snappedTimelineTime(target) : target
         }
         if intent == nil && !Self.isTimelinePointerDrag(from: press.start, to: point) {
             guard ended else { return }
             if press.canToggleMarker {
+                timelineSnap.reset()
+                defer { timelineSnap.reset() }
                 toggleRecordingMarker(at: rulerTime(atX: press.start.x))
             } else if press.playheadOffset == nil, beginTimelineGesture(.scrub) {
                 if !press.extendsSelection, editorStore.selectedKeyboardID == nil { clearTimelineSelection() }

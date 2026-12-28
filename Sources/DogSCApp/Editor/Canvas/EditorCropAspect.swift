@@ -85,35 +85,39 @@ final class EditorCropSession {
     var isPreviewing = false
     var followsCrop = false
 
-    // A stroke can be undone without abandoning the rest of this crop
-    // session. In particular an inherited rectangle must remain inherited.
+    // A pointer stroke only changes geometry over the raw source. Replacing
+    // the imported source or the segment array on each sample would also
+    // wake the document inspector, preview and scene caches.
     struct Stroke {
+        let interactionID: UUID
         let origin: NormalizedCrop
-        let inherited: Bool
+        var box: NormalizedCrop
         var cancelled = false
     }
     private(set) var stroke: Stroke?
+    var liveCrop: NormalizedCrop? { stroke?.box }
 
     func startStroke(in store: EditorStore) {
-        guard stroke == nil, store.cropPresentation.isActive else { return }
-        let inherited = isSegmentOnly && segmentID.flatMap {
-            store.previewProject.timeline.recordingSegment(id: $0)?.crop
-        } == nil
-        stroke = .init(origin: crop(in: store).clamped(), inherited: inherited)
+        guard stroke == nil, store.cropPresentation.isActive, let id = store.interaction?.id else { return }
+        let origin = crop(in: store).clamped()
+        stroke = .init(interactionID: id, origin: origin, box: origin)
     }
 
-    func finishStroke() { stroke = nil }
+    func finishStroke(in store: EditorStore? = nil) {
+        guard let stroke else { return }
+        self.stroke = nil
+        guard let store, store.interaction?.id == stroke.interactionID, !stroke.cancelled,
+              stroke.box != stroke.origin else { return }
+        update(stroke.box, in: store)
+    }
 
     @discardableResult
     func cancelStroke(in store: EditorStore) -> Bool {
-        guard let stroke else { return false }
+        guard var stroke, stroke.interactionID == store.interaction?.id else { return false }
         guard !stroke.cancelled else { return true }
-        self.stroke?.cancelled = true
-        if stroke.inherited, let segmentID {
-            store.updateInteraction { $0.setSegmentCrop(nil, forSegmentID: segmentID) }
-        } else {
-            update(stroke.origin, in: store)
-        }
+        stroke.cancelled = true
+        stroke.box = stroke.origin
+        self.stroke = stroke
         return true
     }
 
@@ -173,6 +177,7 @@ final class EditorCropSession {
     /// Add the canvas decision only at confirmation, to the same draft and
     /// undo item as the crop. A free canvas already follows the main source.
     func finishFraming(in store: EditorStore) {
+        finishStroke(in: store)
         guard store.cropPresentation.isActive, canFollow else { return }
         let box = crop(in: store).clamped()
         let natural = automaticallyFollows && !isSegmentOnly
@@ -220,6 +225,12 @@ final class EditorCropSession {
     }
 
     func update(_ crop: NormalizedCrop, in store: EditorStore) {
+        if let stroke {
+            guard !stroke.cancelled, stroke.interactionID == store.interaction?.id else { return }
+            let box = crop.clamped()
+            if stroke.box != box { self.stroke?.box = box }
+            return
+        }
         store.updateInteraction { project in
             if isSegmentOnly, let segmentID {
                 project.setSegmentCrop(crop, forSegmentID: segmentID)
@@ -236,6 +247,7 @@ final class EditorCropSession {
     /// when the session opened, widening drops the clip's own rectangle.
     func setSegmentOnly(_ value: Bool, in store: EditorStore) {
         guard offersChoice, let segmentID, isSegmentOnly != value else { return }
+        finishStroke(in: store)
         let draft = crop(in: store)
         let committed = sourceCrop(in: store.project)
         isSegmentOnly = value

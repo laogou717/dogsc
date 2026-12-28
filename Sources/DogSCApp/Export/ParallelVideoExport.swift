@@ -8,6 +8,8 @@ import VideoToolbox
 /// worker stays single-file and yields to editing and playback as before.
 struct ParallelVideoExport {
     let spans: [PreparedVideoSpan]
+    private let minimumFrames: Int
+    private let minimumSeconds: Double
 
     init?(duration: Double, rate: OutputFrameRate, cuts: [Double], minimumFrames: Int, minimumSeconds: Double,
           firstFrame: Int = 0) {
@@ -36,26 +38,63 @@ struct ParallelVideoExport {
               let right = try? PreparedVideoSpan.covering(first: firstFrame + cut, count: total - cut,
                                                          end: start + duration, rate: rate)
         else { return nil }
+        self.minimumFrames = minimumFrames
+        self.minimumSeconds = minimumSeconds
         spans = [left, right]
+    }
+
+    private init(spans: [PreparedVideoSpan], limits: Self) {
+        self.spans = spans
+        minimumFrames = limits.minimumFrames
+        minimumSeconds = limits.minimumSeconds
+    }
+
+    /// Delivery already cuts at reusable GOP boundaries. Balance the two
+    /// queues of existing files, rather than introducing another split in
+    /// each ten-second file. Skip isolated holes and incomplete pairs.
+    func checkpointPairs(_ pending: [PreparedVideoSpan]) -> [Int: Self] {
+        var batches = [Int: Self]()
+        var frames = [0, 0]
+        var seconds = [0.0, 0.0]
+        var i = 0
+        while i + 1 < pending.count {
+            let left = pending[i], right = pending[i + 1]
+            guard left.firstFrame + left.frameCount == right.firstFrame else { i += 1; continue }
+            let pair = [left, right]
+            for lane in pair.indices {
+                frames[lane] += pair[lane].frameCount
+                seconds[lane] += pair[lane].range.duration
+            }
+            batches[left.firstFrame] = Self(spans: pair, limits: self)
+            i += 2
+        }
+        guard frames.allSatisfy({ $0 >= minimumFrames }),
+              seconds.allSatisfy({ $0 >= minimumSeconds }) else { return [:] }
+        return batches
     }
 
     /// Consult the encoder chosen for the actual output, not the machine
     /// name or the number of CPU cores. Unsupported recommendations opt out.
-    static func supported(request: EditorExportRequest, dimensions: CGSize, span: PreparedVideoSpan? = nil) async -> Self? {
+    static func supported(request: EditorExportRequest, dimensions: CGSize, assemblyWorkspace: UInt64? = nil) async -> Self? {
         let project = request.project
-        let duration = span?.range.duration ?? request.mediaPlan.outputDuration
+        let duration = request.mediaPlan.outputDuration
         guard duration >= 60, PreparedVideoPlan.canSplit(request),
               await EditorExportPreparation.canUseSecondEncoder else { return nil }
         let size = CanvasDimensions(width: Int(dimensions.width), height: Int(dimensions.height))
         let settings = project.exportSettings
         let codec = settings.resolvedVideoCodec(for: size)
-        let bitrate = ExportEncodingPolicy.videoBitrate(width: size.width, height: size.height,
-            frameRate: settings.frameRate.rawValue, codec: codec, quality: settings.quality)
-        // Both streams, the delivered movie and fast-start scratch space.
-        let length = request.mediaPlan.outputDuration
-        let bytes = Int64(Double(bitrate) * length / 8)
-        let pcm = PreparedVideoBudget.pcmWorkspace(seconds: length, matchLoudness: request.project.audio.matchExportLoudness)
-        guard PreparedVideoDirectory.hasSpace(for: bytes * 3 + Int64(pcm)) else { return nil }
+        if let assemblyWorkspace {
+            // Paired writers produce exactly the same staged files as the
+            // single writer. Recheck their actual budget, including hits.
+            guard let free = PreparedVideoDirectory.availableBytes(at: FileManager.default.temporaryDirectory),
+                  free >= assemblyWorkspace else { return nil }
+        } else {
+            let bitrate = ExportEncodingPolicy.videoBitrate(width: size.width, height: size.height,
+                frameRate: settings.frameRate.rawValue, codec: codec, quality: settings.quality)
+            let bytes = Int64(Double(bitrate) * duration / 8)
+            let pcm = PreparedVideoBudget.pcmWorkspace(seconds: duration, matchLoudness: project.audio.matchExportLoudness)
+            guard PreparedVideoDirectory.hasSpace(for: bytes * 3 + Int64(pcm)) else { return nil }
+        }
         var probe: VTCompressionSession?
         let status = VTCompressionSessionCreate(allocator: nil, width: Int32(size.width), height: Int32(size.height),
             codecType: codec == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
@@ -76,8 +115,7 @@ struct ParallelVideoExport {
         else { return nil }
         return Self(duration: duration, rate: settings.frameRate,
                     cuts: request.mediaPlan.primary.slices.map(\.outputStart), minimumFrames: count.intValue,
-                    minimumSeconds: CMTimeMakeFromDictionary(time as CFDictionary).seconds,
-                    firstFrame: span?.firstFrame ?? 0)
+                    minimumSeconds: CMTimeMakeFromDictionary(time as CFDictionary).seconds)
     }
 }
 
@@ -94,7 +132,8 @@ extension ExportRenderInputs {
     }
 
     func renderParallelParts(_ plan: ParallelVideoExport, cursors: Cursors, alongside: (() async throws -> Void)?,
-                             progress: Progress?) async throws -> [PreparedVideoFile] {
+                             progress: Progress?,
+                             onClosed: (@Sendable (Int, PreparedVideoFile) async -> Void)? = nil) async throws -> [PreparedVideoFile] {
         let directory = try PreparedVideoDirectory()
         let spans = plan.spans
         let total = Double(spans.reduce(0) { $0 + $1.frameCount })
@@ -115,19 +154,31 @@ extension ExportRenderInputs {
                 })
             writers.append(writer)
         }
-        async let video: Void = Self.runWriters(writers)
+        async let video = Self.runWriters(writers, spans: spans, urls: urls, directory: directory, onClosed: onClosed)
         try await alongside?()
-        try await video
+        let files = try await video
         try Task.checkCancellation()
         try request.assets.validateCurrentVersions()
-        return zip(spans, urls).map { PreparedVideoFile(directory: directory, span: $0, url: $1) }
+        return files
     }
 
-    private static func runWriters(_ writers: [DirectExportPipeline]) async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            for writer in writers { group.addTask { try await writer.run() } }
+    private static func runWriters(_ writers: [DirectExportPipeline], spans: [PreparedVideoSpan], urls: [URL],
+                                   directory: PreparedVideoDirectory,
+                                   onClosed: (@Sendable (Int, PreparedVideoFile) async -> Void)?) async throws -> [PreparedVideoFile] {
+        try await withThrowingTaskGroup(of: (Int, PreparedVideoFile).self) { group in
+            for (index, writer) in writers.enumerated() {
+                group.addTask {
+                    try await writer.run()
+                    try Task.checkCancellation()
+                    let file = PreparedVideoFile(directory: directory, span: spans[index], url: urls[index])
+                    await onClosed?(index, file)
+                    return (index, file)
+                }
+            }
             // Observe errors immediately so a failed encoder cancels its peer.
-            for try await _ in group {}
+            var result: [(Int, PreparedVideoFile)] = []
+            for try await pair in group { result.append(pair) }
+            return result.sorted { $0.0 < $1.0 }.map(\.1)
         }
     }
 }

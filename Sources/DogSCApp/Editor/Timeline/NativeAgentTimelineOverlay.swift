@@ -60,6 +60,10 @@ final class AgentTimelineOverlayView: NSView, AgentTimelineFeedback {
     private var painted: Paint?
     private var previousBounds: CGRect = .zero
     var isHighlighting: Bool { focus.current != nil }
+    var showsLiveCuts: Bool {
+        !suspended && !reduceMotion && !isHiddenOrHasHiddenAncestor && bounds.width > 2
+            && window?.occlusionState.contains(.visible) == true
+    }
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

@@ -43,6 +43,7 @@ struct PreviewRenderJob: @unchecked Sendable {
     let includesScreen: Bool
     var playbackLoad: PreviewFrameLoad?
     var preparedPicture: PlaybackPreparation.Picture?
+    var monitorSubtitle: FrameSubtitleScene?
 }
 
 struct PreviewVisualSignature: Equatable {
@@ -275,9 +276,27 @@ struct PreviewPresentationEpoch: Equatable, Sendable {
     let isPlaying: Bool
 }
 
-/// Cached camera pixels have their own source/epoch ownership. An unavailable
-/// auxiliary layer never holds the rest of a playing composition.
-enum PreviewCameraFrameContinuityPolicy {
+/// Keep a complete picture through a decoder hand-off. A genuinely missing
+/// auxiliary feed must still let the screen and audio run.
+struct PreviewCameraFrameContinuityPolicy {
+    private var pendingEpoch: PreviewPresentationEpoch?
+    private var pendingSource: UUID?
+    private var waitingSince: CFTimeInterval = 0
+
+    mutating func shouldHoldMissingCamera(
+        epoch: PreviewPresentationEpoch, source: UUID?, required: Bool,
+        awaitingDecode: Bool, canRetry: Bool, now: CFTimeInterval
+    ) -> Bool {
+        if required { return true }
+        if !epoch.isPlaying { return awaitingDecode || canRetry }
+        if pendingEpoch != epoch || pendingSource != source {
+            pendingEpoch = epoch
+            pendingSource = source
+            waitingSince = now
+        }
+        return now - waitingSince < 0.12
+    }
+
     /// A paused seek evaluates the destination scene immediately, while the
     /// camera's exact frame arrives asynchronously. The screen path already
     /// keeps its last decoded pixel across that hand-off; applying a stricter
@@ -295,8 +314,6 @@ enum PreviewCameraFrameContinuityPolicy {
         return cachedDiscontinuityID == currentDiscontinuityID
             || presentationIsPaused
     }
-
-
 }
 
 enum PreviewPresentationVisibilityPolicy {

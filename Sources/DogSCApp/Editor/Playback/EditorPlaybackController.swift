@@ -228,12 +228,14 @@ final class EditorPlaybackRestingClock {
 @Observable
 final class EditorPlaybackFrameClock {
     var revision: UInt64 = 0
+    var isDecodingCamera = false
 }
 
 @MainActor
 @Observable
 final class EditorPlaybackController {
     let voiceover = EditorVoiceover()
+    let timelinePreviews = TimelinePreviewCache()
     var playbackPreparation: PlaybackPreparation?
     typealias TransportFactory = (_ item: AVPlayerItem, _ isMuted: Bool) -> any EditorPlaybackTransport
     typealias InitialFrameProvider = @MainActor (
@@ -606,8 +608,7 @@ final class EditorPlaybackController {
             return
         }
         let timelineAudio = sound.timeline
-        let item = AVPlayerItem(asset: timelineAudio.composition)
-        item.videoComposition = bundle.primaryVideoComposition
+        let item = bundle.screenPlaybackItem(asset: timelineAudio.composition, frameRate: frameRate)
         item.audioMix = sound.mix
         item.audioTimePitchAlgorithm = .spectral
         // Native faders operate on source PCM; no taps or per-play rebuilds.
@@ -618,7 +619,7 @@ final class EditorPlaybackController {
         let player = transportFactory(item, false)
 
         let reusesCamera = sameGeneration && preparedMedia?.plan.camera == prepared.plan.camera
-        let cameraItem = reusesCamera ? nil : bundle.cameraComposition.map { AVPlayerItem(asset: $0) }
+        let cameraItem = reusesCamera ? nil : bundle.cameraPlaybackItem(frameRate: frameRate)
         let cameraOutput = reusesCamera ? endpoints?.cameraOutput : cameraItem.map { item in
             let output = AVPlayerItemVideoOutput(
                 pixelBufferAttributes: EditorPlaybackMediaEndpoints.pixelBufferAttributes
@@ -627,6 +628,8 @@ final class EditorPlaybackController {
             return output
         }
         let cameraPlayer = reusesCamera ? self.cameraPlayer : cameraItem.map { transportFactory($0, true) }
+        let playbackMetadata = bundle.previewMetadata(screenSize: item.videoComposition?.renderSize,
+            cameraSize: cameraPlayer?.item?.videoComposition?.renderSize)
         var pendingInitialTime = showsEarlyFrames ? nil : initialTime
         var safeTime: TimeInterval = 0
         var firstScreenImage: NSImage?
@@ -663,15 +666,15 @@ final class EditorPlaybackController {
             // Keep first-frame protection, but a seek/Q/W during this await
             // owns a newer logical playhead. Chase it instead of committing
             // the earlier target back over the user's next edit.
-            let initialScreenTransform = bundle.frameMetadata(at: target).screenTransform
+            let frame = playbackMetadata.frame(at: target)
             async let decodedFirstScreen = loadInitialFrame(
-                screenOutput, initialFrameTime, initialScreenTransform
+                screenOutput, initialFrameTime, frame.screenTransform
             )
             let cameraImage: NSImage?
             if let cameraOutput,
                prepared.plan.camera?.contains(outputTime: target) == true {
                 cameraImage = await loadInitialFrame(
-                    cameraOutput, initialFrameTime, bundle.frameMetadata(at: target).cameraTransform
+                    cameraOutput, initialFrameTime, frame.cameraTransform
                 )
             } else {
                 cameraImage = nil
@@ -885,7 +888,7 @@ final class EditorPlaybackController {
             return
         }
         let bundle = prepared.composition
-        let cameraItem = bundle.cameraComposition.map { AVPlayerItem(asset: $0) }
+        let cameraItem = bundle.cameraPlaybackItem(frameRate: frameRate)
         let cameraOutput = cameraItem.map { item in
             let output = AVPlayerItemVideoOutput(
                 pixelBufferAttributes: EditorPlaybackMediaEndpoints.pixelBufferAttributes
@@ -908,7 +911,8 @@ final class EditorPlaybackController {
             firstCameraImage = await loadInitialFrame(
                 cameraOutput,
                 CMTime(seconds: target, preferredTimescale: 60_000),
-                bundle.frameMetadata(at: target).cameraTransform
+                bundle.previewMetadata(screenSize: nil, cameraSize: cameraItem?.videoComposition?.renderSize)
+                    .frame(at: target).cameraTransform
             )
         } else {
             firstCameraImage = nil
@@ -1017,8 +1021,8 @@ final class EditorPlaybackController {
               !player.isMuted, player.volume > 0, let bundle = preparedMedia?.composition
         else { outputWarmup.cancel(); return }
         let audio = installedAudio
-        let system = bundle.systemAudioTrack != nil && !audio.isSystemMuted && audio.systemVolume > 0
-        let mic = bundle.microphoneAudioTrack != nil && !audio.isMicrophoneMuted && audio.microphoneVolume > 0
+        let system = bundle.hasSystemAudio && !audio.isSystemMuted && audio.systemVolume > 0
+        let mic = bundle.hasMicrophoneAudio && !audio.isMicrophoneMuted && audio.microphoneVolume > 0
         let cues = bundle.interactionTracks.contains { $0.channel.volume(in: audio.soundMix) > 0 }
         guard system || mic || cues || bundle.externalAudioWithSegmentVolumes(
             installedAudioOverrides, externalClips: installedExternalClips
@@ -1352,8 +1356,11 @@ final class EditorPlaybackController {
               let player = primaryPlayer as? AVPlayer, let clock = player.currentItem?.timebase else { return nil }
         return PreviewPlaybackSource(clock: clock, cameraPlayer: cameraPlayer as? AVPlayer,
             generation: endpoints.generation, discontinuityID: discontinuityID,
-            metadata: preparedMedia.composition.previewMetadata, startTime: outputTime,
-            cameraFrameRates: preparedMedia.payload.inventoriesBySource.mapValues { $0.camera.videoFrameRate ?? 30 })
+            metadata: preparedMedia.composition.previewMetadata(
+                screenSize: player.currentItem?.videoComposition?.renderSize,
+                cameraSize: cameraPlayer?.item?.videoComposition?.renderSize), startTime: outputTime,
+            cameraFrameRates: preparedMedia.payload.inventoriesBySource.mapValues { $0.camera.videoFrameRate ?? 30 },
+            timelinePreview: timelinePreviews.current(generation: endpoints.generation))
     }
 
     func acceptPreviewProgress(_ tick: EditorPlaybackRenderTick) {
@@ -1366,8 +1373,11 @@ final class EditorPlaybackController {
     /// An edit can move the playhead before the replacement players have
     /// sought their first frames. A tick from the old composition is valid
     /// for its own sequence only, even when both durations are identical.
-    func awaitsPictureEdit(_ committed: SourceSequence) -> Bool {
+    func awaitsPictureEdit(_ committed: SourceSequence, canvasGeneration: UInt64? = nil) -> Bool {
         guard let preparedMedia else { return false }
+        // A quick delete/undo can restore the same sequence while the canvas
+        // still has the intervening edit's camera plan and source dimensions.
+        if let canvasGeneration, canvasGeneration != preparedMedia.generation { return true }
         return !preparedMedia.request.sourceSequence.matchesStructure(of: committed)
     }
 

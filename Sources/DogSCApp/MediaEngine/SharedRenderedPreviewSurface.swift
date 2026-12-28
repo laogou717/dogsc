@@ -10,6 +10,7 @@ import SwiftUI
 struct SharedRenderedPreviewView: NSViewRepresentable {
     var presentationMode = 0
     var holdsDisplayedFrame = false
+    var awaitingCameraFrame = false
     var assetRootURL: URL? = nil
     var motionStarts: [PreviewMotionStart] = []
     var overlayIndex: OverlayPlaybackIndex? = nil
@@ -71,7 +72,7 @@ struct SharedRenderedPreviewView: NSViewRepresentable {
             semanticScene: semanticScene,
             effectPrewarmPlans: effectPrewarmPlans,
             pausedScreenImage: pausedScreenImage,
-            pausedCameraImage: pausedCameraImage,
+            pausedCameraImage: pausedCameraImage, awaitingCameraFrame: awaitingCameraFrame,
             wallpaperImage: wallpaperImage,
             wallpaperVideoURL: wallpaperVideoURL,
             sceneWallpapers: sceneWallpapers,
@@ -206,7 +207,7 @@ final class SharedRenderedPreviewNSView: NSView {
     func update(screenOutput: AVPlayerItemVideoOutput?, cameraOutput: AVPlayerItemVideoOutput?,
                 renderTick: EditorPlaybackRenderTick?,
                 renderPlan: FrameRenderPlan, semanticScene: FrameScene, effectPrewarmPlans: [FrameRenderPlan],
-                pausedScreenImage: NSImage?, pausedCameraImage: NSImage?, wallpaperImage: NSImage?,
+                pausedScreenImage: NSImage?, pausedCameraImage: NSImage?, awaitingCameraFrame: Bool = false, wallpaperImage: NSImage?,
                 wallpaperVideoURL: URL?, sceneWallpapers: [String: EditorSceneWallpaper], defaultWallpaperKey: String?,
                 stickerImages: [String: NSImage], suppressCameraContent: Bool, suppressScreenContent: Bool,
                 playbackSource: PreviewPlaybackSource? = nil,
@@ -233,7 +234,8 @@ final class SharedRenderedPreviewNSView: NSView {
             stickers: stickers, suppressCamera: suppressCameraContent, suppressScreen: suppressScreenContent,
             liveDrag: MotionElementEditor.liveDrag, assetRootURL: assetRootURL?.standardizedFileURL, motionStarts: motionStarts,
             overlayIndex: overlayIndex,
-            isPointerPreview: playbackController?.scrubIsActive == true || playbackController?.hoverPreviewTime != nil)
+            isPointerPreview: playbackController?.scrubIsActive == true || playbackController?.hoverPreviewTime != nil,
+            awaitingCameraFrame: usesPausedFrame && awaitingCameraFrame)
         // During native window zoom or live border drag, let CAMetalLayer
         // hardware-scale the existing crisp drawable at 0 ms instead of
         // reallocating 4K Metal textures on every animation tick.
@@ -267,7 +269,10 @@ extension SharedRenderedPreviewNSView: EditorPlaybackTimelineObserver {
                       || input?.source?.discontinuityID != playbackController.discontinuityID
                       || input?.source?.generation != playbackController.endpoints?.generation,
                   var currentInput = input,
-                  let liveSource = playbackController.previewPlaybackSource {
+                  let liveSource = playbackController.previewPlaybackSource,
+                  currentInput.tick?.mediaGeneration == liveSource.generation,
+                  currentInput.screenOutput === playbackController.endpoints?.screenOutput,
+                  currentInput.cameraOutput === playbackController.endpoints?.cameraOutput {
             // Immediate handoff the instant an async seek-before-play (or live
             // seek while playing) finishes and AVPlayer starts audio, without
             // waiting for SwiftUI's next update pass to deliver CMTimebase.
@@ -276,6 +281,7 @@ extension SharedRenderedPreviewNSView: EditorPlaybackTimelineObserver {
             currentInput.paused = false
             currentInput.pausedScreen = nil
             currentInput.pausedCamera = nil
+            currentInput.awaitingCameraFrame = false
             currentInput.layer = layer as? CAMetalLayer
             currentInput.bounds = bounds
             currentInput.backingScale = window?.backingScaleFactor ?? 2

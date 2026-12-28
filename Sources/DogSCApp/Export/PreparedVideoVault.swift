@@ -3,6 +3,7 @@ import Foundation
 
 extension Notification.Name {
     static let clearPreparedVideoCache = Self("DogSC.clearPreparedVideoCache")
+    static let reclaimedPreparedVideoSpace = Self("DogSC.reclaimedPreparedVideoSpace")
     static let preparedVideoCacheSizeChanged = Self("DogSC.preparedVideoCacheSizeChanged")
 }
 
@@ -42,10 +43,17 @@ struct PreparedVideoOwner: Codable, Hashable, Sendable {
 /// the export workspace let deletion/eviction proceed even during delivery.
 struct PreparedVideoVault: Sendable {
     static let limitKey = "DogSC.exportCacheGB"
-    static let defaultGB = 0 // Automatic. Keep explicit 1/2/4/8 GB preferences.
-    static let limits = [defaultGB, 1, 2, 4, 8]
+    static let defaultGB = 0
+    static let limits = [defaultGB, 1, 2, 4, 8, 16, 32, 64, 128, 256]
+    static let customRange = 1...65_536
     static func normalizedLimit(_ value: Int) -> Int {
-        return limits.contains(value) ? value : defaultGB
+        customRange.contains(value) ? value : defaultGB
+    }
+    static func customLimit(_ text: String) -> Int? {
+        let digits = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard digits.utf8.allSatisfy({ (48...57).contains($0) }),
+              let value = Int(digits), customRange.contains(value) else { return nil }
+        return value
     }
     static let application: Self? = {
         guard let id = Bundle.main.bundleIdentifier, ["cn.laogou.dogsc", "cn.laogou.dogsc.dev"].contains(id),
@@ -67,11 +75,12 @@ struct PreparedVideoVault: Sendable {
     // A ceiling on actual retained files, not a reservation. Switching to a
     // smaller delivery profile never shrinks another project's allowance.
     static let automaticCeiling = 32 * PreparedVideoBudget.gb
+    static func limitBytes(_ value: Int) -> UInt64 {
+        let gb = normalizedLimit(value)
+        return gb == defaultGB ? automaticCeiling : UInt64(gb) * PreparedVideoBudget.gb
+    }
     private var byteLimit: UInt64 {
-        if let fixedLimit { return fixedLimit }
-        let gb = Self.normalizedLimit(UserDefaults.standard.integer(forKey: Self.limitKey))
-        if gb != Self.defaultGB { return UInt64(gb) * PreparedVideoBudget.gb }
-        return Self.automaticCeiling
+        fixedLimit ?? Self.limitBytes(UserDefaults.standard.integer(forKey: Self.limitKey))
     }
 
     func freeBytes() -> UInt64? {
@@ -96,6 +105,9 @@ struct PreparedVideoVault: Sendable {
         var owner: PreparedVideoOwner
         let layout: PreparedVideoLayout
         let version: EditorMediaFileVersion
+        // Only explicitly requested ranges go to the monitor. Old entries
+        // decode without this field and still work for normal exports.
+        var monitor: [Range<Int>]?
         var used: Date
         var size: UInt64 { version.fileSize ?? 0 }
     }
@@ -115,6 +127,21 @@ struct PreparedVideoVault: Sendable {
     }
     private struct Index: Codable, Equatable {
         var generation = UUID()
+        // Clearing other projects must revoke their late writers without
+        // invalidating an open export or monitor render for the kept owner.
+        struct KeptWriter: Codable, Equatable {
+            let owner: PreparedVideoOwner
+            let generation: UUID
+        }
+        var keptWriter: KeptWriter?
+        func generation(for owner: PreparedVideoOwner) -> UUID {
+            if let keptWriter, keptWriter.owner.isSameDirectory(as: owner) { return keptWriter.generation }
+            return generation
+        }
+        func accepts(_ token: UUID, for owner: PreparedVideoOwner?) -> Bool {
+            if let owner { return generation(for: owner) == token }
+            return generation == token
+        }
         var entries: [String: Record] = [:]
         var movies: [String: Movie] = [:]
         // Preserve the namespace used to hash existing pictures and mixes
@@ -128,6 +155,7 @@ struct PreparedVideoVault: Sendable {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             generation = try c.decode(UUID.self, forKey: .generation)
+            keptWriter = try c.decodeIfPresent(KeptWriter.self, forKey: .keptWriter)
             // Older indices also contain the last project's "expansion".
             // Ignore it without invalidating the generation or its files.
             entries = try c.decode([String: Record].self, forKey: .entries)
@@ -332,7 +360,7 @@ struct PreparedVideoVault: Sendable {
         }
         let index = try PropertyListDecoder().decode(Index.self, from: Data(contentsOf: url))
         var pieces: [String: PreparedVideoLayout] = [:]
-        for (id, record) in index.entries where record.owner == owner {
+        for (id, record) in index.entries where record.owner == owner && record.layout.monitor == nil {
             try Task.checkCancellation()
             guard validID(id), record.layout.isValid, record.size > 0,
                   record.version == EditorMediaFileVersion(url: file(id)) else { continue }
@@ -345,7 +373,7 @@ struct PreparedVideoVault: Sendable {
             return movie
         }
         let movie = checked(owner.path), previous = checked(owner.undoSlot)
-        return Inventory(generation: index.generation, pieces: pieces,
+        return Inventory(generation: index.generation(for: owner), pieces: pieces,
                          movieID: movie?.id, sections: movie?.sections ?? [:],
                          previousID: previous?.id, previousSections: previous?.sections ?? [:],
                          fingerprintOrigin: index.origin(for: owner))
@@ -358,8 +386,8 @@ struct PreparedVideoVault: Sendable {
             }
             _ = try trim(&index, preferring: owner)
             let movie = index.movies[owner.path], previous = index.movies[owner.undoSlot]
-            return Inventory(generation: index.generation,
-                pieces: index.entries.filter { $0.value.owner == owner }.mapValues(\.layout),
+            return Inventory(generation: index.generation(for: owner),
+                pieces: index.entries.filter { $0.value.owner == owner && $0.value.layout.monitor == nil }.mapValues(\.layout),
                 movieID: movie?.id, sections: movie?.sections ?? [:],
                 previousID: previous?.id, previousSections: previous?.sections ?? [:],
                 fingerprintOrigin: index.origin(for: owner))
@@ -370,19 +398,18 @@ struct PreparedVideoVault: Sendable {
     /// lease or clone may still own the blocks, so never credit the amount
     /// unlinked against the next write without measuring again.
     func makeSpace(for required: UInt64, protecting ids: Set<String>, generation: UUID,
-                   forExport: Bool = false) throws -> Bool {
+                   owner: PreparedVideoOwner? = nil) throws -> Bool {
         guard let free = freeBytes() else { return false }
         if free >= required { return true }
         return try transaction { index in
-            guard generation == index.generation, let available = freeBytes() else { return false }
+            guard index.accepts(generation, for: owner), let available = freeBytes() else { return false }
             if available >= required { return true }
             let deficit = required - available
             let size = index.size
-            // Don't empty every other project for an optional render that
-            // couldn't start even on an empty cache. A foreground export can
-            // still benefit from best-effort reclamation and a cheaper writer.
-            guard forExport || deficit <= size else { return false }
-            _ = try trim(&index, protecting: ids, ceiling: size - min(size, deficit))
+            // Don't evict every other project for a job that couldn't
+            // start even on an empty cache.
+            guard deficit <= size else { return false }
+            _ = try trim(&index, protecting: ids, ceiling: size - deficit, preferring: owner)
             return (freeBytes() ?? 0) >= required
         }
     }
@@ -429,26 +456,70 @@ struct PreparedVideoVault: Sendable {
     }
 
     func store(_ piece: PreparedVideoFile, for key: PreparedVideoKey, generation: UUID,
-               protecting ids: Set<String>) throws -> Bool {
-        guard let owner = key.owner, validID(key.id), let size = piece.version.fileSize, size > 0 else { return false }
+               protecting ids: Set<String>, forMonitor: Bool = false) throws -> Bool {
+        try publish(piece, for: key, generation: generation, protecting: ids, forMonitor: forMonitor) == .stored
+    }
+
+    enum Publication { case stored, invalidated, atLimit }
+
+    func publish(_ piece: PreparedVideoFile, for key: PreparedVideoKey, generation: UUID,
+                 protecting ids: Set<String>, forMonitor: Bool = false) throws -> Publication {
+        guard let owner = key.owner, validID(key.id), let size = piece.version.fileSize, size > 0 else { return .invalidated }
         return try transaction { index in
             try Task.checkCancellation()
-            guard generation == index.generation, owner.exists, piece.isIntact else { return false }
+            guard generation == index.generation(for: owner), owner.exists, piece.isIntact else { return .invalidated }
             if let old = index.entries[key.id], old.owner == owner,
-               old.version == EditorMediaFileVersion(url: file(key.id)) { return true }
+               old.version == EditorMediaFileVersion(url: file(key.id)) {
+                if forMonitor { index.entries[key.id]?.monitor = [key.span.frames] }
+                return .stored
+            }
             try discard(key.id, from: &index)
-            guard try trim(&index, reserving: size, protecting: ids, preferring: owner) else { return false }
+            guard try trim(&index, reserving: size, protecting: ids, preferring: owner) else { return .atLimit }
             let destination = file(key.id)
             try FileManager.default.linkItem(at: piece.url, to: destination)
             index.entries[key.id] = Record(owner: owner, layout: key.layout,
-                                           version: EditorMediaFileVersion(url: destination), used: Date())
-            return true
+                                           version: EditorMediaFileVersion(url: destination),
+                                           monitor: forMonitor ? [piece.span.frames] : nil, used: Date())
+            return .stored
         }
     }
 
-    func hasRoomForMovie(bytes: UInt64, generation: UUID) throws -> Bool {
+    struct MonitorRecord: Sendable {
+        let layout: PreparedVideoLayout
+        let ranges: [Range<Int>]
+    }
+
+    func monitorRecords(for owner: PreparedVideoOwner) throws -> [String: MonitorRecord] {
+        let url = root.appendingPathComponent("index.plist")
+        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        let index = try PropertyListDecoder().decode(Index.self, from: Data(contentsOf: url))
+        var result: [String: MonitorRecord] = [:]
+        for (id, entry) in index.entries where entry.owner == owner {
+            guard let ranges = entry.monitor, validID(id), entry.layout.isValid,
+                  entry.layout.fps == TimelinePreviewRange.fps else { continue }
+            let first = entry.layout.first
+            let span = first..<(first + entry.layout.count)
+            let visible = ranges.map { $0.clamped(to: span) }.filter { !$0.isEmpty }
+            if !visible.isEmpty { result[id] = .init(layout: entry.layout, ranges: visible) }
+        }
+        return result
+    }
+
+    func clearMonitor(_ removals: [String: [Range<Int>]], owner: PreparedVideoOwner) throws {
         try transaction { index in
-            generation == index.generation && bytes <= byteLimit
+            for (id, ranges) in removals {
+                guard let entry = index.entries[id], entry.owner == owner, let spans = entry.monitor else { continue }
+                let remaining = TimelinePreviewRange.subtract(ranges, from: spans)
+                if remaining.isEmpty { try discard(id, from: &index) }
+                else { index.entries[id]?.monitor = remaining }
+            }
+        }
+    }
+
+    func hasRoomForMovie(bytes: UInt64, generation: UUID, owner: PreparedVideoOwner? = nil) throws -> Bool {
+        try transaction { index in
+            if let owner, !index.accepts(generation, for: owner) { throw CancellationError() }
+            return index.accepts(generation, for: owner) && bytes <= byteLimit
         }
     }
 
@@ -481,7 +552,7 @@ struct PreparedVideoVault: Sendable {
         return try transaction { index in
             try Task.checkCancellation()
             let limit = byteLimit
-            guard index.generation == generation, bytes <= limit,
+            guard index.generation(for: key.owner) == generation, bytes <= limit,
                   table.sections != nil || index.pictureSize <= limit - bytes,
                   index.entries[key.id] == nil, key.owner.exists, movie.isIntact else { return false }
             if key.owner.movieSlots.contains(where: { index.movies[$0]?.id == key.id }) { return true }
@@ -504,7 +575,8 @@ struct PreparedVideoVault: Sendable {
                 entry.owner == key.owner ? total + entry.size : total
             }
             if projectBytes > compactAfter || index.size > limit - bytes {
-                for (id, layout) in table.coveredPieces where index.entries[id]?.owner == key.owner && index.entries[id]?.layout == layout {
+                for (id, layout) in table.coveredPieces where index.entries[id]?.owner == key.owner
+                    && index.entries[id]?.layout == layout && index.entries[id]?.monitor == nil {
                     try discard(id, from: &index)
                 }
             }
@@ -521,7 +593,7 @@ struct PreparedVideoVault: Sendable {
     }
 
     @discardableResult
-    func maintain() throws -> UInt64 {
+    func maintain(preferring owner: PreparedVideoOwner? = nil) throws -> UInt64 {
         guard FileManager.default.fileExists(atPath: root.path) else { return 0 }
         return try transaction { index in
             var live: [PreparedVideoOwner: Bool] = [:]
@@ -531,7 +603,7 @@ struct PreparedVideoVault: Sendable {
                     try discard(id, from: &index)
                 }
             }
-            _ = try trim(&index)
+            _ = try trim(&index, preferring: owner)
             var keep = Set(index.entries.keys)
             keep.formUnion(index.movies.values.map(\.id))
             try sweep(keeping: keep)
@@ -587,11 +659,38 @@ struct PreparedVideoVault: Sendable {
         }
     }
 
-    func removeAll() throws {
+    struct Usage: Equatable, Sendable {
+        let total: UInt64
+        let current: UInt64
+        let free: UInt64?
+        var other: UInt64 { total - current }
+    }
+
+    // Settings refreshes as new sections arrive. Do not run eviction or
+    // touch timestamps for a read-only breakdown.
+    func usage(for owner: PreparedVideoOwner?) throws -> Usage {
+        let url = root.appendingPathComponent("index.plist")
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return Usage(total: 0, current: 0, free: capacity(root.deletingLastPathComponent()))
+        }
+        let index = try PropertyListDecoder().decode(Index.self, from: Data(contentsOf: url))
+        let pictures = index.entries.values.reduce(UInt64(0)) { $0 + ($1.owner == owner ? $1.size : 0) }
+        let current = index.movies.values.reduce(pictures) { $0 + ($1.owner == owner ? $1.size : 0) }
+        return Usage(total: index.size, current: current, free: freeBytes())
+    }
+
+    func removeAll(except owner: PreparedVideoOwner? = nil) throws {
         try transaction { index in
-            // Also revoke any pre-clear writer that is still finishing a frame.
-            index = Index()
-            try sweep(keeping: [])
+            if let owner {
+                guard owner.exists else { throw CocoaError(.fileNoSuchFile) }
+                index.keptWriter = .init(owner: owner, generation: index.generation(for: owner))
+                index.generation = UUID()
+                index.entries = index.entries.filter { $0.value.owner == owner }
+                index.movies = index.movies.filter { $0.value.owner == owner }
+            } else {
+                index = Index()
+            }
+            try sweep(keeping: Set(index.entries.keys).union(index.movies.values.map(\.id)))
         }
     }
 }

@@ -32,9 +32,18 @@ struct PreparedVideoLayout: Codable, Hashable, Sendable {
     }
     var anchor: Anchor?
 
+    /// Manual WebKit work has its own address. Only an isolated, subtitle-free
+    /// insert has a local frame index. Other previews use the full edit key.
+    struct Monitor: Codable, Hashable, Sendable {
+        let digest: String
+        let localFirst: Int?
+    }
+    var monitor: Monitor?
+
     // Never do range arithmetic on unchecked offsets from a disk index.
     var isValid: Bool {
         guard OutputFrameRate(rawValue: fps) != nil else { return false }
+        if let local = monitor?.localFirst, !(0..<(fps * 86_400)).contains(local) { return false }
         return first >= 0 && first < fps * 86_400 && count > 0 && count <= fps * 11
     }
 }
@@ -160,6 +169,10 @@ struct PreparedVideoFingerprint {
             try picture.append(manifest, using: encoder)
             let visible: [MediaTimeRange?] = [source.videoRange, source.cameraRange]
             try picture.append(visible.map { $0.map { [$0.start, $0.duration] } }, using: encoder)
+            if let transition = source.cameraClockTransition {
+                try picture.append("camera-clock-v1", using: encoder)
+                try picture.append(transition, using: encoder)
+            }
             if !source.pointerEvents.isEmpty {
                 shapes[id] = Set(source.pointerEvents.lazy.map { $0.cursorAssetID ?? .systemArrow })
             }
@@ -454,8 +467,8 @@ struct PreparedMovieKey: Sendable {
         private(set) var interaction: [InteractionSoundPlan.Cue]
 
         init(_ media: TimelineCompositionBundle) {
-            system = media.systemAudioTrack != nil
-            microphone = media.microphoneAudioTrack != nil
+            system = media.hasSystemAudio
+            microphone = media.hasMicrophoneAudio
             external = media.externalAudio.map(\.clip)
             interaction = media.interactionSource?.cues ?? []
         }
@@ -499,7 +512,11 @@ struct PreparedMovieKey: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         var hash = SHA256()
-        try hash.append("mix-v1", using: encoder)
+        // An old per-cut mix can contain a permanent mute after a fractional
+        // cut. Reuse the pictures, but do not deliver that cached soundtrack.
+        let revisedMix = !project.timeline.primarySegmentAudioOverrides.isEmpty ||
+            request.mediaPlan.primary.slices.contains { abs($0.sourceTimeScale - 1) > 0.000_001 }
+        try hash.append(revisedMix ? "mix-v2" : "mix-v1", using: encoder)
         hash.update(data: plan.sourceSignature)
         // Bind file versions to their roles. The same set of files can be
         // assigned to different recordings without changing its membership.

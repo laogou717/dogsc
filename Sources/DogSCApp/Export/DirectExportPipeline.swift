@@ -85,7 +85,9 @@ final class DirectExportPipeline: @unchecked Sendable {
     private let preparedAudio: RenderedExportAudio?
     private let audioReader: ExportSampleReader?
     private let cameraReader: ExportTimelineVideoReader?
-    private let motionSession = ExportHTMLMotionSession()
+    private let motionSession: ExportHTMLMotionSession
+    private let ownsMotionSession: Bool
+    struct UnverifiedMotion: Error {}
     private let videoDecoder = VideoOverlayDecoder()
     private var videoScope = VideoOverlayDecoder.Scope() // videoQueue only
     private let recordingMatches: [UUID: NormalizedCrop]
@@ -240,6 +242,10 @@ final class DirectExportPipeline: @unchecked Sendable {
         outputRange: MediaTimeRange? = nil,
         preparedAudio: RenderedExportAudio? = nil,
         mode: VideoMode = .render,
+        verifyMotionResources: Bool = false,
+        motionCache: PreparedMotionCache? = nil,
+        cachedMotionOnly: Bool = false,
+        previewSession: ExportHTMLMotionSession? = nil,
         preparationPacer: ExportPreparationPacer? = nil,
         stageHandler: @escaping @Sendable (ExportStage) -> Void = { _ in },
         progressHandler: (@Sendable (Double) -> Void)?
@@ -261,6 +267,9 @@ final class DirectExportPipeline: @unchecked Sendable {
             idle = false
             clipRange = outputRange
         }
+        ownsMotionSession = previewSession == nil
+        motionSession = previewSession ?? ExportHTMLMotionSession(verifyResources: verifyMotionResources,
+            pacer: preparationPacer, cache: motionCache, cachedOnly: cachedMotionOnly)
         self.preparationPacer = preparationPacer
         let qos: DispatchQoS = idle || preparationPacer != nil ? .utility : .userInitiated
         videoQueue = DispatchQueue(label: "cn.laogou.dogsc.export.video",
@@ -510,7 +519,7 @@ final class DirectExportPipeline: @unchecked Sendable {
         }
         defer {
             watchdog?.cancel()
-            Task { @MainActor [motionSession] in motionSession.close() }
+            if ownsMotionSession { Task { @MainActor [motionSession] in motionSession.close() } }
         }
 
         try await withTaskCancellationHandler {
@@ -863,9 +872,8 @@ final class DirectExportPipeline: @unchecked Sendable {
                         sourceID: cameraSlice?.sourceID)
                     resources.timedStickers = pictures.stickers
                     resources.insertedImage = pictures.inserted
-                    // WebKit must finish the seek and snapshot before another
-                    // seek. Once the bitmap is immutable, overlap its upload
-                    // and alpha check with the next decode and page capture.
+                    // Consume motion pictures in order. Once the raster is
+                    // immutable, overlap its upload with the next decode.
                     preparedFrame = nil
                     if let work = frame.motion {
                         defer { work.task.cancel() }
@@ -1102,7 +1110,8 @@ final class DirectExportPipeline: @unchecked Sendable {
         return DecodedFrame(outputTime: outputTime, targetSeconds: targetSeconds,
             screenBuffer: sourcePixelBuffer, cameraBuffer: cameraBuffer, cameraSlice: cameraSlice,
             screen: sourceImage, camera: cameraImage, plan: renderPlan,
-            motion: startMotion(for: renderPlan.scene))
+            motion: startMotion(for: renderPlan.scene, frame: frameIndex,
+                                time: targetSeconds, sliceEnd: slice.outputEnd))
     }
 
     private struct MotionImages {
@@ -1118,12 +1127,26 @@ final class DirectExportPipeline: @unchecked Sendable {
         let task: Task<Void, Never>
     }
 
-    private func startMotion(for scene: FrameScene) -> MotionWork? {
+    private func startMotion(for scene: FrameScene, frame: Int, time: Double, sliceEnd: Double) -> MotionWork? {
         guard !scene.animations.isEmpty || scene.insertedMotion != nil else { return nil }
         let captured = ExportPendingResult<Void>()
         let pending = ExportPendingResult<MotionImages>()
         let fps = Double(max(frameRate.rawValue, 1))
         let canvas = canvasSize
+        let pages = scene.animations.filter { HTMLMotion.isHTMLMotion($0.sourcePath) }
+        // Speculate for at most one page, never beyond this writer or this
+        // placement. Multi-layer scenes keep the established serial ordering.
+        let run: TimelineMotionQueue.Run?
+        if ownsMotionSession, pages.count == 1, scene.insertedMotion == nil, let page = pages.first,
+           let clip = project.timeline.animationClips.first(where: { $0.id == page.id }) {
+            run = .init(localTime: page.localTime, rate: frameRate.rawValue, playbackRate: page.playbackRate,
+                        remaining: clip.timing.endTime - time, count: outputFrameSchedule.frameCount - frame)
+        } else if ownsMotionSession, pages.isEmpty, let motion = scene.insertedMotion {
+            run = .init(localTime: motion.localTime, rate: frameRate.rawValue, playbackRate: motion.playbackRate,
+                        remaining: sliceEnd - time, count: outputFrameSchedule.frameCount - frame)
+        } else {
+            run = nil
+        }
         let task = Task { @MainActor [motionSession] in
             var released = false
             func releasePage() {
@@ -1133,7 +1156,6 @@ final class DirectExportPipeline: @unchecked Sendable {
             // Errors before the last snapshot must wake the consumer too.
             defer { if !released { captured.complete(.success(())) } }
             var images = MotionImages()
-            let pages = scene.animations.filter { HTMLMotion.isHTMLMotion($0.sourcePath) }
             for (index, animation) in pages.enumerated() {
                 if Task.isCancelled {
                     pending.complete(.failure(VideoExporterError.cancelled))
@@ -1145,10 +1167,10 @@ final class DirectExportPipeline: @unchecked Sendable {
                 guard let layer = await motionSession.layer(path: ProjectFiles.resolve(animation.sourcePath),
                     properties: animation.properties, time: time, pixelSize: size, edits: animation.elementEdits,
                     checkOpacity: animation.opacity == 1 && animation.width >= 1 && !animation.hostsCamera
-                        && animation.movingMatte == nil, didCapture: {
+                        && animation.movingMatte == nil, run: run, didCapture: {
                             if index == pages.count - 1 && scene.insertedMotion == nil { releasePage() }
                         }) else {
-                    pending.complete(.failure(Self.motionRenderFailure(animation.sourcePath)))
+                    pending.complete(.failure(motionSession.verifyResources ? UnverifiedMotion() : Self.motionRenderFailure(animation.sourcePath)))
                     return
                 }
                 images.overlays[animation.id] = layer.image
@@ -1159,8 +1181,8 @@ final class DirectExportPipeline: @unchecked Sendable {
                 let time = (motion.localTime * fps + 1e-6).rounded(.down) / fps
                 guard let layer = await motionSession.layer(path: ProjectFiles.resolve(motion.sourcePath),
                     properties: motion.properties, time: time, pixelSize: HTMLMotion.insertedPixelSize(scene),
-                    edits: motion.elementEdits, checkOpacity: false, didCapture: releasePage) else {
-                    pending.complete(.failure(Self.motionRenderFailure(motion.sourcePath)))
+                    edits: motion.elementEdits, checkOpacity: false, mainTrack: true, run: run, didCapture: releasePage) else {
+                    pending.complete(.failure(motionSession.verifyResources ? UnverifiedMotion() : Self.motionRenderFailure(motion.sourcePath)))
                     return
                 }
                 images.inserted = layer.image

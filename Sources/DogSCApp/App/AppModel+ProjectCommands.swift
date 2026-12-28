@@ -211,15 +211,7 @@ extension AppModel {
 
     func requestDeleteCurrentProject() {
         guard phase == .editor, let sessionURL = currentSession?.packageURL else { return }
-        AppDialogPresenter.present(AppDialog(
-            title: "删除这个项目？",
-            message: "项目和其中的录制素材将移到废纸篓，需要时可从废纸篓恢复。",
-            symbol: "trash", itemTitle: project.title,
-            actions: [
-                .init(id: "cancel", title: "取消", role: .cancel),
-                .init(id: "delete", title: "移到废纸篓", role: .destructive)
-            ]
-        )) { [weak self] response in
+        AppDialogPresenter.present(.projectDeletion(project.title)) { [weak self] response in
             guard let self, response.actionID == "delete", self.phase == .editor,
                   self.currentSession?.packageURL == sessionURL else { return }
             self.deleteCurrentProjectAndClose(returningTo: self.editorLanding)

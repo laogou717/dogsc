@@ -164,12 +164,20 @@ final class AgentTimelineInk {
             bracket.lineWidth = 2
         }
 
-        guard animate else { return }
+        guard animate, cue.batchTotal == nil else { return }
         band.tween("opacity", from: 0, to: 1, duration: 0.13)
         if join {
             for (part, offset) in [(left, -8), (right, 8)] {
                 part.tween("transform.translation.x", from: offset, to: 0, duration: 0.32, delay: timing.arrival)
             }
+        } else if let scan = timing.scan {
+            // Only the individual clip outlines are painted. The reveal
+            // follows the pointer's stops without shading the gaps.
+            reveal.frame = band.bounds
+            beyondDrag.frame = .zero
+            band.mask = reveal
+            reveal.keys("bounds.size.width", values: scan.widths, times: scan.times,
+                        duration: scan.duration, curves: scan.curves, startTime: startTime)
         } else if let start = projection.dragFrom {
             // The moving edge follows the tip, including when the range
             // spans several faces. Other ranges remain independently visible.
@@ -251,6 +259,13 @@ private final class AgentTimelinePointer {
         let arrival: Double
         let drag: Double
         var dragStart: Double { arrival + 0.045 }
+        struct Scan {
+            let widths: [CGFloat]
+            let times: [NSNumber]
+            let duration: Double
+            let curves: [CAMediaTimingFunction]
+        }
+        var scan: Scan?
     }
 
     private let cursor = CALayer()
@@ -350,7 +365,7 @@ private final class AgentTimelinePointer {
             label.string = attributed
             // Leave the badge solid while the verb changes. Dimming the
             // whole badge flashes the timeline thumbnails through it.
-            if animate && continuing { label.tween("opacity", from: 0.56, to: 1, duration: 0.13) }
+            if animate && continuing && cue.batchTotal == nil { label.tween("opacity", from: 0.56, to: 1, duration: 0.13) }
         }
         let left = tip.x + width + 16 > bounds.width
         let sx: CGFloat = left ? -1 : 1
@@ -386,9 +401,10 @@ private final class AgentTimelinePointer {
         let tagStart = moving ? previousTag : badge(at: start)
         let distance = hypot(contact.x - start.x, contact.y - start.y)
         let travel = distance > 200 ? AgentPointerMotion.reach : AgentPointerMotion.point
-        let approach = min(0.40, 0.16 + distance * 0.00046)
+        let scanning = cue.kind == .preview && projection.reviewStops.count > 1
+        let approach = cue.batchTotal != nil ? 0.07 : scanning ? 0.14 : min(0.40, 0.16 + distance * 0.00046)
         let drag = projection.dragFrom == nil ? 0 : min(0.36, 0.20 + abs(contact.x - tip.x) * 0.00045)
-        let timing = Timing(arrival: approach, drag: drag)
+        var timing = Timing(arrival: approach, drag: drag)
         if projection.reviewStops.count > 1 {
             // Hold on the recorded frame positions, sharing one clock for
             // the pointer and badge. A new operation can interrupt this path.
@@ -400,8 +416,8 @@ private final class AgentTimelinePointer {
             for x in projection.reviewStops.dropFirst() {
                 let next = CGPoint(x: x, y: tip.y)
                 let distance = abs(next.x - last.x)
-                let hold = elapsed + 0.18
-                elapsed = hold + min(0.40, 0.20 + distance * 0.00046)
+                let hold = elapsed + (scanning ? 0.055 : 0.18)
+                elapsed = hold + (scanning ? 0.115 : min(0.40, 0.20 + distance * 0.00046))
                 times += [hold, elapsed]
                 points += [last, next]
                 curves += [CAMediaTimingFunction(name: .linear), distance > 200 ? AgentPointerMotion.reach : AgentPointerMotion.point]
@@ -412,6 +428,12 @@ private final class AgentTimelinePointer {
             badges[0] = tagStart
             for (part, path) in [(cursor, points), (tag, badges)] {
                 part.keys("position", values: path.map { NSValue(point: $0) }, times: keys, duration: elapsed, curves: curves, startTime: startTime)
+            }
+            if scanning {
+                let start = projection.rects.first?.minX ?? 0
+                timing.scan = .init(widths: [start] + points.dropFirst().map(\.x), times: keys,
+                                    duration: elapsed, curves: curves)
+                return timing
             }
         } else if drag > 0 {
             let total = timing.dragStart + drag
@@ -426,7 +448,7 @@ private final class AgentTimelinePointer {
             tag.tween("position", from: NSValue(point: tagStart), to: NSValue(point: tag.position), duration: approach, curve: travel, startTime: startTime)
         }
         // Reading is a hover. Only the selection and editing paths press down.
-        guard !inspection else { return timing }
+        guard !inspection, cue.batchTotal == nil else { return timing }
         ripple.position = contact
         ripple.tween("transform.scale", from: 0.32, to: 1.28, duration: 0.38, delay: approach, startTime: startTime)
         ripple.keys("opacity", values: [0, 0.80, 0], times: [0, 0.13, 1], duration: 0.38, delay: approach, startTime: startTime)
@@ -465,7 +487,7 @@ private final class AgentTimelinePointer {
         case .update: String(format: appLocalized("已调整 %lld 处"), Int64(cue.spans.count))
         case .removal: String(format: appLocalized("已移除 %lld 处"), Int64(cue.spans.count))
         }
-        let base = "AI · " + action
+        let base = "AI · " + action + (cue.batchTotal.map { "  \(cue.completedCuts ?? 0)/\($0)" } ?? "")
         switch edge {
         case .left(let time): return "‹ " + base + "  " + AgentBridgeServer.clock(time)
         case .right(let time): return base + "  " + AgentBridgeServer.clock(time) + " ›"

@@ -126,7 +126,7 @@ final class VideoExporter: ObservableObject {
                 self.refreshStatus()
             }
         }
-        let cache = preparation.beginExport()
+        let cache = preparation.beginExport(package: ProjectFiles.package)
         let cursorSources = Self.cursorSources()
         let progressRelay = ExportProgressRelay { [weak self] progress in
             guard let self, self.jobID == currentJobID, self.isExporting else { return }
@@ -157,6 +157,17 @@ final class VideoExporter: ObservableObject {
                     progressHandler: { progress in
                         progressRelay.submit(progress)
                     },
+                    reuseHandler: { [weak self] reuse in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.jobID == currentJobID, self.isExporting else { return }
+                            self.status.reuse = reuse
+                            if reuse == .retry {
+                                self.exportProgress = 0
+                                progressRelay.submit(0)
+                                self.estimator.restart(at: ProcessInfo.processInfo.systemUptime - self.startedUptime, progress: 0)
+                            }
+                        }
+                    },
                     stageHandler: { [weak self] stage in
                         Task { @MainActor [weak self] in
                             guard let self, self.jobID == currentJobID, self.isExporting else { return }
@@ -164,12 +175,6 @@ final class VideoExporter: ObservableObject {
                         }
                     }
                 )
-                if fullVideo, let cache,
-                   let schedule = try? OutputFrameSchedule(duration: request.mediaPlan.outputDuration,
-                                                            frameRate: request.project.exportSettings.frameRate),
-                   schedule.frameCount > 0 {
-                    preparedCoverage = await cache.coverage(total: schedule.frameCount)
-                }
                 progressRelay.invalidate()
                 exportProgress = 1
                 lastExportURL = request.outputURL
@@ -180,6 +185,13 @@ final class VideoExporter: ObservableObject {
                                             kind: request.outputKind, range: request.outputRange,
                                             stage: status.stage, progress: exportProgress)
                 }
+            }
+            // A cancellation can still leave independently closed sections.
+            if fullVideo, let cache,
+               let schedule = try? OutputFrameSchedule(duration: request.mediaPlan.outputDuration,
+                                                        frameRate: request.project.exportSettings.frameRate),
+               schedule.frameCount > 0 {
+                preparedCoverage = await cache.coverage(total: schedule.frameCount)
             }
             progressRelay.invalidate()
             refreshStatus()
@@ -355,6 +367,7 @@ final class VideoExporter: ObservableObject {
         cursorSources: [CursorAssetID: CursorRenderSource],
         cache: PreparedVideoCache? = nil,
         progressHandler: (@Sendable (Double) -> Void)?,
+        reuseHandler: ExportRenderInputs.Reuse? = nil,
         stageHandler: @escaping @Sendable (ExportStage) -> Void
     ) async throws -> Int {
         let inputs = try await loadInputs(request)
@@ -375,7 +388,8 @@ final class VideoExporter: ObservableObject {
             stageHandler(.processing)
             try Task.checkCancellation()
             reusedFrames = try await inputs.exportVideo(to: temporaryOutputURL, cursors: cursorSources,
-                                                        cache: cache, stage: stageHandler, progress: progressHandler)
+                                                        cache: cache, stage: stageHandler, progress: progressHandler,
+                                                        reuse: reuseHandler)
         case .audio:
             let pipeline = try AudioOnlyExportPipeline(
                 media: compositionBundle,

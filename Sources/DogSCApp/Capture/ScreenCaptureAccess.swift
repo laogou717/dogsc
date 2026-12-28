@@ -35,11 +35,21 @@ enum ScreenCaptureAccess {
         }
     }
 
-    static func recordingContent(for source: CaptureSource) async throws -> SCShareableContent? {
+    static func recordingContent(
+        for source: CaptureSource, reusing prepared: SCShareableContent? = nil
+    ) async throws -> SCShareableContent? {
         guard source.capturesDesktop else { return nil }
         guard !RunningAppBuild.current.checkForReplacement() else { throw ScreenCaptureAccessIssue.replacedBuild }
-        // Windows on another Space retain their selected identity.
-        return try await content(excludingDesktopWindows: false, onScreenWindowsOnly: source != .window)
+        let running = source == .window ? [] : SkydiveOverlay.runningProcessIDs
+        // Normally reuse preflight. A launch while initializing the camera or
+        // writers needs a fresh exclusion before the very first video frame.
+        if let prepared, running.isEmpty || running.isSubset(of: SkydiveOverlay.processIDs(in: prepared.applications)) {
+            return prepared
+        }
+        // A hidden Skydive has no entry in the on-screen catalog. Include it
+        // before its first action, as well as selected windows on other Spaces.
+        let needsHiddenWindows = source == .window || !running.isEmpty
+        return try await content(excludingDesktopWindows: false, onScreenWindowsOnly: !needsHiddenWindows)
     }
 
     static func accessIssue(for error: any Error, build: RunningAppBuild = .current,

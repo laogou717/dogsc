@@ -24,7 +24,9 @@ struct AgentTimelineCue: Equatable {
     var target: EditorSelection? { targets.count == 1 ? targets[0] : nil }
     let duration: Double
     let revision: UInt64
-    let spans: [AgentTimelineWork.Span]
+    private(set) var spans: [AgentTimelineWork.Span]
+    private(set) var batchTotal: Int?
+    private(set) var completedCuts: Int?
 
     init?(_ work: AgentTimelineWork) {
         guard work.phase == .resolved || work.phase == .succeeded else { return nil }
@@ -41,13 +43,32 @@ struct AgentTimelineCue: Equatable {
         } else {
             revision = work.revision
             duration = work.duration
-            spans = work.spans
+            if kind == .cutting, let processed = work.processedCuts {
+                // The worker removes ranges from right to left. While it
+                // starts, point at the first range about to be processed.
+                batchTotal = work.spans.count
+                completedCuts = processed
+                spans = Array(work.spans.suffix(max(1, processed)))
+            } else {
+                spans = work.spans
+            }
         }
         guard duration.isFinite, duration > 0, !spans.isEmpty else { return nil }
     }
+
+    /// A fast burst of reads can all fit in a single glide. Keep the real
+    /// positions, without queuing clicks long after the calls have ended.
+    func includingReads(from previous: Self?) -> Self {
+        guard let previous, previous.kind == kind, previous.revision == revision,
+              previous.duration == duration, previous.call != call,
+              kind == .listen || kind == .inspect else { return self }
+        var cue = self
+        cue.spans = (previous.spans + spans).suffix(36).sorted { $0.start < $1.start }
+        return cue
+    }
 }
 
-/// Retain only the latest read during a burst. An edit takes priority
+/// Coalesce a burst around the latest read. An edit takes priority
 /// immediately, even when the previous read hasn't finished its animation.
 struct AgentTimelineFocus {
     private(set) var current: AgentTimelineCue?
@@ -72,13 +93,14 @@ struct AgentTimelineFocus {
         // A slow, older read ending must not reclaim the cursor from a
         // more recent inspection. All reads publish a resolved event first.
         if work.phase == .succeeded && !cue.kind.isCommit && current?.call != cue.call { return }
-        if current == cue {
+        if current == cue || (work.phase == .succeeded && !cue.kind.isCommit &&
+            current?.kind == cue.kind && current?.call == cue.call) {
             if !work.isActive { expires = now + cue.kind.acknowledgment }
             return
         }
-        if let current, now < holdUntil, current.revision == cue.revision,
+        if let current, current.call != cue.call, now < holdUntil, current.revision == cue.revision,
            !cue.kind.isCommit, !cue.kind.isSelection {
-            pending = cue
+            pending = cue.includingReads(from: pending)
             return
         }
         show(cue, now: now, finished: !work.isActive)
@@ -229,7 +251,25 @@ struct AgentTimelineLayout: Equatable {
             return Projection(rects: [], tip: CGPoint(x: x, y: fallback.lowerBound), edge: nearest.edge)
         }
         let y = cue.kind.isCaption || cue.kind.isClip ? focus.maxY - 1 : focus.minY + focus.height * 0.36
-        if cue.kind == .inspect, rects.count > 1,
+        if cue.batchTotal != nil, let latest = rects.first {
+            return Projection(rects: rects, tip: CGPoint(x: latest.midX, y: y))
+        }
+        if cue.kind == .preview, cue.spans.count >= 3, rects.count >= 3 {
+            // Visit real right edges. A long interval split by the filmstrip
+            // is one gesture, not a series of clicks on the individual faces.
+            var stops = [CGFloat]()
+            var end = rects[0].maxX
+            for rect in rects.dropFirst() {
+                if rect.minX > end + 2 * EditorTimelineClipGeometry.halfGap + 0.01 { stops.append(end) }
+                end = max(rect.maxX, end)
+            }
+            stops.append(end)
+            if stops.count >= 3, end - stops[0] > 32 {
+                let visits = stops.count <= 4 ? stops : (0...3).map { stops[$0 * (stops.count - 1) / 3] }
+                return Projection(rects: rects, tip: CGPoint(x: end, y: y), reviewStops: visits)
+            }
+        }
+        if cue.kind == .inspect || (cue.kind == .listen && cue.spans.count > 1), rects.count > 1,
            let first = rects.first?.midX, let last = rects.last?.midX, last - first > 32 {
             let middle = rects[rects.count / 2].midX
             let stops = middle - first > 32 && last - middle > 32 ? [first, middle, last] : [first, last]

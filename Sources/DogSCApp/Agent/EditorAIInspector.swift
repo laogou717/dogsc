@@ -945,7 +945,7 @@ private struct MessageRow: View, @MainActor Equatable {
         HStack(alignment: .top, spacing: 7) {
             DogMark(size: 18).padding(.top, 2)
             VStack(alignment: .leading, spacing: 6) {
-                AgentMarkdownView(text: message.text, isStreaming: isStreaming)
+                AgentMarkdownView(text: message.text, isStreaming: isStreaming, fileLinkBase: chat.fileLinkBase)
                     .frame(maxWidth: 620, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if !isStreaming && !message.text.isEmpty {
@@ -1283,10 +1283,7 @@ private struct StepThumbnail: View {
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(EditorTheme.hairline, lineWidth: 1))
         .contentShape(Rectangle())
-        .onTapGesture {
-            guard image != nil else { return }
-            NSWorkspace.shared.open(URL(fileURLWithPath: path))
-        }
+        .agentFileActions(path)
         .help(URL(fileURLWithPath: path).lastPathComponent)
         .task(id: path) {
             if image == nil {
@@ -1320,7 +1317,7 @@ private struct SentImage: View {
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(EditorTheme.hairline, lineWidth: 1))
         .contentShape(Rectangle())
-        .onTapGesture { NSWorkspace.shared.open(URL(fileURLWithPath: attachment.path)) }
+        .agentFileActions(attachment.path)
         .help(attachment.name)
         .task(id: attachment.path) {
             if image == nil { image = await AttachmentThumbnails.load(attachment.path) }
@@ -1356,7 +1353,7 @@ private struct FileChip: View {
         .frame(height: 30)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(EditorTheme.panelRaised))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(EditorTheme.hairline, lineWidth: 1))
-        .onTapGesture { NSWorkspace.shared.open(URL(fileURLWithPath: attachment.path)) }
+        .agentFileActions(attachment.path)
         .task(id: attachment.path) {
             if sizeLabel.isEmpty { sizeLabel = await AttachmentThumbnails.sizeTextAsync(attachment.path) }
         }

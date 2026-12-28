@@ -180,11 +180,15 @@ extension TimelineCompositionBundle {
     }
 
     var previewMetadata: PreviewSourceMetadata {
+        previewMetadata(screenSize: nil, cameraSize: nil)
+    }
+
+    func previewMetadata(screenSize: CGSize?, cameraSize: CGSize?) -> PreviewSourceMetadata {
         PreviewSourceMetadata(plan: plan,
-            screens: recordingSources.mapValues { $0.screen.preferredTransform },
-            cameras: recordingSources.compactMapValues { $0.camera?.preferredTransform },
+            screens: recordingSources.mapValues { $0.screen.previewTransform(renderSize: screenSize) },
+            cameras: recordingSources.compactMapValues { $0.camera?.previewTransform(renderSize: cameraSize) },
             crops: recordingSources.compactMapValues { $0.cameraContentCrop },
-            inserts: insertedSources.mapValues { $0.preferredTransform },
+            inserts: insertedSources.mapValues { $0.previewTransform(renderSize: screenSize) },
             primaryCameraOffsets: recordingSources.compactMapValues { $0.usesCameraAsPrimary ? $0.screen.timeRange.start.seconds : nil })
     }
 

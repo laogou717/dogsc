@@ -506,7 +506,8 @@ extension EditorTimelineView {
     func installDeleteKeyMonitor() {
         guard deleteKeyMonitor == nil else { return }
         deleteKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { event in
-            guard event.window?.identifier == recorderEditorWindowIdentifier, NSApp.modalWindow == nil else { return event }
+            guard event.window?.identifier == recorderEditorWindowIdentifier, NSApp.modalWindow == nil,
+                  pendingAttributePaste == nil else { return event }
 
             // The crop monitor owns navigation until it commits or cancels.
             // This AppKit monitor outlives SwiftUI's disabled timeline.

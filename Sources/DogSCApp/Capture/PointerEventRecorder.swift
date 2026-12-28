@@ -12,11 +12,14 @@ struct PointerRecordingStart: Equatable, Sendable {
 struct PointerCaptureFrameSource {
     let tracksDynamicFrame: Bool
     let windowID: CGWindowID?
+    private let initialFrame: CGRect?
     private let resolve: @MainActor () -> CGRect?
 
-    private init(tracksDynamicFrame: Bool, windowID: CGWindowID? = nil, resolve: @escaping @MainActor () -> CGRect?) {
+    private init(tracksDynamicFrame: Bool, windowID: CGWindowID? = nil, initialFrame: CGRect? = nil,
+                 resolve: @escaping @MainActor () -> CGRect?) {
         self.tracksDynamicFrame = tracksDynamicFrame
         self.windowID = windowID
+        self.initialFrame = initialFrame
         self.resolve = resolve
     }
 
@@ -26,15 +29,26 @@ struct PointerCaptureFrameSource {
 
     static func trackedWindow(
         windowID: UInt32,
+        initialFrame: CGRect? = nil,
         frameProvider: @escaping @MainActor (UInt32) -> CGRect?
     ) -> PointerCaptureFrameSource {
-        PointerCaptureFrameSource(tracksDynamicFrame: true, windowID: windowID) {
+        PointerCaptureFrameSource(tracksDynamicFrame: true, windowID: windowID, initialFrame: initialFrame) {
             frameProvider(windowID)
         }
     }
 
+    // A missed geometry poll at startup must not disable input for the
+    // entire recording. Never roll a moving window back on a later miss.
+    func startingFrame() -> CGRect? {
+        currentFrame() ?? Self.validFrame(initialFrame)
+    }
+
     func currentFrame() -> CGRect? {
-        guard let frame = resolve(),
+        Self.validFrame(resolve())
+    }
+
+    private static func validFrame(_ frame: CGRect?) -> CGRect? {
+        guard let frame,
               frame.origin.x.isFinite,
               frame.origin.y.isFinite,
               frame.width.isFinite,
@@ -522,7 +536,7 @@ final class PointerEventRecorder {
     @discardableResult
     func start(frameSource: PointerCaptureFrameSource) async -> PointerRecordingStart? {
         _ = stop()
-        guard let initialFrame = frameSource.currentFrame() else { return nil }
+        guard let initialFrame = frameSource.startingFrame() else { return nil }
         self.frameSource = frameSource
         // REC-002/CUR-001: record the exact pointer epoch in the same Core Media
         // host-clock domain as ScreenCaptureKit video PTS. Date is retained only

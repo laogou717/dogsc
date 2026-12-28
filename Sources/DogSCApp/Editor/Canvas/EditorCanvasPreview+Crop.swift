@@ -9,12 +9,106 @@ extension CanvasPreview {
     }
 
     func cropEditor(canvasSize: CGSize) -> some View {
-        let sourceSize = cropSourceSize(for: canvasSize)
+        EditorCropHandles(editorStore: editorStore, canvasSize: canvasSize,
+                          sourceSize: cropSourceSize(for: canvasSize), cropDraft: cropDraft)
+    }
+
+    func cropSourceProject() -> RecorderProject {
+        EditorCropPresentation.rawFrameProject(project)
+    }
+
+    func cropSourceScene(
+        project cropProject: RecorderProject,
+        size: CGSize,
+        sourceAspect: CGFloat
+    ) -> FrameScene {
+        // The frame being cropped is the one under the playhead, so the
+        // scene is evaluated there too (never the opening at 0 s).
+        var scene = FrameSceneEvaluator.scene(
+            project: cropProject,
+            time: playbackController.latestOutputTime,
+            canvasSize: CompositionSize(
+                width: Double(size.width),
+                height: Double(size.height)
+            ),
+            sourceAspectRatio: Double(sourceAspect),
+            pointerEvaluation: PointerTrackEvaluation(position: nil, cursor: nil),
+            cursorMetrics: nil,
+            zoomTrack: ZoomAnimationTrack([])
+        )
+        scene.insertedMotion = nil
+        return scene
+    }
+
+    func cropSourceFrame(
+        project cropProject: RecorderProject,
+        size: CGSize,
+        sourceAspect: CGFloat
+    ) -> SharedPreviewPlaybackFrame {
+        let scene = cropSourceScene(
+            project: cropProject,
+            size: size,
+            sourceAspect: sourceAspect
+        )
+        return SharedPreviewPlaybackFrame(
+            renderPlan: FrameRenderPlan(
+                outputDuration: 0,
+                frameRate: cropProject.exportSettings.frameRate.rawValue,
+                scene: scene
+            ),
+            semanticScene: scene
+        )
+    }
+
+    func aspectFittedSize(aspectRatio: CGFloat, inside bounds: CGSize) -> CGSize {
+        let safeAspect = max(aspectRatio, 0.01)
+        if bounds.width / max(bounds.height, 1) > safeAspect {
+            return CGSize(width: bounds.height * safeAspect, height: bounds.height)
+        }
+        return CGSize(width: bounds.width, height: bounds.width / safeAspect)
+    }
+}
+
+/// Transform the existing raw monitor (including the decoder's exact still),
+/// so previewing a crop never creates a new player or changes the inspector.
+struct EditorCropViewport {
+    let scale: CGFloat
+    let translation: CGSize
+    let size: CGSize
+
+    init(box: NormalizedCrop?, source: CGSize) {
+        guard let box else {
+            scale = 1
+            translation = .zero
+            size = source
+            return
+        }
+        let crop = box.clamped()
+        let fit = 1 / max(crop.width, crop.height)
+        scale = fit
+        size = CGSize(width: source.width * crop.width * fit, height: source.height * crop.height * fit)
+        translation = CGSize(
+            width: (0.5 - crop.x - crop.width / 2) * source.width * fit,
+            height: (0.5 - crop.y - crop.height / 2) * source.height * fit)
+    }
+}
+
+/// Only this layer observes the pointer. The frame, decoder and viewport
+/// above it are independent of the rectangle until the stroke ends.
+private struct EditorCropHandles: View {
+    let editorStore: EditorStore
+    let canvasSize: CGSize
+    let sourceSize: CGSize
+    let cropDraft: NormalizedCrop
+    @GestureState private var cropPointerActive = false
+    private var sourcePixelSize: CGSize { editorStore.cropSession.sourceSize }
+
+    var body: some View {
         let sourceOrigin = CGPoint(
             x: (canvasSize.width - sourceSize.width) / 2,
             y: (canvasSize.height - sourceSize.height) / 2
         )
-        let crop = cropDraft.clamped()
+        let crop = (editorStore.cropSession.liveCrop ?? cropDraft).clamped()
         let selectionRect = CGRect(
             x: sourceOrigin.x + CGFloat(crop.x) * sourceSize.width,
             y: sourceOrigin.y + CGFloat(crop.y) * sourceSize.height,
@@ -83,53 +177,6 @@ extension CanvasPreview {
             if !active { editorStore.cropSession.finishStroke() }
         }
         .onDisappear { editorStore.cropSession.finishStroke() }
-    }
-
-    func cropSourceProject() -> RecorderProject {
-        EditorCropPresentation.rawFrameProject(project)
-    }
-
-    func cropSourceScene(
-        project cropProject: RecorderProject,
-        size: CGSize,
-        sourceAspect: CGFloat
-    ) -> FrameScene {
-        // The frame being cropped is the one under the playhead, so the
-        // scene is evaluated there too (never the opening at 0 s).
-        var scene = FrameSceneEvaluator.scene(
-            project: cropProject,
-            time: playbackController.latestOutputTime,
-            canvasSize: CompositionSize(
-                width: Double(size.width),
-                height: Double(size.height)
-            ),
-            sourceAspectRatio: Double(sourceAspect),
-            pointerEvaluation: PointerTrackEvaluation(position: nil, cursor: nil),
-            cursorMetrics: nil,
-            zoomTrack: ZoomAnimationTrack([])
-        )
-        scene.insertedMotion = nil
-        return scene
-    }
-
-    func cropSourceFrame(
-        project cropProject: RecorderProject,
-        size: CGSize,
-        sourceAspect: CGFloat
-    ) -> SharedPreviewPlaybackFrame {
-        let scene = cropSourceScene(
-            project: cropProject,
-            size: size,
-            sourceAspect: sourceAspect
-        )
-        return SharedPreviewPlaybackFrame(
-            renderPlan: FrameRenderPlan(
-                outputDuration: 0,
-                frameRate: cropProject.exportSettings.frameRate.rawValue,
-                scene: scene
-            ),
-            semanticScene: scene
-        )
     }
 
     func cropDimming(
@@ -214,16 +261,16 @@ extension CanvasPreview {
             .updating($cropPointerActive) { _, active, _ in active = true }
             .onChanged { value in
                 session.startStroke(in: editorStore)
-                guard session.stroke?.cancelled == false else { return }
-                EditorDragFrameCoalescer.shared.submit {
-                    guard let stroke = session.stroke, !stroke.cancelled else { return }
-                    cropDraft = resolve(stroke.origin, value)
-                }
+                guard let stroke = session.stroke, !stroke.cancelled else { return }
+                // Only a local rectangle changes. Supply the newest position
+                // to this display pass, including a reversal in direction.
+                session.update(resolve(stroke.origin, value), in: editorStore)
             }
             .onEnded { value in
-                EditorDragFrameCoalescer.shared.flush()
-                if let stroke = session.stroke, !stroke.cancelled { cropDraft = resolve(stroke.origin, value) }
-                session.finishStroke()
+                if let stroke = session.stroke, !stroke.cancelled {
+                    session.update(resolve(stroke.origin, value), in: editorStore)
+                }
+                session.finishStroke(in: editorStore)
             }
     }
 
@@ -244,37 +291,5 @@ extension CanvasPreview {
             minimumWidth: minimumWidth, minimumHeight: minimumHeight
         )
         return lockedRatio == nil ? EditorCropGeometry.aligned(result, source: sourcePixelSize) : result
-    }
-
-    func aspectFittedSize(aspectRatio: CGFloat, inside bounds: CGSize) -> CGSize {
-        let safeAspect = max(aspectRatio, 0.01)
-        if bounds.width / max(bounds.height, 1) > safeAspect {
-            return CGSize(width: bounds.height * safeAspect, height: bounds.height)
-        }
-        return CGSize(width: bounds.width, height: bounds.width / safeAspect)
-    }
-}
-
-/// Transform the existing raw monitor (including the decoder's exact still),
-/// so previewing a crop never creates a new player or changes the inspector.
-struct EditorCropViewport {
-    let scale: CGFloat
-    let translation: CGSize
-    let size: CGSize
-
-    init(box: NormalizedCrop?, source: CGSize) {
-        guard let box else {
-            scale = 1
-            translation = .zero
-            size = source
-            return
-        }
-        let crop = box.clamped()
-        let fit = 1 / max(crop.width, crop.height)
-        scale = fit
-        size = CGSize(width: source.width * crop.width * fit, height: source.height * crop.height * fit)
-        translation = CGSize(
-            width: (0.5 - crop.x - crop.width / 2) * source.width * fit,
-            height: (0.5 - crop.y - crop.height / 2) * source.height * fit)
     }
 }

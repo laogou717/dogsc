@@ -45,6 +45,7 @@ extension ProjectTimeline {
     }
 
     mutating func resetShot(_ selection: EditorSelection, fields: LensComponents) {
+        forgetShotEffects(fields)
         let texture = fields.contains(.texture) ? nil : textureOverride(for: selection)
         if var local = localLens(for: selection) {
             let remaining = (local.overrides ?? .all).subtracting(fields)
@@ -100,6 +101,10 @@ func editorShotLensBinding(store: EditorStore, selection: EditorSelection,
         guard let old = store.previewProject.shotLens(for: selection) else { return }
         let changed = value.editedComponents(from: old)
         guard !changed.isEmpty else { return }
+        if !changed.isDisjoint(with: [.focus, .vignette]) {
+            let defaults = timeline.shotCreationLens ?? store.openingShotEffects ?? RecordingLens()
+            timeline.shotCreationLens = defaults.updatingShotDefaults(from: value, fields: changed)
+        }
         var local = value
         local.overrides = (timeline.localLens(for: selection).map { $0.overrides ?? .all } ?? []).union(changed)
         timeline.setShotLens(local, for: selection)

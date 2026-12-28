@@ -835,6 +835,13 @@ final class AgentChatModel: ObservableObject {
 
     var currentThreadID: String? { conversationURL?.deletingPathExtension().lastPathComponent }
 
+    // Resolve relative links against the same directory the CLI used. Reading
+    // a saved message must not create a workspace or change the active project.
+    var fileLinkBase: URL? {
+        guard let conversationWorkspace, let currentThreadID else { return nil }
+        return AgentBridgeServer.workspace(for: currentThreadID, in: conversationWorkspace)
+    }
+
     /// A retry or clear can replace the entire transcript without changing
     /// the history file. Appending messages and streaming text keep this stable.
     struct TranscriptID: Hashable {
@@ -1011,10 +1018,26 @@ final class AgentChatModel: ObservableObject {
             case .assistant:
                 return message
             case .steps:
-                let titles = AgentStepGroup.collect(message.steps ?? []).map { group in
-                    group.isRepeatedRead ? "\(group.title) ×\(group.steps.count)" : group.title
-                }.joined(separator: " · ")
-                return titles.isEmpty ? nil : Message(role: .assistant, text: "[Done in DogSC: \(titles)]")
+                // Preserve the order of an unsuccessful attempt and its
+                // eventual retry. Never fold them into one successful read.
+                var summaries: [String] = [], completed: [String] = []
+                func finishRun() {
+                    guard !completed.isEmpty else { return }
+                    summaries.append("[Done in DogSC: \(completed.joined(separator: " · "))]")
+                    completed.removeAll(keepingCapacity: true)
+                }
+                for group in AgentStepGroup.collect(message.steps ?? []) {
+                    guard let step = group.steps.first else { continue }
+                    if step.done {
+                        completed.append(group.isRepeatedRead ? "\(group.title) ×\(group.steps.count)" : group.title)
+                    } else {
+                        finishRun()
+                        let failure = [step.title, step.detail].compactMap { $0 }.joined(separator: " · ")
+                        summaries.append("[Unfinished in DogSC: \(failure)]")
+                    }
+                }
+                finishRun()
+                return summaries.isEmpty ? nil : Message(role: .assistant, text: summaries.joined(separator: "\n"))
             case .result where message.reverted == true:
                 return Message(role: .assistant, text: "[User reverted the previous turn's edits.]")
             case .activity where message.isProviderSwitch == true || message.text.hasPrefix(appLocalized("已切换到")):
@@ -1027,7 +1050,10 @@ final class AgentChatModel: ObservableObject {
     }
 
     private func startTurn(_ request: String, attachments: [Attachment], provider: Provider, prepareSpeech: Bool = false) {
-        let history = Self.promptHistory(messages[...])
+        var history = Self.promptHistory(messages[...])
+        if let resume = AgentBridgeServer.shared.audioContinuation(for: currentThreadID) {
+            history.append(Message(role: .assistant, text: resume))
+        }
         messages.append(Message(role: .user, text: request, attachments: attachments.isEmpty ? nil : attachments))
         isRunning = true
         work.start()
@@ -1035,7 +1061,7 @@ final class AgentChatModel: ObservableObject {
         let turn = UUID()
         turnID = turn
         turnStepsMessage = nil
-        AgentBridgeServer.shared.beginUndoBatch(turn: turn)
+        AgentBridgeServer.shared.beginUndoBatch(turn: turn, thread: currentThreadID)
         if AgentOperationLog.shared != nil {
             let skill = Self.skillText
             AgentBridgeServer.shared.recordDiagnostics("turn.started", turn: turn, fields: [
@@ -1426,6 +1452,7 @@ final class AgentChatModel: ObservableObject {
         你是 DogSC（丝滑录屏）内置的剪辑助手。请在用户需求范围内调用 DogSC MCP 工具完成操作，并用用户的语言简短汇报你检查或修改的内容。
         多阶段任务在确认素材情况、完成关键修改或发现问题时，给用户一句简短的进展，说明已确认的结果和下一步。用作品中的对象或时间点说明，避免重复报数、输出内部推理或猜测进度。
         只操作发起本次对话的编辑器。若 DogSC 连接失效，停止并告知用户，不自行打开应用、改用其他连接或直接修改工程文件。
+        交付已保存的本地文件时，用文件名作为 Markdown 链接文字，目标写真实的本地绝对路径，形如 [字幕.srt](</完整路径/字幕.srt>)。不要列出临时文件。
         本次对话的临时工作目录为：\(workspace.path)（用于存放临时脚本、转写或预览文件）。
 
         \(skillText)
@@ -1776,6 +1803,9 @@ final class AgentChatModel: ObservableObject {
         var context = history
         if let message = checkpoint?.messageID, let index = messages.firstIndex(where: { $0.id == message }) {
             context = Self.promptHistory(messages.dropFirst(index + 1).dropLast())
+            if let resume = AgentBridgeServer.shared.audioContinuation(for: thread) {
+                context.append(Message(role: .assistant, text: resume))
+            }
         }
         let needsBriefing = checkpoint == nil || checkpoint?.briefingDigest != digest
         var prompt = needsBriefing ? staticBriefing + "\n\n" + Self.historyBlock(context) : ""

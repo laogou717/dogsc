@@ -390,6 +390,10 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
     public var primarySegmentAudioOverrides: [UUID: PrimarySegmentAudioOverrides]
     public var zoomClips: [ZoomAnimationClip]
     public var screenMotionClips: [ScreenMotionClip]
+    /// Editor-only defaults for the next hand-drawn screen shot. Never
+    /// resolve existing shots against this value. An empty mask explicitly
+    /// resumes scene inheritance, even in a document with older local edits.
+    public var shotCreationLens: RecordingLens?
     public var cameraMotionClips: [CameraMotionClip]
     // Omit empty ranges from saved documents and prepared-video keys.
     private var storedScreenEffects: [ScreenEffectClip]?
@@ -497,6 +501,7 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
         case primarySegmentAudioOverrides
         case zoomClips
         case screenMotionClips
+        case shotCreationLens
         case cameraMotionClips
         case storedScreenEffects = "screenEffectClips"
         case mosaicClips
@@ -531,6 +536,7 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
             [ScreenMotionClip].self,
             forKey: .screenMotionClips
         ) ?? []
+        shotCreationLens = try container.decodeIfPresent(RecordingLens.self, forKey: .shotCreationLens)
         cameraMotionClips = try container.decodeIfPresent(
             [CameraMotionClip].self,
             forKey: .cameraMotionClips

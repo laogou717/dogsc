@@ -490,7 +490,7 @@ final class CaptureSetupController: ObservableObject {
         guard case let .window(id, _, _, _) = plan.target else {
             return .fixed(plan.pointerCaptureFrame)
         }
-        return .trackedWindow(windowID: id) { [weak self] windowID in
+        return .trackedWindow(windowID: id, initialFrame: plan.pointerCaptureFrame) { [weak self] windowID in
             self?.windowGeometryRuntime.frame(for: windowID)
         }
     }

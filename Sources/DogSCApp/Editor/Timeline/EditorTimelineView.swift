@@ -909,7 +909,8 @@ struct EditorTimelineView: View {
     @State var deleteKeyMonitor: Any?
     @State var clipboardContextTime: TimeInterval?
     @State var clipPasteTask: Task<Void, Never>?
-    @State var attributeNotice: (id: UUID, text: String)?
+    @State var attributeNotice: (id: UUID, text: String, compact: String)?
+    @State var pendingAttributePaste: AttributePasteRequest?
     @State var systemWaveforms: [UUID: EditorTimelineWaveformData] = [:]
     @State var microphoneWaveforms: [UUID: EditorTimelineWaveformData] = [:]
     @State private var resolvedFiles: EditorTimelineMediaFiles?
@@ -1350,20 +1351,6 @@ struct EditorTimelineView: View {
         }
         .transaction(value: timelineLabelsCollapsed) { $0.animation = nil }
         .frame(height: timelineHeight)
-        .overlay(alignment: .top) {
-            if let notice = attributeNotice {
-                Text(notice.text)
-                    .font(EditorTypography.caption)
-                    .foregroundStyle(EditorTheme.primaryText)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.top, 5).allowsHitTesting(false)
-                    .task(id: notice.id) {
-                        try? await Task.sleep(for: .seconds(1.8))
-                        if !Task.isCancelled, attributeNotice?.id == notice.id { attributeNotice = nil }
-                    }
-            }
-        }
         .onChange(of: preferredPanelHeight, initial: true) { _, height in
             // Live window resizing must follow the pointer, without repeatedly
             // starting the track-expansion animation or disabling gestures.
@@ -1519,7 +1506,13 @@ struct EditorTimelineView: View {
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             UserDefaults.standard.set(usesWaveformClips, forKey: "cn.laogou.dogsc.editor.waveform-clips")
         }
+        .sheet(item: $pendingAttributePaste) { request in
+            EditorAttributePasteSheet(request: request, onCancel: { pendingAttributePaste = nil }) { groups in
+                confirmAttributePaste(request, groups: groups)
+            }
+        }
         .onDisappear {
+            pendingAttributePaste = nil
             playbackController.voiceover.finish(keep: false)
             visualTransferTask?.cancel()
             clipPasteTask?.cancel()

@@ -825,7 +825,8 @@ struct ExportSheet: View {
                                   ? (isAudio ? "正在导出声音" : "正在导出视频")
                                   : exporter.status.title))
                     .font(.appUI(size: 17, weight: .semibold))
-                Text(appLocalized("可以继续编辑，导出在后台进行"))
+                Text((exporter.status.stage == .processing ? exporter.status.reuse?.detail : nil)
+                     ?? appLocalized("可以继续编辑，导出在后台进行"))
                     .font(.appUI(size: 12.5))
                     .foregroundStyle(EditorTheme.secondaryText)
             }

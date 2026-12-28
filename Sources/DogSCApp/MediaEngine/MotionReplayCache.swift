@@ -58,11 +58,7 @@ final class MotionReplayCache: Sendable {
             } else {
                 pixels = reference
             }
-            guard let provider = CGDataProvider(data: pixels as CFData),
-                  let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-            return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                bytesPerRow: reference.count / height, space: space, bitmapInfo: MotionReplayCache.format,
-                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+            return MotionReplayCache.bitmap(pixels, width: width, height: height)
         }
     }
 
@@ -221,6 +217,15 @@ final class MotionReplayCache: Sendable {
     static func isBGRA(_ bitmap: CGImage) -> Bool {
         bitmap.bitsPerPixel == 32 && bitmap.bitsPerComponent == 8 && bitmap.bitmapInfo == format
             && bitmap.bytesPerRow >= bitmap.width * 4 && bitmap.decode == nil && !bitmap.isMask
+    }
+
+    static func bitmap(_ pixels: Data, width: Int, height: Int) -> CGImage? {
+        guard width > 0, height > 0, pixels.count % height == 0, pixels.count / height >= width * 4,
+              let provider = CGDataProvider(data: pixels as CFData),
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: pixels.count / height, space: space, bitmapInfo: format,
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     static func isOpaque(_ bitmap: CGImage) -> Bool {

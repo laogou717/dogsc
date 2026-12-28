@@ -90,8 +90,8 @@ extension EditorTimelineView {
         let upper = leading ? max(clip.startTime, clip.endTime - minimum) : clip.limits.upperBound
         let snapped = magneticTime(origin + delta, width: width, duration: duration,
                                    initial: [origin], legalTargets: lower...upper)
-        let time = abs(delta) < timelineFrameDuration * 0.5 ? origin
-            : snappedEditableTime(snapped, lowerBound: lower, upperBound: upper)
+        let time = timelineSnap.targetTime ?? (abs(delta) < timelineFrameDuration * 0.5 ? origin
+            : snappedEditableTime(snapped, lowerBound: lower, upperBound: upper))
         let start = leading ? time : clip.startTime
         let end = leading ? clip.endTime : time
         let range = start...end
@@ -231,7 +231,10 @@ struct EditorKeyboardTimeline: View {
             .onTapGesture(coordinateSpace: .local) { point in
                 if owner.timelinePressModifiers.contains(.option) {
                     owner.selectKeyboardClip(clip, seek: false)
-                    owner.editKeyboardTiming(clip, .split, at: owner.snappedTimelineTime(start + point.x / pointsPerSecond))
+                    let raw = start + point.x / pointsPerSecond
+                    let aligned = owner.optionCutAnchor(x: raw * pointsPerSecond,
+                        width: owner.timelineDuration * pointsPerSecond, duration: owner.timelineDuration)
+                    owner.editKeyboardTiming(clip, .split, at: aligned ?? owner.snappedTimelineTime(raw))
                 } else {
                     owner.selectKeyboardClip(clip, seek: !selected)
                     if selected { owner.seekTimeline(to: start + point.x / pointsPerSecond) }
@@ -255,6 +258,7 @@ struct EditorKeyboardTimeline: View {
                     Button(appLocalized(EditorStore.KeyAction.mute.title(for: clip.edit))) { apply(.mute, to: clip) }
                 }
                 Button(appLocalized(EditorStore.KeyAction.remove.title(for: clip.edit))) { apply(.remove, to: clip) }
+                owner.previewMenu(times: [clip.startTime..<clip.endTime])
             }
             .overlay(alignment: .leading) {
                 grip(clip, leading: true, outside: outside, selected: selected, active: active)

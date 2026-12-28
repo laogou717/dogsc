@@ -42,10 +42,6 @@ final class EditorTimelineMagneticSnap {
         // Option at mouse-down is the blade. Once dragging has begun it
         // releases the magnet, just like the existing Command/Shift gesture.
         if !modifiers.intersection([.option, .command, .shift]).isEmpty { release(); return proposed }
-        if let targetTime, abs(proposed + heldOffset - targetTime) <= escape {
-            return targetTime - heldOffset
-        }
-        release()
         let points = candidates ?? []
         var best: (distance: Double, time: Double, offset: Double)?
         for offset in offsets {
@@ -55,23 +51,38 @@ final class EditorTimelineMagneticSnap {
                 let mid = (lo + hi) / 2
                 if points[mid] < position { lo = mid + 1 } else { hi = mid }
             }
-            for index in [lo - 1, lo] where points.indices.contains(index) {
-                let point = points[index]
-                let distance = abs(point - position)
-                // A nearby playhead must not shorten a tiny clip on
-                // mouse-down, or pull against a drag away from it. Keep
-                // both directions available when approaching a marker.
-                if let anchor = initial.first {
-                    let fromEdge = point - (anchor + offset)
-                    if abs(fromEdge) <= capture, abs(fromEdge) > 0.000_01,
-                       fromEdge * (proposed - anchor) <= 0 { continue }
+            for direction in [-1, 1] {
+                var index = direction < 0 ? lo - 1 : lo
+                while points.indices.contains(index) {
+                    let point = points[index]
+                    index += direction
+                    let distance = abs(point - position)
+                    guard distance <= capture, distance < (best?.distance ?? .infinity) else { break }
+                    // An excluded starting edge must not hide the other end
+                    // of a short marker immediately behind it.
+                    if suppressed.contains(point) { continue }
+                    if let anchor = initial.first {
+                        let fromEdge = point - (anchor + offset)
+                        if abs(fromEdge) <= capture, abs(fromEdge) > 0.000_01,
+                           fromEdge * (proposed - anchor) <= 0 { continue }
+                    }
+                    best = (distance, point, offset)
+                    break
                 }
-                guard !suppressed.contains(point), distance <= capture,
-                      distance < (best?.distance ?? .infinity) else { continue }
-                best = (distance, point, offset)
             }
         }
-        guard let best else { return proposed }
+        if let targetTime, offsets.contains(heldOffset) {
+            let heldDistance = abs(proposed + heldOffset - targetTime)
+            if heldDistance <= escape {
+                // Keep the normal release distance in empty space. In a
+                // dense cluster, let the user reach the second tip without
+                // dragging past it and coming back. Damp midpoint jitter.
+                guard let best, best.distance < heldDistance,
+                      best.distance < 0.5 / pointsPerSecond || best.distance + 2 / pointsPerSecond < heldDistance
+                else { return targetTime - heldOffset }
+            }
+        }
+        guard let best else { release(); return proposed }
         heldOffset = best.offset
         if targetTime != best.time {
             // The alignment tick a Force Touch trackpad gives Finder and Keynote.
@@ -106,9 +117,14 @@ extension EditorTimelineView {
         return ids
     }
 
-    /// The magnet catches three things only: the playhead, neighbouring
-    /// clip edges (any lane, so stacked clips line up) and subtitle in/out
-    /// points. Recording markers count as playhead-like references.
+    /// Use the same output-time edges as the marker strip, including both
+    /// ends of a range and every visible occurrence of a repeated source.
+    var markerSnapPoints: [TimeInterval] {
+        guard isSnappingEnabled, !editorStore.project.recordingMarkers.isEmpty else { return [] }
+        let moving: UUID? = if case let .marker(id) = gestureOwnership.activeIntent { id } else { nil }
+        return EditorRecordingMarker.snapPoints(recordingMarkers, excluding: moving)
+    }
+
     private func magneticTargets(duration: TimeInterval) -> [TimeInterval] {
         let excluded = snapExcludedIDs
         let segments = primaryDisplaySegments
@@ -147,11 +163,7 @@ extension EditorTimelineView {
                 points += [clip.startTime, clip.endTime]
             }
         }
-        for item in recordingMarkers {
-            if gestureOwnership.activeIntent == .marker(item.marker.id) { continue }
-            points.append(item.outputTime)
-            if item.outputEnd > item.outputTime { points.append(item.outputEnd) }
-        }
+        points += markerSnapPoints
         if gestureOwnership.activeIntent != .scrub { points.append(playbackTime) }
         return points.filter { $0 >= 0 && $0 <= duration }
     }

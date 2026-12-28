@@ -5,7 +5,7 @@ import RecorderCore
 /// Sparse, read-only screen evidence for the longest pauses on one page.
 /// A quiet microphone does not mean the viewer has nothing to watch.
 struct SpeechScreenReview: Sendable {
-    struct Sample: Sendable {
+    struct Sample: Equatable, Sendable {
         let url: URL
         let time: Double
         let tolerance: Double
@@ -19,7 +19,7 @@ struct SpeechScreenReview: Sendable {
             sourceBounds.contains(actual) && actual <= time + tolerance + 1.0 / 60_000
         }
     }
-    struct Job: Sendable {
+    struct Job: Equatable, Sendable {
         let pause: Int
         let start: Double
         let end: Double

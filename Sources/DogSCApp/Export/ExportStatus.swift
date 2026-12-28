@@ -1,5 +1,25 @@
 import Foundation
 
+enum ExportReuse: Equatable, Sendable {
+    case pictures(Int, total: Int)
+    case movie
+    case insufficientWorkspace
+    case retry
+
+    var detail: String {
+        switch self {
+        case let .pictures(count, total):
+            if count == total { return appLocalized("全部画面已复用，正在合成音视频") }
+            let percent = 100 * count / max(1, total)
+            let amount = percent > 0 ? "\(percent)%" : appLocalized("不到 1%")
+            return String(format: appLocalized("已复用 %@ 的画面，正在补齐其余片段"), amount)
+        case .movie: return appLocalized("成片已就绪，正在保存")
+        case .insufficientWorkspace: return appLocalized("临时空间不足，正在直接编码，已保留缓存")
+        case .retry: return appLocalized("无法拼接预渲染片段，正在重新编码")
+        }
+    }
+}
+
 enum ExportStage: Int, Sendable {
     case preparing, processing, finishing, cancelling
 
@@ -17,6 +37,7 @@ enum ExportStage: Int, Sendable {
 /// relay. Uptime avoids wall-clock changes and no timer survives a finished job.
 struct ExportStatus: Equatable {
     var stage: ExportStage = .preparing
+    var reuse: ExportReuse?
     var elapsed: TimeInterval = 0
     var remaining: TimeInterval?
     var secondsWithoutProgress: TimeInterval = 0

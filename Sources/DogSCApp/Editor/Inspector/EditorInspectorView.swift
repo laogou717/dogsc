@@ -2126,8 +2126,9 @@ struct EditorInspectorView: View, Equatable {
                             title: { $0 == .automatic ? "自动跟随" : "手动定位" },
                             selection: zoomAnimationOriginBinding(index)
                         )
+                    } else {
+                        lensControls(followsPointer: zoom.origin == .automatic, manualZoom: zoom.origin == .manual)
                     }
-                    lensControls(followsPointer: zoom.origin == .automatic, manualZoom: zoom.origin == .manual)
                 }
                 if shotPage != .effects || zoom.target != .recording { zoomInspector }
             } else if motionInspectorMode == .zoom {
@@ -2268,11 +2269,19 @@ struct EditorInspectorView: View, Equatable {
                             }
                         )
                     }
-                    if animation.origin == .automatic && animation.target == .recording {
-                        EditorInfoNote(
-                            systemImage: "cursorarrow.motionlines",
-                            lines: [appLocalized("录制鼠标位置 · 调整焦点切换为手动定位")]
-                        )
+                    if animation.target == .recording && shotPage == .framing {
+                        // Keep the shared map above the optional controls. A first drag
+                        // previews manual focus immediately, but even a scrolled inspector
+                        // must keep its full content height until the gesture commits.
+                        let origin = editorStore.project.zoomAnimations.first { $0.id == animation.id }?.origin
+                            ?? animation.origin
+                        if origin == .automatic {
+                            EditorInfoNote(
+                                systemImage: "cursorarrow.motionlines",
+                                lines: [appLocalized("录制鼠标位置 · 调整焦点切换为手动定位")]
+                            )
+                        }
+                        lensControls(followsPointer: origin == .automatic, manualZoom: origin == .manual)
                     }
                 } else {
                     EditorInspectorSection("缩放曲线", icon: .speed) {

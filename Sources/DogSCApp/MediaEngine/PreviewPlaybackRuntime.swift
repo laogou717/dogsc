@@ -16,6 +16,7 @@ struct PreviewPlaybackSource: @unchecked Sendable {
     var startTime: TimeInterval = 0
     var cameraFrameRates: [UUID: Double] = [:]
     var preparation: PlaybackPreparation?
+    var timelinePreview: TimelinePreviewReader?
 
     func tick(target: CFTimeInterval) -> EditorPlaybackRenderTick? {
         let rate = CMTimebaseGetEffectiveRate(clock)
@@ -75,6 +76,7 @@ struct PreviewEngineInput: @unchecked Sendable {
     var motionStarts: [PreviewMotionStart] = []
     var overlayIndex: OverlayPlaybackIndex? = nil
     var isPointerPreview = false
+    var awaitingCameraFrame = false
 }
 
 struct PreviewDisplayFrame: @unchecked Sendable {

@@ -282,16 +282,21 @@ public struct RecordingSourceMedia: Equatable, Sendable {
     public var videoRange: MediaTimeRange
     public var systemAudioRange: MediaTimeRange?
     public var cameraRange: MediaTimeRange?
+    /// First file PTS on a verified free-running camera clock. Derived from
+    /// sample timing, never stored in the project or the user's sync points.
+    public var cameraClockTransition: TimeInterval?
     public var microphoneRange: MediaTimeRange?
     public var pointerEvents: [PointerEventRecord]
 
     public init(manifest: ProjectMediaManifest?, videoRange: MediaTimeRange,
                 systemAudioRange: MediaTimeRange? = nil, cameraRange: MediaTimeRange? = nil,
-                microphoneRange: MediaTimeRange? = nil, pointerEvents: [PointerEventRecord] = []) {
+                microphoneRange: MediaTimeRange? = nil, pointerEvents: [PointerEventRecord] = [],
+                cameraClockTransition: TimeInterval? = nil) {
         self.manifest = manifest
         self.videoRange = videoRange
         self.systemAudioRange = systemAudioRange
         self.cameraRange = cameraRange
+        self.cameraClockTransition = cameraClockTransition
         self.microphoneRange = microphoneRange
         self.pointerEvents = pointerEvents
     }
@@ -352,7 +357,8 @@ public struct ProjectTimelineMediaPlan: Equatable, Sendable {
                 systemPlans.append(TimelineMediaPlan(timelineMap: map, auxiliary: placement, sourceID: id))
             }
             if let camera = Self.auxiliaryPlan(reference: source.manifest?.camera, availableRange: source.cameraRange,
-                sourceID: id, timelineMap: map, timelineDuration: source.videoRange.duration) {
+                sourceID: id, timelineMap: map, timelineDuration: source.videoRange.duration,
+                clockTransition: source.cameraClockTransition) {
                 cameraPlans.append(camera)
             }
             if let microphone = Self.auxiliaryPlan(reference: source.manifest?.microphone, availableRange: source.microphoneRange,
@@ -373,13 +379,29 @@ public struct ProjectTimelineMediaPlan: Equatable, Sendable {
 
     private static func auxiliaryPlan(
         reference: ProjectMediaReference?, availableRange: MediaTimeRange?, sourceID: UUID,
-        timelineMap: TimelineMap, timelineDuration: TimeInterval
+        timelineMap: TimelineMap, timelineDuration: TimeInterval, clockTransition: TimeInterval? = nil
     ) -> TimelineMediaPlan? {
         guard let reference, let availableRange else { return nil }
+        var anchors = reference.syncAnchors
+        var availableDuration = availableRange.duration
+        // Anchor against the capture clock, before cuts or rate changes.
+        // Placement spans host time; the resulting samples must still be
+        // clamped to real file time. Never stack onto an authored calibration.
+        if let transition = clockTransition, let stop = reference.sourceEndTime,
+           reference.sourceTimeScale == nil, anchors.isEmpty,
+           transition > max(reference.sourceStartTime, availableRange.start), transition < availableRange.end,
+           stop > availableRange.end, stop - availableRange.end <= 10 {
+            let origin = reference.startOffset - reference.sourceStartTime
+            anchors = [
+                MediaSyncAnchor(sourceTime: transition + origin, offset: 0),
+                MediaSyncAnchor(sourceTime: stop + origin, offset: availableRange.end - stop)
+            ]
+            availableDuration = stop - availableRange.start
+        }
         let placement = MediaTimelinePlacement(reference: reference,
-            sourceAvailableStart: availableRange.start, sourceAvailableDuration: availableRange.duration,
+            sourceAvailableStart: availableRange.start, sourceAvailableDuration: availableDuration,
             timelineDuration: timelineDuration)
         return TimelineMediaPlan(timelineMap: timelineMap, auxiliary: placement, sourceID: sourceID,
-            syncAnchors: reference.syncAnchors, sourceAvailableRange: availableRange)
+            syncAnchors: anchors, sourceAvailableRange: availableRange)
     }
 }

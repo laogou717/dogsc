@@ -62,6 +62,7 @@ final class CameraRecorder: NSObject,
     private var sampleWriterOutputURL: URL?
     private var sampleWriterFirstHostTime: TimeInterval?
     private var sampleWriterLastRawHostTime: TimeInterval?
+    private var companionClock = CameraCaptureClock()
     private var sampleWriterResumeUsesSharedClock = false
     private var sampleWriterLastOutputTime: TimeInterval?
     private var sampleWriterFrameDuration: TimeInterval = 1.0 / 30.0
@@ -429,11 +430,16 @@ final class CameraRecorder: NSObject,
             layout: validated.layout,
             hostTime: hostTime
         )
+        // Continue observing through a deliberate pause. The writer applies
+        // the shared pause duration once, after conversion to the host clock.
+        let recordingTime = isCompanionCamera && activity.ownsRecordingOutput
+            ? companionClock.hostTime(sample: hostTime, received: CMClockGetTime(CMClockGetHostTimeClock()).seconds)
+            : hostTime
         appendSynchronizedCameraSampleLocked(
             sampleBuffer,
             imageBuffer: validated.imageBuffer,
             layout: validated.layout,
-            rawTime: hostTime
+            rawTime: recordingTime
         )
         // Wrap the frame for recording before giving preview consumers access
         // to the same camera buffer and its format attachments.
@@ -1098,6 +1104,7 @@ final class CameraRecorder: NSObject,
         sampleWriterOutputURL = nil
         sampleWriterFirstHostTime = nil
         sampleWriterLastRawHostTime = nil
+        companionClock = CameraCaptureClock()
         sampleWriterLastOutputTime = nil
         sampleWriterFrameDuration = 1.0 / 30.0
         sampleWriterAccumulatedPause = 0

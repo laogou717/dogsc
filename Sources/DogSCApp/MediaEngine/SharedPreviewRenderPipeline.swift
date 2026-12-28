@@ -71,7 +71,8 @@ extension SharedPreviewEngine {
         let rendered: CIImage
         let renderSize: CompositionSize
         if let picture = job.preparedPicture {
-            rendered = CIImage(cvPixelBuffer: picture.buffer)
+            let base = CIImage(cvPixelBuffer: picture.buffer)
+            rendered = SharedFrameRenderer.applyingSubtitle(job.monitorSubtitle, to: base, canvasRect: base.extent)
             renderSize = CompositionSize(width: rendered.extent.width, height: rendered.extent.height)
         } else if let image = SharedPreviewFramePipeline.render(plan: job.plan, resources: job.resources) {
             rendered = image

@@ -10,17 +10,19 @@ struct TimelineSelectionBand: Equatable {
 extension EditorTimelineView {
     /// Single pass over the selected families. Gaps in a disjoint selection
     /// stay visible, and the artwork follows the live draft during a trim.
-    func rulerSelection() -> [TimelineSelectionBand] {
+    func rulerSelection(for targets: Set<EditorSelection>? = nil) -> [TimelineSelectionBand] {
         // While a single edge or free clip is held, its live band is drawn
         // by the pointer surface without relaying every tick to the ruler.
-        if gestureOwnership.primaryEdgeID != nil || overlayUsesSurface || liftedEffectID != nil { return [] }
-        if let clip = selectedKeyboardClip {
+        if targets == nil, gestureOwnership.primaryEdgeID != nil || overlayUsesSurface || liftedEffectID != nil { return [] }
+        if targets == nil, let clip = selectedKeyboardClip {
             let range = gestureOwnership.keyboardTrim ?? clip.startTime...clip.endTime
             return [.init(start: range.lowerBound, end: range.upperBound, hue: .primary)]
         }
-        let selected = itemsForExtendingSelection
-        var primary = selectedPrimarySegmentIDs
-        if let id = selectedPrimarySegmentID { primary.insert(id) }
+        let selected = targets ?? itemsForExtendingSelection
+        var primary = targets == nil ? selectedPrimarySegmentIDs : []
+        if let targets {
+            for case .primarySegment(let id) in targets { primary.insert(id) }
+        } else if let id = selectedPrimarySegmentID { primary.insert(id) }
         var bands: [TimelineSelectionBand] = []
         if !primary.isEmpty {
             for clip in primaryDisplaySegments where primary.contains(clip.id) {

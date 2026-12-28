@@ -478,6 +478,7 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
     let onRemove: (EditorRecordingMarker) -> Void
     let onClearAll: () -> Void
     var onRename: ((EditorRecordingMarker, String) -> Void)? = nil
+    var addPreviewItems: ((NSMenu, EditorRecordingMarker) -> Void)? = nil
     let onPointer: (NSEvent, CGPoint, EditorRecordingMarker?) -> Void
 
     func makeNSView(context: Context) -> InputView { InputView() }
@@ -900,6 +901,7 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
             if endX > startX, ruler?.input?.onRename != nil {
                 menu.addItem(withTitle: appLocalized("重命名标记"), action: #selector(rename), keyEquivalent: "").target = self
             }
+            if endX > startX, let marker { ruler?.input?.addPreviewItems?(menu, marker) }
             menu.addItem(withTitle: appLocalized("删除录制标记"), action: #selector(remove), keyEquivalent: "").target = self
             menu.addItem(.separator())
             menu.addItem(withTitle: appLocalized("清除所有标记"), action: #selector(clearAllMarkers), keyEquivalent: "").target = self

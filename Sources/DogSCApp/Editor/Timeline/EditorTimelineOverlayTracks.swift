@@ -767,6 +767,7 @@ extension EditorTimelineView {
     @ViewBuilder
     func timelineContextMenu() -> some View {
         if groupSelectionCount > 1 {
+            previewMenu()
             Button(String(format: appLocalized("删除所选（%lld 项）"), Int64(groupSelectionCount)), role: .destructive) {
                 removeGroupSelection()
             }

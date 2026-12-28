@@ -186,8 +186,10 @@ private struct ExportPreferenceProgress: View {
         let lookup = query
         let coverage = lookup == nil ? preparation.displayedCoverage : (preview?.query == lookup ? preview?.result : nil)
         let status = description(for: lookup)
+        let storagePaused = enabled && !draft.changed && !preparation.defersBeauty &&
+            coverage?.movieReady != true && (preparation.waitingForSpace || preparation.limitReached)
         VStack(alignment: .leading, spacing: 10) {
-            ExportPreferenceFilmstrip(media: media, playback: playback, coverage: enabled ? coverage : nil,
+            ExportPreferenceFilmstrip(media: media, playback: playback, store: store, coverage: enabled ? coverage : nil,
                                       rendering: enabled && lookup == nil ? preparation.renderingRange : nil)
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -197,12 +199,26 @@ private struct ExportPreferenceProgress: View {
                         .font(.appUI(size: 11.5)).monospacedDigit()
                         .foregroundStyle(EditorTheme.secondaryText)
                         .lineLimit(1).minimumScaleFactor(0.85)
+                        .frame(height: 16, alignment: .leading)
                         .contentTransition(.identity)
+                        .help(status)
                         .accessibilityIdentifier("editor.export.preferences.status")
                 }
                 Spacer(minLength: 0)
-                Text(appLocalized("所有项目共用"))
-                    .font(.appUI(size: 11)).foregroundStyle(EditorTheme.tertiaryText)
+                if storagePaused {
+                    Button {
+                        AppSettingsWindowController.shared.show(section: .editor, relativeTo: NSApp.mainWindow)
+                    } label: {
+                        Text(appLocalized("缓存设置")).font(.appUI(size: 11.5, weight: .medium))
+                            .foregroundStyle(EditorTheme.accent)
+                            .frame(minHeight: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("editor.export.preferences.cacheSettings")
+                } else {
+                    Text(appLocalized("所有项目共用"))
+                        .font(.appUI(size: 11)).foregroundStyle(EditorTheme.tertiaryText)
+                }
                 EditorToggle(isOn: $enabled)
                     .accessibilityLabel(appLocalized("后台预渲染"))
                     .accessibilityIdentifier("editor.export.prepareWhenIdle")
@@ -229,17 +245,23 @@ private struct ExportPreferenceProgress: View {
 private struct ExportPreferenceFilmstrip: View {
     let media: EditorMediaSession
     let playback: EditorPlaybackController
+    let store: EditorStore
     let coverage: PreparedVideoCoverage?
     let rendering: Range<Int>?
     @State private var frames: [Int: CGImage] = [:]
     private static let tiles = 6
-    private struct Sampling: Equatable {
+    private struct Content: Equatable {
         let media: EditorMediaSessionLifecycle
+        let revision: UInt64
+    }
+    private struct Sampling: Equatable {
+        let content: Content
         let busy: Bool
     }
 
     var body: some View {
-        let sample = Sampling(media: media.lifecycle, busy: playback.isPlaying || playback.scrubIsActive)
+        let content = Content(media: media.lifecycle, revision: store.exportRevision)
+        let sample = Sampling(content: content, busy: playback.isPlaying || playback.scrubIsActive)
         HStack(spacing: 0) {
             ForEach(0..<Self.tiles, id: \.self) { slot in
                 Rectangle().fill(EditorTheme.chrome(slot.isMultiple(of: 2) ? 0.09 : 0.12))
@@ -292,23 +314,24 @@ private struct ExportPreferenceFilmstrip: View {
         .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
             .strokeBorder(EditorTheme.hairline, lineWidth: 0.5))
         .accessibilityHidden(true)
-        .onChange(of: sample.media, initial: true) { _, _ in
+        .onChange(of: content, initial: true) { _, _ in
             frames = [:]
-            guard case .ready = sample.media, let prepared = media.prepared else { return }
+            guard case .ready = content.media, let prepared = media.prepared else { return }
             let step = prepared.outputDuration / Double(Self.tiles)
             for slot in 0..<Self.tiles {
                 let time = (Double(slot) + 0.5) * step
-                frames[slot] = media.cachedFilmstripImage(atOutputTime: time, tolerance: step * 0.4)
+                frames[slot] = media.cachedFilmstripImage(atOutputTime: time, tolerance: step * 0.4,
+                                                         timeline: store.project.timeline)
             }
         }
         .task(id: sample, priority: .utility) {
-            guard !sample.busy, case .ready = sample.media, let prepared = media.prepared else { return }
+            guard !sample.busy, case .ready = content.media, let prepared = media.prepared else { return }
             do { try await Task.sleep(for: .milliseconds(190)) } catch { return }
             let step = prepared.outputDuration / Double(Self.tiles)
             for slot in 0..<Self.tiles where frames[slot] == nil {
                 guard !Task.isCancelled, !playback.isPlaying, !playback.scrubIsActive else { return }
                 let time = (Double(slot) + 0.5) * step
-                let image = await media.overviewThumbnail(atOutputTime: time)
+                let image = await media.overviewThumbnail(atOutputTime: time, timeline: store.project.timeline)
                 guard !Task.isCancelled else { return }
                 withAnimation(SpringMotion.fade) { frames[slot] = image }
             }

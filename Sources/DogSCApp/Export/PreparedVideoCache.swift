@@ -236,6 +236,47 @@ struct PreparedVideoBudget: Sendable {
         let estimated = UInt64(ceil(Double(paddedMovie) * Double(frames) / Double(total)))
         return 2 * estimated
     }
+
+    /// During delivery the reserve becomes working space. Charge already
+    /// encoded sections at their actual size, not the target bitrate again.
+    func deliveryWorkspace(ready: [Int: PreparedVideoFile], missing: Int, total: Int) -> UInt64 {
+        let extra = UInt64(ceil(Double(videoBytes) * Double(missing) / Double(total)))
+        let kept = ready.values.reduce(UInt64(0)) { sum, file in
+            let bytes = file.version.fileSize ?? 0
+            let share = file.embedded ? bytes * UInt64(file.span.frameCount) / UInt64(total) : bytes
+            return sum + share
+        }
+        let movie = kept + extra + (movieBytes - videoBytes)
+        // Fast-start is optional. The one output file and all unfinished
+        // sections must fit together with the mix before starting.
+        return extra + movie + movie / 5 + pcmBytes
+    }
+}
+
+/// The page file versions literal data URLs and fragment links. Script-built
+/// URLs need a second check in WebKit, not a guess based on a variable name.
+enum MotionPageResources {
+    case embedded, verify, external
+
+    static func classify(_ html: String) -> Self {
+        func contains(_ pattern: String) -> Bool {
+            // Keep matches in UTF-16. Bridging every search back to a Swift
+            // String range is expensive on large inline image/font tables.
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return true }
+            return regex.firstMatch(in: html, range: NSRange(location: 0, length: html.utf16.count)) != nil
+        }
+        if contains(#"\bfetch\s*\(|@import|XMLHttpRequest|WebSocket|\bsrcset\s*="#) { return .external }
+        // Keep the whitespace and optional quote INSIDE the lookahead. An
+        // optional quote before it can backtrack and match even src="data:…".
+        let reference = #"(?:\b(?:src|href)\s*=(?![=>])|\burl\()"#
+        let unresolved = reference + #"(?!\s*["']?\s*(?:data:|#))"#
+        guard contains(unresolved) else { return .embedded }
+        // Don't open a known external resource in a background pass. An
+        // embedded asset table can still be assigned via image.src or url().
+        guard contains(#"data:(?:image|font)/"#),
+              !contains(unresolved + #"\s*["'][^'"+\s]"#) else { return .external }
+        return .verify
+    }
 }
 
 struct PreparedVideoPlan: Sendable {
@@ -244,6 +285,7 @@ struct PreparedVideoPlan: Sendable {
         let key: PreparedVideoKey?
         let hasMotionPage: Bool
         let recentlyChanged: Bool
+        var verifyMotionResources = false
     }
     let parts: [Part]
     let budget: PreparedVideoBudget
@@ -274,7 +316,12 @@ struct PreparedVideoPlan: Sendable {
         let project = request.project
         let plan = request.mediaPlan
         let settings = project.exportSettings
-        guard Self.canSplit(request),
+        // A manual preview may cover even a subsecond project. It never
+        // changes eligibility for splitting an automatic or final export.
+        let shortPreview = exactSpans != nil && request.outputRange == nil && request.outputKind == .video
+            && plan.outputDuration > 0 && plan.outputDuration < 1
+            && !Self.requiresContinuousBeauty(project: project, camera: plan.camera)
+        guard Self.canSplit(request) || shortPreview,
               let spans = exactSpans ?? (try? PreparedVideoSpan.split(duration: plan.outputDuration, rate: settings.frameRate))
         else { return nil }
         budget = PreparedVideoBudget(request: request, dimensions: dimensions)
@@ -296,6 +343,7 @@ struct PreparedVideoPlan: Sendable {
         base.audio = AudioStyle()
         base.recordingMarkers = []
         base.timeline.sourceSequence = .fullRecording
+        base.timeline.shotCreationLens = nil
         base.timeline.primarySegmentAudioOverrides = [:]
         base.timeline.audioClips = []
         base.timeline.mediaAssets = []
@@ -306,20 +354,15 @@ struct PreparedVideoPlan: Sendable {
         let screenMotion = ScreenMotionTrack(timeline.screenMotionClips)
         let cameraMotion = CameraMotionTrack(timeline.cameraMotionClips)
         var files: [String: EditorMediaFileVersion] = [:]
-        var dynamicPages = Set<String>()
+        var pages: [String: MotionPageResources] = [:]
         func file(_ path: String) -> EditorMediaFileVersion {
             if let stored = files[path] { return stored }
             let url = ProjectFiles.url(path)
             let value = EditorMediaFileVersion(url: url)
             files[path] = value
             if HTMLMotion.isHTMLMotion(path) {
-                // A standalone page is versioned by its own file and the
-                // editor's image overrides. External page resources are not
-                // frozen with this request. Render those parts at publication.
-                if let html = try? String(contentsOf: url, encoding: .utf8),
-                   html.range(of: #"(?i)(?:\b(?:src|href)\s*=\s*["']?(?!data:|#)|\burl\(\s*["']?(?!data:|#)|\bfetch\s*\(|@import|XMLHttpRequest|WebSocket)"#,
-                              options: .regularExpression) == nil { return value }
-                dynamicPages.insert(path)
+                pages[path] = (try? String(contentsOf: url, encoding: .utf8))
+                    .map(MotionPageResources.classify) ?? .external
             }
             return value
         }
@@ -362,9 +405,11 @@ struct PreparedVideoPlan: Sendable {
             var scoped = base
             var versions = common
             var reusable = true
+            var verifyMotionResources = false
             func include(_ path: String) {
                 versions.insert(file(path))
-                if dynamicPages.contains(path) { reusable = false }
+                if pages[path] == .external { reusable = false }
+                if pages[path] == .verify { verifyMotionResources = true }
             }
             let firstCueTime = SubtitleCue.lookupTime(at: range.start)
             let lastCueTime = SubtitleCue.lookupTime(at: Double(span.firstFrame + span.frameCount - 1) / Double(fps))
@@ -515,7 +560,7 @@ struct PreparedVideoPlan: Sendable {
             let busy = cuts.count >= 7 || scoped.timeline.animationClips.count >= 2
             return (Part(span: span, key: reusable ? key : nil,
                          hasMotionPage: hasPage || !scoped.timeline.animationClips.isEmpty,
-                         recentlyChanged: !hit && changed), busy)
+                         recentlyChanged: !hit && changed, verifyMotionResources: verifyMotionResources), busy)
         }
 
         func hit(_ part: Part) -> Bool {
@@ -627,8 +672,10 @@ struct PreparedVideoCoverage: Equatable, Sendable {
 /// One editor's snapshot. The persistent limit and eviction order are shared
 /// across all projects. A transient cache is also used by headless exports.
 actor PreparedVideoCache {
+    nonisolated let motionFrames = PreparedMotionCache()
     private let vault: PreparedVideoVault?
     private let package: URL?
+    let savesResults: Bool
     private let byteLimit: UInt64
     private var directory: PreparedVideoDirectory?
     private var owner: PreparedVideoOwner?
@@ -636,17 +683,21 @@ actor PreparedVideoCache {
     private var budget: PreparedVideoBudget?
     private var exportReserve: UInt64 { budget?.exportReserve ?? 0 }
     private var writeRequirement: UInt64?
+    private var writeFloor: UInt64 = 0
     private(set) var spaceNeeded: UInt64?
+    private(set) var limitReached = false
     private var wanted = Set<String>()
     private var matched: [String: PreparedVideoSpan] = [:]
     private var finishedMovie: PreparedVideoSpan?
     private var interruptedSection: Range<TimeInterval>?
     private var transient: [String: (PreparedVideoKey, PreparedVideoFile)] = [:]
 
-    init(byteLimit: UInt64 = 4_000_000_000, vault: PreparedVideoVault? = nil, package: URL? = nil) {
+    init(byteLimit: UInt64 = 4_000_000_000, vault: PreparedVideoVault? = nil, package: URL? = nil,
+         savesResults: Bool = true) {
         self.byteLimit = byteLimit
         self.vault = vault
         self.package = package?.standardizedFileURL
+        self.savesResults = savesResults
     }
 
     func workspace() throws -> PreparedVideoDirectory {
@@ -670,6 +721,7 @@ actor PreparedVideoCache {
         matched.removeAll()
         wanted.removeAll()
         spaceNeeded = nil
+        limitReached = false
         writeRequirement = nil
         budget = nil
         guard PreparedVideoPlan.canSplit(request) else { return nil }
@@ -681,7 +733,8 @@ actor PreparedVideoCache {
             let current = ProjectFiles.package
             guard package == nil || package == current, let currentOwner = PreparedVideoOwner(current),
                   owner == nil || owner == currentOwner else { return nil }
-            let inventory = try vault.inventory(for: currentOwner)
+            let inventory = try savesResults ? vault.inventory(for: currentOwner) : vault.previewInventory(for: currentOwner)
+            if !savesResults, inventory.pieces.isEmpty, inventory.movieID == nil, inventory.previousID == nil { return nil }
             origin = inventory.fingerprintOrigin
             history = inventory.history
             sections = inventory.sections
@@ -712,16 +765,21 @@ actor PreparedVideoCache {
     // Check before creating any scratch file and again before retaining it.
     // The second check sees the file already on disk: publishing a hard link
     // doesn't require a second copy. Never evict another file for that check.
-    func canPrepare(workspace: UInt64 = 0) throws -> Bool {
+    func canPrepare(workspace: UInt64 = 0, finalizingMovie: Bool = false) throws -> Bool {
         try Task.checkCancellation()
-        let required = exportReserve + workspace
+        guard savesResults else { return false }
+        // Picture work must leave room for export. During final assembly
+        // that same reserved MP4 + PCM space is actually being used.
+        let floor = finalizingMovie ? UInt64(PreparedVideoDirectory.reservedBytes) : exportReserve
+        let required = floor + workspace
         let enough: Bool
         if workspace > 0, let vault, let generation {
-            enough = try vault.makeSpace(for: required, protecting: wanted, generation: generation)
+            enough = try vault.makeSpace(for: required, protecting: wanted, generation: generation, owner: owner)
         } else {
             enough = (freeBytes() ?? 0) >= required
         }
-        if !enough { spaceNeeded = max(required, writeRequirement ?? 0) }
+        spaceNeeded = enough ? nil : max(required, writeRequirement ?? 0)
+        writeFloor = floor
         writeRequirement = enough && workspace > 0 ? required : nil
         return enough
     }
@@ -733,14 +791,17 @@ actor PreparedVideoCache {
     // A long mix or MP4 rewrite can overlap a large download. Only test
     // the floor here: the in-flight file is already consuming its workspace.
     func shouldStopWriting() -> Bool {
-        guard !Task.isCancelled, let writeRequirement, !hasFreeSpace(exportReserve) else { return false }
+        guard !Task.isCancelled, let writeRequirement, !hasFreeSpace(writeFloor) else { return false }
         spaceNeeded = writeRequirement
         return true
     }
 
-    func reclaimForExport() {
-        guard let vault, let generation else { return }
-        _ = try? vault.makeSpace(for: exportReserve, protecting: wanted, generation: generation, forExport: true)
+    func canAssemble(workspace: UInt64) -> Bool {
+        // The idle renderer's additional 8 GiB safety margin is not a
+        // requirement for a user-initiated export.
+        if hasFreeSpace(workspace) { return true }
+        guard savesResults, let vault, let generation else { return false }
+        return (try? vault.makeSpace(for: workspace, protecting: wanted, generation: generation, owner: owner)) == true
     }
 
     /// This is intentionally separate from plan/matches. Those operations
@@ -808,7 +869,7 @@ actor PreparedVideoCache {
         return result
     }
 
-    var frameCount: Int { matched.values.reduce(0) { $0 + $1.frameCount } }
+    var frameCount: Int { finishedMovie?.frameCount ?? matched.values.reduce(0) { $0 + $1.frameCount } }
 
     func coverage(total: Int) -> PreparedVideoCoverage {
         if let finishedMovie, finishedMovie.frameCount == total {
@@ -832,14 +893,16 @@ actor PreparedVideoCache {
     }
 
     func canStoreMovie(bytes: UInt64) throws -> Bool {
-        guard let vault, let generation else { return false }
-        return try vault.hasRoomForMovie(bytes: bytes, generation: generation)
+        guard savesResults, let vault, let generation else { return false }
+        let fits = try vault.hasRoomForMovie(bytes: bytes, generation: generation, owner: owner)
+        if !fits { limitReached = true }
+        return fits
     }
 
     func storeMovie(_ movie: PreparedVideoFile, index: PreparedMovieIndex) throws -> Bool {
         try Task.checkCancellation()
         guard let vault, let generation, let budget, owner == index.key.owner, index.key.isCurrent,
-              try canPrepare() else { return false }
+              try canPrepare(finalizingMovie: true) else { return false }
         let stored = try vault.storeMovie(movie, index: index, generation: generation,
                                           compactAfter: budget.compactionThreshold)
         finishedMovie = stored ? movie.span : nil
@@ -876,13 +939,19 @@ actor PreparedVideoCache {
         return true
     }
 
-    func store(_ file: PreparedVideoFile, for key: PreparedVideoKey) throws -> Bool {
+    func store(_ file: PreparedVideoFile, for key: PreparedVideoKey, duringDelivery: Bool = false) throws -> Bool {
         try Task.checkCancellation()
         guard key.span == file.span, file.isIntact, key.isCurrent, let size = file.version.fileSize,
-              try canPrepare() else { return false }
+              try canPrepare(finalizingMovie: duringDelivery) else { return false }
         if let vault {
-            guard key.owner == owner, let generation, wanted.contains(key.id),
-                  try vault.store(file, for: key, generation: generation, protecting: wanted) else { return false }
+            guard key.owner == owner, let generation, wanted.contains(key.id) else { return false }
+            switch try vault.publish(file, for: key, generation: generation, protecting: wanted) {
+            case .stored: break
+            case .invalidated: return false
+            case .atLimit:
+                limitReached = true
+                return false
+            }
         } else {
             guard size <= byteLimit else { return false }
             transient.removeValue(forKey: key.id)
@@ -900,7 +969,14 @@ actor PreparedVideoCache {
         return true
     }
 
-    func clear() {
+    func discardFailedAssembly() async {
+        // An ephemeral job has no persistent index to validate on reopen.
+        // For a vault keep committed files, let the next plan revalidate
+        // their versions and let a successful direct movie supersede them.
+        if vault == nil { await clear() }
+    }
+
+    func clear() async {
         if let owner { try? vault?.remove(owner) }
         interruptedSection = nil
         finishedMovie = nil
@@ -910,7 +986,9 @@ actor PreparedVideoCache {
         budget = nil
         writeRequirement = nil
         spaceNeeded = nil
+        limitReached = false
         generation = nil
         directory = nil
+        await motionFrames.removeAll()
     }
 }

@@ -121,6 +121,13 @@ final class PreviewFrameLoad: Sendable {
             return true
         }
 
+        // A manual job already owns its workers. Keep their current budget
+        // only while playback is presenting predecoded frames on time.
+        func monitorIsSmooth(at now: Double) -> Bool {
+            guard !yielded, now >= cooldown, let previous, let completed else { return false }
+            return now - previous < 0.045 && now - completed < 0.045 && renderCost < 0.011
+        }
+
         func allowance(at now: Double) -> Int {
             guard !yielded, let previous, let completed, let smoothSince,
                   now - previous < 0.040, now - completed < 0.040,
@@ -131,6 +138,7 @@ final class PreviewFrameLoad: Sendable {
 
     private let sample = OSAllocatedUnfairLock(initialState: Sample())
     var yielded: Bool { sample.withLock { $0.yielded } }
+    func monitorIsSmooth(at now: Double) -> Bool { sample.withLock { $0.monitorIsSmooth(at: now) } }
     var sharedFrames: Int { sample.withLock { $0.sharedFrames } }
     func setDisplayRate(_ hertz: Int) { sample.withLock { $0.setDisplayRate(hertz) } }
     func resetWindow() { sample.withLock { $0.resetWindow() } }

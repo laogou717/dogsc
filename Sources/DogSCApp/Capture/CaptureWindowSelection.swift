@@ -32,15 +32,14 @@ struct CaptureWindowInfo: Identifiable, Equatable, Sendable {
         ]
         return content.windows
             .filter { window in
-                let bundleIdentifier = window.owningApplication?.bundleIdentifier
-                guard window.windowID != 0,
+                guard let owner = window.owningApplication, window.windowID != 0,
                       window.frame.width >= 160,
                       window.frame.height >= 100,
-                      window.owningApplication?.processID != getpid()
-                        || CaptureEditorWindows.shared.includes(window.windowID),
-                      !ignoredSystemApplications.contains(bundleIdentifier ?? "")
+                      !ignoredSystemApplications.contains(owner.bundleIdentifier)
                 else { return false }
-                return window.owningApplication != nil
+                return CaptureWindowSelectionPolicy.permitsCapture(
+                    id: window.windowID, ownerPID: owner.processID, bundleIdentifier: owner.bundleIdentifier
+                )
             }
             .map { window in
                 CaptureWindowInfo(
@@ -497,9 +496,11 @@ final class CaptureWindowSelector {
                 ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == windowID
               }),
               (description[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
-              let ownerPID = (description[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-              ownerPID != getpid() || CaptureEditorWindows.shared.includes(windowID) else { return nil }
+              let ownerPID = (description[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value else { return nil }
         let application = NSRunningApplication(processIdentifier: ownerPID)
+        guard CaptureWindowSelectionPolicy.permitsCapture(
+            id: windowID, ownerPID: ownerPID, bundleIdentifier: application?.bundleIdentifier
+        ) else { return nil }
         let frame = geometry.frame
         return CaptureWindowInfo(
             id: windowID,

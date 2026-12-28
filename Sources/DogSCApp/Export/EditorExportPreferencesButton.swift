@@ -89,7 +89,8 @@ private struct ExportPreferenceIndicator: View {
         let ready = enabled && preparation.coverage?.movieReady == true
         // Keep the width stable while background frames arrive. Render the
         // fraction separately so the rest of the toolbar never relays out.
-        let paused = enabled && !ready && (preparation.waitingForResources || preparation.waitingForSpace)
+        let paused = enabled && !ready && preparation.fraction < 1 &&
+            (preparation.waitingForResources || preparation.waitingForSpace || preparation.limitReached)
         return HStack(spacing: 6) {
             ZStack {
                 EditorProgressRing(fraction: fraction)
@@ -122,20 +123,33 @@ extension PreparedVideoCoverage {
     var displayPercentage: String {
         count > 0 && percent == 0 ? appLocalized("不到 1%") : "\(percent)%"
     }
+    // In-flight frames are visible in the ring and strip, but do not
+    // represent a saved section. Reserve 100% for closed, reusable files.
+    func livePercent(rendering: Int) -> Int {
+        guard total > 0, count < total else { return percent }
+        return min(99, 100 * (count + rendering) / total)
+    }
 }
 
 extension EditorExportPreparation {
     func summary(enabled: Bool) -> String {
         if exporting { return appLocalized("正在导出") }
-        if !enabled || defersBeauty || unavailable { return appLocalized("导出偏好") }
-        if waitingForSpace { return appLocalized("空间不足") }
+        if !enabled || defersBeauty { return appLocalized("导出偏好") }
         if coverage?.movieReady == true { return appLocalized("成片就绪") }
+        if waitingForSpace || limitReached {
+            if coverage?.percent == 100 { return appLocalized("画面就绪") }
+            return appLocalized(limitReached ? "缓存达上限" : "磁盘空间不足")
+        }
+        if unavailable { return appLocalized("导出偏好") }
         if coverage == nil, displayedCoverage != nil { return appLocalized("检查缓存") }
         if coverage?.percent == 100 {
             return appLocalized(running && pause == nil && !preparingDuringPlayback ? "合成中" : "画面就绪")
         }
         if let coverage, coverage.total > 0, coverage.count + renderingFrames > 0 {
-            let percent = min(99, 100 * (coverage.count + renderingFrames) / coverage.total)
+            if finishedPartially && !running {
+                return String(format: appLocalized("已准备 %@"), coverage.displayPercentage)
+            }
+            let percent = coverage.livePercent(rendering: renderingFrames)
             return percent > 0 ? String(format: appLocalized("准备 %d%%"), percent) : appLocalized("准备 <1%")
         }
         // Merely reopening a project looks for reusable sections, but never
@@ -151,13 +165,14 @@ extension EditorExportPreparation {
         if coverage == nil, let displayedCoverage {
             return appLocalized("正在检查缓存…") + " · " + displayedCoverage.displayPercentage
         }
-        if waitingForSpace {
-            let state = appLocalized("空间不足，已暂停预渲染")
+        if coverage?.movieReady == true { return appLocalized("成片已就绪") }
+        if waitingForSpace || limitReached {
+            if coverage?.percent == 100 { return appLocalized("画面已就绪，导出时合成音视频") }
+            let state = appLocalized(limitReached ? "已达缓存上限，可调高" : "磁盘空间不足，已暂停")
             guard let coverage, fraction > 0 else { return state }
             return state + " · " + coverage.displayPercentage
         }
         if unavailable { return appLocalized("本次按常规导出") }
-        if coverage?.movieReady == true { return appLocalized("成片已就绪") }
         if coverage?.percent == 100 {
             return running && pause == nil && !preparingDuringPlayback
                 ? appLocalized("正在准备成片") : appLocalized("已准备 100% 的画面")
@@ -166,7 +181,13 @@ extension EditorExportPreparation {
             return String(format: appLocalized("渲染中 · %d / %d 帧"),
                           min(coverage.total, coverage.count + renderingFrames), coverage.total)
         }
-        let progress = coverage.map { String(format: appLocalized("已准备 %@"), $0.displayPercentage) }
+        let progress = coverage.map { value in
+            if renderingFrames > 0 {
+                let percent = value.livePercent(rendering: renderingFrames)
+                return percent > 0 ? String(format: appLocalized("准备 %d%%"), percent) : appLocalized("准备 <1%")
+            }
+            return String(format: appLocalized("已准备 %@"), value.displayPercentage)
+        }
         let state: String
         switch pause {
         case .recording: state = appLocalized("录制结束后继续")
@@ -178,10 +199,12 @@ extension EditorExportPreparation {
         case .preview: state = appLocalized("预览优先")
         case .interaction: state = appLocalized("等待空闲")
         case nil:
-            if finishedPartially { return progress ?? appLocalized("本次按常规导出") }
+            if finishedPartially && !running, let coverage {
+                return String(format: appLocalized("已准备 %@，其余画面将在导出时渲染"), coverage.displayPercentage)
+            }
             state = appLocalized(running ? "正在准备画面" : "等待空闲")
         }
-        guard let progress, fraction > 0 else { return state }
+        guard let progress, displayedFraction > 0 else { return state }
         return state + " · " + progress
     }
 }

@@ -2,6 +2,29 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
+/// Take one measurement in window coordinates. The inspector may change
+/// height, scroll or finish loading a thumbnail between mouse events.
+struct ZoomFocusDrag {
+    private let bounds: CGRect
+    private let grabOffset: CGSize
+
+    init(bounds: CGRect, start: CGPoint, focus: NormalizedPoint) {
+        self.bounds = bounds
+        let dx = start.x - (bounds.minX + focus.x * bounds.width)
+        let dy = start.y - (bounds.minY + focus.y * bounds.height)
+        // Grabbing the edge of the 22 pt puck should not recenter it.
+        // Pressing anywhere else on the thumbnail still aims directly there.
+        grabOffset = hypot(dx, dy) <= 11 ? CGSize(width: dx, height: dy) : .zero
+    }
+
+    func position(at point: CGPoint) -> NormalizedPoint {
+        NormalizedPoint(
+            x: (point.x - grabOffset.width - bounds.minX) / max(bounds.width, 1),
+            y: (point.y - grabOffset.height - bounds.minY) / max(bounds.height, 1)
+        ).constrained(to: 0)
+    }
+}
+
 struct ZoomFocusMap: View {
     let mediaSession: EditorMediaSession
     let outputTime: TimeInterval
@@ -19,6 +42,7 @@ struct ZoomFocusMap: View {
     var onReferenceFrame: ((NSImage?) -> Void)?
 
     @State private var thumbnail: NSImage?
+    @State private var mapDrag: ZoomFocusDrag?
     @State private var isEditingFocus = false
     @State private var isCoordinateEditing = false
     @State private var isMapHovered = false
@@ -177,12 +201,25 @@ struct ZoomFocusMap: View {
             }
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .gesture(
-                DragGesture(minimumDistance: 0)
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { value in
+                        if mapDrag == nil {
+                            let frame = geometry.frame(in: .global)
+                            mapDrag = ZoomFocusDrag(
+                                bounds: mapRect.offsetBy(dx: frame.minX, dy: frame.minY),
+                                start: value.startLocation, focus: displayedFocus
+                            )
+                        }
+                        guard let mapDrag else { return }
                         beginFocusEditingIfNeeded()
-                        focus = normalizedFocus(at: value.location, in: mapRect)
+                        focus = mapDrag.position(at: value.location)
                     }
-                    .onEnded { _ in endFocusEditing() }
+                    .onEnded { value in
+                        guard let mapDrag else { return }
+                        let final = mapDrag.position(at: value.location)
+                        if final != focus { focus = final }
+                        endFocusEditing()
+                    }
             )
             .allowsHitTesting(allowsEditing && !isCoordinateEditing)
             .onHover { hovering in
@@ -217,13 +254,6 @@ struct ZoomFocusMap: View {
         )
     }
 
-    private func normalizedFocus(at point: CGPoint, in rect: CGRect) -> NormalizedPoint {
-        NormalizedPoint(
-            x: min(max(Double((point.x - rect.minX) / max(rect.width, 1)), 0), 1),
-            y: min(max(Double((point.y - rect.minY) / max(rect.height, 1)), 0), 1)
-        )
-    }
-
     private func beginFocusEditingIfNeeded() {
         guard !isEditingFocus else { return }
         isEditingFocus = true
@@ -231,12 +261,14 @@ struct ZoomFocusMap: View {
     }
 
     private func endFocusEditing() {
+        mapDrag = nil
         guard isEditingFocus else { return }
         isEditingFocus = false
         onEditingChanged(false)
     }
 
     private func cancelFocusEditing() {
+        mapDrag = nil
         guard isEditingFocus else { return }
         isEditingFocus = false
         onEditingCancelled()

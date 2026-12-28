@@ -381,10 +381,9 @@ enum EditorExportRequestBuilder {
             guard let manifest = project.source(id)?.media else {
                 throw EditorExportRequestError.mediaManifestMismatch
             }
-            refreshedSources[id] = RecordingSourceMedia(manifest: manifest,
-                videoRange: source.videoRange, systemAudioRange: source.systemAudioRange,
-                cameraRange: source.cameraRange, microphoneRange: source.microphoneRange,
-                pointerEvents: source.pointerEvents)
+            var refreshed = source
+            refreshed.manifest = manifest
+            refreshedSources[id] = refreshed
         }
         var currentMediaPlan = try ProjectTimelineMediaPlan(
             sourceSequence: project.timeline.sourceSequence, sources: refreshedSources)

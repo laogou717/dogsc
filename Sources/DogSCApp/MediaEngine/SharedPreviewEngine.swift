@@ -53,6 +53,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             }
             activeRevision = configuration.revision; activeEpoch = configuration.epoch
             isPointerPreview = input.isPointerPreview
+            awaitingCameraFrame = input.awaitingCameraFrame
             pausedRetryAttempt = 0
             layer = input.layer; bounds = input.bounds; backingScale = input.backingScale
             assetRootURL = input.assetRootURL
@@ -269,6 +270,8 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private let cameraBeautyTracker = CameraBeautyTracker(runsDetectionAsynchronously: true)
     private var cameraFrameMediaGeneration: UInt64?
     private var cameraFrameDiscontinuityID: UInt64?
+    private var cameraContinuity = PreviewCameraFrameContinuityPolicy()
+    private var awaitingCameraFrame = false
     private var pausedScreenImage: CIImage?
     private var pausedScreenFrame: CIImage?
     private var pausedCameraImage: CIImage?
@@ -543,6 +546,68 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         guard !presentationIsSuspended else { return }
         if playbackSource != nil && currentDrawable == nil { return }
         guard let renderPlan, let semanticScene, let colorProfile else { return }
+        guard let previewLayer = layer,
+              previewLayer.device != nil else { return }
+        let destinationPixelSize = CanvasPreviewRasterPolicy.drawablePixelSize(rasterCanvasSize: semanticScene.canvasSize)
+        if previewLayer.isHidden || previewLayer.contentsScale != backingScale
+            || previewLayer.drawableSize != destinationPixelSize
+            || previewLayer.colorspace !== colorProfile.outputColorSpace {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            previewLayer.isHidden = false
+            previewLayer.contentsScale = backingScale
+            previewLayer.drawableSize = destinationPixelSize
+            previewLayer.colorspace = colorProfile.outputColorSpace
+            CATransaction.commit()
+        }
+        let currentScreenSlice = renderTick?.sourceFrame?.screenSlice
+        // An image's 1 fps movie is only a clock. Its first sample can arrive
+        // well after a fractional cut, so resolve the original before the
+        // slice ownership check, including on a paused seek.
+        let isMotionClock = semanticScene.insertedMotion != nil
+            && currentScreenSlice?.media?.motionPath == semanticScene.insertedMotion?.sourcePath
+            && renderTick?.sourceFrame?.usesPrimaryFrameForCamera != true
+        func submit(_ job: PreviewRenderJob) -> DrawableSubmission {
+            // A completion needs only the readiness flags. Don't retain every
+            // source image, layer and drawable through the entire GPU queue.
+            let event = PreviewFrameReadiness(epoch: job.presentationEpochID, revision: job.generation,
+                includesCamera: job.includesCamera, includesScreen: job.includesScreen)
+            let submitted = renderDrawable(for: job, renderCompletion: { [weak self] completed in
+                self?.didCompleteRender(event, completed: completed)
+            })
+            if case .submitted = submitted, isMotionClock, let slice = currentScreenSlice, motionExit?.sliceID != slice.id,
+               let source = playbackSource, let provider = playbackFrameProvider,
+               let context = queueContext, let device = previewLayer.device,
+               (0.5...2).contains(slice.outputEnd - semanticScene.time) {
+                motionExit?.task?.cancel()
+                let task = Self.prepareRecordingReturn(after: slice, source: source,
+                    provider: provider, job: job, context: context, device: device)
+                motionExit = (slice.id, task)
+            }
+            return submitted
+        }
+        // Cached video is already composited. Never block this path on a
+        // placeholder movie, WebKit snapshots, camera or overlay decoders.
+        if !usesPausedFrame, !isPointerPreview, !suppressScreenContent, !suppressCameraContent,
+           liveMotionDrag == nil, let drawable = currentDrawable, let tick = renderTick,
+           let picture = playbackSource?.timelinePreview?.picture(at: tick.outputTime) {
+            let buffer = picture.buffer
+            let job = PreviewRenderJob(generation: activeRevision, drawable: drawable,
+                presentationEpochID: activeEpoch, diagnostics: currentDiagnosticFrame?.enqueued(),
+                plan: renderPlan, effectPrewarmPlans: [],
+                resources: SharedFrameRenderResources(screen: CIImage(cvPixelBuffer: buffer)),
+                canvasSize: semanticScene.canvasSize, destinationPixelSize: destinationPixelSize,
+                colorProfile: colorProfile, colorContract: semanticScene.color, metalLayer: previewLayer,
+                isPausedFrame: false, includesCamera: true, includesScreen: true,
+                playbackLoad: playbackSource?.preparation?.load ?? playbackSource?.timelinePreview?.load,
+                preparedPicture: .init(buffer: buffer, time: tick.outputTime,
+                    cueID: semanticScene.subtitle?.cueID, color: semanticScene.color),
+                monitorSubtitle: picture.drawsSubtitle && semanticScene.layerOrder.contains(.subtitles)
+                    ? semanticScene.subtitle : nil)
+            lastSubmittedSignature = nil
+            _ = submit(job)
+            return
+        }
         // Cursor, camera and subtitles share the same GPU frame and clock.
         // Playback has no per-frame AppKit/Core Animation layer transaction.
         if let assetID = renderPlan.scene.cursor?.assetID,
@@ -559,13 +624,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             contentRevision &+= 1
         }
 
-        let currentScreenSlice = renderTick?.sourceFrame?.screenSlice
-        // An image's 1 fps movie is only a clock. Its first sample can arrive
-        // well after a fractional cut, so resolve the original before the
-        // slice ownership check, including on a paused seek.
-        let isMotionClock = semanticScene.insertedMotion != nil
-            && currentScreenSlice?.media?.motionPath == semanticScene.insertedMotion?.sourcePath
-            && renderTick?.sourceFrame?.usesPrimaryFrameForCamera != true
         let decoded: CIImage?
         if let image = semanticScene.insertedImage {
             decoded = ImageMediaFrameCache.shared.frame(at: assetURL(image.sourcePath), time: image.localTime)
@@ -578,7 +636,8 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
                 output: screenOutput,
                 itemTime: renderTick.itemTime,
                 preferredTransform: renderTick.sourceFrame?.screenTransform ?? .identity,
-                allowCachedFrame: screenFrame != nil && screenFrameSegmentID == currentScreenSlice?.segmentID,
+                allowCachedFrame: screenFrame != nil && screenFrameGeneration == renderTick.mediaGeneration
+                    && screenFrameSegmentID == currentScreenSlice?.segmentID,
                 validSlice: currentScreenSlice
             )
         } else {
@@ -603,7 +662,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
                output: cameraOutput,
                itemTime: renderTick.itemTime,
                preferredTransform: renderTick.sourceFrame?.cameraTransform ?? .identity,
-               allowCachedFrame: cameraFrame != nil && cameraFrameSourceID == renderTick.sourceFrame?.cameraSlice?.sourceID,
+               allowCachedFrame: hasUsableCameraFrame(for: renderTick),
                validSlice: renderTick.sourceFrame?.cameraSlice
            ) {
             cameraFrame = decoded
@@ -681,15 +740,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
                 cameraFrameMediaGeneration = renderTick.mediaGeneration
                 cameraFrameDiscontinuityID = renderTick.discontinuityID
             }
-            let cachedFrameBelongsToCurrentEpoch = cameraFrameSourceID == currentSourceID &&
-                PreviewCameraFrameContinuityPolicy.canUseCachedFrame(
-                    cachedMediaGeneration: cameraFrameMediaGeneration,
-                    cachedDiscontinuityID: cameraFrameDiscontinuityID,
-                    currentMediaGeneration: renderTick.mediaGeneration,
-                    currentDiscontinuityID: renderTick.discontinuityID,
-                    presentationIsPaused: !renderTick.isPlaying
-                )
-            let frame = cachedFrameBelongsToCurrentEpoch ? cameraFrame : nil
+            let frame = hasUsableCameraFrame(for: renderTick) ? cameraFrame : nil
             guard let frame, let cameraContentCrop = renderTick.sourceFrame?.cameraContentCrop else { return frame }
             return CameraLetterboxAnalysis.cropped(frame, to: cameraContentCrop)
         }()
@@ -699,32 +750,23 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             // the camera geometry. Its next configuration supplies the scene.
             return
         }
-        if !suppressCameraContent, renderTick?.cameraIsAvailable == true,
+        if !suppressCameraContent, let renderTick, renderTick.cameraIsAvailable,
            (semanticScene.camera?.opacity ?? 0) > 0, cameraResource == nil {
-            // A camera-only recording or a template's aperture needs its
-            // subject before presentation. An independent PIP retains the
-            // existing bounded stationary retry and live playback policy.
-            let needsCamera = cameraIsPrimaryPicture || semanticScene.animations.contains(where: \.hostsCamera)
-            if needsCamera || (playbackSource == nil && cameraOutput != nil && (isPointerPreview || pausedRetryAttempt < 5)) {
+            if cameraContinuity.shouldHoldMissingCamera(
+                epoch: .init(mediaGeneration: renderTick.mediaGeneration,
+                             discontinuityID: renderTick.discontinuityID, isPlaying: playbackSource != nil),
+                source: renderTick.sourceFrame?.cameraSlice?.sourceID,
+                required: cameraIsPrimaryPicture || semanticScene.animations.contains(where: \.hostsCamera),
+                awaitingDecode: awaitingCameraFrame, canRetry: isPointerPreview || pausedRetryAttempt < 5,
+                now: CACurrentMediaTime()
+            ) {
                 if playbackSource == nil {
                     retryStationaryFrame(revision: activeRevision, epoch: activeEpoch)
                 }
                 return
             }
-        }
-        guard let previewLayer = layer,
-              previewLayer.device != nil else { return }
-        let destinationPixelSize = CanvasPreviewRasterPolicy.drawablePixelSize(rasterCanvasSize: semanticScene.canvasSize)
-        if previewLayer.isHidden || previewLayer.contentsScale != backingScale
-            || previewLayer.drawableSize != destinationPixelSize
-            || previewLayer.colorspace !== colorProfile.outputColorSpace {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            previewLayer.isHidden = false
-            previewLayer.contentsScale = backingScale
-            previewLayer.drawableSize = destinationPixelSize
-            previewLayer.colorspace = colorProfile.outputColorSpace
-            CATransaction.commit()
+        } else {
+            cameraContinuity = .init()
         }
         // Start the asynchronous resources on the first seek update. A
         // stationary drawable is only needed when they can actually render.
@@ -811,27 +853,12 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             playbackLoad: pass?.load,
             preparedPicture: picture
         )
-        // A completion needs only the readiness flags. Don't retain every
-        // source image, layer and drawable through the entire GPU queue.
-        let event = PreviewFrameReadiness(epoch: job.presentationEpochID, revision: job.generation,
-            includesCamera: job.includesCamera, includesScreen: job.includesScreen)
-        let submitted = renderDrawable(for: job, renderCompletion: { [weak self] completed in
-            self?.didCompleteRender(event, completed: completed)
-        })
+        let submitted = submit(job)
         // A paused aspect change can receive two identical final layouts while
         // the first is encoding. Only a committed present may suppress the next
         // layout. Otherwise the last landscape drawable stays in portrait bounds.
         switch submitted {
         case .submitted:
-            if isMotionClock, let slice = currentScreenSlice, motionExit?.sliceID != slice.id,
-               let source = playbackSource, let provider = playbackFrameProvider,
-               let context = queueContext, let device = previewLayer.device,
-               (0.5...2).contains(slice.outputEnd - semanticScene.time) {
-                motionExit?.task?.cancel()
-                let task = Self.prepareRecordingReturn(after: slice, source: source,
-                    provider: provider, job: job, context: context, device: device)
-                motionExit = (slice.id, task)
-            }
             lastSubmittedSignature = signature
             lastSubmittedPrewarmPlans = effectPrewarmPlans
         case .superseded:
@@ -839,6 +866,18 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         case .retry:
             retryStationaryFrame(revision: job.generation, epoch: job.presentationEpochID)
         }
+    }
+
+    // The test for skipping an output read must match the test for presenting
+    // its cached pixel. Initial seek can already have consumed "new" status.
+    private func hasUsableCameraFrame(for tick: EditorPlaybackRenderTick) -> Bool {
+        cameraFrame != nil && cameraFrameSourceID == tick.sourceFrame?.cameraSlice?.sourceID &&
+            PreviewCameraFrameContinuityPolicy.canUseCachedFrame(
+                cachedMediaGeneration: cameraFrameMediaGeneration,
+                cachedDiscontinuityID: cameraFrameDiscontinuityID,
+                currentMediaGeneration: tick.mediaGeneration,
+                currentDiscontinuityID: tick.discontinuityID,
+                presentationIsPaused: !tick.isPlaying)
     }
 
     private func decodedFrame(
@@ -859,8 +898,7 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             forItemTime: itemTime,
             itemTimeForDisplay: &displayTime
         ) else { return nil }
-        if let validSlice, displayTime.isNumeric,
-           validSlice.sourceTime(atOutputTime: displayTime.seconds) == nil { return nil }
+        if let validSlice, displayTime.isNumeric, !validSlice.containsCompositionTime(displayTime) { return nil }
         return SharedPreviewFramePipeline.orientedFrame(
             CIImage(cvPixelBuffer: pixelBuffer),
             preferredTransform: preferredTransform

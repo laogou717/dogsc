@@ -26,14 +26,14 @@ struct AgentTimelineWork: Equatable, Sendable {
             case "canvas.review", "canvas.snapshot": self = .inspect
             case "audio.previewCuts": self = .preview
             case "timeline.cut": self = completed ? .join : .cutting
-            case "subtitles.set", "subtitles.fromWords": self = .captions
+            case "subtitles.set", "subtitles.fromWords": self = completed ? .captions : .checkingCaptions
             case "subtitles.alignToSpeech": self = completed ? .correction : .checkingCaptions
-            case "subtitles.updateText": self = .correction
+            case "subtitles.updateText": self = completed ? .correction : .checkingCaptions
             case "timeline.addAudio", "timeline.addVideo", "timeline.addSticker", "timeline.insertBlack",
                  "html.create", "sound.create", "zoom.add", "motion3d.add", "highlight.add": self = .placement
             case "timeline.inspect": self = .inspectClips
-            case "timeline.update", "html.update": self = .update
-            case "timeline.remove": self = .removal
+            case "timeline.update", "html.update": self = completed ? .update : .inspectClips
+            case "timeline.remove": self = completed ? .removal : .inspectClips
             default: return nil
             }
         }
@@ -47,6 +47,9 @@ struct AgentTimelineWork: Equatable, Sendable {
     var revision: UInt64 = 0
     /// One target per span in output order. Removed clips have no visible target.
     var targets: [EditorSelection] = []
+    // Number of original ranges processed, latest first. Zero and nil
+    // distinguish an active batch from an ordinary selection.
+    var processedCuts: Int?
 
     /// Committed positions use the new output clock. Keep the original
     /// ranges for chat history even when the main track has rippled.
@@ -88,8 +91,13 @@ struct AgentTimelineWork: Equatable, Sendable {
 @MainActor
 protocol AgentTimelineFeedback: AnyObject {
     var isHighlighting: Bool { get }
+    var showsLiveCuts: Bool { get }
     func receive(_ work: AgentTimelineWork)
     func clearFeedback()
+}
+
+extension AgentTimelineFeedback {
+    var showsLiveCuts: Bool { false }
 }
 
 /// Keep independent calls separate even when CLI tool requests overlap.
@@ -123,7 +131,8 @@ final class AgentTimelineActivity {
     private func remember(_ work: AgentTimelineWork) {
         guard work.phase == .succeeded else { return }
         if work.commit != nil { overview = nil; return }
-        guard work.method == "canvas.review" || work.method == "canvas.snapshot" || work.method == "timeline.inspect",
+        guard ["canvas.review", "canvas.snapshot", "timeline.inspect", "audio.analyzeEdits",
+               "audio.transcribe", "audio.previewCuts"].contains(work.method),
               !work.spans.isEmpty, work.duration > 0 else { return }
         var next = Overview(revision: work.revision, duration: work.duration)
         if let overview {
@@ -151,6 +160,9 @@ final class AgentTimelineActivity {
 
     private func publish(_ work: AgentTimelineWork) {
         onEvent?(work)
+        // A listener can cancel the turn synchronously. The cancellation
+        // must be the last thing the overlay sees for this call.
+        if work.isActive, !active.contains(where: { $0.call == work.call }) { return }
         feedback?.receive(work)
     }
 
@@ -168,9 +180,34 @@ final class AgentTimelineActivity {
         let duration = active[index].duration
         guard spans.allSatisfy({ $0.start.isFinite && $0.end.isFinite && $0.start >= 0 &&
             $0.start <= $0.end && $0.end <= duration + 0.001 }) else { return }
-        active[index].spans = spans.sorted { $0.start < $1.start }
+        let sorted = spans.sorted { $0.start < $1.start }
+        if active[index].phase == .resolved && active[index].spans == sorted { return }
+        active[index].spans = sorted
+        if active[index].method == "timeline.cut", sorted.count > 1, feedback?.showsLiveCuts == true {
+            active[index].processedCuts = 0
+        }
         active[index].phase = .resolved
         publish(active[index])
+    }
+
+    /// Consume cumulative worker receipts. Only the visible editor paces a
+    /// very fast batch. Slow calculations, hidden windows and reduced motion
+    /// don't wait for an animation. No receipt commits a partial timeline.
+    func streamCuts(_ receipts: AsyncStream<Int>, call: UUID, total: Int,
+                    progress: AgentTurnProgress?) async throws {
+        let start = ContinuousClock.now
+        let budget = min(0.56, 0.085 * Double(total))
+        for await completed in receipts {
+            try Task.checkCancellation()
+            guard let index = active.firstIndex(where: { $0.call == call }),
+                  active[index].spans.count == total else { return }
+            progress?.measured(call, completed: completed, total: total)
+            guard active[index].processedCuts != nil, feedback?.showsLiveCuts == true else { continue }
+            active[index].processedCuts = completed
+            publish(active[index])
+            let deadline = start.advanced(by: .seconds(budget * Double(completed) / Double(total)))
+            if deadline > .now { try await Task.sleep(until: deadline, clock: .continuous) }
+        }
     }
 
     func committed(revision: UInt64, call: UUID? = AgentOperationLog.callID) {
@@ -184,9 +221,10 @@ final class AgentTimelineActivity {
     /// their original revision, writes must have changed it. For a deletion
     /// use the previous clips, then move their times past any ripple.
     func locateClips(_ ids: Set<UUID>, in store: EditorStore, durations: [UUID: TimeInterval],
-                     removedFrom previous: ProjectTimeline? = nil, call: UUID? = AgentOperationLog.callID) {
+                     inspecting: Bool = false, removedFrom previous: ProjectTimeline? = nil,
+                     call: UUID? = AgentOperationLog.callID) {
         guard let call, !ids.isEmpty, let index = active.firstIndex(where: { $0.call == call }) else { return }
-        let reading = active[index].method == "timeline.inspect"
+        let reading = inspecting || active[index].method == "timeline.inspect"
         guard reading == (active[index].revision == store.timelineRevision) else { return }
         let result = store.project.timeline
         let t = previous ?? result

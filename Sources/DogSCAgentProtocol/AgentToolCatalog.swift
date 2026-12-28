@@ -340,13 +340,13 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "timeline_cut",
             method: "timeline.cut",
-            description: "Cut output-time ranges in one undoable edit; dependent tracks follow. Use ranges [{start,end}], or analysisId with wordRanges [{from,to,start?,end?}], pauseGroups [{id,keep}], and pauses [{id,keep}]. Word IDs are inclusive; defaults are recognizer endpoints, optional start/end are exact overrides. keep is total remaining pause seconds across both sides (omit keep for the default 2 frames TOTAL, minimum 0). Prefer pauseGroups over raw pauses so brief <=20 ms mouth/mouse clicks inside a silence are removed cleanly in one cut. Acoustic evidence is advisory, not permission. analysisId checks the audio snapshot; explicit ranges may be included with it. Optional revision from timeline_get binds any cut to that project state. Returns appliedRanges and, when matching speech analysis is cached, cutReview for every new join plus remainingPauses (>=0.25 s) in the new output clock." + pacingHelp,
+            description: "Cut output-time ranges in one undoable edit; dependent tracks follow. Use ranges [{start,end}], or analysisId with wordRanges [{from,to,start?,end?}], pauseGroups [{id,keep}], and pauses [{id,keep}]. Word IDs are inclusive; defaults are recognizer endpoints, optional start/end are exact overrides. keep is total remaining pause seconds across both sides (omit keep for the default 2 frames TOTAL, minimum 0). Prefer pauseGroups over raw pauses so brief <=20 ms mouth/mouse clicks inside a silence are removed cleanly in one cut. Acoustic evidence is advisory, not permission. analysisId checks the audio snapshot; explicit ranges may be included with it. Pass the revision from timeline_get. Changes unrelated to the cut may be retained. On conflict, read the timeline again and recheck affected edits before retrying. Returns appliedRanges and, when matching speech analysis is cached, cutReview for every new join plus remainingPauses (>=0.25 s) in the new output clock." + pacingHelp,
             properties: cutProperties
         ),
         AgentToolSpec(
             name: "audio_preview_cuts",
             method: "audio.previewCuts",
-            description: "Read-only transcript preview before timeline_cut. Supply the same analysisId and planned cut arguments. Check the remaining speech for false starts, duplicates, lost unique facts and words crossing a cut. Returns original word IDs, estimated duration, blockedCuts, remainingTakes (possible retakes still present), remainingFillers, fragmentJoins, looseJoins and longestRemainingPauses. Revise blockedCuts before submitting with analysisId. Tighten loose joins; preserve intentional demos. This estimate does not play or change the project." + pacingHelp,
+            description: "Read-only transcript preview before timeline_cut. Supply the same analysisId and planned cut arguments. Check the remaining speech for false starts, duplicates, lost unique facts and words crossing a cut. Returns original word IDs, estimated duration, blockedCuts, remainingTakes (possible retakes still present), remainingFillers, fragmentJoins, looseJoins and longestRemainingPauses. Revise blockedCuts before submitting with analysisId. Tighten loose joins; preserve intentional demos. This estimate does not play or change the project. An unrelated overlay edit keeps a valid speech preview usable." + pacingHelp,
             properties: cutProperties,
             required: ["analysisId"]
         ),
@@ -462,7 +462,7 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "audio_analyze_edits",
             method: "audio.analyzeEdits",
-            description: "For dialogue cuts read speechReview=true with includeWords=true. Follow nextStart across the scope (up to 90 s per page). Units, candidate retakes, fillers, isolated sounds, pauses >=0.25 s and long-pause screenReview are advisory. includeWords adds global wordRows and low-energy/existing edit edgeRows (see column names), joinReview and a programPauseSummary at 0. Compare source frames with canvas_review. includeVisualActivity=false skips visual sampling. Check uncertain edges in focused <=30 s windows with speechReview=false, includeWords=true, includeWaveform=true. Detailed mode returns word timings, acoustic bounds, waveform peaks, joins, repetitions and addressable pauseGroups spanning brief noise. from/to are output seconds (detail defaults to 180 s, max 300 s). Cached with audio_transcribe. Pass analysisId on subsequent pages to pin word IDs. Omit it for refresh. Always preview speech cuts." + speechInputHelp,
+            description: "For dialogue cuts read speechReview=true with includeWords=true. Follow nextStart across the scope (up to 90 s per page). Units, candidate retakes, fillers, isolated sounds, pauses >=0.25 s and long-pause screenReview are advisory. includeWords adds global wordRows and low-energy/existing edit edgeRows (see column names), joinReview and a programPauseSummary at 0. Compare source frames with canvas_review. includeVisualActivity=false skips visual sampling. Check uncertain edges in focused <=30 s windows with speechReview=false, includeWords=true, includeWaveform=true. Detailed mode returns word timings, acoustic bounds, waveform peaks, joins, repetitions and addressable pauseGroups spanning brief noise. from/to are output seconds (detail defaults to 180 s, max 300 s). Cached with audio_transcribe. Pass analysisId on subsequent pages to pin word IDs. Reuse a verified analysisId when resuming. The reused flag indicates reused page evidence. Omit it for refresh. Always preview speech cuts." + speechInputHelp,
             properties: [
                 "speechInput": speechInput,
                 "language": .string,
@@ -508,7 +508,7 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "audio_export",
             method: "audio.export",
-            description: "Write the edited program audio (M4A, aligned to output time) and return its path, for transcription.",
+            description: "Get the edited program audio (M4A, aligned to output time) for listening. Omit path to reuse the last matching file. Returns path, duration and reused. Use audio_analyze_edits directly for speech editing.",
             properties: ["path": .string]
         ),
     ]

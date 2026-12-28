@@ -271,6 +271,7 @@ final class AgentMarkdownCache: @unchecked Sendable {
 struct AgentMarkdownView: View {
     let text: String
     var isStreaming: Bool = false
+    var fileLinkBase: URL?
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
     @State private var foldedHeight: CGFloat = 0
@@ -322,29 +323,35 @@ struct AgentMarkdownView: View {
     }
 
     @ViewBuilder
+    private func inlineText(_ text: AttributedString, size: CGFloat = 14, spacing: CGFloat = 0,
+                            heading: Bool = false, quote: Bool = false) -> some View {
+        if let linked = AgentFileLinks.resolving(text, relativeTo: fileLinkBase) {
+            AgentLinkedText(text: linked, size: size, spacing: spacing, heading: heading, quote: quote)
+                .alignmentGuide(.firstTextBaseline) { _ in ceil(NSFont.systemFont(ofSize: size).ascender) }
+        } else {
+            Text(text)
+                .font(.appUI(size: size, weight: heading ? .semibold : .regular))
+                .lineSpacing(spacing)
+                .foregroundStyle(quote ? EditorTheme.secondaryText : EditorTheme.primaryText)
+        }
+    }
+
+    @ViewBuilder
     private func blockStack(_ blocks: [AgentMarkdownBlock]) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case let .heading(level, attributed):
-                    Text(attributed)
-                        .font(.appUI(size: level == 1 ? 16 : level == 2 ? 15 : 14, weight: .semibold))
-                        .foregroundStyle(EditorTheme.primaryText)
+                    inlineText(attributed, size: level == 1 ? 16 : level == 2 ? 15 : 14, heading: true)
                         .padding(.top, level <= 2 ? 4 : 2)
                 case let .paragraph(attributed):
-                    Text(attributed)
-                        .font(.appUI(size: 14))
-                        .lineSpacing(4)
-                        .foregroundStyle(EditorTheme.primaryText)
+                    inlineText(attributed, spacing: 4)
                 case let .bulletItem(attributed):
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text("•")
                             .font(.appUI(size: 14, weight: .semibold))
                             .foregroundStyle(EditorTheme.secondaryText)
-                        Text(attributed)
-                            .font(.appUI(size: 14))
-                            .lineSpacing(3)
-                            .foregroundStyle(EditorTheme.primaryText)
+                        inlineText(attributed, spacing: 3)
                     }
                     .padding(.leading, 4)
                 case let .orderedItem(number, attributed):
@@ -352,10 +359,7 @@ struct AgentMarkdownView: View {
                         Text("\(number).")
                             .font(.appUI(size: 13, weight: .medium).monospacedDigit())
                             .foregroundStyle(EditorTheme.secondaryText)
-                        Text(attributed)
-                            .font(.appUI(size: 14))
-                            .lineSpacing(3)
-                            .foregroundStyle(EditorTheme.primaryText)
+                        inlineText(attributed, spacing: 3)
                     }
                     .padding(.leading, 4)
                 case let .quote(attributed):
@@ -363,10 +367,7 @@ struct AgentMarkdownView: View {
                         RoundedRectangle(cornerRadius: 1)
                             .fill(EditorTheme.accent.opacity(0.55))
                             .frame(width: 2.5)
-                        Text(attributed)
-                            .font(.appUI(size: 13.5))
-                            .lineSpacing(3)
-                            .foregroundStyle(EditorTheme.secondaryText)
+                        inlineText(attributed, size: 13.5, spacing: 3, quote: true)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 case let .codeBlock(language, code):

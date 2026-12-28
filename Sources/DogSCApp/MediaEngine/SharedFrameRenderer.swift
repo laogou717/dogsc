@@ -300,11 +300,16 @@ enum SharedFrameRenderer {
             result = floatingKeycap(image, opacity: hint.opacity, backgroundOpacity: hint.style.backgroundOpacity,
                                     over: result, canvas: canvasRect)
         }
-        if let subtitle = visibleSubtitle,
-           let image = SubtitleRasterizer.image(for: subtitle, canvasRect: canvasRect) {
-            result = image.composited(over: result)
-        }
-        return result.cropped(to: canvasRect)
+        return applyingSubtitle(visibleSubtitle, to: result, canvasRect: canvasRect)
+    }
+
+    /// The monitor can decode a clean page and draw the current cue last,
+    /// with the same raster, crop and placement as the regular compositor.
+    nonisolated static func applyingSubtitle(_ subtitle: FrameSubtitleScene?, to base: CIImage,
+                                            canvasRect: CGRect) -> CIImage {
+        guard let subtitle, let image = SubtitleRasterizer.image(for: subtitle, canvasRect: canvasRect)
+        else { return base.cropped(to: canvasRect) }
+        return image.composited(over: base).cropped(to: canvasRect)
     }
 
     // The design uses sRGB source-over. Blending the graphite tint directly

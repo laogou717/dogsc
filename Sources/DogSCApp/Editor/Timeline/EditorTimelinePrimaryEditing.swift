@@ -478,21 +478,20 @@ extension EditorTimelineView {
         microphoneWaveforms = microphones
     }
 
-    /// Alt+悬停主片段轨时的裁剪落点：原始 hover x，或在 7pt 内磁吸到最近的
-    /// 片段端点/播放头。
+    func optionCutAnchor(x: CGFloat, width: CGFloat, duration: TimeInterval) -> TimeInterval? {
+        guard isSnappingEnabled, NSEvent.modifierFlags.intersection([.command, .shift]).isEmpty else { return nil }
+        return EditorPrimaryTimelinePresentation.cutAnchor(pointerX: x, width: width, duration: duration,
+            segments: primaryDisplaySegments, playbackTime: playbackTime, markerPoints: markerSnapPoints)
+    }
+
     func snappedCutX(width: CGFloat, duration: TimeInterval) -> CGFloat? {
         guard isOptionHeld,
               let point = hoveredTimelineCutPoint,
               point.y >= primaryLaneTop,
               point.y <= primaryLaneTop + primaryTimelineHeight else { return nil }
         let x = point.x + (timelineScrollView?.timelineVisibleMediaRect.origin.x ?? 0)
-        return EditorPrimaryTimelinePresentation.snappedCutX(
-            pointerX: x,
-            width: width,
-            duration: duration,
-            segments: primaryDisplaySegments,
-            playbackTime: playbackTime
-        )
+        guard let target = optionCutAnchor(x: x, width: width, duration: duration) else { return x }
+        return width * target / duration
     }
 
     var displayedEffectTimeline: ProjectTimeline {
@@ -761,15 +760,11 @@ extension EditorTimelineView {
             minimumOutputTime: origin.minimumOutputTime,
             maximumOutputTime: origin.maximumOutputTime
         )
-        let frameTime = snappedEditableTime(
-            rawOutputTime,
-            lowerBound: origin.minimumOutputTime,
-            upperBound: origin.maximumOutputTime
-        )
-        let outputTime = min(max(magneticTime(frameTime, width: laneWidth, duration: duration,
+        let target = magneticTime(rawOutputTime, width: laneWidth, duration: duration,
             initial: [edge == .left ? origin.original.outputStart : origin.original.outputEnd],
-            legalTargets: origin.minimumOutputTime...origin.maximumOutputTime),
-            origin.minimumOutputTime), origin.maximumOutputTime)
+            legalTargets: origin.minimumOutputTime...origin.maximumOutputTime)
+        let outputTime = timelineSnap.targetTime ?? snappedEditableTime(target,
+            lowerBound: origin.minimumOutputTime, upperBound: origin.maximumOutputTime)
         timelineSnap.validate(edges: [outputTime])
         let draft = PrimarySegmentTrimDraft(
             segmentID: segment.id,
@@ -976,26 +971,10 @@ extension EditorTimelineView {
             in: segment,
             atFraction: fraction
         )
-        // 磁吸：落点在片段端点或播放头附近（与剪刀提示同一 7pt 容差）时对齐。
         let laneWidth = max(timelineContentWidth, 1)
         let outputX = CGFloat(outputTime / max(timelineDuration, 0.001)) * laneWidth
-        let snappedX = EditorPrimaryTimelinePresentation.snappedCutX(
-            pointerX: outputX,
-            width: laneWidth,
-            duration: timelineDuration,
-            segments: primaryDisplaySegments,
-            playbackTime: playbackTime
-        )
-        outputTime = EditorTimelineMath.clampedTime(
-            atX: Double(snappedX),
-            width: Double(laneWidth),
-            duration: timelineDuration
-        )
-        outputTime = snappedEditableTime(
-            outputTime,
-            lowerBound: segment.outputStart,
-            upperBound: segment.outputEnd
-        )
+        outputTime = optionCutAnchor(x: outputX, width: laneWidth, duration: timelineDuration)
+            ?? snappedEditableTime(outputTime, lowerBound: segment.outputStart, upperBound: segment.outputEnd)
         guard outputTime > segment.outputStart + minimumPrimarySegmentDuration,
               outputTime < segment.outputEnd - minimumPrimarySegmentDuration else { return }
         performPrimarySplit(at: outputTime)

@@ -2,6 +2,14 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
+extension EditorTimelineRulerPress {
+    /// Option held at mouse-down is already claimed by range creation.
+    /// Command/Shift, or Option pressed later, can still bypass the magnet.
+    func markerSnapModifiers(_ modifiers: NSEvent.ModifierFlags) -> NSEvent.ModifierFlags {
+        stretchesMarker ? modifiers.subtracting(.option) : modifiers
+    }
+}
+
 extension EditorTimelineView {
     func handleMarkerPointer(_ press: EditorTimelineRulerPress, marker item: EditorRecordingMarker,
                              at point: CGPoint, width: CGFloat, duration: TimeInterval, ended: Bool,
@@ -42,7 +50,8 @@ extension EditorTimelineView {
         func dragTime(from edge: TimeInterval, offsets: [TimeInterval] = [0]) -> TimeInterval {
             let proposed = min(max(edge + delta, 0), duration)
             let target = magneticTime(proposed, width: width, duration: duration,
-                                      offsets: offsets, initial: offsets.map { edge + $0 }, modifiers: modifiers)
+                                      offsets: offsets, initial: offsets.map { edge + $0 },
+                                      modifiers: press.markerSnapModifiers(modifiers))
             return ended && timelineSnap.targetTime == nil ? snappedTimelineTime(target) : target
         }
 

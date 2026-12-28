@@ -197,47 +197,153 @@ struct MotionElement: Identifiable, Equatable {
 @MainActor
 final class ExportHTMLMotionSession {
     private var renderer: HTMLMotionRenderer?
+    private var motionQueue: TimelineMotionQueue?
+    private var previewFrames: Range<Int>?
+    private let activity: TimelineMotionQueue.Load?
+    private let pacer: ExportPreparationPacer?
+    private let cache: PreparedMotionCache?
+    private let cachedOnly: Bool
+    private var serialPaths = Set<String>()
+    private var prepared: (page: TimelineMotionQueue.Page, document: PreparedMotionDocument)?
     private var closed = false
-    nonisolated init() {}
+    let verifyResources: Bool
+    nonisolated init(verifyResources: Bool = false, activity: TimelineMotionQueue.Load? = nil,
+                     pacer: ExportPreparationPacer? = nil, cache: PreparedMotionCache? = nil, cachedOnly: Bool = false) {
+        self.verifyResources = verifyResources || cachedOnly
+        self.activity = activity
+        self.pacer = pacer
+        self.cache = cache
+        self.cachedOnly = cachedOnly
+    }
+
+    /// The job passes a contiguous interval in the page's local 60 Hz clock.
+    /// A new cut, hole in the selection or unavailable page ends speculation.
+    func preparePreview(_ frames: Range<Int>, page: TimelineMotionQueue.Page?) {
+        guard !closed, !Task.isCancelled else { return }
+        motionQueue?.close()
+        motionQueue = nil
+        previewFrames = frames
+        if let activity, let page {
+            motionQueue = TimelineMotionQueue(page: page, frames: frames, activity: activity)
+            motionQueue?.schedule()
+        }
+    }
 
     func frame(path: String, properties: [String: AnimationPropertyValue], time: Double,
                pixelSize: CGSize, edits: [String: MotionElementEdit]) async -> CIImage? {
-        guard let bitmap = await snapshot(path: path, properties: properties, time: time,
-                                          pixelSize: pixelSize, edits: edits) else { return nil }
-        return HTMLMotionRenderer.fitted(bitmap, to: pixelSize)
+        let page = TimelineMotionQueue.Page(path: path, properties: properties, size: pixelSize, edits: edits)
+        guard let picture = await capture(page, time: time) else { return nil }
+        return picture.image(raster: picture.bitmap.map { CIImage(cgImage: $0) }, size: pixelSize)
     }
 
     private let surfaces = MotionPreviewSurfaces()
 
     func layer(path: String, properties: [String: AnimationPropertyValue], time: Double,
                pixelSize: CGSize, edits: [String: MotionElementEdit],
-               checkOpacity: Bool, didCapture: () -> Void = {}) async -> (image: CIImage, opaque: Bool, buffer: CVPixelBuffer?)? {
-        guard let bitmap = await snapshot(path: path, properties: properties, time: time,
-                                          pixelSize: pixelSize, edits: edits) else { return nil }
+               checkOpacity: Bool, mainTrack: Bool = false,
+               run: TimelineMotionQueue.Run? = nil,
+               didCapture: () -> Void = {}) async -> (image: CIImage, opaque: Bool, buffer: CVPixelBuffer?)? {
+        let page = TimelineMotionQueue.Page(path: path, properties: properties, size: pixelSize, edits: edits)
+        guard let picture = await capture(page, time: time, mainTrack: mainTrack, run: run) else { return nil }
         didCapture()
+        guard let bitmap = picture.bitmap else {
+            guard let image = picture.image(raster: nil, size: pixelSize) else { return nil }
+            return (image, checkOpacity && picture.reference?.opaque == true, picture.reference?.upload?.buffer)
+        }
         // Upload the immutable bitmap outside WebKit and the submission queue.
         // Reuse that same read for the full alpha check, including the edges.
         let upload = await Task.detached(priority: .userInitiated) { [surfaces] in
-            surfaces.upload(bitmap, checkOpacity: checkOpacity)
+            surfaces.upload(bitmap, checkOpacity: checkOpacity && picture.originY == nil)
         }.value
         guard !closed, !Task.isCancelled,
-              let image = HTMLMotionRenderer.fitted(upload?.image ?? CIImage(cgImage: bitmap),
-                                                     to: pixelSize) else { return nil }
+              let image = picture.image(raster: upload?.image ?? CIImage(cgImage: bitmap), size: pixelSize) else { return nil }
         return (image, upload?.opaque == true, upload?.buffer)
     }
 
-    private func snapshot(path: String, properties: [String: AnimationPropertyValue], time: Double,
-                          pixelSize: CGSize, edits: [String: MotionElementEdit]) async -> CGImage? {
+    private func capture(_ page: TimelineMotionQueue.Page, time: Double, mainTrack: Bool = false,
+                         run: TimelineMotionQueue.Run? = nil) async -> HTMLMotionCapture? {
         guard !closed, !Task.isCancelled else { return nil }
-        let renderer = self.renderer ?? HTMLMotionRenderer(tracksFileModifications: false, maxCachedPages: 4)
+        if cachedOnly {
+            // A changed page, seek, or eviction must never start a browser
+            // while the monitor is playing. Retry the section at idle.
+            guard let cache, let run, time == Double(run.frames.lowerBound) / Double(run.rate),
+                  let document = await document(for: page), !closed, !Task.isCancelled,
+                  let hit = cache.lookup(.init(source: document.source, rate: run.rate, frame: run.frames.lowerBound)) else { return nil }
+            return await Task.detached(priority: .utility) { hit.decode() }.value
+        }
+        if mainTrack, let activity, let frames = previewFrames {
+            let frame = Int((time * Double(TimelinePreviewRange.fps)).rounded())
+            if motionQueue == nil && frame == frames.lowerBound {
+                motionQueue = TimelineMotionQueue(page: page, frames: frames, activity: activity)
+            }
+            if let motionQueue, motionQueue.accepts(page, frame: frame),
+               let picture = await motionQueue.take() {
+                return picture
+            }
+            guard !closed, !Task.isCancelled else { return nil }
+            // A worker can be retired by WebKit under load. Retry this exact
+            // request on a single verified page, as for a changed viewport.
+            motionQueue?.close()
+            motionQueue = nil
+            previewFrames = nil
+        } else if activity == nil {
+            if let run, time == Double(run.frames.lowerBound) / Double(run.rate) {
+                let first = run.frames.lowerBound
+                if motionQueue?.accepts(page, frame: first, rate: run.rate) != true {
+                    motionQueue?.close()
+                    motionQueue = nil
+                    if run.frames.count >= 4, let document = await document(for: page), !closed, !Task.isCancelled {
+                        motionQueue = TimelineMotionQueue(page: page, frames: run.frames, rate: run.rate,
+                                                          cache: cache, document: document) { [pacer] in
+                            guard let pacer else { return .idle }
+                            return pacer.budget() == .idle && !pacer.checkpointRequested ? .idle : .interacting
+                        }
+                    }
+                }
+                if let motionQueue {
+                    if let picture = await motionQueue.take() { return picture }
+                    // The normal renderer retries the exact time, retaining the
+                    // original resource policy. Do not restart failed workers.
+                    serialPaths.insert(page.path)
+                }
+            }
+            motionQueue?.close()
+            motionQueue = nil
+        }
+        guard !closed, !Task.isCancelled else { return nil }
+        let renderer = self.renderer ?? HTMLMotionRenderer(tracksFileModifications: false, maxCachedPages: 4,
+                                                         verifyResources: verifyResources)
         self.renderer = renderer
-        return await renderer.snapshot(path: path, properties: properties, time: time,
-                                       pixelSize: pixelSize, edits: edits, preview: false,
-                                       allowNativeCanvas: true)
+        return await renderer.capture(path: page.path, properties: page.properties, time: time,
+                                      pixelSize: page.size, edits: page.edits, preview: false,
+                                      allowBands: false, allowNativeCanvas: true)
+    }
+
+    private func document(for page: TimelineMotionQueue.Page) async -> PreparedMotionDocument? {
+        guard !serialPaths.contains(page.path) else { return nil }
+        if let prepared {
+            if prepared.page == page { return prepared.document }
+            // A zooming main-track viewport can change on every tick. Avoid
+            // repeatedly starting a pool for a page that cannot stay warm.
+            if prepared.page.path == page.path, prepared.page.size != page.size {
+                serialPaths.insert(page.path)
+                return nil
+            }
+        }
+        guard let document = await Task.detached(operation: { PreparedMotionDocument(page) }).value else {
+            serialPaths.insert(page.path)
+            return nil
+        }
+        prepared = (page, document)
+        return document
     }
 
     func close() {
         closed = true
+        prepared = nil
+        previewFrames = nil
+        motionQueue?.close()
+        motionQueue = nil
         renderer?.close()
         renderer = nil
     }
@@ -267,6 +373,8 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         var confirmedSolidPicture = false
         var lastPicturePaint = -Double.infinity
         var retired = false
+        var startedDocument = false
+        var blockedNavigation = false
         var queue: [CheckedContinuation<Void, Never>] = []
         init(web: WKWebView, window: NSWindow, viewport: CGSize, modified: Date) {
             self.web = web; self.window = window; self.viewport = viewport; self.modified = modified
@@ -278,6 +386,7 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     private let idleSurfaceSource: HTMLMotionRenderer?
     private let orderedWindows: Bool
     private let reviewOnly: Bool
+    private let verifyResources: Bool
     private var waitingForSpace: [CheckedContinuation<Void, Never>] = []
     private var generation: UInt64 = 0
     var cachedPageCount: Int { pages.count }
@@ -285,9 +394,11 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     private var pageAccessOrder: [String] = []
 
     init(tracksFileModifications: Bool = true, maxCachedPages: Int = 1,
-         idleSurfaceSource: HTMLMotionRenderer? = nil, orderedWindows: Bool = true, reviewOnly: Bool = false) {
+         idleSurfaceSource: HTMLMotionRenderer? = nil, orderedWindows: Bool = true, reviewOnly: Bool = false,
+         verifyResources: Bool = false) {
         self.orderedWindows = orderedWindows
         self.reviewOnly = reviewOnly
+        self.verifyResources = verifyResources
         self.idleSurfaceSource = idleSurfaceSource
         self.tracksFileModifications = tracksFileModifications
         self.maxCachedPages = max(1, maxCachedPages)
@@ -371,10 +482,25 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
                       edits: edits, preview: preview, allowBands: false, allowNativeCanvas: allowNativeCanvas)?.bitmap
     }
 
+    // Check every seek, including transparent, unchanged and partial frames.
+    // Keep the page reserved until the check has finished.
+    private func resourcesAreEmbedded(_ page: Page) async -> Bool {
+        guard !page.retired, !page.blockedNavigation,
+              let valid = try? await page.web.callAsyncJavaScript("""
+                    // A relative file can fail before WebKit reports a CSP violation.
+                    return window.__dogscEmbedded === true && !document.querySelector(
+                      '[src]:not([src^="data:" i]):not([src^="#"]), [srcset], [poster]:not([poster^="data:" i]),' +
+                      '[href]:not([href^="data:" i]):not([href^="#"])'
+                    );
+                    """, contentWorld: .defaultClient) else { return false }
+        return valid as? Bool == true && !page.retired && !page.blockedNavigation
+    }
+
     func capture(path: String, properties: [String: AnimationPropertyValue], time: Double, pixelSize: CGSize,
                  edits: [String: MotionElementEdit], preview: Bool, allowBands: Bool,
-                 reference: HTMLMotionReference? = nil, allowNativeCanvas: Bool = false) async -> HTMLMotionCapture? {
-        guard let page = await page(for: path, viewport: Self.viewport(for: pixelSize)) else { return nil }
+                 reference: HTMLMotionReference? = nil, allowNativeCanvas: Bool = false,
+                 document: String? = nil) async -> HTMLMotionCapture? {
+        guard let page = await page(for: path, viewport: Self.viewport(for: pixelSize), document: document) else { return nil }
         // One frame at a time per page: seek and snapshot must not interleave.
         await acquire(page)
         defer { release(page) }
@@ -383,13 +509,23 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         // Every declared field is written each time (the page's own value
         // when the user has not set one), so clearing a field restores it.
         await prepare(page, path: path, properties: properties, edits: edits)
+        let picture = await capturePrepared(page, time: time, pixelSize: pixelSize, preview: preview,
+                                            allowBands: allowBands, reference: reference, allowNativeCanvas: allowNativeCanvas)
+        if verifyResources, !(await resourcesAreEmbedded(page)) { return nil }
+        guard !Task.isCancelled, !page.retired else { return nil }
+        return picture
+    }
+
+    private func capturePrepared(_ page: Page, time: Double, pixelSize: CGSize, preview: Bool,
+                                 allowBands: Bool, reference: HTMLMotionReference?,
+                                 allowNativeCanvas: Bool) async -> HTMLMotionCapture? {
         let nativeWidth: CGFloat
         let pictures: [CGRect]
-        let bandEligible = preview && allowBands && pixelSize.width * pixelSize.height >= 1_920 * 1_080
+        let bandEligible = allowBands && pixelSize.width * pixelSize.height >= 1_920 * 1_080
             && pixelSize.width.rounded() == pixelSize.width && pixelSize.height.rounded() == pixelSize.height
             && pixelSize.width * page.viewport.height == pixelSize.height * page.viewport.width
         // Only bypass WebKit upscaling for a 1:1 raster filling the exact viewport.
-        // No preview tiling, cached frame or partial redraw is used for export.
+        // Measuring a dirty region never opts export into preview resolution.
         let canUseCanvas = allowNativeCanvas && pixelSize.width > page.viewport.width
             && pixelSize.width * page.viewport.height == pixelSize.height * page.viewport.width
         let viewport = CGRect(origin: .zero, size: page.viewport)
@@ -402,7 +538,7 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
             document.body && document.body.offsetHeight;
             const picture = await window.__dogscElementEdits?.pictureState?.();
             if (picture) return picture;
-            if (!(preview || nativeCanvas) || !document.body) return 0;
+            if (!(preview || nativeCanvas || checkBand) || !document.body) return 0;
             // Only a single, full-viewport bitmap is safe to resample on
             // the GPU. Text, DOM, CSS effects and mixed pages stay native.
             const body = document.body, canvas = body.querySelector(':scope > canvas');
@@ -951,7 +1087,13 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
 
     private func makeSurface(viewport: CGSize) -> (WKWebView, NSWindow) {
         let config = WKWebViewConfiguration()
-        if reviewOnly { config.websiteDataStore = .nonPersistent() }
+        if reviewOnly || verifyResources { config.websiteDataStore = .nonPersistent() }
+        if verifyResources {
+            config.userContentController.addUserScript(WKUserScript(source: """
+                window.__dogscEmbedded = true;
+                document.addEventListener('securitypolicyviolation', () => { window.__dogscEmbedded = false }, true);
+                """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+        }
         config.userContentController.addUserScript(WKUserScript(source: "window.__dogscTimelineControlled = true;",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.suppressesIncrementalRendering = true
@@ -972,7 +1114,7 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         return (web, window)
     }
 
-    private func page(for path: String, viewport: CGSize) async -> Page? {
+    private func page(for path: String, viewport: CGSize, document: String? = nil) async -> Page? {
         let revision = generation
         let url = URL(fileURLWithPath: path)
         let modified = tracksFileModifications
@@ -1007,7 +1149,7 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
             // just the number left over after all the snapshots finish.
             await withCheckedContinuation { waitingForSpace.append($0) }
         }
-        guard let html = try? String(contentsOf: url, encoding: .utf8) else {
+        guard let html = document ?? (try? String(contentsOf: url, encoding: .utf8)) else {
             notifySpaceAvailable()
             return nil
         }
@@ -1018,14 +1160,16 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         page.reservations = 1
         pages[path] = page
         touchPage(path)
-        if reviewOnly {
-            // A review may start before the user has played the clip. Inspect only
-            // self-contained graphics, without requesting any external resources.
+        if reviewOnly || verifyResources {
+            // Both reviews and speculative preparation must be self-contained.
             let policy = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">"#
             var document = html
             let afterDoctype = document.range(of: #"(?i)^\s*<!doctype\s+html[^>]*>"#, options: .regularExpression)?.upperBound
             document.insert(contentsOf: policy, at: afterDoctype ?? document.startIndex)
-            web.loadHTMLString(document, baseURL: nil)
+            // With a file base WebKit can silently discard a missing relative
+            // image before applying CSP. Resolve it against an inert origin so
+            // the policy above rejects and reports it, even in CSS.
+            web.loadHTMLString(document, baseURL: verifyResources ? URL(string: "https://motion.invalid/") : nil)
         } else {
             web.loadHTMLString(html, baseURL: url.deletingLastPathComponent())
         }
@@ -1042,6 +1186,14 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         // The resource policy does not cover page-level redirects.
         if reviewOnly && action.request.url?.absoluteString != "about:blank" { return .cancel }
+        if verifyResources {
+            guard let page = pages.values.first(where: { $0.web === webView }) else { return .cancel }
+            guard !page.startedDocument, action.targetFrame?.isMainFrame == true else {
+                page.blockedNavigation = true
+                return .cancel
+            }
+            page.startedDocument = true
+        }
         return .allow
     }
 
@@ -1064,7 +1216,7 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     private func navigationFailed(_ webView: WKWebView) {
         // A failed replacement navigation must never snapshot the previous
         // document. Non-preview sessions keep their existing timeout policy.
-        guard idleSurfaceSource != nil || reviewOnly else { markLoaded(webView); return }
+        guard idleSurfaceSource != nil || reviewOnly || verifyResources else { markLoaded(webView); return }
         guard let (path, page) = pages.first(where: { $0.value.web === webView }), !page.loaded else { return }
         pages.removeValue(forKey: path)
         pageAccessOrder.removeAll { $0 == path }

@@ -13,6 +13,15 @@ struct EditorRecordingMarker: Identifiable {
     let outputEnd: TimeInterval
     var range: ClosedRange<TimeInterval> { outputTime...outputEnd }
 
+    static func snapPoints(_ markers: [Self], excluding moving: UUID? = nil) -> [TimeInterval] {
+        var points = [TimeInterval]()
+        for item in markers where item.marker.id != moving {
+            points.append(item.outputTime)
+            if item.outputEnd > item.outputTime { points.append(item.outputEnd) }
+        }
+        return points
+    }
+
     init(marker: RecordingMarker, outputTime: TimeInterval, segmentID: UUID,
          limit: TimeInterval = .greatestFiniteMagnitude) {
         self.marker = marker
@@ -144,7 +153,8 @@ extension EditorTimelineView {
             optionHeld: isOptionHeld || rulerPress?.stretchesMarker == true,
             selected: editorStore.timelineMarkerSelection, dragging: rulerPress?.markerDraft?.id,
             onSeek: seekRecordingMarker, onRemove: { removeRecordingMarker($0.marker.id) },
-            onClearAll: clearAllRecordingMarkers, onRename: renameRecordingMarker
+            onClearAll: clearAllRecordingMarkers, onRename: renameRecordingMarker,
+            addPreviewItems: addMarkerPreviewItems
         ) { event, point, marker in
             handleRulerPointer(event, at: TimelineAxis.mediaPoint(point), width: width, duration: duration,
                                marker: marker)

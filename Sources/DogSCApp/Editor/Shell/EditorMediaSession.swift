@@ -668,10 +668,21 @@ final class EditorMediaSession {
 
     /// Reuse the timeline's low-resolution frames in the export overview.
     /// Never substitute a source recording for an inserted piece of media.
-    func cachedFilmstripImage(atOutputTime time: TimeInterval, tolerance: TimeInterval) -> CGImage? {
+    func cachedFilmstripImage(atOutputTime time: TimeInterval, tolerance: TimeInterval,
+                              timeline: ProjectTimeline? = nil) -> CGImage? {
         guard let prepared, let slice = prepared.plan.primary.slice(atOutputTime: time),
-              slice.media == nil, let position = slice.sourceTime(atOutputTime: time),
-              let cache = filmstripCaches[slice.sourceID],
+              let position = slice.sourceTime(atOutputTime: time) else { return nil }
+        if let media = timeline?.insertedMedia(atOutputTime: time) ?? slice.media {
+            let url = ProjectFiles.url(media.motionPath ?? media.imagePath ?? media.path)
+            let frames = TimelineInsertedPictures.shared.samples(version: EditorMediaFileVersion(url: url), media: media)
+            let samples = TimelineScalePictures(size: nil, frames: frames)
+            guard let sample = samples.nearest(Int64(position * 600), start: slice.sourceStart,
+                                               duration: slice.duration * slice.sourceTimeScale, still: media.stillRole != nil),
+                  media.stillRole != nil || abs(Double(sample.key) / 600 - position) <= tolerance * slice.sourceTimeScale
+            else { return nil }
+            return sample.value
+        }
+        guard let cache = filmstripCaches[slice.sourceID],
               cache.input == prepared.request.screenInput(for: slice.sourceID) else { return nil }
         let offset = prepared.plan.sources[slice.sourceID]?.videoRange.start ?? 0
         let key = (position + offset) * 600
@@ -688,9 +699,20 @@ final class EditorMediaSession {
         return result
     }
 
-    func overviewThumbnail(atOutputTime time: TimeInterval) async -> CGImage? {
+    func overviewThumbnail(atOutputTime time: TimeInterval, timeline: ProjectTimeline? = nil) async -> CGImage? {
         guard let slice = prepared?.plan.primary.slice(atOutputTime: time),
               let position = slice.sourceTime(atOutputTime: time) else { return nil }
+        // Stills and motion pages use a black movie only as a clock. Sample
+        // the same visual, trim and edited fields as the timeline instead.
+        if let media = timeline?.insertedMedia(atOutputTime: time) ?? slice.media,
+           let path = media.motionPath ?? media.imagePath {
+            let version = EditorMediaFileVersion(url: ProjectFiles.url(path))
+            let sampleTime = media.stillRole == nil ? position : 0
+            guard let tile = await InsertedMediaFrameCache.shared.thumbnail(media: media,
+                path: version.standardizedPath, time: sampleTime), !Task.isCancelled else { return nil }
+            TimelineInsertedPictures.shared.store(tile, version: version, media: media, time: sampleTime)
+            return tile.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        }
         if slice.media != nil {
             return await thumbnail(atOutputTime: time, maximumSize: CGSize(width: 160, height: 100))
         }
@@ -822,9 +844,11 @@ final class EditorMediaSession {
             var composition = TimelineCompositionBundle(plan: plan,
                 primaryComposition: old.primaryComposition, primaryVideoTrack: old.primaryVideoTrack,
                 primaryVideoTracks: old.primaryVideoTracks, primaryVideoComposition: old.primaryVideoComposition,
-                systemAudioTrack: old.systemAudioTrack, microphoneAudioTrack: old.microphoneAudioTrack,
+                recordingAudio: old.recordingAudio,
                 cameraComposition: camera?.composition, cameraVideoTrack: camera?.track)
             composition.externalAudio = old.externalAudio
+            composition.interactionSource = old.interactionSource
+            composition.interactionTracks = old.interactionTracks
             composition.recordingSources = old.recordingSources
             composition.insertedSources = old.insertedSources
             let payload = EditorPreparedMediaPayload(composition: composition, sourceTracks: tracks,

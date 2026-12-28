@@ -9,6 +9,7 @@ struct EditorCropInspector: View {
     let store: EditorStore
     var isQuickPanel = false
     private var session: EditorCropSession { store.cropSession }
+    private var displayCrop: NormalizedCrop { session.liveCrop ?? cropDraft }
     private var sourcePixelSize: CGSize { session.sourceSize }
     @State private var editOrigin: NormalizedCrop?
 
@@ -71,7 +72,7 @@ struct EditorCropInspector: View {
                 Text(appLocalized("裁切后尺寸"))
                     .foregroundStyle(EditorTheme.tertiaryText)
                 Spacer(minLength: 0)
-                Text(EditorCropGeometry.pixelSizeText(cropDraft, source: sourcePixelSize))
+                Text(EditorCropGeometry.pixelSizeText(displayCrop, source: sourcePixelSize))
                     .font(.appUI(size: 12, design: .monospaced))
                     .foregroundStyle(EditorTheme.secondaryText)
                     .contentTransition(.numericText())
@@ -93,7 +94,7 @@ struct EditorCropInspector: View {
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.editorQuiet)
-            .disabled(cropDraft.clamped() == .full)
+            .disabled(displayCrop.clamped() == .full)
             .help(appLocalized("还原为完整画面"))
             .accessibilityIdentifier("editor.crop.inspector-reset")
 
@@ -172,7 +173,7 @@ struct EditorCropInspector: View {
     }
 
     private func pixelValue(_ edge: CropEdge, pixels: CGFloat) -> Int {
-        let crop = cropDraft.clamped()
+        let crop = displayCrop.clamped()
         let value: Double = switch edge {
         case .left: crop.left
         case .right: crop.right
@@ -184,7 +185,7 @@ struct EditorCropInspector: View {
 
     private func maximumPixelValue(_ edge: CropEdge, pixels: CGFloat) -> Int {
         let dimension = max(Double(pixels), 1)
-        let crop = cropDraft.clamped()
+        let crop = displayCrop.clamped()
         let opposite: Double = switch edge {
         case .left: crop.right
         case .right: crop.left

@@ -7,15 +7,19 @@ import SwiftUI
 /// Memory-pressure notifications are delivered even when our window is behind
 /// another app. Let macOS recover before allocating any more video surfaces.
 @MainActor
-private final class PreparationMemoryPressure {
+final class PreparationMemoryPressure {
     static let shared = PreparationMemoryPressure()
     private let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical, .normal], queue: .main)
     private(set) var active = false
+    let motionCaches = NSHashTable<PreparedMotionCache>.weakObjects()
 
     private init() {
         source.setEventHandler { [weak self] in
             guard let self else { return }
             self.active = !self.source.data.intersection([.warning, .critical]).isEmpty
+            if self.active {
+                for cache in self.motionCaches.allObjects { cache.removeAll() }
+            }
         }
         source.resume()
     }
@@ -23,7 +27,7 @@ private final class PreparationMemoryPressure {
 
 /// Snapshot once on the main actor. Validation and fingerprinting use only
 /// these values and never require a second media graph or video decoder.
-private struct PreparationRequest: Sendable {
+struct PreparationRequest: Sendable {
     let snapshot: EditorExportSnapshot
     let project: RecorderProject
     let resources: EditorExportResources
@@ -84,6 +88,7 @@ final class EditorExportPreparation {
     private(set) var defersBeauty = false
     private(set) var unavailable = false
     private(set) var waitingForSpace = false
+    private(set) var limitReached = false
     private(set) var finishedPartially = false
     private struct Target: Equatable {
         let session: EditorSessionID
@@ -120,6 +125,8 @@ final class EditorExportPreparation {
             interrupt()
         }
         target = next
+        waitingForSpace = false
+        limitReached = false
         coverage = nil
         self.defersBeauty = defersBeauty
         relocating = defersBeauty ? nil : previous
@@ -133,6 +140,8 @@ final class EditorExportPreparation {
 
     func reset() {
         interrupt()
+        waitingForSpace = false
+        limitReached = false
         cache = nil
         target = nil
         defersBeauty = false
@@ -154,25 +163,40 @@ final class EditorExportPreparation {
         renderingRange = nil
         running = false
         pause = nil
-        waitingForSpace = false
     }
 
-    func beginExport() -> PreparedVideoCache? {
+    /// Recheck storage after cleanup without dropping already validated
+    /// pictures or cancelling the writer of the current project.
+    func resumeAfterCleanup() -> Bool {
+        guard !running, !exporting, waitingForSpace || limitReached else { return false }
+        finished = nil
+        return true
+    }
+
+    func beginExport(package: URL? = nil) -> PreparedVideoCache? {
         interrupt()
         exportingTarget = target
         exporting = true
-        return defersBeauty ? nil : cache
+        guard !defersBeauty else { return nil }
+        if let cache { return cache }
+        // Turning off speculative work, or opening the export sheet before
+        // the preparation view mounts, does not invalidate finished pictures.
+        guard let vault, let package else { return nil }
+        return PreparedVideoCache(vault: vault, package: package, savesResults: false)
     }
 
     func endExport(delivered: Bool, preparedCoverage: PreparedVideoCoverage? = nil) {
         // A cold or partially prepared export may have won the race. Do not
         // start another encode of the same project after the user has finished.
-        if delivered {
-            finished = exportingTarget
-            if target == exportingTarget, let preparedCoverage {
-                coverage = preparedCoverage
-                unavailable = fraction == 0
-                finishedPartially = fraction > 0 && fraction < 1
+        if delivered { finished = exportingTarget }
+        if target != nil, target == exportingTarget, let preparedCoverage,
+           delivered || preparedCoverage.count > 0 {
+            coverage = preparedCoverage
+            unavailable = fraction == 0
+            finishedPartially = delivered && fraction > 0 && fraction < 1
+            if delivered || preparedCoverage.movieReady {
+                waitingForSpace = false
+                limitReached = false
             }
         }
         exportingTarget = nil
@@ -353,12 +377,18 @@ final class EditorExportPreparation {
                     pacer: pacer, playhead: playhead,
                     onCoverage: { [weak self] value in
                         guard let self, self.jobID == current else { return }
+                        if value.movieReady || value.count > (self.coverage?.count ?? 0) {
+                            self.waitingForSpace = false
+                            self.limitReached = false
+                        }
                         self.renderingRange = nil
                         self.coverage = value
                     }, onRendering: { [weak self] saved, rendered in
                         // A queued callback may have outlived its writer or part.
                         guard let self, self.jobID == current, self.coverage?.count == saved,
                               rendered.count > self.renderingFrames else { return }
+                        self.waitingForSpace = false
+                        self.limitReached = false
                         self.renderingRange = rendered
                     })
             }
@@ -374,31 +404,38 @@ final class EditorExportPreparation {
             let result = await withTaskCancellationHandler { await task.result } onCancel: { task.cancel() }
             diskMonitor.cancel()
             let needed = await cache.spaceNeeded
+            let atLimit = await cache.limitReached
             guard jobID == current else { return }
             jobID = nil
             worker = nil
             renderingRange = nil
             running = false
+            limitReached = atLimit
             if let needed {
                 // Keep the existing coverage. A full disk should neither
                 // trigger a render loop nor require reopening the project.
                 waitingForSpace = true
                 pacer.requireIdle(false)
                 repeat {
-                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
                     guard activePacer === pacer, needsPreparation else { return }
                 } while !(await cache.hasFreeSpace(needed))
                 guard activePacer === pacer else { return }
                 waitingForSpace = false
                 continue
             }
+            waitingForSpace = false
+            if atLimit {
+                finished = requested
+                finishedPartially = fraction > 0 && fraction < 1
+                return
+            }
             let yielded = if case .failure(is ExportPreparationPacer.Yielded) = result { true } else { false }
             if task.isCancelled || yielded {
                 pacer.requireIdle(false)
                 continue
             }
-            // Reviewing can deliberately leave holes, including all WebKit
-            // scenes and the final audio mix. Keep the idle pass armed.
+            // Leave uncached WebKit scenes and the final audio mix for idle.
             if reviewing {
                 if coverage?.movieReady == true { finished = requested }
                 pacer.requireIdle(true)
@@ -436,6 +473,7 @@ struct EditorExportPreparationHost: View {
     @State private var lastProfile: ExportSettings?
     @State private var lastPackage: URL?
     @State private var armed = false
+    @State private var storageRevision = 0
 
     private struct Trigger: Equatable {
         let package: URL?
@@ -446,6 +484,7 @@ struct EditorExportPreparationHost: View {
         let enabled: Bool
         let armed: Bool
         let limit: Int
+        let storageRevision: Int
         let normalize: Bool
     }
 
@@ -456,13 +495,23 @@ struct EditorExportPreparationHost: View {
         let _ = playback.isPlaying ? playback.frameClock.revision : 0
         let playbackEpoch = playback.isPlaying ? playback.discontinuityID : nil
         let package = context.projectIdentity.packageURL
+        let previews = playback.timelinePreviews
+        let identity = TimelinePreviewCache.Identity(session: context.id, package: package,
+            revision: store.exportRevision, media: mediaSession.lifecycle, timing: mediaSession.cameraTimingRevision)
         let trigger = Trigger(package: package,
             revision: store.exportRevision, media: mediaSession.lifecycle,
             timing: mediaSession.cameraTimingRevision,
-            busy: preparation.exporting || previewingAsset || mediaSession.prepared?.request.packageURL != package,
+            busy: preparation.exporting || previews.busy || previewingAsset || mediaSession.prepared?.request.packageURL != package,
             enabled: enabled, armed: armed,
-            limit: limitGB, normalize: normalize)
+            limit: limitGB, storageRevision: storageRevision, normalize: normalize)
         Color.clear.frame(width: 0, height: 0)
+            .onChange(of: identity, initial: true) { _, id in
+                previews.sync(id, context: context, store: store, session: mediaSession, playback: playback)
+            }
+            .onChange(of: playback.restingClock.time) { _, time in previews.reader?.prime(at: time) }
+            .onChange(of: preparation.exporting || WindowCoordinator.captureNeedsPriority) { _, busy in
+                if busy, previews.busy { previews.cancel() }
+            }
             .onChange(of: store.exportRevision, initial: true) { _, value in
                 if initialRevision == nil { initialRevision = value }
                 else if value != initialRevision { armed = true }
@@ -486,8 +535,18 @@ struct EditorExportPreparationHost: View {
             .onReceive(NotificationCenter.default.publisher(for: .clearPreparedVideoCache)) { _ in
                 armed = false
                 preparation.reset()
+                previews.dropPictures()
             }
-            .onChange(of: limitGB) { _, _ in preparation.reset() }
+            .onReceive(NotificationCenter.default.publisher(for: .reclaimedPreparedVideoSpace)) { note in
+                guard note.object as? URL == package, preparation.resumeAfterCleanup() else { return }
+                armed = true
+                storageRevision &+= 1
+            }
+            .onChange(of: limitGB) { _, _ in
+                if preparation.limitReached || preparation.waitingForSpace { armed = true }
+                preparation.reset()
+                lastProfile = nil
+            }
             .task(id: trigger) {
                 guard !Task.isCancelled else { return }
                 guard enabled else { preparation.reset(); return }
@@ -510,7 +569,10 @@ struct EditorExportPreparationHost: View {
                 guard trigger.armed, !Task.isCancelled else { return }
                 await preparation.prepare(context: context, store: store, media: mediaSession, playback: playback)
             }
-            .onDisappear { preparation.leave(context.id) }
+            .onDisappear {
+                previews.reset()
+                preparation.leave(context.id)
+            }
     }
 }
 

@@ -1,6 +1,62 @@
 import RecorderCore
 import SwiftUI
 
+extension RecordingLens {
+    /// A creation preference is a sparse patch. In particular, false is a
+    /// real override. Never freeze the parent scene's texture or tracking.
+    func updatingShotDefaults(from value: Self, fields: LensComponents) -> Self {
+        var patch = value
+        patch.overrides = fields.intersection([.focus, .vignette])
+        var next = patch.resolved(over: self)
+        next.overrides = (overrides ?? []).union(patch.overrides ?? [])
+        return next
+    }
+}
+
+extension ProjectTimeline {
+    /// Older documents have no edit order. Recover a field only when all
+    /// explicit choices agree. Inherited looks and legacy full-lens copies
+    /// are not evidence of a deliberate choice.
+    var consistentShotEffects: RecordingLens? {
+        var result = RecordingLens()
+        var conflicts: LensComponents = []
+        func observe(_ lens: RecordingLens?) {
+            guard let lens, let explicit = lens.overrides else { return }
+            let fields = explicit.intersection([.focus, .vignette])
+            conflicts.formUnion(result.editedComponents(from: lens)
+                .intersection(result.overrides ?? []).intersection(fields))
+            result = result.updatingShotDefaults(from: lens, fields: fields)
+        }
+        for shot in zoomClips where shot.target == .recording { observe(shot.lensOverride) }
+        for shot in screenMotionClips { observe(shot.lensOverride) }
+        let fields = (result.overrides ?? []).subtracting(conflicts)
+        return fields.isEmpty ? nil : RecordingLens().updatingShotDefaults(from: result, fields: fields)
+    }
+
+    mutating func forgetShotEffects(_ fields: LensComponents) {
+        let reset = fields.intersection([.focus, .vignette])
+        guard !reset.isEmpty else { return }
+        let current = shotCreationLens ?? consistentShotEffects
+        let saved = current?.overrides ?? []
+        // A reset must also survive reopening an older project where the
+        // remaining shots would suddenly agree once this override is removed.
+        guard !saved.isDisjoint(with: reset) || (shotCreationLens == nil && (
+            zoomClips.contains { $0.target == .recording && $0.lensOverride?.overrides?.isDisjoint(with: reset) == false }
+            || screenMotionClips.contains { $0.lensOverride?.overrides?.isDisjoint(with: reset) == false }
+        )) else { return }
+        shotCreationLens = RecordingLens().updatingShotDefaults(from: current ?? RecordingLens(),
+                                                                fields: saved.subtracting(reset))
+    }
+}
+
+extension EditorStore {
+    var lensForNewShot: RecordingLens? {
+        guard let lens = project.timeline.shotCreationLens ?? openingShotEffects,
+              lens.overrides?.isEmpty == false else { return nil }
+        return lens
+    }
+}
+
 enum ScreenEffectTarget: Equatable {
     case programme
     case segment
@@ -33,6 +89,7 @@ extension RecorderProject {
         let old = motion.lens
         let fields = lens.editedComponents(from: old).intersection(.appearance)
         guard !fields.isEmpty || lens.effectScope != old.effectScope else { return }
+        timeline.forgetShotEffects(fields)
         var change = lens
         change.overrides = fields
         func apply(_ target: inout RecordingLens) {

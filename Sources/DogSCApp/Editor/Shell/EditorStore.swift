@@ -213,6 +213,7 @@ final class EditorStore {
         }
     }
     let sessionID: EditorSessionID
+    let openingShotEffects: RecordingLens?
 
     private let document: ProjectDocument
     // ProjectDocument also receives external edits (including undo and
@@ -299,6 +300,8 @@ final class EditorStore {
     ) {
         self.sessionID = sessionID
         self.document = document
+        let timeline = document.project.timeline
+        openingShotEffects = timeline.shotCreationLens == nil ? timeline.consistentShotEffects : nil
         self.selection = selection
         timelineFocus.update(selection)
         self.interaction = nil

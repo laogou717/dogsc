@@ -398,6 +398,8 @@ extension EditorStore {
     }
 
     func insertScreenMotion(_ clip: ScreenMotionClip, actionName: String? = nil) throws {
+        var clip = clip
+        if !Self.isAgentMutation, clip.lensOverride == nil { clip.lensOverride = lensForNewShot }
         let timeline = try ProjectTimelineEditing.insertingScreenMotion(clip, in: project.timeline)
         try replaceTimeline(with: timeline, actionName: actionName ?? "添加屏幕 3D")
     }
@@ -440,6 +442,10 @@ extension EditorStore {
     }
 
     func insertZoom(_ clip: ZoomAnimationClip, actionName: String? = nil) throws {
+        var clip = clip
+        if !Self.isAgentMutation, clip.target == .recording, clip.lensOverride == nil {
+            clip.lensOverride = lensForNewShot
+        }
         try perform(ProjectCommand.insertingZoom(clip, in: project), actionName: actionName)
     }
 

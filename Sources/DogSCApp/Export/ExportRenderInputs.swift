@@ -13,33 +13,47 @@ struct ExportRenderInputs {
     let wallpaperVideo: LoadedVideoAsset?
     let sceneWallpaperImages: [String: CIImage]
     let sceneWallpaperVideos: [String: LoadedVideoAsset]
+    var motionCache: PreparedMotionCache?
+    var cachedMotionOnly = false
 
     typealias Cursors = [CursorAssetID: CursorRenderSource]
     typealias Progress = @Sendable (Double) -> Void
+    typealias Reuse = @Sendable (ExportReuse) -> Void
 
     func pipeline(to destination: URL, cursors: Cursors, range: MediaTimeRange?,
                   audio: RenderedExportAudio?, mode: DirectExportPipeline.VideoMode,
+                  verifyMotionResources: Bool = false,
+                  previewSession: ExportHTMLMotionSession? = nil, omitPreviewSubtitles: Bool = false,
                   pacer: ExportPreparationPacer? = nil,
                   stage: @escaping @Sendable (ExportStage) -> Void = { _ in },
                   progress: Progress? = nil) async throws -> DirectExportPipeline {
         try Task.checkCancellation()
+        var project = request.project
+        if previewSession != nil, omitPreviewSubtitles { project.timeline.subtitleCues = [] }
         return try await DirectExportPipeline(
             media: media, wallpaperImage: wallpaperImage, wallpaperVideo: wallpaperVideo,
             sceneWallpaperImages: sceneWallpaperImages, sceneWallpaperVideos: sceneWallpaperVideos,
             imageURLs: request.assets.stickers.mapValues(\.url), outputURL: destination,
-            canvasSize: canvasSize, project: request.project, cursorSources: cursors,
+            canvasSize: canvasSize, project: project, cursorSources: cursors,
             frameRate: request.project.exportSettings.frameRate, outputRange: range,
-            preparedAudio: audio, mode: mode, preparationPacer: pacer, stageHandler: stage, progressHandler: progress)
+            preparedAudio: audio, mode: mode, verifyMotionResources: verifyMotionResources,
+            motionCache: motionCache, cachedMotionOnly: cachedMotionOnly,
+            previewSession: previewSession, preparationPacer: pacer,
+            stageHandler: stage, progressHandler: progress)
     }
 
-    private func renderPart(_ span: PreparedVideoSpan, directory: PreparedVideoDirectory,
+    func renderPart(_ span: PreparedVideoSpan, directory: PreparedVideoDirectory,
                             cursors: Cursors, idle: Bool, pacer: ExportPreparationPacer? = nil,
+                            verifyMotionResources: Bool = false,
+                            previewSession: ExportHTMLMotionSession? = nil, omitPreviewSubtitles: Bool = false,
                             alongside: (() async throws -> Void)? = nil,
                             progress: Progress? = nil) async throws -> PreparedVideoFile {
         let url = directory.url.appendingPathComponent(UUID().uuidString + ".mp4")
         do {
             let writer = try await pipeline(to: url, cursors: cursors, range: span.range, audio: nil,
-                                            mode: .segment(idle: idle), pacer: pacer, progress: progress)
+                                            mode: .segment(idle: idle), verifyMotionResources: verifyMotionResources,
+                                            previewSession: previewSession, omitPreviewSubtitles: omitPreviewSubtitles,
+                                            pacer: pacer, progress: progress)
             if let alongside {
                 async let pictures: Void = writer.run()
                 try await alongside()
@@ -65,14 +79,23 @@ struct ExportRenderInputs {
     /// A finished movie is independent of the availability of its fragments.
     /// Try that first, then partial pictures, then a fresh render.
     func exportVideo(to destination: URL, cursors: Cursors, cache: PreparedVideoCache?,
-                     stage: @escaping @Sendable (ExportStage) -> Void, progress: Progress?) async throws -> Int {
+                     stage: @escaping @Sendable (ExportStage) -> Void, progress: Progress?, reuse: Reuse? = nil) async throws -> Int {
+        var job = self
+        job.motionCache = cache?.motionFrames
+        return try await job.deliver(to: destination, cursors: cursors, cache: cache,
+                                     stage: stage, progress: progress, reuse: reuse)
+    }
+
+    private func deliver(to destination: URL, cursors: Cursors, cache: PreparedVideoCache?,
+                         stage: @escaping @Sendable (ExportStage) -> Void, progress: Progress?, reuse: Reuse?) async throws -> Int {
         var movieKey: PreparedMovieKey?
-        var reused = 0
+        var assembled: Int?
         if let cache, request.outputRange == nil,
            let plan = try? await cache.plan(request: request, dimensions: canvasSize, cursors: cursors.mapValues(\.metrics)) {
             movieKey = try? PreparedMovieKey(plan: plan, request: request, audio: .init(media))
             if let key = movieKey, let movie = try? await cache.movie(for: key) {
                 do {
+                    reuse?(.movie)
                     try ExportFileTransaction.stageMovie(movie, at: destination, progress: progress)
                     try request.assets.validateCurrentVersions()
                     guard key.isCurrent else { throw VideoExporterError.exportFailed("预处理期间素材已变化") }
@@ -80,18 +103,25 @@ struct ExportRenderInputs {
                 } catch {
                     // A destination failure won't improve by encoding again.
                     guard !movie.isIntact else { throw error }
+                    reuse?(.retry)
                     try prepareRetry(after: error, at: destination)
                 }
             }
             do {
-                reused = try await assembleIfAvailable(plan: plan, key: movieKey, cache: cache, to: destination,
-                                                       cursors: cursors, stage: stage, progress: progress)
+                assembled = try await assembleIfAvailable(plan: plan, key: movieKey, cache: cache, to: destination,
+                                                       cursors: cursors, stage: stage, progress: progress, reuse: reuse)
             } catch {
                 try prepareRetry(after: error, at: destination)
-                await cache.clear()
+                reuse?(.retry)
+                // An encoder, a mix or a destination can fail independently
+                // of good pictures. Never erase the whole project on retry.
+                await cache.discardFailedAssembly()
             }
+            // A direct delivery is allowed to use external files. Only the
+            // isolated idle renderer can certify script-built resource URLs.
+            if (assembled ?? 0) < plan.frameCount && plan.parts.contains(where: \.verifyMotionResources) { movieKey = nil }
         }
-        if reused == 0 {
+        if assembled == nil {
             try await renderDirect(to: destination, cursors: cursors, stage: stage, progress: progress)
         }
         try Task.checkCancellation()
@@ -100,7 +130,7 @@ struct ExportRenderInputs {
             let index = await movieIndex(at: destination, key: movieKey, cursors: cursors)
             try? await cache.rememberMovie(at: destination, index: index)
         }
-        return reused
+        return assembled ?? 0
     }
 
     private func movieIndex(at url: URL, key: PreparedMovieKey, cursors: Cursors) async -> PreparedMovieIndex {
@@ -183,18 +213,27 @@ struct ExportRenderInputs {
     private func assembleIfAvailable(plan: PreparedVideoPlan, key: PreparedMovieKey?,
                                      cache: PreparedVideoCache, to destination: URL,
                                      cursors: Cursors, stage: @escaping @Sendable (ExportStage) -> Void,
-                                     progress: Progress?) async throws -> Int {
+                                     progress: Progress?, reuse: Reuse?) async throws -> Int? {
         let ready = try await cache.matches(plan)
-        // With the reusable pictures now protected, let a larger delivery
-        // profile reclaim unrelated cache even if the idle job never ran.
-        await cache.reclaimForExport()
         let reused = ready.values.reduce(0) { $0 + $1.span.frameCount }
-        guard reused > 0 else { return 0 }
         let missing = plan.frameCount - reused
-        let extra = UInt64(Double(plan.budget.videoBytes) * Double(missing) / Double(plan.frameCount))
-        guard extra == 0 || PreparedVideoDirectory.hasSpace(
-            for: Int64(extra + plan.budget.movieBytes + plan.budget.pcmBytes)) else { return 0 }
-
+        // A long cold export can also be interrupted. Keep short cold jobs
+        // on the direct path, where no intermediate MP4 is needed.
+        guard reused > 0 || (cache.savesResults && media.plan.outputDuration >= 60 && plan.parts.contains { $0.key != nil })
+        else { return nil }
+        let workspace = plan.budget.deliveryWorkspace(ready: ready, missing: missing, total: plan.frameCount)
+        if missing > 0, await !cache.canAssemble(workspace: workspace) {
+            if reused > 0 { reuse?(.insufficientWorkspace) }
+            return nil
+        }
+        let baseline = Double(reused) / Double(plan.frameCount)
+        if reused > 0 { reuse?(.pictures(reused, total: plan.frameCount)) }
+        // Count confirmed hits once, even when the ready ranges have holes.
+        // The last portion of the remaining work is audio + sample assembly.
+        let start = missing == 0 ? 0.0 : baseline
+        let units = Double(missing) + Double(plan.frameCount) * 0.05
+        let report: Progress = { value in progress?(start + (1 - start) * value / units) }
+        report(0)
         var audio = try await cachedSoundtrack(key, cache: cache)
         // Decode and mix while encoding the first missing region. Only the
         // final writer needs the mix, even when there are many small edits.
@@ -208,9 +247,21 @@ struct ExportRenderInputs {
         var files: [PreparedVideoFile] = []
         var rendered = 0
         var i = 0
-        // Combine adjacent misses so a partially warmed export does not
-        // restart the encoder for every piece of an untouched suffix.
-        let units = Double(missing) + Double(plan.frameCount) * 0.05
+        let rate = request.project.exportSettings.frameRate.rawValue
+        var pairs = [Int: ParallelVideoExport]()
+        if missing >= 60 * rate, let encoder = await ParallelVideoExport.supported(
+            request: request, dimensions: canvasSize, assemblyWorkspace: workspace
+        ) {
+            pairs = encoder.checkpointPairs(plan.parts.compactMap { ready[$0.span.firstFrame] == nil ? $0.span : nil })
+        }
+        // Keep every closed section under the plan's original fingerprint.
+        // An interrupted writer never gets published, nor does an unverified
+        // page which could have drawn a resource outside the project.
+        let checkpoint: @Sendable (Int, PreparedVideoFile) async -> Void = { index, file in
+            let item = plan.parts[index]
+            guard cache.savesResults, !item.verifyMotionResources, let key = item.key else { return }
+            _ = try? await cache.store(file, for: key, duringDelivery: true)
+        }
         while i < plan.parts.count {
             try Task.checkCancellation()
             let part = plan.parts[i]
@@ -219,45 +270,35 @@ struct ExportRenderInputs {
                 i += 1
                 continue
             }
-            var last = i
-            while last + 1 < plan.parts.count, ready[plan.parts[last + 1].span.firstFrame] == nil {
-                last += 1
-            }
-            // Retain short, newly refined intervals for the next edit.
-            if part.recentlyChanged, plan.parts[last].span.range.end - part.span.range.start <= 11 { last = i }
-            let tail = plan.parts[last].span
-            let first = part.span.firstFrame
-            let count = tail.firstFrame + tail.frameCount - first
-            let span = try PreparedVideoSpan.covering(first: first, count: count, end: tail.range.end,
-                                                      rate: request.project.exportSettings.frameRate)
-            let advance: Progress = { [rendered] value in
-                progress?((Double(rendered) + Double(count) * value) / units)
-            }
-            // A few prepared seconds at the start should not force the
-            // remaining minutes of the project back onto a single encoder.
-            var pair: [PreparedVideoFile]?
-            if let split = await ParallelVideoExport.supported(request: request, dimensions: canvasSize, span: span) {
+            let span = part.span
+            if let pair = pairs[span.firstFrame] {
+                let count = span.frameCount + plan.parts[i + 1].span.frameCount
                 do {
-                    pair = try await renderParallelParts(split, cursors: cursors, alongside: rendered == 0 ? mix : nil,
-                                                         progress: advance)
+                    let batch = try await renderParallelParts(pair, cursors: cursors,
+                        alongside: rendered == 0 ? mix : nil, progress: { [rendered] fraction in
+                            report(Double(rendered) + Double(count) * fraction)
+                        }, onClosed: { [i] index, file in await checkpoint(i + index, file) })
+                    files.append(contentsOf: batch)
+                    rendered += count
+                    i += 2
+                    continue
                 } catch {
                     try prepareRetry(after: error)
+                    pairs.removeAll()
                 }
             }
-            if let pair {
-                files.append(contentsOf: pair)
-            } else {
-                let file = try await renderPart(span, directory: directory, cursors: cursors, idle: false,
-                                                alongside: rendered == 0 ? mix : nil, progress: advance)
-                files.append(file)
-                if i == last, let key = part.key { _ = try? await cache.store(file, for: key) }
-            }
-            rendered += count
-            i = last + 1
+            let file = try await renderPart(span, directory: directory, cursors: cursors, idle: false,
+                alongside: rendered == 0 ? mix : nil, progress: { [rendered] fraction in
+                    report(Double(rendered) + Double(span.frameCount) * fraction)
+                })
+            try request.assets.validateCurrentVersions()
+            await checkpoint(i, file)
+            files.append(file)
+            rendered += span.frameCount
+            i += 1
         }
-        let start = Double(missing) / units
         try await assemble(files, to: destination, audio: audio, cursors: cursors, stage: stage) {
-            progress?(start + $0 * (1 - start))
+            report(Double(missing) + $0 * (units - Double(missing)))
         }
         try request.assets.validateCurrentVersions()
         var validation = PreparedVideoKey.Validation()
@@ -301,6 +342,36 @@ struct ExportRenderInputs {
         }
     }
 
+    /// Never schedule WebKit on a playback lease. If every required layer
+    /// tick was already drawn, a changed subtitle, camera or underlying cut
+    /// can still be recomposited within the usual display budget.
+    func canReplayMotion(_ span: PreparedVideoSpan, coverage: [String: IndexSet]) -> Bool {
+        let rate = request.project.exportSettings.frameRate.rawValue
+        let fps = Double(rate)
+        func covered(_ path: String, start: Double, end: Double, offset: Double, speed: Double) -> Bool {
+            guard start < span.range.end, end > span.range.start else { return true }
+            guard let initial = Int(exactly: ceil(start * fps - 1e-7)) else { return false }
+            let first = max(span.firstFrame, initial)
+            let count = span.firstFrame + span.frameCount - first
+            let tick = Double(first) / fps
+            guard count > 0, tick < end else { return true }
+            guard let available = coverage[ProjectFiles.resolve(path)],
+                  let run = TimelineMotionQueue.Run(localTime: max(0, tick - start) + offset,
+                      rate: rate, playbackRate: speed, remaining: end - tick, count: count) else { return false }
+            return available.contains(integersIn: run.frames)
+        }
+        for clip in request.project.timeline.animationClips where clip.opacity > 0 && HTMLMotion.isHTMLMotion(clip.sourcePath) {
+            if !covered(clip.sourcePath, start: clip.timing.startTime, end: clip.timing.endTime,
+                        offset: max(0, clip.timeOffset), speed: clip.playbackRate) { return false }
+        }
+        for slice in request.mediaPlan.primary.slices {
+            guard let path = slice.media?.motionPath else { continue }
+            if !covered(path, start: slice.outputStart, end: slice.outputEnd,
+                        offset: slice.sourceStart, speed: slice.sourceTimeScale) { return false }
+        }
+        return true
+    }
+
     /// One low-priority writer at a time. Only fully closed MP4s enter the
     /// cache, so foreground export never has to wait for an unfinished GOP.
     @discardableResult
@@ -310,7 +381,8 @@ struct ExportRenderInputs {
                         onRendering: (@MainActor @Sendable (_ saved: Int, _ rendered: Range<Int>) -> Void)? = nil) async throws -> Double {
         guard request.outputKind == .video, request.outputRange == nil else { return 0 }
         try await pacer?.waitForBudget()
-        let inputs = try await VideoExporter.loadInputs(request)
+        var inputs = try await VideoExporter.loadInputs(request)
+        inputs.motionCache = cache.motionFrames
         try await pacer?.waitForBudget()
         // The worker's capabilities stay fixed while the transport can
         // pause or seek. Only this kind of job may outlive a review pass.
@@ -334,8 +406,14 @@ struct ExportRenderInputs {
         let missing = plan.parts.filter { ready[$0.span.firstFrame] == nil && $0.key != nil }
         // Idle work pops from the end. Put higher priorities there and keep
         // chronological order among ties. Playback has its own live selector.
-        var pending = reviewing ? missing.filter { !$0.hasMotionPage }
-            : missing.reversed().sorted { priority($0) < priority($1) }
+        var pending: [PreparedVideoPlan.Part]
+        if reviewing {
+            inputs.cachedMotionOnly = true
+            let coverage = await cache.motionFrames.coverage(rate: request.project.exportSettings.frameRate.rawValue)
+            pending = missing.filter { !$0.hasMotionPage || inputs.canReplayMotion($0.span, coverage: coverage) }
+        } else {
+            pending = missing.reversed().sorted { priority($0) < priority($1) }
+        }
         while !pending.isEmpty {
             try Task.checkCancellation()
             let part: PreparedVideoPlan.Part
@@ -358,7 +436,8 @@ struct ExportRenderInputs {
             defer { pacer?.endPart() }
             do {
                 file = try await inputs.renderPart(part.span, directory: cache.workspace(), cursors: cursors,
-                                                   idle: true, pacer: pacer, progress: { fraction in
+                                                   idle: true, pacer: pacer,
+                                                   verifyMotionResources: part.verifyMotionResources, progress: { fraction in
                     guard let onRendering else { return }
                     // The playhead can prioritize any section, so the strip
                     // needs its actual interval, not a left-to-right fill.
@@ -368,6 +447,12 @@ struct ExportRenderInputs {
                     let rendered = first..<(first + min(count, part.span.frameCount))
                     Task { @MainActor in onRendering(saved, rendered) }
                 })
+            } catch is DirectExportPipeline.UnverifiedMotion {
+                // An external page or an evicted playback frame only
+                // defers this section. The next idle pass can render it.
+                try Task.checkCancellation()
+                await onCoverage?(cache.coverage(total: plan.frameCount))
+                continue
             } catch is CancellationError where pacer?.checkpointRequested == true && !Task.isCancelled {
                 // No frames submitted before losing the playback lease.
                 throw ExportPreparationPacer.Yielded()
@@ -427,7 +512,7 @@ struct ExportRenderInputs {
         guard files.count == plan.parts.count, try await cache.canStoreMovie(bytes: pictureBytes) else { return }
 
         try await pacer?.waitForSustainedIdle()
-        guard try await cache.canPrepare(workspace: writer + pcm) else { return }
+        guard try await cache.canPrepare(workspace: writer + pcm, finalizingMovie: true) else { return }
         let directory = try await cache.workspace()
         let output = directory.url.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: output) }
@@ -439,7 +524,7 @@ struct ExportRenderInputs {
                 normalizesLoudness: request.normalizesAudioLoudness, pacer: pacer)
         }
         try await pacer?.waitForBudget()
-        guard try await cache.canPrepare(workspace: writer) else { return }
+        guard try await cache.canPrepare(workspace: writer, finalizingMovie: true) else { return }
         try await assemble(files, to: output, audio: audio, cursors: cursors, pacer: pacer)
         try Task.checkCancellation()
         try request.assets.validateCurrentVersions()

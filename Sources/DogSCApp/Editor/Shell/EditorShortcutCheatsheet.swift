@@ -28,7 +28,7 @@ struct EditorShortcutReference: View {
 
         @MainActor func label(_ shortcuts: EditorShortcutMap) -> String {
             guard let command else { return appLocalized(keys) }
-            return shortcuts[command].label + (command == .remove ? " / Delete" : "")
+            return shortcuts.shortcutLabel(for: command)
         }
     }
 

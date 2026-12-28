@@ -45,7 +45,8 @@ extension RecordingSource {
         let id = RecordingSource.primaryID
         let plan = try ProjectTimelineMediaPlan(sourceSequence: .fullRecording, sources: [id: .init(
             manifest: media, videoRange: video, systemAudioRange: range(tracks.systemAudio),
-            cameraRange: range(tracks.camera), microphoneRange: range(tracks.microphone))])
+            cameraRange: range(tracks.camera), microphoneRange: range(tracks.microphone),
+            cameraClockTransition: tracks.cameraClockTransition)])
         return (tracks, plan)
     }
 }

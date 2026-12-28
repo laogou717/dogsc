@@ -34,7 +34,10 @@ extension EditorTimelineView {
     func cutTimeline(atDocumentPoint point: CGPoint, width: CGFloat, duration: TimeInterval) -> Bool {
         guard width > 0, duration > 0 else { return false }
         let rawTime = EditorTimelineMath.clampedTime(atX: Double(point.x), width: Double(width), duration: duration)
-        let time = snappedTimelineTime(magneticTime(rawTime, width: width, duration: duration))
+        timelineSnap.reset()
+        let target = magneticTime(rawTime, width: width, duration: duration)
+        let aligned = timelineSnap.targetTime != nil
+        let time = aligned ? target : snappedTimelineTime(target)
         timelineSnap.reset()
         let y = point.y
 
@@ -50,7 +53,7 @@ extension EditorTimelineView {
             guard let segment = primaryDisplaySegments.first(where: {
                 time > $0.outputStart && time < $0.outputEnd
             }) else { return false }
-            let outputTime = snappedEditableTime(time, lowerBound: segment.outputStart, upperBound: segment.outputEnd)
+            let outputTime = aligned ? time : snappedEditableTime(time, lowerBound: segment.outputStart, upperBound: segment.outputEnd)
             guard outputTime > segment.outputStart + minimumPrimarySegmentDuration,
                   outputTime < segment.outputEnd - minimumPrimarySegmentDuration else { return false }
             splitPrimarySegment(atCutTime: outputTime)

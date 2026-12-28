@@ -434,50 +434,36 @@ enum EditorPrimaryTimelinePresentation {
         )
     }
 
-    /// Segment output starts form an ordered boundary index. Preserve the
-    /// existing rule (the first segment boundary inside 7 pt wins; playback is
-    /// the fallback) without allocating and scanning every endpoint.
-    static func snappedCutX(
-        pointerX: CGFloat,
-        width: CGFloat,
-        duration: TimeInterval,
-        segments: [ResolvedRecordingSegment],
-        playbackTime: TimeInterval,
-        tolerance: CGFloat = 7
-    ) -> CGFloat {
-        guard pointerX.isFinite,
-              width.isFinite, width > 0,
-              duration.isFinite, duration > 0 else { return pointerX }
-        let safeTolerance = max(tolerance.isFinite ? tolerance : 0, 0)
-        let lowerTime = duration * Double((pointerX - safeTolerance) / width)
-        let upperX = pointerX + safeTolerance
-
-        var lower = segments.startIndex
-        var upper = segments.endIndex
+    /// Keep hover and Option-click on the same output-time anchor. Rounding
+    /// through screen pixels or the frame grid can move a fractional cut.
+    static func cutAnchor(
+        pointerX: CGFloat, width: CGFloat, duration: TimeInterval,
+        segments: [ResolvedRecordingSegment], playbackTime: TimeInterval,
+        markerPoints: [TimeInterval], tolerance: CGFloat = 7
+    ) -> TimeInterval? {
+        guard pointerX.isFinite, width.isFinite, width > 0,
+              duration.isFinite, duration > 0 else { return nil }
+        let time = pointerX / width * duration
+        let radius = max(tolerance.isFinite ? tolerance : 0, 0) / width * duration
+        var nearest: Double?
+        func consider(_ candidate: Double) {
+            let distance = abs(candidate - time)
+            if distance <= radius, distance < (nearest.map { abs($0 - time) } ?? .infinity) {
+                nearest = candidate
+            }
+        }
+        var lower = segments.startIndex, upper = segments.endIndex
         while lower < upper {
             let middle = lower + (upper - lower) / 2
-            if segments[middle].outputStart < lowerTime {
-                lower = middle + 1
-            } else {
-                upper = middle
-            }
+            if segments[middle].outputStart < time { lower = middle + 1 }
+            else { upper = middle }
         }
-        if lower < segments.endIndex {
-            let boundaryX = width * CGFloat(segments[lower].outputStart / duration)
-            if boundaryX <= upperX { return boundaryX }
-        } else if let finalEnd = segments.last?.outputEnd {
-            let boundaryX = width * CGFloat(finalEnd / duration)
-            if boundaryX >= pointerX - safeTolerance,
-               boundaryX <= upperX {
-                return boundaryX
-            }
-        }
-
-        let playbackX = width * CGFloat(playbackTime / duration)
-        if playbackX.isFinite, abs(playbackX - pointerX) <= safeTolerance {
-            return playbackX
-        }
-        return pointerX
+        if lower > segments.startIndex { consider(segments[lower - 1].outputStart) }
+        if lower < segments.endIndex { consider(segments[lower].outputStart) }
+        else if let end = segments.last?.outputEnd { consider(end) }
+        for point in markerPoints { consider(point) }
+        consider(playbackTime)
+        return nearest
     }
 
     static func trimOutputTime(

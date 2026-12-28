@@ -5,7 +5,7 @@ import SwiftUI
 /// retain their system UI; they are not application confirmation dialogs.
 struct AppDialog {
     enum Layout {
-        case standard, projectDecision
+        case standard, projectDecision, projectDeletion, cacheReduction
         var isCompactDecision: Bool { self != .standard }
     }
     struct Action: Identifiable {
@@ -32,6 +32,15 @@ struct AppDialog {
     var layout: Layout = .standard
     let actions: [Action]
 
+    static func projectDeletion(_ title: String) -> AppDialog {
+        .init(title: "删除这个项目？", message: "项目和录制素材会一起移到废纸篓，清空前可恢复。",
+              symbol: "trash", itemTitle: title, layout: .projectDeletion,
+              actions: [
+                .init(id: "cancel", title: "取消", role: .cancel),
+                .init(id: "delete", title: "移到废纸篓", role: .destructive)
+              ])
+    }
+
     var cancelActionID: String? {
         actions.first(where: { $0.role == .cancel })?.id
             ?? (actions.count == 1 && actions[0].role != .destructive ? actions[0].id : nil)
@@ -55,9 +64,7 @@ final class AppDialogInput: ObservableObject {
 
 /// A compact, left-aligned card shared by project decisions, recorder notices
 /// and preset naming. One contour owns its fill, clipping and border.
-/// A decision, stated plainly: what is being asked, what it applies to, and
-/// the answers. No pictogram tile, no boxed-in details; the answers are pills,
-/// stacked when there are more than two so the important one leads.
+/// Keep the project identity beside the decision and out of the action row.
 struct AppDialogCard: View {
     let dialog: AppDialog
     @ObservedObject var input: AppDialogInput
@@ -125,6 +132,21 @@ struct AppDialogCard: View {
                 }
             }
 
+            if dialog.layout == .projectDeletion, let title = dialog.itemTitle {
+                HStack(spacing: 7) {
+                    AppLineIcon(kind: .folder, size: 15)
+                        .foregroundStyle(EditorTheme.secondaryText)
+                        .accessibilityHidden(true)
+                    Text(verbatim: title)
+                        .font(.appUI(size: 13, weight: .medium))
+                        .foregroundStyle(EditorTheme.primaryText)
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(title)
+                        .accessibilityIdentifier("app.dialog.projectName")
+                }
+                .padding(.top, 14)
+            }
+
             ViewThatFits(in: .vertical) {
                 message
                 ScrollView { message }.frame(height: 180)
@@ -132,7 +154,7 @@ struct AppDialogCard: View {
             .frame(maxHeight: 180)
             .padding(.top, 8)
 
-            if let title = dialog.itemTitle {
+            if dialog.layout != .projectDeletion, let title = dialog.itemTitle {
                 Text(title).font(.appUI(size: 12, weight: .medium))
                     .lineLimit(isCompactDecision ? 1 : 2).truncationMode(.middle)
                     .foregroundStyle(EditorTheme.secondaryText)
@@ -155,7 +177,25 @@ struct AppDialogCard: View {
 
     private var actions: some View {
         Group {
-            if isCompactDecision {
+            if dialog.layout == .projectDeletion || dialog.layout == .cacheReduction {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    ForEach(dialog.actions) { action in
+                        // Use the editor's blue confirmation treatment. The
+                        // semantic role stays destructive so Return cancels.
+                        Button { choose(action.id) } label: {
+                            HStack(spacing: 6) {
+                                if dialog.layout == .projectDeletion, action.role == .destructive {
+                                    AppLineIcon(kind: .trash, size: 14).accessibilityHidden(true)
+                                }
+                                Text(appLocalized(action.title)).lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.appSheet(action.role == .destructive ? .primary : .ghost))
+                        .accessibilityIdentifier("app.dialog.action.\(action.id)")
+                    }
+                }
+            } else if isCompactDecision {
                 HStack(spacing: 8) {
                     ForEach(dialog.actions.filter { $0.role != .cancel }) { action in
                         actionButton(action)

@@ -10,6 +10,13 @@ struct CaptureWindowGeometry: Equatable, Sendable {
 }
 
 enum CaptureWindowSelectionPolicy {
+    /// The picker, recording guide and last check before starting the stream
+    /// must agree, including when a previously chosen window ID is reused.
+    @MainActor
+    static func permitsCapture(id: CGWindowID, ownerPID: pid_t, bundleIdentifier: String?) -> Bool {
+        !SkydiveOverlay.ownsSurface(bundleIdentifier)
+            && (ownerPID != getpid() || CaptureEditorWindows.shared.includes(id))
+    }
 
     static func lockedWindow(
         id: UInt32,

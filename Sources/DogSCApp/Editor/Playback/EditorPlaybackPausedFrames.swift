@@ -29,6 +29,7 @@ extension EditorPlaybackController {
         let cameraInput = preparedMedia.cameraFrameInput(at: requestedTime)
         let shouldLoadCamera = cameraInput != nil
         cancelPausedFrameDecode()
+        frameClock.isDecodingCamera = shouldLoadCamera
         let screenRequest = PausedPreviewFrameRequest(primaryInput.asset.asset)
         let cameraRequest = cameraInput.map { PausedPreviewFrameRequest($0.asset.asset) }
         let screenTime = CMTime(seconds: primaryInput.assetTime, preferredTimescale: 60_000)
@@ -81,6 +82,7 @@ extension EditorPlaybackController {
                     self.pausedCameraSourceID = nil
                     self.pausedCameraImage = nil
                 }
+                self.frameClock.isDecodingCamera = false
                 self.pausedFrameTask = nil
                 self.pausedFrameRequests.removeAll(keepingCapacity: true)
             }
@@ -89,6 +91,7 @@ extension EditorPlaybackController {
 
     func cancelPausedFrameDecode() {
         pausedFrameDecodeToken &+= 1
+        frameClock.isDecodingCamera = false
         pausedFrameTask?.cancel()
         pausedFrameTask = nil
         pausedFrameRequests.forEach { $0.cancel() }
