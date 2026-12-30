@@ -513,6 +513,28 @@ public enum AgentToolCatalog {
         ),
     ]
 
+    /// A project-bound assistant must never be able to replace its own
+    /// document. These commands are exclusive to unbound external clients.
+    public static let applicationTools: [AgentToolSpec] = [
+        AgentToolSpec(name: "app_status", method: "app.status",
+            description: "Check whether this DogSC installation is running and which project is active. Never starts the app or switches documents. An empty project awaits media_import."),
+        AgentToolSpec(name: "app_launch", method: "app.launch",
+            description: "Launch or activate this copy of DogSC on user request. Optionally bring up the project library. Does not start recording or switch projects.",
+            properties: ["showLibrary": .boolean]),
+        AgentToolSpec(name: "project_list", method: "project.list",
+            description: "List saved DogSC projects with titles, paths, folder and favorite status. Optional search filters by name. Use paths to disambiguate names for project_open. Does not switch documents.",
+            properties: ["search": .string, "offset": .integer, "limit": .integer]),
+        AgentToolSpec(name: "project_create", method: "project.create",
+            description: "Create and open a new saved project in DogSC. Launches this copy if needed. Supply ordered absolute local video/image paths to populate the main track, or omit paths to create an empty project. Defaults to adaptive canvas and 60 fps. Never replaces an existing file. Use only when the user wants a new project.",
+            properties: ["title": .string, "aspectRatio": .stringEnum(["adaptive", "16:9", "9:16", "1:1", "4:3"]),
+                         "frameRate": .integer, "paths": .array(.string)], required: ["title"]),
+        AgentToolSpec(name: "project_open", method: "project.open",
+            description: "Open an existing .dogscproject or .silkyproject by absolute path, launching this copy of DogSC if needed. Only switch to the project requested by the user. Returns the actual opened path and whether initial media is needed.",
+            properties: ["path": .string], required: ["path"]),
+    ]
+
+    public static let applicationMethods = Dictionary(uniqueKeysWithValues: applicationTools.map { ($0.name, $0.method) })
+
     public static let methodByToolName: [String: String] = Dictionary(
         uniqueKeysWithValues: all.map { ($0.name, $0.method) }
     )
@@ -521,8 +543,16 @@ public enum AgentToolCatalog {
         ($0.method, $0.description)
     }
 
-    public static func mcpToolDictionaries(forCodex: Bool = false) -> [[String: Any]] {
-        all.compactMap { spec in
+    public static func mcpToolDictionaries(forCodex: Bool = false, external: Bool = false) -> [[String: Any]] {
+        let tools = external ? applicationTools + all : all
+        return tools.compactMap { spec in
+            if external && spec.name == "media_import" {
+                var properties = spec.properties
+                properties["projectPath"] = .describedString("Optional absolute project path from project_create, project_open or app_status. Refuse to import into any other project.")
+                return AgentToolSpec(name: spec.name, method: spec.method, description:
+                    "Import local files into the active project. For a new empty project, the first batch must be ordered absolute video/image paths and becomes the main track. In an existing edit this copies files into the project bin without inserting clips.",
+                    properties: properties, required: spec.required).mcpToolDictionary()
+            }
             // Sound belongs to the Codex host. DogSC handles placement of the
             // result, while other clients retain the local synthesizer.
             if forCodex && spec.name == "sound_create" { return nil }

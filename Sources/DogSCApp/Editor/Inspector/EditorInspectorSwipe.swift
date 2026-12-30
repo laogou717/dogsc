@@ -61,6 +61,8 @@ struct EditorInspectorNavigationGestures: NSViewRepresentable {
     let onBack: () -> Void
     let onForward: () -> Void
     let onSwipe: (InspectorSwipeEvent) -> Void
+    var swipeWidth: CGFloat? = nil
+    var reservesHorizontalScroll = false
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView()
@@ -153,6 +155,7 @@ struct EditorInspectorNavigationGestures: NSViewRepresentable {
                 if event.buttonNumber == 4, config.canGoForward { config.onForward(); return true }
                 return false
             }
+            if config.reservesHorizontalScroll && !swipe.tracking { return false }
             guard event.hasPreciseScrollingDeltas, event.momentumPhase == [] else { return swipe.tracking }
             if event.phase == .began || event.phase == .mayBegin {
                 if let end = swipe.end(at: event.timestamp, cancelled: true) { config.onSwipe(end) }
@@ -162,7 +165,7 @@ struct EditorInspectorNavigationGestures: NSViewRepresentable {
             if event.phase == .changed || event.phase == .began {
                 travel += event.scrollingDeltaX
                 vertical += abs(event.scrollingDeltaY)
-                if let update = swipe.update(x: travel, y: vertical, width: bounds.width, time: event.timestamp,
+                if let update = swipe.update(x: travel, y: vertical, width: config.swipeWidth ?? bounds.width, time: event.timestamp,
                                              back: config.canGoBack, forward: config.canGoForward) {
                     config.onSwipe(update)
                     return true

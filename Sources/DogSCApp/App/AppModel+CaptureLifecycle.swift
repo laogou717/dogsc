@@ -268,6 +268,21 @@ extension AppModel {
         deviceRecorder.requestIdleResourceRelease()
     }
 
+    /// Before a session exists, setup can be cancelled without a file to
+    /// finalize. Once capture writers may be live, use the ordinary stop path.
+    /// A stop during pause/resume is deferred until the stream changes over.
+    func stopCaptureForTermination() async {
+        cancelPendingRecordingRestart()
+        if phase == .preparing, let preparationTask {
+            if currentSession == nil { preparationTask.cancel() }
+            await preparationTask.value
+        }
+        if phase == .recording {
+            stopRecording()
+            await pauseTransitionTask?.value
+        }
+    }
+
     /// Final process shutdown is an explicit lifecycle boundary. macOS will
     /// ultimately reclaim a dead process, but closing device graphs and view
     /// resources first prevents CoreMediaIO/VideoToolbox helpers from carrying
@@ -285,6 +300,8 @@ extension AppModel {
         surfaceVisibilityTask = nil
         preparationTask?.cancel()
         preparationTask = nil
+        pauseTransitionTask?.cancel()
+        pauseTransitionTask = nil
         finishingTask?.cancel()
         finishingTask = nil
         exporter.cancelExport()
@@ -498,16 +515,20 @@ extension AppModel {
         }
     }
 
-    func saveCurrentProjectAndClose(to destination: URL, returningTo landing: EditorLanding) {
-        guard phase == .editor else { return }
+    func saveCurrentProjectAndClose(to destination: URL, returningTo landing: EditorLanding,
+                                    replacingExisting: Bool = false) {
+        guard phase == .editor, canChangeProject() else { return }
         recorderTransitionStage = .savingProject
         phase = .finishing
         let projectSnapshot = project
         let exit = WindowCoordinator.leaveEditor(for: self)
-        Task { @MainActor [weak self] in
+        finishingTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { finishingTask = nil }
             do {
-                guard let moved = try await workspace.moveAndInvalidate(projectSnapshot, to: destination)?.session else {
+                guard let moved = try await workspace.moveAndInvalidate(
+                    projectSnapshot, to: destination, replacingExisting: replacingExisting
+                )?.session else {
                     recorderTransitionStage = .idle
                     phase = .editor
                     return
@@ -529,18 +550,19 @@ extension AppModel {
     }
 
     func flushCurrentProjectAndClose(returningTo landing: EditorLanding) {
+        guard phase == .editor, canChangeProject() else { return }
         guard currentSession != nil else {
             closeProject(returningTo: landing)
             return
         }
-        guard phase == .editor else { return }
         // 同步置 .finishing 关掉编辑器窗口，阻止 flush 期间产生会被丢弃的新编辑。
         recorderTransitionStage = .savingProject
         phase = .finishing
         let projectSnapshot = project
         let exit = WindowCoordinator.leaveEditor(for: self)
-        Task { @MainActor [weak self] in
+        finishingTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { finishingTask = nil }
             do {
                 guard try await workspace.flushAndInvalidate(projectSnapshot) != nil else {
                     recorderTransitionStage = .idle
@@ -558,18 +580,20 @@ extension AppModel {
     }
 
     func deleteCurrentProjectAndClose(returningTo landing: EditorLanding) {
+        guard phase == .editor, canChangeProject() else { return }
         guard currentSession != nil else {
             closeProject(returningTo: landing)
             return
         }
-        guard phase == .editor else { return }
         // 删除同样是最终屏障：同步关窗，避免等待窗口期内继续编辑。
         recorderTransitionStage = .discardingRecording
         phase = .finishing
         let exit = WindowCoordinator.leaveEditor(for: self)
         let wasSaved = isCurrentProjectSaved
-        Task { @MainActor [weak self] in
+        let wasDirty = persistenceStatus != .clean
+        finishingTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { finishingTask = nil }
             guard let session = await workspace.invalidateCurrentSession() else {
                 recorderTransitionStage = .idle
                 phase = .editor
@@ -581,7 +605,9 @@ extension AppModel {
                 await exit?.settled()
                 closeProject(returningTo: landing)
             } catch {
-                workspace.activate(session: session, isSaved: wasSaved)
+                // Invalidation cancelled any pending autosave. A failed trash
+                // operation leaves the same document open and still dirty.
+                workspace.activate(session: session, isSaved: wasSaved, restoringUnsavedChanges: wasDirty)
                 errorMessage = String(format: appLocalized("无法删除项目：%@"), appErrorDescription(error))
                 recorderTransitionStage = .idle
                 phase = .editor
@@ -833,6 +859,7 @@ extension AppModel {
         startedAt = nil
         isRecordingPaused = false
         isPauseTransitioning = false
+        pauseTransitionTask = nil
         stopRequestedDuringPauseTransition = false
         pauseStartedAt = nil
         accumulatedPausedDuration = 0

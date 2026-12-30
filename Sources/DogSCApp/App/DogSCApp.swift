@@ -202,18 +202,26 @@ struct RecorderPhaseProgressView: View {
 /// Holds one immutable editor generation. Opening another project recreates
 /// the editor window and therefore constructs a fresh context atomically.
 private struct EditorSessionHost: View {
+    let model: AppModel
     @StateObject private var contextProvider: EditorSessionContextProvider
 
     init(model: AppModel) {
+        self.model = model
         _contextProvider = StateObject(
             wrappedValue: EditorSessionContextProvider(model: model)
         )
     }
 
     var body: some View {
-        EditorView(context: contextProvider.context)
-            .id(contextProvider.context.id)
-            .appControlFocusAppearance()
+        Group {
+            if model.project.awaitingFirstImport {
+                ProjectImportStage(model: model)
+            } else {
+                EditorView(context: contextProvider.context)
+            }
+        }
+        .id(contextProvider.context.id)
+        .appControlFocusAppearance()
         // NSWindow owns appearance so native and SwiftUI chrome change in
         // the same transition, before either tree redraws in the new theme.
     }
@@ -437,6 +445,11 @@ enum WindowCoordinator {
         }
         // Readiness, permission polls and app activation can all re-enter
         // apply. A deliberate hide lasts until an explicit show or editor close.
+        if phase == .setup && ProjectLibraryWindow.shared.visible {
+            RecorderMemoController.shared.suspend()
+            recorderPanelController.hide()
+            return
+        }
         if hidesRecorderBesideEditor {
             recorderPanelController.hide()
             permissionWindowController.hide()
@@ -500,10 +513,15 @@ enum WindowCoordinator {
     }
 
     static var updateRequiresWaiting: Bool {
+        projectChangeRequiresWaiting || AgentProjectCommands.shared.switching
+    }
+
+    static var projectChangeRequiresWaiting: Bool {
+        if AgentProjectCommands.shared.terminating || AgentBridgeServer.shared.hasActiveRequests { return true }
         if AppDialogPresenter.isPresenting || captureNeedsPriority || model?.phase == .recordingComplete ||
             model?.isResolvingCompletedRecording == true { return true }
         for session in [model, recordingProjectEditor.model].compactMap({ $0 }) {
-            if session.exporter.isExporting || session.isMediaExchangeRunning { return true }
+            if session.phase == .finishing || session.projectTransitionInProgress || session.editorMediaIsBusy { return true }
         }
         return model != nil && AgentChatModel.shared.isRunning
     }
@@ -525,6 +543,10 @@ enum WindowCoordinator {
     /// All URL entrances share this routing, including Dock, Finder and the
     /// editor's own picker. A live take is never replaced by an editing file.
     static func routeProjectOpen(at url: URL, from requester: AppModel) -> Bool {
+        if requester.hasOpenProject(at: url) {
+            if requester === activeEditorModel { editorWindowController.bringToFront() }
+            return true
+        }
         guard let recorder = model else { return false }
         let packageURL = url.lastPathComponent == "project.json" ? url.deletingLastPathComponent() : url
         let recorderOwnsPendingTake = recorder.phase == .preparing || recorder.phase == .recording
@@ -534,8 +556,8 @@ enum WindowCoordinator {
         // shared URL must never activate a second persistence epoch for a take
         // whose writer or completion decision is still owned by the recorder.
         if recorderOwnsPendingTake, let currentURL = recorder.currentSession?.packageURL,
-           currentURL.standardizedFileURL.resolvingSymlinksInPath()
-            == packageURL.standardizedFileURL.resolvingSymlinksInPath() {
+           currentURL.standardizedFileURL.resolvingSymlinksInPath().path
+            == packageURL.standardizedFileURL.resolvingSymlinksInPath().path {
             requester.errorMessage = "这次录制尚未进入编辑器，请先完成录制后的处理。"
             return true
         }
@@ -549,10 +571,7 @@ enum WindowCoordinator {
         }
         // Going back to the project that is already open must preserve its
         // playhead, undo history and any export in flight.
-        if let active = recordingProjectEditor.presentedModel,
-           let currentURL = active.currentSession?.packageURL,
-           currentURL.standardizedFileURL.resolvingSymlinksInPath()
-            == packageURL.standardizedFileURL.resolvingSymlinksInPath() {
+        if recordingProjectEditor.presentedModel?.hasOpenProject(at: packageURL) == true {
             editorWindowController.bringToFront()
             return true
         }
@@ -564,8 +583,11 @@ enum WindowCoordinator {
         await recordingProjectEditor.closeForReplacement()
     }
 
-    static func flushRecordingProjectEditorForTermination() async -> Bool {
-        await recordingProjectEditor.flushForTermination()
+    static func flushEditorsForTermination() async -> Bool {
+        if let model, model.phase == .editor, !(await model.flushEditorForTermination()) {
+            return false
+        }
+        return await recordingProjectEditor.flushForTermination()
     }
 
     static func beginCaptureSourceSelection(source: RecorderSourceMode) {
@@ -619,7 +641,13 @@ enum WindowCoordinator {
         ] as? NSNumber)?.uint32Value
     }
 
+    static func libraryVisibilityChanged() {
+        guard let model, model.phase == .setup else { return }
+        apply(phase: model.phase, model: model)
+    }
+
     static func bringCurrentWindowFront() {
+        if ProjectLibraryWindow.shared.visible { ProjectLibraryWindow.shared.show(); return }
         if permissionWindowController?.isManualGuideActive == true {
             permissionWindowController?.bringToFront()
         } else if let cameraStudio {
@@ -671,6 +699,7 @@ enum WindowCoordinator {
     /// Menu-bar "打开项目…" entry. A recorder/editor has one authoritative
     /// current project; replacing it first crosses AppModel's save barrier.
     static func openProjectFromMenu() {
+        if ProjectLibraryWindow.shared.visible { ProjectLibraryWindow.shared.pick(); return }
         NSApplication.shared.activate(ignoringOtherApps: true)
         model?.openProjectPicker()
     }

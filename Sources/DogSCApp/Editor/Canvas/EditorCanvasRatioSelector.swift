@@ -9,7 +9,6 @@ struct EditorCanvasRatioSelector: View {
     @State private var widthText = "16"
     @State private var heightText = "9"
     @State private var showsPortrait = false
-    @Namespace private var orientationThumb
     @FocusState private var customField: CustomField?
 
     private enum CustomField: Hashable { case width, height }
@@ -122,6 +121,7 @@ struct EditorCanvasRatioSelector: View {
                 orientationButton("横屏", kind: .shapeWide, isPortrait: false)
                 orientationButton("竖屏", kind: .portrait, isPortrait: true)
             }
+            .appSegmentedThumb(showsPortrait)
             .padding(2)
             .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .padding(.horizontal, 4)
@@ -281,14 +281,9 @@ struct EditorCanvasRatioSelector: View {
             .font(.appUI(size: 12.5, weight: .medium))
             .foregroundStyle(on ? EditorTheme.primaryText : EditorTheme.secondaryText)
             .frame(maxWidth: .infinity).frame(height: 26)
-            .background {
-                if on {
-                    EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .matchedGeometryEffect(id: "orientationThumb", in: orientationThumb)
-                }
-            }
             .contentShape(Rectangle())
         }
+        .appSelectionAnchor(on)
         .buttonStyle(.plain)
         .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .accessibilityAddTraits(on ? .isSelected : [])

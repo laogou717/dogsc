@@ -290,6 +290,7 @@ extension ProjectStore {
 
     @MainActor
     static func registerRecentProject(_ packageURL: URL) {
+        ProjectLibraryIndex.shared.register(packageURL)
         let path = packageURL.standardizedFileURL.path
         var paths = defaults.stringArray(forKey: recentProjectsDefaultsKey) ?? []
         paths.removeAll { rememberedPath in
@@ -313,6 +314,7 @@ extension ProjectStore {
 
     @MainActor
     static func forgetRecentProject(_ packageURL: URL) {
+        ProjectLibraryIndex.shared.forget(packageURL)
         let forgottenPath = packageURL.standardizedFileURL.path
         var paths = defaults.stringArray(forKey: recentProjectsDefaultsKey) ?? []
         paths.removeAll {
@@ -329,6 +331,7 @@ extension ProjectStore {
     /// after the editor has been presented.
     @MainActor
     private static func scheduleSystemRecentProjectsSynchronization() {
+        guard AppIdentity.isApplication else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
             synchronizeSystemRecentProjects()
         }
@@ -490,6 +493,7 @@ extension ProjectStore {
 
     @MainActor
     static func recordMovedRecentProject(from oldURL: URL, to newURL: URL) {
+        ProjectLibraryIndex.shared.moved(from: oldURL, to: newURL)
         let oldPath = oldURL.standardizedFileURL.path
         let newPath = newURL.standardizedFileURL.path
         var paths = defaults.stringArray(forKey: recentProjectsDefaultsKey) ?? []

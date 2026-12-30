@@ -10,7 +10,7 @@ extension AVPlayer {
 
     @discardableResult
     nonisolated func playAligned(_ speed: Float, time: CMTime, host: CMTime) -> Bool {
-        guard readyForHostClock, speed.isFinite, time.isNumeric, host.isNumeric else { return false }
+        guard readyForHostClock, speed.isFinite, time.isNumeric, time >= .zero, host.isNumeric else { return false }
         setRate(speed, time: time, atHostTime: host)
         return true
     }

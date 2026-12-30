@@ -987,7 +987,6 @@ enum MotionInspectorLogic {
 struct CameraShapeIconPicker: View {
     let selection: CameraShape
     let onSelect: (CameraShape) -> Void
-    @Namespace private var shapeSelection
 
     private func icon(for shape: CameraShape) -> String {
         switch shape {
@@ -1013,13 +1012,9 @@ struct CameraShapeIconPicker: View {
                         )
                         .frame(maxWidth: .infinity)
                         .frame(height: 28)
-                        .background {
-                            if isSelected {
-                                EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
-                                    .matchedGeometryEffect(id: "camera-shape", in: shapeSelection)
-                            }
-                        }
+                        .contentShape(Rectangle())
                 }
+                .appSelectionAnchor(isSelected)
                 .buttonStyle(.editorThumbnail)
                 .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
                 .help(appLocalized(shape.rawValue))
@@ -1027,9 +1022,9 @@ struct CameraShapeIconPicker: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
+        .appSegmentedThumb(selection, cornerRadius: EditorInterfaceRadius.control)
         .padding(2)
         .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control + 2, style: .continuous))
-        .animation(SpringMotion.standard, value: selection)
         .accessibilityElement(children: .contain)
     }
 }

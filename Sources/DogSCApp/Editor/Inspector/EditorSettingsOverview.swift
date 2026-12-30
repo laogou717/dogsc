@@ -418,7 +418,6 @@ struct ProgrammeAspectStrip: View {
     let ratio: CanvasAspectRatio
     let custom: CanvasCustomAspectRatio
     let change: (CanvasAspectRatio, CanvasCustomAspectRatio?) -> Void
-    @Namespace private var motion
 
     // The sample's 12:5 is deliberately distinct from an authored 2.39:1
     // cinema project. Show uncommon active shapes in the same trailing slot.
@@ -477,20 +476,15 @@ struct ProgrammeAspectStrip: View {
                     }
                     .foregroundStyle(EditorTheme.primaryText)
                     .frame(maxWidth: .infinity, minHeight: 42)
-                    .background {
-                        if selected {
-                            EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .matchedGeometryEffect(id: "selection", in: motion)
-                        }
-                    }
                     .contentShape(Rectangle())
                 }
+                .appSelectionAnchor(selected)
                 .buttonStyle(.plain)
                 .accessibilityLabel(title(for: item))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .animation(SpringMotion.snappy, value: ratio)
+        .appSegmentedThumb(ratio)
         .padding(3)
         .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityElement(children: .contain)

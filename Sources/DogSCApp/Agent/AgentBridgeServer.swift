@@ -16,15 +16,9 @@ import RecorderCore
 final class AgentBridgeServer {
     static let shared = AgentBridgeServer()
 
-    private(set) var port: UInt16?
-    private(set) var token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-    private let bridgeQueue = DispatchQueue(label: "cn.laogou.dogsc.agent-bridge", qos: .userInitiated)
-    private let bridgeState = OSAllocatedUnfairLock(initialState: BridgeTransportState())
-    private var listener: NWListener?
     private static let previewContext = CIContext(options: [.cacheIntermediates: false])
 
     private struct BridgeTransportState {
-        var token = ""
         var activeConnections = 0
     }
 
@@ -359,7 +353,12 @@ final class AgentBridgeServer {
         activityHandler?(String(format: appLocalized("%lld 个新文件已放入素材箱"), Int64(fresh.count)))
     }
 
-    private(set) var endpoint: AgentBridgeEndpoint?
+    private let channel = Channel(scope: .editor)
+    var endpoint: AgentBridgeEndpoint? { channel.endpoint }
+    var hasActiveRequests: Bool { !running.isEmpty }
+    func isPrepared(for session: UUID) -> Bool {
+        endpoint != nil && playback?.preparedMedia?.request.editorSessionID.rawValue == session
+    }
 
     func attach(store: EditorStore, playback: EditorPlaybackController, outputDuration: @escaping () -> TimeInterval,
                 recordingDurations: @escaping () -> [UUID: TimeInterval] = { [:] }, canvasSize: @escaping () -> CGSize? = { nil }) {
@@ -411,58 +410,81 @@ final class AgentBridgeServer {
 
     private func stopBridge() {
         cancelRunning()
-        listener?.cancel()
-        listener = nil
-        port = nil
-        token = ""
-        bridgeState.withLock { $0.token = "" }
-        endpoint?.withdraw()
-        endpoint = nil
+        channel.stop()
     }
 
     private func start() {
         // Test hosts and isolated editor previews must never own app discovery.
-        guard listener == nil, self === Self.shared,
-              let bundle = Bundle.main.bundleIdentifier,
-              ["cn.laogou.dogsc", "cn.laogou.dogsc.dev"].contains(bundle) else { return }
-        let nextToken = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        token = nextToken
-        bridgeState.withLock { $0.token = nextToken }
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
-        guard let listener = try? NWListener(using: parameters) else { return }
-        let queue = bridgeQueue
-        let state = bridgeState
-        listener.newConnectionHandler = { connection in
-            Self.serve(connection, on: queue, state: state)
-        }
-        listener.stateUpdateHandler = { [weak listener] state in
-            Task { @MainActor in
-                guard let listener, AgentBridgeServer.shared.listener === listener else { return }
-                switch state {
-                case .ready:
-                    AgentBridgeServer.shared.publishPort()
-                case .failed, .cancelled:
-                    AgentBridgeServer.shared.stopBridge()
-                default:
-                    break
-                }
+        guard self === Self.shared, Channel.isDogSC else { return }
+        channel.start { [weak self] method, params in
+            guard let self else { throw CancellationError() }
+            guard !AgentProjectCommands.shared.switching, !AgentProjectCommands.shared.terminating,
+                  let model = WindowCoordinator.activeEditorModel, model.phase == .editor,
+                  !model.projectTransitionInProgress, !model.project.awaitingFirstImport,
+                  let active = model.currentSession?.packageURL,
+                  AgentProjectCommands.sameProject(self.projectPackageURL(), active) else {
+                throw BridgeError(message: "DogSC is switching projects. Wait for the intended editor before continuing.")
             }
+            return try await call(method, params)
         }
-        listener.start(queue: bridgeQueue)
-        self.listener = listener
     }
 
-    private func publishPort() {
-        guard let value = listener?.port?.rawValue else { return }
-        let info = AgentBridgeEndpoint(port: value, token: token)
-        do {
-            try info.publish()
-            port = value
-            endpoint = info
-        } catch {
-            info.withdraw()
-            stopBridge()
+    /// The application and the active editor use separate credentials and
+    /// allow-lists. Closing the editor cannot invalidate the RPC opening it.
+    @MainActor final class Channel {
+        static var isDogSC: Bool { AppIdentity.isApplication }
+
+        typealias Handler = @MainActor (String, [String: Any]) async throws -> Any
+        private let scope: AgentBridgeEndpoint.Scope
+        private let directory: URL
+        private let queue = DispatchQueue(label: "cn.laogou.dogsc.agent-bridge", qos: .userInitiated)
+        private var listener: NWListener?
+        private(set) var endpoint: AgentBridgeEndpoint?
+        fileprivate var handler: Handler?
+
+        init(scope: AgentBridgeEndpoint.Scope, directory: URL = AgentBridgeEndpoint.directory) {
+            self.scope = scope
+            self.directory = directory
+        }
+
+        func stop() {
+            listener?.cancel()
+            listener = nil
+            handler = nil
+            endpoint?.withdraw(in: directory, scope: scope)
+            endpoint = nil
+        }
+
+        func start(_ handler: @escaping Handler) {
+            guard listener == nil else { return }
+            let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+            let parameters = NWParameters.tcp
+            parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+            guard let listener = try? NWListener(using: parameters) else { return }
+            let state = OSAllocatedUnfairLock(initialState: BridgeTransportState())
+            let queue = self.queue
+            listener.newConnectionHandler = { [weak self] connection in
+                guard let self else { connection.cancel(); return }
+                AgentBridgeServer.serve(connection, on: queue, state: state, channel: self, expectedToken: token)
+            }
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                Task { @MainActor in
+                    guard let self, let listener, self.listener === listener else { return }
+                    switch state {
+                    case .ready:
+                        guard let port = listener.port?.rawValue else { self.stop(); return }
+                        let info = AgentBridgeEndpoint(port: port, token: token)
+                        self.endpoint = info
+                        do { try info.publish(in: self.directory, scope: self.scope) }
+                        catch { self.stop() }
+                    case .failed, .cancelled: self.stop()
+                    default: break
+                    }
+                }
+            }
+            self.handler = handler
+            self.listener = listener
+            listener.start(queue: queue)
         }
     }
 
@@ -480,7 +502,7 @@ final class AgentBridgeServer {
     nonisolated private static func serve(
         _ connection: NWConnection,
         on queue: DispatchQueue,
-        state: OSAllocatedUnfairLock<BridgeTransportState>
+        state: OSAllocatedUnfairLock<BridgeTransportState>, channel: Channel, expectedToken: String
     ) {
         let accepted = state.withLock { s -> Bool in
             guard s.activeConnections < maxConcurrentConnections else { return false }
@@ -520,9 +542,8 @@ final class AgentBridgeServer {
         receive(connection, on: queue, buffer: Data(), onRequest: { request in
             lifecycle.readTimeout?.cancel()
             lifecycle.readTimeout = nil
-            let expectedToken = state.withLock { $0.token }
             lifecycle.activeRPC = Task.detached(priority: .userInitiated) {
-                let response = await handleOnBackground(request, expectedToken: expectedToken)
+                let response = await handleOnBackground(request, channel: channel, expectedToken: expectedToken)
                 guard !Task.isCancelled else {
                     queue.async { connection.cancel() }
                     return
@@ -604,7 +625,7 @@ final class AgentBridgeServer {
         return .complete(Request(method: String(parts[0]), path: String(parts[1]), headers: headers, body: Data(body.prefix(length))))
     }
 
-    nonisolated private static func handleOnBackground(_ request: Request, expectedToken: String) async -> Data {
+    nonisolated private static func handleOnBackground(_ request: Request, channel: Channel, expectedToken: String) async -> Data {
         guard !expectedToken.isEmpty, request.headers["authorization"] == "Bearer \(expectedToken)" else {
             return http(401, ["error": "unauthorized"])
         }
@@ -615,7 +636,7 @@ final class AgentBridgeServer {
         }
         let paramsBox = SendableParamsBox(value: json["params"] as? [String: Any] ?? [:])
         do {
-            let result = try await invokeOnMainActor(method: method, params: paramsBox, expectedToken: expectedToken)
+            let result = try await invokeOnMainActor(method: method, params: paramsBox, channel: channel, expectedToken: expectedToken)
             return http(200, ["result": result.value])
         } catch {
             return http(200, ["error": error.localizedDescription])
@@ -623,9 +644,12 @@ final class AgentBridgeServer {
     }
 
     @MainActor
-    private static func invokeOnMainActor(method: String, params: SendableParamsBox, expectedToken: String) async throws -> SendableJSONBox {
-        guard shared.token == expectedToken else { throw BridgeError(message: "Editor session changed. Stop this request.") }
-        let value = try await shared.call(method, params.value)
+    private static func invokeOnMainActor(method: String, params: SendableParamsBox, channel: Channel, expectedToken: String) async throws -> SendableJSONBox {
+        guard channel.endpoint?.token == expectedToken, let handler = channel.handler else {
+            throw BridgeError(message: "DogSC session changed. Stop this request.")
+        }
+        try Task.checkCancellation()
+        let value = try await handler(method, params.value)
         return SendableJSONBox(value: value)
     }
 
@@ -2194,6 +2218,7 @@ final class AgentBridgeServer {
             assets.reload()
             let usage = AgentTimelineAccess.motionUsage(motions, entries: assets.entries)
             return [
+                "projectPath": projectPackageURL()?.standardizedFileURL.path ?? "",
                 "workspace": workspaceURL?.path ?? "",
                 "canvas": canvasSize().map { ["width": Int($0.width), "height": Int($0.height),
                                               "htmlViewport": ["width": Int(HTMLMotionRenderer.viewport(for: $0).width),
@@ -2246,8 +2271,25 @@ final class AgentBridgeServer {
             }
             return rows
         case "media.import":
-            let paths = p["paths"] as? [String] ?? []
-            return store.importMediaAssets(paths.map(ProjectFiles.url), keepingInProject: true).map { $0.id.uuidString }
+            try AgentProjectCommands.validateTarget(p, current: projectPackageURL())
+            guard let paths = p["paths"] as? [String], !paths.isEmpty, paths.allSatisfy({ !$0.isEmpty && !$0.contains("\0") }) else {
+                throw BridgeError(message: "Provide local media file paths.")
+            }
+            let files = paths.map(ProjectFiles.url)
+            guard files.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else {
+                throw BridgeError(message: "One or more media paths are missing. No files imported.")
+            }
+            guard files.allSatisfy({ $0.pathExtension.lowercased() == "dogscproject" ||
+                MediaAssetKind.kind(forExtension: $0.pathExtension) != nil || AssetLibrary.isSharedMedia($0) }) else {
+                throw BridgeError(message: "Unsupported media type. No files imported.")
+            }
+            let imported = store.importMediaAssets(files, keepingInProject: true)
+            let expected = files.filter { $0.pathExtension.lowercased() != "dogscproject" }.count
+            guard imported.count == expected,
+                  imported.allSatisfy({ asset in store.project.timeline.mediaAssets.contains { $0.id == asset.id } }) else {
+                throw BridgeError(message: "Not all files could be imported. Check media_list before continuing.")
+            }
+            return imported.map { $0.id.uuidString }
         case "image.download":
             guard let raw = p["url"] as? String, let page = p["sourceURL"] as? String else {
                 throw BridgeError(message: "Supply a direct image url and its sourceURL.")

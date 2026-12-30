@@ -283,7 +283,7 @@ struct AppSettingsAIPage: View {
         let state = integrations.state(target)
         let detail: String? = switch state {
         case .notInstalled: nil
-        case .disconnected: "连接后，在它里面就能直接编辑打开的项目"
+        case .disconnected: "连接后可启动 DogSC、新建项目、导入素材和剪辑"
         case .outdated: "连接信息过期了，点“更新”"
         case .connected: target.skillFolder == nil ? "已添加 DogSC 工具，使用说明随工具一起提供" : "已添加 DogSC 工具和技能"
         case .working: "正在处理…"

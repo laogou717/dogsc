@@ -981,10 +981,10 @@ final class AgentChatModel: ObservableObject {
         let mcp = AgentIntegrations.mcpLauncher.path
         let skillDir = AgentIntegrations.stableSkillFolder.path
         return """
-        请帮我配置 DogSC（丝滑录屏）的 MCP 编辑能力，之后即可直接剪辑我在 DogSC 中打开的项目：
+        请帮我配置 DogSC（丝滑录屏）的 MCP，方便我从这里启动应用、新建或打开项目、导入素材和剪辑。
         1. 添加用户级 stdio MCP 服务器 "dogsc"，命令：\(String(reflecting: mcp))（无参数，超时建议 900 秒）。
         2. 如支持 Agent Skills，请将 \(String(reflecting: skillDir)) 目录同步到你的技能目录（名称 dogsc-editor）；不支持可跳过，MCP 连接会自动提供核心指南。
-        3. 配置完成后调用 dogsc 的 project_summary 验证连接（需保持 DogSC 打开项目）。
+        3. 配置完成后调用 dogsc 的 app_status 验证连接，应用未运行时也可检查，无需新建测试项目。
         """
     }
 
@@ -1441,6 +1441,11 @@ final class AgentChatModel: ObservableObject {
         if text.hasPrefix("---"),
            let end = text.range(of: "\n---", range: text.index(text.startIndex, offsetBy: 3)..<text.endIndex) {
             text = String(text[end.upperBound...])
+        }
+        // Keep bootstrapping commands out of a document-bound conversation.
+        if let start = text.range(of: "<!-- external-client -->"),
+           let end = text.range(of: "<!-- /external-client -->", range: start.upperBound..<text.endIndex) {
+            text.removeSubrange(start.lowerBound..<end.upperBound)
         }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }()

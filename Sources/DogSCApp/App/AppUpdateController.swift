@@ -20,7 +20,7 @@ final class AppUpdateController: ObservableObject {
     @Published private(set) var isChecking = false
 
     private var updater: SPUUpdater?
-    let updateDialog = UpdateDialog()
+    let updateDialog: UpdateDialog
     private lazy var userDriver = AppUpdateUserDriver(currentVersion: shortVersion, dialog: updateDialog) { [weak self] status, checking in
         self?.statusMessage = status
         self?.isChecking = checking
@@ -31,7 +31,12 @@ final class AppUpdateController: ObservableObject {
     var canPreview: Bool { Bundle.main.bundleIdentifier == "cn.laogou.dogsc.dev" }
     private var didStart = false
 
-    private init() {}
+    private init() {
+        updateDialog = UpdateDialog(
+            preferences: Bundle.main.bundleIdentifier == Self.formalBundleIdentifier ? .standard : nil,
+            installedBuild: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        )
+    }
 
     var isFormalRelease: Bool {
         Bundle.main.bundleIdentifier == Self.formalBundleIdentifier
@@ -76,7 +81,7 @@ final class AppUpdateController: ObservableObject {
         didStart = true
         guard isFormalRelease else { return }
 
-        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: userDriver, delegate: nil)
+        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: userDriver, delegate: userDriver)
         do {
             try Self.startUpdateCycle(updater)
             self.updater = updater
@@ -92,7 +97,9 @@ final class AppUpdateController: ObservableObject {
     func checkForUpdates() {
         guard isFormalRelease else { return }
         startIfEligible()
-        if !updateDialog.page.title.isEmpty {
+        if updateDialog.page.stage == .checking {
+            updateDialog.choose(.secondary, on: updateDialog.page.id)
+        } else if !updateDialog.page.title.isEmpty {
             updateDialog.focus()
         } else if isChecking {
             userDriver.cancelCheck()
@@ -110,8 +117,12 @@ final class AppUpdateController: ObservableObject {
     }
 
     func openSidebarUpdate(on id: UUID) {
-        let page = updateDialog.page
+        let page = updateDialog.sidebarPage
         guard id == page.id else { return }
+        if updateDialog.page.title.isEmpty, let updater, updateDialog.reminder != nil {
+            userDriver.resumeSidebarDownload(on: id, using: updater)
+            return
+        }
         switch page.stage {
         case .none:
             guard canPreview, page.title.isEmpty else { return }
@@ -121,7 +132,7 @@ final class AppUpdateController: ObservableObject {
             guard page.primary != nil else { return }
             updateDialog.useSidebar()
             updateDialog.choose(.primary, on: id)
-        case .downloading, .preparing, .waiting, .installing:
+        case .checking, .downloading, .preparing, .waiting, .installing:
             break
         }
     }
@@ -191,7 +202,7 @@ final class AppUpdateController: ObservableObject {
         updater?.automaticallyChecksForUpdates = enabled
         automaticallyChecksForUpdates = enabled
         if !enabled, updateDialog.isWaitingToPresent {
-            updateDialog.choose(.secondary, on: updateDialog.page.id)
+            userDriver.dismissPendingAutomaticOffer()
         }
     }
 }

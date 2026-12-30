@@ -43,7 +43,12 @@ private struct EditorShortcut: Equatable {
         title = hidesRecorder ? appLocalized("隐藏录制条") : appLocalized(project == nil ? "打开项目…" : "继续剪辑")
     }
 
-    @MainActor var panelWidth: CGFloat {
+    @MainActor var libraryWidth: CGFloat {
+        let text = (appLocalized("项目库") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)])
+        return ceil(text.width) + 46
+    }
+    @MainActor var panelWidth: CGFloat { libraryWidth + 1 + actionWidth }
+    @MainActor var actionWidth: CGFloat {
         let text = (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)])
         return ceil(text.width) + 46
     }
@@ -54,9 +59,27 @@ private struct RecorderEditorButton: View {
     let resume: () -> Void
 
     var body: some View {
+        HStack(spacing: 0) {
+            RecorderNativeActionButton(
+                accessibilityLabel: appLocalized("项目库"), accessibilityIdentifier: "recorder.library",
+                width: shortcut.libraryWidth, height: 36, cornerRadius: 13,
+                action: { ProjectLibraryWindow.shared.show() }
+            ) {
+                HStack(spacing: 6) {
+                    AppLineIcon(kind: .projects, size: 15).foregroundStyle(EditorTheme.focus)
+                    Text(appLocalized("项目库")).font(.appUI(size: 12, weight: .medium)).foregroundStyle(EditorTheme.primaryText)
+                }
+            }
+            Divider().frame(width: 1, height: 16)
+            action
+        }
+        .recorderSurface(radius: 13)
+    }
+
+    private var action: some View {
         RecorderNativeActionButton(
             accessibilityLabel: shortcut.title, accessibilityIdentifier: "recorder.resume",
-            width: shortcut.panelWidth, height: 36, cornerRadius: 13, action: resume
+            width: shortcut.actionWidth, height: 36, cornerRadius: 13, action: resume
         ) {
             HStack(spacing: 6) {
                 AppLineIcon(kind: shortcut.hidesRecorder ? .chevronDown : (shortcut.project == nil ? .folder : .editorLayout), size: 15)
@@ -65,7 +88,6 @@ private struct RecorderEditorButton: View {
                     .foregroundStyle(EditorTheme.primaryText)
             }
         }
-        .recorderSurface(radius: 13)
         .help(shortcut.project?.deletingPathExtension().lastPathComponent ?? shortcut.title)
     }
 }

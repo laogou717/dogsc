@@ -14,6 +14,7 @@ struct AppLineIcon: View {
         // Editor tools and toolbar actions.
         case scene, opening, zoom, cursorMotion, undo, redo, plus, trash, pencil
         case share, chevronDown, layers, projects
+        case libraryHome, projectCards, projectFolder, importCard, cardGrid, editTrace, plusCircle
         case play, pause, stop, previousFrame, nextFrame, scissors, minus
         case waveform, eye, eyeOff, fit, grid, crop, layout, film
         // Editor glyphs that used to fall back to system symbols.
@@ -141,6 +142,9 @@ struct AppLineIcon: View {
             // MARK: Basic actions
             case .plus:
                 line([(10, 4), (10, 16)]); line([(4, 10), (16, 10)])
+            case .plusCircle:
+                circle(10, 10, 7.75)
+                line([(6.75, 10), (13.25, 10)]); line([(10, 6.75), (10, 13.25)])
             case .minus:
                 line([(4, 10), (16, 10)])
             case .close:
@@ -499,6 +503,50 @@ struct AppLineIcon: View {
                 closed([(1.7, 6), (10, 2), (18.3, 6), (10, 10)])
                 line([(2.2, 10.25), (10, 14.05), (17.8, 10.25)])
                 line([(3, 14.7), (10, 18.1), (17, 14.7)])
+            case .libraryHome:
+                p.move(to: pt(2.6, 9.2))
+                p.addLine(to: pt(8.8, 3.55))
+                p.addQuadCurve(to: pt(11.2, 3.55), control: pt(10, 2.45))
+                p.addLine(to: pt(17.4, 9.2))
+                p.move(to: pt(4.25, 7.85))
+                p.addLine(to: pt(4.25, 14.7))
+                p.addQuadCurve(to: pt(6.25, 16.7), control: pt(4.25, 16.7))
+                p.addLine(to: pt(13.75, 16.7))
+                p.addQuadCurve(to: pt(15.75, 14.7), control: pt(15.75, 16.7))
+                p.addLine(to: pt(15.75, 7.85))
+                line([(8, 13.25), (12, 13.25)])
+            case .projectFolder:
+                // A movie in the same staggered folder as the library shelf.
+                line([(10.2, 4.1), (15.3, 4.1)])
+                p.move(to: pt(2.15, 6.6))
+                p.addQuadCurve(to: pt(4.1, 4.65), control: pt(2.15, 4.65))
+                p.addLine(to: pt(6.7, 4.65))
+                p.addQuadCurve(to: pt(8.1, 5.25), control: pt(7.55, 4.65))
+                p.addLine(to: pt(9.15, 6.3))
+                p.addQuadCurve(to: pt(10.5, 6.9), control: pt(9.7, 6.9))
+                p.addLine(to: pt(15.9, 6.9))
+                p.addQuadCurve(to: pt(17.85, 8.85), control: pt(17.85, 6.9))
+                p.addLine(to: pt(17.85, 14.7))
+                p.addQuadCurve(to: pt(15.75, 16.8), control: pt(17.85, 16.8))
+                p.addLine(to: pt(4.25, 16.8))
+                p.addQuadCurve(to: pt(2.15, 14.7), control: pt(2.15, 16.8))
+                p.closeSubpath()
+            case .projectCards, .importCard:
+                line([(6.4, 2.9), (13.6, 2.9)])
+                line([(4.5, 5.4), (15.5, 5.4)])
+                box(2.5, 8, 15, 9.25, 2)
+                if kind == .importCard {
+                    line([(7.85, 12.6), (12.15, 12.6)])
+                    line([(10, 10.45), (10, 14.75)])
+                }
+            case .cardGrid:
+                for x: CGFloat in [2.75, 11.25] {
+                    for y: CGFloat in [2.75, 11.25] { box(x, y, 6, 6, 1.5) }
+                }
+            case .editTrace:
+                box(2.25, 5.1, 5.25, 5.8, 1.25)
+                box(10.45, 5.1, 7.3, 5.8, 1.25)
+                line([(2.5, 14.45), (17.5, 14.45)])
             case .layers, .stack:
                 closed([(10, 3.5), (17, 7.3), (10, 11.1), (3, 7.3)]); line([(3, 11.2), (10, 15), (17, 11.2)])
             case .layout, .box:
@@ -613,6 +661,25 @@ struct AppLineIcon: View {
                 if face { box(kind == .note ? 4 : 5, kind == .note ? 3.5 : 4.5, kind == .note ? 12 : 10, kind == .note ? 13 : 12) }
             case .projects:
                 if face { poly([(1.7, 6), (10, 2), (18.3, 6), (10, 10)]) }
+            case .libraryHome:
+                if face { poly([(4.25, 7.9), (10, 3), (15.75, 7.9), (15.75, 15.7), (14.7, 16.7), (5.3, 16.7), (4.25, 15.7)]) }
+            case .projectFolder:
+                if face { box(2.15, 6.9, 15.7, 9.9, 2) }
+                else { poly([(8.5, 9.15), (12.85, 11.85), (8.5, 14.55)]) }
+            case .projectCards, .importCard:
+                if face { box(2.5, 8, 15, 9.25, 2) }
+                else if kind == .projectCards { poly([(8.5, 10.15), (12.55, 12.65), (8.5, 15.15)]) }
+            case .cardGrid:
+                if face {
+                    for x: CGFloat in [2.75, 11.25] {
+                        for y: CGFloat in [2.75, 11.25] { box(x, y, 6, 6, 1.5) }
+                    }
+                }
+            case .editTrace:
+                if face { box(2.25, 5.1, 5.25, 5.8, 1.25); box(10.45, 5.1, 7.3, 5.8, 1.25) }
+                else { box(5.5, 12.15, 1.7, 4.6, 0.8) }
+            case .plusCircle:
+                if face { circle(10, 10, 7.75) }
             case .layers, .stack:
                 if face { poly([(10, 3.5), (17, 7.3), (10, 11.1), (3, 7.3)]) }
             case .cube:

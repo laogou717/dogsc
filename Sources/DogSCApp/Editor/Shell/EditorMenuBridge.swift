@@ -57,16 +57,54 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
     let recentProjectsRequest = PassthroughSubject<Void, Never>()
     let toggleRecorderRequest = PassthroughSubject<Void, Never>()
     let quickPromptRequest = PassthroughSubject<Void, Never>()
-    /// AppKit cannot close the editor window while a SwiftUI sheet is still
-    /// attached. Route Quit through the live editor once so it can dismiss
-    /// transient panels before the normal save/termination path continues.
-    let quitRequest = PassthroughSubject<Void, Never>()
+    /// A live editor can ask for time to detach a SwiftUI sheet. Termination
+    /// must also work when there is no editor subscribed to this signal.
+    @MainActor final class QuitPreparation {
+        var isDismissingPanel = false
+    }
+    let prepareForQuit = PassthroughSubject<QuitPreparation, Never>()
+    private var pendingQuit: QuitPreparation?
+
+    func requestQuit(terminate: @escaping @MainActor () -> Void = { NSApplication.shared.terminate(nil) }) {
+        guard pendingQuit == nil else { return }
+        let preparation = QuitPreparation()
+        pendingQuit = preparation
+        if isEditorActive { prepareForQuit.send(preparation) }
+
+        // terminate(_:) runs a nested AppKit loop for .terminateLater. Inside
+        // a Dispatch main-queue block that loop cannot service the MainActor
+        // task that saves the project and replies. Enter from a run-loop timer
+        // instead, including after dismissing a sheet.
+        Timer.scheduledTimer(withTimeInterval: preparation.isDismissingPanel ? 0.2 : 0, repeats: false) { [self] _ in
+            MainActor.assumeIsolated {
+                guard pendingQuit === preparation else { return }
+                terminate()
+                // A synchronous refusal returns here. An asynchronous refusal
+                // may already have admitted a new request in the nested loop.
+                if pendingQuit === preparation { pendingQuit = nil }
+            }
+        }
+    }
+
+    func replyToQuit(_ application: NSApplication, allowing termination: Bool) {
+        application.reply(toApplicationShouldTerminate: termination)
+        // The next shortcut can arrive before terminate(_:) returns. Its
+        // timer runs in default mode, after AppKit leaves the nested loop.
+        if !termination { pendingQuit = nil }
+    }
 
     func attachEditor(undoManager: UndoManager?, store: EditorStore? = nil) {
         editorUndoManager = undoManager
         if let store { editorStore = store }
         isEditorActive = true
         setEditorMenuItemsVisible(true)
+    }
+
+    func captureLibraryPosition() {
+        guard let editorStore, let model = WindowCoordinator.activeEditorModel,
+              let package = model.currentSession?.packageURL else { return }
+        model.playheadHistory.entry(for: package, createdAt: model.project.createdAt)
+            .remember(editorStore.playheadTime(), duration: editorStore.outputDuration())
     }
 
     func detachEditor(undoManager: UndoManager?) {
@@ -124,6 +162,17 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
                 let item = makeItem(title: "导入录屏项目…", action: action, keyEquivalent: "i")
                 item.keyEquivalentModifierMask = [.command, .option]
                 fileMenu.insertItem(item, at: min(1, fileMenu.items.count))
+            }
+            let libraryActions: [(String, Selector, String)] = [
+                ("新建项目…", #selector(newLibraryProject(_:)), "n"),
+                ("项目库", #selector(openLibrary(_:)), "")
+            ]
+            for (offset, command) in libraryActions.enumerated() {
+                if let item = fileMenu.items.first(where: { $0.action == command.1 }) {
+                    item.title = appLocalized(command.0)
+                } else {
+                    fileMenu.insertItem(makeItem(title: command.0, action: command.1, keyEquivalent: command.2), at: offset)
+                }
             }
             installFolderShortcuts(in: fileMenu)
         }
@@ -376,6 +425,9 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
         return item
     }
 
+    @objc private func newLibraryProject(_ sender: NSMenuItem) { ProjectLibraryWindow.shared.show(create: true) }
+    @objc private func openLibrary(_ sender: NSMenuItem) { ProjectLibraryWindow.shared.show() }
+
     @objc private func openProjectFromMenu(_ sender: NSMenuItem) {
         WindowCoordinator.openProjectFromMenu()
     }
@@ -421,6 +473,7 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
                 menuItem.title = appLocalized("撤销")
                 return true
             }
+            guard !ProjectLibraryWindow.shared.hasFocus else { return false }
             if let pendingName = editorStore?.pendingAgentUndoActionName, !pendingName.isEmpty {
                 menuItem.title = String(format: appLocalized("撤销“%@”"), appLocalized(pendingName))
                 return true
@@ -436,6 +489,7 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
                 menuItem.title = appLocalized("重做")
                 return true
             }
+            guard !ProjectLibraryWindow.shared.hasFocus else { return false }
             if let name = editorUndoManager?.redoActionName, !name.isEmpty {
                 menuItem.title = String(format: appLocalized("重做“%@”"), appLocalized(name))
             } else {
@@ -443,7 +497,9 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
             }
             return editorUndoManager?.canRedo ?? false
         case #selector(exportFromMenu(_:)), #selector(importRecordingFromMenu(_:)):
-            return isEditorActive
+            return isEditorActive && !ProjectLibraryWindow.shared.hasFocus
+        case #selector(newLibraryProject(_:)), #selector(openLibrary(_:)):
+            return ProjectLibraryWindow.shared.available
         case #selector(openProjectFromMenu(_:)):
             return true
         default:

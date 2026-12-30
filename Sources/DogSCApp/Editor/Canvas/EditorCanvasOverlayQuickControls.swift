@@ -66,9 +66,7 @@ struct EditorFloatBarButtonSurface<Content: View>: View {
             .frame(minWidth: EditorFloatBarMetrics.buttonHeight)
             .frame(height: EditorFloatBarMetrics.buttonHeight)
             .background {
-                if isOn, onStyle == .thumb {
-                    EditorRaisedThumb(shape: shape)
-                } else {
+                if !isOn || onStyle == .wash {
                     shape.fill(EditorTheme.chrome(isOn ? 0.08 : hovered && isEnabled ? 0.045 : 0))
                 }
             }
@@ -262,11 +260,14 @@ extension CanvasPreview {
                                      isOn: clip.style == .blur, onStyle: .thumb) {
                     replaceMosaic(id: clip.id, actionName: "切换区域效果") { $0.style = .blur }
                 }
+                .appSelectionAnchor(!editsSpotlight)
                 EditorFloatBarButton(title: "突出", icon: .spotlight, help: "突出",
                                      isOn: editsSpotlight, onStyle: .thumb) {
                     replaceMosaic(id: clip.id, actionName: "切换区域效果") { $0.style = .spotlight }
                 }
+                .appSelectionAnchor(editsSpotlight)
             }
+            .appSegmentedThumb(clip.style)
             .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             EditorFloatBarSeparator()
             EditorFloatBarSlider(

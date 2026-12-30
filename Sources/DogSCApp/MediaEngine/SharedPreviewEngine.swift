@@ -19,6 +19,10 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private var liveMotionDrag: MotionElementEditor.LiveDrag?
     private var currentDrawable: (any CAMetalDrawable)?
     var onDrawablePresented: (@Sendable (CFTimeInterval, TimeInterval) -> Void)?
+#if DEBUG
+    /// Report accepted camera sample times, not just the player's requested rate.
+    var onCameraSample: (@Sendable (TimeInterval, TimeInterval, CVPixelBuffer) -> Void)?
+#endif
     var onProgress: (@Sendable (EditorPlaybackRenderTick) -> Void)?
     var onFrameReady: (@Sendable (PreviewFrameReadiness) -> Void)?
     var onRetired: (@Sendable (PreviewLayerRetirementRequest) -> Void)?
@@ -212,6 +216,11 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private func synchronizeCamera(_ source: PreviewPlaybackSource, tick: EditorPlaybackRenderTick) {
         guard tick.cameraIsAvailable, let player = source.cameraPlayer else { return }
         let clockTime = CMTimebaseGetTime(source.clock)
+        // A display tick can already target the first visible frame while
+        // the audio timebase is still in preroll (even negative at zero).
+        // Starting a video composition there can advance its clock without
+        // delivering pictures. Leave the parked frame until the clock lands.
+        guard clockTime.isNumeric, clockTime.seconds >= source.startTime else { return }
         let action = EditorCameraSyncPolicy.action(outputTime: clockTime.seconds, isAvailable: true,
             cameraTime: player.currentTime().seconds,
             masterRate: Float(CMTimebaseGetEffectiveRate(source.clock)),
@@ -899,6 +908,9 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             itemTimeForDisplay: &displayTime
         ) else { return nil }
         if let validSlice, displayTime.isNumeric, !validSlice.containsCompositionTime(displayTime) { return nil }
+#if DEBUG
+        if output === cameraOutput { onCameraSample?(itemTime.seconds, displayTime.seconds, pixelBuffer) }
+#endif
         return SharedPreviewFramePipeline.orientedFrame(
             CIImage(cvPixelBuffer: pixelBuffer),
             preferredTransform: preferredTransform

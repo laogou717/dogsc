@@ -222,14 +222,13 @@ struct AppSegmentedChoice<Option: Hashable>: View {
     var optionMinWidth: CGFloat? = 60
     var fillsWidth = false
     var compact = false
-    @Namespace private var thumb
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(options, id: \.self) { option in
                 let selected = selection == option
                 Button {
-                    withAnimation(compact ? SpringMotion.panel : SpringMotion.snappy) { selection = option }
+                    withAnimation(SpringMotion.snappy) { selection = option }
                 } label: {
                     HStack(spacing: 6) {
                         if let icon {
@@ -250,20 +249,16 @@ struct AppSegmentedChoice<Option: Hashable>: View {
                     .padding(.horizontal, compact ? 4 : 10)
                     .frame(minWidth: compact ? 0 : optionMinWidth.map { $0 - 4 }, maxWidth: fillsWidth ? .infinity : nil)
                     .frame(height: compact ? 26 : 28)
-                    .background {
-                        if selected {
-                            EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .matchedGeometryEffect(id: "thumb", in: thumb)
-                        }
-                    }
                     .contentShape(Rectangle())
                 }
+                .appSelectionAnchor(selected)
                 .buttonStyle(.plain)
                 .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .accessibilityLabel(appLocalized(label(option)))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .appSegmentedThumb(selection)
         .padding(2)
         .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }

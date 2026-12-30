@@ -827,7 +827,6 @@ struct EditorTimelineView: View {
     /// A mergeable cut or a restorable source interval under the pointer.
     @State var hoveredCut: TimelineCutAction?
     @State var usesWaveformClips: Bool
-    @Namespace var displayModeSelection
     /// 时间轴悬浮预览轴开关（Skimming）：默认关闭，主动开启后按悬浮位置预览。
     @AppStorage(AppPreferences.editorTimelineHoverPreviewEnabledKey)
     var isHoverPreviewEnabled = false

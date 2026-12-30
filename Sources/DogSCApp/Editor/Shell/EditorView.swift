@@ -488,8 +488,8 @@ struct EditorView: View {
             guard !isCropping, !showsShortcutCheatsheet else { return }
             showsShortcutCheatsheet = true
         }
-        .onReceive(EditorMenuBridge.shared.quitRequest) { _ in
-            let needsPanelDismissal = showsExportSheet
+        .onReceive(EditorMenuBridge.shared.prepareForQuit) { preparation in
+            preparation.isDismissingPanel = showsExportSheet
                 || showsShortcutCheatsheet
                 || isNamingStylePreset
                 || pendingStylePreset != nil
@@ -502,16 +502,6 @@ struct EditorView: View {
             showsShortcutCheatsheet = false
             isNamingStylePreset = false
             pendingStylePreset = nil
-            if needsPanelDismissal {
-                // Let AppKit detach the SwiftUI sheet/alert before it asks the
-                // editor window to close. The following terminate call still
-                // uses the existing save barrier in windowShouldClose.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    NSApplication.shared.terminate(nil)
-                }
-            } else {
-                NSApplication.shared.terminate(nil)
-            }
         }
         .background {
             EditorExportPreparationHost(context: context, store: editorStore, mediaSession: mediaSession,

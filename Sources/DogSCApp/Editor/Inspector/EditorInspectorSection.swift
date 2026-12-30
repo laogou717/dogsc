@@ -194,7 +194,6 @@ struct EditorSegmentedControl<Option: Hashable>: View {
     var optionHelp: ((Option) -> String)? = nil
     @Binding var selection: Option
     var mixedValues = false
-    @Namespace private var segmentNamespace
     @State private var hoveredOption: Option?
 
     var body: some View {
@@ -208,10 +207,7 @@ struct EditorSegmentedControl<Option: Hashable>: View {
                     }
                 } label: {
                     ZStack {
-                        if isSelected {
-                            EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .matchedGeometryEffect(id: "segmentActiveIndicator", in: segmentNamespace)
-                        } else if hoveredOption == option {
+                        if !isSelected && hoveredOption == option {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(EditorTheme.chrome(EditorStateWash.hover))
                         }
@@ -255,7 +251,7 @@ struct EditorSegmentedControl<Option: Hashable>: View {
                     // shrinks, so a release could land "outside" the button.
                     .contentShape(Rectangle())
                 }
-
+                .appSelectionAnchor(isSelected)
                 .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
                 .frame(maxWidth: .infinity)
                 .frame(height: 26)
@@ -269,6 +265,7 @@ struct EditorSegmentedControl<Option: Hashable>: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
+        .appSegmentedThumb(selection)
         .padding(2)
         .background(EditorTheme.inset,
                     in: RoundedRectangle(cornerRadius: 9, style: .continuous))

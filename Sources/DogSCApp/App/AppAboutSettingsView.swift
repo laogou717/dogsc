@@ -37,7 +37,7 @@ struct AppAboutSettingsView: View {
                     .help(appLocalized(updateController.availabilityDescription))
                 }
                 SettingsRow("检查更新", detail: updateController.checkDetail, last: true) {
-                    let hasUpdate = !updateDialog.page.title.isEmpty
+                    let hasUpdate = !updateDialog.page.title.isEmpty && updateDialog.page.stage != .checking
                     let action = hasUpdate ? "查看更新" : (updateController.isChecking ? "取消" : "立即检查")
                     Button(appLocalized(updateController.canPreview ? "预览更新弹窗" : action)) {
                         if updateController.canPreview { updateController.previewUpdate() }
