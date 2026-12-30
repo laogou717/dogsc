@@ -511,6 +511,35 @@ public enum AgentToolCatalog {
             description: "Get the edited program audio (M4A, aligned to output time) for listening. Omit path to reuse the last matching file. Returns path, duration and reused. Use audio_analyze_edits directly for speech editing.",
             properties: ["path": .string]
         ),
+        AgentToolSpec(
+            name: "project_save",
+            method: "project.save",
+            description: "Headless-daemon only: flush the current project.json to disk immediately.",
+            properties: [:]
+        ),
+        AgentToolSpec(
+            name: "project_auto_zoom",
+            method: "project.autoZoom",
+            description: "Headless-daemon only: run AutoZoomPlanner over the project's pointer track to generate spring-eased click zoom clips.",
+            properties: [
+                "scale": .numberRange(minimum: 1.1, maximum: 4.0),
+                "transitionDuration": .numberRange(minimum: 0.1, maximum: 3.0),
+                "discardLastClick": .boolean,
+            ]
+        ),
+        AgentToolSpec(
+            name: "export_video",
+            method: "export.video",
+            description: "Headless-daemon only: render and export the full edited video offscreen via Metal/VideoToolbox to an MP4 path. Disabled in desktop GUI mode.",
+            properties: [
+                "path": .describedString("Absolute output .mp4 file path."),
+                "resolution": .stringEnum(["source", "1080p", "1440p", "4k"]),
+                "fps": .integer,
+                "quality": .stringEnum(["compact", "high", "maximum"]),
+                "codec": .stringEnum(["h264", "hevc"]),
+            ],
+            required: ["path"]
+        ),
     ]
 
     public static let methodByToolName: [String: String] = Dictionary(

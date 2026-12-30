@@ -361,6 +361,15 @@ final class AgentBridgeServer {
 
     private(set) var endpoint: AgentBridgeEndpoint?
 
+    /// Pseudo-headless automation hooks. Always false/nil in standard GUI mode.
+    var isHeadlessMode = false
+    var headlessEndpointOutURL: URL?
+    var headlessSaveHandler: (@MainActor () throws -> String)?
+    var headlessAutoZoomHandler: (@MainActor ([String: Any]) async throws -> [String: Any])?
+    var headlessExportHandler: (@MainActor ([String: Any]) async throws -> [String: Any])?
+    var headlessShutdownHandler: (@MainActor () -> Void)?
+    var onBridgeReady: (@MainActor (AgentBridgeEndpoint) -> Void)?
+
     func attach(store: EditorStore, playback: EditorPlaybackController, outputDuration: @escaping () -> TimeInterval,
                 recordingDurations: @escaping () -> [UUID: TimeInterval] = { [:] }, canvasSize: @escaping () -> CGSize? = { nil }) {
         if self.store !== store {
@@ -422,9 +431,12 @@ final class AgentBridgeServer {
 
     private func start() {
         // Test hosts and isolated editor previews must never own app discovery.
-        guard listener == nil, self === Self.shared,
-              let bundle = Bundle.main.bundleIdentifier,
-              ["cn.laogou.dogsc", "cn.laogou.dogsc.dev"].contains(bundle) else { return }
+        // Pseudo-headless CLI runs opt in explicitly via `isHeadlessMode`.
+        guard listener == nil, self === Self.shared else { return }
+        if !isHeadlessMode {
+            guard let bundle = Bundle.main.bundleIdentifier,
+                  ["cn.laogou.dogsc", "cn.laogou.dogsc.dev"].contains(bundle) else { return }
+        }
         let nextToken = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         token = nextToken
         bridgeState.withLock { $0.token = nextToken }
@@ -458,8 +470,21 @@ final class AgentBridgeServer {
         let info = AgentBridgeEndpoint(port: value, token: token)
         do {
             try info.publish()
+            if let customURL = headlessEndpointOutURL {
+                let data = try JSONEncoder().encode(info)
+                try FileManager.default.createDirectory(
+                    at: customURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                FileManager.default.createFile(
+                    atPath: customURL.path,
+                    contents: data,
+                    attributes: [.posixPermissions: 0o600]
+                )
+            }
             port = value
             endpoint = info
+            onBridgeReady?(info)
         } catch {
             info.withdraw()
             stopBridge()
@@ -2981,6 +3006,28 @@ final class AgentBridgeServer {
             try store.replaceSubtitles(cues, actionName: "字幕对齐语音")
             timelineActivity.committed(revision: store.timelineRevision)
             return ["count": cues.count] as [String: Any]
+        case "project.save":
+            guard isHeadlessMode, let handler = headlessSaveHandler else {
+                throw BridgeError(message: "project.save is only available in --headless-daemon mode; desktop GUI auto-saves automatically.")
+            }
+            let savedPath = try handler()
+            return ["ok": true, "project": savedPath] as [String: Any]
+        case "project.autoZoom":
+            guard isHeadlessMode, let handler = headlessAutoZoomHandler else {
+                throw BridgeError(message: "project.autoZoom is only available in --headless-daemon mode.")
+            }
+            return try await handler(p)
+        case "export.video":
+            guard isHeadlessMode, let handler = headlessExportHandler else {
+                throw BridgeError(message: "export.video is disabled in desktop GUI mode (use ⌘E in DogSC). Launch with --headless-daemon or --headless-export for unattended export.")
+            }
+            return try await handler(p)
+        case "headless.shutdown":
+            guard isHeadlessMode, let handler = headlessShutdownHandler else {
+                throw BridgeError(message: "headless.shutdown is only available in --headless-daemon mode.")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { handler() }
+            return ["ok": true, "shuttingDown": true] as [String: Any]
         default:
             throw BridgeError(message: "Unknown method \(method). Call 'methods' for the list.")
         }

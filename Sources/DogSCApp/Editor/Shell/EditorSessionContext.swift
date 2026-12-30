@@ -353,6 +353,7 @@ struct EditorSessionContext {
     }
 }
 
+#if !DOGSC_HEADLESS_ONLY
 /// Replaces the whole immutable context only when AppModel publishes an
 /// editor-generation or atomic media-location revision. It deliberately does
 /// not subscribe to AppModel.objectWillChange.
@@ -479,6 +480,7 @@ extension EditorSessionContext {
         }
     }
 }
+#endif
 
 
 /// Return to the last edit in this launch, without saving transient UI state

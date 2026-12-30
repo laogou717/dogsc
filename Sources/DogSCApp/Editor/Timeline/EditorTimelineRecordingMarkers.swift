@@ -111,6 +111,7 @@ struct RecordingMarkerTarget {
     }
 }
 
+#if !DOGSC_HEADLESS_ONLY
 extension EditorTimelineView {
     var recordingMarkers: [EditorRecordingMarker] {
         guard let timelineMap else { return [] }
@@ -295,3 +296,4 @@ struct TimelineMarkerStrip {
         return CGRect(x: space.midX - size / 2, y: space.minY, width: ceil(size) + 1, height: space.height)
     }
 }
+#endif

@@ -20,6 +20,9 @@ private final class EditorFirstMouseHostingView<Content: View>: NSHostingView<Co
 enum DogSCApplication {
     @MainActor
     static func main() {
+        if HeadlessSessionHost.shouldHandle(CommandLine.arguments) {
+            HeadlessSessionHost.run(arguments: CommandLine.arguments)
+        }
         // Resolve the saved language before constructing any presentation.
         _ = AppLanguageSettings.shared
         // SceneBuilder cannot conditionally apply newer scene modifiers.
