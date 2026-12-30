@@ -17,6 +17,8 @@ final class ProjectWorkspace: ObservableObject {
 
     private let persistence: ProjectSessionPersistenceController
     private var subscriptions = Set<AnyCancellable>()
+    private enum Origin { case inMemory, loading, opened }
+    private var origin = Origin.inMemory
 
     init(
         document: ProjectDocument,
@@ -31,7 +33,8 @@ final class ProjectWorkspace: ObservableObject {
         document.$project
             .dropFirst()
             .sink { [weak self] project in
-                self?.persistence.scheduleAutosave(project)
+                guard let self, self.origin != .loading else { return }
+                self.persistence.scheduleAutosave(project)
             }
             .store(in: &subscriptions)
         persistence.onStateChange = { [weak self] in
@@ -51,8 +54,20 @@ final class ProjectWorkspace: ObservableObject {
 
 
 
-    func activate(session: RecordingSession, isSaved: Bool) {
+    /// Publishing the disk snapshot must not arm autosave. A viewer left
+    /// open while another instance edits the same package is not a writer.
+    func open(_ snapshot: ProjectOpenSnapshot) {
+        origin = .loading
+        persistence.activate(session: snapshot.session, isSaved: snapshot.isSaved)
+        document.replace(with: snapshot.project)
+        origin = .opened
+        if snapshot.needsInitialSave { persistence.scheduleAutosave(document.project) }
+    }
+
+    func activate(session: RecordingSession, isSaved: Bool, restoringUnsavedChanges: Bool = false) {
+        origin = .inMemory
         persistence.activate(session: session, isSaved: isSaved)
+        if restoringUnsavedChanges { persistence.scheduleAutosave(document.project) }
     }
 
     @discardableResult
@@ -71,14 +86,18 @@ final class ProjectWorkspace: ObservableObject {
     @discardableResult
     func moveAndInvalidate(
         _ project: RecorderProject,
-        to destination: URL
+        to destination: URL,
+        replacingExisting: Bool = false
     ) async throws -> ProjectMoveReceipt? {
-        try await persistence.moveAndInvalidate(project, to: destination)
+        try await persistence.moveAndInvalidate(project, to: destination, replacingExisting: replacingExisting)
     }
 
     @discardableResult
     func flushAndInvalidate(_ project: RecorderProject) async throws -> RecordingSession? {
-        try await persistence.flushAndInvalidate(project)
+        if origin == .opened, isSaved, status == .clean, project == document.project {
+            return await persistence.invalidateCurrentSession()
+        }
+        return try await persistence.flushAndInvalidate(project)
     }
 
     @discardableResult

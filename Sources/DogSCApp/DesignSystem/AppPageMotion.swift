@@ -62,14 +62,23 @@ extension View {
     }
 
     func appSelectionIndicator<Value: Equatable, Indicator: View>(
-        _ selection: Value, @ViewBuilder indicator: () -> Indicator
+        _ selection: Value, animation: Animation? = SpringMotion.panel, @ViewBuilder indicator: () -> Indicator
     ) -> some View {
-        modifier(AppSelectionIndicator(selection: selection, indicator: indicator()))
+        modifier(AppSelectionIndicator(selection: selection, animation: animation, indicator: indicator()))
+    }
+
+    /// Animate just the shared thumb, including changes from shortcuts or
+    /// bindings. No animation transaction is needed around the document edit.
+    func appSegmentedThumb(_ selection: some Equatable, cornerRadius: CGFloat = 7) -> some View {
+        appSelectionIndicator(selection, animation: SpringMotion.snappy) {
+            EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        }
     }
 }
 
 private struct AppSelectionIndicator<Value: Equatable, Indicator: View>: ViewModifier {
     let selection: Value
+    let animation: Animation?
     let indicator: Indicator
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -81,7 +90,7 @@ private struct AppSelectionIndicator<Value: Equatable, Indicator: View>: ViewMod
                     indicator
                         .frame(width: rect.width, height: rect.height)
                         .position(x: rect.midX, y: rect.midY)
-                        .animation(reduceMotion ? nil : SpringMotion.panel, value: selection)
+                        .animation(reduceMotion ? nil : animation, value: selection)
                 }
             }
             .allowsHitTesting(false)

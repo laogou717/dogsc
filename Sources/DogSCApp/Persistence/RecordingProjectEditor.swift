@@ -28,9 +28,7 @@ final class RecordingProjectEditor {
     func openProject(at url: URL, playheadHistory: EditorPlayheadHistory) {
         guard !isCrossingSaveBarrier else { return }
         if let model {
-            guard model.phase == .editor,
-                  !model.exporter.isExporting,
-                  !model.isMediaExchangeRunning else {
+            guard model.phase == .editor, !model.editorMediaIsBusy else {
                 onFailure?("请先完成当前项目的打开、保存或导出操作。")
                 return
             }
@@ -62,7 +60,8 @@ final class RecordingProjectEditor {
     /// only after its final snapshot is durable. Failure keeps both projects.
     func closeForReplacement() async -> Bool {
         guard let editor = model else { return true }
-        guard canCrossSaveBarrier(editor) else { return false }
+        await editor.projectRenameTask?.value
+        guard model === editor, canCrossSaveBarrier(editor) else { return false }
         isCrossingSaveBarrier = true
         defer { isCrossingSaveBarrier = false }
         let snapshot = editor.project
@@ -86,23 +85,19 @@ final class RecordingProjectEditor {
     /// Flush without detaching this workspace so cancellation restores it.
     func flushForTermination() async -> Bool {
         guard let editor = model else { return true }
+        await editor.finishingTask?.value
+        await editor.projectOpenTask?.value
+        await editor.projectRenameTask?.value
+        if model == nil || (editor.phase == .setup && editor.currentSession == nil) { return true }
+        guard model === editor else { return false }
         guard canCrossSaveBarrier(editor) else { return false }
         isCrossingSaveBarrier = true
         defer { isCrossingSaveBarrier = false }
-        let snapshot = editor.project
-        editor.recorderTransitionStage = .savingProject
-        editor.phase = .finishing
-        do {
-            guard try await editor.workspace.flush(snapshot) != nil else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            editor.recorderTransitionStage = .idle
-            editor.phase = .editor
-            return true
-        } catch {
-            restoreEditor(editor, error: error)
-            return false
+        let saved = await editor.flushEditorForTermination()
+        if !saved, let message = editor.errorMessage {
+            onFailure?(message)
         }
+        return saved
     }
 
     func shutdown() {
@@ -115,8 +110,8 @@ final class RecordingProjectEditor {
         guard !isCrossingSaveBarrier,
               editor.phase == .editor,
               editor.currentSession != nil,
-              !editor.exporter.isExporting,
-              !editor.isMediaExchangeRunning else {
+              !editor.projectTransitionInProgress,
+              !editor.editorMediaIsBusy, !editor.editorAutomationIsBusy else {
             onFailure?("请先完成当前项目的打开、保存或导出操作。")
             return false
         }

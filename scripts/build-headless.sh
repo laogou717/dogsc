@@ -131,7 +131,7 @@ for dirpath, _, fns in os.walk(base):
             core.append(fp)
         elif ("extension EditorStore" in txt or "extension ProjectDocument" in txt or "extension RecorderProject" in txt) and not rel.startswith("Editor/Inspector/") and not re.search(r": View\b|extension CanvasPreview\b|extension EditorTimelineView\b|extension EditorView\b|EditorTheme\b|Binding<", txt):
             core.append(fp)
-        elif rel.startswith("Agent/") and not re.search(r": View\b|: NSViewRepresentable\b", txt) and os.path.basename(rel) not in ("AgentFileLinks.swift", "AgentComposerInputBridge.swift", "AppSettingsShortcutsPage.swift"):
+        elif rel.startswith("Agent/") and not re.search(r": View\b|: NSViewRepresentable\b", txt) and os.path.basename(rel) not in ("AgentFileLinks.swift", "AgentComposerInputBridge.swift", "AppSettingsShortcutsPage.swift", "AgentProjectCommands.swift"):
             core.append(fp)
         elif rel in (
             "Editor/Shell/EditorStore.swift",

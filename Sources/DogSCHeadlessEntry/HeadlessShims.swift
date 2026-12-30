@@ -411,3 +411,34 @@ final class PreviewLayerRetirementRequest: @unchecked Sendable {
 enum LegacyMotionDefaultsUpgrade {
     static func upgraded(_ motion: MotionStyle) -> MotionStyle { motion }
 }
+
+@MainActor
+enum AgentProjectCommands {
+    static func sameProject(_ current: URL?, _ target: URL) -> Bool {
+        current?.standardizedFileURL.resolvingSymlinksInPath().path
+            == target.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    static func validateTarget(_ params: [String: Any], current: URL?) throws {
+        guard let value = params["projectPath"] else { return }
+        guard let path = value as? String, path.hasPrefix("/"),
+              sameProject(current, URL(fileURLWithPath: path, isDirectory: true)) else {
+            throw AgentBridgeServer.BridgeError(
+                message: "The active project changed. Check app_status and the intended project before importing."
+            )
+        }
+    }
+}
+
+@MainActor
+final class ProjectLibraryIndex {
+    static let shared = ProjectLibraryIndex()
+    private init() {}
+
+    func position(_ package: URL, created: Date) -> TimeInterval { 0 }
+    func contains(_ package: URL) -> Bool { false }
+    func remember(_ time: TimeInterval, url: URL, created: Date) {}
+    func register(_ packageURL: URL) {}
+    func forget(_ packageURL: URL) {}
+    func moved(from oldURL: URL, to newURL: URL) {}
+}

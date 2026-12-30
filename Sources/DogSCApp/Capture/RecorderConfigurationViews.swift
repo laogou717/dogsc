@@ -202,7 +202,6 @@ struct RecorderSavePopover: View {
     @State private var showsFile = false
     @AppStorage(AppPreferences.recordingFrameRateKey) private var frameRate = OutputFrameRate.fps60.rawValue
     @State private var expandedQuality = false
-    @Namespace private var codecSelection
     var body: some View {
         RecorderPopoverSurface(width: 312) {
             VStack(alignment: .leading, spacing: 8) {
@@ -304,7 +303,7 @@ struct RecorderSavePopover: View {
                 .accessibilityLabel(appLocalized("设置")).help(appLocalized("设置"))
                 Spacer(minLength: 0)
                 Button {
-                    run { NSApplication.shared.terminate(nil) }
+                    run { EditorMenuBridge.shared.requestQuit() }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "power").font(.system(size: 12, weight: .medium))
@@ -312,6 +311,7 @@ struct RecorderSavePopover: View {
                     }
                 }
                 .buttonStyle(AppSheetButtonStyle())
+                .accessibilityIdentifier("recorder.quit")
             }
             .padding(.horizontal, 6).padding(.vertical, 2)
         }
@@ -340,23 +340,18 @@ struct RecorderSavePopover: View {
                                 .font(.appUI(size: 12, weight: .medium))
                                 .foregroundStyle(selected ? EditorTheme.primaryText : EditorTheme.secondaryText)
                                 .frame(maxWidth: .infinity).frame(height: 30)
-                                .background {
-                                    if selected {
-                                        EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                            .matchedGeometryEffect(id: "codec", in: codecSelection)
-                                    }
-                                }
                                 .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
+                        .appSelectionAnchor(selected)
                         .buttonStyle(RecorderPlainPressButtonStyle())
                         .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .accessibilityValue(selected ? appLocalized("已选择") : "")
                     }
                 }
+                .appSegmentedThumb(model.configuration.captureCodec, cornerRadius: 6)
                 .padding(2)
                 .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .padding(.horizontal, 6).padding(.vertical, 4)
-                .animation(RecorderMotion.quick, value: model.configuration.captureCodec)
 
                 Button {
                     withAnimation(Self.expand) { expandedQuality.toggle() }

@@ -20,6 +20,13 @@ struct EditorRecentProjects: View {
             HStack {
                 Text(appLocalized("最近项目")).font(.appUI(size: 19, weight: .semibold))
                 Spacer()
+                Button {
+                    dismiss()
+                    DispatchQueue.main.async { ProjectLibraryWindow.shared.show() }
+                } label: {
+                    Label(appLocalized("项目库"), systemImage: "square.grid.2x2")
+                        .font(.appUI(size: 13, weight: .medium)).foregroundStyle(EditorTheme.focus)
+                }.buttonStyle(.plain).disabled(importing != nil)
                 Button { dismiss() } label: {
                     AppLineIcon(kind: .close, size: 14).frame(width: 29, height: 29)
                         .background(EditorTheme.chrome(0.05), in: RoundedRectangle(cornerRadius: 8))

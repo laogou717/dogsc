@@ -224,7 +224,6 @@ struct EditorMonitorBarButtonSurface<Content: View>: View {
 struct EditorPreviewQualityToggle: View {
     var compact = false
     @Binding var mode: EditorPreviewResolutionMode
-    @Namespace private var thumb
 
     var body: some View {
         if compact {
@@ -253,26 +252,22 @@ struct EditorPreviewQualityToggle: View {
             ForEach([EditorPreviewResolutionMode.low, .full]) { option in
                 let selected = mode == option
                 Button {
-                    withAnimation(SpringMotion.snappy) { mode = option }
+                    mode = option
                 } label: {
                     Text(option.label)
                         .font(.appUI(size: 11, weight: .semibold))
                         .foregroundStyle(selected ? EditorTheme.primaryText : EditorTheme.secondaryText)
                         .padding(.horizontal, 9)
                         .frame(height: 24)
-                        .background {
-                            if selected {
-                                EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                    .matchedGeometryEffect(id: "quality", in: thumb)
-                            }
-                        }
                         .contentShape(Rectangle())
                 }
+                .appSelectionAnchor(selected)
                 .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 7, showsHover: !selected))
                 .help(option.detail)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .appSegmentedThumb(mode)
         .padding(2)
         .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .accessibilityElement(children: .contain)

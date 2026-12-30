@@ -108,7 +108,14 @@ struct EditorProjectAssetTransfer: Sendable {
 
 enum ProjectStore {
     static var defaults: UserDefaults {
-        UserDefaults(suiteName: "cn.laogou.dogsc") ?? .standard
+        // Only the installed builds share the project folder and recent paths.
+        // A test host opening a temporary bundle must not prune that list.
+        guard AppIdentity.isApplication else { return .standard }
+        return UserDefaults(suiteName: "cn.laogou.dogsc") ?? .standard
+    }
+
+    static func resetSavedProjectsFolder() {
+        defaults.removeObject(forKey: projectsFolderDefaultsKey)
     }
 
     static func createSession(
@@ -209,6 +216,7 @@ enum ProjectStore {
     }
 
     static func moveSession(_ session: RecordingSession, to destinationURL: URL,
+                            replacingExisting: Bool = false,
                             cache: PreparedVideoVault? = .application) throws -> RecordingSession {
         let destination = destinationURL.pathExtension == "dogscproject"
             ? destinationURL
@@ -221,6 +229,9 @@ enum ProjectStore {
         let target = destination.standardizedFileURL.resolvingSymlinksInPath()
         guard !ExportFileTransaction.collides(outputURL: target, inputURLs: [source]) else { return session }
         let exists = fm.fileExists(atPath: target.path)
+        // Automatic archiving and title edits pick a free name before the
+        // asynchronous save. A different project can claim it in the interim.
+        guard !exists || replacingExisting else { throw CocoaError(.fileWriteFileExists) }
         // Reject both directions before creating folders or moving anything
         // to the Trash, including paths reached through aliases.
         var relationship: FileManager.URLRelationship = .other
@@ -295,6 +306,13 @@ enum ProjectStore {
         let fm = FileManager.default
         let destination = session.packageURL.appendingPathComponent("project.json")
         if fm.fileExists(atPath: destination.path) {
+            // Opening, explicit save and window close can submit identical
+            // snapshots. Rotating those would erase the last distinct backup
+            // and make an untouched project look recently modified.
+            if fm.contentsEqual(atPath: stagedURL.path, andPath: destination.path) {
+                discardStagedProject(at: stagedURL)
+                return
+            }
             let previousURL = session.packageURL.appendingPathComponent(
                 "project.previous.json"
             )
@@ -598,7 +616,8 @@ enum ProjectStore {
                 project: decoded.project,
                 session: session,
                 recoveredFromPreviousRevision: false,
-                droppedSourceSegments: decoded.droppedSourceSegments
+                droppedSourceSegments: decoded.droppedSourceSegments,
+                upgradedSchema: sourceVersion < ProjectSchema.currentVersion
             )
         } catch let schemaError as ProjectSchemaError {
             // A project written by a newer DogSC is not corruption. Falling

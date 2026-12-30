@@ -333,7 +333,6 @@ extension EditorTimelineView {
     private func timelineSegment<Option: Equatable>(
         _ options: [(title: String, icon: TimelineGlyph.Kind, value: Option, help: String, id: String)],
         selection: Option,
-        namespaceID: String,
         select: @escaping (Option) -> Void
     ) -> some View {
         HStack(spacing: 0) {
@@ -348,20 +347,16 @@ extension EditorTimelineView {
                         .foregroundStyle(selected ? EditorTheme.primaryText : EditorTheme.secondaryText)
                         .frame(width: layout.compactTimelineControls ? 29 : 35, height: 27)
                         .contentShape(Rectangle())
-                        .background {
-                            if selected {
-                                EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                    .matchedGeometryEffect(id: namespaceID, in: displayModeSelection)
-                            }
-                        }
                 }
                 .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 7, showsHover: !selected))
                 .help(appLocalized(option.help))
                 .accessibilityLabel(appLocalized(option.title))
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier(option.id)
+                .appSelectionAnchor(selected)
             }
         }
+        .appSegmentedThumb(selection)
         .padding(2)
         .fixedSize()
         .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -380,8 +375,7 @@ extension EditorTimelineView {
                 (title: "平移", icon: .hand, value: EditorTimelineTool.hand,
                  help: String(format: appLocalized("平移（%@） · 拖动查看其他位置，按 %@ 或 Esc 回到选择"), editorStore.shortcuts[.hand].label, editorStore.shortcuts[.select].label), id: "editor.timeline.tool.hand"),
             ],
-            selection: timelineTool,
-            namespaceID: "timeline-tool"
+            selection: timelineTool
         ) { tool in
             setTimelineTool(tool)
         }
@@ -396,8 +390,7 @@ extension EditorTimelineView {
                 (title: "波形", icon: .wave, value: true,
                  help: "片段显示放大的音频波形", id: "editor.timeline.display.waveform"),
             ],
-            selection: usesWaveformClips,
-            namespaceID: "display-mode"
+            selection: usesWaveformClips
         ) { setWaveformDisplay($0) }
         .accessibilityLabel("片段显示方式")
     }

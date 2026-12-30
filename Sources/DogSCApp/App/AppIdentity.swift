@@ -5,6 +5,11 @@ import Foundation
 /// user-facing chrome must therefore read the bundle instead of hard-coding
 /// the release name.
 enum AppIdentity {
+    static var isApplication: Bool {
+        guard let id = Bundle.main.bundleIdentifier else { return false }
+        return id == "cn.laogou.dogsc" || id == "cn.laogou.dogsc.dev"
+    }
+
     static var displayName: String {
         let configured = Bundle.main.object(
             forInfoDictionaryKey: "CFBundleDisplayName"

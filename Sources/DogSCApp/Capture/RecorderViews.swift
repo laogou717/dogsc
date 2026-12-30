@@ -157,7 +157,7 @@ struct SetupView: View {
             actions = [
                 .init(id: "cancel", title: "取消", role: .cancel),
                 .init(id: "default", title: "使用默认位置") { _ in
-                    UserDefaults.standard.removeObject(forKey: ProjectStore.projectsFolderDefaultsKey)
+                    ProjectStore.resetSavedProjectsFolder()
                     model.refreshRecentProjects()
                 },
                 .init(id: "choose", title: "重新选择文件夹…", role: .primary) { _ in model.chooseProjectsFolder() }

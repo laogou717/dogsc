@@ -98,7 +98,7 @@ private struct EditorShelfUtilities: View {
     @ObservedObject private var recorder = WindowCoordinator.recorderControl
 
     var body: some View {
-        let page = dialog.page
+        let page = dialog.sidebarPage
         let preview = AppUpdateController.shared.canPreview
         let visible = page.showInSidebar || (preview && page.title.isEmpty)
         VStack(spacing: 4) {
@@ -154,8 +154,8 @@ private struct SidebarUpdateButton: View {
         .help(hint).accessibilityLabel(hint)
         .accessibilityIdentifier("editor.sidebar.update")
         .contextMenu {
-            if page.stage == .downloading, page.secondary != nil {
-                Button(appLocalized("取消下载")) {
+            if page.stage == .downloading || page.stage == .checking, page.secondary != nil {
+                Button(appLocalized(page.stage == .checking ? "取消" : "取消下载")) {
                     AppUpdateController.shared.updateDialog.choose(.secondary, on: page.id)
                 }
             }
@@ -171,7 +171,7 @@ private struct SidebarUpdateButton: View {
                         .background(Circle().fill(EditorTheme.toolSurface).padding(-1.5))
                         .offset(x: 2, y: -2)
                 }
-        case .downloading, .preparing, .waiting, .installing:
+        case .checking, .downloading, .preparing, .waiting, .installing:
             if page.stage == .downloading, let progress, progress > 0 {
                 EditorProgressRing(fraction: progress)
             } else {

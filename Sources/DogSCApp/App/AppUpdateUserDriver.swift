@@ -3,10 +3,12 @@ import Sparkle
 
 /// Presents Sparkle's decisions without taking ownership of the install or its verification.
 @MainActor
-final class AppUpdateUserDriver: NSObject, SPUUserDriver {
+final class AppUpdateUserDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     let dialog: UpdateDialog
     let currentVersion: String
     private var versionLine = ""
+    private var currentOffer: UpdateDialog.Reminder?
+    private var requestedBuild: String?
     private var expectedBytes: UInt64 = 0
     private var receivedBytes: UInt64 = 0
     private var acceptingReleaseNotes = false
@@ -41,6 +43,48 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
         cancel?()
     }
 
+    /// A deferred update no longer has a live Sparkle reply. Recheck that
+    /// exact build. If the launch check is still running, join it instead.
+    func resumeSidebarDownload(on id: UUID, using updater: SPUUpdater) {
+        guard updater.sessionInProgress || updater.canCheckForUpdates,
+              beginSidebarCheck(on: id) else { return }
+        if !updater.sessionInProgress { updater.checkForUpdates() }
+    }
+
+    func beginSidebarCheck(on id: UUID) -> Bool {
+        guard dialog.page.id == id, dialog.page.title.isEmpty, let reminder = dialog.reminder else { return false }
+        requestedBuild = reminder.build
+        dialog.useSidebar()
+        checkStatus("正在检查更新…", true)
+        dialog.show(.init(title: "正在检查更新…", version: reminder.version, secondary: .init("取消") { [weak self] in
+            guard let self else { return }
+            requestedBuild = nil
+            dialog.dismiss()
+            cancelCheck()
+        }, stage: .checking))
+        return true
+    }
+
+    func dismissPendingAutomaticOffer() {
+        guard dialog.isWaitingToPresent else { return }
+        // Disabling the scheduler isn't a decision to postpone this release.
+        currentOffer = nil
+        dialog.choose(.secondary, on: dialog.page.id)
+    }
+
+    // An automatic check with no applicable release may never call the
+    // user driver. Network failures do not invalidate a known offer.
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
+        _ = reconcileNoUpdate(error)
+    }
+
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        guard requestedBuild != nil else { return }
+        requestedBuild = nil
+        checkStatus(error?.localizedDescription, false)
+        dialog.dismiss()
+    }
+
     func showUpdateFound(with item: SUAppcastItem, state: SPUUserUpdateState,
                          reply: @escaping (SPUUserUpdateChoice) -> Void) {
         presentOffer(item, stage: state.stage, inFront: state.userInitiated, reply: reply)
@@ -50,8 +94,26 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
                       reply: @escaping (SPUUserUpdateChoice) -> Void) {
         checkCancellation = nil
         checkStatus(nil, false)
-        acceptingReleaseNotes = true
+        let requested = requestedBuild
+        requestedBuild = nil
         versionLine = "\(AppIdentity.displayName) \(currentVersion) → \(item.displayVersionString)"
+        let build = item.versionString
+        currentOffer = item.isInformationOnlyUpdate ? nil : .init(build: build, version: versionLine)
+        if currentOffer == nil || dialog.reminder?.build != build { dialog.remember(nil) }
+        if let requested {
+            if requested == build, currentOffer != nil {
+                // The user clicked this version. Never transfer that consent
+                // to a different build published since the reminder appeared.
+                if stage == .installing { showReady(toInstallAndRelaunch: reply) }
+                else { reply(.install) }
+                return
+            }
+            dialog.dismiss()
+        } else if !inFront, dialog.reminder?.build == build {
+            reply(.dismiss)
+            return
+        }
+        acceptingReleaseNotes = true
         let infoURL = Self.webURL(item.infoURL)
         let primary: UpdateDialog.Action?
         if item.isInformationOnlyUpdate {
@@ -69,8 +131,12 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
         // The rail and the panel share this one Sparkle decision.
         let display: UpdateDialog.Stage = item.isInformationOnlyUpdate ? .none : .offer
         dialog.show(.init(title: "发现新版本", version: versionLine, notes: textFormat ? item.itemDescription ?? "" : "",
-                          notesLink: notesLink, secondary: .init("稍后") { reply(.dismiss) }, primary: primary, stage: display),
-                    inFront: inFront)
+                          notesLink: notesLink, secondary: .init("稍后") { [weak self] in
+                              if let offer = self?.currentOffer { self?.dialog.remember(offer) }
+                              self?.dialog.useSidebar()
+                              reply(.dismiss)
+                          }, primary: primary, stage: display),
+                    inFront: inFront || requested != nil)
     }
 
     private static func webURL(_ url: URL?) -> URL? {
@@ -88,13 +154,20 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
     // The release-notes link remains available if delivery fails.
     func showUpdateReleaseNotesFailedToDownloadWithError(_ error: Error) {}
 
+    private func reconcileNoUpdate(_ error: Error) -> SPUNoUpdateFoundReason? {
+        let reason = ((error as NSError).userInfo[SPUNoUpdateFoundReasonKey] as? NSNumber)
+            .flatMap { SPUNoUpdateFoundReason(rawValue: $0.int32Value) }
+        if let reason, reason != .unknown { dialog.remember(nil) }
+        return reason
+    }
+
     func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
         checkCancellation = nil
-        let error = error as NSError
-        let reason = (error.userInfo[SPUNoUpdateFoundReasonKey] as? NSNumber)
-            .flatMap { SPUNoUpdateFoundReason(rawValue: $0.int32Value) }
+        requestedBuild = nil
+        let reason = reconcileNoUpdate(error)
         if reason == .onLatestVersion || reason == .onNewerThanLatestVersion {
             checkStatus("已是最新版本", false)
+            if dialog.page.stage == .checking { dialog.dismiss() }
             acknowledgement()
         } else {
             showUpdaterError(error, acknowledgement: acknowledgement)
@@ -102,6 +175,8 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
     }
 
     func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        requestedBuild = nil
+        if let currentOffer { dialog.remember(currentOffer) }
         checkCancellation = nil
         checkStatus(nil, false)
         acceptingReleaseNotes = false
@@ -122,7 +197,10 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
         expectedBytes = 0
         receivedBytes = 0
         dialog.show(.init(title: "正在下载更新", version: versionLine,
-                          secondary: .init("取消", cancellation), stage: .downloading))
+                          secondary: .init("取消") { [weak self] in
+                              if let offer = self?.currentOffer { self?.dialog.remember(offer) }
+                              cancellation()
+                          }, stage: .downloading))
     }
 
     func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {
@@ -185,6 +263,8 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
     }
 
     func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {
+        dialog.remember(nil)
+        currentOffer = nil
         acknowledgement()
     }
 
@@ -195,7 +275,9 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver {
     func dismissUpdateInstallation() {
         deferredInstall?.cancel()
         deferredInstall = nil
-        if checkCancellation != nil { checkStatus(nil, false) }
+        if checkCancellation != nil || requestedBuild != nil { checkStatus(nil, false) }
+        currentOffer = nil
+        requestedBuild = nil
         checkCancellation = nil
         acceptingReleaseNotes = false
         versionLine = ""

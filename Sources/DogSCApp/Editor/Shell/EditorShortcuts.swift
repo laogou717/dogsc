@@ -158,10 +158,18 @@ final class EditorShortcutMap {
                   key != action.standard else { return nil }
             return (action, key)
         }
-        // Validate the final set so two commands can have exchanged keys.
-        let overrides = Dictionary(uniqueKeysWithValues: valid)
-        let keys = EditorShortcutAction.allCases.map { overrides[$0] ?? $0.standard }.filter { $0 != .unassigned }
-        if Set(keys).count == keys.count { custom = overrides }
+        // A new menu command can reclaim a custom key. Restoring the former
+        // owner's default may displace a second binding. Resolve only that
+        // chain, preserving independent overrides and valid key exchanges.
+        var overrides = Dictionary(uniqueKeysWithValues: valid)
+        while !overrides.isEmpty {
+            let bindings = EditorShortcutAction.allCases.map { overrides[$0] ?? $0.standard }
+            let uses = Dictionary(grouping: bindings, by: { $0 })
+            let remaining = overrides.filter { uses[$0.value]?.count == 1 }
+            if remaining.count == overrides.count { break }
+            overrides = remaining
+        }
+        custom = overrides
     }
 
     subscript(_ action: EditorShortcutAction) -> EditorKeyChord { custom[action] ?? action.standard }
@@ -206,7 +214,7 @@ final class EditorShortcutMap {
 
     // macOS / app menu commands, recording marker and inspector navigation.
     private static let reserved: Set<EditorKeyChord> = {
-        var keys = Set([0, 1, 3, 4, 6, 12, 13, 14, 31, 40, 43, 44, 49, 50, 29, 46, 30, 33, 47]
+        var keys = Set([0, 1, 3, 4, 6, 12, 13, 14, 31, 40, 43, 44, 45, 49, 50, 29, 46, 30, 33, 47]
             .map { EditorKeyChord($0, .command) })
         for code: UInt16 in [6, 12, 20, 21, 23, 45] {
             keys.insert(.init(code, [.command, .shift]))

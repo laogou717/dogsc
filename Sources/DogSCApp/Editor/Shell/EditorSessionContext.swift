@@ -450,7 +450,10 @@ extension EditorSessionContext {
                 return nil
             }
         }
-        hostActions.projectPackageURL = { [weak model] in model?.currentSession?.packageURL }
+        hostActions.projectPackageURL = { [weak model] in
+            guard model?.editorSessionID == id.rawValue else { return nil }
+            return model?.currentSession?.packageURL
+        }
         let wallpaperResolver = model.makeEditorWallpaperResolver()
         self.init(
             id: id,
@@ -483,35 +486,47 @@ extension EditorSessionContext {
 #endif
 
 
-/// Return to the last edit in this launch, without saving transient UI state
+/// Keep the local resume position across launches without saving UI state
 /// into a portable project. A replacement file at the same path starts fresh.
 @MainActor
 final class EditorPlayheadHistory {
     @MainActor
     final class Entry {
-        fileprivate let package: URL
+        fileprivate var package: URL
         fileprivate let creation: Date
         private(set) var time: TimeInterval = 0
 
         fileprivate init(package: URL, creation: Date) {
             self.package = package
             self.creation = creation
+            time = ProjectLibraryIndex.shared.position(package, created: creation)
         }
 
         func remember(_ position: TimeInterval, duration: TimeInterval) {
             // A quick close while loading must not overwrite a valid position.
             guard position.isFinite, duration.isFinite, duration > 0 else { return }
             time = EditorPlaybackClockPolicy.clampedTime(position, duration: duration)
+            if ProjectLibraryIndex.shared.contains(package) {
+                ProjectLibraryIndex.shared.remember(time, url: package, created: creation)
+            }
         }
     }
 
     private var recent: [Entry] = []
 
+    func moved(from old: URL, to new: URL) {
+        let source = old.standardizedFileURL
+        let target = new.standardizedFileURL
+        guard source.path != target.path else { return }
+        recent.removeAll { $0.package.path == target.path }
+        for entry in recent where entry.package.path == source.path { entry.package = target }
+    }
+
     func entry(for package: URL, createdAt: Date) -> Entry {
         let url = package.standardizedFileURL
-        let entry = recent.first { $0.package == url && $0.creation == createdAt }
+        let entry = recent.first { $0.package.path == url.path && $0.creation == createdAt }
             ?? Entry(package: url, creation: createdAt)
-        recent.removeAll { $0.package == url }
+        recent.removeAll { $0.package.path == url.path }
         recent.insert(entry, at: 0)
         if recent.count > 20 { recent.removeLast() }
         return entry

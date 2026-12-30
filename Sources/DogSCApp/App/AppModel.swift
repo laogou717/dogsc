@@ -267,6 +267,8 @@ final class AppModel: ObservableObject {
     ))
     var workspaceSubscriptions = Set<AnyCancellable>()
     var projectOpenTask: Task<Void, Never>?
+    var projectRenameTask: Task<Void, Never>?
+    var pendingProjectRename: String?
     var projectCatalogRefreshTask: Task<Void, Never>?
     var projectCatalogRefreshGeneration: UInt64 = 0
     var currentSession: RecordingSession? { workspace.session }
@@ -284,6 +286,7 @@ final class AppModel: ObservableObject {
     var recordingRuns = RecordingRunState()
     private var countdownSkip: RecorderCountdown.Skip?
     var preparationTask: Task<Void, Never>?
+    var pauseTransitionTask: Task<Void, Never>?
     var finishingTask: Task<Void, Never>?
     lazy var captureDeviceLifecycle = CaptureDeviceLifecycle { [weak self] in
         self?.refreshCaptureDevicesInBackground()
@@ -531,10 +534,12 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             var createdRecordingSession = false
             do {
+                try Task.checkCancellation()
                 preparationLogger.notice("prepare: begin")
                 if plan.configuration.source == .device {
                     let permitted = await deviceRecorder.requestPermission()
                     guard recordingRuns.isCurrent(run.id) else { return }
+                    try Task.checkCancellation()
                     guard permitted else {
                         throw CameraRecorderError.permissionDenied("iPhone/iPad 屏幕")
                     }
@@ -544,6 +549,7 @@ final class AppModel: ObservableObject {
                 if plan.configuration.recordsCamera {
                     let permitted = await cameraRecorder.requestPermission()
                     guard recordingRuns.isCurrent(run.id) else { return }
+                    try Task.checkCancellation()
                     guard permitted else {
                         throw CameraRecorderError.permissionDenied("摄像头")
                     }
@@ -552,6 +558,7 @@ final class AppModel: ObservableObject {
                 if plan.configuration.recordsMicrophone {
                     let permitted = await microphoneRecorder.requestPermission()
                     guard recordingRuns.isCurrent(run.id) else { return }
+                    try Task.checkCancellation()
                     guard permitted else { throw MicrophoneRecorderError.permissionDenied }
                     preparationLogger.notice("prepare: microphone permission ok")
                 }
@@ -800,10 +807,7 @@ final class AppModel: ObservableObject {
                 startRecoveryHeartbeat(session: session, runID: run.id, plan: plan)
             } catch {
                 guard recordingRuns.isCurrent(run.id) else { return }
-                let cancelledLeadIn: Bool
-                if case .countdown = recorderTransitionStage, error is CancellationError {
-                    cancelledLeadIn = true
-                } else { cancelledLeadIn = false }
+                let cancelledLeadIn = !createdRecordingSession && error is CancellationError
                 let message = cancelledLeadIn ? nil : appErrorDescription(error)
                 captureSetup.stopPresentation()
                 recoveryHeartbeatTask?.cancel()
@@ -1214,10 +1218,11 @@ final class AppModel: ObservableObject {
               let run = recordingRuns.active else { return }
 
         isPauseTransitioning = true
-        Task { @MainActor [weak self] in
+        pauseTransitionTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
                 if recordingRuns.isCurrent(run.id) {
+                    pauseTransitionTask = nil
                     isPauseTransitioning = false
                     if stopRequestedDuringPauseTransition {
                         stopRequestedDuringPauseTransition = false

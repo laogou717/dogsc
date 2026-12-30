@@ -24,6 +24,7 @@ struct ProjectLoadResult: Sendable {
     /// Main-track segments dropped because their recording is gone from the
     /// project. Loading repairs them so the editor can still open.
     var droppedSourceSegments: Int = 0
+    var upgradedSchema = false
 }
 
 enum ProjectRepositoryError: LocalizedError, Equatable, Sendable {
@@ -83,6 +84,7 @@ actor ProjectRepository {
         var packagePath: String
         var knownPackagePaths: Set<String>
         var highestCommittedRevision: Int = -1
+        var highestMovedRevision: Int = -1
     }
 
     private var epochs: [ProjectSessionEpoch: EpochState] = [:]
@@ -125,7 +127,8 @@ actor ProjectRepository {
         session: RecordingSession,
         epoch: ProjectSessionEpoch,
         revision: Int,
-        destinationURL: URL
+        destinationURL: URL,
+        replacingExisting: Bool = false
     ) async throws -> ProjectMoveReceipt {
         guard let receipt = try await persist(
             project: project,
@@ -142,7 +145,13 @@ actor ProjectRepository {
         let activeSession = RecordingSession(
             packageURL: URL(fileURLWithPath: state.packagePath, isDirectory: true)
         )
-        let moved = try ProjectStore.moveSession(activeSession, to: destinationURL)
+        // Staging yields the actor. A newer rename may have finished in the
+        // meantime. A newer ordinary edit, however, still needs this move.
+        guard revision > state.highestMovedRevision else {
+            return ProjectMoveReceipt(session: activeSession, save: receipt)
+        }
+        let moved = try ProjectStore.moveSession(activeSession, to: destinationURL, replacingExisting: replacingExisting)
+        state.highestMovedRevision = revision
         state.packagePath = Self.canonicalPath(for: moved)
         state.knownPackagePaths.insert(Self.canonicalPath(for: moved))
         epochs[epoch] = state

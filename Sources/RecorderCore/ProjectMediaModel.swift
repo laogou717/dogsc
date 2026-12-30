@@ -162,6 +162,8 @@ public struct RecorderProject: Codable, Equatable, Sendable {
     public var cursorStyle: CursorStyle
     public var exportSettings: ExportSettings
     public var timeline: ProjectTimeline
+    /// An intentionally empty editing document should never mask a broken recording.
+    public var awaitingFirstImport = false
     public var media: ProjectMediaManifest?
     public var additionalSources: [RecordingSource]
     public var recordingMarkers: [RecordingMarker]
@@ -222,6 +224,7 @@ public struct RecorderProject: Codable, Equatable, Sendable {
         case exportSettings
         case timeline
         case media
+        case awaitingFirstImport
         case additionalSources
         case recordingMarkers
     }
@@ -268,6 +271,7 @@ public struct RecorderProject: Codable, Equatable, Sendable {
         exportSettings = try container.decode(ExportSettings.self, forKey: .exportSettings)
         timeline = try container.decode(ProjectTimeline.self, forKey: .timeline)
         media = try container.decodeIfPresent(ProjectMediaManifest.self, forKey: .media)
+        awaitingFirstImport = try container.decodeIfPresent(Bool.self, forKey: .awaitingFirstImport) == true && media == nil
         // Only a project saved before per-source screen decoration needs the
         // shared look frozen onto its sources. Running this on every decode
         // made encode/decode non-idempotent, and running it on every
@@ -293,6 +297,7 @@ public struct RecorderProject: Codable, Equatable, Sendable {
         try container.encode(exportSettings, forKey: .exportSettings)
         try container.encode(timeline, forKey: .timeline)
         try container.encodeIfPresent(media, forKey: .media)
+        if awaitingFirstImport && media == nil { try container.encode(true, forKey: .awaitingFirstImport) }
         // Keep legacy single-recording payloads unchanged apart from the schema.
         if !additionalSources.isEmpty {
             try container.encode(additionalSources, forKey: .additionalSources)

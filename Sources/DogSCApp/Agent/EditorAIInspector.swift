@@ -192,7 +192,7 @@ private struct AgentSetupView: View {
                         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(EditorTheme.groupSurface))
                     }
                     .buttonStyle(AIPressStyle(radius: 7))
-                    .help(appLocalized("把说明发给支持 MCP 的助手，连接当前剪辑台。"))
+                    .help(appLocalized("把说明发给支持 MCP 的助手，即可连接 DogSC。"))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

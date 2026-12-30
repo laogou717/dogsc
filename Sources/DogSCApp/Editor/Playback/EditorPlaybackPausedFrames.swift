@@ -14,6 +14,7 @@ extension EditorPlaybackController {
     func refreshPausedFrames(at time: TimeInterval, seekToken: UInt64? = nil) {
         guard isPreviewActive, let preparedMedia, !isPlaying else { return }
         let requestedGeneration = preparedMedia.generation
+        let requestedCameraOutput = endpoints?.cameraOutput
         let requestedSeek = seekToken ?? self.seekToken
         let pausedFrameRate = max(frameRate(atOutputTime: time), 1)
         let target = EditorPlaybackClockPolicy.frameLookupTime(time, duration: duration)
@@ -74,13 +75,17 @@ extension EditorPlaybackController {
                     self.pausedScreenImage = NSImage(cgImage: screenImage,
                         size: NSSize(width: screenImage.width, height: screenImage.height))
                 }
-                if let cameraImage {
-                    self.pausedCameraSourceID = targetFrame.cameraSlice?.sourceID
-                    self.pausedCameraImage = NSImage(cgImage: cameraImage,
-                        size: NSSize(width: cameraImage.width, height: cameraImage.height))
-                } else if !shouldLoadCamera {
-                    self.pausedCameraSourceID = nil
-                    self.pausedCameraImage = nil
+                // A lip-sync correction replaces only the camera output.
+                // Its generation and the screen decoder may still be current.
+                if self.endpoints?.cameraOutput === requestedCameraOutput {
+                    if let cameraImage {
+                        self.pausedCameraSourceID = targetFrame.cameraSlice?.sourceID
+                        self.pausedCameraImage = NSImage(cgImage: cameraImage,
+                            size: NSSize(width: cameraImage.width, height: cameraImage.height))
+                    } else if !shouldLoadCamera {
+                        self.pausedCameraSourceID = nil
+                        self.pausedCameraImage = nil
+                    }
                 }
                 self.frameClock.isDecodingCamera = false
                 self.pausedFrameTask = nil

@@ -17,7 +17,7 @@ final class UpdateDialog: ObservableObject {
     }
 
     enum Stage {
-        case none, offer, downloading, preparing, waiting, installing, complete, failed
+        case none, offer, checking, downloading, preparing, waiting, installing, complete, failed
     }
 
     struct Page {
@@ -31,8 +31,46 @@ final class UpdateDialog: ObservableObject {
         var canAcknowledgeOnClose = false
         var stage: Stage = .none
 
-        var showsProgress: Bool { stage == .downloading || stage == .preparing || stage == .waiting || stage == .installing }
+        var showsProgress: Bool { stage == .checking || stage == .downloading || stage == .preparing || stage == .waiting || stage == .installing }
         var showInSidebar: Bool { stage != .none }
+    }
+
+    // Sparkle owns the live reply. Only the build and the visible version
+    // survive dismissal. A later click must acquire a fresh offer.
+    struct Reminder: Codable, Equatable {
+        let build: String
+        let version: String
+    }
+    private struct StoredReminder: Codable {
+        let installedBuild: String
+        let offer: Reminder
+    }
+    private static let reminderKey = "DogSC.update.reminder"
+    private let preferences: UserDefaults?
+    private let installedBuild: String
+    @Published private(set) var reminder: Reminder?
+
+    func remember(_ offer: Reminder?) {
+        guard reminder != offer else { return }
+        reminder = offer
+        guard let preferences else { return }
+        if let offer {
+            let record = StoredReminder(installedBuild: installedBuild, offer: offer)
+            preferences.set(try? PropertyListEncoder().encode(record), forKey: Self.reminderKey)
+        } else {
+            preferences.removeObject(forKey: Self.reminderKey)
+        }
+    }
+
+    var sidebarPage: Page {
+        guard page.title.isEmpty, let reminder else { return page }
+        // Keep the current session ID stable across redraws, but never
+        // resurrect a button/action from a completed update session.
+        var offer = page
+        offer.title = "发现新版本"
+        offer.stage = .offer
+        offer.version = reminder.version
+        return offer
     }
 
     @Published private(set) var page = Page(title: "")
@@ -49,7 +87,8 @@ final class UpdateDialog: ObservableObject {
     enum Presentation { case inactive, busy, ready }
     private let automaticPresentation: @MainActor () -> Presentation
 
-    init(automaticPresentation: @escaping @MainActor () -> Presentation = {
+    init(preferences: UserDefaults? = nil, installedBuild: String = "",
+         automaticPresentation: @escaping @MainActor () -> Presentation = {
         guard NSApp.isActive else { return .inactive }
         guard NSRunningApplication.current.ownsMenuBar, !WindowCoordinator.updateRequiresWaiting,
               WindowCoordinator.recorderModel?.captureSetup.isPresentingSelection != true,
@@ -59,6 +98,16 @@ final class UpdateDialog: ObservableObject {
         return .ready
     }) {
         self.automaticPresentation = automaticPresentation
+        self.preferences = preferences
+        self.installedBuild = installedBuild
+        if let data = preferences?.data(forKey: Self.reminderKey) {
+            if let saved = try? PropertyListDecoder().decode(StoredReminder.self, from: data),
+               !installedBuild.isEmpty, saved.installedBuild == installedBuild {
+                reminder = saved.offer
+            } else {
+                preferences?.removeObject(forKey: Self.reminderKey)
+            }
+        }
     }
 
     func show(_ page: Page, inFront: Bool = true) {

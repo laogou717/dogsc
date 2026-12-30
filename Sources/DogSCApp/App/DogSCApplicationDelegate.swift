@@ -22,7 +22,7 @@ final class DogSCApplicationDelegate: NSObject,
     private var menuRefreshPending = false
     private var refreshingMenu = false
     private var languageBinding: AppLanguageBinding?
-    private var isWaitingForRecordingCompletionDecision = false
+    private var awaitingTerminationDecision = false
 
     /// Pure launch-order policy kept separate from AppKit callbacks so a cold
     /// open always consumes the pending project exactly once.
@@ -86,6 +86,7 @@ final class DogSCApplicationDelegate: NSObject,
                 String(format: appLocalized("%@菜单"), AppIdentity.displayName)
             )
         }
+        AgentProjectCommands.shared.start()
         AppUpdateController.shared.startIfEligible()
         DispatchQueue.main.async { [weak self] in
             self?.refreshMainMenuBindings()
@@ -138,38 +139,47 @@ final class DogSCApplicationDelegate: NSObject,
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !awaitingTerminationDecision else { return .terminateCancel }
+        if let editor = WindowCoordinator.activeEditorModel, editor.editorMediaIsBusy {
+            editor.errorMessage = "请先完成当前项目的打开、保存或导出操作。"
+            return .terminateCancel
+        }
+        EditorMenuBridge.shared.captureLibraryPosition()
+        let projectCommands = AgentProjectCommands.shared
         guard let model,
-              model.phase == .recordingComplete || model.phase == .recording
-                || (model.phase == .finishing && model.recordingRuns.active != nil)
-                || AgentChatModel.shared.needsTerminationWait
-                || WindowCoordinator.hasRecordingProjectEditor
+              model.phase != .setup || AgentChatModel.shared.needsTerminationWait
+                || WindowCoordinator.hasRecordingProjectEditor || projectCommands.switching
+                || AgentBridgeServer.shared.hasActiveRequests
         else { return .terminateNow }
-        guard !isWaitingForRecordingCompletionDecision,
-              !model.isResolvingCompletedRecording,
+        guard !model.isResolvingCompletedRecording,
               !AppDialogPresenter.isPresenting else { return .terminateCancel }
-        isWaitingForRecordingCompletionDecision = true
+        awaitingTerminationDecision = true
+        projectCommands.beginTermination()
         let owner = sender.keyWindow
         Task { @MainActor [weak self] in
-            if model.phase == .recording { model.stopRecording() }
-            guard await AgentChatModel.shared.prepareForTermination() else {
-                self?.isWaitingForRecordingCompletionDecision = false
-                sender.reply(toApplicationShouldTerminate: false)
+            var shouldTerminate = false
+            defer {
+                if !shouldTerminate { projectCommands.cancelTermination() }
+                self?.awaitingTerminationDecision = false
+                EditorMenuBridge.shared.replyToQuit(sender, allowing: shouldTerminate)
+            }
+            await model.stopCaptureForTermination()
+            guard await AgentChatModel.shared.prepareForTermination() else { return }
+            guard await projectCommands.waitForPendingChanges() else {
+                (WindowCoordinator.activeEditorModel ?? model).errorMessage = "请先完成当前项目的打开、保存或导出操作。"
                 return
             }
-            if let finishing = model.finishingTask { await finishing.value }
-            guard model.phase != .recording,
-                  !(model.phase == .finishing && model.recordingRuns.active != nil) else {
-                self?.isWaitingForRecordingCompletionDecision = false
-                sender.reply(toApplicationShouldTerminate: false)
-                return
-            }
-            var shouldTerminate = await WindowCoordinator.flushRecordingProjectEditorForTermination()
+            // The recorder can also own the primary editor. Its close or
+            // switch may already be flushing the last document when ⌘Q arrives.
+            await model.finishingTask?.value
+            await model.projectOpenTask?.value
+            model.cancelPendingRecordingRestart()
+            guard model.phase != .preparing, model.phase != .recording, model.phase != .finishing else { return }
+            shouldTerminate = await WindowCoordinator.flushEditorsForTermination()
             if shouldTerminate, model.phase == .recordingComplete {
                 let decisionOwner = owner?.isVisible == true ? owner : sender.keyWindow
                 shouldTerminate = await model.confirmCompletedRecordingForTermination(relativeTo: decisionOwner)
             }
-            self?.isWaitingForRecordingCompletionDecision = false
-            sender.reply(toApplicationShouldTerminate: shouldTerminate)
         }
         return .terminateLater
     }
@@ -185,6 +195,7 @@ final class DogSCApplicationDelegate: NSObject,
         NotificationCenter.default.removeObserver(self)
         // Tear down UI first so editor display links/players receive
         // onDisappear, then synchronously release idle capture device graphs.
+        AgentProjectCommands.shared.stop()
         WindowCoordinator.shutdown()
         if let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
@@ -329,6 +340,9 @@ final class DogSCApplicationDelegate: NSObject,
         )
         showApp.target = self
         menu.addItem(showApp)
+        let library = NSMenuItem(title: appLocalized("项目库"), action: #selector(openProjectLibrary(_:)), keyEquivalent: "")
+        library.target = self
+        menu.addItem(library)
 
         let recentRoot = NSMenuItem(
             title: appLocalized("最近项目"),
@@ -577,11 +591,7 @@ final class DogSCApplicationDelegate: NSObject,
     }
 
     @objc private func quitFromStatusItem(_ sender: NSMenuItem) {
-        if EditorMenuBridge.shared.isEditorActive {
-            EditorMenuBridge.shared.quitRequest.send()
-        } else {
-            NSApplication.shared.terminate(sender)
-        }
+        EditorMenuBridge.shared.requestQuit()
     }
 
     private func installProjectMediaMenu() {
@@ -628,6 +638,10 @@ final class DogSCApplicationDelegate: NSObject,
         WindowCoordinator.activeEditorModel?.exportCurrentProjectSourceMedia()
     }
 
+    @objc private func openProjectLibrary(_ sender: NSMenuItem) {
+        ProjectLibraryWindow.shared.show()
+    }
+
     @objc private func openProjectsFolderFromStatusItem(_ sender: NSMenuItem) {
         AppPreferences.openFolderInFinder(ProjectStore.savedProjectsFolder)
     }
@@ -637,13 +651,16 @@ final class DogSCApplicationDelegate: NSObject,
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(openProjectLibrary(_:)) {
+            return ProjectLibraryWindow.shared.available
+        }
         if menuItem.action == #selector(openFirstLaunchGuide(_:)) {
             return FirstLaunchGuideAccess.shared.isAvailable
         }
         guard menuItem.action == #selector(exportProjectSourceMedia(_:))
         else { return true }
         guard let model = WindowCoordinator.activeEditorModel,
-              !model.isMediaExchangeRunning else { return false }
+              !ProjectLibraryWindow.shared.hasFocus, !model.isMediaExchangeRunning else { return false }
         return model.recordingURL != nil
     }
 }

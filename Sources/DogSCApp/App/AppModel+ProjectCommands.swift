@@ -125,6 +125,51 @@ extension AppModel {
         return await persistCompletedRecording(resumingLiveInputs: false)
     }
 
+    /// Both the original recorder and a detached editor can own the document.
+    /// Keep its media paths stable until an import or export has finished.
+    var editorMediaIsBusy: Bool { exporter.isExporting || isMediaExchangeRunning }
+    var projectTransitionInProgress: Bool { projectOpenTask != nil || projectRenameTask != nil }
+    var editorAutomationIsBusy: Bool {
+        WindowCoordinator.activeEditorModel === self &&
+            (AgentChatModel.shared.isRunning || AgentBridgeServer.shared.hasActiveRequests)
+    }
+
+    func canChangeProject() -> Bool {
+        guard !editorMediaIsBusy, !projectTransitionInProgress, !editorAutomationIsBusy else {
+            errorMessage = "请先完成当前项目的打开、保存或导出操作。"
+            return false
+        }
+        return true
+    }
+
+    func hasOpenProject(at url: URL) -> Bool {
+        guard phase == .editor, let current = currentSession?.packageURL else { return false }
+        let package = url.lastPathComponent == "project.json" ? url.deletingLastPathComponent() : url
+        return current.standardizedFileURL.resolvingSymlinksInPath().path
+            == package.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    /// The application can still cancel termination. Keep the document, undo
+    /// history and playhead attached, and refuse to quit on a failed or
+    /// superseded write.
+    func flushEditorForTermination() async -> Bool {
+        await projectRenameTask?.value
+        guard phase == .editor, canChangeProject() else { return false }
+        guard currentSession != nil else { return true }
+        if persistenceStatus == .clean && isCurrentProjectSaved { return true }
+        let sessionID = editorSessionID
+        do {
+            guard try await workspace.flush(project) != nil else { return false }
+            return phase == .editor && editorSessionID == sessionID
+                && persistenceStatus == .clean && !editorMediaIsBusy && !projectTransitionInProgress
+        } catch {
+            if editorSessionID == sessionID {
+                errorMessage = String(format: appLocalized("保存项目失败：%@"), appErrorDescription(error))
+            }
+            return false
+        }
+    }
+
     func requestCloseProject(returningTo override: EditorLanding? = nil) {
         if phase == .recordingComplete {
             Task { @MainActor [weak self] in
@@ -132,7 +177,7 @@ extension AppModel {
             }
             return
         }
-        guard phase == .editor else { return }
+        guard phase == .editor, canChangeProject() else { return }
         let landing = override ?? editorLanding
         guard currentSession != nil else {
             closeProject(returningTo: landing)
@@ -201,7 +246,9 @@ extension AppModel {
                 Task { @MainActor [weak self] in
                     guard let self, let destination = await self.chooseProjectSaveDestination(),
                           self.phase == .editor, self.currentSession?.packageURL == sessionURL else { return }
-                    self.saveCurrentProjectAndClose(to: destination, returningTo: landing)
+                    // Only the system save panel offers explicit replacement.
+                    self.saveCurrentProjectAndClose(to: destination, returningTo: landing,
+                        replacingExisting: FileManager.default.fileExists(atPath: destination.path))
                 }
             case "delete": self.deleteCurrentProjectAndClose(returningTo: landing)
             default: break
@@ -210,7 +257,7 @@ extension AppModel {
     }
 
     func requestDeleteCurrentProject() {
-        guard phase == .editor, let sessionURL = currentSession?.packageURL else { return }
+        guard phase == .editor, let sessionURL = currentSession?.packageURL, canChangeProject() else { return }
         AppDialogPresenter.present(.projectDeletion(project.title)) { [weak self] response in
             guard let self, response.actionID == "delete", self.phase == .editor,
                   self.currentSession?.packageURL == sessionURL else { return }
@@ -234,36 +281,54 @@ extension AppModel {
         saveCurrentProjectAndClose(to: destination, returningTo: landing)
     }
 
-    /// Title submission flushes the updated project and renames the package in
-    /// one ProjectRepository.flushAndMove actor turn so autosave cannot race
-    /// against moving the bundle on disk.
+    /// Serialize directory changes and coalesce repeated title submissions.
+    /// A later title must resolve its destination relative to the actual
+    /// location left by the previous move, including the library metadata.
     func renameCurrentProjectPackage(to newTitle: String) {
-        guard phase == .editor, let currentURL = currentSession?.packageURL else { return }
+        guard phase == .editor, currentSession != nil, project.title == newTitle else { return }
+        if projectRenameTask != nil {
+            pendingProjectRename = newTitle
+            return
+        }
+        guard canChangeProject() else { return }
         let expectedSessionID = editorSessionID
-        let snapshot = project
-        let destination = ProjectStore.renamePackageDestination(at: currentURL, toTitle: newTitle)
-        Task { @MainActor [weak self] in
-            guard let self, self.editorSessionID == expectedSessionID else { return }
-            do {
-                if destination.standardizedFileURL.path == currentURL.standardizedFileURL.path {
-                    _ = try await workspace.flush(snapshot)
-                    return
-                }
-                guard let moved = try await workspace.move(snapshot, to: destination),
-                      self.editorSessionID == expectedSessionID else { return }
-                let movedURL = moved.session.packageURL
-                if movedURL.standardizedFileURL.path != currentURL.standardizedFileURL.path {
-                    ProjectStore.recordMovedRecentProject(from: currentURL, to: movedURL)
-                    relocateEditorMedia(for: project, to: moved.session)
-                    refreshRecentProjects()
-                }
-            } catch {
-                guard self.editorSessionID == expectedSessionID else { return }
-                errorMessage = String(
-                    format: appLocalized("重命名项目包失败：%@"),
-                    appErrorDescription(error)
-                )
+        pendingProjectRename = newTitle
+        projectRenameTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                pendingProjectRename = nil
+                projectRenameTask = nil
             }
+            while let title = pendingProjectRename, phase == .editor,
+                  editorSessionID == expectedSessionID, project.title == title,
+                  !editorMediaIsBusy, let currentURL = currentSession?.packageURL {
+                pendingProjectRename = nil
+                await performRename(from: currentURL, to: title, sessionID: expectedSessionID)
+            }
+        }
+    }
+
+    private func performRename(from currentURL: URL, to title: String, sessionID: UUID) async {
+        let destination = ProjectStore.renamePackageDestination(at: currentURL, toTitle: title)
+        // Read the live document when the queued task starts, so flushing
+        // cannot cancel the autosave of an edit made after title submission.
+        do {
+            if destination.standardizedFileURL.path == currentURL.standardizedFileURL.path {
+                _ = try await workspace.flush(project)
+                return
+            }
+            guard let moved = try await workspace.move(project, to: destination),
+                  editorSessionID == sessionID else { return }
+            let movedURL = moved.session.packageURL
+            if movedURL.standardizedFileURL.path != currentURL.standardizedFileURL.path {
+                ProjectStore.recordMovedRecentProject(from: currentURL, to: movedURL)
+                playheadHistory.moved(from: currentURL, to: movedURL)
+                relocateEditorMedia(for: project, to: moved.session)
+                refreshRecentProjects()
+            }
+        } catch {
+            guard editorSessionID == sessionID else { return }
+            errorMessage = String(format: appLocalized("重命名项目包失败：%@"), appErrorDescription(error))
         }
     }
 
@@ -272,12 +337,13 @@ extension AppModel {
     /// disk when the field leaves edit mode.
     func flushCurrentProjectInPlace() {
         guard phase == .editor, currentSession != nil else { return }
-        let snapshot = project
+        let expectedSessionID = editorSessionID
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, phase == .editor, editorSessionID == expectedSessionID else { return }
             do {
-                _ = try await workspace.flush(snapshot)
+                _ = try await workspace.flush(project)
             } catch {
+                guard editorSessionID == expectedSessionID else { return }
                 errorMessage = String(format: appLocalized("保存项目失败：%@"), appErrorDescription(error))
             }
         }
@@ -449,8 +515,8 @@ extension AppModel {
     /// timeline edits, scaling, color conversion or audio mixing are applied.
     func exportCurrentProjectSourceMedia() {
         guard phase == .editor,
-              !isMediaExchangeRunning,
-              let screen = recordingURL else { return }
+              !projectTransitionInProgress, !isMediaExchangeRunning,
+              recordingURL != nil else { return }
         let sessionID = editorSessionID
         AppFilePanel.open(configure: { panel in
             panel.title = appLocalized("选择源文件导出文件夹")
@@ -462,7 +528,9 @@ extension AppModel {
             panel.allowsMultipleSelection = false
         }) { [weak self] urls in
             guard let self, let destination = urls?.first,
-                  self.editorSessionID == sessionID else { return }
+                  self.editorSessionID == sessionID, self.phase == .editor,
+                  !self.projectTransitionInProgress, !self.isMediaExchangeRunning,
+                  let screen = self.recordingURL else { return }
             self.exportCurrentProjectSourceMedia(into: destination, screen: screen)
         }
     }
@@ -518,7 +586,7 @@ extension AppModel {
             panel.canChooseDirectories = true
             panel.canChooseFiles = false
             panel.canCreateDirectories = true
-            if let customPath = UserDefaults.standard.string(
+            if let customPath = ProjectStore.defaults.string(
                 forKey: ProjectStore.projectsFolderDefaultsKey
             ) {
                 panel.directoryURL = URL(fileURLWithPath: customPath, isDirectory: true)
@@ -588,19 +656,10 @@ extension AppModel {
 
     func requestOpenProject(at packageURL: URL) {
         if WindowCoordinator.routeProjectOpen(at: packageURL, from: self) { return }
-        if purpose == .editing, exporter.isExporting || isMediaExchangeRunning {
-            errorMessage = "请先完成当前项目的打开、保存或导出操作。"
-            return
-        }
+        guard canChangeProject() else { return }
         switch phase {
-        case .setup:
-            beginProjectOpen(at: packageURL, projectToFlush: nil)
-        case .editor:
-            let projectSnapshot = project
-            beginProjectOpen(
-                at: packageURL,
-                projectToFlush: currentSession == nil ? nil : projectSnapshot
-            )
+        case .setup, .editor:
+            beginProjectOpen(at: packageURL)
         case .recordingComplete:
             // Finder, recent projects and menu commands must not replace a
             // take while its completion decision is still pending.
@@ -633,35 +692,26 @@ extension AppModel {
         editorContextRevision &+= 1
     }
 
-    private func beginProjectOpen(
-        at packageURL: URL,
-        projectToFlush: RecorderProject?
-    ) {
+    private func beginProjectOpen(at packageURL: URL) {
         guard projectOpenTask == nil else { return }
         let fromHome = phase == .setup && WindowCoordinator.isOnWelcomePage(self)
-        recorderTransitionStage = .openingEditor
-        phase = .finishing
+        // Loading can fail (missing drive, damaged or newer document). Keep
+        // the current editor and its save epoch alive until the new project
+        // has actually loaded, including for Finder and agent opens.
+        let replacing = phase == .editor ? editorSessionID : nil
+        if replacing == nil {
+            recorderTransitionStage = .openingEditor
+            phase = .finishing
+        }
         projectOpenTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { projectOpenTask = nil }
 
-            if let projectToFlush {
-                do {
-                    guard try await workspace.flushAndInvalidate(projectToFlush) != nil else {
-                        throw CocoaError(.fileWriteUnknown)
-                    }
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    errorMessage = String(format: appLocalized("打开新项目前无法安全保存当前项目：%@"), appErrorDescription(error))
-                    recorderTransitionStage = .idle
-                    phase = .editor
-                    return
-                }
-            }
-
             guard !Task.isCancelled else { return }
-            suspendLiveInputIndicators()
-            captureSetup.reset()
+            if replacing == nil {
+                suspendLiveInputIndicators()
+                captureSetup.reset()
+            }
             let openStarted = ContinuousClock.now
             func milestone(_ name: String) {
                 let elapsed = ContinuousClock.now - openStarted
@@ -678,12 +728,37 @@ extension AppModel {
                 }
                 milestone("snapshot loaded")
                 try Task.checkCancellation()
+                if let replacing {
+                    guard phase == .editor, editorSessionID == replacing else { return }
+                    guard !editorMediaIsBusy, !editorAutomationIsBusy else {
+                        errorMessage = "请先完成当前项目的打开、保存或导出操作。"
+                        return
+                    }
+                    recorderTransitionStage = .openingEditor
+                    phase = .finishing
+                    // Read the current document here, including edits made
+                    // while the destination was being resolved off-thread.
+                    if currentSession != nil {
+                        do {
+                            guard try await workspace.flushAndInvalidate(project) != nil else {
+                                throw CocoaError(.fileWriteUnknown)
+                            }
+                        } catch {
+                            guard !Task.isCancelled else { return }
+                            errorMessage = String(format: appLocalized("打开新项目前无法安全保存当前项目：%@"), appErrorDescription(error))
+                            recorderTransitionStage = .idle
+                            phase = .editor
+                            return
+                        }
+                    }
+                    guard !Task.isCancelled else { return }
+                }
                 ProjectStore.registerRecentProject(loaded.normalizedURL)
                 applyProjectOpenSnapshot(loaded)
                 if fromHome { editorLanding = .home }
                 milestone("project applied")
                 recorderTransitionStage = .idle
-            } catch is CancellationError {
+            } catch is CancellationError where Task.isCancelled {
                 return
             } catch {
                 projectOpenLogger.error(
@@ -692,6 +767,10 @@ extension AppModel {
                 // While Home is up, the recording panel is hidden. Anchor
                 // failures to the visible window, with a path to another file.
                 let message = ProjectOpenSnapshot.failureDescription(error)
+                if let replacing {
+                    if editorSessionID == replacing { errorMessage = message }
+                    return
+                }
                 let keepHome = fromHome && WindowCoordinator.isOnWelcomePage(self)
                 editorLanding = .recorder
                 if keepHome { deferredInputResume = true }
@@ -741,13 +820,9 @@ extension AppModel {
     }
 
     func applyProjectOpenSnapshot(_ loaded: ProjectOpenSnapshot) {
-        workspace.activate(
-            session: loaded.session,
-            isSaved: loaded.isSaved
-        )
         // project.capture describes the recorded media. The next take keeps
         // the live setup, including devices the user explicitly switched off.
-        project = loaded.project
+        workspace.open(loaded)
         offersDiscardForUntouchedRecording = false
         currentRecordingHasEditorChanges = false
         recordingURL = loaded.recordingURL

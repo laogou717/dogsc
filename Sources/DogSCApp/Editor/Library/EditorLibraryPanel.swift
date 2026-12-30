@@ -808,9 +808,7 @@ struct EditorMediaLibrary: View, Equatable {
             scopeButton(.project, "本项目", count: allAssets.count + recordingSources.count)
             scopeButton(.library, "素材库", count: library.entries.count(where: \.favorite))
         }
-        .appSelectionIndicator(scope) {
-            EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
-        }
+        .appSegmentedThumb(scope, cornerRadius: EditorInterfaceRadius.control)
         .padding(2)
         .background(RoundedRectangle(cornerRadius: EditorInterfaceRadius.control + 2, style: .continuous).fill(EditorTheme.inset))
     }
@@ -1980,7 +1978,7 @@ struct EditorMediaBottomBar: View {
                 toggle(.grid, label: "网格", active: !showsList) { showsList = false }
                 toggle(.list, label: "列表", active: showsList) { showsList = true }
             }
-            .appSelectionIndicator(showsList) {
+            .appSelectionIndicator(showsList, animation: SpringMotion.snappy) {
                 RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
                     .fill(EditorTheme.selectionWash)
             }

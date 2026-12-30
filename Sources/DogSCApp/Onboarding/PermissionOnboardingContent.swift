@@ -111,6 +111,9 @@ struct RequiredRecordingPermissionView: View {
                     .font(.appUI(size: 11.5))
                 Spacer()
                 if presentation.openError == nil {
+                    if !isReview {
+                        textAction("项目库", icon: .projects) { ProjectLibraryWindow.shared.show() }
+                    }
                     if isReview {
                         textAction("返回工作区", icon: .arrowRight) { onLeaveReview?() }
                     } else if presentation.showsAccess {

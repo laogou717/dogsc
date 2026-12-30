@@ -35,6 +35,8 @@ struct ProjectOpenSnapshot: Sendable {
     let pointerEvents: [PointerEventRecord]
     let verifiedRecovery: EditorMediaFileVersion?
     var wasInterrupted: Bool { verifiedRecovery != nil }
+    /// Only repairs, recovery and migration make an open a pending edit.
+    let needsInitialSave: Bool
     let warnings: [String]
 
     var isSaved: Bool {
@@ -202,9 +204,9 @@ struct ProjectOpenSnapshot: Sendable {
         if !relocatedDeclarations.isEmpty {
             warnings.append(String(format: appLocalized("已在项目包内安全重新定位 %ld 项素材。"), relocatedDeclarations.count))
         }
-        if project.media == nil {
+        if project.media == nil && !project.awaitingFirstImport {
             warnings.append(appLocalized("项目没有主录屏素材引用。"))
-        } else if recordingURL == nil {
+        } else if project.media != nil && recordingURL == nil {
             warnings.append(appLocalized("项目引用的主录屏素材不存在或路径无效。"))
         }
         if project.media?.camera != nil, cameraRecordingURL == nil {
@@ -319,6 +321,8 @@ struct ProjectOpenSnapshot: Sendable {
             microphoneRecordingURL: microphoneRecordingURL,
             pointerEvents: pointerEvents,
             verifiedRecovery: verifiedRecovery,
+            needsInitialSave: loaded.recoveredFromPreviousRevision || loaded.upgradedSchema
+                || loaded.droppedSourceSegments > 0 || project != loaded.project,
             warnings: warnings
         )
     }
