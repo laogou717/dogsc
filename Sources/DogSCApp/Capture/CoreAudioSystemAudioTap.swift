@@ -68,11 +68,14 @@ final class CoreAudioSystemAudioTap: @unchecked Sendable {
     ) throws {
         self.output = output
 
+        // The CATapDescription Swift overlay initializers are missing from
+        // libswiftCoreAudio.dylib on macOS 14.0 while marked macOS 14.0 in the SDK.
+        // Call the underlying Objective-C initializers to avoid strong-linking them.
         let description: CATapDescription
         switch scope {
         case .all:
             // The complete output mix includes playback from DogSC's editor.
-            description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+            description = CATapDescription(__stereoGlobalTapButExcludeProcesses: [])
         case .selectedApplication:
             guard let selectedApplicationBundleIdentifier else {
                 throw CoreAudioSystemAudioTapError.selectedApplicationUnavailable("—")
@@ -85,7 +88,9 @@ final class CoreAudioSystemAudioTap: @unchecked Sendable {
                     selectedApplicationBundleIdentifier
                 )
             }
-            description = CATapDescription(stereoMixdownOfProcesses: processIDs)
+            description = CATapDescription(
+                __stereoMixdownOfProcesses: processIDs.map { NSNumber(value: $0) }
+            )
         }
         let privateDeviceName = "\(AppIdentity.displayName)系统声音"
         description.name = privateDeviceName
