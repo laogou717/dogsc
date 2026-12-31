@@ -50,6 +50,8 @@
 > [!NOTE]
 > DogSC 目前尚未经过 Apple 公证。请核实下载来源，参阅 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)。如果系统提示文件已损坏或包含恶意软件，请停止安装。
 
+**Windows 社区移植版**　使用 Windows 11 x64 的朋友可以前往 [DogSC for Windows](https://github.com/JACKWang19559/DogSC-Windows) 查看源码，或[下载最新版本](https://github.com/JACKWang19559/DogSC-Windows/releases/latest)。该版本由社区独立维护，工程文件与 macOS 版不通用。
+
 ## 功能
 
 | 想做什么 | 在 DogSC 里怎么做 |
