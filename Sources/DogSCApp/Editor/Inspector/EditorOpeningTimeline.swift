@@ -1,9 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// A shared opening schedule, not independent clips: the first row adjusts
-/// total duration, later rows adjust the common stagger, and any right grip
-/// adjusts duration. Artwork can resize; the input coordinate system cannot.
 struct EditorOpeningTimeline: View {
     let editorStore: EditorStore
     let sequence: OpeningSequence
@@ -115,7 +112,6 @@ struct EditorOpeningTimeline: View {
                 .padding(.leading, 10).padding(.trailing, 20)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .opacity(width > 84 ? 1 : 0)
-            // The left edge is anchored by the schedule, not a resize handle.
             if width >= 18 {
                 Capsule(style: .continuous).fill(ink.opacity(0.65))
                     .frame(width: 2.5, height: 10)
@@ -146,8 +142,6 @@ struct EditorOpeningTimeline: View {
                         inputWidth: inputWidth)
                 }
                 .onEnded { drag in
-                    // Do not start a new draft if a late mouse-up follows an
-                    // external replacement. Flush the final sample only.
                     if activeIndex == index, let state = dragState {
                         apply(index: index, adjustment: state.adjustment,
                             translation: drag.translation.width, inputWidth: inputWidth)

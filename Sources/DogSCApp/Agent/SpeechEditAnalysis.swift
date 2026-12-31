@@ -1,10 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// Evidence for an agent's editing decisions, not a sentence classifier.
-/// Text preserves the recognizer's wording; energy supplies conservative
-/// quiet boundaries. Neither a pause nor recognizer punctuation proves that
-/// a take is complete. That decision needs the surrounding attempts.
 struct SpeechEditAnalysis: Sendable {
     struct Span: Sendable {
         let start: Double
@@ -18,11 +14,7 @@ struct SpeechEditAnalysis: Sendable {
         let start: Double
         let end: Double
         let audible: Bool
-        /// Original recording seconds skipped before this clip, if known.
-        /// It may include another take, so this is not measured silence.
         var skippedBefore: Double? = nil
-        /// Inserted movies use the primary recording's timeline source ID.
-        /// Keep their speech evidence separate without changing that ID.
         var insertedSourceID: UUID? = nil
         var speechSourceID: UUID { insertedSourceID ?? sourceID }
     }
@@ -32,12 +24,9 @@ struct SpeechEditAnalysis: Sendable {
         let start: Double
         let end: Double
         let evidence: String
-        /// Quiet interval with a small guard against weak consonants/tails.
         let quiet: Span?
-        /// End of the retained left side / start of the retained right side.
         let cutAfterLeft: Double?
         let cutBeforeRight: Double?
-        /// A low-energy candidate, not proof that a spoken word ends here.
         let tokenCut: Double?
     }
 
@@ -101,8 +90,6 @@ struct SpeechEditAnalysis: Sendable {
                 throw AnalysisError(message: "Recognizer token times are not ordered within this program. Transcribe again before editing.")
             }
         }
-        // One owner per word. A recognizer run spanning an existing edit is
-        // deliberately not split into guessed per-character times.
         let owners: [Int?] = words.map { word in
             regions.firstIndex { $0.audible && word.start >= $0.start - 0.000_01 && word.end <= $0.end + 0.000_01 }
         }
@@ -117,8 +104,6 @@ struct SpeechEditAnalysis: Sendable {
             let leftOwner = i > 0 ? owners[i - 1] : nil
             let rightOwner = i < words.count ? owners[i] : nil
             let sameRegion = leftOwner != nil && leftOwner == rightOwner
-            // Existing source/clip boundaries can be retained exactly. They
-            // are labelled separately from evidence of a natural pause.
             if !sameRegion, (left == nil || leftOwner != nil), (right == nil || rightOwner != nil),
                leftOwner != rightOwner {
                 boundaries.append(Boundary(beforeWord: i, start: a, end: b, evidence: "existing_edit",
@@ -183,13 +168,10 @@ struct SpeechEditAnalysis: Sendable {
         let lo = max(Int(ceil(start / step)), 0)
         let hi = min(Int(floor(end / step)), activity.levels.count)
         guard lo < hi else { return (start + end) / 2 }
-        // A local energy minimum; it may be voiced and is labelled accordingly.
         let best = (lo..<hi).min { activity.levels[$0] < activity.levels[$1] } ?? lo
         return min(max((Double(best) + 0.5) * step, start), end)
     }
 
-    /// Bounded pages keep raw waveform samples and the full word list out of
-    /// the model context. Adjacent units are included for semantic continuity.
     func description(from: Double, to: Double, includeWords: Bool, includeWaveform: Bool = false,
                      frameRate: Int) -> [String: Any] {
         let words = transcript.words
@@ -296,8 +278,6 @@ struct SpeechEditAnalysis: Sendable {
         return result
     }
 
-    /// Inspect the resulting program as well as the original one. Caption
-    /// cleanup cannot conceal an audible repeated phrase in this raw evidence.
     func joinDescription(from: Double, to: Double, frameRate: Int, compact: Bool = false) -> [[String: Any]] {
         let words = transcript.words
         var result: [[String: Any]] = []
@@ -317,8 +297,6 @@ struct SpeechEditAnalysis: Sendable {
             row["rightQuietLead"] = Self.round(rightSeconds)
             row["leftQuietFrames"] = ((leftSeconds * Double(frameRate)) * 10).rounded() / 10
             row["rightQuietFrames"] = ((rightSeconds * Double(frameRate)) * 10).rounded() / 10
-            // The separate edge intervals can miss a longer pause interrupted
-            // by a transient. Report the measured group on the edited audio.
             if let group = acoustics.groups(from: time, to: time).first {
                 row["pauseGroupAtJoin"] = ["start": Self.round(group.start), "end": Self.round(group.end),
                     "quietFrames": ((group.quietSeconds * Double(frameRate)) * 10).rounded() / 10,
@@ -349,8 +327,6 @@ struct SpeechEditAnalysis: Sendable {
         min(0.08, 2.0 / Double(max(frameRate, 1)))
     }
 
-    /// Resolve the requested times before checking the merged plan for
-    /// clipped words. Never silently expand a requested deletion.
     func resolve(wordRanges rawWords: [[String: Any]], pauses rawPauses: [[String: Any]],
                  pauseGroups rawPauseGroups: [[String: Any]] = [], frameRate: Int = 60) throws -> Resolution {
         let words = transcript.words
@@ -373,8 +349,6 @@ struct SpeechEditAnalysis: Sendable {
                              "timing": raw["start"] != nil || raw["end"] != nil ? "explicit" : "recognizer",
                              "head": head.evidence, "tail": tail.evidence,
                              "withinAnalysedRecordings": coveredByRecordings(start: start, end: end)])
-            // Older clients may send continuousReason. It is accepted for
-            // compatibility but grants no extra permission and changes no time.
             cuts.append(Span(start: start, end: end))
         }
         let defaultKeep = Self.defaultPauseKeep(frameRate: frameRate)

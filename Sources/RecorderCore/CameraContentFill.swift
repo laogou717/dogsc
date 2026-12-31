@@ -1,12 +1,6 @@
 import Foundation
 
-/// The single geometry contract for placing camera pixels inside an authored
-/// camera shape. The shape itself is applied later as a mask; this contract
-/// deliberately describes the rectangular content aperture behind that mask.
 public enum CameraContentFill {
-    /// A small, intentional overscan removes one-pixel seams caused by clean
-    /// aperture rounding and fractional display/export coordinates. Keeping
-    /// this value here prevents preview and export from drifting apart.
     public static let edgeOverscanScale = 1.01
 
     public static func layout(
@@ -60,7 +54,6 @@ public enum CameraContentFill {
 public struct CameraContentFillLayout: Equatable, Sendable {
     public let source: CompositionRect
     public let target: CompositionRect
-    /// The authored portion of the source that remains visible through target.
     public let visibleSource: CompositionRect
 
     init(
@@ -73,9 +66,6 @@ public struct CameraContentFillLayout: Equatable, Sendable {
         self.visibleSource = visibleSource
     }
 
-    /// Horizontal mirroring is evaluated after content fill, around the target
-    /// aperture's centre. This keeps a mirrored subject in the same crop and
-    /// avoids the translation jump caused by mirroring around the global origin.
     public var mirrorAxisX: Double { target.midX }
 
 }

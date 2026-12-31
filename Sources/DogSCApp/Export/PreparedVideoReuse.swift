@@ -1,8 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// Candidate ranges live on the destination frame grid. Only allow exact
-/// translation. Rounding a half-frame trim to a whole frame changes pixels.
 struct PreparedVideoReuse {
     struct Range: Hashable {
         let first: Int
@@ -28,9 +26,6 @@ struct PreparedVideoReuse {
         for source in anchors.keys {
             anchors[source]?.sort { ($0.layout.anchor?.time ?? 0) < ($1.layout.anchor?.time ?? 0) }
         }
-        // A loop may repeat the same source range hundreds of times. Avoid
-        // materializing every pair of occurrences on every timeline edit.
-        // The regular grid and already verified candidates remain available.
         var attempts = max(4096, (history.count + segments.count) * 8)
         for segment in segments {
             try Task.checkCancellation()
@@ -56,9 +51,6 @@ struct PreparedVideoReuse {
         }
     }
 
-    /// An older whole section, its refined pieces and an indexed movie can
-    /// overlap. Maximize covered frames, breaking ties in favour of fewer
-    /// reads. Greedily taking the longest interval can lose both neighbours.
     static func best(_ candidates: [Part]) -> [Part] {
         func end(_ part: Part) -> Int { part.span.firstFrame + part.span.frameCount }
         let sorted = candidates.sorted {

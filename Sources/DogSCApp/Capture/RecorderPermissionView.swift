@@ -115,14 +115,10 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
 
     var isVisible: Bool { introduction.isPresenting || windowController.window?.isVisible == true }
     var isOnWelcomePage: Bool { isVisible && !opacity.isLeaving }
-    /// A normal visit ends when a project or the camera studio takes
-    /// over. A replay floats over the existing workspace until dismissed.
     var isManualGuideActive: Bool {
         isManualPresentation || (visit == .home && model.phase == .setup && !model.cameraStudioIsPresented)
     }
 
-    /// A file opened from a menu can replace a guide preview. Finish the
-    /// preview without replaying the lessons over a newly selected project.
     func dismissForProject() {
         guard visit != nil else { return }
         visit = nil
@@ -164,7 +160,6 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
 
     func hide(animated: Bool = false) {
         if opacity.isLeaving { return }
-        // Permission refreshes alone must not close the home or replay page.
         if isManualGuideActive, model.phase == .setup || model.phase == .editor { return }
         if visit != nil {
             visit = nil
@@ -202,7 +197,6 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
         dragAssistant.show(permission)
     }
 
-    /// A real guide preview, without resetting TCC or replacing the project.
     func presentManually(_ destination: Visit) {
         guard model.phase == .setup || model.phase == .editor,
               let window = windowController.window, !introduction.isPresenting else { return }
@@ -261,8 +255,6 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
                 guard let model else { return .init(screen: false, accessibility: false) }
                 if model.phase == .setup {
                     await model.verifyRequiredRecordingPermissions()
-                    // Coalesce with the page/activation check already in flight
-                    // instead of briefly restoring a stale spotlight on return.
                     while model.isCheckingRequiredPermissions, !Task.isCancelled {
                         do { try await Task.sleep(for: .milliseconds(50)) }
                         catch { break }
@@ -322,13 +314,6 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
         )
     }
 
-    /// Once System Settings accepts the dragged app, it may immediately show
-    /// an administrator-password sheet. Leaving DogSC's onboarding window at
-    /// the front makes that secure field reject typing with the system alert
-    /// sound. Put the onboarding window behind the active settings window and
-    /// explicitly hand activation back to System Settings. The permission
-    /// poll keeps running, but only updates readiness. Returning to DogSC
-    /// restores the next required step; Continue owns the workspace handoff.
     private func yieldToSystemSettingsAuthorization() {
         windowController.window?.orderBack(nil)
         PermissionDragAssistantWindowController.activateSystemSettings()
@@ -355,9 +340,6 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
 
     private func clearAutomaticControlFocus(in window: NSWindow) {
         window.makeFirstResponder(nil)
-        // SwiftUI may propose its first button once more after the hosting view
-        // completes the first layout pass. Clear that automatic proposal only;
-        // a later Tab press can still focus controls normally.
         DispatchQueue.main.async { [weak window] in
             guard let window, window.isKeyWindow else { return }
             window.makeFirstResponder(nil)
@@ -369,8 +351,6 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        // The user has returned to the permission page. Retain tour progress,
-        // but remove the helper belonging to the System Settings visit.
         dragAssistant.hide()
     }
 
@@ -469,8 +449,6 @@ final class PermissionDragAssistantWindowController {
         guard inSettings,
               let bounds = Self.systemSettingsWindowFrame(),
               let display = Self.screen(containingMostOf: bounds) else {
-            // Hide above authentication sheets or other applications. Never
-            // make DogSC key in response to a background permission poll.
             panel?.orderOut(nil)
             let returned = inSettings || foreground == Bundle.main.bundleIdentifier
             if absence.expired(at: ProcessInfo.processInfo.systemUptime, wasVisible: seen, returned: returned) {
@@ -553,8 +531,6 @@ final class PermissionDragAssistantWindowController {
         }
         guard let candidate else { return nil }
 
-        // CGWindow bounds use a top-left global origin; AppKit windows use a
-        // bottom-left origin. The primary display's top edge is their bridge.
         let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
         return NSRect(
             x: candidate.minX,

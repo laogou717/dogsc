@@ -1,8 +1,5 @@
 import Foundation
 
-/// Compare the openings of nearby attempts even when the recognizer
-/// spells names differently or a speaker inserts a few words. Return
-/// original unit ranges for review, never an inferred deletion range.
 struct SpeechTakeComparison: Sendable {
     private struct Attempt {
         let unit: Int
@@ -43,8 +40,6 @@ struct SpeechTakeComparison: Sendable {
         pairs = matches
     }
 
-    // A long product name shouldn't count as a dozen matching words.
-    // Keep Han characters independent of how ASR grouped its tokens.
     private static func tokens(_ parts: ArraySlice<String>) -> [String] {
         var result: [String] = []
         for part in parts {
@@ -63,9 +58,6 @@ struct SpeechTakeComparison: Sendable {
         return Array(result.prefix(32))
     }
 
-    /// Bounded longest common subsequence. An abandoned opening may
-    /// have no ending at all. Don't reward a shared phrase far inside
-    /// otherwise unrelated sentences.
     private static func similar(_ a: [String], _ b: [String]) -> Bool {
         let length = min(a.count, b.count)
         guard a.prefix(4).contains(where: { b.prefix(4).contains($0) }) else { return false }
@@ -83,8 +75,6 @@ struct SpeechTakeComparison: Sendable {
         return count >= 6 && count * 100 >= (length < 10 ? 80 : 68) * length
     }
 
-    /// Link each attempt to the nearest one still present. With three
-    /// starts, discarding the middle one must not hide the remaining pair.
     func review(units: [SpeechEditAnalysis.Unit], words: [SystemTranscriber.Word],
                 from: Double, to: Double, removed: Set<Int> = []) -> [[String: Any]] {
         func visible(_ unit: SpeechEditAnalysis.Unit) -> Bool {

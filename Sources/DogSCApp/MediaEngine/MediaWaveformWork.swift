@@ -1,9 +1,6 @@
 import Foundation
 import OSLog
 
-/// Optional previews must never occupy Swift's cooperative executor with a
-/// blocking framework read. A cancelled/timed-out caller stops waiting; the
-/// decoder remains owned by its worker until that read actually returns.
 final class MediaWaveformWork: @unchecked Sendable {
     private static let queue: OperationQueue = {
         let queue = OperationQueue()

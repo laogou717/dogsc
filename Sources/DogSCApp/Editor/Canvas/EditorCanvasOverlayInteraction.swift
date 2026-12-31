@@ -1,8 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// The outline and handle hit areas use the same canvas-local quad. No handle
-/// view participates in SwiftUI layout, so resizing cannot move its origin.
 private struct MosaicSelectionHitShape: Shape {
     let quad: ProjectedScreenQuad
     let showsHandles: Bool
@@ -127,12 +125,6 @@ extension CanvasPreview {
                 let selection = EditorSelection.sticker(sticker.id)
                 let selected = editorStore.selection == selection
                 let chrome = canvasObjectChrome(for: selection)
-                // Keep authored sticker order in the rendered frame, but lift
-                // the selected sticker's transparent interaction chrome above
-                // later stickers and the progress hit surface. Otherwise a
-                // lower sticker selected from the timeline/inspector becomes
-                // impossible to move, resize or rotate wherever it overlaps a
-                // higher layer.
                 let interactionZIndex = selected && scene.videos.isEmpty
                     ? 10_000.0
                     : Double(sticker.layerIndex) * 4 + 1
@@ -189,8 +181,6 @@ extension CanvasPreview {
                             .zIndex(interactionZIndex + 1)
                     }
 
-                    // Rotation: one small round dot in the handles' own
-                    // style, a short way above the top edge. No stem, no glyph.
                     let rotationGeometry = stickerRotationHandleGeometry(
                         center: center,
                         size: CGSize(width: width, height: height),
@@ -221,7 +211,6 @@ extension CanvasPreview {
         .coordinateSpace(.named(Self.stickerTargetCoordinateSpace))
     }
 
-    /// EDT-054: overlay videos — click to select, drag to move, corners resize.
     @ViewBuilder
     func videoSelectionTargets(scene: FrameScene, canvasSize: CGSize) -> some View {
         ForEach(scene.videos, id: \.id) { video in
@@ -292,8 +281,6 @@ extension CanvasPreview {
             }
     }
 
-    /// EDT-054: the visible subtitle can be selected and dragged up/down;
-    /// the position is shared by every subtitle (a style, not per line).
     @ViewBuilder
     func subtitleSelectionTarget(scene: FrameScene, canvasSize: CGSize) -> some View {
         if let subtitle = scene.subtitle,
@@ -351,7 +338,6 @@ extension CanvasPreview {
         }
     }
 
-    /// EDT-053: Rive clips render into a canvas-aspect frame scaled by width.
     @ViewBuilder
     func animationSelectionTargets(scene: FrameScene, canvasSize: CGSize) -> some View {
         ForEach(scene.animations, id: \.id) { animation in
@@ -408,8 +394,6 @@ extension CanvasPreview {
         .coordinateSpace(name: "editor.canvas.animation-handles")
     }
 
-    /// Corner drag scales around the centre; width follows the pointer's
-    /// distance from the centre relative to the handle's starting distance.
     func animationResizeGesture(id: UUID, center: CGPoint) -> some Gesture {
         let selection = EditorSelection.animation(id)
         return DragGesture(minimumDistance: 1, coordinateSpace: .named("editor.canvas.animation-handles"))
@@ -422,8 +406,6 @@ extension CanvasPreview {
                     }
                     guard let original = editorStore.project.timeline.animationClips
                         .first(where: { $0.id == id })?.width else { return }
-                    // The handle itself moves as the clip resizes and the gesture
-                    // is rebuilt each frame; measure from the stable press point.
                     let startDistance = max(hypot(value.startLocation.x - center.x, value.startLocation.y - center.y), 1)
                     let distance = hypot(value.location.x - center.x, value.location.y - center.y)
                     let width = min(max(original * Double(distance / startDistance), 0.05), 2)
@@ -1018,8 +1000,6 @@ extension CanvasPreview {
             return top
         }
 
-        // Keep the handle above the sticker when a shorter stem fits. Moving it
-        // below in a compact canvas can put it underneath the quick editor.
         if safeCanvas.contains(top.anchor) {
             let direction = CGPoint(x: sine, y: -cosine)
             var availableLength = CGFloat.infinity
@@ -1046,9 +1026,6 @@ extension CanvasPreview {
 
 }
 
-/// The rotate handle: the corner dots' white face and accent hairline, as a
-/// circle so it reads as "turn" rather than "resize". Fixed size, so the
-/// grabbed point stays under the pointer; hover and drag fill it.
 struct EditorCanvasRotationDot: View {
     private let color = EditorTheme.selectionTint
     var active = false
@@ -1069,15 +1046,11 @@ struct EditorCanvasRotationDot: View {
 }
 
 extension FrameScene {
-    /// Keep the camera hit surface at its composited depth, including an inset
-    /// between its host video and graphics on higher tracks.
     var cameraHitLayer: Double {
         if let id = camera?.insetVideoID ?? camera?.coveringVideoID, let host = videos.first(where: { $0.id == id }) {
             return Double(host.layerIndex) * 4 + (cameraBeforeVisualOverlays ? -0.5 : 0.5)
         }
         if let host = animations.last(where: \.hostsCamera) {
-            // The template has a transparent camera aperture. Inside that
-            // silhouette the camera must receive the click even for an underlay.
             return Double(host.layerIndex) * 4 + 2.25
         }
         return cameraBeforeVisualOverlays ? -Double.greatestFiniteMagnitude : Double.greatestFiniteMagnitude / 2

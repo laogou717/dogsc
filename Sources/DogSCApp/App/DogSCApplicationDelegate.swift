@@ -10,9 +10,6 @@ final class DogSCApplicationDelegate: NSObject,
     NSMenuDelegate,
     NSMenuItemValidation {
     private var model: AppModel? { WindowCoordinator.recorderModel }
-    /// Finder may deliver an `open urls` event before
-    /// `applicationDidFinishLaunching`. Dropping it leaves the recorder bar
-    /// open even though the user explicitly double-clicked a project.
     private var pendingProjectURL: URL?
     private var didFinishLaunching = false
     private let settingsWindowController = AppSettingsWindowController.shared
@@ -24,8 +21,6 @@ final class DogSCApplicationDelegate: NSObject,
     private var languageBinding: AppLanguageBinding?
     private var awaitingTerminationDecision = false
 
-    /// Pure launch-order policy kept separate from AppKit callbacks so a cold
-    /// open always consumes the pending project exactly once.
     static func projectURLToOpen(
         modelIsReady: Bool,
         pendingURL: URL?,
@@ -34,8 +29,6 @@ final class DogSCApplicationDelegate: NSObject,
         guard modelIsReady else {
             return (incomingURL ?? pendingURL, nil)
         }
-        // Readiness consumes the queued request exactly once. A newly delivered
-        // URL wins; otherwise the launch-time pending URL is drained.
         return (nil, incomingURL ?? pendingURL)
     }
     private var statusItem: NSStatusItem?
@@ -56,12 +49,8 @@ final class DogSCApplicationDelegate: NSObject,
         RunningAppBuild.current.startMonitoring()
         AppPreferences.applyAppearancePreferenceToOpenWindows()
         NSApplication.shared.setActivationPolicy(.regular)
-        // APP-001 / UX-024 / APP-004: 应用图标为单一品牌资产（Info.plist
-        // CFBundleIconFile -> AppIcon.icns），Dock、切换器与编辑器工具栏
-        // 统一使用打包图标，不再在运行时更换。
         let model = AppModel()
         WindowCoordinator.install(model: model)
-        // Keep the MCP launcher and installed skills pointing at this copy.
         AgentIntegrations.shared.refreshStableFiles()
         ProjectStore.synchronizeSystemRecentProjects()
         didFinishLaunching = true
@@ -109,7 +98,6 @@ final class DogSCApplicationDelegate: NSObject,
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        // Also collect packages removed or replaced in Finder while away.
         Task.detached(priority: .background) { try? PreparedVideoVault.application?.maintain() }
         AppLanguageSettings.shared.refreshFromPreferences()
         model?.resumeRequiredPermissionOnboardingAfterActivation()
@@ -117,8 +105,6 @@ final class DogSCApplicationDelegate: NSObject,
     }
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
-        // WindowCoordinator creates the recorder or permission surface. There
-        // is no untitled document; the remaining SwiftUI scene is settings.
         false
     }
 
@@ -127,8 +113,6 @@ final class DogSCApplicationDelegate: NSObject,
         hasVisibleWindows flag: Bool
     ) -> Bool {
         WindowCoordinator.bringCurrentWindowFront()
-        // Reopening has already been handled by the current app phase. Do not
-        // let the framework additionally open its default settings scene.
         return false
     }
 
@@ -169,8 +153,6 @@ final class DogSCApplicationDelegate: NSObject,
                 (WindowCoordinator.activeEditorModel ?? model).errorMessage = "请先完成当前项目的打开、保存或导出操作。"
                 return
             }
-            // The recorder can also own the primary editor. Its close or
-            // switch may already be flushing the last document when ⌘Q arrives.
             await model.finishingTask?.value
             await model.projectOpenTask?.value
             model.cancelPendingRecordingRestart()
@@ -193,8 +175,6 @@ final class DogSCApplicationDelegate: NSObject,
         }
         mainMenuObservation?.invalidate()
         NotificationCenter.default.removeObserver(self)
-        // Tear down UI first so editor display links/players receive
-        // onDisappear, then synchronously release idle capture device graphs.
         AgentProjectCommands.shared.stop()
         WindowCoordinator.shutdown()
         if let statusItem {
@@ -203,10 +183,6 @@ final class DogSCApplicationDelegate: NSObject,
         }
     }
 
-    /// macOS already places NSDocumentController's recent files above this
-    /// custom section and current windows below it. Keep this menu limited to
-    /// app actions; repeating the project list here produced two competing
-    /// recent-project sections in the same Dock menu.
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu(title: AppIdentity.displayName)
         menu.addItem(dockActionItem(
@@ -249,7 +225,6 @@ final class DogSCApplicationDelegate: NSObject,
 
     @objc private func openRecentProject(_ sender: NSMenuItem) {
         guard let path = sender.representedObject as? String else { return }
-        // URL routing keeps a live take separate and safely saves editor switches.
         WindowCoordinator.prepareExternalProjectPresentation()
         model?.requestOpenProject(at: URL(fileURLWithPath: path, isDirectory: true))
     }
@@ -496,9 +471,6 @@ final class DogSCApplicationDelegate: NSObject,
         settingsWindowController.show(section: .about)
     }
 
-    /// SwiftUI contributes the standard application submenu, but this app's
-    /// key windows are AppKit-owned. Retarget the two app-level actions so they
-    /// remain available from the recorder, editor, and menu-bar extra alike.
     private func installApplicationMenuActions() {
         guard let applicationMenu = NSApplication.shared.mainMenu?.items.first?.submenu
         else { return }
@@ -542,8 +514,6 @@ final class DogSCApplicationDelegate: NSObject,
         })?.title = appLocalized("首次使用引导…")
     }
 
-    /// Dragging a nonactivating recorder can rebuild the scene menu without
-    /// another key-window change. Watch only the root, not every submenu edit.
     private func observeMainMenu() {
         if mainMenuObservation == nil {
             mainMenuObservation = NSApp.observe(\.mainMenu) { [weak self] _, _ in
@@ -561,8 +531,6 @@ final class DogSCApplicationDelegate: NSObject,
     }
 
     @objc private func scheduleMenuRefresh(_ notification: Notification? = nil) {
-        // AppKit posts one notification per mutation. Let the scene finish
-        // its batch and ignore mutations made by our own installation.
         guard !menuRefreshPending, !refreshingMenu else { return }
         if notification?.name == NSMenu.didChangeItemNotification, let menu = observedMainMenu,
            NSApp.helpMenu == nil, EditorMenuBridge.shared.hasVisibleFileMenu(in: menu) { return }
@@ -597,8 +565,6 @@ final class DogSCApplicationDelegate: NSObject,
     private func installProjectMediaMenu() {
         guard let mainMenu = NSApplication.shared.mainMenu else { return }
 
-        // Remove the former two-item top-level menu if this method is invoked
-        // again in a process that installed the legacy layout.
         if let legacyRoot = mainMenu.items.first(where: {
             $0.identifier == projectMediaMenuIdentifier
         }) {

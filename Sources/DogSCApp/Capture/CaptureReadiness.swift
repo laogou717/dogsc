@@ -18,7 +18,6 @@ struct CaptureDisplay: Identifiable, Equatable, Sendable {
         return CaptureDimensions.h264Compatible(sourceWidth: width, sourceHeight: height)
     }
 
-
     @MainActor
     static func available(screens: [NSScreen] = NSScreen.screens) -> [CaptureDisplay] {
         screens.compactMap { screen in
@@ -65,7 +64,6 @@ struct CaptureReadiness: Equatable, Sendable {
         )
     }
 
-
     var frameRateWarningText: String? {
         guard let displayRefreshRate,
               displayRefreshRate < targetFrameRate.rawValue else { return nil }
@@ -97,8 +95,6 @@ struct CaptureReadiness: Equatable, Sendable {
         )
     }
 
-    /// The save popover has no selected window yet. Its full-display estimate
-    /// is conservative; once a region is confirmed use its actual fraction.
     static func estimatedMinute(configuration: CaptureConfiguration, display: CaptureDisplay) -> Int64 {
         var source = display
         if configuration.source == .area, let area = configuration.area,
@@ -123,8 +119,6 @@ struct CaptureReadiness: Equatable, Sendable {
     ) -> Int64 {
         let videoBitsPerSecond: Int
         if codec == .proRes422 {
-            // Conservative planning estimate; actual ProRes rate depends on
-            // raster dimensions and cadence and intentionally remains large.
             videoBitsPerSecond = max(width * height * frameRate.rawValue * 2, 100_000_000)
         } else {
             videoBitsPerSecond = CaptureEncodingPolicy.videoBitrate(
@@ -138,9 +132,6 @@ struct CaptureReadiness: Equatable, Sendable {
     }
 
     private static func availableDiskCapacity() -> Int64? {
-        // New recordings are written to the working-project volume before
-        // being archived. Movies or the saved-project destination may be on
-        // another disk. Walk to an existing ancestor on first launch.
         var directory = ProjectStore.workingProjectsFolder
         while !FileManager.default.fileExists(atPath: directory.path), directory.path != "/" {
             directory.deleteLastPathComponent()

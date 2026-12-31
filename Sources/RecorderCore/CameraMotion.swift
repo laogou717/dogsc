@@ -59,14 +59,6 @@ public struct CameraMotionState: Codable, Equatable, Sendable {
 }
 
 public extension CameraMotionState {
-    /// 摄像机动画写的是绝对值：`CameraMotionClip.target` 就是画面上的最终
-    /// 姿态，不是相对基准的偏移。基准只决定两件事——没有动画的时间显示成
-    /// 什么样，以及一个片段从哪里进、回落到哪里去。这个初始化器就是那个
-    /// 基准：摄像头自己的静态姿态。
-    ///
-    /// `opacity` 恒为 1：摄像头显示还是隐藏是摄像头自己的开关（渲染最后一
-    /// 步按 `isHidden` 处理），不是运动轨道的事；隐藏时若把 0 当基准，烘焙
-    /// 出来的目标会把"看不见"写进片段，之后取消隐藏也还是看不见。
     init(base style: CameraStyle) {
         self.init(
             layout: style.isFullscreen ? .fullscreen : .shape(style.shape),
@@ -82,7 +74,6 @@ public struct CameraMotionClip: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var timing: TransitionTiming
     public var target: CameraMotionState
-    /// 组合布局预设插入的跨轨道配对 ID；拖动/缩放一侧时另一侧跟随。
     public var groupID: UUID?
 
     public init(
@@ -98,9 +89,6 @@ public struct CameraMotionClip: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// Continuous camera values consumed by geometry evaluation. Discrete authored
-/// layouts are resolved before interpolation, allowing circle -> rectangle ->
-/// fullscreen transitions without switching an enum halfway through a frame.
 public struct CameraMotionSample: Equatable, Sendable {
     public var position: NormalizedPoint
     public var size: Double
@@ -216,9 +204,6 @@ public struct CameraMotionTrack: Equatable, Sendable {
             )
             return Self.transitionSample(from: inherited, to: target, progress: progress)
         }
-        // A sub-frame gap still belongs to the adjacent handoff. Keep the
-        // outgoing target until the next clip starts, just as the screen 3D
-        // track and the scanning path do; returning to base here flashes.
         if touchesNextClip(after: index) { return target }
         if let falling = returnFalloff(
             index: index,
@@ -233,8 +218,6 @@ public struct CameraMotionTrack: Equatable, Sendable {
         return clip.timing.returnDuration > 0.000_1 ? resolvedBase : target
     }
 
-    /// Compatibility path for malformed caller-constructed tracks. Persisted
-    /// projects are validated and always take the indexed path above.
     private func sampleByScanning(
         at time: TimeInterval,
         resolvedBase: CameraMotionSample,
@@ -268,7 +251,6 @@ public struct CameraMotionTrack: Equatable, Sendable {
                 canvasAspectRatio: canvasAspectRatio
             )
             if time < clip.timing.endTime {
-                // 进入过渡按 leadInDuration 插值，之后到 endTime 保持目标
                 let leadIn = min(clip.timing.leadInDuration, clip.timing.duration)
                 guard leadIn > 0.000_1 else { return target }
                 let local = min((time - clip.timing.startTime) / leadIn, 1)
@@ -331,8 +313,6 @@ public struct CameraMotionTrack: Equatable, Sendable {
                 <= ZoomInterpolator.adjacencyTolerance
     }
 
-    /// 结尾回落窗口：从片段自身目标平滑回到基础状态，仅在片段没有相接的
-    /// 后继时生效；窗口结束后保持基础状态。
     private func returnFalloff(
         index: Int,
         base: CameraMotionSample,
@@ -362,9 +342,6 @@ public struct CameraMotionTrack: Equatable, Sendable {
         return Self.transitionSample(from: target, to: base, progress: progress)
     }
 
-    /// 过渡采样：隐藏目标（opacity≈0）不做位移动画——原地淡出；
-    /// 从隐藏进入可见目标——在目标位置/形状处淡入。
-    /// 其余情况走完整几何插值。
     static func transitionSample(
         from inherited: CameraMotionSample,
         to target: CameraMotionSample,

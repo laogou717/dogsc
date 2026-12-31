@@ -1,8 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// The four everyday screen-3D poses (屏幕 3D · 姿态). The inspector's preset
-/// tiles and the canvas float bar both offer exactly these.
 enum EditorScreenTiltPreset: CaseIterable, Identifiable {
     case leanLeft, leanRight, topDown, front
 
@@ -35,15 +33,11 @@ enum EditorScreenTiltPreset: CaseIterable, Identifiable {
         }
     }
 
-    /// The preset the current pose matches (within half a degree), if any.
     static func matching(rotationX: Double, rotationY: Double) -> Self? {
         allCases.first { abs($0.rotationX - rotationX) < 0.5 && abs($0.rotationY - rotationY) < 0.5 }
     }
 }
 
-/// Direct 3D orientation control for the screen-motion target (屏幕 3D ·
-/// 姿态): a 132-high well holding a card in perspective — drag anywhere to
-/// tilt it — four pose presets under it, then exact X / Y / Z angles.
 struct EditorTiltPad: View {
     @State private var dragOrigin: (x: Double, y: Double)?
     @State private var activeAxis: Axis?
@@ -55,7 +49,6 @@ struct EditorTiltPad: View {
     let onEnded: () -> Void
     let onCancelled: () -> Void
     var onTextPreviewValidityChanged: (Bool) -> Void = { _ in }
-    /// Z (in-plane) rotation; the third box appears when it is supplied.
     var rotationZ: Double? = nil
     var onZChanged: ((Double) -> Void)? = nil
     var referenceFrame: NSImage?
@@ -63,7 +56,6 @@ struct EditorTiltPad: View {
     static let maximumX = ScreenMotionState.tiltLimit
     static let maximumY = ScreenMotionState.tiltLimit
     static let maximumZ = ScreenMotionState.rotationLimit
-    /// Degrees of tilt per point of pointer travel.
     static let dragGain = 0.3
 
     private enum Axis: Hashable { case x, y, z }
@@ -75,8 +67,6 @@ struct EditorTiltPad: View {
             rotationRow
         }
     }
-
-    // MARK: Pose well
 
     private var poseWell: some View {
         let active = dragOrigin != nil
@@ -169,11 +159,7 @@ struct EditorTiltPad: View {
         "X \(Int(clamped(rotationX, Self.maximumX).rounded()))°   Y \(Int(clamped(rotationY, Self.maximumY).rounded()))°"
     }
 
-    // MARK: Presets
-
     private var presets: some View {
-        // The same four names and order as the in-canvas controls. A custom
-        // angle has no selected preset until the user picks one again.
         EditorSegmentedControl(
             options: EditorScreenTiltPreset.allCases.map(Optional.some),
             title: { $0?.title ?? "" },
@@ -187,8 +173,6 @@ struct EditorTiltPad: View {
             )
         )
     }
-
-    // MARK: Exact angles
 
     private var rotationRow: some View {
         HStack(spacing: EditorPropertyRowMetrics.gap) {

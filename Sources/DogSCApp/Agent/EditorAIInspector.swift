@@ -3,9 +3,6 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// EDT-054: the AI page of the library. Before a provider is connected it is
-/// a short setup; afterwards the setup folds away and the page is only a
-/// conversation, with the composer pinned to the bottom.
 struct EditorAIInspector: View {
     @ObservedObject private var chat = AgentChatModel.shared
 
@@ -21,9 +18,6 @@ struct EditorAIInspector: View {
     }
 }
 
-// MARK: - Brand Logos
-
-/// Crisp pure-vector brand marks for the three built-in coding CLIs.
 struct AgentProviderLogo: View {
     let provider: AgentChatModel.Provider
     var size: CGFloat = 28
@@ -55,7 +49,6 @@ struct AgentProviderLogo: View {
     }
 }
 
-/// Six-petal geometric knot inspired by OpenAI / Codex.
 private struct CodexKnotShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
@@ -79,7 +72,6 @@ private struct CodexKnotShape: Shape {
     }
 }
 
-/// Ten-ray starburst inspired by Claude.
 private struct ClaudeStarburstShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
@@ -105,12 +97,10 @@ private struct ClaudeStarburstShape: Shape {
     }
 }
 
-/// Ascending delta arch with orbital horizon inspired by Google Antigravity.
 private struct AntigravityMarkShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
         let w = rect.width, h = rect.height
-        // Rising A-arch
         path.move(to: CGPoint(x: rect.minX + w * 0.14, y: rect.maxY - h * 0.14))
         path.addQuadCurve(
             to: CGPoint(x: rect.midX, y: rect.minY + h * 0.12),
@@ -120,7 +110,6 @@ private struct AntigravityMarkShape: Shape {
             to: CGPoint(x: rect.maxX - w * 0.14, y: rect.maxY - h * 0.14),
             control: CGPoint(x: rect.maxX - w * 0.34, y: rect.minY + h * 0.30)
         )
-        // Curved orbital crossbar
         path.move(to: CGPoint(x: rect.minX + w * 0.24, y: rect.maxY - h * 0.34))
         path.addQuadCurve(
             to: CGPoint(x: rect.maxX - w * 0.24, y: rect.maxY - h * 0.34),
@@ -129,8 +118,6 @@ private struct AntigravityMarkShape: Shape {
         return path
     }
 }
-
-// MARK: - Setup
 
 private struct AgentSetupView: View {
     @ObservedObject var chat: AgentChatModel
@@ -230,8 +217,6 @@ private struct AgentSetupView: View {
         .buttonStyle(AIPressStyle(radius: 7))
     }
 
-    /// Updates are secondary to sign-in. Keep actions together and let them
-    /// move to the next line before they can squeeze the provider name.
     private func cliRow(_ candidate: AgentChatModel.Provider) -> some View {
         let executable = candidate.executable
         let info = cliStatus.info(for: executable)
@@ -384,12 +369,6 @@ private struct AgentSetupView: View {
     }
 }
 
-// MARK: - Conversation
-
-/// EDT-064: the conversation, Claude-style. The user's words sit in a light
-/// bubble on the right; the assistant writes formatted Markdown prose. Each
-/// turn's edits form one step list, and a finished turn ends in a result card
-/// that says what changed and can play it or put it all back.
 private struct AgentConversationView: View {
     @ObservedObject var chat: AgentChatModel
     @State private var showsModelSettings = false
@@ -403,14 +382,11 @@ private struct AgentConversationView: View {
                     chat.send(title, prepareSpeech: prepareSpeech)
                 }
             } else {
-                // Never reuse a long thread's lazy layout for a short or cleared
-                // conversation. Keep the composer and its focus outside this boundary.
                 Transcript(chat: chat, showsModelSettings: $showsModelSettings)
                     .id(chat.transcriptID)
             }
             AgentComposerView(chat: chat, showsModelSettings: $showsModelSettings)
         }
-        // History drops down from the header inside the panel, like a menu.
         .overlay(alignment: .topTrailing) {
             if showsHistory {
                 ZStack(alignment: .topTrailing) {
@@ -535,7 +511,6 @@ private struct AgentConversationView: View {
         }
     }
 
-    /// The thread's name and the history / new-thread controls.
     private var threadHeader: some View {
         HStack(spacing: 6) {
             Text(chat.messages.isEmpty ? appLocalized("新对话") : chat.threadTitle)
@@ -590,8 +565,6 @@ private struct AgentConversationView: View {
 
 }
 
-/// Empty chats can be much shorter than the editor when the timeline is
-/// expanded. The welcome actions scroll without moving the composer.
 struct AssistantStartingPoints: View {
     let context: [String]
     let send: (String, Bool) -> Void
@@ -659,8 +632,6 @@ struct AssistantStartingPoints: View {
         }
     }
 }
-
-// MARK: - Isolated Composer (owns draft state so typing never rebuilds the chat list)
 
 private struct AgentComposerView: View {
     @ObservedObject var chat: AgentChatModel
@@ -747,7 +718,6 @@ private struct AgentComposerView: View {
         .animation(SpringMotion.micro, value: composerFocused)
     }
 
-    /// The model and how hard it thinks, as one quiet button (Claude-style).
     private var modelButton: some View {
         Button { showsModelSettings.toggle() } label: {
             HStack(spacing: 5) {
@@ -777,8 +747,6 @@ private struct AgentComposerView: View {
         return chat.effortLabel.isEmpty ? model.name : model.name + " · " + chat.effortLabel
     }
 
-    /// Dedicated Stop button shown alongside Queue/Send whenever a turn is running
-    /// and the user has started typing a follow-up draft.
     private var stopButton: some View {
         Button { chat.stop() } label: {
             ZStack {
@@ -864,8 +832,6 @@ private struct AgentComposerView: View {
     }
 }
 
-// MARK: - Message Rows
-
 private struct MessageRow: View, @MainActor Equatable {
     let chat: AgentChatModel
     let message: AgentChatModel.Message
@@ -908,8 +874,6 @@ private struct MessageRow: View, @MainActor Equatable {
                 Text(message.text).font(.appUI(size: 13)).foregroundStyle(EditorTheme.secondaryText)
             }
         case .steps:
-            // Keep this row's identity when a new message arrives, including
-            // the user's disclosure state and any expanded groups of frames.
             VStack(alignment: .leading, spacing: 9) {
                 if isLiveGroup { LiveActivityRow(work: chat.work) }
                 stepList
@@ -978,8 +942,6 @@ private struct MessageRow: View, @MainActor Equatable {
         }
     }
 
-    /// The turn's edits, one row each without a nested ScrollView that would
-    /// hijack trackpad scrolling from the outer conversation list.
     private var stepList: some View {
         let steps = message.steps ?? []
         return VStack(spacing: 0) {
@@ -1033,7 +995,6 @@ private struct MessageRow: View, @MainActor Equatable {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    /// What the turn changed, with play and live-verified undo.
     private var resultCard: some View {
         let reverted = message.reverted == true
         return VStack(alignment: .leading, spacing: 8) {
@@ -1259,7 +1220,6 @@ private struct StepRow: View {
     }
 }
 
-/// A preview frame the AI rendered, shown in its step; click to open.
 private struct StepThumbnail: View {
     let path: String
     @State private var image: NSImage?
@@ -1294,9 +1254,6 @@ private struct StepThumbnail: View {
     }
 }
 
-// MARK: Attachments
-
-/// An image the user sent, shown as a picture above their words.
 private struct SentImage: View {
     let attachment: AgentChatModel.Attachment
     let size: CGSize
@@ -1325,7 +1282,6 @@ private struct SentImage: View {
     }
 }
 
-/// A text file the user sent: name and precomputed size (zero main-thread I/O).
 private struct FileChip: View {
     let attachment: AgentChatModel.Attachment
     @State private var sizeLabel: String
@@ -1360,7 +1316,6 @@ private struct FileChip: View {
     }
 }
 
-/// An attachment waiting in the composer: a 56 pt square with ×.
 private struct PendingAttachmentTile: View {
     let attachment: AgentChatModel.Attachment
     let onRemove: () -> Void
@@ -1428,7 +1383,6 @@ private struct PendingAttachmentTile: View {
     }
 }
 
-/// Cached, downsampled thumbnails so scrolling never re-decodes 5K screenshots.
 @MainActor
 private enum AttachmentThumbnails {
     private static let cache: NSCache<NSString, NSImage> = {
@@ -1473,11 +1427,6 @@ private enum AttachmentThumbnails {
     }
 }
 
-// MARK: Model picker
-
-/// Fixed-height model picker so switching between Codex, Claude, and
-/// Antigravity never moves or resizes the popover under the pointer. Shows the
-/// top 3 mainstream models by default; remaining models fold under "更多模型".
 private struct ComposerModelPopover: View {
     @ObservedObject var chat: AgentChatModel
     @State private var showsMoreModels = false
@@ -1703,8 +1652,6 @@ private struct ComposerModelPopover: View {
     }
 }
 
-// MARK: History
-
 private struct ThreadHistoryPopover: View {
     @ObservedObject var chat: AgentChatModel
     let onClose: () -> Void
@@ -1790,8 +1737,6 @@ private struct ThreadRow: View {
     }
 }
 
-// MARK: Small controls
-
 private struct AIIconButton: View {
     let icon: AppLineIcon.Kind
     let help: String
@@ -1835,7 +1780,6 @@ private struct AISmallButtonStyle: ButtonStyle {
     }
 }
 
-/// Wraps chips onto as many rows as they need.
 private struct AIFlowLayout: Layout {
     var spacing: CGFloat = 6
     var alignment: HorizontalAlignment = .leading
@@ -1876,8 +1820,6 @@ private struct AIFlowLayout: Layout {
     }
 }
 
-/// ⌘K: a one-line request over the canvas. Always dismissible via Esc or close
-/// button, even before a provider is connected, and never steals sidebar attachments.
 struct EditorQuickPrompt: View {
     @ObservedObject private var chat = AgentChatModel.shared
     let onSend: () -> Void

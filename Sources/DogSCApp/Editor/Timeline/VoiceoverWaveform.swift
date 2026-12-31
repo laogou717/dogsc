@@ -2,8 +2,6 @@ import Accelerate
 import AVFoundation
 import os
 
-/// Time-indexed peaks, not buffered audio. The writer queue publishes a few
-/// peaks per packet. A redraw reads only the part visible in the timeline.
 final class VoiceoverWaveform: Sendable {
     static let rate = 100.0
     private let maximumDuration: TimeInterval
@@ -20,8 +18,6 @@ final class VoiceoverWaveform: Sendable {
     private let history = OSAllocatedUnfairLock(initialState: History())
     var lastSignal: TimeInterval? { history.withLock { $0.lastSignal } }
 
-    // A single silent packet is normal on a cold device. Require a real
-    // stream of zeroes, not an elapsed wall-clock timeout or a low RMS.
     var hasSilentPreroll: Bool {
         history.withLock { $0.lastSignal == nil && $0.receivedDuration >= 0.25 }
     }
@@ -36,11 +32,7 @@ final class VoiceoverWaveform: Sendable {
               format.mFormatID == kAudioFormatLinearPCM, format.mSampleRate > 0 else { return }
         let rate = format.mSampleRate
         let end = start + Double(frames) / rate
-        // Reject clock jumps before allocating storage for an apparent
-        // multi-hour hole. The transport watchdog handles discontinuities.
         guard end.isFinite, end <= maximumDuration, end * Self.rate < Double(Int.max) else { return }
-        // Use the retimed PTS, including holes where the writer dropped a
-        // packet. A boundary bin can contain parts of two adjacent packets.
         let lower = Int(floor(start * Self.rate))
         let upper = Int(ceil(end * Self.rate))
         guard upper > lower else { return }
@@ -96,9 +88,6 @@ final class VoiceoverWaveform: Sendable {
         }
     }
 
-    /// Check the decoded take, not a device meter or the size of an AAC
-    /// container. Skip preroll and never count sound past the programme end.
-    /// A normal take stops scanning at the first non-silent block.
     static func verify(file: URL, sourceStart: TimeInterval, duration: TimeInterval, hadSignal: Bool) async throws {
         guard duration >= 0.25 else { throw VoiceoverError.short }
         try await Task.detached(priority: .userInitiated) {

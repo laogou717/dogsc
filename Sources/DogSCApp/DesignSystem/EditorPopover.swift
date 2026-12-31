@@ -2,15 +2,10 @@ import AppKit
 import SwiftUI
 
 extension View {
-    /// Space remains the workspace transport key. Only the focused menu
-    /// trigger handles Return/Down, without adding a window-wide shortcut.
     func editorPopoverKeyboardEntry(action: @escaping () -> Void) -> some View {
         modifier(EditorPopoverKeyboardEntry(action: action))
     }
 
-    /// Instant borderless popover whose body and arrow share one surface fill
-    /// without macOS's translucent `NSPopoverFrame` arrow seam or ~200 ms
-    /// pop-in/out animation lag.
     func editorPopover<Content: View>(
         isPresented: Binding<Bool>,
         arrowEdge: Edge = .top,
@@ -34,8 +29,6 @@ extension View {
         }
     }
 
-    /// For menus whose row count changes while open. The measured content
-    /// drives an owned window, rather than a cached SwiftUI popover proposal.
     func editorContentSizedPopover<Content: View>(
         isPresented: Binding<Bool>,
         width: CGFloat,
@@ -50,8 +43,6 @@ extension View {
     }
 }
 
-/// A neighbouring action can consume the draft before dismissing the panel.
-/// A mouse-down anywhere else still discards it, just like Escape.
 @MainActor
 final class EditorPopoverCompanion {
     private weak var anchor: NSView?
@@ -96,8 +87,6 @@ private struct EditorPopoverFocusScope<Content: View>: View {
         content
             .appControlFocusAppearance()
             .background(alignment: .topLeading) {
-                // Establish keyboard entry without making the content itself
-                // a control: nested text fields must keep their own responder.
                 if establishesKeyboardEntry {
                     Color.clear.frame(width: 1, height: 1)
                         .focusable(entryIsEnabled, interactions: .edit)
@@ -121,18 +110,12 @@ private struct EditorPopoverDismissKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// Closes the enclosing `editorPopover` immediately when views like color
-    /// palettes submit or cancel inside a custom borderless panel.
     var editorPopoverDismiss: (@MainActor @Sendable () -> Void)? {
         get { self[EditorPopoverDismissKey.self] }
         set { self[EditorPopoverDismissKey.self] = newValue }
     }
 }
 
-/// Instant borderless `NSPanel` popover presenter. Body and arrow are drawn in
-/// one continuous `EditorUnifiedPopoverShape` filled with `background`, avoiding
-/// both macOS's translucent `NSPopoverFrame` arrow color seam and SwiftUI's
-/// ~200 ms popover animation lag.
 private struct EditorFastPopoverAnchor<Content: View>: NSViewRepresentable {
     @Binding var isPresented: Bool
     let arrowEdge: Edge
@@ -246,8 +229,6 @@ private struct EditorFastPopoverAnchor<Content: View>: NSViewRepresentable {
             host.rootView = makeRootView(configuration, panel: panel)
             host.view.layoutSubtreeIfNeeded()
 
-            // Measure synchronously before ordering front so frame 0 opens at
-            // the exact content dimensions with zero initial jump.
             let measured = host.view.fittingSize
             let arrow = EditorUnifiedPopoverShape.arrowHeight
             let initialWidth = configuration.arrowEdge.isHorizontal
@@ -261,7 +242,6 @@ private struct EditorFastPopoverAnchor<Content: View>: NSViewRepresentable {
             place(anchor: anchor, owner: owner, screen: screen, panel: panel, configuration: configuration)
             host.view.layoutSubtreeIfNeeded()
             if configuration.animatesEntrance, !SpringMotion.reducesMotion {
-                // Animate the already measured surface, never window geometry.
                 host.view.wantsLayer = true
                 let reveal = CABasicAnimation(keyPath: "transform")
                 let y: CGFloat = resolvedArrowEdge == .top ? 5 : -5
@@ -336,7 +316,6 @@ private struct EditorFastPopoverAnchor<Content: View>: NSViewRepresentable {
                 let rawX = edge == .trailing ? rect.minX - gap - panelWidth : rect.maxX + gap
                 x = min(max(rawX, visible.minX), max(visible.minX, visible.maxX - panelWidth))
                 y = min(max(rect.midY - panelHeight / 2, visible.minY), max(visible.minY, visible.maxY - panelHeight))
-                // Screen Y grows upward; SwiftUI Shape Y grows downward.
                 arrowCenter = (y + panelHeight) - rect.midY
             }
 
@@ -404,8 +383,6 @@ private struct EditorFastPopoverAnchor<Content: View>: NSViewRepresentable {
                     clickedTrigger = false
                 }
                 self.dismiss(notify: true)
-                // Consume a click on the trigger itself so its toggle action
-                // closes once rather than immediately opening again.
                 return clickedTrigger ? nil : event
             }
             globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
@@ -552,9 +529,6 @@ private struct EditorUnifiedPopoverViewport<Content: View>: View {
     }
 }
 
-/// One continuous outline for popover body + curved pointer on any of the four
-/// edges, so body and arrow always share a single seamless surface fill and
-/// hairline border.
 private struct EditorUnifiedPopoverShape: Shape {
     static let arrowHeight: CGFloat = 10
     static let arrowHalfWidth: CGFloat = 10
@@ -620,9 +594,6 @@ private extension Edge {
 }
 
 extension NSEvent {
-    /// AppKit can deliver a popover's keys through its owner window even when
-    /// the first responder belongs to the presented window. Workspace monitors
-    /// must leave these events to that responder instead of playing or editing.
     var targetsPresentedContent: Bool {
         guard let eventWindow = window else { return false }
         return MainActor.assumeIsolated {

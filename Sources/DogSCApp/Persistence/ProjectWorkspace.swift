@@ -2,10 +2,6 @@ import Combine
 import Foundation
 import RecorderCore
 
-
-/// Owns the one project document and its complete persistence epoch lifecycle.
-/// UI policy, app phase transitions, media presentation, and recording control
-/// deliberately remain in AppModel.
 @MainActor
 final class ProjectWorkspace: ObservableObject {
     let document: ProjectDocument
@@ -52,10 +48,6 @@ final class ProjectWorkspace: ObservableObject {
         )
     }
 
-
-
-    /// Publishing the disk snapshot must not arm autosave. A viewer left
-    /// open while another instance edits the same package is not a writer.
     func open(_ snapshot: ProjectOpenSnapshot) {
         origin = .loading
         persistence.activate(session: snapshot.session, isSaved: snapshot.isSaved)

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Typed, Sendable JSON Schema representation shared across `DogSCApp` (OpenAI tool
-/// calling & local RPC bridge) and `dogsc-mcp` (stdio MCP server).
 public indirect enum AgentToolSchema: Sendable {
     case string
     case number
@@ -54,8 +52,6 @@ public indirect enum AgentToolSchema: Sendable {
     }
 }
 
-/// Single source of truth for every tool exposed through MCP (`dogsc-mcp`),
-/// OpenAI-compatible tool calling (`AgentChat`), and the local bridge (`AgentBridgeServer`).
 public struct AgentToolSpec: Sendable {
     public let name: String
     public let method: String
@@ -511,10 +507,37 @@ public enum AgentToolCatalog {
             description: "Get the edited program audio (M4A, aligned to output time) for listening. Omit path to reuse the last matching file. Returns path, duration and reused. Use audio_analyze_edits directly for speech editing.",
             properties: ["path": .string]
         ),
+        AgentToolSpec(
+            name: "project_save",
+            method: "project.save",
+            description: "Headless-daemon only: flush the current project.json to disk immediately.",
+            properties: [:]
+        ),
+        AgentToolSpec(
+            name: "project_auto_zoom",
+            method: "project.autoZoom",
+            description: "Headless-daemon only: run AutoZoomPlanner over the project's pointer track to generate spring-eased click zoom clips.",
+            properties: [
+                "scale": .numberRange(minimum: 1.1, maximum: 4.0),
+                "transitionDuration": .numberRange(minimum: 0.1, maximum: 3.0),
+                "discardLastClick": .boolean,
+            ]
+        ),
+        AgentToolSpec(
+            name: "export_video",
+            method: "export.video",
+            description: "Headless-daemon only: render and export the full edited video offscreen via Metal/VideoToolbox to an MP4 path. Disabled in desktop GUI mode.",
+            properties: [
+                "path": .describedString("Absolute output .mp4 file path."),
+                "resolution": .stringEnum(["source", "1080p", "1440p", "4k"]),
+                "fps": .integer,
+                "quality": .stringEnum(["compact", "high", "maximum"]),
+                "codec": .stringEnum(["h264", "hevc"]),
+            ],
+            required: ["path"]
+        ),
     ]
 
-    /// A project-bound assistant must never be able to replace its own
-    /// document. These commands are exclusive to unbound external clients.
     public static let applicationTools: [AgentToolSpec] = [
         AgentToolSpec(name: "app_status", method: "app.status",
             description: "Check whether this DogSC installation is running and which project is active. Never starts the app or switches documents. An empty project awaits media_import."),
@@ -553,8 +576,6 @@ public enum AgentToolCatalog {
                     "Import local files into the active project. For a new empty project, the first batch must be ordered absolute video/image paths and becomes the main track. In an existing edit this copies files into the project bin without inserting clips.",
                     properties: properties, required: spec.required).mcpToolDictionary()
             }
-            // Sound belongs to the Codex host. DogSC handles placement of the
-            // result, while other clients retain the local synthesizer.
             if forCodex && spec.name == "sound_create" { return nil }
             if forCodex && spec.name == "html_create" {
                 var properties = spec.properties

@@ -2,7 +2,6 @@ import AVFoundation
 import RecorderCore
 
 enum OverlayVideoSource {
-    /// Audio can outlast the picture in the same container.
     static func end(of url: URL) async throws -> Double {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
@@ -16,8 +15,6 @@ enum OverlayVideoSource {
         return end
     }
 
-    /// Resolve against the package being opened, even when another project is active.
-    /// Keep every source frame the old edit can actually play, at its original output time.
     static func resolve(_ clips: [VideoClip], in session: RecordingSession) async throws
         -> (clips: [VideoClip], shortened: Int, empty: Int) {
         var ends: [String: Double] = [:]

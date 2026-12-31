@@ -1,11 +1,7 @@
 import Darwin
 import Foundation
 
-/// Only external clients discover the active editor through the shared file.
-/// A built-in assistant follows one attachment, even after PID reuse.
 public struct AgentBridgeEndpoint: Codable, Sendable {
-    /// The application remains addressable across editor changes, but never
-    /// publishes to the editor discovery file or accepts editing calls.
     public enum Scope: Sendable { case editor, application }
 
     public let port: UInt16
@@ -56,8 +52,6 @@ public struct AgentBridgeEndpoint: Codable, Sendable {
         }
     }
 
-    /// Used by the bundled external client *after* identifying its own
-    /// application process, including when Dev and release run together.
     public static func resolve(pid: Int32, scope: Scope, in directory: URL = directory) -> Self? {
         guard pid > 0,
               let data = try? Data(contentsOf: file(in: directory, pid: pid, scope: scope)),
@@ -71,7 +65,6 @@ public struct AgentBridgeEndpoint: Codable, Sendable {
         return scope == .editor ? [own, Self.file(in: directory, pid: nil)] : [own]
     }
 
-    // Serialize publication and owner-checked removal across Dev and release.
     private func withLock(in directory: URL, _ operation: () throws -> Void) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let fd = open(directory.appendingPathComponent(".agent-bridge.lock").path, O_CREAT | O_RDWR, 0o600)

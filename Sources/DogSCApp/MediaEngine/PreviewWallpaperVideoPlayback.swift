@@ -2,9 +2,6 @@ import AVFoundation
 import CoreImage
 import Foundation
 
-/// A silent looping AVPlayer dedicated to the canvas background. It follows
-/// the editor's canonical output clock; it never creates a second independent
-/// animation clock that could drift from the recording and camera tracks.
 final class PreviewWallpaperVideoPlayback: @unchecked Sendable {
     var onFrameAvailable: (@Sendable () -> Void)?
 
@@ -34,9 +31,6 @@ final class PreviewWallpaperVideoPlayback: @unchecked Sendable {
 
         let asset = AVURLAsset(url: standardized)
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
-            // Core Image consumes hardware-native NV12 directly. Requesting
-            // BGRA forced a full 4K colour conversion and substantially more
-            // memory traffic before every preview composition.
             kCVPixelBufferPixelFormatTypeKey as String:
                 kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferMetalCompatibilityKey as String: true,
@@ -73,7 +67,7 @@ final class PreviewWallpaperVideoPlayback: @unchecked Sendable {
                     else { player.pause() }
                     self.onFrameAvailable?()
                 }
-            } catch { /* Keep the cached poster until a valid resource is ready. */ }
+            } catch {  }
         }
     }
 
@@ -170,9 +164,6 @@ final class PreviewWallpaperVideoPlayback: @unchecked Sendable {
         player.playAligned(1, time: target, host: hostTime)
     }
 
-    /// Stationary updates used to issue another zero-tolerance seek before the
-    /// previous one completed. Coalescing them prevents the first playback
-    /// decode from being starved until the user pauses and retries.
     private func enqueuePausedSeek(to time: TimeInterval) {
         queuedPausedSeek = max(time, 0)
         guard !seekIsInFlight, let player else { return }
@@ -221,10 +212,6 @@ final class PreviewWallpaperVideoPlayback: @unchecked Sendable {
         }
     }
 
-    /// AVPlayer seek completion only means the time request landed; local HEVC
-    /// items can still report `.unknown` for a short interval. Calling preroll
-    /// before the player itself reaches `.readyToPlay` raises an Objective-C
-    /// exception, so yield asynchronously until the actual readiness gate.
     private static func waitUntilReady(_ player: AVPlayer) async -> Bool {
         for _ in 0..<500 {
             guard !Task.isCancelled else { return false }

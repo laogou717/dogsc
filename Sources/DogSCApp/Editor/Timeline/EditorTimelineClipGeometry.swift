@@ -1,6 +1,5 @@
 import CoreGraphics
 
-/// The picture and compact waveform share one clip and one edit boundary.
 enum EditorTimelineClipGeometry {
     static let pictureInset: CGFloat = 5
     static let contentInset: CGFloat = 0
@@ -12,8 +11,6 @@ enum EditorTimelineClipGeometry {
         frame.insetBy(dx: min(halfGap, max(0, (frame.width - 1) / 2)), dy: 0)
     }
 
-    /// Shared by marquee hit testing and AI outlines. Each row keeps its
-    /// actual minimum painted width. Clip the result to the viewport last.
     static func selectableFace(_ frame: CGRect, selection: EditorSelection?) -> CGRect {
         var box = frame
         let minimum: CGFloat = switch selection {
@@ -26,16 +23,12 @@ enum EditorTimelineClipGeometry {
         return face(box)
     }
 
-    // The sampling pitch depends on the film height. Snap once, before
-    // computing tile counts, so a fractional point cannot add or lose a tile.
     static func filmHeight(_ rowHeight: CGFloat, hasWaveform: Bool, scale: CGFloat) -> CGFloat {
         let content = max(1, rowHeight - contentInset * 2)
         let film = hasWaveform ? content * (1 - waveformBandFraction) : content
         return max(1, (film * scale).rounded() / scale)
     }
 
-    // Snap the same two edges in the live layers and the resting canvas.
-    // Rounding widths individually leaves a hairline at fractional zooms.
     static func filmTile(x: CGFloat, y: CGFloat = 0, width: CGFloat, height: CGFloat, scale: CGFloat) -> CGRect {
         let left = (x * scale).rounded()
         let right = ((x + width) * scale).rounded()
@@ -43,9 +36,6 @@ enum EditorTimelineClipGeometry {
                       width: max(1, right - left) / scale, height: max(1, (height * scale).rounded()) / scale)
     }
 
-    /// Local coordinates of the part of a clip that can receive pointer input.
-    /// A long clip can be tens of thousands of points wide when zoomed in;
-    /// its visual frame must not also become one enormous gesture surface.
     static func interactionRange(
         segmentOriginX: CGFloat,
         segmentWidth: CGFloat,
@@ -64,10 +54,6 @@ enum EditorTimelineClipGeometry {
     }
 }
 
-
-/// A short clip can sit flush against another clip. Only a drag starting
-/// in the visible outside grip belongs to it. A click still selects the
-/// item directly under the pointer, including on the other side of a cut.
 enum TimelineTrimGrip {
     static let minimumInsideWidth: CGFloat = 36
     static let outsideWidth: CGFloat = 7

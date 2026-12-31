@@ -1,7 +1,5 @@
 import Foundation
 
-/// Only the physical travel changes; bindings, stored values and exact entry
-/// remain in the parameter's original units.
 enum EditorSliderScale {
     case linear
     case logarithmic(knee: Double)
@@ -39,8 +37,6 @@ extension EditorSliderValueFormat {
         case .multiplier: return .logarithmic(knee: 1)
         case .seconds: return .logarithmic(knee: 0.5)
         case .points: return .logarithmic(knee: max((range.upperBound - range.lowerBound) / 8, 1))
-        // Opacity, volume, positions and signed angles retain meaningful
-        // quarter/centre marks instead of giving 50% a surprising location.
         default: return .linear
         }
     }

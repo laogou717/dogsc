@@ -2,8 +2,6 @@ import CoreImage
 import Foundation
 import RecorderCore
 
-/// Composes one fully evaluated output scene. Motion treatment already lives
-/// on individual moving layers; the compositor never re-renders frame history.
 enum SharedFrameCompositor {
     static func composite(
         _ plan: FrameRenderPlan,

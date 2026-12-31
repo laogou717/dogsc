@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Shortcuts and detail pages share the recorder and timeline preferences.
-/// Only the rows scroll on a short display. Navigation stays within reach.
 struct SettingsOverview: View {
     @Binding var previewResolution: EditorPreviewResolutionMode
     @Binding var opensEditor: Bool

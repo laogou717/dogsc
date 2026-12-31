@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Both support entry points display the author's supplied image unchanged.
 struct AppSupportSheet: View {
     @Environment(\.dismiss) private var dismiss
 

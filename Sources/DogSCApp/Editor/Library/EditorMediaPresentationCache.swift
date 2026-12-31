@@ -1,6 +1,5 @@
 import RecorderCore
 
-/// Search and ordering depend on the catalog, not hover, selection or scroll.
 @MainActor
 final class EditorMediaPresentationCache {
     private enum Catalog: Equatable {

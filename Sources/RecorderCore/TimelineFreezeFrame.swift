@@ -1,7 +1,6 @@
 import Foundation
 
 public extension ProjectTimelineEditing {
-    /// A hold has a virtual trim range, but always decodes its silent still movie at zero.
     static func freezePrimary(in timeline: ProjectTimeline, segmentID: UUID, at time: Double,
                               still: InsertedMedia, duration: Double, id: UUID,
                               sourceDurations: [UUID: Double]) throws -> ProjectTimeline {
@@ -92,8 +91,6 @@ public extension ProjectTimelineEditing {
         timeline.stickerClips = shifted(timeline.stickerClips, layerOf: \.layerIndex)
     }
 
-    /// The main track owns the programme clock. Extend it only when an overlay
-    /// would otherwise run past its end, without delaying any existing main footage.
     private static func fitOverlayTail(in timeline: inout ProjectTimeline, tail: InsertedMedia,
                                        sourceDurations: [UUID: Double]) throws {
         let map = try TimelineMap(sourceSequence: timeline.sourceSequence, sourceDurations: sourceDurations)

@@ -2,8 +2,6 @@ import AppKit
 import UniformTypeIdentifiers
 
 enum EditorImportFileTypes {
-    // UTType(filenameExtension:) defaults to conformance to public.data.
-    // DogSC projects conform to com.apple.package, so use their declared type.
     static let recordingProject = UTType(exportedAs: "cn.laogou.dogsc-project", conformingTo: .package)
 
     @MainActor static func configure(_ panel: NSOpenPanel, extensions: [String]) {
@@ -17,7 +15,6 @@ enum EditorImportFileTypes {
     }
 }
 
-/// Shared entry point for project/media imports.
 @MainActor
 enum EditorImportFilePicker {
     static func choose(directory: URL?, extensions: [String], completion: @escaping @MainActor ([URL]) -> Void) {

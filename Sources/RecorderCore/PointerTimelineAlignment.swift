@@ -1,9 +1,5 @@
 import Foundation
 
-/// Bakes the pointer recorder's independent host-clock placement into the
-/// saved event times. A pointer tap may start just before the first video
-/// frame; in that case the last pre-roll position becomes a non-clicking seed
-/// at t=0 instead of shifting the whole path late or creating a phantom click.
 public enum PointerTimelineAlignment {
     public static func align(
         _ events: [PointerEventRecord],
@@ -15,9 +11,6 @@ public enum PointerTimelineAlignment {
         var lastPreRoll: PointerEventRecord?
         var aligned: [PointerEventRecord] = []
 
-        // The live recorder and project loader already preserve monotonic
-        // order. Share that storage in the normal case; only imported or
-        // damaged tracks pay for a repair sort.
         for event in PointerEventTimelineOrdering.normalized(events) {
             let time = event.time + shift
             guard time >= 0 else {

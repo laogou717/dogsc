@@ -1,10 +1,6 @@
 import Foundation
 
 extension SpeechEditAnalysis {
-    /// Dense retakes and many existing cuts can make even a short review
-    /// larger than the assistant can comfortably read in one tool result.
-    /// Reduce the time window, never truncate tables or renumber words. Leave
-    /// space for screen activity and source metadata added by the bridge.
     func reviewPage(from: Double, through limit: Double, frameRate: Int, includeWords: Bool) throws
         -> (data: [String: Any], end: Double) {
         let target = 18 * 1024
@@ -23,8 +19,6 @@ extension SpeechEditAnalysis {
         }
     }
 
-    /// Read the takes before choosing cuts. Keep absolute word IDs so a short
-    /// waveform query can resolve an edit without re-transcribing a page.
     func speechReview(from: Double, to: Double, frameRate: Int, includeWords: Bool = false) -> [String: Any] {
         let words = transcript.words
         func r(_ seconds: Double) -> Double { (seconds * 1000).rounded() / 1000 }
@@ -43,8 +37,6 @@ extension SpeechEditAnalysis {
             }
         }
 
-        // Collapse pairs into a chronological list. The same shared phrase
-        // can be part of a correction, a false start or intentional emphasis.
         var anchors: [String: Set<Int>] = [:]
         for match in repetitions.matches where intersects(match.firstFrom, match.firstTo)
                 || intersects(match.secondFrom, match.secondTo) {
@@ -76,9 +68,6 @@ extension SpeechEditAnalysis {
             "next": "Compare whole takes including rephrased attempts in takeComparisons. Review adjacent units for continuations and unique facts. Prefer the last complete correct take. Review isolatedSounds including missing speech, abandoned takes, muttering and weak fragments. Check quieterByDB against the nearby voice. Do not join unrelated takes by closing a pause. Use tightenPausesIn [{start,end}] for reviewed narration only. Continuous screen activity alone is not a reason to keep dead air. Check boundaries with speechReview=false, includeWords=true in short windows. Review proposed deletions with audio_preview_cuts. Never cut context outside scope."
         ]
         if includeWords {
-            // Keep global IDs, including punctuation. Describe each measured
-            // boundary once instead of copying it onto both words, every unit
-            // and each occurrence of a repeated phrase.
             page["wordColumns"] = ["id", "start", "end", "raw"]
             page["edgeColumns"] = ["beforeWord", "evidence", "suggestedAfterLeft", "suggestedBeforeRight"]
             var rows: [[Any]] = [], edges: [[Any]] = []
@@ -105,8 +94,6 @@ extension SpeechEditAnalysis {
         return page
     }
 
-    /// Project the raw transcript through sorted, merged cuts. Word midpoints
-    /// only estimate readability. Never feed this estimate back into timing.
     func previewCuts(_ cuts: [(Double, Double)], frameRate: Int = 60) -> [String: Any] {
         let words = transcript.words
         var retained: [[String: Any]] = []
@@ -122,9 +109,6 @@ extension SpeechEditAnalysis {
         }
         for (i, word) in words.enumerated() {
             while cursor < cuts.count && cuts[cursor].1 <= word.start { cursor += 1 }
-            // Raw timestamps may begin in a discarded pause or in the
-            // preceding syllable. Keep the original text (even fillers),
-            // but estimate its position from the measured spoken interval.
             let spoken = subtitleAlignment.words[i]
             let middle = (spoken.start + spoken.end) / 2
             var removed = false
@@ -163,8 +147,6 @@ extension SpeechEditAnalysis {
         }
         let joins = loose.filter { $0.originals.count > 1 }
         let fragments = isolatedSounds(from: 0, to: duration, after: cuts)
-        // Quiet intervals interrupted by a breath or a click can otherwise
-        // leave tiny standalone clips. Never discard them on volume alone.
         var remnants: [[String: Any]] = []
         var wordCursor = 0
         for (left, right) in zip(cuts, cuts.dropFirst()) {
@@ -196,8 +178,6 @@ extension SpeechEditAnalysis {
 }
 
 extension SpeechEditAnalysis {
-    /// Very short islands between two long rests are often omitted from the
-    /// transcript or attached to the next sentence. Include unlabelled sound.
     private func isolatedSounds(from: Double, to: Double, after cuts: [(Double, Double)]? = nil) -> [[String: Any]] {
         let words = subtitleAlignment.words
         var result: [[String: Any]] = []
@@ -208,8 +188,6 @@ extension SpeechEditAnalysis {
             guard b > from, a < to, (0.05...0.70).contains(b - a),
                   left.end - left.start >= 0.30, right.end - right.start >= 0.30 else { continue }
             if let cuts {
-                // Review what happens to an isolated utterance when only
-                // its surrounding silence is cut, even if ASR missed it.
                 while cutCursor < cuts.count, cuts[cutCursor].1 <= left.start { cutCursor += 1 }
                 let nearby = cuts[cutCursor...].prefix { $0.0 < right.end }
                 func retained(_ start: Double, _ end: Double) -> Double {
@@ -230,8 +208,6 @@ extension SpeechEditAnalysis {
             let hi = min(activity.levels.count, Int(floor(b / activity.frameDuration)))
             if lo < hi, let peak = activity.levels[lo..<hi].max() {
                 row["peakDBFS"] = peak.rounded()
-                // Use the same recording only. A nearby voice must be
-                // sustained; a single mouse click is not a reference level.
                 if let region = regions.first(where: { $0.audible && $0.start <= a && $0.end >= b }) {
                     let start = max(0, Int((max(a - 6, region.start) / activity.frameDuration).rounded(.up)))
                     let end = min(activity.levels.count, Int((min(b + 6, region.end) / activity.frameDuration).rounded(.down)))
@@ -261,9 +237,6 @@ extension SpeechEditAnalysis {
         }
     }
 
-    /// The recognizer may duplicate a word even within one continuous take.
-    /// Do not let removing a short restart consume distinct adjacent words
-    /// or splice through voiced syllables. Whole-take edits remain possible.
     func unsafeSpeechCuts(_ cuts: [(Double, Double)]) -> [UnsafeSpeechCut] {
         let words = subtitleAlignment.words
         let wording = subtitleAlignment.captionWording
@@ -288,18 +261,12 @@ extension SpeechEditAnalysis {
                 nearby.contains { words[$0].start + 0.035 < edge && edge < words[$0].end - 0.035
                     && Self.isSpoken(wording[$0]) }
             }
-            // A quiet even a few syllables away does not establish a clean
-            // boundary between two ASR "copies" in one continuous breath.
             if let match = repetitions.matches.first(where: {
                 guard $0.text.count <= 3,
                       words[$0.secondFrom].start - words[$0.firstTo].end < 0.18 else { return false }
                 if first <= $0.secondTo && last >= $0.firstFrom {
-                    // Deleting a partial copy, or the end of one and start
-                    // of the other, can splice two syllables together.
                     return first > $0.firstFrom || last < $0.secondTo
                 }
-                // Also catch small holes immediately beside a restart.
-                // Both cuts must be internal to the same continuous phrase.
                 guard text.count <= 3, !clean(start), !clean(end) else { return false }
                 return (last + 1 == $0.firstFrom && words[$0.firstFrom].start - words[last].end < 0.10)
                     || ($0.secondTo + 1 == first && words[first].start - words[$0.secondTo].end < 0.10)

@@ -72,8 +72,6 @@ extension EditorTimelineView {
                     guard resolvedSliceID == id else { throw RecordingImportError.changed }
                     let renderTime = min(max(time, 0), max(outputDuration - 1.0 / 600.0, 0))
                     var primary = original
-                    // Only the selected main picture belongs in this still. Independent
-                    // titles, overlays and their sound keep their own timeline edits.
                     primary.timeline.videoClips = []
                     primary.timeline.stickerClips = []
                     primary.timeline.animationClips = []

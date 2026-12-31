@@ -3,8 +3,6 @@ import CoreImage
 import Foundation
 import RecorderCore
 
-/// One immutable media graph per job. Every segment uses the same full-project
-/// render plan. Only the output frame interval and writer change.
 struct ExportRenderInputs {
     let request: EditorExportRequest
     let media: TimelineCompositionBundle
@@ -76,8 +74,6 @@ struct ExportRenderInputs {
         }
     }
 
-    /// A finished movie is independent of the availability of its fragments.
-    /// Try that first, then partial pictures, then a fresh render.
     func exportVideo(to destination: URL, cursors: Cursors, cache: PreparedVideoCache?,
                      stage: @escaping @Sendable (ExportStage) -> Void, progress: Progress?, reuse: Reuse? = nil) async throws -> Int {
         var job = self
@@ -101,7 +97,6 @@ struct ExportRenderInputs {
                     guard key.isCurrent else { throw VideoExporterError.exportFailed("预处理期间素材已变化") }
                     return plan.frameCount
                 } catch {
-                    // A destination failure won't improve by encoding again.
                     guard !movie.isIntact else { throw error }
                     reuse?(.retry)
                     try prepareRetry(after: error, at: destination)
@@ -113,12 +108,8 @@ struct ExportRenderInputs {
             } catch {
                 try prepareRetry(after: error, at: destination)
                 reuse?(.retry)
-                // An encoder, a mix or a destination can fail independently
-                // of good pictures. Never erase the whole project on retry.
                 await cache.discardFailedAssembly()
             }
-            // A direct delivery is allowed to use external files. Only the
-            // isolated idle renderer can certify script-built resource URLs.
             if (assembled ?? 0) < plan.frameCount && plan.parts.contains(where: \.verifyMotionResources) { movieKey = nil }
         }
         if assembled == nil {
@@ -155,8 +146,6 @@ struct ExportRenderInputs {
                 try await renderParallel(plan, to: destination, cursors: cursors, stage: stage, progress: progress)
                 return
             } catch {
-                // A busy second encoder or incompatible track descriptions
-                // must still allow a conventional export.
                 try prepareRetry(after: error, at: destination)
             }
         }
@@ -175,9 +164,6 @@ struct ExportRenderInputs {
                            mode: .render, stage: stage, progress: progress).run()
     }
 
-    /// A short excerpt can still have minutes of source audio to normalize
-    /// or volume ramps to read from the start. Overlap that work with the
-    /// single video encoder. Bound the extra temporary track to one minute.
     private func shortExportSpan() -> PreparedVideoSpan? {
         let length = request.outputRange?.duration ?? media.plan.outputDuration
         guard !media.mixedAudioTracks.isEmpty, (1...60).contains(length),
@@ -217,8 +203,6 @@ struct ExportRenderInputs {
         let ready = try await cache.matches(plan)
         let reused = ready.values.reduce(0) { $0 + $1.span.frameCount }
         let missing = plan.frameCount - reused
-        // A long cold export can also be interrupted. Keep short cold jobs
-        // on the direct path, where no intermediate MP4 is needed.
         guard reused > 0 || (cache.savesResults && media.plan.outputDuration >= 60 && plan.parts.contains { $0.key != nil })
         else { return nil }
         let workspace = plan.budget.deliveryWorkspace(ready: ready, missing: missing, total: plan.frameCount)
@@ -228,15 +212,11 @@ struct ExportRenderInputs {
         }
         let baseline = Double(reused) / Double(plan.frameCount)
         if reused > 0 { reuse?(.pictures(reused, total: plan.frameCount)) }
-        // Count confirmed hits once, even when the ready ranges have holes.
-        // The last portion of the remaining work is audio + sample assembly.
         let start = missing == 0 ? 0.0 : baseline
         let units = Double(missing) + Double(plan.frameCount) * 0.05
         let report: Progress = { value in progress?(start + (1 - start) * value / units) }
         report(0)
         var audio = try await cachedSoundtrack(key, cache: cache)
-        // Decode and mix while encoding the first missing region. Only the
-        // final writer needs the mix, even when there are many small edits.
         let mix = {
             guard audio == nil else { return }
             audio = try await RenderedExportAudio.prepare(media: media, project: request.project,
@@ -254,9 +234,6 @@ struct ExportRenderInputs {
         ) {
             pairs = encoder.checkpointPairs(plan.parts.compactMap { ready[$0.span.firstFrame] == nil ? $0.span : nil })
         }
-        // Keep every closed section under the plan's original fingerprint.
-        // An interrupted writer never gets published, nor does an unverified
-        // page which could have drawn a resource outside the project.
         let checkpoint: @Sendable (Int, PreparedVideoFile) async -> Void = { index, file in
             let item = plan.parts[index]
             guard cache.savesResults, !item.verifyMotionResources, let key = item.key else { return }
@@ -321,8 +298,6 @@ struct ExportRenderInputs {
         return RenderedExportAudio(soundtrack: file)
     }
 
-    /// A missing or unreadable soundtrack should cost one remix, never a
-    /// second render of the picture sections we just finished.
     private func assemble(_ files: [PreparedVideoFile], to destination: URL, audio: RenderedExportAudio?,
                           cursors: Cursors, pacer: ExportPreparationPacer? = nil,
                           stage: @escaping @Sendable (ExportStage) -> Void = { _ in },
@@ -342,9 +317,6 @@ struct ExportRenderInputs {
         }
     }
 
-    /// Never schedule WebKit on a playback lease. If every required layer
-    /// tick was already drawn, a changed subtitle, camera or underlying cut
-    /// can still be recomposited within the usual display budget.
     func canReplayMotion(_ span: PreparedVideoSpan, coverage: [String: IndexSet]) -> Bool {
         let rate = request.project.exportSettings.frameRate.rawValue
         let fps = Double(rate)
@@ -372,8 +344,6 @@ struct ExportRenderInputs {
         return true
     }
 
-    /// One low-priority writer at a time. Only fully closed MP4s enter the
-    /// cache, so foreground export never has to wait for an unfinished GOP.
     @discardableResult
     static func prepare(request: EditorExportRequest, cursors: Cursors, cache: PreparedVideoCache,
                         pacer: ExportPreparationPacer? = nil, playhead: TimeInterval? = nil,
@@ -384,8 +354,6 @@ struct ExportRenderInputs {
         var inputs = try await VideoExporter.loadInputs(request)
         inputs.motionCache = cache.motionFrames
         try await pacer?.waitForBudget()
-        // The worker's capabilities stay fixed while the transport can
-        // pause or seek. Only this kind of job may outlive a review pass.
         let reviewing = pacer?.requiresIdle == false
         guard let plan = try await cache.plan(request: request, dimensions: inputs.canvasSize,
                                               cursors: cursors.mapValues(\.metrics),
@@ -404,8 +372,6 @@ struct ExportRenderInputs {
             return (part.recentlyChanged ? 4 : 0) + (nearby ? 2 : 0) + (part.hasMotionPage ? 1 : 0)
         }
         let missing = plan.parts.filter { ready[$0.span.firstFrame] == nil && $0.key != nil }
-        // Idle work pops from the end. Put higher priorities there and keep
-        // chronological order among ties. Playback has its own live selector.
         var pending: [PreparedVideoPlan.Part]
         if reviewing {
             inputs.cachedMotionOnly = true
@@ -427,8 +393,6 @@ struct ExportRenderInputs {
             try await pacer?.waitForBudget()
             let scratch = plan.budget.partWorkspace(frames: part.span.frameCount, total: plan.frameCount)
             guard let key = part.key, key.isCurrent, try await cache.canPrepare(workspace: scratch) else { break }
-            // A 4K section can take many seconds. Report frames accepted by the
-            // writer without promising that an open section can be reused.
             let saved = frames
             let started = ContinuousClock.now
             let file: PreparedVideoFile
@@ -439,8 +403,6 @@ struct ExportRenderInputs {
                                                    idle: true, pacer: pacer,
                                                    verifyMotionResources: part.verifyMotionResources, progress: { fraction in
                     guard let onRendering else { return }
-                    // The playhead can prioritize any section, so the strip
-                    // needs its actual interval, not a left-to-right fill.
                     let count = Int((fraction * Double(part.span.frameCount)).rounded())
                     guard count > 0 else { return }
                     let first = part.span.firstFrame
@@ -448,24 +410,18 @@ struct ExportRenderInputs {
                     Task { @MainActor in onRendering(saved, rendered) }
                 })
             } catch is DirectExportPipeline.UnverifiedMotion {
-                // An external page or an evicted playback frame only
-                // defers this section. The next idle pass can render it.
                 try Task.checkCancellation()
                 await onCoverage?(cache.coverage(total: plan.frameCount))
                 continue
             } catch is CancellationError where pacer?.checkpointRequested == true && !Task.isCancelled {
-                // No frames submitted before losing the playback lease.
                 throw ExportPreparationPacer.Yielded()
             } catch {
-                // Preserve throughput on uninterrupted runs. If a long section
-                // was abandoned, shorten only that interval on the next idle pass.
                 if Task.isCancelled, !reviewing, started.duration(to: .now) >= .seconds(1) {
                     await cache.noteInterruption(of: key)
                 }
                 throw error
             }
             if file.span != part.span {
-                // The shorter movie must never be stored under the original full-length key.
                 guard let prefix = PreparedVideoPlan(request: request, dimensions: inputs.canvasSize,
                     cursors: cursors.mapValues(\.metrics), exactSpans: [file.span],
                     fingerprintOrigin: plan.namespace.origin)?.parts.first?.key,
@@ -483,7 +439,6 @@ struct ExportRenderInputs {
                 try await inputs.prepareMovie(key: movieKey, plan: plan, ready: ready, cache: cache, cursors: cursors, pacer: pacer)
                 await onCoverage?(cache.coverage(total: plan.frameCount))
             } catch {
-                // A failure of this optional last step leaves every picture usable.
                 try Task.checkCancellation()
             }
         }
@@ -498,17 +453,11 @@ struct ExportRenderInputs {
         let audioBytes = media.mixedAudioTracks.isEmpty ? 0 : UInt64(seconds * Double(ExportEncodingPolicy.audioBitrate) / 8)
         let pictureBytes = files.reduce(UInt64(0)) { total, file in
             let size = file.version.fileSize ?? 0
-            // A leased section points at the whole previous MP4. Charge
-            // only its share, even if dozens of sections use the same file.
             return total + (file.embedded ? size * UInt64(file.span.frameCount) / UInt64(plan.frameCount) : size)
         }
         let bytes = pictureBytes + audioBytes
-        // Account for MP4 indices, temporary stereo PCM and the writer's
-        // fast-start pass. The exact closed file is checked again on admission.
         let pcm = audioBytes > 0 ? plan.budget.pcmBytes : 0
         let writer = (bytes + bytes / 100) * 2
-        // Embedded ranges already include the old audio. Don't charge it
-        // twice against a fixed quota. Use the larger estimate for disk I/O.
         guard files.count == plan.parts.count, try await cache.canStoreMovie(bytes: pictureBytes) else { return }
 
         try await pacer?.waitForSustainedIdle()

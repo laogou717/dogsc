@@ -1,9 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// A compact direct-manipulation surface for normalized editor positions.
-/// The visual pad, exact X/Y entry and reset action all share the caller's
-/// single continuous interaction instead of exposing three competing paths.
 struct EditorPositionPad: View {
     @Environment(\.editorInsideTile) private var insideTile
     @State private var isCoordinateEditing = false
@@ -17,14 +14,8 @@ struct EditorPositionPad: View {
     var onTextPreviewValidityChanged: (Bool) -> Void = { _ in }
     var snapsToGrid = true
     var compactLayout = false
-    /// Where the nine anchors put the point. Positions that already keep an
-    /// edge margin (camera, zoom anchor, clamped regions) use the full
-    /// 0 / 50 / 100 %; a centre point (stickers) stays 15 % in.
     var anchorSteps: [Double] = [0, 0.5, 1]
 
-    /// EDT-079: the name, a 56 pt nine-point anchor (one click puts it at a
-    /// corner, an edge or the centre) and the exact X / Y beside it. The
-    /// object itself is dragged on the canvas, so the big pad is gone.
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             Text(appLocalized(title))
@@ -106,7 +97,6 @@ struct EditorPositionPad: View {
             )
     }
 
-    /// Which of the nine anchors the point sits on.
     private func nearestAnchor(_ point: NormalizedPoint) -> (row: Int, column: Int)? {
         let steps = anchorSteps
         guard let column = steps.firstIndex(where: { abs(point.x - $0) < 0.04 }),
@@ -119,9 +109,6 @@ struct EditorPositionPad: View {
     }
 }
 
-/// Transactional wrapper used by persistent canvas/camera style domains.
-/// Animation and overlay inspectors keep their existing draft owners and use
-/// `EditorPositionPad` directly.
 struct EditorTransactionalPositionPad: View {
     let editorStore: EditorStore
     let title: String

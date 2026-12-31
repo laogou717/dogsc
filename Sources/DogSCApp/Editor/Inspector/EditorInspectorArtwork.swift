@@ -3,11 +3,6 @@ import CoreImage
 import RecorderCore
 import SwiftUI
 
-// Inspector pages open with a picture of what they control, painted from the
-// project's own paused frame on the user's desktop, like the settings pages.
-// Artwork is decorative: it never takes hits or enters the accessibility tree.
-
-/// Keep footage and effect examples on the same neutral well as the controls.
 private enum InspectorRaster {
     static let context = CIContext(options: [.cacheIntermediates: false])
 }
@@ -30,8 +25,6 @@ struct EditorInspectorStage<Content: View>: View {
         .accessibilityHidden(true)
     }
 }
-/// The paused screen frame as a floating window, or a calm sheet before a
-/// frame is available.
 struct EditorStageScreen: View {
     let image: NSImage?
     var radius: CGFloat = 6
@@ -62,9 +55,6 @@ struct EditorStageScreen: View {
     }
 }
 
-/// The screen keeps the video's own proportions and fits inside a box of
-/// the stage's fractions on both axes, so any frame — wide or tall — shows
-/// as a floating window on the desktop instead of a cropped slice.
 func editorStageScreenSize(in stage: CGSize, image: NSImage?, widthFraction: CGFloat, heightLimit: CGFloat = 0.8) -> CGSize {
     let box = CGSize(width: stage.width * widthFraction, height: stage.height * heightLimit)
     guard let size = image?.size, size.width > 1, size.height > 1 else {
@@ -75,10 +65,6 @@ func editorStageScreenSize(in stage: CGSize, image: NSImage?, widthFraction: CGF
     return CGSize(width: size.width * scale, height: size.height * scale)
 }
 
-// MARK: - Opening
-
-/// A short example from the opening recording. Browsing another clip must
-/// never replace it. Each adjustment plays once, then the stage goes idle.
 struct EditorOpeningStage: View {
     let sequence: OpeningSequence
     let mediaSession: EditorMediaSession
@@ -117,7 +103,6 @@ struct EditorOpeningStage: View {
             TimelineView(.animation(minimumInterval: 1.0 / 60, paused: startDate == nil)) { timeline in
                 let elapsed = startDate.map { timeline.date.timeIntervalSince($0) } ?? .infinity
                 if sequence.isEnabled, sequence.preset.isEditorial, let source = artwork?.frame {
-                    // Keep a representative still after the one-shot preview.
                     let time = startDate == nil ? sequence.duration * 0.18 : elapsed / playScale
                     editorialFrame(source, time: time)
                 } else {
@@ -172,7 +157,6 @@ struct EditorOpeningStage: View {
             } catch { return }
         }
     }
-
 
     private func editorialFrame(_ frame: CGImage, time: Double) -> some View {
         let source = CIImage(cgImage: frame)
@@ -237,7 +221,6 @@ struct EditorOpeningStage: View {
     }
 }
 
-/// Mirrors the renderer's curve language for the preview only.
 enum ElementMotionPreview {
     static func progress(_ linear: Double, curve: ElementMotionCurve) -> Double {
         let x = min(max(linear.isFinite ? linear : 1, 0), 1)
@@ -293,12 +276,6 @@ private struct OpeningEntrance: ViewModifier {
     }
 }
 
-// MARK: - Zoom
-
-/// The zoom track explained by doing it: a focus point glides across the
-/// frame, the viewfinder arms close around it, and the picture settles into
-/// a closer view — then drifts on to the next subject. The same grammar the
-/// export renderer speaks.
 struct EditorZoomStage: View {
     let screenImage: NSImage?
     var height: CGFloat = 136
@@ -308,14 +285,11 @@ struct EditorZoomStage: View {
 
     @State private var hovered = false
 
-    /// Illustrations play while the pointer rests on them, never on their own.
     private var animates: Bool { isEditorActive && !reduceMotion && hovered }
     private static let cycle: Double = 3.6
-    /// Focus points in the screen window's own unit space.
     private static let focusA = UnitPoint(x: 0.63, y: 0.38)
     private static let focusB = UnitPoint(x: 0.36, y: 0.62)
 
-    /// Smoothstep between two times.
     private func ramp(_ t: Double, _ a: Double, _ b: Double) -> Double {
         let x = min(max((t - a) / (b - a), 0), 1)
         return x * x * (3 - 2 * x)
@@ -341,7 +315,6 @@ struct EditorZoomStage: View {
 
     @ViewBuilder
     private func scene(t: Double, cycle: Int, in stage: CGSize) -> some View {
-        // Each cycle zooms one focus in, releases, travels, then zooms the next.
         let from = cycle.isMultiple(of: 2) ? Self.focusA : Self.focusB
         let to = cycle.isMultiple(of: 2) ? Self.focusB : Self.focusA
         let zoom = min(max(1 - ramp(t, 0.14, 0.34) + ramp(t, 0.58, 0.84), 0), 1)
@@ -366,8 +339,6 @@ struct EditorZoomStage: View {
                 .scaleEffect(1 + 0.2 * zoom, anchor: focus)
                 .position(x: stage.width / 2, y: stage.height / 2)
 
-            // The focus dot: visible while the camera travels, resting inside
-            // the arms once the zoom has settled.
             Circle()
                 .fill(.white)
                 .frame(width: 9, height: 9)
@@ -379,10 +350,6 @@ struct EditorZoomStage: View {
     }
 }
 
-// MARK: - Screen 3D
-
-/// Render the actual 3D transition on the paused picture. Only the small
-/// illustration is animated, and only for one pass while hovered.
 struct EditorScreenMotionStage: View {
     let screenImage: NSImage?
     let canvas: CanvasStyle
@@ -454,18 +421,11 @@ struct EditorScreenMotionStage: View {
     }
 }
 
-// MARK: - Segment map
-
-/// One thin film strip: every primary segment in output order, the edited
-/// one raised and lit. Reading "which clip is this" takes a glance instead
-/// of a number.
 struct EditorSegmentMap: View {
     let segments: [ResolvedRecordingSegment]
     let selectedIndex: Int
     let totalDuration: TimeInterval
 
-    /// A 280-point strip can show a few dozen separate cuts. Join adjacent
-    /// hairline spans, then paint the current segment last, even at an edge.
     struct Marks {
         var spans = [CGRect]()
         var focus: CGRect?
@@ -525,7 +485,6 @@ struct EditorSegmentMap: View {
     }
 }
 
-/// Small, fixed posters keep the chooser calm while the stage above it moves.
 struct EditorOpeningChoice: View {
     let preset: OpeningSequencePreset
     let selected: Bool

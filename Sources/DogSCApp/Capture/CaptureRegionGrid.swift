@@ -1,9 +1,6 @@
 import CoreGraphics
 import RecorderCore
 
-/// The selector uses points with a bottom-left origin. ScreenCaptureKit
-/// takes points from the top left. Join them on the backing pixel grid;
-/// encoders using 4:2:0 need even extents, not an even starting coordinate.
 struct CaptureRegionGrid {
     static let minimum = 64.0
     let bounds: CGRect
@@ -13,16 +10,12 @@ struct CaptureRegionGrid {
     func pixel(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
     func point(_ p: CGPoint) -> CGPoint { CGPoint(x: pixel(p.x), y: pixel(p.y)) }
 
-    /// Rect in the API's top-left coordinate system. Clip partial edge
-    /// pixels inward; CGRect.integral would include the adjacent content.
     func sourceRect(_ input: NormalizedRect) -> CGRect? {
         let value = input.constrained()
         guard input.x.isFinite, input.y.isFinite, input.width.isFinite, input.height.isFinite,
               value.width > 0, value.height > 0, input.x >= 0, input.y >= 0 else { return nil }
         func axis(_ start: CGFloat, _ size: CGFloat, _ span: CGFloat) -> (CGFloat, CGFloat) {
             let pixels = span * scale
-            // A round trip through the normalized project coordinates can
-            // turn 64 px into 63.9999999999 px on a non-power-of-two display.
             let a = (start * pixels - 1e-7).rounded(.up)
             let b = ((start + size) * pixels + 1e-7).rounded(.down)
             let extent = ((b - a) / 2).rounded(.down) * 2
@@ -52,8 +45,6 @@ struct CaptureRegionGrid {
         return CGRect(origin: CGPoint(x: x, y: y), size: size)
     }
 
-    /// Snap a locked preset to whole pairs of backing pixels. Arbitrary
-    /// user-defined ratios take the nearest even width and height.
     func fitted(_ proposed: CGSize, limit: CGSize, aspect: CGFloat?) -> CGSize {
         func even(_ length: CGFloat, _ maxLength: CGFloat) -> CGFloat {
             let pixels = min((maxLength * scale / 2).rounded(.down),
@@ -84,8 +75,6 @@ struct CaptureRegionGrid {
         return CGSize(width: even(height * aspect, limit.width), height: even(height, limit.height))
     }
 
-    /// A zero direction pins the midpoint of the opposite side. Corner
-    /// drags pin the opposite corner. New strokes can grow away from an edge.
     func resized(anchor: CGPoint, pointer: CGPoint, direction: CGPoint,
                  original: CGSize, aspect: CGFloat?) -> CGRect {
         let dx = direction.x, dy = direction.y

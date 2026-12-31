@@ -4,9 +4,6 @@ import RecorderCore
 
 @MainActor
 extension EditorStore {
-    /// The output shape belongs to the programme. Never round-trip these
-    /// two fields through a resolved scene: that would create (or overwrite)
-    /// an appearance override on the occurrence under the playhead.
     func changeProgrammeAspect(_ ratio: CanvasAspectRatio, custom: CanvasCustomAspectRatio? = nil) throws {
         var canvas = project.canvas
         canvas.aspectRatio = ratio
@@ -72,10 +69,6 @@ extension EditorStore {
             in: project,
             with: settings
         ) else { return }
-        // Export choices are persisted with the project, but they are not an
-        // edit to the video itself. Keeping them out of the document undo
-        // stack means Cmd-Z still targets the user's last visible edit after
-        // the export sheet closes.
         try apply(
             command,
             actionName: actionName ?? "调整导出设置",
@@ -200,8 +193,6 @@ extension EditorStore {
         AppPreferences.applyRememberedStickerCreationDefaults(to: &clip)
         var timeline = project.timeline
         timeline.stickerClips.append(clip)
-        // The bin and the placed clip share one portable project file and
-        // one undo step. Reusing a picture must not create another bin tile.
         let path = ProjectFiles.portable(ProjectFiles.resolve(relativePath))
         if !timeline.mediaAssets.contains(where: {
             $0.kind == .image && ProjectFiles.portable(ProjectFiles.resolve($0.path)) == path
@@ -214,7 +205,6 @@ extension EditorStore {
         return clip.id
     }
 
-    /// HTML pages author their composition in the project canvas coordinate space.
     func addAnimation(
         sourcePath: String,
         at time: TimeInterval,
@@ -263,7 +253,6 @@ extension EditorStore {
         try removeOverlay(target, actionName: actionName)
     }
 
-    /// A deferred keyboard command or context menu owns the ID it was invoked on.
     func removeOverlay(_ target: EditorTimelineDeleteTarget, actionName: String = "删除叠加内容") throws {
         var timeline = project.timeline
         switch target {
@@ -287,8 +276,6 @@ extension EditorStore {
         if timeline != project.timeline {
             try replaceTimeline(with: timeline, actionName: actionName)
         }
-        // A second deferred delete may find the clip already gone. Clear
-        // only that stale selection, without making another undo entry.
         if EditorTimelineDeleteTarget(selection: selection) == target { selection = .canvas }
     }
 

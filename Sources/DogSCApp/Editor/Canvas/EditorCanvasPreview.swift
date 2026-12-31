@@ -44,8 +44,6 @@ private struct CanvasWallpaperTaskID: Equatable {
     let isEditorActive: Bool
 }
 
-/// The editor needs poster sizes for hit testing. The native renderer samples
-/// each playing image independently from ImageMediaFrameCache, including GIFs.
 struct CanvasStickerImageRequest: Equatable {
     let visible: [String]
     let upcoming: [String]
@@ -56,8 +54,6 @@ struct CanvasStickerImageRequest: Equatable {
             seen.insert($0.relativePath).inserted ? $0.relativePath : nil
         }
         var next: [String] = []
-        // Bound speculative pixels independently of the number of layers
-        // in a future scene. Never limit the layers being edited right now.
         outer: for plan in prewarm {
             for sticker in plan.scene.stickers where seen.insert(sticker.relativePath).inserted {
                 next.append(sticker.relativePath)
@@ -68,9 +64,6 @@ struct CanvasStickerImageRequest: Equatable {
     }
 }
 
-/// Owns the per-canvas runtime caches behind a single `@StateObject` so parent
-/// `EditorView.body` redraws never allocate and discard 5 heavy cache/track
-/// objects inside `CanvasPreview.init`.
 @MainActor
 final class CanvasPreviewRuntimeCaches: ObservableObject {
     let playbackTrackCache: EditorCanvasPlaybackTrackCache
@@ -78,9 +71,6 @@ final class CanvasPreviewRuntimeCaches: ObservableObject {
     let playbackPlanCache = EditorCanvasPlaybackPlanCache()
     let effectPrewarmPlanCache = EditorCanvasEffectPrewarmPlanCache()
     let cropSourceFrameCache = EditorCanvasCropSourceFrameCache()
-    /// Reuses one Core Image context for all direct-manipulation snapshots in
-    /// this editor session. The renderer is released with the canvas instead
-    /// of leaving a process-wide GPU cache behind after the project closes.
     let dragPreviewRenderer = EditorCanvasDragPreviewRenderer()
 
     init(project: RecorderProject) {
@@ -110,17 +100,10 @@ struct CanvasPreview: View {
         }
         return result
     }
-    /// Non-nil only while the stage morphs between two aspect ratios: the
-    /// preview renders `renderProject` with this transient custom ratio.
-    /// Preview-only; the project and undo history never see it.
     let transientAspectRatio: CGFloat?
     @Binding var previewResolutionMode: EditorPreviewResolutionMode
     let isCropping: Bool
-    /// Export thumbnails contain project pixels, never editor selection chrome.
     let showsEditingControls: Bool
-    /// PRE-033: 时间线分栏拖动进行中。拖动期间预览栅格保持拖动起始尺寸
-    /// 冻结，视图本身实时跟随新区域拉伸既有 drawable，松手后一次性按最终
-    /// 尺寸重评估——避免每个拖动 tick 都全尺寸重渲染并抖动 drawable 池。
     let isSplitterResizing: Bool
     @Binding var cropDraft: NormalizedCrop
     let wallpaperURLResolver: EditorSessionContext.WallpaperURLResolver
@@ -146,23 +129,18 @@ struct CanvasPreview: View {
     @State var screenDragScope: EditorCanvasEditScope?
     @State var screenScaleOrigin: Double?
     @State var screenScaleScope: EditorCanvasEditScope?
-    /// Active selection and starting scale being pinched via trackpad on the monitor.
     @State var canvasPinchSelection: EditorSelection?
     @State var canvasPinchOriginScale: Double?
-    /// The 3D gizmo's drag: the screen-motion clip and its pose at press.
     @State var screenTiltOrigin: (id: UUID, x: Double, y: Double)?
     @State var screenRotationOrigin: CanvasRotationOrigin?
     @State var screenResizeAxis: CGSize?
     @State var isScreenTiltGizmoHovered = false
-    /// On-canvas zoom focus puck drag state.
     @State var zoomFocusDragOrigin: (id: UUID, focus: NormalizedPoint)?
     @State var isZoomFocusGizmoHovered = false
     @State var cameraDragOrigin: NormalizedPoint?
     @State var cameraDragScope: EditorCanvasEditScope?
     @State var cameraSizeOrigin: Double?
     @State var cameraSizeScope: EditorCanvasEditScope?
-    /// Double-clicking the camera on the monitor enters direct mask-framing
-    /// mode (drag pans `contentPosition`, pinch zooms `contentScale`).
     @State var cameraFramingDragOrigin: NormalizedPoint?
     @State var lastCameraTapTime: TimeInterval = 0
 
@@ -170,16 +148,10 @@ struct CanvasPreview: View {
         get { editorStore.isCameraMaskFramingActive }
         nonmutating set { editorStore.isCameraMaskFramingActive = newValue }
     }
-    /// 拖动摄像头期间：暂停帧摄像头图（已按黑边检测裁剪+镜像），由覆盖层即时绘制，
-    /// 合成帧暂时不含摄像头层，消除滞后残影。
     @State var cameraDragPreviewImage: NSImage?
-    /// 合成帧是否抑制摄像头层。松手时立即恢复合成（带摄像头重渲染），
-    /// 覆盖图则保留到合成帧落地回报后再清，杜绝交接期“闪一帧透明”。
     @State var cameraCompositorSuppressed = false
-    /// 拖动屏幕素材期间同理：覆盖层即时绘制屏幕内容。
     @State var screenDragPreviewImage: NSImage?
     @State var screenCompositorSuppressed = false
-    /// 画布拖动吸附命中的参考线（归一化画布坐标），拖动结束时清空。
     @State var overlayAlignment = CanvasOverlayAlignment()
     @State var gapGuides: (CanvasOverlayAlignment.Axis, CanvasOverlayAlignment.Axis)?
     @State var canvasSnapGuideX: Double?
@@ -193,13 +165,8 @@ struct CanvasPreview: View {
     @State var stickerResizeOrigin: StickerResizeGestureOrigin?
     @State var stickerRotationOrigin: CanvasRotationOrigin?
     @State var overlayResizeSelection: EditorSelection?
-    /// The canvas owns one hover identity across screen, camera and authored
-    /// overlays. Keeping it here prevents every object type from inventing a
-    /// slightly different hover state and transition.
     @State var hoveredCanvasSelection: EditorSelection?
-    /// 分栏拖动起始时的画布点尺寸；nil 表示不在拖动中。
     @State var splitterResizeFrozenCanvasSize: CGSize?
-    /// 非拖动状态下最近一次实际画布尺寸，供拖动起手时冻结。
     @State private var restCanvasSize: CGSize?
 
     init(
@@ -301,31 +268,17 @@ struct CanvasPreview: View {
     }
 
     var body: some View {
-        // Subscribe this view (and ONLY this view) to paused/hover/scrub/seek
-        // frame arrivals and live transport handoff via Swift `@Observable`.
         let _ = frameClock.revision
         let playbackSource = liveSource
         GeometryReader { geometry in
                 let liveCanvasSize = fittedCanvasSize(in: geometry.size)
-                // PRE-033: 分栏拖动期间，场景求值与 Metal 栅格冻结在拖动起始
-                // 尺寸（CAMetalLayer 自动把既有 drawable 拉伸进新视图边界，
-                // 短暂的等比软化远好于每 tick 全尺寸重渲染的闪烁）；视图框
-                // 架与定位仍用实时尺寸，松手后一次重评估恢复清晰。
                 let rasterCanvasSize = splitterResizeFrozenCanvasSize ?? liveCanvasSize
-                // Playback frames are pulled inside SharedRenderedPreviewNSView
-                // without publishing SwiftUI state. This snapshot is only for
-                // paused editing geometry and static interaction overlays.
-                // EDT-030: 时间线悬浮预览激活时画布改看所指帧；播放头、
-                // 时间码与总览仍钉在 outputTime 上。
                 let activeTick = playbackController.hoverRenderTick
                     ?? playbackController.stationaryRenderTick
                 let renderedFrame = makeRenderedFrame(
                     canvasSize: rasterCanvasSize,
                     activeTick: activeTick
                 )
-                // A shape morph re-evaluates every display frame; prewarming
-                // and plan caching for a ratio that lives 16 ms would only
-                // compete with the visible frame.
                 let isMorphing = transientAspectRatio != nil
                 let suppressPrewarm = isMorphing || isSplitterResizing
                 let effectPrewarmPlans = isEditorActive && !suppressPrewarm ? makeEffectPrewarmPlans(for: renderedFrame) : []
@@ -386,13 +339,8 @@ struct CanvasPreview: View {
                         cameraFramingDragOrigin = nil
                     }
                 }
-                // A projected/zoomed object's transparent hit shape may extend
-                // beyond the monitor even when its pixels are clipped below.
                 .contentShape(Rectangle())
                 .overlay {
-                    // While the window is in the background the live picture
-                    // is retired to save power. The cover is a calm resting
-                    // plate with one quiet note, not a grey veil.
                     EditorCanvasRestingCover(
                         image: sleepPresentation.isPresenting ? playbackController.pausedScreenImage : nil
                     )
@@ -403,8 +351,6 @@ struct CanvasPreview: View {
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(isCropping ? Color.clear : EditorTheme.chrome(0.08), lineWidth: 0.5))
                 .overlay {
-                    // Editing chrome belongs to the workspace, not the
-                    // rendered monitor's pixel crop (especially in portrait).
                     if showsEditingControls && !isCropping && !isSplitterResizing
                         && isEditorActive && !isDirectCanvasManipulation,
                        let renderedFrame,
@@ -429,9 +375,6 @@ struct CanvasPreview: View {
                 }
                 .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
                 .onChange(of: liveCanvasSize, initial: true) { _, newSize in
-                    // 持续跟踪最新实际尺寸（含拖动期间的逐 tick 值）；拖动
-                    // 起手时的冻结基准从中读取，松手后下一次拖动才能拿到
-                    // 已经更新过的起点。
                     restCanvasSize = newSize
                 }
                 .onChange(of: isSplitterResizing) { _, resizing in
@@ -451,10 +394,6 @@ struct CanvasPreview: View {
                 return
             }
             if source.isVideo {
-                // Start preparing the movie immediately, while the selected
-                // tile's cached first frame acts as a zero-wait poster. The
-                // first live movie pixel replaces it inside the shared
-                // renderer instead of exposing the old background or black.
                 resolvedWallpaperImage = SystemWallpaperThumbnailLoader.cachedImage(
                     at: url
                 )
@@ -473,9 +412,6 @@ struct CanvasPreview: View {
 
             resolvedWallpaperVideoURL = nil
             if case .systemImage = source {
-                // System HEIC files are commonly 5K/6K and materially slower
-                // to decode than bundled JPEGs. Reuse the visible tile now and
-                // refine it with the original pixels in the background.
                 if let poster = SystemWallpaperThumbnailLoader.cachedImage(at: url) {
                     resolvedWallpaperImage = poster
                 } else if let poster = await SystemWallpaperThumbnailLoader.image(
@@ -516,7 +452,6 @@ struct CanvasPreview: View {
     private func loadStickerImages(_ request: CanvasStickerImageRequest) async {
         let wanted = Set(request.visible + request.upcoming)
         var images = resolvedStickerImages.filter { wanted.contains($0.key) }
-        // Publish the visible batch without waiting for speculative work.
         for (paths, priority) in [(request.visible, TaskPriority.userInitiated), (request.upcoming, .utility)] {
             for path in paths where images[path] == nil {
                 guard !Task.isCancelled else { return }
@@ -525,7 +460,6 @@ struct CanvasPreview: View {
                     guard !Task.isCancelled else { return nil }
                     let cache = ImageMediaFrameCache.shared
                     guard let image = cache.frame(at: url, time: 0) else { return nil }
-                    // EXIF rotations can produce a transformed CIImage with no backing CGImage.
                     return image.cgImage ?? cache.cgImage(at: url, time: 0)
                 }
                 let poster = await withTaskCancellationHandler {
@@ -551,8 +485,6 @@ struct CanvasPreview: View {
         playbackSource: PreviewPlaybackSource?
     ) -> some View {
         ZStack {
-            // This opaque, static plate survives Metal/decoder retirement.
-            // Sleep never exposes the workspace grid through the monitor.
             EditorCanvasRestingCover(showsNote: false)
                 .contentShape(Rectangle())
                 .onTapGesture { point in
@@ -689,9 +621,6 @@ struct CanvasPreview: View {
                 .accessibilityHidden(isScreenSelectionActive)
         }
 
-        // EDT-073: a main-track HTML motion's elements sit where its picture
-        // does — above the screen target, below every overlay, subtitle and
-        // the camera — so those stay clickable on top of it.
         if showsEditingOverlays, case .mainTrack = motionElementEditor.target {
             motionElementLayer(layout: layout, canvasSize: canvasSize)
         }
@@ -716,8 +645,6 @@ struct CanvasPreview: View {
                 canvasSize: canvasSize,
                 time: renderedFrame.playbackTime
             )
-            // Selection chrome stays above the camera's hit surface when the
-            // two overlap; this does not change their rendered pixel order.
             .zIndex({
                 if case .mosaic = editorStore.selection { return 150.0 }
                 return 0.0
@@ -733,7 +660,6 @@ struct CanvasPreview: View {
             }
             .zIndex({
                 if case .sticker = editorStore.selection { return 150.0 }
-                // Match the hit order to a camera rendered directly on the background.
                 return layers.prefix(2).elementsEqual([.background, .camera]) ? 1.0 : 0.0
             }())
         }
@@ -777,7 +703,6 @@ struct CanvasPreview: View {
         }
     }
 
-    /// Whose elements are pickable on the canvas right now (EDT-073).
     var elementEditingTarget: MotionElementTarget? {
         guard !playbackController.isPlaying, !isCropping else { return nil }
         if case let .animation(id) = editorStore.selection,
@@ -788,7 +713,6 @@ struct CanvasPreview: View {
         return insertedMotionSegmentID().map { .mainTrack($0) }
     }
 
-    /// The main-track segment under the playhead, when it plays an HTML motion.
     func insertedMotionSegmentID() -> UUID? {
         guard case let .edited(segments) = editorStore.project.timeline.sourceSequence else { return nil }
         let time = playbackController.outputTime
@@ -819,8 +743,6 @@ struct CanvasPreview: View {
         .onTapGesture { point in
             if selectPlayingKeyboardHint(at: point, layout: layout, canvasSize: canvasSize) { return }
             onCanvasFocused()
-            // EDT-073: inside a main-track HTML motion the picture is that
-            // clip, not the recording.
             editorStore.selection = (insertedMotionSegmentID() ?? insertedImageSegmentID)
                 .map { .primarySegment($0) } ?? selection
         }
@@ -836,9 +758,7 @@ struct CanvasPreview: View {
         }
     }
 
-
     private func clearCameraDragPreviewIfIdle() {
-        // 合成帧已带着摄像头内容落地，覆盖图可以退出了。
         guard cameraDragOrigin == nil else { return }
         guard cameraSizeOrigin == nil else { return }
         cameraDragPreviewImage = nil
@@ -868,7 +788,6 @@ struct CanvasPreview: View {
         canvasSize: CGSize,
         activeTick: EditorPlaybackRenderTick?
     ) -> CanvasRenderedFrame? {
-        // Crop mode owns a separate, deliberately flat source-only renderer.
         guard !isCropping else { return nil }
         let playbackTracks = playbackTrackCache.tracks(for: project, outputDuration: mediaSession.outputDuration)
         let playbackTime = interactionPreviewTime()
@@ -882,10 +801,6 @@ struct CanvasPreview: View {
         return CanvasRenderedFrame(playbackTime: playbackTime, layout: layout)
     }
 
-    /// Returns an override preview time only when the current playhead has not
-    /// reached the clip's settled hold window. Keeping the exact playhead time
-    /// while settled avoids jumping across a later segment cut (e.g. changing
-    /// another segment's camera shape) when dragging sliders or handles.
     nonisolated static func settledInteractionPreviewTime(
         playhead: TimeInterval,
         startTime: TimeInterval,
@@ -948,7 +863,6 @@ struct CanvasPreview: View {
                 settledStart: settledStart,
                 endTime: clip.timing.endTime
             )
-        // Overlays are manipulated on the frame the user is already viewing.
         case .mosaic, .sticker:
             return nil
         default:
@@ -971,10 +885,6 @@ struct CanvasPreview: View {
 
 }
 
-
-/// The plate shown where the live canvas is paused or not yet drawn. When a
-/// paused frame exists it stays as a soft, frosted memory of the picture so
-/// the monitor never turns into an empty slab; a small note says why.
 struct EditorCanvasRestingCover: View {
     var image: NSImage? = nil
     var showsNote = true
@@ -983,8 +893,6 @@ struct EditorCanvasRestingCover: View {
         ZStack {
             EditorTheme.stage
             if let image, let frosted = Self.frosted(image) {
-                // A 40 px copy enlarged with smooth interpolation reads as
-                // frosted glass without running a blur filter every frame.
                 Color.clear
                     .overlay { Image(nsImage: frosted).resizable().interpolation(.high).scaledToFill() }
                     .overlay { EditorTheme.stage.opacity(0.5) }
@@ -1029,10 +937,6 @@ struct EditorCanvasRestingCover: View {
     }
 }
 
-
-/// Selection-frame handles: short white L-brackets hugging each corner and
-/// small white bars at the edge midpoints, each with a thin accent rim so
-/// they read on light and dark footage alike.
 struct CropHandleGlyph: View {
     let handle: CropHandle
     let selection: CGSize

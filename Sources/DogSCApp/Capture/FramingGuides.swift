@@ -1,7 +1,5 @@
 import CoreGraphics
 
-/// Shared geometry for hover, lock and free selection. Always emit four
-/// subpaths of identical topology so Core Animation can interpolate them.
 enum FramingGuides {
     static func brackets(in box: CGRect, length: CGFloat, radius: CGFloat, closed: Bool = false) -> CGPath {
         let path = CGMutablePath()

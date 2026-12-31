@@ -3,8 +3,6 @@ import Darwin
 import Foundation
 import RecorderCore
 
-/// Process-owned scratch files. Normal exit removes them; the next process
-/// also reclaims workspaces left by a crash without touching a running app.
 private enum AudioSourceProcessDirectory {
     static func make() -> URL {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("dogsc-audio-sources", isDirectory: true)
@@ -26,7 +24,6 @@ enum AudioWorkspace {
     static let root = AudioSourceProcessDirectory.make()
 }
 
-/// A source identity never includes cuts, faders, timeline placement or duration.
 struct AudioSourceKey: Codable, Hashable, Sendable {
     let file: EditorMediaFileVersion
     let trackID: CMPersistentTrackID
@@ -39,9 +36,6 @@ struct AudioSourceKey: Codable, Hashable, Sendable {
     }
 }
 
-/// Caches source PCM shared by every edit and export. Cancellation
-/// retires a job only when its last consumer leaves; an export can safely join
-/// source preparation. Eviction releases only the cache lease, never a playing file.
 actor AudioSourceCache {
     static let shared = AudioSourceCache(persistentDirectory: AudioSourceDiskCache.applicationDirectory)
     private struct Job {
@@ -176,8 +170,6 @@ actor AudioSourceCache {
             (try? FileManager.default.attributesOfItem(atPath: $0.url.path)[.size] as? NSNumber)?.int64Value
         } ?? 0
         entries.append(Entry(key: request, audio: result, bytes: bytes))
-        // Keep one oversized source reusable instead of duplicating
-        // a file still leased by an active editor or export.
         while entries.count > capacity || (entries.count > 1 && entries.reduce(Int64(0), { $0 + $1.bytes }) > byteLimit) {
             entries.removeFirst()
         }

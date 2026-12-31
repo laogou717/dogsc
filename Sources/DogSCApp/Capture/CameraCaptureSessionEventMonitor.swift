@@ -7,9 +7,6 @@ enum CameraCaptureSessionEvent: @unchecked Sendable {
     case interruptionEnded
 }
 
-/// Converts AVCaptureSession's notification-only failure channel into one
-/// recorder-owned event stream. Without this bridge a camera can stop while
-/// the screen writer keeps running, producing tracks that silently diverge.
 final class CameraCaptureSessionEventMonitor {
     private var observers: [NSObjectProtocol] = []
 

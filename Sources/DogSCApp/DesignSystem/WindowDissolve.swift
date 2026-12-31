@@ -1,8 +1,6 @@
 import AppKit
 import QuartzCore
 
-/// WindowServer owns the backing, corners and shadow together. Never resize
-/// the editing view, animate an imitation of it, or switch shadows mid-flight.
 @MainActor
 final class WindowDissolve: NSObject {
     enum Direction {
@@ -24,9 +22,6 @@ final class WindowDissolve: NSObject {
     private var direction = Direction.enter
     private var link: CADisplayLink?
     private var fallback: DispatchWorkItem?
-    /// A cold project can delay a display callback after it was queued.
-    /// A timestamp from before layout would spend most of the animation on
-    /// the invisible first frame. Advance only for time actually on screen.
     struct Progress {
         private var last: CFTimeInterval?
         private var elapsed: CFTimeInterval = 0
@@ -34,7 +29,6 @@ final class WindowDissolve: NSObject {
         mutating func step(now: CFTimeInterval, interval: CFTimeInterval) -> CFTimeInterval {
             let first = min(1.0 / 60, max(1.0 / 240, interval))
             let delta = last.map { max(0, now - $0) } ?? first
-            // A long frame can slow the fade slightly, never skip its middle.
             elapsed += min(1.0 / 40, delta)
             last = now
             return elapsed
@@ -67,8 +61,6 @@ final class WindowDissolve: NSObject {
         from = window.alphaValue
         guard animate, window.isVisible, let display = window.screen,
               incoming ? from < 1 : from > 0 else { complete(); return }
-        // Start on the first real refresh after layout. Loading a large
-        // project before that refresh cannot consume half of the transition.
         let clock = display.displayLink(target: self, selector: #selector(frame(_:)))
         link = clock
         clock.add(to: .main, forMode: .common)

@@ -4,13 +4,8 @@ import QuartzCore
 import RecorderCore
 import SwiftUI
 
-/// Pure geometry/style policy for the native recorder panel. Keeping the
-/// canonical sizes outside AppKit keeps phase transitions deterministic and
-/// prevents title-bar chrome from appearing between phases.
 enum RecorderPanelPolicy {
     static let styleMask: NSWindow.StyleMask = [.borderless]
-    /// Bootstrap sizes only. The localized content reports its intrinsic size;
-    /// shadow drawing is owned by AppKit and needs no transparent canvas.
     static let setupSize = NSSize(width: 358, height: 56)
     static let progressSize = NSSize(width: 224, height: 48)
     static let savedFrameKey = "recorder.panel.last-frame"
@@ -35,17 +30,12 @@ enum RecorderPanelPolicy {
         return NSSize(width: ceil(size.width), height: ceil(size.height))
     }
 
-    /// Resize around the current visual center and clamp the result into the
-    /// selected screen. This avoids the old left-edge anchored collapse and
-    /// preserves the destination screen after a cross-display drag.
     static func frame(
         centeredOn currentFrame: NSRect,
         contentSize: NSSize,
         visibleFrame: NSRect?
     ) -> NSRect {
         var frame = NSRect(
-            // Preserve a point on the same pixel grid. Otherwise every
-            // even → odd → even width pair moves the bar one point.
             x: currentFrame.minX + floor(currentFrame.width / 2) - floor(contentSize.width / 2),
             y: currentFrame.minY + floor(currentFrame.height / 2) - floor(contentSize.height / 2),
             width: contentSize.width,
@@ -127,8 +117,6 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
               !model.showsRequiredPermissionGate, !AppDialogPresenter.isPresenting,
               panel.isVisible, !panel.ignoresMouseEvents, panel.attachedSheet == nil,
               NSApp.modalWindow == nil else { return }
-        // A scroll over the source picker doesn't produce a mouse-down.
-        // Key focus alone doesn't tell us who owns the system menu.
         if !NSRunningApplication.current.ownsMenuBar { activateApplication() }
         if !panel.isKeyWindow { panel.makeKey() }
     }
@@ -167,8 +155,6 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         let old = measuredSize
         measuredSize = size
         guard hasPositionedPanel else { return }
-        // Use the previous destination for positioning, the visible frame
-        // for motion. Rapid reversals must not accumulate a horizontal drift.
         var frame = motion.target ?? panel.frame
         if let old {
             frame.origin.x += RecorderIslandLayout.clockOffset(size) - RecorderIslandLayout.clockOffset(old)
@@ -183,16 +169,10 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         if phaseChanged {
             contentPresentationRevision &+= 1
         }
-        // Saving a corner result should return the recorder quietly while
-        // the user's other application keeps its typing focus.
         let returnsFromCompletion = currentPhase == .recordingComplete && phase == .setup
         let shouldActivateSetup = (phaseChanged || !panel.isVisible) && !returnsFromCompletion
         if phaseChanged { RecorderPopoverPresenter.shared.dismiss() }
         currentPhase = phase
-        // SwiftUI may rebuild its scene-contributed menu when the editor
-        // window closes. Reinstall our AppKit-owned File/Edit commands after
-        // the phase transition settles, otherwise returning to the recorder
-        // can lose the entire File menu and ⌘O stops working.
         DispatchQueue.main.async {
             (NSApplication.shared.delegate as? DogSCApplicationDelegate)?
                 .refreshMainMenuBindings()
@@ -210,8 +190,6 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             phase: phase,
             selectionActive: selectionIsActive
         ))
-        // CaptureSurfaceFilter excludes this process's helper windows. Keep
-        // the panel readable by other recorders throughout every phase.
         panel.sharingType = .readOnly
         if !hasPositionedPanel {
             panel.setContentSize(contentSize)
@@ -319,9 +297,6 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         panel.close()
     }
 
-    // AppKit assigns the nonactivating behavior when a panel is created.
-    // Give idle setup native first-click activation, and keep one passive
-    // window from device selection through countdown, capture and finishing.
     private func useActivatingPanel(_ activates: Bool) {
         guard panel.activatesOnClick != activates else { return }
         motion.settle()
@@ -352,19 +327,13 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         panel.appearance = nil
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        // Native shadow extends outside the compact content frame.
         panel.hasShadow = true
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor
         panel.animationBehavior = .none
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        // Keep the context current after a real move changes ColorSync profile.
-        // No display-link, frame correction or drag-session patch participates.
         panel.displaysWhenScreenProfileChanges = true
-        // macOS 15+ uses exactly one official SwiftUI WindowDragGesture. Older
-        // systems retain AppKit's background movement as the compatibility
-        // path; the two owners are never active together.
         if #available(macOS 15.0, *) {
             panel.isMovableByWindowBackground = false
         } else {
@@ -376,9 +345,6 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             phase: currentPhase,
             selectionActive: selectionIsActive
         ))
-        // A recorder HUD must keep one stable overlay identity while moving
-        // between displays with separate Spaces. This mirrors the camera HUD:
-        // the behavior is fixed at construction and never toggled while held.
         panel.collectionBehavior = [
             .canJoinAllSpaces,
             .fullScreenAuxiliary,
@@ -388,8 +354,6 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
     }
 
     func windowWillMove(_ notification: Notification) {
-        // A native window drag may begin before the content gets a press.
-        // Programmatic size changes and the passive transport never activate.
         if NSEvent.pressedMouseButtons & 1 != 0 { focusSetupForInteraction() }
         motion.settle()
     }
@@ -438,14 +402,11 @@ final class RecorderPanel: NSPanel {
     var onTransportKey: ((UInt16) -> Bool)?
     weak var editorShortcut: RecorderEditorShortcut.Anchor?
 
-    // Preserve the original press for the control or WindowDragGesture.
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown, event.window === self { onUserInteraction?() }
         super.sendEvent(event)
     }
 
-    /// Only unhandled keys from this window are transport commands. Never
-    /// observe a bare Return or Space in the app the user is recording.
     override func keyDown(with event: NSEvent) {
         guard event.window === self, isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil,
               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,

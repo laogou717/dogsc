@@ -8,10 +8,6 @@ let recorderMainWindowIdentifier = NSUserInterfaceItemIdentifier(
     "cn.laogou.dogsc.main-window"
 )
 
-/// FOC-001: an inactive SwiftUI hosting view normally consumes the activation
-/// click before its timeline/control receives it. The editor explicitly
-/// accepts that first mouse so the same click both restores key status and
-/// performs the intended edit after a notification or another app took focus.
 private final class EditorFirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
@@ -20,10 +16,10 @@ private final class EditorFirstMouseHostingView<Content: View>: NSHostingView<Co
 enum DogSCApplication {
     @MainActor
     static func main() {
-        // Resolve the saved language before constructing any presentation.
+        if HeadlessSessionHost.shouldHandle(CommandLine.arguments) {
+            HeadlessSessionHost.run(arguments: CommandLine.arguments)
+        }
         _ = AppLanguageSettings.shared
-        // SceneBuilder cannot conditionally apply newer scene modifiers.
-        // Choose the host before creating the one application delegate.
         if #available(macOS 15.0, *) {
             DogSCModernApp.main()
         } else {
@@ -46,8 +42,6 @@ private struct DogSCModernApp: App {
 
     var body: some Scene {
         DogSCSettingsScene()
-            // AppKit owns launch and Dock reopening. Settings is never a
-            // default or restored main window, even with old saved state.
             .defaultLaunchBehavior(.suppressed)
             .restorationBehavior(.disabled)
     }
@@ -58,13 +52,8 @@ private struct DogSCSettingsScene: Scene {
     @AppStorage(RecordingSourceCanvasBadge.visibilityKey) private var showsRecordingName = false
 
     var body: some Scene {
-        // The normal app owns no SwiftUI-created main window. A dedicated
-        // RecorderPanelController presents the compact recorder surface, while
-        // EditorWindowController continues to own the full editor window.
         Settings { AppSettingsView() }
         .commands {
-            // There is no Help Book. Do not recreate a dead Help command
-            // when SwiftUI rebuilds the menu for a nonactivating panel.
             CommandGroup(replacing: .help) {}
             CommandGroup(replacing: .appSettings) {
                 Button(appLocalized("设置…")) {
@@ -72,8 +61,6 @@ private struct DogSCSettingsScene: Scene {
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
-            // Declare this with the scene so SwiftUI retains it when rebuilding
-            // the application menu for a different AppKit key window.
             CommandGroup(after: .appSettings) {
                 Button(appLocalized("首次使用引导…")) {
                     WindowCoordinator.showFirstLaunchGuide()
@@ -107,15 +94,12 @@ private struct DogSCSettingsScene: Scene {
 
 }
 
-/// The menu and settings entry share the same recording-phase gate.
 @MainActor
 final class FirstLaunchGuideAccess: ObservableObject {
     static let shared = FirstLaunchGuideAccess()
     @Published var isAvailable = false
 }
 
-/// AppKit drives the window bounds. The leading controls fit those bounds
-/// and the native shadow follows one continuous, opaque silhouette.
 struct RecorderMainWindowRoot: View {
     @ObservedObject var model: AppModel
     let phase: AppPhase
@@ -145,8 +129,6 @@ struct RecorderMainWindowRoot: View {
                     accessibilityIdentifier: RecorderAccessibilityID.phaseFinishing, finishing: true
                 )
             case .editor, .recordingComplete:
-                // The panel is already ordered out for this phase; a compact
-                // root remains only to keep the generic host type stable.
                 RecorderPhaseProgressView(
                     title: appLocalized("正在打开编辑器…"),
                     accessibilityIdentifier: "recorder.phase.editor-transition"
@@ -199,8 +181,6 @@ struct RecorderPhaseProgressView: View {
     }
 }
 
-/// Holds one immutable editor generation. Opening another project recreates
-/// the editor window and therefore constructs a fresh context atomically.
 private struct EditorSessionHost: View {
     let model: AppModel
     @StateObject private var contextProvider: EditorSessionContextProvider
@@ -222,8 +202,6 @@ private struct EditorSessionHost: View {
         }
         .id(contextProvider.context.id)
         .appControlFocusAppearance()
-        // NSWindow owns appearance so native and SwiftUI chrome change in
-        // the same transition, before either tree redraws in the new theme.
     }
 }
 
@@ -240,8 +218,6 @@ enum WindowCoordinator {
         guard let window, editorWindowController.owns(window), !AppDialogPresenter.isPresenting,
               let editor = activeEditorModel, let recorder = model else { return }
         if editor === recorder {
-            // Split only on the first request. The existing editor window,
-            // document, undo stack, playhead and media graph stay in place.
             guard recordingProjectEditor.adopt(editor) else { return }
             let next = AppModel(playheadHistory: editor.playheadHistory, recordingSetup: editor.configuration)
             next.refreshCaptureReadiness()
@@ -289,7 +265,6 @@ enum WindowCoordinator {
               model.phase == .setup, !model.cameraStudioIsPresented,
               let permissionWindowController else { return }
         RecorderPopoverPresenter.shared.dismiss()
-        // Reduced motion and native full screen skip the normal dissolve.
         if editor != nil { editorWindowController.closeForPhaseChange() }
         RecorderMemoController.shared.suspend()
         recorderPanelController?.hide()
@@ -303,7 +278,6 @@ enum WindowCoordinator {
 
     static func showFirstLaunchGuide() { presentReview(.guide) }
 
-    /// Preview the same film and welcome window without restarting the lessons.
     static func replayOpening() { presentReview(.opening) }
 
     private static func presentReview(_ destination: RequiredPermissionWindowController.Visit) {
@@ -341,10 +315,6 @@ enum WindowCoordinator {
     private static var model: AppModel?
     static var recorderModel: AppModel? { model }
     private static var recordingMarkerHotKey: RecordingMarkerHotKey?
-    /// A project opened by Finder or the Dock recent-items menu should appear
-    /// on the system main display. AppKit's global frame autosave otherwise
-    /// restores the last editor display for every project, which makes a cold
-    /// right-click open look permanently pinned to a secondary monitor.
     private static var pendingExternalProjectVisibleFrame: NSRect?
 
     static func install(model: AppModel) {
@@ -377,11 +347,6 @@ enum WindowCoordinator {
                 .map { _ in () }.eraseToAnyPublisher(),
         ]
         presentationObservation = Publishers.MergeMany(presentationTriggers)
-            // `@Published` emits from willSet. Reading the model directly in
-            // that synchronous callback leaves every window one state behind:
-            // the permission button waits for the next poll and a cold-opened
-            // project remains on the finishing surface. Deliver on the next
-            // main-queue turn so all related properties hold their new values.
             .receive(on: DispatchQueue.main)
             .sink { [weak model] in
                 guard let model, self.model === model else { return }
@@ -409,8 +374,6 @@ enum WindowCoordinator {
         }
         if phase != .editor { permissionWindowController.setOpeningProject(false) }
         if phase == .finishing, editorWindowController.isDeparting { return }
-        // Readiness changes during a manual review must not bring the existing
-        // floating recorder/editor back above the unfinished permission page.
         if permissionWindowController.isManualGuideActive,
            phase == .setup || phase == .editor { return }
         if phase != .setup {
@@ -427,24 +390,16 @@ enum WindowCoordinator {
             controller.close()
         }
         if let editor = recordingProjectEditor.presentedModel {
-            // Recorder notifications must not steal focus from a recording
-            // or force a still-valid editor to recreate its playback graph.
             if !editorWindowController.isShowing(model: editor) {
                 showEditor(model: editor)
             }
         } else if phase == .editor {
-            // Permission/readiness refreshes also arrive after app activation.
-            // Updating an already-present editor must not reorder it above an
-            // explicitly requested Settings window. Dock/Finder requests keep
-            // their separate bringToFront / preferred-display paths.
             if !editorWindowController.isShowing(model: model) || pendingExternalProjectVisibleFrame != nil {
                 showEditor(model: model)
             }
         } else if !editorWindowController.isDeparting {
             editorWindowController.closeForPhaseChange()
         }
-        // Readiness, permission polls and app activation can all re-enter
-        // apply. A deliberate hide lasts until an explicit show or editor close.
         if phase == .setup && ProjectLibraryWindow.shared.visible {
             RecorderMemoController.shared.suspend()
             recorderPanelController.hide()
@@ -534,14 +489,10 @@ enum WindowCoordinator {
                                hidden: hidesRecorderBesideEditor)
     }
 
-    /// Start the visual exit only after all user decisions. Saving runs
-    /// concurrently; a failed save returns to the same editable session.
     static func leaveEditor(for model: AppModel) -> WindowDissolve? {
         editorWindowController.beginDeparture(for: model)
     }
 
-    /// All URL entrances share this routing, including Dock, Finder and the
-    /// editor's own picker. A live take is never replaced by an editing file.
     static func routeProjectOpen(at url: URL, from requester: AppModel) -> Bool {
         if requester.hasOpenProject(at: url) {
             if requester === activeEditorModel { editorWindowController.bringToFront() }
@@ -552,9 +503,6 @@ enum WindowCoordinator {
         let recorderOwnsPendingTake = recorder.phase == .preparing || recorder.phase == .recording
             || recorder.phase == .recordingComplete
             || (recorder.phase == .finishing && recorder.recordingRuns.active != nil)
-        // This guard also covers the independent editor's own picker. A
-        // shared URL must never activate a second persistence epoch for a take
-        // whose writer or completion decision is still owned by the recorder.
         if recorderOwnsPendingTake, let currentURL = recorder.currentSession?.packageURL,
            currentURL.standardizedFileURL.resolvingSymlinksInPath().path
             == packageURL.standardizedFileURL.resolvingSymlinksInPath().path {
@@ -569,8 +517,6 @@ enum WindowCoordinator {
             permissionWindowController?.dismissForProject()
             apply(phase: recorder.phase, model: recorder)
         }
-        // Going back to the project that is already open must preserve its
-        // playhead, undo history and any export in flight.
         if recordingProjectEditor.presentedModel?.hasOpenProject(at: packageURL) == true {
             editorWindowController.bringToFront()
             return true
@@ -598,8 +544,6 @@ enum WindowCoordinator {
 
     static func endCaptureSourceSelection(restoringRecorder: Bool = true) {
         updateRecorderControl()
-        // Selection cleanup also runs during permission onboarding. Never
-        // restore the recorder or memo before the permission page hands off.
         let shouldRestoreRecorder = restoringRecorder && !hidesRecorderBesideEditor
             && model?.phase == .setup && model?.cameraStudioIsPresented != true
             && model?.showsRequiredPermissionGate == false
@@ -696,8 +640,6 @@ enum WindowCoordinator {
         permissionWindowController?.refreshDragAssistantState()
     }
 
-    /// Menu-bar "打开项目…" entry. A recorder/editor has one authoritative
-    /// current project; replacing it first crosses AppModel's save barrier.
     static func openProjectFromMenu() {
         if ProjectLibraryWindow.shared.visible { ProjectLibraryWindow.shared.pick(); return }
         NSApplication.shared.activate(ignoringOtherApps: true)
@@ -750,10 +692,6 @@ enum WindowCoordinator {
     }
 }
 
-/// Owns one editor session at a time. Closing its traffic-light button asks the
-/// model to close the project; the model's phase transition then tears down this
-/// window and restores the previous surface. Returning `false` from the delegate is
-/// important because the close request may be cancelled by the save alert.
 @MainActor
 private final class EditorWindowController: NSObject, NSWindowDelegate {
     private let opacity = WindowDissolve()
@@ -765,8 +703,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         else { return nil }
         FirstUseTourController.controller(for: .editor).suspend()
         removeFirstMouseActivationMonitor()
-        // The save barrier has begun. Neither a pointer nor a key event can
-        // edit the retiring document while its last live frame dissolves.
         window.ignoresMouseEvents = true
         window.identifier = .init("dogsc.editor.retiring")
         window.resignKey()
@@ -778,20 +714,12 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
 
     private weak var model: AppModel?
     private var windowController: NSWindowController?
-    /// Keep the type-erased hosting view so phase teardown can replace its
-    /// root before AppKit detaches the window. Removing the content
-    /// view on its own does not synchronously dismantle a
-    /// SwiftUI graph; its local event monitors can otherwise keep the entire
-    /// editor generation (players and Core Image surfaces included) alive in
-    /// the recorder phase.
     private var hostingView: EditorFirstMouseHostingView<AnyView>?
     private var firstMouseActivationMonitor: Any?
     private var framePersistTask: Task<Void, Never>?
     private var isClosingForPhaseChange = false
     private var isRequestingProjectClose = false
 
-    /// Finder/Dock project opens target the active screen under the cursor.
-    /// Preserve the user's filled state across displays of different sizes.
     func moveVisibleWindow(to visibleFrame: NSRect) -> Bool {
         guard let window = windowController?.window else { return false }
         let currentlyFilled = window.screen.map {
@@ -831,8 +759,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         let hostingView = EditorFirstMouseHostingView(
             rootView: AnyView(EditorSessionHost(model: model))
         )
-        // The window owns its frame and minimum size. Content fitting must
-        // not replace the display-sized initial frame during attachment.
         hostingView.sizingOptions = []
         self.hostingView = hostingView
         let targetVisibleFrame = preferredVisibleFrame
@@ -875,8 +801,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         window.delegate = self
         let firstVisit = FirstUseTourController.controller(for: .editor).isPending
         if AppPreferences.editorWindowPrefersFilled || firstVisit {
-            // Fill the target display's work area cleanly, even if the last
-            // session ran on a smaller or larger monitor.
             window.setFrame(targetVisibleFrame, display: false)
         } else {
             let restoredFrame = window.setFrameUsingName(
@@ -894,9 +818,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
                 )
             }
         }
-        // Restore the frame before mounting the editor. Attaching to a
-        // second, provisional size builds a throwaway timeline and document
-        // layout, and can expose collapsed sidebars to the first lesson.
         hostingView.frame = NSRect(origin: .zero, size: window.contentView?.bounds.size ?? window.frame.size)
         hostingView.autoresizingMask = [.width, .height]
         window.contentView = hostingView
@@ -910,8 +831,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
             FirstUseTourController.controller(for: .editor).resume()
         }
         CaptureEditorWindows.shared.register(window)
-        // 不把键盘焦点交给第一个可聚焦控件（导出按钮等），避免无边框
-        // 窗口出现"键盘控制"焦点环；与录制条面板同一先例。
         window.makeFirstResponder(nil)
         if restoresSpace {
             DispatchQueue.main.async { [weak window] in
@@ -927,10 +846,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         guard let controller = windowController else { return }
         removeFirstMouseActivationMonitor()
         isClosingForPhaseChange = true
-        // Force SwiftUI's disappearance hooks while the host still has a live
-        // window. They own the editor's keyboard/mouse monitors and explicit
-        // player/preview invalidation; relying on AppKit's later controller
-        // release left those hooks deferred indefinitely.
         hostingView?.rootView = AnyView(EmptyView())
         hostingView?.layoutSubtreeIfNeeded()
         if let window = controller.window {
@@ -962,11 +877,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
-    /// SwiftUI controls normally consume the first click only to reactivate an
-    /// inactive AppKit window. A notification can therefore leave the timeline
-    /// looking active while its first click does nothing. Make this editor key
-    /// in the local-event preflight and return the same event so the intended
-    /// timeline button/drag also executes on that click.
     private func installFirstMouseActivationMonitor(for editorWindow: NSWindow) {
         removeFirstMouseActivationMonitor()
         firstMouseActivationMonitor = NSEvent.addLocalMonitorForEvents(
@@ -980,11 +890,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
                 editorWindow.makeKey()
             }
 
-            // `.fullSizeContentView` leaves a thin native title-bar band above
-            // the custom SwiftUI toolbar on some MacBook layouts. The toolbar's
-            // backmost interaction view cannot cover that separate AppKit
-            // region, so handle its blank area at the owning window boundary.
-            // Standard traffic-light buttons are explicitly excluded.
             if event.type == .leftMouseDown,
                event.clickCount == 2,
                self?.isBlankNativeTitlebarHit(
@@ -1002,11 +907,7 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         _ location: NSPoint,
         in window: NSWindow
     ) -> Bool {
-        // contentLayoutRect excludes AppKit's native title-bar safe area even
-        // when the content view itself extends beneath that area.
         guard location.y >= window.contentLayoutRect.maxY else { return false }
-        // A hosting-view hit belongs to a SwiftUI control (e.g. settings).
-        // Empty chrome already receives mouseDown in EditorWindowChromeView.
         if let content = window.contentView, let parent = content.superview,
            let hit = parent.hitTest(parent.convert(location, from: nil)),
            hit === content || hit.isDescendant(of: content) { return false }
@@ -1030,9 +931,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         guard sender === windowController?.window, !isRequestingProjectClose, !isClosingForPhaseChange else { return }
         persistWindowFrameState(sender)
         isRequestingProjectClose = true
-        // Run after AppKit finishes the current close dispatch. A successful
-        // request changes the phase and closes this window through the method
-        // above; cancelling the alert leaves the editor exactly as it was.
         Task { @MainActor [weak self, weak sender] in
             guard let self, let sender, sender === self.windowController?.window else { return }
             self.model?.requestCloseProject()
@@ -1073,7 +971,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
         guard let window = notification.object as? NSWindow,
               !window.inLiveResize,
               EditorWindowZoomState.activeTargetFrame(for: window) == nil else { return }
-        // Debounce UserDefaults frame writes while dragging the window across displays.
         framePersistTask?.cancel()
         framePersistTask = Task { @MainActor [weak self, weak window] in
             try? await Task.sleep(for: .milliseconds(250))
@@ -1102,8 +999,6 @@ private final class EditorWindowController: NSObject, NSWindowDelegate {
     }
 
     private func editorMinimumSize() -> NSSize {
-        // Match SwiftUI's content minimum on every display. A window created
-        // on a large monitor must still fit when moved to a small one.
         EditorWorkspaceLayout.minimumWindowSize
     }
 

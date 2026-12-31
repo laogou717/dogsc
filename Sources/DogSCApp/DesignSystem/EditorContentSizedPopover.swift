@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// A measured editor surface. Its hosting view always fills the window;
-/// only the unbounded scroll content reports an ideal height. This prevents
-/// the old window height from becoming the next content layout proposal.
 struct EditorContentSizedPopoverAnchor<Content: View>: NSViewRepresentable {
     @Binding var isPresented: Bool
     let width: CGFloat
@@ -105,8 +102,6 @@ struct EditorContentSizedPopoverAnchor<Content: View>: NSViewRepresentable {
             host.rootView = AnyView(EditorMeasuredPopoverViewport(
                 content: configuration.content, width: configuration.width, placement: chrome
             ) { [weak self, weak panel] height in
-                // Geometry callbacks run during SwiftUI layout. Resize on the
-                // next main turn and ignore callbacks from a dismissed host.
                 DispatchQueue.main.async {
                     guard let self, let panel, self.panel === panel,
                           height.isFinite, height > 0,
@@ -154,8 +149,6 @@ struct EditorContentSizedPopoverAnchor<Content: View>: NSViewRepresentable {
                         clickedTrigger = false
                     }
                     self.dismiss()
-                    // A click on the trigger closes it once, without its
-                    // subsequent button action immediately opening it again.
                     if clickedTrigger { return nil }
                 }
                 return event
@@ -244,8 +237,6 @@ private struct EditorMeasuredPopoverViewport<Content: View>: View {
     }
 }
 
-/// Body and pointer share one fill, including while the hosting window grows
-/// or shrinks. There is no exposed system-material strip above/below content.
 private struct EditorPopoverOutline: Shape {
     static let arrowHeight: CGFloat = 10
     let arrowX: CGFloat

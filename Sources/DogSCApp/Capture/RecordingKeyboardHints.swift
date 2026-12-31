@@ -2,8 +2,6 @@ import AppKit
 import Carbon
 import RecorderCore
 
-/// Reduce the event to an anonymous stroke or an existing shortcut hint
-/// immediately. Never request characters, layouts, field values or selection.
 enum KeyboardBeat {
     static func inRecording(_ timestamp: Double, since start: Double?, secure: Bool) -> Bool {
         guard let start, !secure, timestamp.isFinite else { return false }
@@ -50,15 +48,11 @@ enum KeyboardBeat {
             if subrole == kAXSecureTextFieldSubrole || role == kAXSecureTextFieldSubrole { return .secure }
             guard let role else { return .unavailable }
             guard enabled != false, editable != false else { return .other }
-            // Chromium also reports AXEditableAncestor for readonly inputs.
-            // For text fields the control's own writability takes precedence.
             if textRoles.contains(role) { return editable == true || writableText ? .editable : .other }
             let customEditor = role == kAXGroupRole || role == "AXWebArea"
             return webEditor || (customEditor && editable == true) ? .editable : .other
         }
 
-        /// Chromium initializes its accessibility tree on demand. Reading
-        /// the application role is sufficient, without changing any setting.
         static func prepare(in pid: pid_t) {
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.045)
@@ -66,8 +60,6 @@ enum KeyboardBeat {
             AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role)
         }
 
-        /// Query only the focused control's metadata, off the recording UI
-        /// thread. A missing or read-only editor isn't evidence of typing.
         static func current(in pid: pid_t, includeWindow: Bool) -> (control: Self, window: CGRect?) {
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.045)
@@ -80,9 +72,6 @@ enum KeyboardBeat {
             return (control, windowBounds(of: element, application: app))
         }
 
-        // AX and the Window Server both report these bounds in screen points
-        // from the top left. A floating panel can precede the actual editor
-        // in stacking order, even when they belong to the same process.
         private static func windowBounds(of control: AXUIElement, application: AXUIElement) -> CGRect? {
             var window: CFTypeRef?
             if AXUIElementCopyAttributeValue(control, kAXWindowAttribute as CFString, &window) != .success {
@@ -123,8 +112,6 @@ enum KeyboardBeat {
             var webEditor = false
             if allowAncestor, hasAncestor, !textRoles.contains(role),
                !CFEqual(element, items[5]) {
-                // A nested web view can focus a child of the actual editor.
-                // Check one explicit editing ancestor only, never its value.
                 let ancestor = inspect(items[5] as! AXUIElement, allowAncestor: false)
                 if ancestor == .secure || ancestor == .unavailable { return ancestor }
                 webEditor = ancestor == .editable
@@ -145,10 +132,6 @@ struct KeyboardFocusWindow: Sendable, Equatable {
     let bounds: CGRect
     var layer: Int = 0
 
-    /// Only consider visible windows of the frontmost process. Use an
-    /// event's window number when available (global events often have 0).
-    /// Never select a different same-size window merely because it is being
-    /// recorded. If AX has no geometry, retain the strict front-window rule.
     static func resolve(_ windows: [Self], eventID: CGWindowID?, focusedBounds: CGRect?) -> CGWindowID? {
         let target = eventID.flatMap { id in windows.first { $0.id == id } }
         guard let focusedBounds else { return target?.id ?? windows.first(where: { $0.layer == 0 })?.id }
@@ -180,8 +163,6 @@ final class RecordingKeyboardHints {
         self.signal = signal
     }
 
-    // Only installed during a user-enabled recording. AppKit delivers this
-    // callback on the main thread and excludes our own windows.
     private static func observe(_ handler: @escaping @MainActor (NSEvent) -> Void) -> (() -> Void)? {
         guard let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .leftMouseDown], handler: { event in
             MainActor.assumeIsolated { handler(event) }
@@ -228,8 +209,6 @@ final class RecordingKeyboardHints {
     }
 
     private func receive(_ event: NSEvent) {
-        // A click can focus a new browser before the first stroke arrives.
-        // It may warm up accessibility but can never create an input marker.
         if event.type == .leftMouseDown { prepareFocus(); return }
         let instant = event.timestamp
         guard event.type == .keyDown, let activeSince,
@@ -243,8 +222,6 @@ final class RecordingKeyboardHints {
 
     private func confirm(_ beat: KeyboardActivity, at instant: Double, pid: pid_t, since start: Double,
                          eventID: CGWindowID?, retryWindow: CGWindowID? = nil) {
-        // Only an anonymous candidate crosses the queue boundary. Keep the
-        // physical press time even if accessibility responds a frame later.
         focusQueue.async { [weak self, windowID, captureFrame] in
             guard !IsSecureEventInputEnabled() else { return }
             let windows = Self.visibleWindows(of: pid, windowID: windowID, in: captureFrame)
@@ -256,8 +233,6 @@ final class RecordingKeyboardHints {
                   retryWindow == nil || retryWindow == front else { return }
             if focus == .unavailable, retryWindow == nil { KeyboardBeat.Focus.prepare(in: pid) }
             Task { @MainActor [weak self] in
-                // Only a temporarily missing focus can be retried. Never
-                // promote a known read-only field, button or secure input.
                 if focus == .unavailable, retryWindow == nil {
                     try? await Task.sleep(for: .milliseconds(80))
                 }
@@ -303,8 +278,6 @@ final class RecordingKeyboardHints {
     nonisolated static func includesFocus(windowID: CGWindowID?, in frame: CGRect, frontID: CGWindowID?,
                               bounds: CGRect?, mainDisplayHeight: CGFloat) -> Bool {
         if let windowID { return frontID == windowID }
-        // If the focused app has no visible window, a pointer left in the
-        // recording is not enough to attribute input from another display.
         guard let bounds else { return false }
         let visible = CGRect(x: bounds.minX, y: mainDisplayHeight - bounds.maxY,
                              width: bounds.width, height: bounds.height)
@@ -312,8 +285,6 @@ final class RecordingKeyboardHints {
     }
 }
 
-/// Transient feedback for the recorder. No key, timestamp or text is
-/// published through the model, and the indicator never enters the movie.
 @MainActor @Observable
 final class RecordingKeyboardSignal {
     enum Issue { case accessibility, monitor, focus }

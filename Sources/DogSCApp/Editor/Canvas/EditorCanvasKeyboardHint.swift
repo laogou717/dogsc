@@ -2,8 +2,6 @@ import CoreImage
 import RecorderCore
 import SwiftUI
 
-/// The compositor has already measured the localized label, animated its
-/// entrance and moved it clear of captions. Pick that same capsule in points.
 struct CanvasKeyboardHintTarget {
     let rect: CGRect
     let id: KeyboardHintClip.ID
@@ -12,8 +10,6 @@ struct CanvasKeyboardHintTarget {
     init?(scene: FrameScene, canvasSize: CGSize, evaluation: CanvasPlaybackEvaluationContext) {
         guard let hint = scene.keyboardHint, let pointer = evaluation.pointerTrack,
               let rect = Self.rect(in: scene, canvasSize: canvasSize) else { return nil }
-        // One uninterrupted animation can span several separately editable
-        // pieces. At a cut the piece on the right owns the first frame.
         let clips = pointer.keyboardClips(edits: evaluation.project.timeline.keyboardEdits)
         var low = 0, high = clips.count
         while low < high {
@@ -39,7 +35,6 @@ struct CanvasKeyboardHintTarget {
     }
 }
 
-/// Match the circular end caps of the rendered plate, including its corners.
 private struct KeyboardHintPlate: Shape {
     func path(in rect: CGRect) -> Path {
         let radius = min(rect.width, rect.height) / 2
@@ -74,8 +69,6 @@ struct CanvasKeyboardHintOverlay: View {
 }
 
 extension CanvasPreview {
-    /// During playback the native monitor advances independently of SwiftUI.
-    /// Resolve only on a tap, without installing a full-canvas gesture layer.
     func selectPlayingKeyboardHint(at point: CGPoint, layout: CanvasPreviewLayout, canvasSize: CGSize) -> Bool {
         guard playbackController.isPlaying, showsEditingControls, isEditorActive, !isCropping,
               !isSplitterResizing, layout.playbackEvaluation.project.timeline.showsKeyboardHints == true else { return false }

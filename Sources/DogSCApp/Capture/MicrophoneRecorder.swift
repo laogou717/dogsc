@@ -15,13 +15,10 @@ final class MicrophoneRecorder: NSObject,
     )
     private let session: AVCaptureSession
     private let levelOutput = AVCaptureAudioDataOutput()
-    // Optional, synchronous tap on the writer clock. Never retain a capture
-    // buffer for drawing, and never call back to the main thread from here.
     private let onRecordedSample: (@Sendable (CMSampleBuffer) -> Void)?
     private let sessionQueue = DispatchQueue(label: "cn.laogou.dogsc.microphone")
     private let sessionQueueKey = DispatchSpecificKey<UInt8>()
 
-    // sessionQueue-confined state
     private var activity: CaptureActivity = .idle {
         didSet {
             let owns = activity.ownsRecordingOutput
@@ -32,9 +29,6 @@ final class MicrophoneRecorder: NSObject,
     private var startContinuation: (UUID, CheckedContinuation<Void, any Error>)?
     private var stopContinuations: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var configuredDeviceUniqueID: String?
-    /// Meter & timing reads originate on the main actor while audio capture and
-    /// AAC appends run on `sessionQueue`. Keep lock-free/unfair-lock mirrors so
-    /// the UI and sync probes never block behind `sessionQueue`.
     private let normalizedInputLevelState = OSAllocatedUnfairLock(initialState: 0.0)
     private struct FastState {
         var unexpectedStopHandler: (@MainActor (any Error) -> Void)?
@@ -98,9 +92,6 @@ final class MicrophoneRecorder: NSObject,
         levelOutput.setSampleBufferDelegate(self, queue: sessionQueue)
     }
 
-    /// A mid-recording device disconnect (USB microphone pulled) ends the
-    /// track without any explicit stop. Surface it so the app can warn the
-    /// user instead of silently shipping a recording without microphone audio.
     var onUnexpectedStop: (@MainActor (any Error) -> Void)? {
         get { fastStateLock.withLock { $0.unexpectedStopHandler } }
         set { fastStateLock.withLock { $0.unexpectedStopHandler = newValue } }
@@ -133,11 +124,6 @@ final class MicrophoneRecorder: NSObject,
                targetHostTime > pauseStart {
                 paused += targetHostTime - pauseStart
             }
-            // PRE-SYNC-004: map the microphone from its actual first sample on
-            // the same host clock used by camera and ScreenCaptureKit. The old
-            // `recordedDuration - callback wall time` estimate included file
-            // output buffering latency and produced a different permanent trim
-            // for camera and microphone.
             return max(targetHostTime - firstSeconds - paused, 0)
         }
     }
@@ -207,8 +193,6 @@ final class MicrophoneRecorder: NSObject,
         }
     }
 
-    // A cold-start retry must stay on the selected physical input even
-    // when the user picked “System Default” and the default changes.
     func releaseInputForRetry() async -> String? {
         await withCheckedContinuation { continuation in
             sessionQueue.async { [self] in
@@ -244,7 +228,6 @@ final class MicrophoneRecorder: NSObject,
         normalizedInputLevelState.withLock { $0 }
     }
 
-    /// A slow recognizer may miss a buffer, but must never hold up the track writer.
     func speechSamples() -> AsyncStream<MicrophoneSpeechSample> {
         let id = UUID()
         let (stream, sink) = AsyncStream<MicrophoneSpeechSample>.makeStream(bufferingPolicy: .bufferingNewest(8))
@@ -386,7 +369,6 @@ final class MicrophoneRecorder: NSObject,
             guard case .recording = activity, !recordingIsPaused else { return }
             recordingIsPaused = true
             resumeUsesSharedClock = false
-            // A deliberate pause is not an audio delivery stall.
             skipsNextDiagnosticSampleInterval = true
             if let lastRawPresentationTime {
                 expectedResumeRawTime = lastRawPresentationTime + lastRawDuration
@@ -455,8 +437,6 @@ final class MicrophoneRecorder: NSObject,
             }
             session.addOutput(levelOutput)
             if onRecordedSample != nil {
-                // Narration: ask for the same PCM layout on USB and built-in
-                // inputs. Preserve the device sample rate and channel count.
                 levelOutput.audioSettings = [
                     AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32,
                     AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
@@ -545,11 +525,6 @@ final class MicrophoneRecorder: NSObject,
         )
     }
 
-    /// The metering UI and the recording file deliberately consume this same
-    /// `AVCaptureAudioDataOutput` sample. The former two-output design waited
-    /// for a file-output delegate and a data-output sample independently; some
-    /// USB devices opened one branch without ever completing the other, leaving
-    /// preparation stuck or an unfinalized M4A writing after the editor opened.
     private func appendRecordingSampleLocked(_ incoming: CMSampleBuffer) throws {
         dispatchPrecondition(condition: .onQueue(sessionQueue))
         let requestID: UUID
@@ -594,7 +569,6 @@ final class MicrophoneRecorder: NSObject,
             guard let normalized = try normalizer.normalize(incoming) else { return }
             sampleBuffer = normalized
         } catch {
-            // A malformed individual packet need not end an otherwise viable take.
             if formatChangeDrops == 0 { Self.logger.error("microphone PCM conversion failed: \(error.localizedDescription, privacy: .public)") }
             droppedSamples += 1
             formatChangeDrops += 1
@@ -722,8 +696,6 @@ final class MicrophoneRecorder: NSObject,
         if source.channelCount > 2, let layout = source.settings[AVChannelLayoutKey] {
             settings[AVChannelLayoutKey] = layout
         }
-        // Bluetooth voice input can have a much lower AAC ceiling than a
-        // built-in mic. Query once for the actual format at recording start.
         if let target = AVAudioFormat(settings: settings),
            let rates = AVAudioConverter(from: source, to: target)?.applicableEncodeBitRates {
             let preferred = source.channelCount > 1 ? 192_000 : 128_000
@@ -851,8 +823,6 @@ final class MicrophoneRecorder: NSObject,
         if wasRecording, let handler = fastStateLock.withLock({ $0.unexpectedStopHandler }) {
             Task { @MainActor in handler(error) }
         }
-        // A disconnected input does not invalidate samples already accepted
-        // by the writer. Manual stop and interruption share the same finalizer.
         finishWriterLocked(requestID: requestID)
     }
 

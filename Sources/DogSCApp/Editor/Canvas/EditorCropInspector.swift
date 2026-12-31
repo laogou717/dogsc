@@ -1,9 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// 裁切 inspector: a ratio lock, the four margins as two paired number rows,
-/// the resulting size, and 还原. Every edit writes the crop draft; the parent
-/// interaction commits or cancels it as a whole.
 struct EditorCropInspector: View {
     @Binding var cropDraft: NormalizedCrop
     let store: EditorStore
@@ -106,8 +103,6 @@ struct EditorCropInspector: View {
         .padding(.vertical, 12)
     }
 
-    // MARK: Margins
-
     private func marginRow(
         _ title: String,
         first: (title: String, edge: CropEdge),
@@ -151,7 +146,6 @@ struct EditorCropInspector: View {
     }
 
     private func setMargins(_ a: CropEdge, _ aValue: Int, _ b: CropEdge, _ bValue: Int, pixels: CGFloat) {
-        // Typed margins are exact; a ratio lock would fight them.
         if session.aspect != .free { session.aspect = .free }
         let dimension = max(Double(pixels), 1)
         let minimum = EditorCropGeometry.minimumFraction(for: pixels)

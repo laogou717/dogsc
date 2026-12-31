@@ -2,8 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// Keeps the canvas background focused on four useful sources: the current
-/// Mac's wallpapers, simple patterns, dynamic backgrounds, and custom media.
 struct EditorBackgroundInspector: View {
     let editorStore: EditorStore
     @ObservedObject var systemWallpaperCatalog: SystemWallpaperCatalog
@@ -65,7 +63,6 @@ struct EditorBackgroundInspector: View {
                 selection: Binding(get: { selectedBackgroundTab }, set: showSource)
             )
             if usesCompactLayout {
-                // Keep the tab targets fixed when the reload action fades away.
                 let visible = selectedBackgroundTab == .wallpaper
                 wallpaperReloadButton
                     .opacity(visible ? 1 : 0)
@@ -174,7 +171,6 @@ struct EditorBackgroundInspector: View {
         }
     }
 
-    /// Keep a selected wallpaper in view even when the collection is collapsed.
     private func leadingGroups(_ groups: [SystemWallpaperGroup], limit: Int) -> [SystemWallpaperGroup] {
         guard groups.count > limit else { return groups }
         var leading = Array(groups.prefix(limit))
@@ -223,7 +219,6 @@ struct EditorBackgroundInspector: View {
                             if isSelected {
                                 EditorSymbol("checkmark", size: 10.5)
                                     .font(.appUI(size: 10, weight: .semibold))
-                                    // The white media badge needs dark ink in both workspace themes.
                                     .foregroundStyle(.black.opacity(0.84))
                                     .frame(width: 17, height: 17).background(.white, in: Circle()).padding(5)
                             }
@@ -264,9 +259,6 @@ struct EditorBackgroundInspector: View {
     }
 
     private func localizedSystemWallpaperLabel(_ label: String) -> String {
-        // The catalog keeps stable descriptors for grouping and color matching.
-        // Localize only the display components, including Current Desktop's
-        // combined family and appearance label.
         label.components(separatedBy: " · ").map(appLocalized).joined(separator: " · ")
     }
 
@@ -313,13 +305,10 @@ struct EditorBackgroundInspector: View {
         }
     }
 
-    // Resolve the first tab before creating a page. Otherwise a project using
-    // a pattern or a flow would briefly open and start monitoring wallpapers.
     private static func initialTab(for source: BackgroundSource) -> BackgroundPanelTab {
         switch source {
         case .pattern: .pattern
         case .dynamicFlow: .dynamic
-        // Custom files live on the canvas. The browser stays available for replacements.
         case .projectImage, .projectVideo, .systemImage, .systemVideo: .wallpaper
         }
     }
@@ -329,11 +318,6 @@ struct EditorBackgroundInspector: View {
         synchronizeSystemWallpaperSelection(with: source)
     }
 
-    /// Loading the system catalog finishes after the wallpaper browser is
-    /// already visible. At that point only restore the matching system asset;
-    /// re-running the full navigation synchronizer would read the project's
-    /// current background (for example `.dynamicFlow`) and bounce the user's
-    /// freshly selected "壁纸" tab straight back to another tab.
     func synchronizeSystemWallpaperSelection(with source: BackgroundSource) {
         let absolutePath: String
         switch source {
@@ -344,8 +328,6 @@ struct EditorBackgroundInspector: View {
             return
         }
 
-        // A desktop shortcut and a particular variant can point to the same
-        // original. Refreshing must not move a user's selection onto the shortcut.
         let target = systemWallpaperCatalog.asset(forPath: absolutePath)
         if let selectedSystemAssetID, let target,
            systemWallpaperCatalog.assets.contains(where: { $0.id == selectedSystemAssetID && $0.url == target.url }) {
@@ -488,7 +470,6 @@ struct EditorBackgroundInspector: View {
         }
         .padding(.top, 6)
     }
-
 
     private func performEditorCommand(_ operation: () throws -> Void) {
         do {

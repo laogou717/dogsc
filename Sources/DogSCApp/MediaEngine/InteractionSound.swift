@@ -1,8 +1,6 @@
 import AVFoundation
 import RecorderCore
 
-/// Only structural edits invalidate the event timing. The volume remains
-/// a live fader, independent of the original microphone and system sound.
 struct InteractionSoundPlan: Equatable, Sendable {
     struct Cue: Equatable, Codable, Sendable {
         enum Kind: String, Sendable { case push, release, click, typing }
@@ -10,7 +8,6 @@ struct InteractionSoundPlan: Equatable, Sendable {
         let time: Double
         let voice: InteractionVoice
         let level: Double
-        // Negative at a cut: trim the lead-in instead of delaying the impact.
         let startFrame: Int
 
         init(time: Double, voice: InteractionVoice, level: Double) {
@@ -35,7 +32,6 @@ struct InteractionSoundPlan: Equatable, Sendable {
             if style == .felt {
                 level = InteractionSoundMix.feltStrokeGain
             } else {
-                // A small independent variation keeps repeated notes natural.
                 let phase = (time * 1_000).rounded() * 0.41421356237
                 level = 0.87 + 0.26 * phase.truncatingRemainder(dividingBy: 1)
             }
@@ -61,9 +57,6 @@ struct InteractionSoundPlan: Equatable, Sendable {
 
     init(project: RecorderProject) {
         if project.audio.motionSounds {
-            // Framing, lens and texture edits must leave the live player
-            // alone. A split push still uses focus equality to rejoin its
-            // pieces, so retain focus on grouped moves.
             zooms = project.zoomAnimations.compactMap { clip in
                 guard clip.target == .recording else { return nil }
                 var move = clip
@@ -95,8 +88,6 @@ struct InteractionSoundPlan: Equatable, Sendable {
         let duration = plan.outputDuration
         var cues = movements(duration: duration)
         if let typing {
-            // The visual hint bridges pauses. Sound follows only recorded
-            // typing strokes, including fast runs compressed by a speed edit.
             for marker in plan.pointer.keyboardMarkers where marker.activity == .typing {
                 guard !silentKeys.contains(marker.id) else { continue }
                 cues.append(.stroke(typing, at: marker.time))
@@ -120,8 +111,6 @@ struct InteractionSoundPlan: Equatable, Sendable {
         }
     }
 
-    /// Measure actual changes over the camera's resolved windows. A split,
-    /// a held shot, or cursor drift has no independent sound of its own.
     private func movements(duration: Double) -> [Cue] {
         guard let motion else { return [] }
         var candidates: [Cue] = []
@@ -177,9 +166,6 @@ struct InteractionSoundPlan: Equatable, Sendable {
     }
 }
 
-/// Keep peak protection independent of the order of edits. Only effects
-/// in the same 20 ms window can add to one another. Summing three unrelated
-/// track maxima would turn down speech and defeat programme normalisation.
 private struct InteractionPeaks: Sendable {
     static let windowsPerSecond = 50
     static let frames = MotionSoundScore.rate / windowsPerSecond
@@ -217,8 +203,6 @@ private struct InteractionPeaks: Sendable {
     }
 }
 
-/// At most one sparse track per audible family. A timbre change replaces
-/// only its own source. Gain changes stay entirely in AVAudioMix.
 final class InteractionSoundTrack: Sendable {
     struct Input {
         let channel: InteractionSoundChannel
@@ -361,8 +345,6 @@ private final class InteractionSoundLayer: @unchecked Sendable {
     }
 }
 
-/// Shared by the inline audition and the sparse timeline sources. Accumulate
-/// in float before quantising so overlapping fast strokes do not clip in order.
 struct InteractionSoundRenderer {
     struct Event {
         let start: Int

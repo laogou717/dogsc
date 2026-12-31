@@ -16,7 +16,6 @@ enum CanvasObjectInteractionPhase: Int, Equatable {
 
 struct CanvasObjectInteractionChrome {
     let phase: CanvasObjectInteractionPhase
-    /// Track hues identify timeline lanes; canvas selection has one accent.
     let color: Color = EditorTheme.selectionTint
 
     var showsOutline: Bool { phase != .idle }
@@ -61,7 +60,6 @@ struct CanvasObjectInteractionChrome {
         }
     }
 
-    /// A subtle halo keeps the accent readable over any source image.
     var glowColor: Color {
         switch phase {
         case .editing, .selected, .selectedHovered:
@@ -162,9 +160,6 @@ extension CanvasPreview {
         }
     }
 
-/// 拖动摄像头用的即时预览图：取播放控制器的暂停摄像头帧，
-    /// 按黑边检测裁剪，并按项目设置水平镜像——合成器在渲染时才做镜像，
-    /// 暂停帧本身是未镜像的原始方向，漏掉这一步拖动时画面会左右翻转。
     func pausedCameraDragImage(canvasSize: CGSize) -> NSImage? {
         let frameMetadata = mediaSession.prepared?.composition.frameMetadata(at: playbackController.outputTime)
         guard !playbackController.isPlaying,
@@ -201,8 +196,6 @@ extension CanvasPreview {
         ) ?? paused
     }
 
-    /// 拖动屏幕素材用的即时预览图：暂停屏幕帧按画布裁切设置裁剪。
-    /// 缩放视口或 3D 旋转生效时返回 nil（退回合成路径，避免内容不一致）。
     func pausedScreenDragImage(
         scope: EditorCanvasEditScope,
         scene: FrameScreenScene,
@@ -211,7 +204,6 @@ extension CanvasPreview {
         guard !playbackController.isPlaying,
               project.timeline.insertedMedia(atOutputTime: playbackController.latestOutputTime)?.imagePath == nil,
               let paused = playbackController.pausedScreenImage else { return nil }
-        // 视口恒等（无缩放/平移）时 finalRect 与 baseRect 完全重合
         let base = scene.baseRect
         let final = scene.finalRect
         guard abs(final.x - base.x) < 0.5, abs(final.y - base.y) < 0.5,
@@ -248,7 +240,6 @@ extension CanvasPreview {
         ) ?? paused
     }
 
-    /// 合成帧回报“已带着摄像头内容落地”后清覆盖图；超时兜底防异常状态残留。
     func scheduleCameraDragPreviewClear() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
             guard !cameraCompositorSuppressed,
@@ -299,9 +290,6 @@ extension CanvasPreview {
 
 }
 
-/// SwiftUI lowering of RecorderCore's canonical projected interaction quad.
-/// The path deliberately uses canvas coordinates unchanged so visible pixels,
-/// selection outlines and hit-testing all share the same geometry contract.
 struct ProjectedScreenShape: Shape {
     let quad: ProjectedScreenQuad
 
@@ -316,8 +304,6 @@ struct ProjectedScreenShape: Shape {
     }
 }
 
-/// 画布拖动吸附：把归一化位置吸附到锚点（中心/边缘停靠位），
-/// 返回吸附后的点与各轴命中的参考线位置。
 enum CanvasSnapMath {
     static let targetPixelDistance: CGFloat = 9
 

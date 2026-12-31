@@ -12,10 +12,6 @@ private struct CameraPreviewReadinessTimeout: LocalizedError {
     }
 }
 
-/// Resolves the UI-facing startup wait once without forcing it to remain
-/// structured under an AVCaptureSession.startRunning() call that can block its
-/// private queue. Cancelling the losing start task still schedules the
-/// recorder's normal generation-safe teardown.
 private final class CameraPreviewStartGate: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, any Error>?
@@ -110,9 +106,6 @@ extension AppModel {
         _ device: CaptureDeviceInfo,
         operation: CaptureDeviceOperationToken
     ) {
-        // Bind runtime samples to this exact selection generation. A callback
-        // queued by the old format/device must never turn a newly restarted
-        // camera green or allow recording before its own first sample arrives.
         cameraRecorder.onRuntimeFormatChange = { @MainActor [weak self] format in
             guard let self,
                   self.captureDeviceLifecycle.isCurrent(operation),
@@ -144,17 +137,8 @@ extension AppModel {
                       self.configuration.recordsCamera,
                       self.configuration.cameraDeviceID == device.id,
                       self.phase == .setup || self.phase == .preparing || self.phase == .recording else {
-                    // Selection/phase changes already enqueue the replacement or
-                    // teardown. A stale task must not stop the new live session.
                     return
                 }
-                // A running AVCaptureSession is not yet a usable camera. Some
-                // disconnected or externally occupied devices report that the
-                // session started but never deliver a first sample, which used
-                // to leave the recorder bar in "正在检测…" forever and
-                // permanently disable Start. Wait for the same real sample
-                // contract used by recording readiness, then fail back to the
-                // no-camera state instead of creating another UI layer.
                 while self.cameraRuntimeFormat == nil {
                     guard !Task.isCancelled,
                           self.captureDeviceLifecycle.isCurrent(operation),
@@ -178,8 +162,6 @@ extension AppModel {
                 }
                 let didTimeOut = error is CameraPreviewReadinessTimeout
                 if didTimeOut {
-                    // startRunning itself may still occupy the recorder queue;
-                    // enqueue teardown without making the UI wait for it.
                     recorder.requestPreviewStop()
                 } else {
                     await recorder.stopPreview()
@@ -187,10 +169,6 @@ extension AppModel {
                 _ = self.captureSetup.clearCamera(ifMatching: device.id)
                 self.cameraRuntimeFormat = nil
                 self.cameraPreviewController.hide()
-                // The control itself immediately returns to "无摄像头". A
-                // no-frame timeout is deliberately silent so the fallback
-                // remains non-blocking; real permission and device failures
-                // still use the existing recorder alert.
                 self.errorMessage = didTimeOut && !self.cameraStudioIsPresented ? nil : appErrorDescription(error)
             }
         }
@@ -208,8 +186,6 @@ extension AppModel {
                       self?.captureDeviceLifecycle.isCurrent(operation) == true,
                       self?.configuration.recordsMicrophone == true,
                       self?.configuration.microphoneDeviceID == device.id else {
-                    // The current selection owns start/stop. The recorder's
-                    // cancellation path is already scoped to its own request ID.
                     return
                 }
                 while !Task.isCancelled {
@@ -240,11 +216,6 @@ extension AppModel {
         guard purpose == .recording else { return }
         _ = captureDeviceLifecycle.begin(.camera)
         _ = captureDeviceLifecycle.begin(.microphone)
-        // The editor consumes recorded files only. Stop connection observers
-        // as well as the active sessions so a USB reconnect cannot enumerate
-        // formats or briefly reacquire a preferred camera behind the editor.
-        // `resumeLiveInputIndicatorsForSetup()` reinstalls the observer and
-        // performs one fresh catalog read before the recorder UI is reused.
         captureDeviceLifecycle.stop()
         captureCatalogTask?.cancel()
         captureCatalogTask = nil
@@ -258,19 +229,12 @@ extension AppModel {
         microphoneMeterTask?.cancel()
         microphoneMeterTask = nil
         microphoneInputLevel.update(0)
-        // Cancelling a Task that already completed startPreview/startMonitoring
-        // does not run its cancellation handler. Explicitly stop both idle
-        // capture sessions; otherwise opening a saved project merely hides the
-        // UI while macOS correctly keeps showing the camera privacy light.
         cameraRecorder.requestIdleResourceRelease()
         cameraBeautyPreviewProcessor.reset()
         microphoneRecorder.requestIdleResourceRelease()
         deviceRecorder.requestIdleResourceRelease()
     }
 
-    /// Before a session exists, setup can be cancelled without a file to
-    /// finalize. Once capture writers may be live, use the ordinary stop path.
-    /// A stop during pause/resume is deferred until the stream changes over.
     func stopCaptureForTermination() async {
         cancelPendingRecordingRestart()
         if phase == .preparing, let preparationTask {
@@ -283,10 +247,6 @@ extension AppModel {
         }
     }
 
-    /// Final process shutdown is an explicit lifecycle boundary. macOS will
-    /// ultimately reclaim a dead process, but closing device graphs and view
-    /// resources first prevents CoreMediaIO/VideoToolbox helpers from carrying
-    /// stale work into the next foreground video application.
     func shutdownForApplicationTermination() {
         cancelPendingRecordingRestart()
         projectOpenTask?.cancel()
@@ -335,10 +295,6 @@ extension AppModel {
         }
     }
 
-    /// During a recording the same PCM sample stream drives both the AAC writer
-    /// and this meter. Do not call `startMonitoring` again here: that would
-    /// compete with the writer for the capture-session lifecycle. This task is
-    /// deliberately observation-only and dies with the recording generation.
     func startRecordingMicrophoneLevelObservation(
         runID: RecordingRunID,
         deviceUniqueID: String,
@@ -433,9 +389,6 @@ extension AppModel {
         return currentSession?.packageURL == sessionURL ? destination : nil
     }
 
-    /// The completion page retains ownership while its final save runs. A
-    /// normal recording is already archived; if automatic archiving failed,
-    /// retry the configured destination without asking for another location.
     func persistCompletedRecording(resumingLiveInputs: Bool) async -> Bool {
         guard phase == .recordingComplete,
               !isResolvingCompletedRecording,
@@ -464,8 +417,6 @@ extension AppModel {
             }
             ProjectStore.registerRecentProject(savedURL)
             lastSavedRecordingURL = savedURL
-            // Warnings were visible on the completion page. Do not re-present
-            // them as an unrelated setup error after the user keeps the take.
             errorMessage = nil
             closeProject(resumingLiveInputs: resumingLiveInputs)
             return phase == .setup
@@ -475,9 +426,6 @@ extension AppModel {
         }
     }
 
-    /// Reachable only after an explicit destructive action in the completion
-    /// confirmation. Invalidate pending saves before moving the whole package;
-    /// on failure reattach it so Save/Edit remain available for this take.
     func discardCompletedRecording(resumingLiveInputs: Bool) async -> Bool {
         guard phase == .recordingComplete,
               !isResolvingCompletedRecording,
@@ -555,7 +503,6 @@ extension AppModel {
             closeProject(returningTo: landing)
             return
         }
-        // 同步置 .finishing 关掉编辑器窗口，阻止 flush 期间产生会被丢弃的新编辑。
         recorderTransitionStage = .savingProject
         phase = .finishing
         let projectSnapshot = project
@@ -585,7 +532,6 @@ extension AppModel {
             closeProject(returningTo: landing)
             return
         }
-        // 删除同样是最终屏障：同步关窗，避免等待窗口期内继续编辑。
         recorderTransitionStage = .discardingRecording
         phase = .finishing
         let exit = WindowCoordinator.leaveEditor(for: self)
@@ -605,8 +551,6 @@ extension AppModel {
                 await exit?.settled()
                 closeProject(returningTo: landing)
             } catch {
-                // Invalidation cancelled any pending autosave. A failed trash
-                // operation leaves the same document open and still dirty.
                 workspace.activate(session: session, isSaved: wasSaved, restoringUnsavedChanges: wasDirty)
                 errorMessage = String(format: appLocalized("无法删除项目：%@"), appErrorDescription(error))
                 recorderTransitionStage = .idle
@@ -726,7 +670,6 @@ extension AppModel {
             resetTransientRecordingState()
             if !restart && !cameraStudioIsPresented { captureSetup.reset() }
             refreshRecentProjects()
-            // 丢弃/放弃录制回悬浮窗同样恢复麦克风监听与摄像头预览。
             resumeLiveInputIndicatorsForSetup()
             recorderTransitionStage = .idle
             phase = .setup
@@ -738,10 +681,6 @@ extension AppModel {
         }
     }
 
-    /// A finalizer failure must not strand the state machine in `.finishing`
-    /// (every entry point is phase-guarded, so the app would otherwise be
-    /// stuck until the user kills the process). End the run, invalidate the
-    /// session with a recovery manifest, and return to setup.
     func recoverFromFinalizeFailure(
         run: RecordingRun,
         error: any Error,
@@ -775,8 +714,6 @@ extension AppModel {
         resetTransientRecordingState()
         if resetCapture { captureSetup.reset() }
         refreshRecentProjects()
-        // 录制失败回悬浮窗同样要恢复麦克风监听/摄像头预览，
-        // 否则拾音条要等手动切换设备才恢复。
         resumeLiveInputIndicatorsForSetup()
         recorderTransitionStage = .idle
         phase = .setup
@@ -797,9 +734,6 @@ extension AppModel {
             && selectionToken != nil && selectionToken == captureSetup.selectionToken
     }
 
-    /// Restoring setup creates a new camera sample generation. Restart only
-    /// after that generation has delivered a real format, while the target and
-    /// configuration still belong to this exact automatic restart request.
     private func requestRecordingRestart(after run: RecordingRun) {
         cancelPendingRecordingRestart()
         let selectionToken = captureSetup.selectionToken
@@ -831,8 +765,6 @@ extension AppModel {
                       self.matchesRestartSource(run.plan, selectionToken: selectionToken),
                       self.configuration == expectedConfiguration else { return }
                 if self.cameraReadiness.permitsRecording {
-                    // startRecording cancels pending requests too. Detach this
-                    // completed request first, so it cannot cancel itself.
                     self.pendingRecordingRestartTask = nil
                     self.pendingRecordingRestartGeneration &+= 1
                     self.startRecording()
@@ -902,9 +834,6 @@ extension AppModel {
             "unexpected stop source=\(self.recordingRuns.active?.plan.configuration.source.rawValue ?? self.configuration.source.rawValue, privacy: .public) phase=\(String(describing: self.phase), privacy: .public) error=\(self.detailedErrorDescription(error), privacy: .public)"
         )
         if phase == .preparing {
-            // 屏幕流在准备期间已死亡（markStarted 之后、phase 切换之前）。
-            // preparation 尾段会抛出该错误走 rollback，避免 UI 显示录制中
-            // 但录屏流已死，直到用户手动停止才发现没有可用视频轨。
             preparingInterruptedError = error
             errorMessage = String(format: appLocalized("录制意外停止，正在安全结束并保留已经写入的素材：%@"), detailedErrorDescription(error))
             return

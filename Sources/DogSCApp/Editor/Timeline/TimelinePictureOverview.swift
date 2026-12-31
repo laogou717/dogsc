@@ -2,10 +2,6 @@ import CoreGraphics
 import RecorderCore
 import Foundation
 
-/// At fit-to-window scale a row of 2–10 point clips otherwise consists of
-/// hundreds of vertical slivers of unrelated thumbnails. Share the filmstrip
-/// between adjacent short clips. Selection, menus, waveforms and edits keep
-/// their exact original time intervals.
 struct TimelinePictureOverview {
     struct Tile: Identifiable {
         var id: Int { index }
@@ -48,9 +44,6 @@ struct TimelinePictureOverview {
         let x: CGFloat = segments[range.lowerBound].outputStart * scale
         let end: CGFloat = segments[range.upperBound - 1].outputEnd * scale
         guard x.isFinite, end.isFinite, end > x else { return }
-        // Pick in media time, then convert to points. At a cut, computing
-        // a midpoint in points can round to different sides of the boundary
-        // during a fractional zoom, changing the picture on every frame.
         let pitch = pow(2.0, (log2(96.0 / Double(scale))).rounded())
         let limit = segments[range.upperBound - 1].outputEnd
         var tiles: [Tile] = []
@@ -58,8 +51,6 @@ struct TimelinePictureOverview {
         var index = range.lowerBound
         while start < limit {
             var stop = min(limit, (floor(start / pitch) + 1) * pitch)
-            // Merge a short first or last sample into its neighbour. This
-            // also keeps the selected clip identities unique inside a band.
             if stop - start < pitch / 3 { stop = min(stop + pitch, limit) }
             if stop <= start || limit - stop < pitch / 3 { stop = limit }
             let middle = (start + stop) * 0.5

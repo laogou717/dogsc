@@ -7,38 +7,20 @@ import QuartzCore
 import RecorderCore
 import SwiftUI
 
-/// 后台预览渲染任务负载：全部为值类型或不可变引用（CIImage 不可变），
-/// 可安全跨队列传递。
 struct PreviewRenderJob: @unchecked Sendable {
-    /// Configuration revision; live frames do not invalidate one another.
     let generation: UInt64
     let drawable: any CAMetalDrawable
-    /// Stable across consecutive playback frames, but changes for pause,
-    /// seek/scrub discontinuities and prepared-media replacement. The epoch
-    /// decides whether a live job still belongs to the visible interval.
     let presentationEpochID: UInt64
     let diagnostics: PreviewFrameDiagnostics.Frame?
     let plan: FrameRenderPlan
-    /// A bounded set of upcoming combined effect plans. Prepared only after
-    /// paused idle, at the selected full raster size, without another decoder.
     let effectPrewarmPlans: [FrameRenderPlan]
     let resources: SharedFrameRenderResources
     let canvasSize: CompositionSize
-    /// Actual on-screen drawable size. The editor may display a 4K project in
-    /// a 900-point canvas; rendering the authored 4K size and then multiplying
-    /// it by Retina scale accidentally created an 8K texture every frame.
     let destinationPixelSize: CGSize
     let colorProfile: CoreImageFrameColorProfile
     let colorContract: FrameColorContract?
-    /// The view-owned target. PreviewDisplayDriver exclusively acquires its
-    /// drawables; the serial render queue only encodes into supplied textures.
     let metalLayer: CAMetalLayer
-    /// Whether this came from a stationary/inspector edit rather than the
-    /// playback display link. Stale paused frames may be discarded safely;
-    /// intermediate playback frames must retain cadence semantics.
     let isPausedFrame: Bool
-    /// 该帧是否包含真实摄像头/屏幕内容（拖动抑制期间为 false）；
-    /// 用于“内容已回到合成帧”的落地回调，覆盖层据此安全退出。
     let includesCamera: Bool
     let includesScreen: Bool
     var playbackLoad: PreviewFrameLoad?
@@ -52,8 +34,6 @@ struct PreviewVisualSignature: Equatable {
     let backingScale: CGFloat
     let destinationPixelSize: CGSize
     let colorContract: FrameColorContract?
-    /// Same decoded frame has a stable identity in ImageMediaFrameCache.
-    /// Static images stay idle; GIF changes bypass the stand-in video's cadence.
     var insertedImageFrame: CIImage? = nil
     var stickerSamples: [UUID: String] = [:]
     var suppressCamera: Bool = false
@@ -74,9 +54,6 @@ struct PreviewVisualSignature: Equatable {
            lhs.plan.scene.time != rhs.plan.scene.time {
             return false
         }
-        // Presentation/output time and FrameScene.time are normally evaluation
-        // provenance. Dynamic backgrounds are the exception because their
-        // visible phase is evaluated by the renderer from scene.time.
         return scenesMatchVisually(
             lhs.plan.scene,
             rhs.plan.scene,
@@ -95,8 +72,6 @@ struct PreviewVisualSignature: Equatable {
               lhs.screen == rhs.screen,
               ignoreCamera || lhs.camera == rhs.camera,
               lhs.stickers.elementsEqual(rhs.stickers, by: { left, right in
-                  // The sample keys already matched. Only the media clock may
-                  // now differ. Keep all animated geometry and alpha fields.
                   var previous = left
                   if samples[left.id] != nil { previous.sourceTime = right.sourceTime }
                   return previous == right
@@ -111,9 +86,6 @@ struct PreviewVisualSignature: Equatable {
         return lhs.cursor == rhs.cursor && lhs.layerOrder == rhs.layerOrder
     }
 
-    /// A main-track HTML motion changes picture on the native preview grid
-    /// (60 Hz). Without this, playback redrew it only when the black stand-in
-    /// video under it delivered a frame — 5 times a second.
     private static func insertedMotionsMatch(_ lhs: FrameInsertedMotionScene?, _ rhs: FrameInsertedMotionScene?) -> Bool {
         guard let lhs, let rhs else { return lhs == nil && rhs == nil }
         return lhs.sourcePath == rhs.sourcePath
@@ -136,13 +108,8 @@ struct PreviewVisualSignature: Equatable {
         }
     }
 
-
 }
 
-/// Owned by a single preview render queue. Keep only the preceding frame's
-/// visible layers, never footage or completed composites. Moving layers use
-/// the ordinary graph until they repeat, so a transition cannot allocate
-/// a new persistent GPU intermediate for every sample.
 struct PreviewStickerLayerCache {
     private struct Entry {
         let source: CIImage
@@ -168,7 +135,6 @@ struct PreviewStickerLayerCache {
         for sticker in scene.stickers {
             guard let source = resources.timedStickers[sticker.id] ?? resources.stickers[sticker.relativePath] else { continue }
             var geometry = sticker
-            // Same decoded image identity covers a hold within a GIF as well.
             geometry.sourceTime = 0
             var entry: Entry
             let repeated: Bool
@@ -182,8 +148,6 @@ struct PreviewStickerLayerCache {
                 entry = Entry(source: source, geometry: geometry, canvas: canvas, image: layer, persistent: false)
                 repeated = false
             }
-            // Charge decoded RGBA and half-float intermediates. Oversized
-            // layers still render at authored quality without being retained.
             let area = entry.image.extent.intersection(canvas).integral
             let id = ObjectIdentifier(source)
             let sourceCost = retainedSources.contains(id) ? 0 : source.extent.width * source.extent.height * 4
@@ -204,11 +168,6 @@ struct PreviewStickerLayerCache {
     }
 }
 
-/// Keeps the editor's time-invariant background as one stable Core Image
-/// object. `insertingIntermediate(cache:)` only helps when that exact CIImage
-/// instance survives between renders; rebuilding the same transform/blur
-/// graph on every display tick still makes Core Image bind the source CGImage
-/// and upload it to Metal again.
 struct PreviewPreparedBackgroundCache {
     private struct Key: Equatable {
         let scene: FrameBackgroundScene
@@ -230,11 +189,6 @@ struct PreviewPreparedBackgroundCache {
             value = nil
             return nil
         }
-        // A decoded movie frame is already a one-frame resource. Wrapping
-        // each unique 4K frame in `insertingIntermediate(cache: true)` creates
-        // a fresh cached Metal intermediate every display tick and competes
-        // with screen/camera composition. Only time-invariant backgrounds
-        // benefit from this persistent cache.
         if scene.source.isVideo {
             key = nil
             value = nil
@@ -276,8 +230,6 @@ struct PreviewPresentationEpoch: Equatable, Sendable {
     let isPlaying: Bool
 }
 
-/// Keep a complete picture through a decoder hand-off. A genuinely missing
-/// auxiliary feed must still let the screen and audio run.
 struct PreviewCameraFrameContinuityPolicy {
     private var pendingEpoch: PreviewPresentationEpoch?
     private var pendingSource: UUID?
@@ -297,12 +249,6 @@ struct PreviewCameraFrameContinuityPolicy {
         return now - waitingSince < 0.12
     }
 
-    /// A paused seek evaluates the destination scene immediately, while the
-    /// camera's exact frame arrives asynchronously. The screen path already
-    /// keeps its last decoded pixel across that hand-off; applying a stricter
-    /// discontinuity check only to the camera made every timeline click expose
-    /// one screen-only frame. A media-generation change is still a hard
-    /// boundary, and playback never accepts a stale discontinuity.
     static func canUseCachedFrame(
         cachedMediaGeneration: UInt64?,
         cachedDiscontinuityID: UInt64?,
@@ -328,9 +274,6 @@ enum PreviewPresentationVisibilityPolicy {
 }
 
 enum PreviewLayerRetirementPolicy {
-    /// A tiny retirement drawable completes asynchronously. It may dismantle
-    /// the backing layer only if the window has not resumed or started a newer
-    /// retirement request while the GPU command was in flight.
     static func shouldFinalize(
         requestedGeneration: UInt64,
         latestGeneration: UInt64,
@@ -352,11 +295,6 @@ enum PreviewRenderValidity {
         isPausedFrame && generation != latestGeneration
     }
 
-    /// Playback frames in one continuous interval must not be dropped merely
-    /// because a newer tick has been queued; doing so previously reduced a
-    /// nominal 60 Hz preview to roughly 45 fps. A pause, seek or media swap is
-    /// different: its epoch changes, so an old queued playback drawable must
-    /// never present over the new stationary interval.
     static func shouldPresent(
         jobEpochID: UInt64,
         latestEpochID: UInt64
@@ -365,9 +303,6 @@ enum PreviewRenderValidity {
     }
 }
 
-/// One display-link evaluation produced without publishing SwiftUI state.
-/// Keeping this value backend-neutral lets the NSView pull the same scene and
-/// render plan as export while the rest of the editor tree remains untouched.
 struct SharedPreviewPlaybackFrame: Sendable {
     let renderPlan: FrameRenderPlan
     let semanticScene: FrameScene
@@ -377,9 +312,6 @@ typealias SharedPreviewPlaybackFrameProvider = @Sendable (
     EditorPlaybackRenderTick
 ) -> SharedPreviewPlaybackFrame
 
-/// The preview-only media boundary. Timeline and project interpretation stay
-/// in `FrameSceneEvaluator`; this value only carries decoded media frames into
-/// the same compositor used by export.
 enum SharedPreviewFramePipeline {
     nonisolated static func rasterPlan(_ plan: FrameRenderPlan) -> FrameRenderPlan {
         var result = plan
@@ -419,8 +351,6 @@ enum SharedPreviewFramePipeline {
 
 }
 
-/// Stores only the latest rendered canvas dimensions (16 bytes) without retaining
-/// composed CIImage filter DAGs or underlying CVPixelBuffers across frames.
 enum PreviewCanvasMetrics {
     private final class Box: @unchecked Sendable {
         let lock = NSLock()
@@ -439,6 +369,3 @@ enum PreviewCanvasMetrics {
     }
 }
 
-/// A passive Core Image preview. SwiftUI remains responsible for hit targets,
-/// selection outlines, crop handles and gestures, while every visible project
-/// pixel below those overlays comes from `SharedFrameRenderer`.

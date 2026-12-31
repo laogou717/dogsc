@@ -1,11 +1,5 @@
 import AVFoundation
 
-/// One-shot bridge for AVPlayerItemVideoOutput's pull notification.
-///
-/// `requestNotificationOfMediaDataChange` has no effect unless the output has
-/// a pull delegate. Keeping the bridge on MainActor gives cancellation,
-/// timeout and delegate cleanup one serial owner without waking the editor on
-/// an 8 ms polling timer while AVFoundation prepares the first frame.
 @MainActor
 final class InitialFrameMediaDataWaiter: NSObject,
     AVPlayerItemOutputPullDelegate,
@@ -36,17 +30,12 @@ final class InitialFrameMediaDataWaiter: NSObject,
                     continuation.resume(returning: resolvedValue)
                     return
                 }
-                // A rapid audio rebuild can reuse the camera output. There is
-                // only one delegate slot. Retire its previous waiter before
-                // taking over so it cannot pull or detach the new picture.
                 (output.delegate as? InitialFrameMediaDataWaiter)?.finish(.cancelled)
                 self.continuation = continuation
                 output.setDelegate(self, queue: .main)
                 output.requestNotificationOfMediaDataChange(
                     withAdvanceInterval: max(advanceInterval, 0)
                 )
-                // A paused player may have delivered its only frame between
-                // the first pull and registration. No later change is owed.
                 if output.hasNewPixelBuffer(forItemTime: itemTime) {
                     finish(.ready)
                     return

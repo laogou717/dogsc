@@ -2,9 +2,6 @@ import CryptoKit
 import Foundation
 import RecorderCore
 
-/// A verified WebKit page can be sought independently. Only a bare full-canvas
-/// insert may also be relocated. Its raster is over black; subtitles are
-/// composited last by the monitor using the current edit, never baked twice.
 struct TimelineMotionMap {
     struct Placement {
         let output: Range<Int>
@@ -22,8 +19,6 @@ struct TimelineMotionMap {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         let namespace: PreparedVideoOwner?
-        // A cut keeps its origin when moved, trimmed or split. A second
-        // insertion of the same file has its own clearable coverage.
         let origin: UUID?
         let html: Data
         let clock: EditorMediaFileVersion
@@ -99,9 +94,6 @@ struct TimelineMotionMap {
     }
 
     static func supportsSeeking(_ document: String) -> Bool {
-        // The page must declare the absolute-time seek contract. Stateful
-        // clocks, random simulations and external dependencies stay serial.
-        // Ignore the self-contained player DogSC adds for browser playback.
         let html = HTMLMotionPage.authoredPage(document)
         let range = NSRange(location: 0, length: html.utf16.count)
         func has(_ pattern: String) -> Bool {
@@ -115,8 +107,6 @@ struct TimelineMotionMap {
         placements.first { $0.output.lowerBound <= frames.lowerBound && frames.upperBound <= $0.output.upperBound }
     }
 
-    // Start the first snapshots while the short-lived reader and encoder
-    // are being opened. The writer checks the actual viewport on every seek.
     func firstPage(at frame: Int, inputs: ExportRenderInputs) -> TimelineMotionQueue.Page? {
         let time = Double(frame) / Double(Self.fps)
         guard let media = project.timeline.insertedPlayback(atOutputTime: time)?.media,
@@ -133,9 +123,6 @@ struct TimelineMotionMap {
             zoomTrack: zooms, screenMotionTrack: screenMotion, cameraMotionTrack: cameraMotion, stickerTrack: stickers).scene
     }
 
-    /// Check the same resolved frames as the writer, including opening effects,
-    /// lingering optics, and timed layers wholly inside a piece. No heuristic
-    /// based on the first/last frame can protect a one-frame overlay.
     func isIsolated(_ frames: Range<Int>, in placement: Placement) throws -> Bool {
         guard placement.canRelocate else { return false }
         for frame in frames {
@@ -155,8 +142,6 @@ struct TimelineMotionMap {
 }
 
 extension PreparedVideoKey {
-    /// Include both addresses: a partial clear acts on the original stored
-    /// interval, while a lease can place any slice at a new output position.
     func monitorKey(_ placement: TimelineMotionMap.Placement?, isolated: Bool) -> Self {
         let source = isolated ? placement : nil
         let monitor = PreparedVideoLayout.Monitor(digest: source?.digest ?? id, localFirst: source?.local(span.firstFrame))
@@ -209,9 +194,6 @@ extension TimelineMotionMap {
                     Match(key: key, offset: visible.lowerBound - start, ranges: ranges))
             }
         }
-        // Each vault lookup reads and updates the shared disk index. Lease
-        // all distinct presentation addresses together. A partial clear can
-        // leave more than one valid section starting at the same frame.
         var pieces: [TimelinePreviewPiece] = []
         for index in 0..<(matchesByFrame.values.map(\.count).max() ?? 0) {
             let batch = matchesByFrame.values.compactMap { $0.indices.contains(index) ? $0[index] : nil }

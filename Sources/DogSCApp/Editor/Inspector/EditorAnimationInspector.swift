@@ -2,8 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// EDT-053: placement and visibility of one Rive clip. File-declared
-/// parameters (text, numbers, colours) follow in the next step.
 struct EditorAnimationInspector: View {
     let editorStore: EditorStore
     let clipID: UUID
@@ -177,8 +175,6 @@ struct EditorAnimationInspector: View {
     }
 }
 
-/// EDT-071: the fields a main-track HTML motion declares (title, date,
-/// colours…). Edits change the live page at once; nothing is re-rendered.
 struct EditorInsertedMotionFields: View {
     let editorStore: EditorStore
     let segmentID: UUID
@@ -263,7 +259,6 @@ struct EditorInsertedMotionFields: View {
     }
 }
 
-/// EDT-073: the element list of the motion being edited on the canvas.
 struct EditorMotionElementsSection: View {
     let editorStore: EditorStore
     @ObservedObject private var editor = MotionElementEditor.shared
@@ -278,8 +273,6 @@ struct EditorMotionElementsSection: View {
     }
 }
 
-/// A text field that edits a local draft and writes once, on Return or when
-/// focus leaves — one undo step per edit instead of one per keystroke.
 struct EditorCommittingTextField: View {
     let title: String
     let text: String

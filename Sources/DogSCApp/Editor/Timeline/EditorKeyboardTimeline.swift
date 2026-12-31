@@ -66,8 +66,6 @@ extension EditorTimelineView {
         } catch { onError(appErrorDescription(error)) }
     }
 
-    /// Keep the committed ID and row alive for the whole drag. Only the
-    /// preview sees the new time range until mouse-up creates one undo step.
     func dragKeyboardEdge(_ clip: KeyboardHintClip, leading: Bool, delta: Double, ended: Bool,
                           width: CGFloat, duration: Double) {
         let intent = EditorTimelineGestureIntent.keyboardTrim(clip.id, leading: leading)
@@ -127,7 +125,6 @@ extension EditorTimelineView {
     }
 }
 
-
 extension EditorStore {
     enum KeyAction {
         case visibility, mute, remove
@@ -157,8 +154,6 @@ extension EditorStore {
     }
 }
 
-/// Click selects a normal timeline target. Only an explicit double click
-/// opens the navigation popover, so it never steals the next edit shortcut.
 struct EditorKeyboardTimeline: View {
     let owner: EditorTimelineView
     let clips: [KeyboardHintClip]
@@ -300,10 +295,7 @@ struct EditorKeyboardTimeline: View {
             .allowsHitTesting(!outside || active)
     }
 
-
     private func clipLabel(_ clip: KeyboardHintClip, text: String, size: CGFloat) -> some View {
-        // Reserve space for status icons first. At low timeline zoom the
-        // final key alone is more legible than an ellipsis after ⌘.
         let typing = clip.activity == .typing
         let showEye = clip.edit.hidden
         let showSound = typing && clip.edit.muted && size >= 42
@@ -338,8 +330,6 @@ struct EditorKeyboardTimeline: View {
     }
 }
 
-/// The inspector and the lane edit the same occurrence. Only the lane's
-/// popover needs arrows for jumping to a different occurrence.
 struct KeyboardHintClipActions: View {
     struct Navigation {
         let index: Int

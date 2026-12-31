@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Only the two shortcuts observe this, not the canvas or the playback graph.
 @MainActor
 final class EditorRecorderControl: ObservableObject {
     enum Action {
@@ -31,7 +30,6 @@ final class EditorRecorderControl: ObservableObject {
     }
 }
 
-/// With no project to resume, use the same slot for the project picker.
 private struct EditorShortcut: Equatable {
     let project: URL?
     let title: String
@@ -92,8 +90,6 @@ private struct RecorderEditorButton: View {
     }
 }
 
-/// A tightly cropped child panel lets the recorder keep its original drag
-/// area and screenshot bounds. Its placement tracks edge drags across displays.
 struct RecorderEditorShortcut: NSViewRepresentable {
     static let identifier = NSUserInterfaceItemIdentifier("recorder.editorShortcut")
     @ObservedObject var model: AppModel

@@ -53,7 +53,6 @@ extension EditorTimelineView {
         offset: TimeInterval,
         displayRange: TimeInterval
     ) -> CGFloat {
-        // Scale with the lane (62 pt at scale 1, centre 41, swing 14).
         let centerY: CGFloat = cameraSyncTimelineHeight * 41 / 62
         let amplitude: CGFloat = cameraSyncTimelineHeight * 14 / 62
         let normalized = min(max(offset / max(displayRange, 0.001), -1), 1)
@@ -66,10 +65,6 @@ extension EditorTimelineView {
 }
 
 extension EditorTimelineView {
-    // SYNC-003: camera drift is authored against the original screen clock,
-    // but presented on the ripple-edited output clock. This keeps markers at
-    // the same recorded moment after cuts while making the correction visible
-    // exactly where the editor will hear and see it.
     func cameraSyncTimeline(width: CGFloat, duration: TimeInterval) -> some View {
         let displayRange = cameraSyncDisplayRange
         return ZStack(alignment: .topLeading) {

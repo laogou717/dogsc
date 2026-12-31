@@ -8,8 +8,6 @@ private enum StickerLayerMove {
     case top
 }
 
-/// The four entrance families the inspector offers. Saved presets keep
-/// their exact value; this only groups them for the controls.
 enum StickerMotionStyle: CaseIterable, Hashable {
     case none, fade, pop, slide
 
@@ -43,8 +41,6 @@ enum StickerMotionStyle: CaseIterable, Hashable {
     }
 }
 
-/// Where a slide comes in from. Legacy diagonals read as their horizontal
-/// side (左上 → 从左) and keep rendering diagonally until changed.
 enum StickerSlideDirection: CaseIterable, Hashable {
     case left, up, right, down
 
@@ -77,8 +73,6 @@ enum StickerSlideDirection: CaseIterable, Hashable {
     }
 }
 
-/// 退场 choices. `nil` (同入场) plays the entrance backwards. Explicit slide
-/// exits from older projects show as 同入场 and render unchanged.
 enum StickerExitStyle: CaseIterable, Hashable {
     case mirror, none, fade, shrink
 
@@ -472,11 +466,6 @@ extension EditorInspectorView {
         )
     }
 
-    // MARK: 贴图 · 动画
-
-    /// 入场: 无 / 淡入 / 弹出 / 滑入; 滑入 adds a four-way 方向 row.
-    /// Diagonal slides from older projects keep rendering exactly as saved;
-    /// the controls only show their nearest choice until the user picks one.
     @ViewBuilder
     func stickerEntranceRows(id: UUID, clip: StickerClip) -> some View {
         let motion = StickerMotionStyle(clip.animation)
@@ -517,7 +506,6 @@ extension EditorInspectorView {
         }
     }
 
-    /// 退场: 同入场 (the reverse path, the default) / 无 / 淡出 / 收缩.
     func stickerExitRow(id: UUID, clip: StickerClip) -> some View {
         let current = StickerExitStyle(clip.exitAnimation)
         return stickerPropertyRow("退场") {
@@ -528,8 +516,6 @@ extension EditorInspectorView {
                 selection: Binding(
                     get: { current },
                     set: { style in
-                        // Compare saved values, so a legacy explicit slide
-                        // shown as 同入场 can still be reset to the mirror.
                         guard style.preset != clip.exitAnimation else { return }
                         setStickerAnimation(id: id) { $0.exitAnimation = style.preset }
                     }
@@ -539,7 +525,6 @@ extension EditorInspectorView {
         }
     }
 
-    /// One 时长 row: entrance and exit as a pair of scrub boxes.
     func stickerDurationRow(id: UUID, clip: StickerClip) -> some View {
         stickerPropertyRow("时长") {
             EditorPairedParameterReadouts(
@@ -596,7 +581,6 @@ extension EditorInspectorView {
         }
     }
 
-    /// Label 64 + control, 30 high — the inspector's one row grammar.
     func stickerPropertyRow<Control: View>(
         _ title: String,
         @ViewBuilder control: () -> Control
@@ -613,7 +597,6 @@ extension EditorInspectorView {
         .frame(minHeight: EditorPropertyRowMetrics.height)
     }
 
-    /// 层级 as one row of four quiet icon buttons; the rank sits in the help.
     func stickerLayerRow(id: UUID) -> some View {
         let state = stickerLayerState(id: id)
         let atBottom = state.rank == 0

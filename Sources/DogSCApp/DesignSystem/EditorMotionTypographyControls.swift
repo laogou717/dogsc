@@ -1,7 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// The canvas bar and inspector write the same clip-local overrides.
 struct EditorMotionTypographyControls: View {
     let element: MotionElement
     let edit: MotionElementEdit

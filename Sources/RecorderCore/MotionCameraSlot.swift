@@ -1,17 +1,11 @@
 import Foundation
 
-/// A real camera aperture in an HTML template's aspect-fit design canvas.
-/// Bounds use top-left coordinates; radius is a fraction of the shorter edge.
 public struct MotionCameraSlot: Codable, Equatable, Sendable {
-    /// Older templates always refer to the recording's auxiliary camera. An
-    /// imported talking head has no such track, so it must opt in explicitly.
     public enum Source: String, Codable, Sendable { case camera, mainTrack }
     public var source: Source?
     public var x, y, width, height: Double
     public var aspect, radius: Double
     public var aboveGraphics: Bool
-    /// Framing inside the mask, in visual coordinates after mirroring.
-    /// Omitted values inherit the recording's own framing.
     public var contentPosition: NormalizedPoint?
     public var contentScale: Double?
 
@@ -64,8 +58,6 @@ extension MotionCameraSlot {
         }
     }
 
-    /// A slot and an inset move the same camera. Resolve their shared handoff in
-    /// output time so scrubbing, playback and offline export see the same mask.
     enum Host {
         case video(VideoClip), motion(AnimationClip)
 
@@ -100,9 +92,6 @@ extension MotionCameraSlot {
             Host.visible(video: videos.last { boundary >= videoStart($0) && boundary < $0.timing.endTime },
                          motion: slots.last { $0.timing.contains(boundary) })
         }
-        // An overlapping higher layer can interrupt an otherwise continuous
-        // host. Two nearby boundaries can also shorten the window shared
-        // by entry and exit, even when one is more than a leg away.
         func consider(_ boundary: Double) {
             if boundary <= time, boundary > start, time - boundary < 2 * duration,
                winner(at: boundary - TimelineMediaPlan.boundaryProbeOffset)?.id != host.id { start = boundary }
@@ -112,13 +101,8 @@ extension MotionCameraSlot {
         for clip in videos { consider(videoStart(clip)); consider(clip.timing.endTime) }
         for clip in slots { consider(clip.timing.startTime); consider(clip.timing.endTime) }
         if time - start >= duration && end - time >= duration { return settled }
-        // Decide whether to animate against shots that have a displayed frame.
-        // Audio-aligned trims can expose a native pose for a few milliseconds
-        // in the model even when the next output frame already hides the camera.
         let before = (OutputFrameSchedule.firstFrameIndex(atOrAfter: start, frameRate: frameRate) - 1) / Double(frameRate)
         let after = OutputFrameSchedule.firstFrameIndex(atOrAfter: end, frameRate: frameRate) / Double(frameRate)
-        // For short shots both legs share the available time. For longer
-        // shots only inspect the neighbour whose transition is on screen.
         let short = end - start < 2 * duration
         let enters = (short || time - start < duration) && before >= 0 && native != settled
             && winner(at: before + TimelineMediaPlan.boundaryProbeOffset) == nil && cameraVisible(before, nil, native)

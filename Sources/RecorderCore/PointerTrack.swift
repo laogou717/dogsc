@@ -14,14 +14,9 @@ public struct PointerSample: Equatable, Sendable {
     public var location: NormalizedPoint
     public var isClicking: Bool
     public var clickPhase: PointerClickPhase?
-    /// A restrained post-production lean derived from recent cursor velocity.
-    /// The renderer rotates the bitmap around its declared hotspot, so the
-    /// authored click coordinate remains exact.
     public var rotationRadians: Double
-    /// Normalized movement per second, evaluated on the displayed trajectory.
     public var velocity = SIMD2<Double>.zero
     public var recordedCursorAssetID: CursorAssetID?
-    /// Hotspot-anchored bitmap scale of the mouse-down press (1 = at rest).
     public var pressScale: Double
 
     public init(
@@ -65,40 +60,20 @@ private struct PointerSpringSample: Sendable {
 }
 
 public struct PointerTrack: Equatable, Sendable {
-    /// A longer gap means the pointer was idle and the next event starts a new
-    /// movement. Interpolating across that silence makes the synthetic cursor
-    /// (and any camera driven from it) move before the user actually moved.
     private static let maximumContinuousInputGap: TimeInterval = 0.12
-    /// macOS reports pointer changes instead of sampling at a fixed cadence.
-    /// A genuinely slow physical move can therefore contain sparse events.
-    /// Permit a longer interval only for a small travelled distance; a large
-    /// move after real silence must remain causal and must not start early.
     private static let maximumSlowMoveGap: TimeInterval = 0.50
     private static let maximumSlowMoveDistance: Double = 0.03
-    /// Post-production has the complete pointer track, so it can distribute a
-    /// click correction over a short neighbourhood instead of snapping the
-    /// cursor on the click frame. The compact, C2-continuous envelope reaches
-    /// every recorded click exactly while retaining the spring's velocity.
     private static let clickAnchorLeadDuration: TimeInterval = 0.18
     private static let clickAnchorTrailDuration: TimeInterval = 0.18
 
     public let events: [PointerEventRecord]
     public let keyboardEvents: [PointerEventRecord]
-    /// A track built once and then copied around keeps this stamp, so the
-    /// common comparison is one UUID instead of several hundred thousand
-    /// events. SwiftUI compares the enclosing evaluation context on every
-    /// body pass, and timeline gestures produce those by the dozen per
-    /// second. Two separately built tracks still fall through to the real
-    /// comparison, so equality never changes meaning.
     private let identity = UUID()
     private let glideCache = BoundedMemoizationCache<Bool, PointerGlide>(capacity: 1)
 
     private var glide: PointerGlide {
         glideCache.value(for: true) { PointerGlide(events: events) }
     }
-    /// A 40-minute 240 Hz spring path contains roughly 576,000 samples. Keep
-    /// the current and previous inspector variants, not every transient value
-    /// produced while mass/stiffness/damping sliders move.
     private let springCache: BoundedMemoizationCache<
         PointerSpringCacheKey,
         [PointerSpringSample]
@@ -106,8 +81,6 @@ public struct PointerTrack: Equatable, Sendable {
 
     public init(_ events: [PointerEventRecord]) {
         let ordered = PointerEventTimelineOrdering.normalized(events)
-        // Sharing the event file and retiming must not wake an idle cursor,
-        // change spring integration, generate a click or move a tracked camera.
         if ordered.contains(where: { $0.keyboardActivity != nil }) {
             keyboardEvents = ordered.filter { $0.keyboardActivity != nil }
             self.events = ordered.filter { $0.keyboardActivity == nil }
@@ -122,9 +95,6 @@ public struct PointerTrack: Equatable, Sendable {
         lhs.identity == rhs.identity || (lhs.events == rhs.events && lhs.keyboardEvents == rhs.keyboardEvents)
     }
 
-    /// Builds the current cursor spring away from the playback/display-link
-    /// call site. Cancellation is checked throughout long recordings, and an
-    /// interrupted path is not inserted into the shared cache.
     public func prewarmCursorSpring(motion: MotionStyle) {
         if motion.cursor == .glide { _ = glide; return }
         guard motion.cursor == .smooth, !events.isEmpty else { return }
@@ -137,12 +107,6 @@ public struct PointerTrack: Equatable, Sendable {
         }
     }
 
-
-
-
-    /// Computes the physical pointer position independently from whether the
-    /// cursor is visible. Hiding an exported cursor must never disable an
-    /// automatic camera move that follows the same pointer track.
     public func evaluation(
         at time: TimeInterval,
         motion: MotionStyle = MotionStyle(),
@@ -151,8 +115,6 @@ public struct PointerTrack: Equatable, Sendable {
         guard let first = events.first else {
             return PointerTrackEvaluation(position: nil, cursor: nil)
         }
-        // Never reveal a future sample before the pointer track begins. New
-        // recordings include a t=0 seed, while imported/legacy tracks may not.
         guard time >= first.time else {
             return PointerTrackEvaluation(position: nil, cursor: nil)
         }
@@ -226,8 +188,6 @@ public struct PointerTrack: Equatable, Sendable {
                 motion: motion, strength: style.motionTiltStrength, springSamples: cachedSpringSamples
             )
         }
-        // Estimate exposure on the same trajectory as the hotspot, without
-        // any previous-frame state. Never smear a click, idle gap or teleport.
         let dt = 1.0 / 120
         var velocity = SIMD2<Double>.zero
         if time - lower.time < 0.12, lower.kind == .move,
@@ -249,11 +209,6 @@ public struct PointerTrack: Equatable, Sendable {
         )
     }
 
-    /// Treats the hotspot as a heavy leading tip. The visible arrow body keeps
-    /// part of the previous movement direction, so it trails the tip slightly
-    /// through acceleration and turns instead of remaining a rigid sprite.
-    /// Evaluation is causal and deterministic: only past reconstructed
-    /// positions are sampled, so preview and export stay identical.
     private func cursorRotationRadians(
         at time: TimeInterval,
         currentLocation: NormalizedPoint,
@@ -307,19 +262,12 @@ public struct PointerTrack: Equatable, Sendable {
         let velocityY = recentVelocityY * (1 - retainedWeight)
             + previousVelocityY * retainedWeight
         let speed = hypot(velocityX, velocityY)
-        // Require net displacement, not merely a burst of velocity. Tiny
-        // corrections and reversals cannot torque the cursor back and forth.
         let distance = hypot(currentLocation.x - older.x, currentLocation.y - older.y)
         let range = min(1, max(0, (distance - 0.018) / 0.095))
         let reach = range * range * (3 - 2 * range)
         let stationaryThreshold = 0.075
         guard reach > 0, speed.isFinite, speed > stationaryThreshold else { return 0 }
 
-        // The arrow's unrotated tail extends down-right from its hotspot. A
-        // cross product against the reverse movement vector expresses how far
-        // that tail should swing behind the leading tip. Equal X/Y weighting
-        // is deliberate: vertical and curved moves must be as alive as a
-        // horizontal sweep.
         let inverseSpeed = 1 / max(speed, 0.000_001)
         let trailingTorque = min(max(
             (velocityX - velocityY) * inverseSpeed / sqrt(2),
@@ -385,10 +333,6 @@ public struct PointerTrack: Equatable, Sendable {
         }
     }
 
-    /// A real second-order spring for the reconstructed cursor. Unlike easing
-    /// each 8-16 ms input interval independently, this keeps velocity and lag
-    /// continuous across event boundaries and suppresses sub-pixel device
-    /// jitter without quantising the 60 Hz rendered cursor.
     private func springLocation(
         at time: TimeInterval,
         motion: MotionStyle
@@ -445,8 +389,6 @@ public struct PointerTrack: Equatable, Sendable {
         let mass = max(motion.cursorSpringMass, 0.01)
         let stiffness = max(motion.cursorSpringStiffness, 0.01)
         let damping = max(motion.cursorSpringDamping, 0.01)
-        // Forward and backward passes each run at twice the natural frequency
-        // (4x stiffness) with the authored damping ratio (2x damping).
         let passStiffness = stiffness * 4
         let passDamping = damping * 2
         let settleDuration = max(0.65, 6 * sqrt(mass / stiffness))
@@ -528,17 +470,6 @@ public struct PointerTrack: Equatable, Sendable {
         )
     }
 
-    /// A causal spring tracking a moving target trails it by roughly
-    /// `damping / stiffness` seconds (66 / 450 ≈ 147 ms with the defaults):
-    /// 150–380 px behind the real pointer on an ordinary fast move, so the
-    /// drawn tip visibly missed what the user was pointing at. Post-production
-    /// owns the complete track, so the same spring also runs backwards in
-    /// time over the forward result. The backward pass cancels the forward
-    /// pass's phase lag (a zero-phase forward/backward filter) while keeping
-    /// its smoothing. Both passes run at twice the authored natural frequency
-    /// with the authored damping ratio, so the cascade keeps about one
-    /// spring's smoothness and the inspector's mass/stiffness/damping keep
-    /// their relative feel. Deterministic, so preview and export agree.
     private static func reverseSpringPass(
         over forward: [PointerSpringSample],
         mass: Double,
@@ -580,12 +511,6 @@ public struct PointerTrack: Equatable, Sendable {
         return output
     }
 
-    /// Applies a compact correction around each click to the already-smoothed
-    /// spring path. Supports stop at the midpoint between neighbouring clicks,
-    /// so one anchor cannot pull another away from its recorded point. A
-    /// quintic smoother-step has zero first and second derivatives at both
-    /// ends; unlike assigning the click sample directly, it creates no
-    /// one-frame position or velocity discontinuity.
     private func anchoringClicks(
         in baseSamples: [PointerSpringSample],
         cancellationCheck: () -> Bool
@@ -595,9 +520,6 @@ public struct PointerTrack: Equatable, Sendable {
         }
         guard !baseSamples.isEmpty, !clicks.isEmpty else { return baseSamples }
 
-        // Merge semantic click timestamps into the 240 Hz grid in one pass.
-        // Repeated Array insertion would make long recordings O(clicks ×
-        // samples) before preview could even display its first frame.
         guard var samples = insertingClickSamples(
             in: baseSamples,
             clicks: clicks,
@@ -665,8 +587,6 @@ public struct PointerTrack: Equatable, Sendable {
                     )
                 )
             }
-            // Avoid accumulating floating-point interpolation error at the
-            // semantic anchor itself.
             samples[anchorIndex] = PointerSpringSample(
                 time: click.time,
                 location: click.location
@@ -783,12 +703,6 @@ public struct PointerTrack: Equatable, Sendable {
         return t * t * t * (t * (t * 6 - 15) + 10)
     }
 
-    /// Time-aware cubic Hermite interpolation. The old implementation reset a
-    /// spring easing curve inside every 8-16 ms event interval, forcing cursor
-    /// velocity back to zero at every sample, then added an event-count-based
-    /// low pass whose lag increased with mouse polling rate. Here each knot has
-    /// one shared velocity, so adjacent intervals are C1-continuous and every
-    /// recorded position is reached at its real timestamp without density lag.
     private func interpolatedLocation(
         lowerIndex: Int,
         upperIndex: Int,
@@ -904,12 +818,6 @@ public struct PointerTrack: Equatable, Sendable {
             <= maximumSlowMoveDistance * maximumSlowMoveDistance
     }
 
-    /// Non-uniform monotone cubic tangent (PCHIP/Fritsch-Carlson). A plain
-    /// centred secant is C1-continuous but can overshoot a short interval when
-    /// neighbouring pointer events have very different time gaps. That creates
-    /// a visible one-frame reversal even though every recorded knot is valid.
-    /// Computing each axis monotonically keeps stops and direction changes from
-    /// ringing while preserving shared velocity at adjacent intervals.
     private func monotoneTangent(
         previous: PointerEventRecord,
         current: PointerEventRecord,
@@ -970,9 +878,6 @@ public struct PointerTrack: Equatable, Sendable {
         return lower
     }
 
-    /// Returns only events inside one output-time window using two binary
-    /// searches. The slice keeps automatic-camera planning from copying and
-    /// filtering an entire long recording for every short zoom clip.
     func events(
         from start: TimeInterval,
         through end: TimeInterval
@@ -984,7 +889,6 @@ public struct PointerTrack: Equatable, Sendable {
         let upper = firstIndex(after: end)
         return events[lower..<upper]
     }
-
 
     private func mostRecentClick(
         from start: TimeInterval,

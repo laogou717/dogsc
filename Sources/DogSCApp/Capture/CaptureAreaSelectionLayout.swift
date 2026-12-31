@@ -1,7 +1,5 @@
 import Foundation
 
-/// Toolbar geometry uses the desktop's available area. The selected recording
-/// rectangle continues to use the complete display, including menu bar/Dock.
 enum CaptureAreaSelectionLayout {
     static func scale(in available: CGRect, preferred: CGFloat) -> CGFloat {
         min(preferred, available.width / (642 + 24), available.height / (60 + 24))

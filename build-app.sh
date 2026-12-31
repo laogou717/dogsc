@@ -1,5 +1,4 @@
 #!/bin/bash
-# Build a complete, locally signed development app from this checkout.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -31,8 +30,6 @@ if ! security find-identity -v -p codesigning | grep -F "$signing_identity" >/de
   echo "The specified signing identity is not available in your keychain." >&2
   exit 1
 fi
-# Keep the default quit-first policy. An explicit refresh can only replace
-# this checkout's known development bundle, never a different app or symlink.
 check_dev_replacement() {
   if [[ -L "$app_output" ]]; then
     echo "Refusing to replace a symbolic link at $app_output." >&2
@@ -76,8 +73,6 @@ for resource in en.lproj zh-Hans.lproj Fonts Support Agent; do
   ditto "Resources/$resource" "$app/Contents/Resources/$resource"
   diff -qr "Resources/$resource" "$app/Contents/Resources/$resource"
 done
-# InfoPlist.strings takes precedence over Info.plist, including in permission
-# prompts. Check every locale so a release-name override cannot hide "Dev".
 for localized_info in "$app/Contents/Resources/"*.lproj/InfoPlist.strings; do
   [[ -f "$localized_info" ]] || continue
   plutil -lint "$localized_info" >/dev/null
@@ -114,7 +109,6 @@ grep -F 'flags=0x10000(runtime)' <<< "$signature_details" >/dev/null
 [[ "$(lipo -archs "$app/Contents/MacOS/DogSC")" = arm64 ]]
 otool -l "$app/Contents/MacOS/DogSC" | grep -F '@executable_path/../Frameworks' >/dev/null
 
-# Recheck after compilation and signing in case the destination changed.
 check_dev_replacement
 mkdir -p "$(dirname "$app_output")"
 if [[ -e "$app_output" ]]; then

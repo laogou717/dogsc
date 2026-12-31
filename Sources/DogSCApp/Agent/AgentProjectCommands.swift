@@ -2,8 +2,6 @@ import AppKit
 import DogSCAgentProtocol
 import RecorderCore
 
-/// Application-scoped operations for external clients. The in-editor assistant
-/// remains pinned to its original document and never receives this channel.
 @MainActor
 final class AgentProjectCommands {
     typealias Failure = AgentBridgeServer.BridgeError
@@ -61,8 +59,6 @@ final class AgentProjectCommands {
 
     func stop() { channel.stop() }
 
-    /// An external create may be copying files before any editor exists.
-    /// Stop accepting changes and let the draft publish or clean itself up.
     func beginTermination() { terminating = true }
     func cancelTermination() { terminating = false }
 
@@ -98,8 +94,6 @@ final class AgentProjectCommands {
             "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
             "state": available ? "idle" : "busy", "editorReady": false
         ]
-        // Keep the outgoing session private even when the user, rather than
-        // an MCP client, initiated the switch or package rename.
         guard !terminating, let model = host.current(), !model.projectTransitionInProgress,
               model.phase == .editor, let url = model.currentSession?.packageURL else { return info }
         let empty = model.project.awaitingFirstImport
@@ -166,8 +160,6 @@ final class AgentProjectCommands {
         return paths.map { URL(fileURLWithPath: $0) }
     }
 
-    /// This channel has an explicit allow-list. Never delegate arbitrary
-    /// requests to the editor that happens to be attached at delivery time.
     func perform(_ method: String, _ p: [String: Any]) async throws -> Any {
         try Task.checkCancellation()
         if method != "app.status", terminating || host.current()?.projectTransitionInProgress == true {
@@ -209,8 +201,6 @@ final class AgentProjectCommands {
             let previous = host.current()?.editorSessionID
             let url = try await ProjectCreation.create(title: title, ratio: CanvasAspectRatio(rawValue: aspect) ?? .adaptive,
                                                        frameRate: rate, paths: urls, in: host.destination())
-            // A completed package remains recoverable if the editor becomes
-            // busy during a long copy. Never switch away from a newer session.
             host.index.register(url)
             do {
                 try Task.checkCancellation()
@@ -236,8 +226,6 @@ final class AgentProjectCommands {
             }
             if !Self.sameProject(host.current()?.currentSession?.packageURL, url) {
                 let previous = host.current()?.editorSessionID
-                // Validate the package before asking the live editor to flush
-                // and invalidate its current persistence session.
                 try await Task.detached { _ = try ProjectStore.loadProject(at: url, readOnly: true) }.value
                 try Task.checkCancellation()
                 try requireAvailable()

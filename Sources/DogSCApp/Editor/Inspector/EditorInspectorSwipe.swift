@@ -7,8 +7,6 @@ enum InspectorSwipeEvent: Equatable {
     case ended(InspectorSwipeDirection, Bool)
 }
 
-/// Horizontal direction is locked once, even when the user pulls back past
-/// the start. Keep the original side until lift so a reversal means cancel.
 struct InspectorSwipe {
     static let commitFraction: CGFloat = 0.48
     private var direction: InspectorSwipeDirection?
@@ -51,8 +49,6 @@ struct InspectorSwipe {
     }
 }
 
-/// AppKit gives precise wheel phases and lets ordinary vertical scrolling
-/// continue undisturbed. Mouse drags use the same state machine in empty space.
 struct EditorInspectorNavigationGestures: NSViewRepresentable {
     let motion: InspectorMotion
     let canGoBack: Bool
@@ -90,8 +86,6 @@ struct EditorInspectorNavigationGestures: NSViewRepresentable {
         private var displayLink: CADisplayLink?
         private var tick: ((CFTimeInterval) -> Void)?
 
-        // One clock per active transition, including reversals. No timer is
-        // running while the inspector is at rest or tracking the user's hand.
         func startTransition(_ update: @escaping (CFTimeInterval) -> Void) {
             cancelTransition()
             guard let screen = window?.screen ?? NSScreen.main else {

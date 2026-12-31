@@ -1,8 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// Immutable preset-owned media. Copies happen off MainActor. Keeping these
-/// separate from project packages lets a scene survive moving its source project.
 struct ScenePresetBackgroundAsset: Codable, Equatable, Sendable {
     let filename: String
     let isVideo: Bool
@@ -36,8 +34,6 @@ struct ScenePresetBackgroundAsset: Codable, Equatable, Sendable {
         }.value
     }
 
-    /// Only discard a newly copied asset whose preset never committed. Assets
-    /// of committed presets can still belong to a new recording or undo history.
     func discardUncommittedCopy() async {
         guard let url else { return }
         _ = await Task.detached(priority: .utility) {

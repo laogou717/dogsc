@@ -2,8 +2,6 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-/// Local scratch text belongs to the recorder, not the recorded project.
-/// Debounce typing, then flush on hide/termination so closing never loses a draft.
 @MainActor
 final class RecorderMemoStore: ObservableObject {
     private enum Key {
@@ -116,8 +114,6 @@ final class RecorderMemoController: NSObject, ObservableObject, NSWindowDelegate
         }
         fit(panel, proposed: proposed, safe: safe)
         panel.level = CaptureWindowLevelPolicy.level(for: .recorderMemo)
-        // Independent window: no child-window link, no outside-click dismissal,
-        // and showing it does not activate the app or take the typing focus.
         panel.orderFrontRegardless()
         isVisible = true
         animateRecorderOverlayIn(panel)
@@ -137,8 +133,6 @@ final class RecorderMemoController: NSObject, ObservableObject, NSWindowDelegate
         panel.appearance = nil
         appLocalizeWindowTitle(panel, "提词器")
         panel.identifier = NSUserInterfaceItemIdentifier("recorder.memo.window")
-        // CaptureSurfaceFilter excludes this process's helper windows, including
-        // memos opened mid-recording. Other recorders may capture the memo.
         panel.sharingType = .readOnly
         panel.onClose = { [weak self] in self?.hide() }
         panel.onMoveEnded = { [weak self] in
@@ -266,8 +260,6 @@ struct RecorderMemoButton: View {
     }
 }
 
-/// A sheet of notes and nothing else. The few controls it needs are glyphs
-/// along the top edge; the words on it are the user's.
 private struct RecorderMemoView: View {
     @ObservedObject var store: RecorderMemoStore
     let onClose: () -> Void
@@ -296,7 +288,6 @@ private struct RecorderMemoView: View {
                         .font(.appUI(size: 12, weight: .semibold)).monospacedDigit()
                         .frame(width: 46, height: 30)
                 }
-                // The empty stretch of the bar is the handle the sheet moves by.
                 Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay { RecorderMemoWindowHandle(resizes: false) }
                 control("textformat.size.smaller", title: "缩小提词器字号", enabled: store.fontSize > 16) {
@@ -327,11 +318,9 @@ private struct RecorderMemoView: View {
             .padding(.horizontal, 6).padding(.bottom, 10)
         }
         .foregroundStyle(EditorTheme.primaryText)
-        // Only the sheet fades. Fading the entire NSWindow would also wash out text.
         .background(EditorTheme.toolSurface.opacity(store.opacity), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(alignment: .bottomTrailing) {
-            // An invisible corner still resizes; nothing is drawn for it.
             Color.clear.frame(width: 18, height: 18)
                 .overlay { RecorderMemoWindowHandle(resizes: true) }
         }
@@ -351,8 +340,6 @@ private struct RecorderMemoView: View {
     }
 }
 
-/// NSTextView supplies IME, plain-text paste, native undo and smooth scrolling.
-/// Updating settings never replaces text or selection during marked-text input.
 struct RecorderMemoTextView: NSViewRepresentable {
     @Environment(\.locale) private var locale
     @Binding var text: String
@@ -443,8 +430,6 @@ struct RecorderMemoTextView: NSViewRepresentable {
     final class MemoTextView: NSTextView {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-        // The recorder hides its editor menu. Keep standard text commands
-        // local to the focused memo instead of relying on those hidden items.
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             guard window?.firstResponder === self, event.type == .keyDown,
                   let key = event.charactersIgnoringModifiers?.lowercased()
@@ -475,8 +460,6 @@ struct RecorderMemoTextView: NSViewRepresentable {
 
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
-            // Refresh glyph attributes and caret without replacing the text,
-            // selection or IME marked range.
             textColor = SkyInk.title
             insertionPointColor = SkyInk.title
             needsDisplay = true
@@ -523,8 +506,6 @@ struct RecorderMemoTextView: NSViewRepresentable {
 
         private var limit: CGFloat { max(0, (documentView?.frame.height ?? 0) - contentSize.height) }
 
-        // Keep the sub-pixel remainder outside AppKit, which rounds scroll
-        // positions. No text layout or SwiftUI updates happen per frame.
         @objc private func advance(_ sender: CADisplayLink) {
             guard let script, script.isScrolling, window?.isVisible == true else { pauseScript(); return }
             let now = sender.timestamp
@@ -567,7 +548,6 @@ private struct RecorderMemoWindowHandle: NSViewRepresentable {
             }
             let start = NSEvent.mouseLocation
             let frame = window.frame
-            // Native event tracking ends on mouse-up; no display link or timer.
             while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
                 if next.type == .leftMouseUp { break }
                 let point = NSEvent.mouseLocation

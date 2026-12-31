@@ -135,8 +135,6 @@ struct LibraryTile: View {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .contextMenu { actions }
-        // A drag keeps the group intact, even when starting on the trace.
-        // A short click still activates the underlying control.
         .simultaneousGesture(DragGesture(minimumDistance: 4, coordinateSpace: .named(LibraryProjectDrag.space))
             .updating($dragging) { _, active, _ in active = true }
             .onChanged { drag.update(item, image: image, selection: selection, at: $0.location) }

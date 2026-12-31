@@ -1,11 +1,6 @@
 import Observation
 import SwiftUI
 
-// MARK: - Live readout on the canvas
-
-/// While a knob, slider or curve node is being moved, the canvas itself says
-/// what is changing: the frame corners draw in and a small readout appears.
-/// The inspector controls post here; the stage draws it.
 @MainActor
 @Observable
 final class EditorConsoleHUD {
@@ -25,8 +20,6 @@ final class EditorConsoleHUD {
         scheduleHide(after: 1.6)
     }
 
-    /// The gesture ended: keep the readout a moment so the final value can
-    /// be read, then let it go.
     func release() { scheduleHide(after: 0.9) }
 
     private func scheduleHide(after seconds: Double) {
@@ -60,8 +53,6 @@ struct EditorConsoleHUDOverlay: View {
     }
 }
 
-/// The one notice shape on the canvas: a small opaque dark plate, top
-/// centre. Readouts, undo notes and the crop hint all use it.
 struct EditorCanvasPill<Content: View>: View {
     @ViewBuilder let content: () -> Content
 

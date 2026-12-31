@@ -2,7 +2,6 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// One nonmodal window follows the update from the first choice through relaunch.
 @MainActor
 final class UpdateDialog: ObservableObject {
     struct Action {
@@ -35,8 +34,6 @@ final class UpdateDialog: ObservableObject {
         var showInSidebar: Bool { stage != .none }
     }
 
-    // Sparkle owns the live reply. Only the build and the visible version
-    // survive dismissal. A later click must acquire a fresh offer.
     struct Reminder: Codable, Equatable {
         let build: String
         let version: String
@@ -64,8 +61,6 @@ final class UpdateDialog: ObservableObject {
 
     var sidebarPage: Page {
         guard page.title.isEmpty, let reminder else { return page }
-        // Keep the current session ID stable across redraws, but never
-        // resurrect a button/action from a completed update session.
         var offer = page
         offer.title = "发现新版本"
         offer.stage = .offer
@@ -75,8 +70,6 @@ final class UpdateDialog: ObservableObject {
 
     @Published private(set) var page = Page(title: "")
     @Published var progress: Double?
-    // A single Sparkle reply belongs to the current page. Moving between
-    // Settings and the rail must not dismiss the offer or start another check.
     private(set) var usesSidebar = false
     private var window: KeyPanel?
     private var activation: AnyCancellable?
@@ -125,7 +118,6 @@ final class UpdateDialog: ObservableObject {
         case .ready:
             focus()
         case .inactive:
-            // Sleep until the user comes back. No polling in other apps.
             activation = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification, object: NSApp)
                 .sink { [weak self] _ in self?.presentWhenIdle() }
         case .busy:
@@ -142,8 +134,6 @@ final class UpdateDialog: ObservableObject {
     func choose(_ choice: Choice, on id: UUID) {
         guard page.id == id,
               let action = choice == .primary ? page.primary : page.secondary else { return }
-        // Sparkle can reply asynchronously. Consume a choice before invoking it,
-        // so a double click or a stale keyboard event cannot answer twice.
         if !action.repeatable {
             stopWaitingForActivation()
             page.secondary = nil
@@ -195,8 +185,6 @@ final class UpdateDialog: ObservableObject {
 
     private func fit(_ panel: KeyPanel, openingFrom owner: NSWindow? = nil) {
         let initial = panel.contentViewController == nil
-        // Measure the new stage before installing it. A reused host can still
-        // report the preceding stage's size until the next layout pass.
         let host = NSHostingController(rootView: UpdateDialogCard(dialog: self))
         host.sizingOptions = []
         let measured = host.sizeThatFits(in: UpdateDialogCard.maximumSize)
@@ -272,8 +260,6 @@ struct UpdateDialogCard: View {
             if page.showsProgress {
                 HStack(spacing: 10) {
                     if let progress = dialog.progress {
-                        // Show the same sample as the label, even when the
-                        // download just finished and extraction starts at 0.
                         GeometryReader { area in
                             Capsule().fill(EditorTheme.chrome(0.09))
                                 .overlay(alignment: .leading) {

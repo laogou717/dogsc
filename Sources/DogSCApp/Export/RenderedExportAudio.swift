@@ -3,8 +3,6 @@ import AVFoundation
 import Foundation
 import RecorderCore
 
-/// Keeps either the private PCM workspace or the lease on a finished AAC
-/// track alive until the writer has consumed its final sample.
 final class RenderedExportAudio: @unchecked Sendable {
     let url: URL
     private let directory: URL?
@@ -102,9 +100,6 @@ final class RenderedExportAudio: @unchecked Sendable {
         reader.timeRange = CMTimeRange(
             start: .zero,
             duration: CMTime(seconds: range.end, preferredTimescale: 48_000))
-        // Read automation from its origin. AVAssetReader ramps from its
-        // initial volume on a partial read; seeking directly into a muted
-        // segment can otherwise leak the first few milliseconds of sound.
         let output = AVAssetReaderAudioMixOutput(audioTracks: prepared.tracks(includeExternalAudio: includeExternalAudio),
             audioSettings: format.settings)
         output.audioMix = prepared.mix(audio: project.audio, overrides: project.timeline.primarySegmentAudioOverrides,
@@ -148,8 +143,6 @@ final class RenderedExportAudio: @unchecked Sendable {
                 let timestamp = sample.presentationTimeStamp.seconds
                 guard timestamp.isFinite else { throw failure("成片声音时间戳无效") }
                 let start = Int64(((timestamp - range.start) * 48_000).rounded())
-                // Preserve leading/internal silence, selected-range offsets and
-                // partial first buffers instead of concatenating decoded packets.
                 try pad(to: min(max(start, 0), totalFrames))
                 let skip = max(written - start, 0)
                 let count = min(Int64(sample.numSamples) - skip, totalFrames - written)
@@ -172,16 +165,11 @@ final class RenderedExportAudio: @unchecked Sendable {
         guard samples.status == .completed else { throw samples.error ?? failure("成片混音读取未完成") }
         try pad(to: totalFrames)
         guard let meter else { return 1 }
-        // A silent capture can still contain many generated accents. If
-        // those alone account for the peak, leave the user’s quiet mix alone.
-        // Allow a little headroom for 24 → 48 kHz sample reconstruction.
         let accent = prepared.interactionPeak(for: project.audio.soundMix, in: range)
         if accent > 0, meter.peak <= accent * 1.08 { return min(meter.gain, 1) }
         return meter.gain
     }
 
-    /// Only the opt-in final mix needs this pass. Reuse the already rendered
-    /// PCM without reopening sources, changing edits or loading a movie into RAM.
     private static func applyGain(_ gain: Float, to source: URL, output: URL,
                                   pacer: ExportPreparationPacer?, cancellation: ExportCancellationLatch) throws {
         let input = try AVAudioFile(forReading: source, commonFormat: .pcmFormatFloat32, interleaved: true)

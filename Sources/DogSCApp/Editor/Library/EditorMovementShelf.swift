@@ -13,8 +13,6 @@ extension ZoomPaceMode {
 }
 
 extension EditorStore {
-    /// One zoom lane covers either the recording or an overlay. Keep
-    /// the author's target, centre and exact span when switching pace.
     func zoomUnderPlayhead(at time: TimeInterval) -> ZoomAnimationClip? {
         project.timeline.zoomClips.first {
             $0.startTime <= time && time < $0.endTime
@@ -25,8 +23,6 @@ extension EditorStore {
         guard clip.paceMode != mode else { return clip }
         var updated = clip
         updated.changePace(to: mode)
-        // A pull-back returns within its span. Another shot may now
-        // occupy part of the original exit. Keep that intent for later.
         if clip.paceMode == .pullBack,
            let next = project.zoomAnimations.lazy.filter({ $0.id != clip.id && $0.startTime >= clip.endTime })
             .map(\.startTime).min() {
@@ -55,8 +51,6 @@ extension EditorStore {
     }
 }
 
-/// Decode one shared, small still when the transport settles. Moving the
-/// pointer between choices never starts a player or seeks the monitor.
 struct EditorMovementShelf: View {
     let store: EditorStore
     let session: EditorMediaSession?

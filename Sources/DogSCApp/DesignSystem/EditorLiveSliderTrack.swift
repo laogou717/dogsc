@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// A slider can also follow a high-frequency external input (wheel, pinch
-/// or overview grip). The original EditorSlider owns gestures, keyboard
-/// focus and accessibility. Only the thumb and rail need repainting here.
 @MainActor
 final class EditorSliderPosition {
     weak var track: EditorLiveSliderTrack.Track?

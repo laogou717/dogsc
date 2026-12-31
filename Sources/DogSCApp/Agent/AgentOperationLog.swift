@@ -3,8 +3,6 @@ import Foundation
 import os
 import RecorderCore
 
-/// Local development diagnostics, outside the project and the agent workspace.
-/// Nothing from this recorder is added to prompts, tool responses or the UI.
 final class AgentOperationLog: @unchecked Sendable {
     static let shared: AgentOperationLog? = {
         guard Bundle.main.bundleIdentifier == "cn.laogou.dogsc.dev" else { return nil }
@@ -13,8 +11,6 @@ final class AgentOperationLog: @unchecked Sendable {
 
     @TaskLocal static var callID: UUID?
 
-    /// Fields are immutable JSON values from tool requests/results. The
-    /// unchecked wrapper only transfers that value snapshot to the writer.
     private struct Entry: @unchecked Sendable {
         let date: Date
         let event: String
@@ -27,7 +23,6 @@ final class AgentOperationLog: @unchecked Sendable {
     private let sessionID = UUID().uuidString
     private static let logger = Logger(subsystem: "cn.laogou.dogsc", category: "agent-operation-log")
 
-    // Accessed only on queue.
     private var file: FileHandle?
     private var sequence = 0
     private var failed = false
@@ -71,8 +66,6 @@ final class AgentOperationLog: @unchecked Sendable {
         queue.async { self.append(entry) }
     }
 
-    /// Preserve the exact recognizer tokens and boundary evidence once, so
-    /// later word IDs, paging requests and rejected joins remain traceable.
     func recordSpeech(_ analysis: SpeechEditAnalysis, fields: [String: Any]) {
         let entry = Entry(date: Date(), event: "speech.analysis", fields: fields, project: nil)
         queue.async {
@@ -130,8 +123,6 @@ final class AgentOperationLog: @unchecked Sendable {
         do {
             try prepareFile()
             var row = Self.sanitized(entry.fields) as? [String: Any] ?? [:]
-            // Long transcripts, HTML and history stay readable in separate,
-            // content-addressed JSON files. Repeated payloads are written once.
             for key in ["parameters", "result", "request", "skill", "history", "messages", "analysis", "resolvedRanges", "evidence", "appliedRanges", "sourceSpans", "cutReview"] {
                 guard let value = row[key] else { continue }
                 let data = try Self.json(value)
@@ -159,7 +150,6 @@ final class AgentOperationLog: @unchecked Sendable {
             data.append(0x0A)
             try file?.write(contentsOf: data)
         } catch {
-            // Diagnostic I/O never fails an edit or changes its result.
             failed = true
             try? file?.close()
             file = nil

@@ -23,9 +23,6 @@ extension AppModel {
         hidesDesktopFiles: Bool? = nil,
         hidesDock: Bool? = nil
     ) {
-        // The preparation popover edits the next recording's configuration.
-        // Persist it even when no stream exists; only the live filter update
-        // below depends on an active display/area recording.
         if phase == .setup {
             let defaults = UserDefaults.standard
             if let hidesDesktopFiles { defaults.set(hidesDesktopFiles, forKey: AppPreferences.recordingHidesDesktopIconsKey) }
@@ -75,8 +72,6 @@ extension AppModel {
         return max(effectiveEnd.timeIntervalSince(startedAt) - accumulatedPausedDuration, 0)
     }
 
-    /// Choosing Edit is the only completion-card action that creates the
-    /// editor. Media and the project already crossed the stop/save boundary.
     func editCompletedRecording(at position: TimeInterval = 0, duration: TimeInterval = 0) {
         guard phase == .recordingComplete,
               !isResolvingCompletedRecording,
@@ -99,8 +94,6 @@ extension AppModel {
     }
 
     private func openTake(at position: TimeInterval, duration: TimeInterval) {
-        // Review plays the original recording. Transfer its timestamp only
-        // when it is also an editor time, after any replacement has succeeded.
         if let package = currentSession?.packageURL, case .fullRecording = project.timeline.sourceSequence {
             playheadHistory.entry(for: package, createdAt: project.createdAt).remember(position, duration: duration)
         }
@@ -113,20 +106,15 @@ extension AppModel {
         await persistCompletedRecording(resumingLiveInputs: true)
     }
 
-    /// Escape and the window-close command keep the take: closing the
-    /// completion card is saving it. Deleting is its own, undoable action.
     func requestCloseCompletedRecording(relativeTo owner: NSWindow? = nil) async {
         _ = await saveCompletedRecording()
     }
 
-    /// Quitting with a take still on the completion card keeps it.
     func confirmCompletedRecordingForTermination(relativeTo owner: NSWindow? = nil) async -> Bool {
         guard phase == .recordingComplete else { return true }
         return await persistCompletedRecording(resumingLiveInputs: false)
     }
 
-    /// Both the original recorder and a detached editor can own the document.
-    /// Keep its media paths stable until an import or export has finished.
     var editorMediaIsBusy: Bool { exporter.isExporting || isMediaExchangeRunning }
     var projectTransitionInProgress: Bool { projectOpenTask != nil || projectRenameTask != nil }
     var editorAutomationIsBusy: Bool {
@@ -149,9 +137,6 @@ extension AppModel {
             == package.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
-    /// The application can still cancel termination. Keep the document, undo
-    /// history and playhead attached, and refuse to quit on a failed or
-    /// superseded write.
     func flushEditorForTermination() async -> Bool {
         await projectRenameTask?.value
         guard phase == .editor, canChangeProject() else { return false }
@@ -213,10 +198,6 @@ extension AppModel {
             return
         }
 
-        // A normal edited recording should already have been archived before
-        // the editor opened. If that move failed (for example an unavailable
-        // external folder), retry the configured destination rather than
-        // making the user choose a location during close.
         if offersDiscardForUntouchedRecording,
            let session = currentSession,
            let destination = try? ProjectStore.automaticSaveDestination(
@@ -246,7 +227,6 @@ extension AppModel {
                 Task { @MainActor [weak self] in
                     guard let self, let destination = await self.chooseProjectSaveDestination(),
                           self.phase == .editor, self.currentSession?.packageURL == sessionURL else { return }
-                    // Only the system save panel offers explicit replacement.
                     self.saveCurrentProjectAndClose(to: destination, returningTo: landing,
                         replacingExisting: FileManager.default.fileExists(atPath: destination.path))
                 }
@@ -281,9 +261,6 @@ extension AppModel {
         saveCurrentProjectAndClose(to: destination, returningTo: landing)
     }
 
-    /// Serialize directory changes and coalesce repeated title submissions.
-    /// A later title must resolve its destination relative to the actual
-    /// location left by the previous move, including the library metadata.
     func renameCurrentProjectPackage(to newTitle: String) {
         guard phase == .editor, currentSession != nil, project.title == newTitle else { return }
         if projectRenameTask != nil {
@@ -310,8 +287,6 @@ extension AppModel {
 
     private func performRename(from currentURL: URL, to title: String, sessionID: UUID) async {
         let destination = ProjectStore.renamePackageDestination(at: currentURL, toTitle: title)
-        // Read the live document when the queued task starts, so flushing
-        // cannot cancel the autosave of an edit made after title submission.
         do {
             if destination.standardizedFileURL.path == currentURL.standardizedFileURL.path {
                 _ = try await workspace.flush(project)
@@ -332,9 +307,6 @@ extension AppModel {
         }
     }
 
-    /// Title submission is an explicit save gesture. Bypass the autosave
-    /// debounce so pressing Return means the new project name is already on
-    /// disk when the field leaves edit mode.
     func flushCurrentProjectInPlace() {
         guard phase == .editor, currentSession != nil else { return }
         let expectedSessionID = editorSessionID
@@ -379,15 +351,9 @@ extension AppModel {
         else { refreshRecentProjects() }
     }
 
-    /// Recording suspends camera preview and microphone metering. Returning
-    /// to setup must restart them, otherwise the level bar stays dead until
-    /// the user manually re-selects the microphone.
     func resumeLiveInputIndicatorsForSetup() {
         deferredInputResume = false
         guard purpose == .recording else { return }
-        // start() is idempotent and refreshes the catalog immediately after an
-        // editor-only suspension. This avoids retaining device observers while
-        // editing without showing stale choices on return to setup.
         captureDeviceLifecycle.start()
         applyRecordingSurfaceDefaults()
         applySavedSystemAudioPreference()
@@ -396,8 +362,6 @@ extension AppModel {
     }
 
     private func resumeConfiguredIndicators(restartCamera: Bool) {
-        // Finishing a take can stop the preview without clearing its completed
-        // startup task. A mere catalog refresh must not restart a live preview.
         if configuration.recordsCamera, restartCamera || cameraPreviewTask == nil,
            let cameraID = configuration.cameraDeviceID,
            let device = availableCameras.first(where: { $0.id == cameraID }) {
@@ -510,9 +474,6 @@ extension AppModel {
         return .projectImage(relativePath: imported.relativePath)
     }
 
-    /// SRC-001: copy the actual media files used by the current editor into a
-    /// user-selected folder. This is intentionally not a rendered export: no
-    /// timeline edits, scaling, color conversion or audio mixing are applied.
     func exportCurrentProjectSourceMedia() {
         guard phase == .editor,
               !projectTransitionInProgress, !isMediaExchangeRunning,
@@ -577,7 +538,6 @@ extension AppModel {
         }
     }
 
-    /// Lets the user choose where saved projects land (另存为/保存后的项目包).
     func chooseProjectsFolder() {
         AppFilePanel.open(configure: { panel in
             panel.title = appLocalized("选择项目保存位置")
@@ -661,17 +621,12 @@ extension AppModel {
         case .setup, .editor:
             beginProjectOpen(at: packageURL)
         case .recordingComplete:
-            // Finder, recent projects and menu commands must not replace a
-            // take while its completion decision is still pending.
             WindowCoordinator.bringCurrentWindowFront()
         case .preparing, .recording, .finishing:
             errorMessage = "录制准备、录制或写入期间不能打开其他项目。请先结束当前操作。"
         }
     }
 
-    /// Rebinds immutable editor inputs after a project package move. Save As
-    /// and in-place rename share this path so screen, camera, microphone and
-    /// package-relative assets all switch generations together.
     func relocateEditorMedia(
         for project: RecorderProject,
         to session: RecordingSession
@@ -695,9 +650,6 @@ extension AppModel {
     private func beginProjectOpen(at packageURL: URL) {
         guard projectOpenTask == nil else { return }
         let fromHome = phase == .setup && WindowCoordinator.isOnWelcomePage(self)
-        // Loading can fail (missing drive, damaged or newer document). Keep
-        // the current editor and its save epoch alive until the new project
-        // has actually loaded, including for Finder and agent opens.
         let replacing = phase == .editor ? editorSessionID : nil
         if replacing == nil {
             recorderTransitionStage = .openingEditor
@@ -736,8 +688,6 @@ extension AppModel {
                     }
                     recorderTransitionStage = .openingEditor
                     phase = .finishing
-                    // Read the current document here, including edits made
-                    // while the destination was being resolved off-thread.
                     if currentSession != nil {
                         do {
                             guard try await workspace.flushAndInvalidate(project) != nil else {
@@ -764,8 +714,6 @@ extension AppModel {
                 projectOpenLogger.error(
                     "project open failed url=\(packageURL.path, privacy: .private) error=\(String(reflecting: error), privacy: .public)"
                 )
-                // While Home is up, the recording panel is hidden. Anchor
-                // failures to the visible window, with a path to another file.
                 let message = ProjectOpenSnapshot.failureDescription(error)
                 if let replacing {
                     if editorSessionID == replacing { errorMessage = message }
@@ -820,8 +768,6 @@ extension AppModel {
     }
 
     func applyProjectOpenSnapshot(_ loaded: ProjectOpenSnapshot) {
-        // project.capture describes the recorded media. The next take keeps
-        // the live setup, including devices the user explicitly switched off.
         workspace.open(loaded)
         offersDiscardForUntouchedRecording = false
         currentRecordingHasEditorChanges = false
@@ -839,8 +785,6 @@ extension AppModel {
             do {
                 try ProjectStore.markRecovered(session: loaded.session, verified: verified)
             } catch {
-                // The project is already active. Keep it open and leave the
-                // recovery entry intact if the journal cannot be updated.
                 let notice = appLocalized("项目已打开，但恢复记录未能更新。请另存项目并检查录制画面。")
                 errorMessage = [errorMessage, notice].compactMap { $0 }.joined(separator: " ")
             }
@@ -877,8 +821,6 @@ extension AppModel {
         }
     }
 
-    /// The wheel is passive. Camera access starts only after an explicit
-    /// request to see the live view. The studio owns its own record key.
     func confirmRecorderChoice(_ choice: CaptureSource) {
         guard phase == .setup, !cameraStudioIsPresented else { return }
         if choice == .cameraOnly {
@@ -914,8 +856,6 @@ extension AppModel {
             guard let self, phase == .setup else { return }
             do {
                 try await RunningAppBuild.current.openReplacement()
-                // Close only an idle, obsolete recorder. Any open editor,
-                // unsaved session or background job stays with its owner.
                 guard phase == .setup, !cameraStudioIsPresented, currentSession == nil,
                       !WindowCoordinator.hasRecordingProjectEditor, !AgentChatModel.shared.needsTerminationWait,
                       !isMediaExchangeRunning else { return }
@@ -931,7 +871,6 @@ extension AppModel {
     }
 
     func refreshRequiredRecordingPermissions() {
-        // An obsolete process must not reset onboarding shared by the new app.
         guard !RunningAppBuild.current.checkForReplacement() else { return }
         captureSetup.refreshReadiness()
         let accessibilityGranted = AXIsProcessTrusted()
@@ -972,9 +911,6 @@ extension AppModel {
         }
     }
 
-    /// Refreshes both required permissions without showing another prompt or
-    /// modal. The first-run page owns cadence; returning from System Settings
-    /// and its one-second idle loop both converge on this same verification.
     func verifyRequiredRecordingPermissions() async {
         guard phase == .setup, !isCheckingRequiredPermissions, !RunningAppBuild.current.wasReplaced else { return }
         captureSetup.refreshReadiness()
@@ -1015,9 +951,6 @@ extension AppModel {
         errorMessage = nil
         captureSetup.stopPresentation()
         WindowCoordinator.endCaptureSourceSelection(restoringRecorder: false)
-        // This button has one job: open the exact settings page. Calling the
-        // TCC request API here as well presents a second native alert over
-        // System Settings and leaves two competing authorization paths.
         guard openPrivacySettings(section: permission.settingsSection) else { return false }
         WindowCoordinator.showPermissionDragAssistant(for: permission)
         return true
@@ -1047,8 +980,6 @@ extension AppModel {
         }
     }
 
-    // The recording-plan boundary keeps its synchronous identity validation.
-    // Toolbar presentation and connection notifications use the async path.
     func refreshCaptureDevices() {
         captureCatalogTask?.cancel()
         applyCaptureDeviceCatalog(CaptureDeviceCatalog.Snapshot(
@@ -1138,8 +1069,6 @@ extension AppModel {
         guard cameraStudioIsPresented else { return }
         cancelPendingRecordingRestart()
         let device = availableCameras.first { $0.id == cameraBeforeStudio?.id }
-        // Restore only the camera input the studio borrowed. The saved take
-        // already owns its own configuration and camera appearance.
         let canReusePreview = device != nil && configuration.cameraDeviceID == device?.id
             && configuration.cameraCaptureResolution == resolutionBeforeStudio && cameraRuntimeFormat != nil
         captureSetup.setCamera(device)
@@ -1230,9 +1159,6 @@ extension AppModel {
         }
     }
 
-    /// One preference drives the recorder bar, Settings and the status menu.
-    /// While editing, changing it only affects the next recording and never
-    /// starts a microphone session behind the editor.
     func setDefaultMicrophoneRecordingEnabled(_ enabled: Bool) {
         UserDefaults.standard.set(
             enabled,
@@ -1257,8 +1183,6 @@ extension AppModel {
                 forKey: CaptureDevicePreferenceKey.systemAudioScope
             )
         }
-        // System-audio selection owns no idle capture graph, so it is safe to
-        // keep the setup snapshot current even while the editor is visible.
         guard phase == .setup || phase == .editor else { return }
         captureSetup.setSystemAudio(enabled: enabled, scope: scope)
     }
@@ -1283,7 +1207,6 @@ extension AppModel {
             }
             return
         }
-        // Settings may have selected another microphone while editing.
         let preferredID = UserDefaults.standard.string(
             forKey: CaptureDevicePreferenceKey.microphoneID
         )
@@ -1296,8 +1219,6 @@ extension AppModel {
 
     func restorePreferredCaptureDevicesIfAvailable() {
         guard purpose == .recording, phase.allowsAutomaticLiveInputRestoration, !deferredInputResume else { return }
-        // Device restoration also runs after project-open failures. Keep that
-        // pending notice until the user acknowledges it or chooses a device.
         let defaults = UserDefaults.standard
         if cameraStudioIsPresented, !configuration.recordsCamera, let camera = preferredStudioCamera {
             selectCamera(camera, clearingError: false)
@@ -1308,8 +1229,6 @@ extension AppModel {
             selectCamera(device, clearingError: false)
         }
         applySavedMicrophonePreferenceForSetup(clearingError: false)
-        // A recorder split from the editor keeps the live camera choice, but
-        // has no camera session until its first device catalog has arrived.
         resumeConfiguredIndicators(restartCamera: false)
     }
 

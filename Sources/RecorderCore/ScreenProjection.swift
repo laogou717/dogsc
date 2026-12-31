@@ -63,8 +63,6 @@ public struct ProjectedScreenPointMapper: Sendable {
         guard projected.x.isFinite, projected.y.isFinite else { return nil }
         return projected
     }
-    /// Exact inverse of the same homography used by the renderer. Editing a
-    /// tilted plane must not approximate perspective using its top/left edges.
     public func unproject(_ point: CompositionPoint) -> CompositionPoint? {
         guard point.x.isFinite, point.y.isFinite else { return nil }
         let aa = a - point.x * perspectiveX
@@ -115,25 +113,12 @@ public struct ProjectedScreenQuad: Equatable, Sendable {
         )
     }
 
-    /// Corners in the same semantic order as the unprojected screen. Keeping
-    /// this order explicit lets editor interaction geometry follow the exact
-    /// quad consumed by the renderer instead of falling back to its axis-
-    /// aligned bounds.
     public var corners: [CompositionPoint] {
         [topLeft, topRight, bottomRight, bottomLeft]
     }
 
-
-    /// The semantic lower-right corner remains the resize affordance even
-    /// after rotation. Using `bounds.maxX/maxY` would put the handle on an
-    /// unrelated corner as soon as the screen rotates around Z or Y.
     public var resizeHandlePoint: CompositionPoint { bottomRight }
 
-    /// Projects an arbitrary point authored in `sourceRect` through the same
-    /// homography as the four screen corners. Preview overlays use this to
-    /// remain independent GPU layers during 3D motion instead of falling back
-    /// into a full-canvas raster pass. Coordinates outside the rectangle are
-    /// intentionally supported for cursor sprites and shadows.
     public func project(
         _ point: CompositionPoint,
         from sourceRect: CompositionRect
@@ -141,20 +126,12 @@ public struct ProjectedScreenQuad: Equatable, Sendable {
         projector(from: sourceRect)?.project(point)
     }
 
-    /// Builds the unit-square homography once so several overlay corners in
-    /// the same display tick can reuse it. `project(_:from:)` remains the
-    /// convenient one-point API for interaction code.
     public func projector(
         from sourceRect: CompositionRect
     ) -> ProjectedScreenPointMapper? {
         ProjectedScreenPointMapper(quad: self, sourceRect: sourceRect)
     }
 
-    /// Converts a canvas-space drag into a signed resize amount along the
-    /// screen's semantic top-left → bottom-right diagonal. This keeps resize
-    /// direction intuitive after 3D/Z rotation and makes motion orthogonal to
-    /// that diagonal contribute nothing. The result is normalized by the
-    /// caller's reference length.
     public func semanticResizeDelta(
         translation: CompositionPoint,
         referenceLength: Double
@@ -173,20 +150,9 @@ public struct ProjectedScreenQuad: Equatable, Sendable {
         return projectedTravel * identityEquivalentGain / max(referenceLength, 1)
     }
 
-
-
 }
 
-/// Deterministic projection geometry for the decorated screen layer.
-///
-/// The input and output both use top-left canvas coordinates. Preview and
-/// export can therefore consume the same four corners, then perform only their
-/// final API-specific coordinate conversion. `perspective == 0` is an
-/// orthographic projection; larger values increase depth without changing an
-/// unrotated card.
 public enum ScreenProjection {
-    /// The two columns of the tilted plane before roll. The third component
-    /// is signed depth in camera-distance units per screen width (or height).
     struct Tilt: Equatable, Sendable {
         var x: SIMD3<Double>
         var y: SIMD3<Double>
@@ -237,8 +203,6 @@ public enum ScreenProjection {
         let cosZ = cos(rz)
 
         func point(_ x: Double, _ y: Double) -> CompositionPoint {
-            // Roll follows the shortest angular arc, even at a half turn.
-            // Interpolating already-rolled corners could collapse the quad.
             let p = tilt.x * x + tilt.y * y
             let xAfterZ = p.x * cosZ - p.y * sinZ
             let yAfterZ = p.x * sinZ + p.y * cosZ

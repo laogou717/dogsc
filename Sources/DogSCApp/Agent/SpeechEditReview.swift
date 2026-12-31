@@ -2,8 +2,6 @@ import Foundation
 import RecorderCore
 
 extension SpeechEditAnalysis {
-    /// Reuses pre-edit evidence; no second transcription or media export is
-    /// needed to inspect what every applied deletion actually joined.
     func cutReview(cuts: [Span], before: TimelineMap, after: TimelineMap, frameRate: Int) -> [String: Any] {
         let cuts = cuts.sorted { $0.start < $1.start }
         var removed = 0.0
@@ -43,8 +41,6 @@ extension SpeechEditAnalysis {
             else { row["sourceId"] = segment.sourceID.uuidString }
             if let region, region.audible {
                 row["acoustic"] = acoustics.edgeEvidence(at: oldTime, from: region.start, to: region.end)
-                // Give the source coordinate for a nearby measured quiet
-                // interval. It is an option, never a substituted edit point.
                 if let old = before.segments.first(where: {
                     isLeft ? (oldTime > $0.outputStart && oldTime <= $0.outputEnd + 0.000_01) :
                         (oldTime >= $0.outputStart - 0.000_01 && oldTime < $0.outputEnd)

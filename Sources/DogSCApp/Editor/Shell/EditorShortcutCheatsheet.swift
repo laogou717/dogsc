@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// A single searchable reference for the sheet and the settings page.
 struct EditorShortcutReference: View {
     var shortcuts = EditorShortcutMap.shared
     @State private var query = ""
@@ -225,8 +224,6 @@ struct EditorShortcutReference: View {
     }
 }
 
-/// Accept key equivalents before the responder chain activates a menu.
-/// Removing the view or clicking outside releases the capture immediately.
 private struct EditorShortcutCapture: NSViewRepresentable {
     let receive: (EditorKeyChord?) -> Void
 

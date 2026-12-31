@@ -3,11 +3,6 @@ import os
 import RecorderCore
 import SwiftUI
 
-// MARK: - Block-Level Markdown Parser & Cache
-
-/// Lightweight, fast block-level Markdown parser supporting headings, bullet and
-/// numbered lists, blockquotes, horizontal rules, fenced code blocks (with
-/// language labels & copy buttons), and inline formatting.
 enum AgentMarkdownBlock: Equatable, Sendable {
     case heading(level: Int, text: AttributedString)
     case paragraph(text: AttributedString)
@@ -39,7 +34,6 @@ enum AgentMarkdownParser {
             let line = lines[index]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
-            // Fenced code block: ```lang
             if trimmed.hasPrefix("```") {
                 flushParagraph()
                 let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
@@ -58,14 +52,12 @@ enum AgentMarkdownParser {
                 continue
             }
 
-            // Blank line separates paragraphs
             if trimmed.isEmpty {
                 flushParagraph()
                 index += 1
                 continue
             }
 
-            // Horizontal rule (---, ***, ___)
             if trimmed.count >= 3,
                (trimmed.allSatisfy({ $0 == "-" || $0 == " " }) && trimmed.filter({ $0 == "-" }).count >= 3)
                 || (trimmed.allSatisfy({ $0 == "*" || $0 == " " }) && trimmed.filter({ $0 == "*" }).count >= 3) {
@@ -75,7 +67,6 @@ enum AgentMarkdownParser {
                 continue
             }
 
-            // Heading (# .. ####)
             if trimmed.hasPrefix("#") {
                 var level = 0
                 for ch in trimmed {
@@ -92,7 +83,6 @@ enum AgentMarkdownParser {
                 }
             }
 
-            // Blockquote (> ...)
             if trimmed.hasPrefix("> ") || trimmed == ">" {
                 flushParagraph()
                 var quoteLines: [String] = []
@@ -115,7 +105,6 @@ enum AgentMarkdownParser {
                 continue
             }
 
-            // Bullet list item (- / * / •)
             if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
                 flushParagraph()
                 let content = String(trimmed.dropFirst(2))
@@ -124,7 +113,6 @@ enum AgentMarkdownParser {
                 continue
             }
 
-            // Ordered list item (1. / 2. / 10.)
             if let dot = trimmed.firstIndex(of: "."), dot > trimmed.startIndex {
                 let prefix = trimmed[..<dot]
                 let afterDot = trimmed.index(after: dot)
@@ -153,8 +141,6 @@ enum AgentMarkdownParser {
     }
 }
 
-/// Thread-safe synchronous-read cache so finished messages render immediately
-/// without a raw-Markdown flash on scroll or layout refresh.
 final class AgentMarkdownCache: @unchecked Sendable {
     static let shared = AgentMarkdownCache()
 
@@ -196,10 +182,6 @@ final class AgentMarkdownCache: @unchecked Sendable {
         return parsed
     }
 
-    /// Incremental Markdown parsing for live streaming replies: completed
-    /// leading paragraphs outside open fenced code blocks are parsed once and
-    /// served from `NSCache`, so only the active trailing paragraph is re-parsed
-    /// per streaming tick ($O(1)$ amortized instead of $O(N^2)$).
     func streamingBlocks(for source: String) -> [AgentMarkdownBlock] {
         let (stable, tail) = Self.splitStableStreamingPrefix(source)
         guard !stable.isEmpty else {
@@ -210,8 +192,6 @@ final class AgentMarkdownCache: @unchecked Sendable {
         return prefixBlocks + AgentMarkdownParser.parse(tail)
     }
 
-    /// Splits a streaming Markdown buffer after the last blank line outside any
-    /// open fenced code block (` ``` ` or `~~~`).
     static func splitStableStreamingPrefix(_ source: String) -> (stable: String, tail: String) {
         var inFence = false
         var fenceChar: Character = "`"
@@ -225,7 +205,6 @@ final class AgentMarkdownCache: @unchecked Sendable {
             var line = source[index..<lineEnd]
             if line.last == "\r" { line = line.dropLast() }
 
-            // Strip up to 3 leading spaces per CommonMark fence rules.
             var trimmed = line
             var leadingSpaces = 0
             while leadingSpaces < 3, trimmed.first == " " {
@@ -238,7 +217,6 @@ final class AgentMarkdownCache: @unchecked Sendable {
                     let count = trimmed.prefix(while: { $0 == first }).count
                     if count >= 3 {
                         let rest = trimmed.dropFirst(count)
-                        // Backtick info strings cannot contain backticks.
                         if first == "~" || !rest.contains("`") {
                             inFence = true
                             fenceChar = first
@@ -265,9 +243,6 @@ final class AgentMarkdownCache: @unchecked Sendable {
     }
 }
 
-/// Renders assistant Markdown replies with headings, lists, blockquotes, and
-/// copyable fenced code blocks. Uses incremental prefix caching while streaming
-/// and synchronous full-document cache hits for finished replies.
 struct AgentMarkdownView: View {
     let text: String
     var isStreaming: Bool = false
@@ -435,16 +410,12 @@ private struct AgentCodeBlockView: View {
     }
 }
 
-// MARK: - Step Grouping & Foldable Plain Text
-
-/// Display and prompt grouping share a summary. The saved steps are unchanged.
 struct AgentStepGroup: Identifiable {
     let steps: [AgentChatModel.Step]
     var id: UUID { steps[0].id }
     var isRepeatedRead: Bool { steps.count > 1 && steps[0].readOnlyMethod != nil }
     var title: String {
         guard isRepeatedRead else { return steps[0].title }
-        // Per-page counts vary. Show them on the individual rows only.
         switch steps[0].readOnlyMethod {
         case "audio.transcribe": return appLocalized("转写了音频")
         case "canvas.review": return appLocalized("对照了原片画面")
@@ -469,8 +440,6 @@ struct AgentStepGroup: Identifiable {
     }
 }
 
-/// Measure the real wrapped text, so a wide panel and a narrow panel fold at
-/// the same number of lines. The full original string remains selectable.
 struct AIFoldableText: View {
     let text: String
     var lineLimit = 6
@@ -486,8 +455,6 @@ struct AIFoldableText: View {
             .foregroundStyle(EditorTheme.primaryText)
     }
 
-    /// Short single-line messages cannot wrap past `lineLimit`, so skip the
-    /// hidden duplicate Text layout measurement pass.
     private var canOverflowLineLimit: Bool {
         text.count >= 80 || text.contains("\n")
     }
@@ -533,16 +500,12 @@ struct AIFoldableText: View {
     }
 }
 
-// MARK: - Scroll Follow State
-
 struct AIConversationScrollMetrics: Equatable, Sendable {
     let originY: CGFloat
     let height: CGFloat
     var bottom: CGFloat { originY + height }
 }
 
-/// Content growth and async text formatting are not user scroll intent, whereas
-/// explicit upward scrolling always yields control back to the reader.
 @MainActor
 final class AIConversationFollowState {
     enum Decision: Equatable { case atBottom, follow, readingHistory, none }
@@ -553,8 +516,6 @@ final class AIConversationFollowState {
         guard viewportHeight > 0 else { return .none }
         if next.bottom <= viewportHeight + 40 { return .atBottom }
         guard following else { return .none }
-        // A new list starts at its top inset. As lazy rows are measured,
-        // scrolling to the last row can take more than one downward step.
         guard let previous else { return .follow }
         if next.originY > previous.originY + 2 { return .readingHistory }
         return abs(next.height - previous.height) > 0.5 ? .follow : .none

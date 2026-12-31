@@ -1,8 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// A field is read across the selected objects and written back to those
-/// same IDs. Never copy an entire "representative" clip over its peers.
 struct EditorBatchField<Value> {
     let read: (RecorderProject) -> [Value]
     let write: (inout RecorderProject, Value) -> Void
@@ -151,8 +149,6 @@ extension EditorBatchClips where Clip == AudioClip {
 }
 
 extension ZoomAnimationClip {
-    /// Match the single-clip focus map. Changing either axis fixes the
-    /// authored point, while changing magnification alone keeps tracking.
     var batchFocus: NormalizedPoint {
         get { focus }
         set {
@@ -163,8 +159,6 @@ extension ZoomAnimationClip {
 }
 
 extension CanvasStyle {
-    /// A mockup uses its own content radius. Editing the plain canvas
-    /// radius only would leave those selections visually unchanged.
     var batchContentRadius: Double {
         get { screenFrame == .none ? cornerRadius : screenFrameContentCornerRadius ?? screenFrame.defaultContentCornerRadius }
         set {

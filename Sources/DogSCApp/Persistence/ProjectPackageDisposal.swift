@@ -1,8 +1,5 @@
 import Foundation
 
-/// Large recording packages must never be moved or recursively removed on
-/// MainActor. These operations can block on APFS metadata, external volumes or
-/// Finder's Trash bookkeeping even when the apparent action is just a rename.
 enum ProjectPackageDisposal {
     nonisolated static func moveToTrash(
         _ url: URL,
@@ -18,7 +15,6 @@ enum ProjectPackageDisposal {
         }
     }
 
-    /// Runs file-system work outside MainActor and preserves cancellation.
     nonisolated static func perform(
         priority: TaskPriority,
         operation: @escaping @Sendable () throws -> Void

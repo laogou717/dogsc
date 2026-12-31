@@ -4,9 +4,6 @@ import Foundation
 import RecorderCore
 import os
 
-/// Owns the device-format contract at preview/recording boundaries. Keeping
-/// this outside CameraRecorder leaves that type focused on capture lifecycle
-/// and makes every reconfiguration go through one deterministic path.
 enum CameraCaptureDeviceConfigurator {
     private static let logger = Logger(
         subsystem: "cn.laogou.dogsc",

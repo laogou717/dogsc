@@ -1,7 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// The typography shown on a tile uses the same face and tracking as the saved image.
 private struct TitleSample: View {
     let card: TitleCard
     let size: CGFloat

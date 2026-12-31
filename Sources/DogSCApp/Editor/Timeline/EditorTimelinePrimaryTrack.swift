@@ -2,9 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// Evaluating a clip builds filmstrip, hover, menu and accessibility views.
-/// Keep the builder lazy: a change elsewhere in the lane should compare only
-/// its value inputs. The clip's own observed dependencies remain live.
 struct EditorTimelineCell<Key: Equatable & Sendable, Content: View>: View, Equatable {
     nonisolated let key: Key
     @ViewBuilder let content: () -> Content
@@ -22,15 +19,11 @@ private struct PrimaryLaneLayout: Equatable {
 }
 
 private struct PrimaryCellKey: Equatable {
-    // A slot change elsewhere must not recreate the mounted filmstrips.
-    // Keep the actual gesture and label inputs in the key, including timing.
     let segment: ResolvedRecordingSegment
     var id: UUID { segment.id }
     let ordinal: Int?
     let picture: EditorMediaInput?
     let layout: PrimaryLaneLayout
-    /// A fully visible clip fills its proposed width. Only the clipped edges
-    /// of long segments require explicit local coordinates.
     let hitRange: ClosedRange<CGFloat>?
     let priorityRange: ClosedRange<CGFloat>?
     let index: Int
@@ -65,11 +58,8 @@ extension EditorTimelineView {
         return ZStack {
             EditorTimelineHue.primary.clipFill(emphasis)
             VStack(spacing: 0) {
-                // Keep the filmstrip's identity and decoded frames across
-                // mode changes. The audio band never covers the picture.
                 Group {
                     if let media = segment.media {
-                        // An inserted video shows its own frames, tinted as video.
                         InsertedMediaFilmstrip(media: media, input: picture, sourceStart: segment.sourceStart,
                                                sourceDuration: segment.sourceDuration,
                                                visibleRange: filmstripVisibleRange,
@@ -84,8 +74,6 @@ extension EditorTimelineView {
                     }
                 }
                 .frame(height: filmHeight)
-                // Match the film origin of the live projection and grouped
-                // row without changing the clip's hit area or cut times.
                 .padding(.horizontal, EditorTimelineClipGeometry.halfGap)
                 if showsClipWaveforms {
                     Rectangle()
@@ -96,16 +84,8 @@ extension EditorTimelineView {
                         }
                 }
             }
-            // Film and waveform swap in sequence: the outgoing layer is
-            // gone before the other arrives, so the picture never shows
-            // through the growing waveform.
-            // 画面 → 波形: the frames lift away and soften, then the
-            // sound rises to fill the clip. 波形 → 画面 runs backwards: the
-            // sound sinks into its band and the frames settle down into place.
             .opacity(usesWaveformClips ? 0 : 1)
             if usesWaveformClips && !showsClipWaveforms {
-                // Waveform view of a silent recording: say so instead of
-                // leaving an empty box that looks unfinished.
                 HStack(spacing: 5) {
                     TimelineGlyph(kind: .wave, size: 12)
                     Text("没有声音")
@@ -129,12 +109,6 @@ extension EditorTimelineView {
             }
     }
 
-    /// Mockup `.mc .nm`: the piece's name on a dark chip at the top left.
-    /// `sourceOrdinal` is counted once for the whole lane. Asking each chip to
-    /// work out its own place rebuilt the lane's segment array and rescanned it
-    /// per clip on every body pass, so the cost grew with the number of clips —
-    /// which is why importing a second recording made dragging and zooming the
-    /// timeline visibly worse.
     func primaryTitle(index: Int, segment: ResolvedRecordingSegment,
                       segmentsCount: Int, sourceOrdinal: Int?) -> (String, Color?) {
         let project = editorStore.project
@@ -172,8 +146,6 @@ extension EditorTimelineView {
         .opacity(usesWaveformClips ? 0 : 1).allowsHitTesting(false).accessibilityHidden(true)
     }
 
-    /// A small, quiet length tag in the clip's corner: "4.7s" instead of a
-    /// heavy "0:04.69" pill sitting on the picture.
     private func primaryDurationBadge(_ duration: TimeInterval) -> some View {
         Text(timelineClipLength(duration))
             .font(.appUI(size: 11, weight: .semibold)).monospacedDigit()
@@ -211,8 +183,6 @@ extension EditorTimelineView {
         if NSCursor.current != target { target.set() }
     }
 
-    // Keep a single, stable gesture when a trim or pickup moves a clip out
-    // of the shared filmstrip mid-drag. Empty space never intercepts clicks.
     private func overviewInteractions(
         _ overview: TimelinePictureOverview, drawn: [TimelineFilmstripRow.Cell],
         segments: [ResolvedRecordingSegment],
@@ -252,8 +222,6 @@ extension EditorTimelineView {
                     .offset(x: box.minX)
                     .allowsHitTesting(false)
             }
-            // Hundreds of selected cuts share three paths, while their
-            // pictures stay in the existing row of cached film tiles.
             if !selected.isEmpty {
                 let visible = clampedTimelineVisibleDocumentRange(width: width)
                 let windowStart = max(0, visible.lowerBound - 100)
@@ -290,9 +258,6 @@ extension EditorTimelineView {
         .gesture(primarySegmentPointerGesture(segment: nil))
         .contextMenu {
             EditorDeferredMenuContent {
-                // A right-click can arrive without a preceding hover (e.g.
-                // immediately after zooming). The mouse-down monitor records
-                // the time before AppKit builds the menu.
                 if let time = clipboardContextTime, let clip = timelineMap?.segment(atOutputTime: time),
                    shared.contains(clip.id) {
                     primarySegmentContextMenu(segment: clip)
@@ -360,8 +325,6 @@ extension EditorTimelineView {
             )
             .frame(height: primaryVideoHeight)
             .allowsHitTesting(false)
-            // Keep the press target mounted, including very short cuts with
-            // outside grips. Only the draft should paint grips during a trim.
             .opacity(key.editing && !isMoving ? 0 : 1)
 
             let labelInset = max(0, key.priorityRange?.lowerBound ?? 0)
@@ -389,9 +352,6 @@ extension EditorTimelineView {
                 .allowsHitTesting(false)
             }
 
-            // One fixed hit surface owns the press through release. The former
-            // body/handle stacks centered the smaller body inside the full clip,
-            // shifting the edge targets and letting a move steal a trim.
             Color.clear
                 .frame(width: hitWidth, height: primaryVideoHeight, alignment: .topLeading)
                 .contentShape(Rectangle())
@@ -431,8 +391,6 @@ extension EditorTimelineView {
         .accessibilityIdentifier("editor.timeline.primary.segment.\(segment.id.uuidString)")
     }
 
-    /// Redraw only the held face. Its neighbours now abut the moving edge,
-    /// so clearing the old footprint would erase them when trimming inward.
     private func primaryEdgeFilmstrip(
         _ draft: PrimaryEdgePreview, index: Int, ordinal: Int?, scale: CGFloat, viewport: ClosedRange<CGFloat>,
         buffered: ClosedRange<CGFloat>, lane: PrimaryLaneLayout, inputs: [String: EditorMediaInput]?
@@ -497,13 +455,9 @@ extension EditorTimelineView {
         defer { EditorUpdateDiagnostics.shared?.record(.primaryViewport, since: started) }
         let index = derivedPresentationCache.primaryIndex(for: segments)
         let ordinals = index.ordinals
-        // Splitting selects the new right-hand piece. Keep that target alive
-        // even while the native viewport is attaching or changing bounds.
         let trimmedID = gestureOwnership.primaryEdgeID
         let ripple = PrimaryRipple(index: trimmedID.flatMap { index.positions[$0] },
                                    intent: trimmedID == nil ? nil : gestureOwnership.activeIntent)
-        // Keep the gesture alive on the original filmstrip or grouped row
-        // while a single independent draft follows the pointer.
         let trimmingInRow = trimmedID != nil && primaryPointerSession?.cellID == nil
             && primaryPointerSession?.pressedID == trimmedID
         let retainedIDs = Set([editorStore.timelineFocus.offscreenPrimaryID, draggedPrimarySegmentID,
@@ -527,15 +481,11 @@ extension EditorTimelineView {
             endTime: \.outputEnd,
             retainingIndices: retainedSegmentIndices
         )
-        // Keep the view (and its hover/filmstrip state) with the clip when a
-        // split, removal or reorder changes its slot in the timeline.
         let visibleSegments = visibleSegmentIndices.map { (index: $0, clip: segments[$0]) }
         let primaryVideoHeight = self.primaryVideoHeight
         let lane = PrimaryLaneLayout(count: segments.count,
             height: primaryVideoHeight, duration: duration,
             waveform: usesWaveformClips, showsWaveforms: showsClipWaveforms,
-            // A press no longer changes the frame request of every visible
-            // clip. Existing cached tiles and in-flight loads stay in place.
             enablesFrames: !usesWaveformClips && !playbackController.isPlaying)
         let previewIDs = editorStore.scenePresetPreviewSegmentIDs
         let movingIDs = primaryReorderDraft?.segmentIDs
@@ -545,15 +495,11 @@ extension EditorTimelineView {
         let overview = TimelinePictureOverview(
             segments: segments, visible: Array(visibleSegmentIndices),
             pointsPerSecond: width / max(duration, 0.001),
-            // A compact band must never span the moving seam. The pressed
-            // cell remains on the shared hit surface through mouse-up.
             excluding: retainedIDs.union([trimmedID].compactMap { $0 })
         )
         let scale = width / max(duration, 0.001)
         let window = TimelineLaneWindow(documentWidth: width, viewport: viewport, scale: scale, samplingRange: sampling)
         let many = segments.count >= 12 && movingIDs == nil && draggedID == nil && recordingDropPreview.gap == nil
-        // Multiple selected cuts only need the shared outline while idle.
-        // Keep an individually selected clip and live trim targets editable.
         let active = many && !trimmingInRow && selectedPrimarySegmentIDs.count == 1 ? selectedPrimarySegmentIDs : []
         func filmCell(at index: Int, frame box: CGRect, showsLabels: Bool) -> TimelineFilmstripRow.Cell {
             let clip = segments[index]
@@ -572,9 +518,6 @@ extension EditorTimelineView {
                          name: name?.0, tint: name?.1,
                          duration: showsLabels && box.width >= TimelineFilmBadge.durationThreshold ? timelineClipLength(clip.outputDuration) : nil)
         }
-        // A narrow band and an individual cut are two sampling densities
-        // of the same row. Crossing the threshold must not tear down dozens
-        // of image readers, labels and hit targets at the end of a pinch.
         let bands = overview.bands.map { band -> TimelineFilmstripRow.Band in
             let box = CGRect(x: band.start - window.origin, y: 0, width: band.width, height: primaryVideoHeight)
             let tiles = band.tiles.map { tile in
@@ -589,7 +532,6 @@ extension EditorTimelineView {
                   !active.contains(clip.id) else { return nil }
             let box = window.frame(start: clip.outputStart, duration: clip.outputDuration,
                                    minimum: 1, height: primaryVideoHeight)
-            // Keep exceptionally long cuts on their own clipped filmstrips.
             guard box.width <= max(4096, window.width) else { return nil }
             return filmCell(at: item.index, frame: box, showsLabels: clip.id != trimmedID)
         }
@@ -612,8 +554,6 @@ extension EditorTimelineView {
             let trimming = trimmedID == id
             let offset = CGSize(width: reordered ? compensation : primaryLiftOffset(for: id),
                 height: draggedID == id ? primaryVisualTransferOffsetY : 0)
-            // A moving viewport should invalidate only newly exposed clips
-            // and the clipped edges of long ones. Keep both ranges clip-local.
             let startX = CGFloat(item.clip.outputStart / max(duration, 0.001)) * width
             let segmentWidth = max(CGFloat(item.clip.outputDuration / max(duration, 0.001)) * width, 1)
             func clippedRange(_ range: ClosedRange<CGFloat>) -> ClosedRange<CGFloat>? {
@@ -638,8 +578,6 @@ extension EditorTimelineView {
                                                                 width: segmentWidth, height: primaryVideoHeight))
         }
         return ZStack(alignment: .topLeading) {
-            // Keep ordinary clicks out of the viewport computation. The set
-            // of mounted clips only needs to change for offscreen selection.
             EditorViewScope {
                 let focusedID = selectedPrimarySegmentID
                 let outside = focusedID.flatMap { id -> UUID? in
@@ -662,7 +600,6 @@ extension EditorTimelineView {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            // Keep the stationary filmstrip mounted while picking up a handle.
             filmstrip(ripple.map { side in drawn.filter { $0.index != side.index && !side.moves($0.index) } } ?? drawn,
                       ripple.map { side in bands.filter { !side.moves($0.tiles.first?.index ?? -1) } } ?? bands)
             if let ripple {
@@ -740,8 +677,6 @@ extension EditorTimelineView {
     }
 }
 
-/// Only this transform observes the pointer-rate draft. Keep the source
-/// samples, badges, and the original press surface mounted through reversals.
 struct PrimaryNeighborTravel: ViewModifier {
     let owner: EditorTimelineGestureOwnership
     let scale: CGFloat
@@ -753,8 +688,6 @@ struct PrimaryNeighborTravel: ViewModifier {
     }
 }
 
-/// Layer order belongs on the siblings in the lane, outside their
-/// Equatable content. Only the two clips gaining/losing focus are updated.
 private struct PrimaryCellOrder: ViewModifier {
     let id: UUID
     let selected: EditorClipMembership
@@ -766,8 +699,6 @@ private struct PrimaryCellOrder: ViewModifier {
     }
 }
 
-/// Observe the high-frequency mouse translation only on the floating
-/// layers. The main viewport updates once per slot crossing.
 struct TimelinePrimaryTravel: ViewModifier {
     @Binding var translation: CGFloat
     let follows: Bool

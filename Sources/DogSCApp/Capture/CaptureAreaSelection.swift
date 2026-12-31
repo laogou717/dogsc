@@ -14,8 +14,6 @@ final class CaptureAreaSelector {
     private var escapeKeyMonitor: Any?
     private var activeDisplay: CaptureDisplayIdentity?
     private let transition = CaptureSelectionTransition()
-    /// Set by the presenter; forwarded to the selection view so a settled
-    /// drag publishes the area immediately.
     var onSelectionChanged: ((NormalizedRect) -> Void)?
 
     func start(
@@ -52,8 +50,6 @@ final class CaptureAreaSelector {
             defer: false,
             screen: screen
         )
-        // Screen-relative NSWindow initialization can offset secondary displays.
-        // Anchor both the window and its drawing canvas in the resolved screen.
         window.setFrame(screen.frame, display: false)
         window.isReleasedWhenClosed = false
         view.autoresizingMask = [.width, .height]
@@ -91,8 +87,6 @@ final class CaptureAreaSelector {
         if !preservingRetiringPanels { transition.finishImmediately() }
     }
 
-    /// Keeps a valid selection's existing mask as the recording guide, without
-    /// emitting a cancellation callback or waiting for the controls to fade.
     func dismissWithoutCompleting() {
         if !adoptSelectionForRecording() { closeSelection(animated: false) }
         transition.finishImmediately()
@@ -162,8 +156,6 @@ final class CaptureAreaSelector {
             defer: false,
             screen: screen
         )
-        // Screen-relative NSWindow initialization can offset secondary displays.
-        // Anchor both the window and its drawing canvas in the resolved screen.
         window.setFrame(screen.frame, display: false)
         window.isReleasedWhenClosed = false
         view.autoresizingMask = [.width, .height]
@@ -258,8 +250,6 @@ private final class CaptureAreaRecordingOverlayView: NSView {
 
 final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
     var onComplete: ((NormalizedRect?) -> Void)?
-    /// Publishes a valid region as soon as the drag settles, while the
-    /// selection's own toolbar remains responsible for starting capture.
     var onSelectionChanged: ((NormalizedRect) -> Void)?
 
     private enum AspectPreset: Int, CaseIterable {
@@ -334,7 +324,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
     private let presetSelection = AreaPresetSelectionView()
     private let escapeHintCard = CaptureSelectionCardView()
     private let escapeHintContent = EscapeHintContentView()
-    /// Width and height read as one value inside a single pill.
     private let sizeWell = NSView()
     private let widthField = VerticallyCenteredTextField()
     private let heightField = VerticallyCenteredTextField()
@@ -454,8 +443,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
         controlCard.addSubview(sizeWell)
         controlCard.addSubview(presetSelection)
 
-        // The first screen is only the dimmed desktop and its central hint.
-        // The toolbar becomes available after the user draws a valid region.
         controlCard.isHidden = true
         controlCard.alphaValue = 0
         presetButtons.forEach(controlCard.addSubview)
@@ -509,8 +496,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
         dimensionLinkButton.refreshLanguage()
         updateDimensionLink()
         escapeHintContent.refreshLanguage()
-        // Refit the hint text only; never rewrite the user's dimension fields
-        // or selection identity as part of a language change.
         needsLayout = true
         needsDisplay = true
     }
@@ -559,7 +544,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
                 y: point.y - visibleFrame.minY + controlCard.frame.minY
             )) ?? self
         }
-        // The initial hint is informational; drawing can begin through it.
         return self
     }
 
@@ -571,8 +555,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
     }
 
     @objc private func screenParametersDidChange(_ notification: Notification) {
-        // A Dock move/resize must not leave a toolbar animation targeting the
-        // old available area. The recording rectangle itself is unchanged.
         stopSizeTransition()
     }
 
@@ -581,8 +563,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
         super.viewWillMove(toWindow: newWindow)
     }
 
-    /// Initial appearance and pointer drags follow the region immediately.
-    /// Explicit size choices interpolate from the currently visible geometry.
     private func layoutControlCard(scale: CGFloat) {
         guard hasValidSelection, !isCreatingSelection, let selectionRect = visibleSelectionRect else {
             controlCardTransition.hide(controlCard, animated: false)
@@ -593,8 +573,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
 
         let target = presentedControlCardFrame ?? controlCardFrame(for: selectionRect, scale: scale)
 
-        // One row on one surface: shapes, size, then the two actions. Nothing
-        // is boxed or ruled off; the groups are told apart by spacing alone.
         let presetOrigins: [CGFloat] = [12, 60, 108, 156, 204]
         for (button, origin) in zip(presetButtons, presetOrigins) {
             button.frame = CGRect(
@@ -664,8 +642,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
         let start = visibleSelectionRect
         let cardStart = controlCard.frame
         stopSizeTransition()
-        // The confirmed model always contains the final region. Intermediate
-        // animation frames must never become the recorded crop on Return.
         selectionRect = target
         updateSelectionUI()
         onSelectionChanged?(grid.normalized(target))
@@ -706,8 +682,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
             height: hintHeight
         )
         if ready, !controlCard.isHidden, let selection = visibleSelectionRect {
-            // Never lay a hint over the area the user is inspecting. On a
-            // full-display selection the toolbar alone is sufficient.
             let gap = 8 * scale
             let below = controlCard.frame.minY - hintHeight - gap
             let above = controlCard.frame.maxY + gap
@@ -729,8 +703,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
         let point = convert(event.locationInWindow, from: nil)
         guard controlCard.isHidden || !controlCardTransition.visibleFrame(of: controlCard).contains(point) else { return }
 
-        // The logical destination of an in-flight preset animation is
-        // the original selection if this new gesture is cancelled.
         dragBaseline = selectionRect
         stopSizeTransition(adoptingVisibleSelection: true)
         window?.makeFirstResponder(self)
@@ -793,8 +765,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
         publishSelection()
     }
 
-    /// Esc while holding the mouse ends the stroke, not the picker. The
-    /// trailing drag/up events must not publish a stale or empty region.
     func cancelDrag() -> Bool {
         guard dragOperation != nil else { return false }
         selectionRect = dragBaseline
@@ -852,8 +822,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
         } else if event.keyCode == 49, !event.isARepeat,
                   event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
                   window?.firstResponder === self, hasValidSelection, dragOperation == nil {
-            // Only the drawing canvas owns this shortcut. Space in a size
-            // field or a focused native button retains its normal behavior.
             confirmSelection(nil)
         } else {
             super.keyDown(with: event)
@@ -904,8 +872,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
         (notification.object as? NSTextField)?.layer?.borderWidth = 0
     }
 
-    /// The first Return commits the dimensions. Only a second Return on
-    /// the canvas can start recording. Tab keeps the resize controls active.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
         let tab = command == #selector(NSResponder.insertTab(_:)) || command == #selector(NSResponder.insertBacktab(_:))
         guard tab || command == #selector(NSResponder.insertNewline(_:)) else { return false }
@@ -971,8 +937,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
     private func resizeHandle(near point: CGPoint, rect: CGRect) -> ResizeHandle? {
         let radius = min(11 * interfaceScale, min(rect.width, rect.height) / 4)
         guard rect.insetBy(dx: -radius, dy: -radius).contains(point) else { return nil }
-        // The full length of each edge is draggable. Give the corners
-        // priority while leaving the centre of a tiny area available to move.
         if let corner = ResizeHandle.allCases.first(where: { handle in
             let p = handle.point(in: rect)
             return p.x != rect.midX && p.y != rect.midY
@@ -1007,8 +971,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
 
         confirmButton.isEnabled = hasValidSelection && dragOperation == nil
         confirmButton.alphaValue = confirmButton.isEnabled ? 1 : 0.46
-        // Visibility is derived in one place. A new drag keeps the controls
-        // hidden; moving/resizing a settled region updates their anchor now.
         needsLayout = true
         needsDisplay = true
     }
@@ -1026,8 +988,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
         context.clear(selectionRect)
 
         let scale = interfaceScale
-        // Keep the capture coordinates exact. Guides are inset only for
-        // visibility, including when a side lies flush with a display edge.
         context.saveGState()
         let hairline = selectionRect.insetBy(dx: 0.5 * scale, dy: 0.5 * scale)
         context.setLineWidth(scale)
@@ -1044,8 +1004,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
         context.strokePath()
         context.restoreGState()
 
-        // The toolbar shows the final pixel count. Only show the live
-        // readout while the pointer is down, well away from the centre.
         guard dragOperation != nil else { return }
         let backingScale = max(window?.backingScaleFactor ?? 1, 1)
         let targetRect = self.selectionRect ?? selectionRect
@@ -1089,8 +1047,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
         context.stroke(borderRect)
     }
 
-    // Compact only the toolbar; region geometry and drag handles retain their
-    // existing screen scale, independent of the toolbar's visual size.
     private var controlCardScale: CGFloat {
         CaptureAreaSelectionLayout.scale(
             in: controlsAvailableBounds, preferred: min(0.85, interfaceScale)
@@ -1099,8 +1055,6 @@ final class CaptureAreaSelectionView: NSView, NSTextFieldDelegate {
 
     private var controlsAvailableBounds: CGRect {
         guard let window, let screen = window.screen else { return bounds }
-        // NSScreen is global bottom-left geometry; convert through the actual
-        // window so secondary/negative-origin screens share the same rule.
         let local = convert(window.convertFromScreen(screen.visibleFrame), from: nil)
             .intersection(bounds)
         return local.isEmpty || local.isNull ? bounds : local

@@ -1,13 +1,10 @@
 import CryptoKit
 import Foundation
 
-/// A score lives on the motion's source clock. Both players use the same
-/// mastered PCM samples; the timeline applies the instance gain and trim.
 struct MotionSoundScore: Equatable {
     enum Voice: String, Codable, CaseIterable {
         case air, tap, step, settle, mark
 
-        /// Duration, body pitch, pitch glide, filtered noise and peak amplitude.
         var settings: (length: Double, hz: Double, glide: Double, air: Double, peak: Double) {
             switch self {
             case .air:    (0.23, 235, 80, 1.1, 0.145)
@@ -27,11 +24,9 @@ struct MotionSoundScore: Equatable {
     }
 
     let cues: [Cue]
-    /// Interleaved stereo PCM. An authored WAV takes priority over a palette voice.
     let customSamples: [String: [Int16]]
     let paletteNames: Set<String>
     static let rate = 24_000
-    // Leave headroom on the existing 0–100% placement fader.
     static let defaultVolume = 0.65
 
     static func jsonRange(id: String, in html: String) throws -> Range<String.Index>? {
@@ -79,7 +74,6 @@ struct MotionSoundScore: Equatable {
         return Self(cues: cues, customSamples: custom, paletteNames: palette)
     }
 
-    /// Accept PCM WAV chunks in any order, including optional metadata.
     private static func decodeWAV(_ uri: String) throws -> [Int16] {
         let prefix = "data:audio/wav;base64,"
         let error = invalid("Embedded samples must be mono or stereo, 24 kHz 16-bit PCM WAV.")
@@ -136,8 +130,6 @@ struct MotionSoundScore: Equatable {
         return (voice, samples.map { Int16(($0 * scale).rounded()) })
     })
 
-    /// Keep only used voices in the offline player. Never send sample data
-    /// back through the authored-page editing path.
     var browserBank: String {
         var bank = [String: String]()
         for name in Set(cues.map(\.type)) {
@@ -151,8 +143,6 @@ struct MotionSoundScore: Equatable {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// Fractional frame index in interleaved mono or stereo PCM. Keep pitches
-    /// and channel alignment identical in the score and standalone effects.
     static func frame(in pcm: [Int16], at x: Double, channels: Int) -> (Float, Float) {
         let base = min(Int(x) * channels, pcm.count - channels)
         let next = min(base + channels, pcm.count - channels)
@@ -165,7 +155,6 @@ struct MotionSoundScore: Equatable {
         return (left, channels == 1 ? left : sample(1))
     }
 
-    /// Length counts interleaved Int16 samples, not frames.
     static func wavHeader(length: Int, channels: Int) -> Data {
         var data = Data()
         func label(_ s: String) { data.append(contentsOf: s.utf8) }
@@ -204,7 +193,6 @@ struct MotionSoundScore: Equatable {
         }
         let length = events.map(\.end).max() ?? 0
         var data = Self.wavHeader(length: length, channels: channels)
-        // Mix bounded blocks so a late cue does not allocate a second long Float buffer.
         for start in stride(from: 0, to: length, by: 8192) {
             let end = min(start + 8192, length)
             var block = [Float](repeating: 0, count: end - start)
@@ -214,8 +202,6 @@ struct MotionSoundScore: Equatable {
                     for i in span { block[i - start] += Float(event.pcm[i - event.start]) * event.gain }
                     continue
                 }
-                // Interpolate by frame, keeping stereo pairs in phase. Avoid making
-                // an entire new copy of the sample for each speed variation.
                 for i in stride(from: span.lowerBound, to: span.upperBound, by: channels) {
                     let x = Double((i - event.start) / channels) * event.speed
                     let (l, r) = Self.frame(in: event.pcm, at: x, channels: channels)

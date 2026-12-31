@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Reuse the rendered peaks on the first drag frame. A finer (or wider)
-/// window is sampled off the main thread only when the existing samples
-/// no longer cover the viewport or become too far apart.
 @MainActor
 final class TimelineScaleWaveform {
     private let source: WaveformEnvelopeRequest
@@ -98,8 +95,6 @@ final class TimelineScaleWaveform {
         let shape = WaveformEnvelopeShape(samples: Array(rendered.samples[start...end]), expansion: expanded ? 1 : 0)
         let frame = CGRect(x: 0, y: 0, width: CGFloat(end - start) * step, height: wave.bounds.height)
         wave.path = shape.path(in: frame).offsetBy(dx: x + CGFloat(start) * step, dy: 0).cgPath
-        // One sampled contour, two complementary regions. Selecting a
-        // different cut never requests or resamples any audio.
         selected.path = selected.isHidden ? nil : wave.path
     }
 }

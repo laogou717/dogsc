@@ -1,7 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// The editor reserves the same footer for playback and inline cropping.
 struct EditorCropTransportControls<Clock: View>: View {
     let store: EditorStore
     @Binding var draft: NormalizedCrop

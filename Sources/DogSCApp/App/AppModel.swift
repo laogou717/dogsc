@@ -19,9 +19,6 @@ enum AppPhase: Equatable {
     case recordingComplete
     case editor
 
-    /// Device preferences may create live camera/microphone sessions. Only the
-    /// setup surface is allowed to restore them automatically; reconnect
-    /// notifications received while editing must remain catalog-only state.
     var allowsAutomaticLiveInputRestoration: Bool {
         self == .setup
     }
@@ -66,20 +63,6 @@ enum RecorderTransitionStage: Equatable, Sendable {
     }
 }
 
-enum CaptureDevicePreferenceKey {
-    static let cameraEnabled = "capture.camera.enabled"
-    static let cameraID = "capture.camera.device-id"
-    static let cameraName = "capture.camera.device-name"
-    static let systemAudioEnabled = "capture.system-audio.enabled"
-    static let systemAudioScope = "capture.system-audio.scope"
-    static let microphoneEnabled = "capture.microphone.enabled"
-    static let microphoneID = "capture.microphone.device-id"
-    static let microphoneName = "capture.microphone.device-name"
-}
-
-/// Fast microphone-meter updates live outside AppModel.objectWillChange.
-/// Otherwise every 55 ms level sample invalidates the complete setup toolbar,
-/// including camera menus and device-format discovery.
 @MainActor
 final class LiveMicrophoneLevelState: ObservableObject {
     @Published private(set) var value: Double = 0
@@ -88,42 +71,6 @@ final class LiveMicrophoneLevelState: ObservableObject {
         let normalized = min(max(value, 0), 1)
         guard abs(normalized - self.value) >= 0.002 || normalized == 0 else { return }
         self.value = normalized
-    }
-}
-
-/// Upgrades only the untouched legacy motion preset. User-authored spring
-/// values remain authoritative. The new values form separate near-critically
-/// damped cursor and screen systems, so the cursor can lead while the camera
-/// settles without oscillation or locking onto each input sample.
-enum LegacyMotionDefaultsUpgrade {
-    static func upgraded(_ motion: MotionStyle) -> MotionStyle {
-        var result = motion
-        let tolerance = 0.000_001
-        if abs(motion.screenSpringMass - 1) < tolerance,
-           abs(motion.screenSpringStiffness - 180) < tolerance,
-           abs(motion.screenSpringDamping - 24) < tolerance {
-            result.screenSpringMass = 2.4
-            result.screenSpringStiffness = 210
-            result.screenSpringDamping = 42
-        }
-        if abs(motion.cursorSpringMass - 1) < tolerance,
-           abs(motion.cursorSpringStiffness - 260) < tolerance,
-           abs(motion.cursorSpringDamping - 30) < tolerance {
-            result.cursorSpringMass = 2.8
-            result.cursorSpringStiffness = 450
-            result.cursorSpringDamping = 66
-        }
-        if motion.defaultZoomEasing == .cubic,
-           abs(motion.defaultZoomTransitionDuration - 0.55) < tolerance {
-            result.defaultZoomEasing = .spring
-            result.defaultZoomTransitionDuration = 0.7
-        } else if motion.defaultZoomEasing == .spring,
-                  abs(motion.defaultZoomTransitionDuration - 0.6) < tolerance {
-            // Upgrade the immediately preceding untouched default without
-            // changing any user-authored duration.
-            result.defaultZoomTransitionDuration = 0.7
-        }
-        return result
     }
 }
 
@@ -150,18 +97,10 @@ final class AppModel: ObservableObject {
     @Published var availableCameraResolutions: [CameraCaptureResolution] = []
     @Published var cameraRuntimeFormat: CameraRuntimeFormat?
     @Published var errorMessage: String?
-    /// Completion decisions own the current project until their persistence
-    /// barrier finishes. Keep the completion card present and disable repeat
-    /// actions instead of briefly opening an editor or another recording.
     @Published var isResolvingCompletedRecording = false
-    /// Where the last completed take was saved (the completion card's
-    /// "Saved" strip opens it from there).
     var lastSavedRecordingURL: URL?
     @Published private(set) var microphoneInterruption: String?
     let microphoneInterruptionNotice = MicrophoneInterruptionNotice()
-    /// A stream terminal error that arrived while preparation was still in
-    /// flight. Checked right before `.recording` so a dead stream surfaces as
-    /// a preparation rollback instead of a silent "recording" phase.
     var preparingInterruptedError: (any Error)?
     var recordingInterruption: String?
     @Published var startedAt: Date?
@@ -188,8 +127,6 @@ final class AppModel: ObservableObject {
         didSet {
             guard recordingCameraBeauty != oldValue else { return }
             cameraBeautyPreviewProcessor.setSettings(recordingCameraBeauty)
-            // Debounce JSON encoding, UserDefaults writes, and project sync so
-            // dragging beauty sliders runs smoothly at 60–120 Hz.
             let latest = recordingCameraBeauty
             beautyPersistenceTask?.cancel()
             beautyPersistenceTask = Task { @MainActor [weak self] in
@@ -203,8 +140,6 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var editorSessionID = UUID()
-    // The user can open another project without leaving the workspace.
-    // Keep its entrance until a close succeeds, including across save retries.
     enum EditorLanding { case home, recorder }
     var editorLanding: EditorLanding = .recorder
     let playheadHistory: EditorPlayheadHistory
@@ -218,9 +153,6 @@ final class AppModel: ObservableObject {
         forKey: "permissions.required-onboarding-completed"
     )
 
-    /// A freshly recorded project may be discarded from its first editor
-    /// session only while the user has not authored any edit. The project is
-    /// already archived on disk; this flag controls close UX, not durability.
     var offersDiscardForUntouchedRecording = false
     var currentRecordingHasEditorChanges = false
 
@@ -339,8 +271,6 @@ final class AppModel: ObservableObject {
         workspace.onFailure = { [weak self] message in
             self?.errorMessage = message
         }
-        // A saved-project editor owns persistence and file playback only. It
-        // must never install a second set of live-input/device callbacks.
         guard purpose == .recording else { return }
         recorder.onUnexpectedStop = { [weak self] runID, error in
             self?.handleUnexpectedCaptureStop(runID: runID, error: error)
@@ -363,9 +293,6 @@ final class AppModel: ObservableObject {
             guard let self, let runID = self.recordingRuns.active?.id else { return }
             self.handleUnexpectedCaptureStop(runID: runID, error: error)
         }
-        // REC-PRE-001: present the newest capture sample immediately. The sink
-        // is thread-safe and intentionally receives samples on the capture
-        // queue, avoiding a per-frame MainActor task that could itself backlog.
         let cameraPreviewProcessor = cameraBeautyPreviewProcessor
         cameraRecorder.onPreviewSampleBuffer = { sampleBuffer in
             cameraPreviewProcessor.enqueue(sampleBuffer)
@@ -390,8 +317,6 @@ final class AppModel: ObservableObject {
         refreshRecentProjects()
     }
 
-    /// Keep every editor binding (including a pending save/export) pointing
-    /// at this document. Only the idle recorder's role changes hands.
     func detachRecorderForEditing() -> Bool {
         guard purpose == .recording, phase == .editor, currentSession != nil,
               recordingRuns.active == nil, !cameraStudioIsPresented else { return false }
@@ -477,8 +402,6 @@ final class AppModel: ObservableObject {
             return
         }
         guard plan.configuration.source == .cameraOnly || hasRequiredRecordingPermissions else {
-            // The permission gate owns authorization. Recording preparation
-            // must never prompt after an area/window overlay is already live.
             captureSetup.stopPresentation()
             errorMessage = nil
             refreshRequiredRecordingPermissions()
@@ -487,10 +410,6 @@ final class AppModel: ObservableObject {
         resumeLiveInputIndicatorsForRecording(plan: plan)
         var recordingMicrophoneOperation: CaptureDeviceOperationToken?
         if plan.configuration.recordsMicrophone {
-            // Atomically hand the shared microphone sample stream from the
-            // setup meter to the recording writer. Cancelling only the UI task
-            // leaves its AVCaptureSession alive; stopping it here would also
-            // stop the exact session that the writer is about to reuse.
             recordingMicrophoneOperation = captureDeviceLifecycle.begin(.microphone)
             microphoneMeterTask?.cancel()
             microphoneMeterTask = nil
@@ -506,9 +425,6 @@ final class AppModel: ObservableObject {
         let run = recordingRuns.begin(plan)
         preparingInterruptedError = nil
         recordingInterruption = nil
-        // Capture the run before starting any track. Recorder callbacks copy
-        // these handlers before dispatching to MainActor, so a queued failure
-        // from an old run keeps its original identity after a restart.
         deviceRecorder.onUnexpectedStop = { [weak self, runID = run.id] error in
             self?.handleUnexpectedCaptureStop(runID: runID, error: error)
         }
@@ -562,8 +478,6 @@ final class AppModel: ObservableObject {
                     guard permitted else { throw MicrophoneRecorderError.permissionDenied }
                     preparationLogger.notice("prepare: microphone permission ok")
                 }
-                // Optional lead-in belongs before the package and every writer.
-                // Cancellation cannot leave a partial take or advance its clock.
                 let seconds = RecorderCountdown.delay()
                 if plan.configuration.source.offersCountdown, seconds > 0 {
                     let skip = RecorderCountdown.Skip()
@@ -576,9 +490,6 @@ final class AppModel: ObservableObject {
                     guard recordingRuns.isCurrent(run.id) else { return }
                     try Task.checkCancellation()
                 }
-                // Preflight can remain true in a replaced process. Resolve the
-                // actual capture catalog once, before creating a package or
-                // starting writers. The real stream consumes this same catalog.
                 recorderTransitionStage = .checkingPermissions
                 let screenContent = try await ScreenCaptureAccess.recordingContent(for: plan.configuration.source)
                 guard recordingRuns.isCurrent(run.id) else { return }
@@ -590,7 +501,6 @@ final class AppModel: ObservableObject {
                 project.exportSettings = RecordingDefaults().exportSettings
                 project.recordingMarkers = []
                 project.capture = plan.configuration
-                // The source or the last picked theme can change while the recording bar is open.
                 project.prepareRecordingCursor(
                     theme: AppPreferences.rememberedCursorTheme(),
                     visible: UserDefaults.standard.object(forKey: AppPreferences.recordingShowsPointerKey) as? Bool
@@ -639,14 +549,6 @@ final class AppModel: ObservableObject {
                     )
                 )
                 preparationLogger.notice("prepare: recovery manifest written")
-                // CUR-001/PTR-001: begin the independent host-clock pointer
-                // track before starting camera/microphone/screen writers. The
-                // primary ScreenCaptureKit stream may need several hundred
-                // milliseconds to publish its first frame; starting the event
-                // tap afterwards created a real hole at the beginning of the
-                // saved pointer track. PointerTimelineAlignment trims this
-                // pre-roll against the exact first video PTS and converts its
-                // last position into a non-clicking t=0 seed.
                 let pointerStartedAt: PointerRecordingStart?
                 if plan.configuration.source.capturesDesktop {
                     pointerStartedAt = await pointerRecorder.start(
@@ -659,15 +561,9 @@ final class AppModel: ObservableObject {
                     pointerStartedAt = nil
                 }
                 guard recordingRuns.isCurrent(run.id), !Task.isCancelled else {
-                    // 本 run 已失效时指针轨不需要、也不允许在这里直接停：
-                    // 放弃/提交路径都经类型化 finalizer 冻结指针（.pointer 已
-                    // markStarted）；新 run 的 pointerRecorder.start 会整体重
-                    // 置记录器；进程退出由 shutdown 路径统一停。直接 stop 反而
-                    // 可能落在下一次 start 之后，误杀新 run 的指针轨。
                     return
                 }
                 do {
-                    // A primary camera's first sample is project time zero.
                     if plan.configuration.source == .cameraOnly, plan.configuration.recordsMicrophone {
                         try await startMicrophoneTrack(for: run, session: session)
                         guard recordingRuns.isCurrent(run.id) else { return }
@@ -812,7 +708,6 @@ final class AppModel: ObservableObject {
                 captureSetup.stopPresentation()
                 recoveryHeartbeatTask?.cancel()
                 recoveryHeartbeatTask = nil
-                // A failure before activation cannot own an existing workspace.
                 if !createdRecordingSession {
                     guard recordingRuns.end(run.id) != nil else { return }
                 } else {
@@ -834,8 +729,6 @@ final class AppModel: ObservableObject {
     }
     func handleMicrophoneInterruption(runID: RecordingRunID, error: any Error) {
         guard recordingRuns.isCurrent(runID), microphoneInterruption == nil else { return }
-        // The microphone can stop after its first committed packet while
-        // the primary video is still starting. Keep the file and warn now.
         guard phase == .preparing || phase == .recording || phase == .finishing else { return }
         let reason = appErrorDescription(error)
         microphoneInterruption = String(format: appLocalized("麦克风录音已中断。%@"), reason)
@@ -845,7 +738,6 @@ final class AppModel: ObservableObject {
 
     private func startMicrophoneTrack(for run: RecordingRun, session: RecordingSession) async throws {
         recorderTransitionStage = .startingMicrophone
-        // Own the writer during preparation too, so a partial start is finalized.
         recordingRuns.markStarted(.microphone, for: run.id)
         try await microphoneRecorder.start(to: session.microphoneRecordingURL,
             deviceUniqueID: run.plan.configuration.microphoneDeviceID)
@@ -861,9 +753,6 @@ final class AppModel: ObservableObject {
             return
         }
         stopRequestedDuringPauseTransition = false
-        // Freeze one common stop epoch before any writer receives its async
-        // stop request. Camera/microphone may flush later, but their project
-        // references end at this exact host-clock boundary.
         let sharedStopHostTime = CMClockGetTime(CMClockGetHostTimeClock()).seconds
         if var media = project.media {
             if var camera = media.camera,
@@ -936,8 +825,6 @@ final class AppModel: ObservableObject {
             let rawPointerEvents = stopResult.pointerEvents
             let pointerStartOffset = pointerReference?.startOffset ?? 0
             let pointerSourceStartTime = pointerReference?.sourceStartTime ?? 0
-            // Preserve the authored look of existing projects. Only a fresh take
-            // opts in to the continuous camera by default.
             if project.motion.lens.mode == .classic {
                 project.motion.lens.mode = .continuous
             }
@@ -953,9 +840,6 @@ final class AppModel: ObservableObject {
                 )
             }
             let inspectedRecordingURL = recordingURL
-            // Inspect the finalized video asset once (tracks + duration) in
-            // parallel with pointer alignment/auto-zoom planning instead of
-            // opening two separate AVURLAssets sequentially afterward.
             let videoInspectionWorker = Task.detached(priority: .userInitiated) { () -> (isUsable: Bool, duration: TimeInterval?) in
                 guard let url = inspectedRecordingURL,
                       let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
@@ -1004,9 +888,6 @@ final class AppModel: ObservableObject {
             recorderTransitionStage = .validatingRecording
             project.capture = run.plan.configuration
             if var media = project.media, var pointer = media.pointerEvents {
-                // Event timestamps now use the primary video clock. Keeping
-                // the old placement metadata would apply the offset twice if
-                // pointer references become first-class timeline media later.
                 pointer.startOffset = 0
                 pointer.sourceStartTime = 0
                 media.pointerEvents = pointer
@@ -1052,14 +933,6 @@ final class AppModel: ObservableObject {
                     }
                     guard recordingRuns.isCurrent(run.id) else { return }
 
-                    // A completed recording is a durable project before the
-                    // editor appears. Keep the private working folder only as
-                    // a crash-recovery staging area; normal recordings move to
-                    // the configured project folder without another save
-                    // panel. Persist pointer events and the final project.json
-                    // (and move out of working folder) BEFORE writing the
-                    // "complete" recovery marker so any failure or crash leaves
-                    // the take recoverable on next launch.
                     var finalSession = currentSession
                     var completedProjectURL = currentSession.packageURL
                     if recordingIsUsable,
@@ -1068,8 +941,6 @@ final class AppModel: ObservableObject {
                             for: project,
                             session: currentSession
                         )
-                        // `workspace.move` atomically flushes `project` before
-                        // moving the package; avoid a redundant pre-move flush.
                         guard let moved = try await workspace.move(
                             project,
                             to: destination
@@ -1115,10 +986,6 @@ final class AppModel: ObservableObject {
                             screenRelativePath: run.plan.primaryRecordingRelativePath
                         )
                         try await recordingRecoveryJournal.persist(completeSnapshot)
-                        // Backfill exact encoded-file PTS statistics ONLY for
-                        // native SCRecordingOutput recordings asynchronously in
-                        // the background so stop stays instant while preserving
-                        // all existing performance/diagnostics fields in recovery.json.
                         if #available(macOS 15.0, *),
                            run.plan.configuration.source.capturesDesktop,
                            recorder.lastStopUsedNativeRecordingOutput,
@@ -1156,8 +1023,6 @@ final class AppModel: ObservableObject {
                 missingTracks.append("麦克风")
             }
             if let recordingInterruption {
-                // A stopped writer may still have a playable prefix. Keep the
-                // cause visible even when every other track finishes cleanly.
                 let message = recordingIsUsable
                     ? "录制意外中断，已保留可播放的片段。%@"
                     : "录制意外中断，没有可播放的视频轨道，已保留临时项目供恢复。%@"
@@ -1186,9 +1051,6 @@ final class AppModel: ObservableObject {
             guard recordingRuns.end(run.id) != nil else { return }
             finishingTask = nil
             if recordingURL != nil {
-                // REC-005: finalization normally stops the recording session;
-                // run the idle-preview stop again at the phase boundary so no
-                // fallback/stale preview can keep the privacy light active.
                 suspendLiveInputIndicators()
                 offersDiscardForUntouchedRecording = true
                 currentRecordingHasEditorChanges = false
@@ -1235,9 +1097,6 @@ final class AppModel: ObservableObject {
                 && recorder.usesNativePauseSessions
             if isRecordingPaused {
                 if renewsNativeStream {
-                    // A replacement SCK stream has a real startup interval.
-                    // Keep auxiliary tracks paused until its first frame, then
-                    // use the video media clock rather than callback wall time.
                     guard await recorder.resume(runID: run.id) != nil,
                           recordingRuns.isCurrent(run.id), recorder.isCapturing,
                           !recorder.isPaused else { return }

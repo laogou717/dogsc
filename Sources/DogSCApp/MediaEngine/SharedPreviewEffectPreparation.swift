@@ -5,8 +5,6 @@ import Metal
 import QuartzCore
 import RecorderCore
 
-/// Branches, output size and resource availability identify the graph. Do not
-/// key on every animated coordinate: that would warm every slider tick again.
 struct PreviewEffectPrewarmSignature: Hashable {
     let width: Int
     let height: Int
@@ -57,9 +55,6 @@ struct PreviewEffectPrewarmSignature: Hashable {
     }
 }
 
-/// The presentation drawable belongs to the GPU until it completes. Idle
-/// preparation must never pin a drawable, layer or presentation callbacks.
-/// Only the latest scheduled snapshot is retained by the render queue.
 final class PreviewEffectPreparation: @unchecked Sendable {
     let generation: UInt64
     let presentationEpochID: UInt64
@@ -74,16 +69,12 @@ final class PreviewEffectPreparation: @unchecked Sendable {
         generation = job.generation
         presentationEpochID = job.presentationEpochID
         effectPrewarmPlans = job.effectPrewarmPlans
-        // Prewarm plans describe a different instant and may move a sticker.
         fromMotion = job.plan.scene.insertedMotion != nil
         var inputs = job.resources
         inputs.preparedStickers.removeAll()
-        // Do not pin the current page or carry an opacity certificate into
-        // a future transition. Preparation never presents these images.
         inputs.animations.removeAll()
         inputs.opaqueAnimations.removeAll()
         inputs.insertedMotion = nil
-        // Never update the live face tracker with a different instant.
         inputs.cameraBeauty = nil
         resources = inputs
         destinationPixelSize = job.destinationPixelSize
@@ -93,10 +84,6 @@ final class PreviewEffectPreparation: @unchecked Sendable {
 }
 
 extension SharedPreviewEngine {
-    /// This is preparation, not another offscreen video render. Apple's API
-    /// compiles kernels and reserves volatile intermediates in the same context
-    /// the next visible frames use. Only one graph runs per idle turn; there is
-    /// no GPU wait and no retained collection of high-resolution output frames.
     nonisolated func scheduleEffectPreparation(
         for job: PreviewRenderJob,
         context: CIContext,
@@ -124,8 +111,6 @@ extension SharedPreviewEngine {
             let signature = PreviewEffectPrewarmSignature(
                 plan: plan, resources: job.resources, size: job.destinationPixelSize)
             if !self.queuePreparedEffectSignatures.contains(signature) {
-                // Bound metadata too. Changing many effects must not grow a
-                // lifetime history of graph signatures in the preview view.
                 if self.queuePreparedEffectSignatures.count >= 16 {
                     self.queuePreparedEffectSignatures.removeAll(keepingCapacity: true)
                 }
@@ -142,9 +127,6 @@ extension SharedPreviewEngine {
         }
     }
 
-    /// A main-track HTML page replaces the decoder entirely. Warm the
-    /// recording's NV12 graph before the first frame back, without seeking
-    /// the player, retaining a drawable or blocking its display queue.
     nonisolated static func prepareRecordingReturn(
         after slice: TimelineMediaSlice, source: PreviewPlaybackSource,
         provider: @escaping SharedPreviewPlaybackFrameProvider, job: PreviewRenderJob,
@@ -187,9 +169,6 @@ extension SharedPreviewEngine {
             if plan.scene.cursor != nil { resources.cursor = previewMotionSample }
         }
         if !plan.scene.animations.isEmpty {
-            // Only the texture type and compositing branches matter to the
-            // compiler. Reuse a tiny sRGB sample instead of asking WebKit
-            // for a future frame or allocating a full-size placeholder.
             for animation in plan.scene.animations {
                 resources.animations[animation.id] = previewMotionSample
             }
@@ -212,7 +191,7 @@ extension SharedPreviewEngine {
             try context.prepareRender(image, from: bounds, to: destination, at: .zero)
             return true
         } catch {
-            return false // Visible rendering remains the fallback and retries.
+            return false
         }
     }
 

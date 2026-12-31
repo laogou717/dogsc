@@ -82,9 +82,6 @@ extension ProjectTimelineEditing {
                 deletion: deletion,
                 defaultTransition: defaultTransitionDuration
             )
-            // Return restoration already resolves adjacency and available
-            // space. Do not run a second default-duration pass: it would
-            // overwrite explicitly authored zero returns after a successor cut.
         }
         try validate(result, sourceDurations: sourceDurations)
         return result
@@ -100,8 +97,6 @@ extension ProjectTimelineEditing {
             edited.startTime += duration
             edited.endTime += duration
         } else if clip.endTime > insertionTime + epsilon {
-            // The restored content lies inside an existing hold interval. Keep
-            // the downstream edge attached to the same original material.
             edited.endTime += duration
         }
         return edited
@@ -163,8 +158,6 @@ extension ProjectTimelineEditing {
         return edited
     }
 
-    /// An insertion opens a gap between source frames. Stretching an overlay across
-    /// that gap would consume additional footage and could read beyond the asset.
     static func insertingVideoGap(in clips: [VideoClip], at time: Double, duration: Double) -> [VideoClip] {
         RecordingProjectImport.splitVideos(clips, at: time).map { clip in
             var moved = clip
@@ -195,7 +188,6 @@ extension ProjectTimelineEditing {
                 return video as? C
             }
             if var sticker = edited as? StickerClip {
-                // Keep the authored entry/exit ratio; FrameScene fits both windows to a short clip.
                 sticker.sourceStart += removedPrefix * sticker.playbackRate
                 return sticker as? C
             }
@@ -350,8 +342,6 @@ extension ProjectTimelineEditing {
         if timing.effectEndTime <= deletion.start + epsilon {
             return timing
         }
-        // 过渡完全落在删除区间内：与 zoom 轨一致地删除它，而不是抛错
-        // 让整个编辑操作失败（同一次左裁剪对两条轨行为不同）。
         if timing.startTime >= deletion.start - epsilon,
            timing.endTime <= deletion.end + epsilon {
             return nil
@@ -394,8 +384,6 @@ extension ProjectTimelineEditing {
         return edited
     }
 
-    /// Preserve the near-side phase at the edit junction. A phase whose start
-    /// was deleted is restored as a new entrance/return by the helpers below.
     static func continuedPhaseOffset(
         originalOffset: Double,
         phaseStart: TimeInterval,
@@ -408,10 +396,6 @@ extension ProjectTimelineEditing {
               phaseStart < deletion.end - epsilon else {
             return safeOffset
         }
-        // The frame immediately before the ripple junction is the state at
-        // deletion.start, not deletion.end. Catching the phase up to the far
-        // side produces a visible jump. Resume from the near-side phase and
-        // let the retained transition continue naturally after the cut.
         let elapsed = min(max((deletion.start - phaseStart) / phaseDuration, 0), 1)
         return safeOffset + (1 - safeOffset) * elapsed
     }
@@ -503,10 +487,6 @@ extension ProjectTimelineEditing {
         return result
     }
 
-    /// Zoom, screen 3D and camera motion use the same edit rule: restore an
-    /// intersected entrance even if a few frames survived the cut. Preserve
-    /// the authored speed and a retained start's phase; a deleted start makes
-    /// a fresh entrance from the preceding target. Explicit zero stays zero.
     static func restoredEntryAfterRipple(
         startTime: TimeInterval,
         entryDuration: TimeInterval,
@@ -541,9 +521,6 @@ extension ProjectTimelineEditing {
             result[index].preferredExitDuration = requested
             if touchesNext { continue }
             result[index].exitDuration = min(requested, gap ?? requested)
-            // Deleting the middle of an outgoing transition must not speed up
-            // its original phase clock. A removed return start gets a fresh
-            // return at the new junction, from the still-zoomed near side.
             result[index].exitProgressOffset = old.endTime >= deletion.start - epsilon
                 && old.endTime < deletion.end - epsilon ? 0 : old.exitProgressOffset
             if old.exitDuration <= epsilon { result[index].exitProgressOffset = 0 }
@@ -600,8 +577,6 @@ extension ProjectTimelineEditing {
         for index in result.indices {
             guard let oldIndex = oldIndexByID[result[index].id] else { continue }
             let oldTiming = oldOrdered[oldIndex][keyPath: timing]
-            // Legacy zero-return clips intentionally hold their target. Only
-            // revive one when this edit breaks its former adjacent successor.
             let touchedOldSuccessor = oldOrdered.indices.contains(oldIndex + 1)
                 && abs(oldOrdered[oldIndex + 1][keyPath: timing].startTime - oldTiming.endTime)
                     <= ZoomInterpolator.adjacencyTolerance
@@ -626,9 +601,6 @@ extension ProjectTimelineEditing {
         return result
     }
 
-    /// Resolved main-track segments are disjoint and in output order. Seek to
-    /// the first possible overlap, then scan only the intersecting clips. The
-    /// drag preview and committed edit must use the same near-tie rule.
     package static func maximumOverlapIndex(
         in segments: [ResolvedRecordingSegment], start: TimeInterval, end: TimeInterval
     ) -> Int? {
@@ -653,10 +625,6 @@ extension ProjectTimelineEditing {
         return bestIndex
     }
 
-    /// Selects the primary segment that owns an interval by maximum overlap,
-    /// falling back to the segment at `start` for degenerate zero-length ranges.
-    /// This prevents ASR subtitles or effects that begin a few milliseconds
-    /// before a cut boundary from sticking to the preceding segment on reorder.
     static func reorderedOwnerIndex(
         start: TimeInterval,
         end: TimeInterval,
@@ -685,11 +653,6 @@ extension ProjectTimelineEditing {
         return newStart - owner.outputStart
     }
 
-    /// Translates a timed interval with its owning segment. If a tiny boundary
-    /// bleed (<= 0.15 s, typical of ASR speech onset before a cut) spilled into
-    /// an adjacent segment that is no longer adjacent after the reorder, clamps
-    /// that bleed to the owning segment's new edge so it doesn't collide with
-    /// unrelated neighbors and force stacked subtitle lanes.
     static func reorderedRange(
         start: TimeInterval,
         end: TimeInterval,
@@ -898,7 +861,6 @@ extension ProjectTimelineEditing {
                 throw ProjectTimelineEditingError.invalidSourceSequence
             }
         }
-        // Every occurrence owns a unique segment ID; source intervals may repeat.
     }
 
     static func primarySegmentIDs(in sequence: SourceSequence) -> Set<UUID> {

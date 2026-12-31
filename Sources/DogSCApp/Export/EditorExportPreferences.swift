@@ -2,8 +2,6 @@ import Foundation
 import Observation
 import RecorderCore
 
-/// Keep scrubbing through format choices out of project autosave, undo, and
-/// the idle writer. Only Apply (or proceeding to Export) commits the draft.
 @MainActor @Observable
 final class EditorExportPreferenceSession {
     @MainActor @Observable
@@ -34,7 +32,6 @@ final class EditorExportPreferenceSession {
 
         var codec: ExportVideoCodec {
             get { settings.videoCodec ?? .h264 }
-            // Preserve the legacy nil representation if the user changes back.
             set { settings.videoCodec = newValue == .h264 && original.videoCodec == nil ? nil : newValue }
         }
 

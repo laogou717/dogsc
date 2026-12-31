@@ -1,8 +1,6 @@
 import Foundation
 import Observation
 
-/// One source for the assistant row and the compact timeline control. Only
-/// visible status changes invalidate them; clock ticks are local to the views.
 @MainActor @Observable
 final class AgentTurnProgress {
     typealias Activity = AgentChatModel.Activity
@@ -46,8 +44,6 @@ final class AgentTurnProgress {
         activity = Activity(kind: .thinking, title: title)
     }
 
-    /// A provider can stream while several bridge operations overlap. Keep
-    /// the most recent live operation above the provider's generic activity.
     func update(_ next: Activity, at date: Date = Date()) {
         guard startedAt != nil, !stopping else { return }
         lastEventAt = date
@@ -86,9 +82,6 @@ final class AgentTurnProgress {
         present(calls.last?.activity ?? .thinking)
     }
 
-    // The provider and the bridge can both announce a tool before the range
-    // is known. Coalesce their short gaps without extending the hold on
-    // duplicates. Only the presentation is delayed, never a call or receipt.
     private func present(_ next: Activity) {
         if next.kind == .thinking, next.title == Activity.thinking.title {
             if let activity, activity.kind == .tool, lastStepSucceeded, settlingTool == nil {
@@ -124,8 +117,6 @@ final class AgentTurnProgress {
         activity?.kind == .tool || settlingTool != nil || lastResult != nil || displayDetail != nil
     }
 
-    /// Accumulate only adjacent successful sheet reads, using decoded frame
-    /// counts, not the number requested. All individual calls remain in history.
     func record(_ step: AgentChatModel.Step, at date: Date = Date()) {
         guard startedAt != nil, !stopping else { return }
         lastEventAt = date
@@ -157,8 +148,6 @@ final class AgentTurnProgress {
         clearSettlingTool()
     }
 
-    /// No speculative phases or invented percentages. Silence from the model
-    /// is distinct from a long local tool invocation with no intermediate data.
     func title(at date: Date) -> String {
         guard let activity else { return appLocalized("AI 剪辑") }
         guard !stopping, activity.kind == .thinking else { return activity.title }
@@ -174,8 +163,6 @@ final class AgentTurnProgress {
         return interval >= 15 ? interval : nil
     }
 
-    /// Only an explicit, user-facing summary may be shown here. Provider
-    /// reasoning payloads and private deltas never enter the transcript.
     nonisolated static func summary(_ item: [String: Any]) -> String {
         guard let parts = item["summary"] as? [[String: Any]] else { return "" }
         let text = parts.compactMap { part -> String? in

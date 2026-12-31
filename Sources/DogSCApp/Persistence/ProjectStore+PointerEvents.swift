@@ -23,10 +23,6 @@ extension ProjectStore {
             if handleIsOpen { try? handle.close() }
         }
 
-        // Long recordings can contain hundreds of thousands of events. Keep a
-        // bounded write buffer instead of retaining the complete JSONL file in
-        // memory, and serialize directly to UTF-8 bytes to avoid 300k+ JSONEncoder
-        // allocations and key-sorting passes on stop.
         let flushThreshold = 1_048_576
         var buffer = Data()
         buffer.reserveCapacity(flushThreshold + 1_024)
@@ -67,7 +63,6 @@ extension ProjectStore {
         }
     }
 
-
     static func loadPointerEvents(
         project: RecorderProject,
         session: RecordingSession
@@ -84,18 +79,14 @@ extension ProjectStore {
         guard !data.isEmpty else { return [] }
         if let records = PointerEventJSONLScanner.decode(data) { return records }
 
-        // JSONL's previous map decoded every line through a separately allocated
-        // Data value. Long recordings can contain hundreds of thousands of
-        // events; assemble one JSON array buffer and decode the complete track
-        // once instead of creating that many temporary objects.
         var arrayData = Data()
         arrayData.reserveCapacity(data.count + 2)
-        arrayData.append(0x5B) // [
+        arrayData.append(0x5B)
         var lineStart = data.startIndex
         var wroteElement = false
         func appendLine(endingAt lineEnd: Data.Index) {
             guard lineStart < lineEnd else { return }
-            if wroteElement { arrayData.append(0x2C) } // ,
+            if wroteElement { arrayData.append(0x2C) }
             arrayData.append(contentsOf: data[lineStart..<lineEnd])
             wroteElement = true
         }
@@ -108,7 +99,7 @@ extension ProjectStore {
             index = data.index(after: index)
         }
         appendLine(endingAt: data.endIndex)
-        arrayData.append(0x5D) // ]
+        arrayData.append(0x5D)
         let decoder = JSONDecoder()
         return try decoder.decode([PointerEventRecord].self, from: arrayData)
     }
@@ -286,9 +277,6 @@ enum PointerEventJSONLScanner {
     }
 }
 
-/// Fast UTF-8 JSONL serializer matching `JSONEncoder` with `.sortedKeys` and
-/// `.withoutEscapingSlashes` for `PointerEventRecord`. Avoids per-event
-/// dictionary sorting and temporary `Data` allocations during long stops.
 enum PointerEventJSONLSerializer {
     private static let cursorPrefix = Data("{\"cursorAssetID\":\"".utf8)
     private static let dragTrue = Data("\"isDragging\":true,".utf8)
@@ -307,15 +295,12 @@ enum PointerEventJSONLSerializer {
     }
 
     private static func appendNumber(_ value: Double, to buffer: inout Data) {
-        // Normalize -0.0 to 0 matching JSONEncoder.
         let normalized = value == 0 ? 0.0 : value
         var text = String(normalized)
         text.withUTF8 { buffer.append(contentsOf: $0) }
     }
 
     static func append(_ event: PointerEventRecord, to buffer: inout Data) -> Bool {
-        // Sparse keyboard markers use Codable. The fast path only emits
-        // fields it understands and must never silently strip new metadata.
         guard event.keyboardActivity == nil, event.time.isFinite,
               event.location.x.isFinite,
               event.location.y.isFinite else { return false }
@@ -341,15 +326,15 @@ enum PointerEventJSONLSerializer {
         appendNumber(event.location.y, to: &buffer)
         buffer.append(locationToModifiers)
         for (index, modifier) in event.modifiers.enumerated() {
-            if index > 0 { buffer.append(0x2C) } // ,
-            buffer.append(0x22) // "
+            if index > 0 { buffer.append(0x2C) }
+            buffer.append(0x22)
             var modStr = modifier.rawValue
             modStr.withUTF8 { buffer.append(contentsOf: $0) }
-            buffer.append(0x22) // "
+            buffer.append(0x22)
         }
         buffer.append(modifiersToTime)
         appendNumber(event.time, to: &buffer)
-        buffer.append(0x7D) // }
+        buffer.append(0x7D)
         return true
     }
 }

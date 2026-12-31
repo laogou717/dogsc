@@ -3,9 +3,6 @@ import CoreImage
 import Foundation
 import RecorderCore
 
-/// Lowers editor-authored overlay effects into Core Image layers. Keeping
-/// these effects separate prevents the base screen/camera renderer from
-/// becoming the owner of every future editor feature.
 enum SharedFrameOverlayRenderer {
 
     nonisolated static func applyingMosaics(
@@ -28,10 +25,6 @@ enum SharedFrameOverlayRenderer {
             ).intersection(extent)
             guard rect.width > 1, rect.height > 1 else { continue }
             let radius = (4 + mosaic.intensity * 44) * progress
-            // A local softening box does not need a full 4K/5K Gaussian pass
-            // whenever the user moves it. Spotlight is intentionally absent:
-            // it belongs to the already-composited base picture, not the raw
-            // screen source.
             let sampleRect = rect.insetBy(dx: -radius * 3, dy: -radius * 3)
                 .intersection(extent)
             let affected = result.cropped(to: sampleRect)
@@ -54,8 +47,6 @@ enum SharedFrameOverlayRenderer {
         return result
     }
 
-    /// Independent of the footage below it. Export and preview use exactly
-    /// the same transform, border, shadow, rotation and opacity graph.
     nonisolated static func stickerLayer(
         source: CIImage,
         scene: FrameStickerScene,
@@ -78,9 +69,6 @@ enum SharedFrameOverlayRenderer {
             width: width,
             height: height
         )
-        // The card is still allowed to extend beyond the canvas before its
-        // authored rotation. Only eliminate known-transparent padding so the
-        // rotation and opacity filters do not process a canvas-sized card.
         let transparent = CIImage(color: .clear).cropped(to: target)
         let scale = width / normalizedSource.extent.width
         var image = normalizedSource
@@ -122,8 +110,6 @@ enum SharedFrameOverlayRenderer {
         var card = image
         if scene.shadowOpacity > 0.001 {
             let scale = canvasRect.width / 1_920
-            // A title casts a shadow under its glyphs, including spaces inside
-            // the line. An ordinary sticker retains its authored card shadow.
             let silhouette = scene.shadowFollowsAlpha
                 ? CIImage(color: .white).cropped(to: target).applyingFilter(
                     "CIBlendWithAlphaMask", parameters: [
@@ -147,11 +133,6 @@ enum SharedFrameOverlayRenderer {
             card = card.composited(over: shadow)
         }
         if abs(scene.rotationRadians) > 0.000_1 {
-            // Sticker authoring uses the top-left-origin canvas convention:
-            // positive angles rotate clockwise, matching SwiftUI and the
-            // direct-manipulation handle. Core Image's coordinate system is
-            // bottom-left-origin, so the same visible rotation needs the
-            // opposite mathematical angle here.
             card = card
                 .transformed(by: CGAffineTransform(
                     translationX: -center.x,

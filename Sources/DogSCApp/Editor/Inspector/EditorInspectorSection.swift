@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// One disclosure rhythm across canvas, layer and motion tools. Collapse
-/// belongs to the controls, not to the project or the undo history.
 struct EditorInspectorSection<Content: View>: View {
     let title: String
     let icon: AppLineIcon.Kind?
@@ -82,16 +80,12 @@ private struct EditorInsideTileKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// True inside a section tile: nested groups drop their own card fill
-    /// so surfaces never stack two greys deep.
     var editorInsideTile: Bool {
         get { self[EditorInsideTileKey.self] }
         set { self[EditorInsideTileKey.self] = newValue }
     }
 }
 
-/// The one shape for explanatory notes inside a page: a flat card with a
-/// small glyph, an optional title and quiet detail lines.
 struct EditorInfoNote: View {
     var systemImage: String = "info.circle"
     var title: String? = nil
@@ -127,10 +121,6 @@ struct EditorInfoNote: View {
     }
 }
 
-/// Compact product-owned empty state for a missing or stale inspector
-/// context. System `ContentUnavailableView` is intentionally avoided here:
-/// its document-style scale overwhelms a narrow inspector and cannot express
-/// the direct action that releases an invalid selection.
 struct EditorInspectorEmptyState: View {
     let title: String
     let detail: String
@@ -183,8 +173,6 @@ struct EditorInspectorEmptyState: View {
     }
 }
 
-/// Capsule segmented switch used in place of system segmented pickers inside
-/// the inspector.
 struct EditorSegmentedControl<Option: Hashable>: View {
     let options: [Option]
     let title: (Option) -> String
@@ -246,9 +234,6 @@ struct EditorSegmentedControl<Option: Hashable>: View {
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 26)
-                    // The whole segment is the target. Without an explicit
-                    // shape only the glyphs hit-test, and the pressed glyph
-                    // shrinks, so a release could land "outside" the button.
                     .contentShape(Rectangle())
                 }
                 .appSelectionAnchor(isSelected)
@@ -270,8 +255,6 @@ struct EditorSegmentedControl<Option: Hashable>: View {
         .background(EditorTheme.inset,
                     in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .animation(SpringMotion.micro, value: hoveredOption)
-        // Per-option exits can be missed when a page swap moves the control
-        // under a still pointer; the track as a whole always clears hover.
         .onHover { inside in
             if !inside { hoveredOption = nil }
         }

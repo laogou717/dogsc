@@ -8,8 +8,6 @@ let recorderEditorWindowIdentifier = NSUserInterfaceItemIdentifier(
     "cn.laogou.dogsc.editor-window"
 )
 
-/// Only the editor's owner may opt a DogSC window into screen capture. Keeping
-/// the rest of the process excluded also covers helper windows opened mid-take.
 @MainActor
 final class CaptureEditorWindows {
     static let shared = CaptureEditorWindows()
@@ -34,9 +32,6 @@ final class CaptureEditorWindows {
     func includes(_ windowID: UInt32) -> Bool { windowIDs.contains(windowID) }
 }
 
-/// Owns the run-scoped configuration and finite, coalesced refresh requests.
-/// Changes never cancel a framework update already in progress; the recorder's
-/// gate serializes that update with pause/resume/stop and explicit visibility.
 @MainActor
 final class CaptureSurfaceRefresh {
     private let logger = Logger(subsystem: "cn.laogou.dogsc", category: "capture-filter")
@@ -73,8 +68,6 @@ final class CaptureSurfaceRefresh {
                 self?.scheduleRefresh(immediate: true)
             }
             .store(in: &observations)
-        // The initial emission also closes the gap between catalog fetch and
-        // first frame if Skydive started while the recorder was preparing.
         CaptureEditorWindows.shared.$windowIDs
             .removeDuplicates()
             .sink { [weak self] ids in self?.scheduleRefresh(desiredWindowIDs: ids) }
@@ -125,15 +118,10 @@ final class CaptureSurfaceRefresh {
     }
 
     private func scheduleRefresh(desiredWindowIDs: Set<UInt32>? = nil, immediate: Bool = false) {
-        // @Published emits before storage changes; use its emitted set at this
-        // boundary so opening the first editor cannot be mistaken for no change.
         guard task == nil, let runID, let refresh, needsRefresh(desiredWindowIDs: desiredWindowIDs)
         else { return }
         task = Task { [weak self] in
             var lastError: (any Error)?
-            // WindowServer may publish a just-opened NSWindow before SCK's
-            // catalog sees it. Retry that short discovery lag without polling
-            // throughout the recording or creating repeated native segments.
             for delay in [immediate ? 0 : 100, 250, 500, 1_000, 1_500] {
                 if delay > 0 {
                     do { try await Task.sleep(for: .milliseconds(delay)) }

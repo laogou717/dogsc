@@ -2,15 +2,11 @@ import OSLog
 import RecorderCore
 import SwiftUI
 
-/// Height-sized source pictures, sampled on a nested power-of-2 source-time LOD
-/// grid inside the buffered viewport. Reuses nearby cached frames immediately
-/// across zoom/scroll sweeps so cut-heavy timelines never flash or crawl.
 struct EditorTimelineFilmstrip: View {
     let mediaSession: EditorMediaSession
     let sourceID: UUID
     let sourceStart: TimeInterval
     let sourceDuration: TimeInterval
-    // nil covers the entire clip at its current layout width.
     let visibleRange: ClosedRange<CGFloat>?
     let priorityRange: ClosedRange<CGFloat>?
     let isEnabled: Bool
@@ -24,8 +20,6 @@ struct EditorTimelineFilmstrip: View {
     struct Sample: Equatable {
         let timeValue: Int64
         let toleranceValue: Int64
-        /// Any already-cached frame within `coverageTicks` of `timeValue`
-        /// satisfies this tile visually without launching a redundant decode.
         let coverageTicks: Int64
     }
 
@@ -74,7 +68,6 @@ struct EditorTimelineFilmstrip: View {
                              height: size.height, context: context)
                     }
                 }
-                // A zoomed hour-long clip must not allocate a document-wide bitmap.
                 .frame(width: max(drawingEnd - drawingOrigin, 1), height: geometry.size.height)
                 .offset(x: drawingOrigin)
             }
@@ -87,15 +80,13 @@ struct EditorTimelineFilmstrip: View {
         .accessibilityHidden(true)
     }
 
-    /// Selects a nested power-of-2 grid step in 600-timescale ticks so zoomed-out
-    /// timestamps are a strict subset of zoomed-in timestamps (high cache reuse).
     static func lodGridTicks(secondsPerTile: TimeInterval) -> Int64 {
         let target = max(secondsPerTile * 0.75, 0.25)
         let steps: [TimeInterval] = [32, 16, 8, 4, 2, 1, 0.5, 0.25]
         for step in steps where step <= target {
             return Int64((step * 600).rounded())
         }
-        return 150 // 0.25 s
+        return 150
     }
 
     static func hasCoveringFrame(for sample: Sample, in decoded: [Int64: CGImage]) -> Bool {
@@ -125,8 +116,6 @@ struct EditorTimelineFilmstrip: View {
         let aspect = sourceSize.width.isFinite && sourceSize.height.isFinite
             && sourceSize.width > 0 && sourceSize.height > 0
             ? sourceSize.width / sourceSize.height : 16.0 / 9.0
-        // Full tiles follow the source aspect. Short clips/tails crop the same
-        // full-height picture horizontally instead of shrinking its height.
         let tileWidth = max(size.height * aspect, 40)
         let first = max(Int(floor(max(visibleRange.lowerBound, 0) / tileWidth)), 0)
         let end = Int(ceil(min(visibleRange.upperBound, size.width) / tileWidth))
@@ -142,8 +131,6 @@ struct EditorTimelineFilmstrip: View {
             let rawTime = sourceStart + sourceDuration * Double((origin + width / 2) / size.width)
             let rawTicks = Int64((rawTime * 600).rounded())
             let snappedTicks = Int64((Double(rawTicks) / Double(gridTicks)).rounded()) * gridTicks
-            // A single representative frame must not jump to the head or
-            // tail of its source as the zoom crosses a sampling threshold.
             let requestedTicks = size.width <= tileWidth ? rawTicks : snappedTicks
             let timeValue = min(max(requestedTicks, firstTimeValue), lastTimeValue)
             let time = Double(timeValue) / 600
@@ -180,9 +167,6 @@ struct EditorTimelineFilmstrip: View {
         if missingInitial.isEmpty {
             return
         }
-        // Debounce rapid zoom-out/zoom-in sweeps: clips that already display a
-        // cached picture wait longer before decoding refinements so fast zooms
-        // never choke AVAssetImageGenerator with throwaway intermediate frames.
         let delayMS: Int = if !decoded.isEmpty {
             request.priorityTimes.isEmpty ? 220 : 120
         } else {

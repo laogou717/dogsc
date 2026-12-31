@@ -21,8 +21,6 @@ enum MotionElementPaint: Equatable, Sendable {
     }
 }
 
-/// Both palettes preview the same page. Only closing the palette writes
-/// the chosen colour to the clip. An empty well preserves transparency.
 struct MotionElementSwatch: View {
     let editorStore: EditorStore
     let target: MotionElementTarget
@@ -105,7 +103,6 @@ struct MotionElementSwatch: View {
     private func preview(_ next: HexColor) {
         draft = next
         MotionElementEditor.shared.preview(target: target, ids: [id], change: .paint(paint, next.hexString))
-        // The macOS colour sampler may return after the panel has closed.
         if !presented { finish(commit: true) }
     }
 

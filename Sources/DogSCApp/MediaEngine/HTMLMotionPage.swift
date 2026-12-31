@@ -1,10 +1,8 @@
 import Foundation
 
-/// Self-contained HTML shared by browser playback and the timeline renderer.
 enum HTMLMotionPage {
     private static let previewTag = "<script id=\"dogsc-browser-preview\">"
 
-    /// Ignore our own player when checking content identity or accepting a read/modify/write revision.
     static func authoredPage(_ html: String) -> String {
         var source = html
         if let start = source.range(of: previewTag, options: .backwards),
@@ -135,7 +133,6 @@ enum HTMLMotionPage {
         """
     }
 
-    /// Shared by the timeline and the standalone browser preview with the page's default fields.
     static let applyPropertiesScript = """
             // A field wins over the page's own declaration wherever the page
             // put it (:root, body, a wrapper): one !important rule for all.
@@ -156,7 +153,6 @@ enum HTMLMotionPage {
             return 1;
             """
 
-    /// Rebuild changed lines after either a field update or a direct text edit.
     static let splitTextScript = """
             // WebKit clips an animating unit's blur and shadow to the unit's
             // own box (visible as hard tiles mid-animation); a padding that a

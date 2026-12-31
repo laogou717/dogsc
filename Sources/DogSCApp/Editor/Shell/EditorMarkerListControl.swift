@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The ruler, keyboard and panel all address the same source markers.
 struct EditorMarkerListControl: View {
     let markerKey: EditorKeyChord
     let markers: [EditorRecordingMarker]

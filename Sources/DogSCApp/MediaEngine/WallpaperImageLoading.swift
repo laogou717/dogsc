@@ -3,8 +3,6 @@ import CryptoKit
 import Foundation
 import ImageIO
 
-/// Shared decoding for user-selected and macOS-managed wallpaper files.
-/// This deliberately contains no bundled-wallpaper catalogue or product data.
 enum WallpaperThumbnailDecoder {
     static let defaultMaximumPixelSize = 320
 
@@ -86,10 +84,6 @@ enum WallpaperThumbnailLoader {
     }
 }
 
-/// Importing a preset can give an unchanged 6K wallpaper a new package
-/// path. Reuse the live pixels across those paths so a scene cut does not
-/// invalidate the preview's CGImage and force a new full-size GPU upload.
-/// Values are weak: closing the editor releases every full-resolution image.
 private actor WallpaperPixels {
     static let shared = WallpaperPixels()
     private let live = NSMapTable<NSData, NSImage>.strongToWeakObjects()
@@ -118,10 +112,6 @@ enum WallpaperFullImageLoader {
         return result
     }
 
-    // ImageIO can hand Core Image a tiled HEIC provider even with immediate
-    // caching requested. The first uncovered frame would then synchronously
-    // decode a 6K wallpaper. Resolve those tiles once on the loader, keeping
-    // the source profile and size. Never down-convert HDR or deep images.
     private static func materializedWallpaper(_ image: CGImage) -> CGImage {
         guard image.bitsPerComponent == 8, let space = image.colorSpace, space.model == .rgb,
               image.height > 0, image.width <= 64 * 1_024 * 1_024 / image.height,
@@ -137,8 +127,6 @@ enum WallpaperFullImageLoader {
     static func image(at url: URL) async -> NSImage? {
         guard !Task.isCancelled else { return nil }
         let decodeTask = Task<NSImage?, Never>.detached(priority: .userInitiated) {
-            // Hash the compressed local file off the display and UI queues.
-            // Avoid reading unbounded assets into memory just to deduplicate.
             if url.isFileURL, let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                size <= 64 * 1_024 * 1_024, !Task.isCancelled,
                let data = try? Data(contentsOf: url), !Task.isCancelled {

@@ -1,9 +1,6 @@
 import Foundation
 import RecorderCore
 
-// MARK: - Editor session state
-
-/// Identifies one open editor session independently from the project on disk.
 struct EditorSessionID: RawRepresentable, Hashable, Codable, Sendable {
     let rawValue: UUID
 
@@ -17,7 +14,6 @@ enum EditorAudioTrack: String, CaseIterable, Codable, Hashable, Sendable {
     case microphone
 }
 
-/// The single source of truth for what the inspector and canvas are editing.
 enum EditorSelection: Equatable, Hashable, Sendable {
     case canvas
     case screen
@@ -53,13 +49,8 @@ enum EditorTool: String, CaseIterable, Codable, Sendable {
     case editCameraMotion
 }
 
-/// Selects the persisted command domain for one interaction without changing
-/// the user's precise UI selection. Most gestures commit through `.selection`;
-/// Inspector controls use an explicit domain when the visible tab and edited
-/// value differ (for example global motion settings inside the Zoom tab).
 enum EditorInteractionCommandScope: Equatable, Hashable, Sendable {
     case selection
-    /// A timeline drag can adjust both linked tracks and adjacent returns.
     case motionTiming
     case project
     case canvas
@@ -80,22 +71,11 @@ enum EditorInteractionCommandScope: Equatable, Hashable, Sendable {
     }
 }
 
-/// Determines what happens when another selection or gesture replaces an
-/// unfinished interaction. Direct-manipulation gestures remain cancellable;
-/// controls such as the color picker can explicitly preserve their last live
-/// preview as one undoable command.
 enum EditorInteractionReplacementPolicy: Equatable, Sendable {
     case cancel
     case commit(actionName: String)
 }
 
-/// Exact domain edited by direct manipulation on the preview canvas.
-///
-/// Inspector tabs are presentation routing only: both `.screen` and
-/// `.screenMotion` appear in the Screen tab, but they must never write to the
-/// same model field. Keeping this typed scope beside `EditorSelection` makes
-/// that distinction survive all the way from hit testing to the command
-/// reducer.
 enum EditorCanvasEditScope: Equatable, Hashable, Sendable {
     enum Screen: Equatable, Hashable, Sendable {
         case base
@@ -231,8 +211,6 @@ enum EditorCanvasInteractionOperation: Equatable, Hashable, Sendable {
     case resize
 }
 
-/// Gesture edits live here until mouse-up. The persisted project is only
-/// changed once, when the draft is committed as an atomic command.
 struct EditorInteractionDraft: Equatable, Sendable {
     let id: UUID
     let tool: EditorTool
@@ -261,22 +239,10 @@ struct EditorInteractionDraft: Equatable, Sendable {
     }
 }
 
-
-/// Where a dragged clip or library item lands on the timeline.
-/// Where a bin file lands and how much of it: the one request every placement
-/// path shares — the bin's add button, a double-click, a drag onto a layer, a
-/// drag onto the main track. A drop point and a source span are stated
-/// together, so the in and out marks set in the monitor travel with the file
-/// instead of being a property of the playhead.
 struct EditorMediaPlacement {
     let asset: MediaAsset
-    /// The output time it lands at; nil means wherever the playhead is.
     var time: TimeInterval?
-    /// The row it lands on. `.mainTrack` inserts a segment and ripples.
     var lane: EditorDropLane = .newLayer
-    /// The span of the source file to place; nil means the whole file. Every
-    /// `add…`/`insert…` call takes it from here, so one missing file check and
-    /// one clamp serve them all.
     var sourceRange: ClosedRange<TimeInterval>?
 }
 

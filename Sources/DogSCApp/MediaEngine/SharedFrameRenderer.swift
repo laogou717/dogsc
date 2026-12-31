@@ -6,9 +6,6 @@ import Foundation
 import RecorderCore
 import SwiftUI
 
-/// API-specific media frames consumed by the shared Core Image compositor.
-/// Project state and timeline interpretation deliberately do not cross this
-/// boundary; all geometry and visual values live in the immutable `FrameScene`.
 struct SharedFrameRenderResources: @unchecked Sendable {
     var screen: CIImage
     var camera: CIImage?
@@ -16,24 +13,14 @@ struct SharedFrameRenderResources: @unchecked Sendable {
     var wallpaper: CIImage?
     var cursor: CIImage?
     var stickers: [String: CIImage]
-    /// Motion frames for this exact output time, by clip id.
     var animations: [UUID: CIImage]
-    /// Only the preview certifies bitmap coverage, separately for every frame.
     var opaqueAnimations: Set<UUID> = []
-    /// Overlay video frames for this output time, by clip id.
     var videos: [UUID: CIImage] = [:]
     var opaqueVideos: Set<UUID> = []
-    /// EDT-071: the live-drawn HTML motion of a main-track clip. It takes the
-    /// place of the screen source (whose frame there is only a stand-in).
     var insertedMotion: CIImage?
     var insertedImage: CIImage?
     var timedStickers: [UUID: CIImage] = [:]
     var preparedStickers: [UUID: CIImage] = [:]
-    /// A caller-owned, already-lowered canvas background. The editor keeps
-    /// this immutable CIImage alive across playback frames so Core Image can
-    /// retain one GPU intermediate instead of uploading and blurring the same
-    /// wallpaper again for every decoded video frame. Export leaves it nil and
-    /// therefore keeps its existing frame-local lowering contract.
     var preparedBackground: CIImage?
 
     init(
@@ -55,10 +42,6 @@ struct SharedFrameRenderResources: @unchecked Sendable {
     }
 }
 
-/// The single Core Image lowering of a backend-neutral `FrameScene`.
-///
-/// The recording projects onto the canvas before its cursor is drawn. The
-/// hotspot travels with the recording while the glyph keeps its proportions.
 enum SharedFrameRenderer {
     nonisolated static func render(
         scene: FrameScene,
@@ -98,21 +81,14 @@ enum SharedFrameRenderer {
             resources.screen = image
         }
         if scene.insertedMotion != nil {
-            // Over black, like the stand-in it replaces; until the first page
-            // frame lands the span simply stays black.
             let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: resources.screen.extent)
             if let motion = resources.insertedMotion, motion.extent.width > 0, motion.extent.height > 0 {
-                // Drawn at the output size; the screen layer fits it into the
-                // frame (cover), so no second scale happens here.
                 let placed = motion.transformed(by: CGAffineTransform(translationX: -motion.extent.minX, y: -motion.extent.minY))
                 resources.screen = placed.composited(over: CIImage(color: CIColor(red: 0, green: 0, blue: 0))).cropped(to: placed.extent)
             } else {
                 resources.screen = black
             }
         }
-        // Insert an attached camera next to its owner in the mixed visual stack.
-        // A higher title or video can still cover it, and a lower video cannot
-        // fill the aperture between a template and its camera.
         let cameraOwner = scene.camera?.insetVideoID ?? scene.camera?.coveringVideoID ?? scene.animations.last(where: \.hostsCamera)?.id
         let cameraBeforeOwner = scene.cameraBeforeVisualOverlays
         func camera(over base: CIImage) -> CIImage {
@@ -127,7 +103,6 @@ enum SharedFrameRenderer {
                 over: transparent,
                 canvasRect: canvasRect
             )
-            // Only stickers that opt in contribute camera blur.
             let cameraBlur = scene.stickers.isEmpty ? 0 : scene.stickerBackdrop.cameraBlur
             if cameraBlur > 0.01 {
                 cameraLayer = Self.fastGaussianBlur(cameraLayer, radius: cameraBlur, extent: canvasRect)
@@ -149,8 +124,6 @@ enum SharedFrameRenderer {
                     samplingBounds: samplingBounds
                 ) else { return result }
                 if cursorInScreen, let cursor = scene.cursor, let source = resources.cursor {
-                    // Apply screen texture (including any lens distortion) to
-                    // both together, without skewing the glyph on steep tilts.
                     renderedScreen = SharedFrameCursorRenderer.render(
                         source: source,
                         scene: projected ? SharedFrameCursorRenderer.projected(cursor, on: scene.screen) : cursor,
@@ -163,8 +136,6 @@ enum SharedFrameRenderer {
                     Self.lensImage(renderedScreen, screen: scene.screen, extent: canvasRect, time: scene.time),
                     screenVisibility
                 ).composited(over: result).cropped(to: canvasRect)
-                // Resolve occlusion first. One focal plane spans the visible
-                // wallpaper, shadow, frame and recording, below the overlays.
                 result = canvasDepth(canvas, screen: scene.screen, extent: canvasRect)
             case .cursor:
                 if cursorInScreen { continue }
@@ -193,22 +164,15 @@ enum SharedFrameRenderer {
             case .camera:
                 if cameraOwner == nil { result = camera(over: result) }
             case .stickers, .videos, .animations:
-                // EDT-054: pictures, motion graphics and videos share one layer
-                // order (`layerIndex`, then video < sticker < animation), so a
-                // later role must not draw them again.
                 guard !drewOverlayLayers else { continue }
                 drewOverlayLayers = true
                 if !scene.stickers.isEmpty {
-                    // "Hide screen" means the authored canvas background is the
-                    // backdrop; ease any requested screen blur with its phase.
                     let baseBlur = scene.stickerBackdrop.screenBlur
                         * (1 - min(max(screenSuppression, 0), 1))
                     if baseBlur > 0.01 {
                         result = Self.fastGaussianBlur(result, radius: baseBlur, extent: canvasRect)
                     }
                 }
-                // Capture the displayed main picture once, after crop, masks
-                // and dimming, before graphics and subtitles. CIImage is lazy.
                 let mainPicture = result
                 enum Item { case video(FrameVideoScene), sticker(FrameStickerScene), animation(FrameAnimationScene) }
                 let items: [(layer: Int, rank: Int, id: UUID, item: Item)] =
@@ -255,8 +219,6 @@ enum SharedFrameRenderer {
                                 kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: frame)
                             ])
                         }
-                        // Core Image is lazy. Discard only the fully obscured
-                        // graph; camera ownership and later layers still apply.
                         result = covers ? placed.cropped(to: canvasRect)
                             : applyingOpacity(placed, video.opacity).composited(over: result).cropped(to: canvasRect)
                     case let .animation(animation):
@@ -278,9 +240,6 @@ enum SharedFrameRenderer {
                         }
                         if resources.opaqueAnimations.contains(animation.id),
                            coversCanvas(animation, placed: placed.extent, canvas: canvasRect) {
-                            // CI evaluates lazily: replacing this branch drops the
-                            // obscured screen, cursor, decoration and camera work.
-                            // Subsequent overlays and subtitles still composite.
                             result = graphic.clampedToExtent().cropped(to: canvasRect)
                         } else {
                             result = graphic.composited(over: result).cropped(to: canvasRect)
@@ -303,8 +262,6 @@ enum SharedFrameRenderer {
         return applyingSubtitle(visibleSubtitle, to: result, canvasRect: canvasRect)
     }
 
-    /// The monitor can decode a clean page and draw the current cue last,
-    /// with the same raster, crop and placement as the regular compositor.
     nonisolated static func applyingSubtitle(_ subtitle: FrameSubtitleScene?, to base: CIImage,
                                             canvasRect: CGRect) -> CIImage {
         guard let subtitle, let image = SubtitleRasterizer.image(for: subtitle, canvasRect: canvasRect)
@@ -312,9 +269,6 @@ enum SharedFrameRenderer {
         return image.composited(over: base).cropped(to: canvasRect)
     }
 
-    // The design uses sRGB source-over. Blending the graphite tint directly
-    // in the film's linear space turns it pale grey over light recordings.
-    // Convert only the patch behind the badge, then return to linear sRGB.
     nonisolated static func floatingKeycap(_ image: CIImage, opacity: Double,
                                           backgroundOpacity: Double = KeyboardHintStyle.defaultBackgroundOpacity,
                                           over background: CIImage, canvas: CGRect) -> CIImage {
@@ -366,14 +320,9 @@ enum SharedFrameRenderer {
     nonisolated static func coversCanvas(_ animation: FrameAnimationScene, placed: CGRect, canvas: CGRect) -> Bool {
         guard animation.opacity == 1, !animation.hostsCamera, animation.movingMatte == nil,
               animation.width >= 1 else { return false }
-        // Input and output round their aspect-fitted heights independently.
-        // Every output pixel center must still be inside the opaque bitmap.
         return placed.contains(canvas.insetBy(dx: 0.5, dy: 0.5))
     }
 
-    /// Keep a flattened foreground (including its hole and lettering) registered
-    /// to the moving aperture. Painting camera pixels back over a stationary
-    /// hole leaves both silhouettes visible throughout the 240 ms handoff.
     private nonisolated static func movingMatte(
         _ graphic: CIImage, matte: FrameAnimationScene.MovingMatte, canvas: CGRect, cameraOpacity: Double
     ) -> CIImage {
@@ -383,8 +332,6 @@ enum SharedFrameRenderer {
         let transform = CGAffineTransform(translationX: target.minX, y: target.minY)
             .scaledBy(x: target.width / source.width, y: target.height / source.height)
             .translatedBy(x: -source.minX, y: -source.minY)
-        // Extend the authored outer pixels up to the original plate bounds
-        // when the moving plate shrinks. Transparent edges stay transparent.
         let moved = graphic.clampedToExtent().transformed(by: transform).cropped(to: graphic.extent)
         let mask = CIFilter.roundedRectangleGenerator()
         mask.extent = target
@@ -409,12 +356,6 @@ enum SharedFrameRenderer {
         )
     }
 
-    /// Spotlight is a single dimming layer over the complete base composite.
-    /// At this point the wallpaper, recorded pixels, screen chrome, border,
-    /// shadow and cursor already form one image; camera, stickers and progress
-    /// have not yet been drawn. The authored source rectangle stays untouched
-    /// while everything outside it is darkened through the same crop, zoom and
-    /// perspective geometry as the recorded screen.
     private nonisolated static func applyingSpotlights(
         _ mosaics: [FrameMosaicScene],
         source: CIImage,
@@ -542,9 +483,6 @@ enum SharedFrameRenderer {
             } else {
                 continue
             }
-            // The focus itself is always the untouched base image. Transition
-            // timing only fades the outside dimming opacity; it must never
-            // darken or soften the area the user explicitly selected.
             focusMask = outputMask
                 .composited(over: focusMask)
                 .cropped(to: samplingBounds)
@@ -596,10 +534,6 @@ enum SharedFrameRenderer {
         ).intersection(sourceExtent)
     }
 
-    // Blur convolves all four channels. Even over a solid area its sampled
-    // alpha can be slightly below 1, enough to show bright wallpaper through
-    // dark text panels. Normalize sampled color, then use only the original
-    // projected coverage (including antialiasing, holes and drop shadows).
     private static let lensComposite = CIColorKernel(source: """
         kernel vec4 lensComposite(__sample original, __sample filtered, vec2 focus,
                                   vec2 inverseSize, float vignette) {
@@ -611,7 +545,6 @@ enum SharedFrameRenderer {
         }
         """)
 
-    /// Motion, texture and vignette belong to the projected screen alone.
     nonisolated static func lensImage(_ input: CIImage, screen: FrameScreenScene, extent: CGRect, time: Double = 0) -> CIImage {
         let pan = hypot(screen.motionBlur.x, screen.motionBlur.y)
         guard screen.texture != .none || screen.exposure != nil || pan > 0.35 || screen.focusBlur > 0.15 || screen.zoomBlur > 0.15 ||
@@ -622,8 +555,6 @@ enum SharedFrameRenderer {
             center: screen.texture == .macro ? focus : center,
             amount: screen.textureAmount, time: time, magnification: screen.finalRect.width / max(1, extent.width),
             screen: screen)
-        // Preserve the coverage AFTER bending the card. Reapplying the flat
-        // alpha here would cut the top of the menu bar off again.
         let image = blurredScreen(textured, screen: screen, center: center, extent: extent, pan: pan)
         let inverse = CIVector(x: 1 / max(extent.width, 1), y: 1 / max(extent.height, 1))
         return lensComposite?.apply(extent: textured.extent.intersection(extent), arguments: [
@@ -682,12 +613,9 @@ enum SharedFrameRenderer {
         ]).cropped(to: extent)
     }
 
-    /// Blend through a lightly defocused middle distance so fine text
-    /// loses detail gradually and the focus plane remains pixel sharp.
     private nonisolated static func diagonalDepth(
         _ image: CIImage, center: CGPoint, angle: Double, radius: CGFloat, extent: CGRect
     ) -> CIImage {
-        // The canvas and Core Image have opposite vertical axes.
         let unit = min(extent.width, extent.height)
         let nx = sin(angle) * unit
         let ny = cos(angle) * unit
@@ -705,8 +633,6 @@ enum SharedFrameRenderer {
         func layer(over base: CIImage, from start: CGFloat, to end: CGFloat, blur: CGFloat) -> CIImage {
             guard let upper = ramp(start, end), let lower = ramp(-start, -end) else { return base }
             let mask = upper.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: lower])
-            // Keep one sampling grid during a focus pull. The generic fast blur
-            // switches raster size when its radius crosses eight pixels.
             let soft = image.clampedToExtent().applyingGaussianBlur(sigma: blur).cropped(to: extent)
             return soft.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: base, kCIInputMaskImageKey: mask
@@ -754,15 +680,7 @@ enum SharedFrameRenderer {
         let widthScale = baseRect.width / cropRect.width
         let heightScale = baseRect.height / cropRect.height
         let fitScale = scene.fillsFrame ? max(widthScale, heightScale) : min(widthScale, heightScale)
-        // Reconstruct the former viewport transform from the canonical base and
-        // final rectangles. This retains the exact 2D lowering while keeping
-        // viewport-specific project state out of the renderer boundary.
         let zoomScale = finalRect.width / baseRect.width
-        // EXP-001 / PRE-006: map the original cropped source straight into the
-        // final zoomed rectangle. The former path first fitted and masked at
-        // `baseRect`, then enlarged that intermediate image; small text was
-        // therefore downsampled before a 1.6x/2x zoom. One combined transform
-        // retains every source pixel until the final output sampling pass.
         let finalScale = fitScale * zoomScale
         guard finalScale.isFinite, finalScale > 0 else { return nil }
         let sourceToCanvas = CGAffineTransform(
@@ -770,8 +688,6 @@ enum SharedFrameRenderer {
             tx: finalRect.midX - cropRect.width / 2 * finalScale,
             ty: finalRect.midY - cropRect.height / 2 * finalScale
         )
-        // Sample opaque edge pixels before clipping in output space. Cropping a
-        // fractional source row first otherwise magnifies its transparent fringe.
         let sampleRect = CGRect(x: ceil(cropRect.minX), y: ceil(cropRect.minY),
                                 width: floor(cropRect.maxX) - ceil(cropRect.minX),
                                 height: floor(cropRect.maxY) - ceil(cropRect.minY))
@@ -793,10 +709,6 @@ enum SharedFrameRenderer {
         case let .chrome(chrome): chrome.outerCornerRadius
         }
 
-        // The native 3D path below owns its own card/masks. Do not eagerly
-        // rasterize zoomed output-space masks and chrome just to discard them.
-        // These frame-local helpers preserve the exact 2D/fallback geometry,
-        // but allocate only the surfaces actually consumed by that path.
         var cachedContentMask: CIImage?
         func contentMask() -> CIImage {
             if let cachedContentMask { return cachedContentMask }
@@ -858,10 +770,6 @@ enum SharedFrameRenderer {
 
         func decoratedLayer() -> CIImage {
             let mask = contentMask()
-            // Transparent canvas-sized backings made a moving 2D card carry
-            // the complete output raster into every later blend and shadow.
-            // Keep the same output-space mask and source sampling, but discard
-            // only pixels that are already clear outside their intersection.
             let contentExtent = transformed.extent.intersection(mask.extent)
             var layer = transformed.applyingFilter(
                 "CIBlendWithMask",
@@ -888,7 +796,6 @@ enum SharedFrameRenderer {
                     ]
                 ).cropped(to: cardExtent)
             }
-            // Preserve the existing outside border behind the clipped card.
             if let border = borderLayer() { layer = layer.composited(over: border) }
             return layer
         }
@@ -896,20 +803,12 @@ enum SharedFrameRenderer {
         let identityProjection = isIdentityProjection(scene)
         let projectedLayer: CIImage
         if identityProjection {
-            // Do not send ordinary 2D frames through a perspective filter:
-            // this preserves the previous sampling, border and antialiasing.
             projectedLayer = decoratedLayer()
         } else {
-            // Every screen sublayer shares the exact same authored quad. Solve
-            // its 8×8 homography once, then reuse it for native pixels, chrome
-            // and border.
             let projectionMapping = projectionMapping(
                 projectedQuad: scene.projectedQuad,
                 canvasHeight: canvasRect.height
             )
-            // Clip rounded corners in native source coordinates before the
-            // single perspective pass. Projecting a second full-card mask
-            // would add another perspective kernel in full-resolution preview.
             let canvasToNative = sourceToCanvas.inverted()
             let nativeMask = roundedMask(
                 rect: finalRect.applying(canvasToNative),
@@ -934,11 +833,6 @@ enum SharedFrameRenderer {
                    mapping: projectionMapping,
                    canvasRect: canvasRect
                ) {
-                // Window/device chrome is structural, not an overlay. Lower it,
-                // the recorded pixels and border into one
-                // native-resolution card, then run exactly one perspective
-                // transform. Separate perspective passes share coordinates but
-                // can still produce antialiased seams along a tilted edge.
                 projectedLayer = unifiedCard
             } else if let directSource = directPerspectiveTransform(
                 nativeClippedSource,
@@ -946,13 +840,6 @@ enum SharedFrameRenderer {
                 projectionRect: projectionRect,
                 mapping: projectionMapping
             ) {
-                // PRE-006 / EXP-001: the recorded pixels travel from their native
-                // crop straight to the final 3D quad. The former path first enlarged
-                // them into `finalRect`, blended chrome/border, then sampled
-                // that raster a second time through the perspective filter. Text and
-                // one-pixel UI edges therefore became pale and soft in both full
-                // preview and export. Masks and vector decoration may be projected
-                // independently; the screen texture itself must be sampled once.
                 var projected = directSource
                 if let chromeLayer = chromeLayer(),
                    let projectedChrome = perspectiveTransform(
@@ -998,9 +885,6 @@ enum SharedFrameRenderer {
                 }
                 projectedLayer = projected
             } else {
-                // Invalid or degenerate authored geometry must never blank a
-                // recording. Falling back to the canonical 2D layer is safer
-                // than returning an empty Core Image graph.
                 projectedLayer = decoratedLayer()
             }
         }
@@ -1023,10 +907,6 @@ enum SharedFrameRenderer {
             )
             screenLayer = projectedLayer.composited(over: shadowLayer)
         }
-        // Do not expand a small opening card back into a transparent 5K
-        // image before the caller applies its entrance opacity. Projection,
-        // attached decoration and the complete Gaussian support are retained
-        // until this final, existing canvas boundary.
         let visibleExtent = screenLayer.extent.intersection(samplingBounds)
         guard !visibleExtent.isEmpty, !visibleExtent.isNull else {
             return CIImage(color: .clear).cropped(to: .zero)
@@ -1059,17 +939,11 @@ enum SharedFrameRenderer {
             from: scene.rect,
             canvasHeight: canvasRect.height
         )
-        // The foreground owns the visible edge of a below-graphics aperture.
-        // Extend just the masked pixels, keeping the crop and framing exact.
-        // Interpolating bleed to zero exposed the wallpaper in fractional
-        // edge pixels during the last few frames of a fullscreen handoff.
         let bleed = scene.usesCircularCorners ? 3 * max(1, min(canvasRect.width, canvasRect.height) / 1080) : 0
         let underlayRect = contentRect.insetBy(dx: -bleed, dy: -bleed)
         let underlayRadius = scene.cornerRadius + bleed
         let transparent = CIImage(color: .clear).cropped(to: underlayRect)
         func mask(_ rect: CGRect, radius: CGFloat) -> CIImage {
-            // CSS border-radius uses circular arcs. A native continuous corner
-            // with the same radius can still uncover the foreground aperture.
             if scene.usesCircularCorners && radius > 0 {
                 let generator = CIFilter.roundedRectangleGenerator()
                 generator.extent = rect
@@ -1124,20 +998,12 @@ enum SharedFrameRenderer {
             sourceHeight: normalizedSource.extent.height,
             target: scene.rect, focus: scene.sourceFocus, contentScale: scene.contentScale
         ) else { return background }
-        // `cameraDisplaySize` comes from the track contract, while the decoded
-        // CIImage can expose a slightly different extent after clean-aperture
-        // handling or letterbox cropping. Scaling the whole decoded extent by
-        // the track-derived factor leaves a transparent strip whenever those
-        // sizes differ. Map the normalized visible source aperture onto the
-        // actual decoded extent first, then fill the target exactly.
         guard let sourceCrop = cameraSourceCropRect(
             sourceExtent: normalizedSource.extent,
             layout: fill
         ) else { return background }
         let scaleX = contentRect.width / sourceCrop.width
         let scaleY = contentRect.height / sourceCrop.height
-        // Keep neighbouring source pixels for the resampling footprint. Cropping
-        // a fractional aperture before scaling it would bake transparency into its edges.
         var placed = normalizedSource
             .clampedToExtent()
             .transformed(by: CGAffineTransform(
@@ -1175,9 +1041,6 @@ enum SharedFrameRenderer {
         return visibleLayer.composited(over: background).cropped(to: canvasRect)
     }
 
-    /// Converts the track-authored, top-left visible aperture into the actual
-    /// Core Image extent delivered for this frame. Ratios are intentional:
-    /// clean-aperture and decoder extents need not equal the track natural size.
     nonisolated static func cameraSourceCropRect(
         sourceExtent: CGRect,
         layout: CameraContentFillLayout
@@ -1208,10 +1071,6 @@ enum SharedFrameRenderer {
         return crop
     }
 
-
-    /// The tolerance is intentionally sub-pixel. Authored zero rotations are
-    /// mathematically exact, while negligible floating-point residue from an
-    /// animation endpoint should not introduce an extra resampling pass.
     nonisolated static func isIdentityProjection(
         _ scene: FrameScreenScene,
         tolerance: Double = 0.35
@@ -1257,9 +1116,6 @@ enum SharedFrameRenderer {
         abs(lhs.x - rhs.x) <= tolerance && abs(lhs.y - rhs.y) <= tolerance
     }
 
-    /// Maps `sourceRect` to `projectedQuad`. `contentExtent` may extend beyond
-    /// the screen rectangle (border); its destination corners are
-    /// extrapolated with the same homography so those pixels are not clipped.
     private nonisolated static func perspectiveTransform(
         _ image: CIImage,
         sourceRect: CGRect,
@@ -1282,10 +1138,6 @@ enum SharedFrameRenderer {
         )
     }
 
-    /// Samples native recorded pixels once into a canonical sub-rectangle of
-    /// the projected screen card. `canonicalDestinationRect` is expressed in
-    /// the same pre-projection coordinates as `projectionRect`; the input image
-    /// remains at source resolution until Core Image evaluates this warp.
     private nonisolated static func directPerspectiveTransform(
         _ image: CIImage,
         canonicalDestinationRect: CGRect,
@@ -1309,10 +1161,6 @@ enum SharedFrameRenderer {
         )
     }
 
-    /// Builds screen pixels and authored chrome in the decoded screen's native
-    /// coordinate density before a single perspective pass. This avoids both
-    /// the seam caused by separately warped layers and the quality loss of
-    /// first rasterizing a zoomed screen into the output-canvas resolution.
     private nonisolated static func unifiedDecoratedPerspectiveTransform(
         nativeSource: CIImage,
         canvasToNative: CGAffineTransform,
@@ -1333,12 +1181,6 @@ enum SharedFrameRenderer {
               nativeProjectionRect.height > 0 else { return nil }
 
         guard case let .chrome(chrome) = decoration else { return nil }
-        // Generate the complete chrome directly in the decoded screen's native
-        // coordinate space. Building it first in the zoomed canvas coordinate
-        // space made a 4× target allocate a roughly 16× larger intermediate
-        // during every position/tilt drag, only to shrink that layer back here.
-        // Native card dimensions are independent of target scale; dragging now
-        // changes only the final homography.
         let nativeChrome = screenChromeLayer(
             chrome,
             canvasRect: canvasRect,
@@ -1501,9 +1343,6 @@ enum SharedFrameRenderer {
         var bottomLeft: CGPoint
     }
 
-    /// Projective mapping from unit-square Core Image coordinates into the
-    /// destination quadrilateral. Solving the eight homography coefficients
-    /// lets the renderer extrapolate the same transform to the outer border.
     private struct UnitSquareHomography {
         private let a, b, c: Double
         private let d, e, f: Double
@@ -1518,7 +1357,6 @@ enum SharedFrameRenderer {
                   x2.isFinite, y2.isFinite, x3.isFinite, y3.isFinite else {
                 return nil
             }
-            // Closed-form Heckbert unit-square-to-quad homography (stack-only, zero heap allocations).
             let dx1 = x1 - x2, dx2 = x3 - x2, sx = x0 - x1 + x2 - x3
             let dy1 = y1 - y2, dy2 = y3 - y2, sy = y0 - y1 + y2 - y3
             let det = dx1 * dy2 - dx2 * dy1
@@ -1551,7 +1389,6 @@ enum SharedFrameRenderer {
         }
     }
 
-
     nonisolated static func blurredShadowMask(
         _ mask: CIImage,
         radius: CGFloat,
@@ -1566,9 +1403,6 @@ enum SharedFrameRenderer {
         )
         guard radius > 0.01 else { return translated }
         let minEdge = min(translated.extent.width, translated.extent.height)
-        // Large Gaussian blurs (40–110 px at 4K/5K) are low-pass bandlimited;
-        // downsampling the alpha mask before blurring preserves visual softness
-        // while cutting GPU blur cost by 4x–16x.
         let scale: CGFloat
         if radius > 10, minEdge >= 32 {
             scale = max(0.25, min(0.5, 8.0 / radius))
@@ -1581,10 +1415,6 @@ enum SharedFrameRenderer {
                 parameters: [kCIInputRadiusKey: radius]
             )
         }
-        // A full-resolution outline used by both the visible edge and its
-        // downsampled shadow forces Core Image to materialize the entire mask
-        // before the fork. For planar geometry evaluate the same outline on
-        // the blur grid itself. Only the shadow uses this smaller raster.
         let low: CIImage
         if let scaledMask {
             low = scaledMask(scale).transformed(by: CGAffineTransform(
@@ -1600,9 +1430,6 @@ enum SharedFrameRenderer {
             .transformed(by: CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
     }
 
-    /// Bandlimited Gaussian blur: downsamples before blurring when radius > 8px
-    /// so 4K/5K wallpaper, camera, and backdrop blurs run 4×–16× faster on GPU
-    /// with virtually identical perceptual output.
     nonisolated static func fastGaussianBlur(
         _ image: CIImage,
         radius: CGFloat,
@@ -1645,11 +1472,6 @@ enum SharedFrameRenderer {
         mask: CIImage,
         canvasRect: CGRect
     ) -> CIImage {
-        // A masked color is transparent outside the mask. Keeping the whole
-        // canvas as its extent makes a small camera shadow, border, or chrome
-        // control travel through subsequent filters as a full-resolution layer.
-        // Restrict only that known-clear area; mask density and blur support
-        // remain unchanged, and the caller still owns its original canvas clip.
         let extent = canvasRect.intersection(mask.extent)
         guard !extent.isEmpty, !extent.isNull else {
             return CIImage(color: .clear).cropped(to: .zero)

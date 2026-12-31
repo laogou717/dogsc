@@ -47,8 +47,6 @@ struct EditorExportPreferencesButton: View {
     }
 }
 
-/// Observe the small, changing values here, not at the popover anchor or
-/// editor level. In particular, progress must not recreate a user's draft.
 private struct ExportPreferenceHelp: ViewModifier {
     let preparation: EditorExportPreparation
     let store: EditorStore
@@ -62,7 +60,6 @@ private struct ExportPreferenceHelp: ViewModifier {
     }
 }
 
-/// Shared visual measure for movie preparation and app downloads.
 struct EditorProgressRing: View {
     let fraction: Double
 
@@ -87,8 +84,6 @@ private struct ExportPreferenceIndicator: View {
     var body: some View {
         let fraction = enabled ? preparation.displayedFraction : 0
         let ready = enabled && preparation.coverage?.movieReady == true
-        // Keep the width stable while background frames arrive. Render the
-        // fraction separately so the rest of the toolbar never relays out.
         let paused = enabled && !ready && preparation.fraction < 1 &&
             (preparation.waitingForResources || preparation.waitingForSpace || preparation.limitReached)
         return HStack(spacing: 6) {
@@ -123,8 +118,6 @@ extension PreparedVideoCoverage {
     var displayPercentage: String {
         count > 0 && percent == 0 ? appLocalized("不到 1%") : "\(percent)%"
     }
-    // In-flight frames are visible in the ring and strip, but do not
-    // represent a saved section. Reserve 100% for closed, reusable files.
     func livePercent(rendering: Int) -> Int {
         guard total > 0, count < total else { return percent }
         return min(99, 100 * (count + rendering) / total)
@@ -152,8 +145,6 @@ extension EditorExportPreparation {
             let percent = coverage.livePercent(rendering: renderingFrames)
             return percent > 0 ? String(format: appLocalized("准备 %d%%"), percent) : appLocalized("准备 <1%")
         }
-        // Merely reopening a project looks for reusable sections, but never
-        // starts a writer. Don't imply that it is stuck at zero.
         if waitingForResources { return appLocalized("已暂停") }
         return appLocalized(running && pause == nil ? "准备中" : "导出偏好")
     }
@@ -209,8 +200,6 @@ extension EditorExportPreparation {
     }
 }
 
-/// A short, nonmodal upgrade hint. Never raise a window over a live preview,
-/// steal focus, or restart an onboarding tour the user already completed.
 private struct ExportPreferencesHint: View {
     let media: EditorMediaSession
     let playback: EditorPlaybackController
@@ -301,8 +290,6 @@ struct ExportPreferencesTip: View {
     }
 }
 
-/// Only this label observes the publisher. Encoding, cancelling and finishing
-/// need no invalidations of the timeline or top-level editor.
 struct DeliveryActionLabel: View {
     @ObservedObject var exporter: VideoExporter
 

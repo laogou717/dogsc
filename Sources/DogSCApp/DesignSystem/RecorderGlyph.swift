@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// DogSC recording controls share a 20-point optical grid, independent of system symbols.
 struct RecorderGlyph: View {
     enum Mark { case display, window, region, phone, camera, mic, speaker, dots, arrows, note, pause, play }
     let mark: Mark

@@ -251,8 +251,6 @@ extension EditorView {
             do {
                 var background: BackgroundSource?
                 if let asset = preset.backgroundAsset, asset.isAvailable, let url = asset.url {
-                    // Keep references proven to represent this asset during
-                    // the current preset session, including references restored by Undo.
                     let currentSource = baseline.sceneProject(forSegmentID: segments.first { segmentIDs.contains($0.id) }?.id).canvas.backgroundSource
                     if isKnownScenePresetBackground(currentSource, for: preset) {
                         background = currentSource
@@ -321,9 +319,6 @@ extension EditorView {
     }
 }
 
-
-/// One preset in the scene menu: click to apply; on hover a star marks it
-/// as the default for new recordings and a bin deletes it.
 private struct EditorScenePresetRow: View {
     let name: String
     let isActive: Bool

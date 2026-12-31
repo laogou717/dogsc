@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Only surface a command over an actionable seam. Restoring a source
-/// interval changes the duration of the work. Joining a split never does.
 enum TimelineCutAction: Equatable {
     case leading(EditorTimelineLeadingGap)
     case between(EditorTimelineSegmentJunction)
@@ -131,9 +129,6 @@ extension EditorTimelineView {
             junctions: primarySegmentJunctions, trailing: primaryTrailingGap
         ) : nil
         if let current = hoveredCut, next == nil, point.y <= top + 22, isCurrent(current) {
-            // A user moves diagonally from a trim edge towards the hint.
-            // Keep it while crossing the last few points of the track, but
-            // allow a neighbouring cut under the cursor to take precedence.
             let tip = cutTipFrame(current, width: width, duration: duration)
             let bridge = CGRect(x: tip.minX - 5, y: tip.minY, width: tip.width + 10, height: top + 22 - tip.minY)
             if bridge.contains(point) { return }

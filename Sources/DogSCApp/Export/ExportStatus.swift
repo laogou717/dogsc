@@ -33,8 +33,6 @@ enum ExportStage: Int, Sendable {
     }
 }
 
-/// One-second UI telemetry; media workers still use the coalesced progress
-/// relay. Uptime avoids wall-clock changes and no timer survives a finished job.
 struct ExportStatus: Equatable {
     var stage: ExportStage = .preparing
     var reuse: ExportReuse?
@@ -90,9 +88,6 @@ struct ExportTimeEstimator {
         }
         let firstRate = (middle.progress - first.progress) / max(middle.time - first.time, 0.001)
         let lastRate = (progress - middle.progress) / max(elapsed - middle.time, 0.001)
-        // Effects can change encoding speed substantially. Hide an estimate
-        // when the recent and earlier halves disagree instead of counting down
-        // a number that no longer describes the current workload.
         guard firstRate > 0, lastRate > 0,
               (0.65...1.55).contains(lastRate / firstRate) else { return (nil, idle) }
         let rate = (progress - first.progress) / (elapsed - first.time)

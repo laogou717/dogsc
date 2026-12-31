@@ -3,10 +3,7 @@ import CoreImage
 import Foundation
 import RecorderCore
 
-/// Shared by the recorded cursor style and the live editor overlay. The
-/// origin is the contact point, in downward-positive coordinates.
 enum RoundedPointerOutline {
-    /// Visible width on the shared 112-point grid, after the fill covers the inner half.
     static let rimWidth: CGFloat = 3.5
     static let navy = CGColor(srgbRed: 11 / 255, green: 20 / 255, blue: 36 / 255, alpha: 1)
 
@@ -25,23 +22,15 @@ enum RoundedPointerOutline {
     }
 }
 
-/// Vector artwork used when a style's system bitmap is too small for the
-/// requested raster size. The HI services framework ships the exact cursor
-/// artwork as a vector PDF plus a shadow spec — the same source the system
-/// itself rasterizes for `NSCursor` — so redrawing it at any size reproduces
-/// the native design crisply, while its footprint is mapped onto the system
-/// bitmap's measured artwork box so the on-screen size never jumps.
 struct CursorVectorSource {
     let pageImage: NSImage
     let pageWidthPoint: CGFloat
     let pageHeightPoint: CGFloat
-    /// Normalized (0…1 of the reference raster) artwork alpha boxes.
     let pdfArtworkRect: CGRect
     let bitmapArtworkRect: CGRect
     let shadowColor: NSColor
     let shadowOffsetPoint: CGSize
     let shadowBlurPoint: CGFloat
-    /// Largest pixel dimension of the system bitmap's best representation.
     let maxBitmapPixel: CGFloat
 
     var pageMaxPoint: CGFloat { max(pageWidthPoint, pageHeightPoint) }
@@ -52,26 +41,12 @@ struct ResolvedCursorAsset: Identifiable, @unchecked Sendable {
     let displayName: String
     let image: NSImage?
     let metrics: CursorAssetMetrics
-    /// Present only for styles the system bitmap resolves at 1x/2x where the
-    /// same design also ships as vector PDF (pointing hand, open/closed hand,
-    /// crosshair).
     let vectorSource: CursorVectorSource?
 
     var isHidden: Bool { id == .hidden }
 
-    /// 光标栅格渲染的默认超采样高度：覆盖至 8K 画布 × 6× 样式大小（约 1056px）
-    /// 的导出与光栅预览，无需在合成器内放大。
     static let sourceRenderPixelHeight: CGFloat = 1_088
 
-    /// Rasterize the cursor at an exact pixel size.
-    ///
-    /// - When the target fits the system bitmap's best representation the
-    ///   bitmap is resampled directly (the exact native artwork, downscaled).
-    /// - When the target exceeds it and a vector source exists, the PDF
-    ///   artwork is drawn at the target size — crisp at any zoom.
-    /// - Otherwise the bitmap is capped at its best representation so the
-    ///   caller never receives a blurry upscale. Vector-backed images without
-    ///   bitmap representations (SF symbol fallback) draw directly at any size.
     func rasterizedPixelImage(width: Int, height: Int) -> CGImage? {
         guard width > 0, height > 0, image != nil else { return nil }
         let targetMax = CGFloat(max(width, height))
@@ -96,7 +71,6 @@ struct ResolvedCursorAsset: Identifiable, @unchecked Sendable {
         guard image != nil else { return nil }
         let aspect = metrics.intrinsicSize.width
             / max(metrics.intrinsicSize.height, 1)
-        // Bound memory when exporting a catalogue with several roles per theme.
         let height: CGFloat = id.rawValue.hasPrefix("dogsc.role.") ? 384 : Self.sourceRenderPixelHeight
         let width = max(1, height * aspect)
         guard let cgImage = rasterizedPixelImage(
@@ -142,10 +116,6 @@ struct ResolvedCursorAsset: Identifiable, @unchecked Sendable {
             / source.pdfArtworkRect.width
         let ky = targetHeight * source.bitmapArtworkRect.height
             / source.pdfArtworkRect.height
-        // Artwork boxes are measured in bitmap rows (top-down), while this
-        // AppKit context draws bottom-up. Align the top edges in top-down
-        // space and convert once; mixing the two shifted the hand cursors'
-        // fingertip hotspot by 2–3% of their height at large sizes.
         let topDownMinY = source.bitmapArtworkRect.minY * targetHeight
             - source.pdfArtworkRect.minY * ky
         let drawRect = CGRect(
@@ -224,11 +194,9 @@ struct CursorRenderSource: @unchecked Sendable {
     let metrics: CursorAssetMetrics
 }
 
-/// The rendering catalogue also includes retired shapes for saved projects.
 enum CursorAssetLibrary {
     static let defaultClickColor = HexColor(rgb24: 0xED_A6_47)
 
-    /// One choice per theme. Recorded roles are resolved at frame time.
     static var availableAssets: [ResolvedCursorAsset] {
         cachedAllAssets.filter { $0.id != .roundedArrowWhite && isSelectableTheme($0.id) }
     }
@@ -237,8 +205,6 @@ enum CursorAssetLibrary {
         id == .automatic || id.isRoundedArrow || CursorIllustrations.allCases.contains { $0.id == id }
     }
 
-    /// Measure opaque ink once, ignoring transparent padding and the
-    /// system shadow. Keep the original image and hotspot for composition.
     private static func visibleBounds(of image: NSImage) -> CGRect? {
         let pixels = 192
         let rect = CGRect(x: 0, y: 0, width: pixels, height: pixels)
@@ -268,9 +234,6 @@ enum CursorAssetLibrary {
         cachedMetricsByAssetID
     }
 
-    /// Resolve the globally visible macOS cursor into the stable IDs persisted
-    /// with pointer events. `currentSystem` can represent another app's cursor;
-    /// compare both the shared cursor object and its immutable image/hotspot.
     @MainActor
     static func recordedSystemAssetID(for cursor: NSCursor?) -> CursorAssetID? {
         guard let cursor,
@@ -303,8 +266,6 @@ enum CursorAssetLibrary {
             ?? assets.first(where: { $0.id == .systemArrow })
     }
 
-    /// Playback can evaluate cursor overlays at 120 Hz. Resolve the immutable
-    /// system images once instead of querying NSCursor on every frame.
     private static let cachedAllAssets: [ResolvedCursorAsset] = {
         [
             systemAsset(
@@ -421,8 +382,6 @@ enum CursorAssetLibrary {
     }()
 
     private static func roundedArrowAsset(white: Bool) -> ResolvedCursorAsset {
-        // Same quadratic outline as the motion study, in top-left coordinates.
-        // Padding accommodates the white rim and soft shadow at every scale.
         let size: CGFloat = 112
         let tip = CGPoint(x: 24, y: 16)
         let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
@@ -464,11 +423,6 @@ enum CursorAssetLibrary {
     }
 
     private static func touchDotAsset() -> ResolvedCursorAsset {
-        // Apple describes the default iPadOS pointer as a 19pt circle whose
-        // material adapts for contrast. A recorded video cannot ask iPadOS to
-        // redraw that live material, so this vector-like two-tone treatment
-        // preserves the same visual weight over both light and dark footage:
-        // translucent neutral fill, bright rim and a soft dark separation.
         let size: CGFloat = 24
         let image = NSImage(
             size: NSSize(width: size, height: size),
@@ -519,16 +473,12 @@ enum CursorAssetLibrary {
             : cursorImage
         let width = max(Double(image?.size.width ?? cursorImage.size.width), 1)
         let height = max(Double(image?.size.height ?? cursorImage.size.height), 1)
-        // Match the visible height of the corresponding illustrated role.
-        // A fist is naturally shorter than the same hand with fingers open.
         let share: Double = switch id {
         case .systemClosedHand: 0.72
         case .systemNotAllowed: 0.85
         default: 0.92
         }
         let vector = image.flatMap { vectorSource(directory: vectorDirectory, bitmap: $0) }
-        // The PDF artwork has different insets than AppKit's low-resolution
-        // hand. Measure the same representation used in the composed frame.
         let sample = vector.flatMap { ResolvedCursorAsset.rasterizedVector($0, width: 256, height: 256) }
         let measured = sample.map { NSImage(cgImage: $0, size: .zero) } ?? image
         let ink = measured.flatMap(visibleBounds).map { Double($0.height) } ?? share
@@ -550,8 +500,6 @@ enum CursorAssetLibrary {
         )
     }
 
-    /// HIServices 框架内随系统发布的光标矢量资源根目录（含各光标子目录的
-    /// cursor.pdf + info.plist：热点与阴影规格）。存在性在进程内做一次探测。
     private static let systemCursorVectorBase: URL? = {
         let path = "/System/Library/Frameworks/ApplicationServices.framework"
             + "/Versions/A/Frameworks/HIServices.framework/Versions/A"
@@ -560,10 +508,6 @@ enum CursorAssetLibrary {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }()
 
-    /// Load and measure the vector artwork for a system bitmap-only style.
-    /// Measurements (artwork alpha boxes, best bitmap representation) are the
-    /// mapping used by `rasterizedPixelImage` to keep proportions and the
-    /// hotspot grid identical to the system bitmap at every size.
     private static func vectorSource(
         directory: String?,
         bitmap: NSImage) -> CursorVectorSource? {
@@ -677,8 +621,6 @@ enum CursorAssetLibrary {
         return best
     }
 
-    /// Low thresholds align vector artwork with the bitmap including its
-    /// shadow. Higher thresholds measure the visible shape for sizing.
     private static func alphaBoundingBox(
         of rep: NSBitmapImageRep,
         minimumAlpha: UInt8 = 8

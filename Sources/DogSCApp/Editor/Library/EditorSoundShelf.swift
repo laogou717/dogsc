@@ -2,8 +2,6 @@ import AVFoundation
 import RecorderCore
 import SwiftUI
 
-/// These are original tracks from the Mono sound study. The bundle is
-/// only a library: a placed sound belongs to the project that used it.
 enum EditorSoundCue: String, CaseIterable, Codable {
     case drift = "Drift", radio = "NightRadio", glass = "Glass", sweep = "Sweep"
 
@@ -77,8 +75,6 @@ extension EditorStore {
         let defaults = EditorAudioClipDefaults(kind: cue.kind, scoreDuration: timing.duration)
         var clip = AudioClip(timing: timing, sourcePath: path, sourceStart: range.lowerBound,
                              volume: defaults.volume, fadeIn: defaults.fadeIn, fadeOut: defaults.fadeOut, kind: cue.kind)
-        // Prefer the previewed row. Recheck overlap now that the file's
-        // exact duration is known. The store validates track locks on commit.
         clip.lane = AudioDropPlacement.lane(for: clip.timing, preferred: lane ?? clip.lane,
             clips: timeline.audioClips, locks: lane == nil ? [] : trackLocks.tracks)
         timeline.audioClips.append(clip)
@@ -127,8 +123,6 @@ struct EditorSoundShelf: View {
         if monitor.playback.audioSource != nil { monitor.returnToProgramme() }
     }
 
-    /// A star uses the same independent library copy and drag payload as
-    /// the media browser. Inserting it registers a source in this project.
     private func favoriteSound(_ asset: MediaAsset) -> some View {
         let path = asset.path
         let source = store.mediaExcerpt(for: path)
@@ -292,8 +286,6 @@ struct EditorSoundTile: View {
         return VStack(alignment: .leading, spacing: 4) {
             EditorMediaThumbnail(selected: selected, isFocused: focused, hovered: hovered) {
                 ZStack {
-                    // The artwork around the waveform retains the normal bin
-                    // selection and drag gestures. The handles have their own hit area.
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(EditorTheme.cardFill)
                         .contentShape(Rectangle())

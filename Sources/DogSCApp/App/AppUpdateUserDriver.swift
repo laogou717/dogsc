@@ -1,7 +1,6 @@
 import AppKit
 import Sparkle
 
-/// Presents Sparkle's decisions without taking ownership of the install or its verification.
 @MainActor
 final class AppUpdateUserDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     let dialog: UpdateDialog
@@ -43,8 +42,6 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         cancel?()
     }
 
-    /// A deferred update no longer has a live Sparkle reply. Recheck that
-    /// exact build. If the launch check is still running, join it instead.
     func resumeSidebarDownload(on id: UUID, using updater: SPUUpdater) {
         guard updater.sessionInProgress || updater.canCheckForUpdates,
               beginSidebarCheck(on: id) else { return }
@@ -67,13 +64,10 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
 
     func dismissPendingAutomaticOffer() {
         guard dialog.isWaitingToPresent else { return }
-        // Disabling the scheduler isn't a decision to postpone this release.
         currentOffer = nil
         dialog.choose(.secondary, on: dialog.page.id)
     }
 
-    // An automatic check with no applicable release may never call the
-    // user driver. Network failures do not invalidate a known offer.
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
         _ = reconcileNoUpdate(error)
     }
@@ -102,8 +96,6 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         if currentOffer == nil || dialog.reminder?.build != build { dialog.remember(nil) }
         if let requested {
             if requested == build, currentOffer != nil {
-                // The user clicked this version. Never transfer that consent
-                // to a different build published since the reminder appeared.
                 if stage == .installing { showReady(toInstallAndRelaunch: reply) }
                 else { reply(.install) }
                 return
@@ -119,7 +111,6 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         if item.isInformationOnlyUpdate {
             primary = infoURL.map { url in .init("查看详情") { NSWorkspace.shared.open(url); reply(.dismiss) } }
         } else if stage == .installing {
-            // A previously staged update can quit immediately on acceptance.
             primary = .init("立即更新") { [weak self] in self?.showReady(toInstallAndRelaunch: reply) }
         } else {
             primary = .init("立即更新") { reply(.install) }
@@ -127,8 +118,6 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         let notesLink = Self.webURL(item.fullReleaseNotesURL) ?? Self.webURL(item.releaseNotesURL)
             ?? URL(string: "https://github.com/laogou717/dogsc/releases/tag/v" + item.displayVersionString)
         let textFormat = ["plain-text", "markdown"].contains(item.itemDescriptionFormat ?? "")
-        // An offer is also available to people who never open the editor.
-        // The rail and the panel share this one Sparkle decision.
         let display: UpdateDialog.Stage = item.isInformationOnlyUpdate ? .none : .offer
         dialog.show(.init(title: "发现新版本", version: versionLine, notes: textFormat ? item.itemDescription ?? "" : "",
                           notesLink: notesLink, secondary: .init("稍后") { [weak self] in
@@ -151,7 +140,6 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         dialog.replaceNotes(text)
     }
 
-    // The release-notes link remains available if delivery fails.
     func showUpdateReleaseNotesFailedToDownloadWithError(_ error: Error) {}
 
     private func reconcileNoUpdate(_ error: Error) -> SPUNoUpdateFoundReason? {
@@ -186,7 +174,6 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
                           canAcknowledgeOnClose: true, stage: dialog.usesSidebar ? .failed : .none))
     }
 
-    // Only the local preview supplies a version without a Sparkle offer.
     func showPreviewDownload(version: String, cancellation: @escaping () -> Void) {
         versionLine = version
         showDownloadInitiated(cancellation: cancellation)
@@ -227,8 +214,6 @@ final class AppUpdateUserDriver: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     }
 
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        // The initial Update action already authorizes installation. Keep
-        // the reply in the driver so closing the sidebar cannot lose it.
         acceptingReleaseNotes = false
         deferredInstall?.cancel()
         deferredInstall = nil

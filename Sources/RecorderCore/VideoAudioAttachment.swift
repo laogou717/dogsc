@@ -1,8 +1,6 @@
 import CryptoKit
 import Foundation
 
-/// Maps the audio file clock back onto its original video's source clock,
-/// including a microphone start delay or a calibrated clock-rate difference.
 public struct VideoAudioOrigin: Codable, Equatable, Sendable {
     public var group: UUID
     public var isRecordingSound: Bool
@@ -15,11 +13,8 @@ public struct VideoAudioOrigin: Codable, Equatable, Sendable {
 
 public enum VideoAudioAttachment: Codable, Equatable, Sendable {
     case detached(UUID, nativeParts: [AudioClip]?)
-    /// Timing and playback rates here are relative to the video's source clock.
     case linked([AudioClip])
 
-    /// The bin recording spans one full source. Store its audio in video-local
-    /// time so trims, splits and speed edits use the existing linked-audio path.
     public static func recordingAudio(plan: ProjectTimelineMediaPlan, audio: AudioStyle) -> Self {
         func parts(_ track: TimelineMediaPlan?, microphone: Bool) -> [AudioClip] {
             (track?.slices ?? []).compactMap { slice in
@@ -69,8 +64,6 @@ public enum VideoAudioAttachment: Codable, Equatable, Sendable {
             let end = min(sourceStart + timing.duration * rate, part.timing.endTime)
             guard end > start else { return nil }
             var clip = part
-            // Splitting or copying a video also copies the local edit. Each
-            // resulting composition track needs a stable, occurrence-specific ID.
             let bytes = Array(SHA256.hash(data: Data((owner.uuidString + part.id.uuidString).utf8)))
             clip.id = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
                                   bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
@@ -120,8 +113,6 @@ public extension ProjectTimeline {
         }
     }
 
-    /// A paste creates new occurrences. Only sounds copied together with a
-    /// detached owner should be able to reattach to that copy.
     mutating func isolateCopiedVideoAudio(ids: Set<UUID>) {
         var groups: [UUID: UUID] = [:]
         func copyGroup(_ old: UUID) -> UUID {
@@ -147,14 +138,11 @@ public extension ProjectTimeline {
         }
     }
 
-    /// Each split descendant retains the same group while the sound is independent.
     func hasDetachedVideo(group: UUID) -> Bool {
         videoClips.contains { $0.videoAudio?.detachedGroup == group } ||
             primarySegmentAudioOverrides.values.contains { $0.videoAudio?.detachedGroup == group }
     }
 
-    /// The caller supplies only sources present in the playback composition.
-    /// Convert their real placements instead of assuming the mic starts at frame zero.
     @discardableResult
     mutating func detachVideoAudio(from id: UUID, map: TimelineMap, clips: [(audio: AudioClip, microphone: Bool)],
                                    normalizeSystemAsVoice: Bool = false) -> UUID? {
@@ -205,15 +193,12 @@ public extension ProjectTimeline {
         return detached.first?.id
     }
 
-    /// Return the surviving edits to their video-source positions. The free
-    /// timeline placement no longer owns sync. Trims, fades and gain survive.
     @discardableResult
     mutating func reattachVideoAudio(group: UUID) -> Bool {
         guard hasDetachedVideo(group: group) else { return false }
         let parts = audioClips.filter { $0.videoOrigin?.group == group }.compactMap(\.videoLocalEdit)
         func restoresNative(_ attachment: VideoAudioAttachment?) -> Bool {
             guard case let .detached(_, original?) = attachment else { return false }
-            // Moving between lanes or in output time leaves the source edit untouched.
             return original.count == parts.count && original.allSatisfy(parts.contains)
         }
         guard !parts.isEmpty else { return false }
@@ -232,7 +217,6 @@ public extension ProjectTimeline {
                 continue
             }
             settings.videoAudio = .linked(parts)
-            // Part gains already include the effective mix at detachment.
             settings.systemVolume = 1
             settings.isSystemMuted = false
             settings.microphoneVolume = 1

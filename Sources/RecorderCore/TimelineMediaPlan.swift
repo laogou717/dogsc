@@ -1,7 +1,5 @@
 import Foundation
 
-/// One retained source interval placed on the ripple output timeline.
-/// The same plan drives preview compositions and deterministic export readers.
 public struct TimelineMediaSlice: Equatable, Identifiable, Sendable {
     public let id: UUID
     public let segmentID: UUID
@@ -10,7 +8,6 @@ public struct TimelineMediaSlice: Equatable, Identifiable, Sendable {
     public let sourceStart: TimeInterval
     public let duration: TimeInterval
     public let sourceTimeScale: Double
-    /// Inserted video this slice reads instead of the recording.
     public let media: InsertedMedia?
 
     public init(
@@ -41,26 +38,15 @@ public struct TimelineMediaSlice: Equatable, Identifiable, Sendable {
               time > outputStart
                 || TimelineMediaPlan.isSameBoundary(time, outputStart),
               time < outputEnd else { return nil }
-        // `TimelineMediaPlan.slice` may deliberately assign a rational media
-        // timestamp that is a few ulps below a Double-authored cut to the next
-        // slice. Clamp that representation-only delta to the slice start so a
-        // second strict comparison cannot turn the selected slice into a gap.
         if media?.stillRole != nil { return 0 }
         let elapsed = max(time - outputStart, 0)
         return sourceStart + elapsed * sourceTimeScale
     }
 }
 
-/// Final-time media placement generated from the one authoritative
-/// `TimelineMap`. No preview/export implementation is allowed to invent its
-/// own offset or cut mapping after this point.
 public struct TimelineMediaPlan: Equatable, Sendable {
-    /// Only used to snap arithmetic results back onto an already-authored
-    /// primary cut. It is deliberately far smaller than any media frame so a
-    /// real camera/audio availability gap remains a gap.
     private static let numericalBoundaryTolerance: TimeInterval = 0.000_000_001
 
-    // Sample either side outside the primary cut's numeric snap tolerance.
     static let boundaryProbeOffset = 2 * numericalBoundaryTolerance
 
     public let outputDuration: TimeInterval
@@ -82,9 +68,6 @@ public struct TimelineMediaPlan: Equatable, Sendable {
         }
     }
 
-    /// Intersects an auxiliary camera/microphone placement with every retained
-    /// primary segment. Gaps remain gaps, while all surviving slices share the
-    /// exact same output clock as the screen recording.
     public init(
         timelineMap: TimelineMap,
         auxiliary placement: MediaTimelinePlacement,
@@ -95,7 +78,6 @@ public struct TimelineMediaPlan: Equatable, Sendable {
         outputDuration = timelineMap.outputDuration
         guard !syncAnchors.isEmpty else {
             slices = timelineMap.segments.compactMap { segment in
-                // Camera and audio of the recording are absent in inserts.
                 guard segment.media == nil, segment.sourceID == sourceID else { return nil }
                 let retainedStart = max(segment.sourceStart, placement.timelineStart)
                 let retainedEnd = min(segment.sourceEnd, placement.timelineEnd)
@@ -113,10 +95,6 @@ public struct TimelineMediaPlan: Equatable, Sendable {
                         + (retainedStart - segment.sourceStart) / segment.playbackRate
                 let duration: TimeInterval
                 if startsAtPrimaryBoundary, endsAtPrimaryBoundary {
-                    // Reuse the primary duration verbatim. Recomputing
-                    // `(sourceStart + duration) - sourceStart` can be a few
-                    // ulps shorter, leaving a microscopic hole at a cut. A
-                    // 60 fps output frame landing in that hole loses camera.
                     duration = segment.outputDuration
                 } else {
                     let outputEnd = endsAtPrimaryBoundary
@@ -248,14 +226,11 @@ public struct TimelineMediaPlan: Equatable, Sendable {
         abs(lhs - rhs) <= numericalBoundaryTolerance
     }
 
-    /// Auxiliary plans from different sources have disjoint output ranges.
     public init(outputDuration: TimeInterval, combining plans: [TimelineMediaPlan]) {
         self.outputDuration = outputDuration
         slices = plans.flatMap(\.slices).sorted { $0.outputStart < $1.outputStart }
     }
 
-    /// Restrict decoding to an export window without rebasing the authored
-    /// clock used by subtitles, camera, motion and per-segment appearance.
     public init(clipping plan: TimelineMediaPlan, to range: MediaTimeRange) {
         outputDuration = plan.outputDuration
         slices = plan.slices.compactMap { slice in
@@ -276,14 +251,11 @@ public struct TimelineMediaPlan: Equatable, Sendable {
     }
 }
 
-/// Validated source-clock inventory. Asset loading stays outside RecorderCore.
 public struct RecordingSourceMedia: Equatable, Sendable {
     public var manifest: ProjectMediaManifest?
     public var videoRange: MediaTimeRange
     public var systemAudioRange: MediaTimeRange?
     public var cameraRange: MediaTimeRange?
-    /// First file PTS on a verified free-running camera clock. Derived from
-    /// sample timing, never stored in the project or the user's sync points.
     public var cameraClockTransition: TimeInterval?
     public var microphoneRange: MediaTimeRange?
     public var pointerEvents: [PointerEventRecord]
@@ -302,16 +274,12 @@ public struct RecordingSourceMedia: Equatable, Sendable {
     }
 }
 
-/// Every time-bearing source resolved onto one final output clock. Missing
-/// auxiliary tracks remain gaps; they never borrow another source's media.
 public struct ProjectTimelineMediaPlan: Equatable, Sendable {
     public let timelineMap: TimelineMap
     public let primary: TimelineMediaPlan
     public let systemAudio: TimelineMediaPlan?
     public let camera: TimelineMediaPlan?
     public let microphone: TimelineMediaPlan?
-    /// Verified source-space matches keyed by incoming occurrence. A derived
-    /// media measurement, never authored into the project or its undo state.
     public var recordingMatches: [UUID: NormalizedCrop] = [:]
     public let pointer: ProjectPointerTrack
     public let sources: [UUID: RecordingSourceMedia]
@@ -384,9 +352,6 @@ public struct ProjectTimelineMediaPlan: Equatable, Sendable {
         guard let reference, let availableRange else { return nil }
         var anchors = reference.syncAnchors
         var availableDuration = availableRange.duration
-        // Anchor against the capture clock, before cuts or rate changes.
-        // Placement spans host time; the resulting samples must still be
-        // clamped to real file time. Never stack onto an authored calibration.
         if let transition = clockTransition, let stop = reference.sourceEndTime,
            reference.sourceTimeScale == nil, anchors.isEmpty,
            transition > max(reference.sourceStartTime, availableRange.start), transition < availableRange.end,

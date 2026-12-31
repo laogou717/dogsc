@@ -12,8 +12,6 @@ public extension BackgroundSource {
     }
 }
 
-/// Static appearance of one timeline occurrence. Recording media and timed
-/// animation tracks remain in their original domains; the output ratio is global.
 public struct SegmentSceneStyle: Codable, Equatable, Sendable {
     public var canvas: CanvasStyle
     public var camera: CameraStyle
@@ -24,8 +22,6 @@ public struct SegmentSceneStyle: Codable, Equatable, Sendable {
 
     public init(project: RecorderProject, presetID: UUID? = nil, presetName: String? = nil) {
         canvas = project.canvas
-        // Crop is owned by the recording source, never by one occurrence.
-        // Freezing it here would detach the segment from later re-crops.
         canvas.crop = .full
         camera = project.camera
         cursor = project.cursorStyle
@@ -38,8 +34,6 @@ public struct SegmentSceneStyle: Codable, Equatable, Sendable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         canvas = try c.decodeIfPresent(CanvasStyle.self, forKey: .canvas) ?? CanvasStyle()
-        // Projects saved while styles still froze a crop fall back to the
-        // source's crop, which is what the picture already showed.
         canvas.crop = .full
         camera = try c.decodeIfPresent(CameraStyle.self, forKey: .camera) ?? CameraStyle()
         cursor = try c.decodeIfPresent(CursorStyle.self, forKey: .cursor) ?? CursorStyle(size: CursorStyle.legacySize)
@@ -51,7 +45,6 @@ public struct SegmentSceneStyle: Codable, Equatable, Sendable {
     public func apply(to project: inout RecorderProject) {
         let aspect = project.canvas.aspectRatio
         let customAspect = project.canvas.customAspectRatio
-        // The caller already resolved the crop for this occurrence's source.
         let crop = project.canvas.crop
         project.canvas = canvas
         project.canvas.aspectRatio = aspect
@@ -73,8 +66,6 @@ public extension ProjectTimeline {
         return segments.first { $0.id == id }
     }
 
-    /// Find the cut and both adjacent occurrences without copying every
-    /// preceding segment (including its style and inserted-media settings).
     func recordingSegmentBoundary(atOutputTime time: TimeInterval) -> RecordingSegmentBoundary {
         guard time.isFinite, time >= 0, case let .edited(segments) = sourceSequence else { return .none }
         if segmentOutputEnds.count == segments.count {
@@ -89,7 +80,6 @@ public extension ProjectTimeline {
                 }
             }
             if lo == segments.count {
-                // A paused playhead may sit at the exact programme end.
                 guard let end = segmentOutputEnds.last, let last = segments.last,
                       TimelineMediaPlan.isSameBoundary(time, end) else { return .none }
                 return RecordingSegmentBoundary(segment: last, previous: segments.dropLast().last,
@@ -99,7 +89,6 @@ public extension ProjectTimeline {
             return RecordingSegmentBoundary(segment: segments[lo], previous: lo == 0 ? nil : segments[lo - 1],
                                             start: start)
         }
-        // While validating malformed input the end times may not be monotone.
         var start: TimeInterval = 0
         var previous: RecordingSegment?
         for segment in segments {
@@ -111,7 +100,6 @@ public extension ProjectTimeline {
             previous = segment
             start = end
         }
-        // The editor can park its playhead exactly at the programme end.
         guard TimelineMediaPlan.isSameBoundary(time, start), let last = segments.last else { return .none }
         return RecordingSegmentBoundary(segment: last, previous: segments.dropLast().last, start: start - last.outputDuration)
     }
@@ -120,9 +108,7 @@ public extension ProjectTimeline {
 public struct RecordingSegmentBoundary: Equatable, Sendable {
     public static let none = RecordingSegmentBoundary(segment: nil, previous: nil, start: 0)
     public let segment: RecordingSegment?
-    /// The occurrence immediately before `segment`, nil at the programme start.
     public let previous: RecordingSegment?
-    /// `segment`'s output start, i.e. the cut the settling is measured from.
     public let start: TimeInterval
 
     func insertedPlayback(at time: TimeInterval) -> (media: InsertedMedia, localTime: TimeInterval, playbackRate: Double)? {
@@ -132,9 +118,6 @@ public struct RecordingSegmentBoundary: Equatable, Sendable {
     }
 }
 
-/// Static appearance settling across a cut. It borrows `RecordingAspectTransitions`'
-/// window and curve on purpose: a card whose aspect and whose padding move on
-/// two different clocks reads as two separate glitches.
 public enum SegmentAppearanceTransition {
     public static var duration: TimeInterval { RecordingAspectTransitions.duration }
     public static let cameraDuration: TimeInterval = 0.36
@@ -144,7 +127,6 @@ public enum SegmentAppearanceTransition {
         return progress(at: time, boundary: boundary.start, duration: min(cameraDuration, segment.outputDuration))
     }
 
-    /// 0...1 inside the window after a cut, nil once the clip has settled.
     public static func progress(at time: TimeInterval, boundary: TimeInterval,
                                 duration: TimeInterval = SegmentAppearanceTransition.duration) -> Double? {
         let elapsed = time - boundary
@@ -153,17 +135,10 @@ public enum SegmentAppearanceTransition {
         return x * x * (3 - 2 * x)
     }
 
-    /// Only cards settle into each other. A full-canvas insert (a title card,
-    /// black) is not a card: easing its padding would slide the next recording
-    /// in from the edges instead of cutting to it.
     public static func settles(_ segment: RecordingSegment) -> Bool {
         segment.media.map(\.usesFrameStyle) ?? true
     }
 
-    /// Two clips drawing their appearance from the same places have nothing to
-    /// settle. Deciding that from the authored segments alone keeps the common
-    /// cut — same recording, no per-clip style — off the per-frame path that
-    /// would otherwise resolve a second canvas.
     public static func canSettle(from previous: RecordingSegment, to current: RecordingSegment) -> Bool {
         guard settles(previous), settles(current) else { return false }
         return previous.sceneStyle != current.sceneStyle
@@ -173,11 +148,6 @@ public enum SegmentAppearanceTransition {
 }
 
 public extension CanvasStyle {
-    /// Eases the measurable half of this occurrence's appearance out of the
-    /// previous one. Everything whose midpoint would be nonsense snaps: the
-    /// mockup kind (no silhouette exists between a MacBook and a phone), the
-    /// background asset, the frame's text, and the crop — the crop decides
-    /// which source pixels are sampled and already has its own aspect morph.
     mutating func blend(from previous: CanvasStyle, progress: Double) {
         let t = min(max(progress, 0), 1)
         func mix(_ a: Double, _ b: Double) -> Double { a + (b - a) * t }
@@ -191,14 +161,10 @@ public extension CanvasStyle {
         shadowStrength = mix(previous.shadowStrength, shadowStrength)
         insetOpacity = mix(previous.insetOpacity, insetOpacity)
         backgroundBlur = mix(previous.backgroundBlur, backgroundBlur)
-        // Pattern geometry only reads as motion while the pattern is the same
-        // artwork; a different preset is a cut, so its own scale starts settled.
         if previous.backgroundSource == backgroundSource {
             patternScale = mix(previous.patternScale, patternScale)
             patternOpacity = mix(previous.patternOpacity, patternOpacity)
         }
-        // A mockup's own measurements belong to that mockup. Carrying the
-        // outgoing one's scale into a different frame pops it to a wrong size.
         guard previous.screenFrame == screenFrame else { return }
         screenFrameScale = mix(previous.screenFrameScale, screenFrameScale)
         screenFrameToolbarScale = mix(previous.screenFrameToolbarScale, screenFrameToolbarScale)
@@ -212,10 +178,6 @@ public extension CanvasStyle {
 }
 
 public extension CameraStyle {
-    /// The bubble settles across a cut like the card does: jumping from one
-    /// corner to the other, or resizing in one frame, reads as a dropped
-    /// frame. Shape geometry is interpolated separately as a continuous
-    /// CameraMotionSample; the authored shape enum remains the target's.
     mutating func blend(from previous: CameraStyle, progress: Double) {
         guard previous.isHidden == isHidden else { return }
         let t = min(max(progress, 0), 1)
@@ -236,8 +198,6 @@ public extension CameraStyle {
 }
 
 public extension HexColor {
-    /// Per-channel sRGB mix. Border colours are authored as flat swatches, so
-    /// a linear ramp is what the eye expects between two of them.
     static func mixing(_ from: HexColor, _ to: HexColor, progress: Double) -> HexColor {
         guard from != to else { return to }
         let t = min(max(progress, 0), 1)
@@ -256,8 +216,6 @@ public extension RecorderProject {
         return sceneProject(for: segment)
     }
 
-    /// Batch changes already have the authored occurrence. Avoid scanning the
-    /// entire programme again for each selected cut.
     func sceneProject(for segment: RecordingSegment) -> RecorderProject {
         var result = self
         if let media = segment.media {
@@ -265,8 +223,6 @@ public extension RecorderProject {
         } else {
             result.canvas = screenCanvas(for: .recording(segment.resolvedSourceID))
         }
-        // `apply(to:)` preserves whatever crop the caller resolved, so the
-        // occurrence's own rectangle has to be in place before the style runs.
         result.canvas.crop = resolvedCrop(for: segment)
         segment.sceneStyle?.apply(to: &result)
         if segment.media?.usesFrameStyle == false, segment.sceneStyle == nil {
@@ -297,7 +253,6 @@ public extension RecorderProject {
         })
     }
 
-    /// All file-backed scene backgrounds, for loading and freezing export assets.
     var hasSegmentSceneStyles: Bool {
         guard case let .edited(segments) = timeline.sourceSequence else { return false }
         return segments.contains { $0.sceneStyle != nil }
@@ -322,15 +277,12 @@ public extension SourceSequence {
         return .edited(segments.map { var segment = $0; segment.sceneStyle = nil; return segment })
     }
 
-    /// Allocation-free structural comparison ignoring per-segment `sceneStyle`.
     func matchesStructure(of other: SourceSequence) -> Bool {
         switch (self, other) {
         case (.fullRecording, .fullRecording):
             return true
         case let (.edited(lhs), .edited(rhs)):
             guard lhs.count == rhs.count else { return false }
-            // A prepared request usually shares the same immutable array with
-            // the editor. Any clip edit detaches its storage before mutation.
             if lhs.withUnsafeBufferPointer({ a in
                 rhs.withUnsafeBufferPointer { b in a.baseAddress == b.baseAddress }
             }) { return true }

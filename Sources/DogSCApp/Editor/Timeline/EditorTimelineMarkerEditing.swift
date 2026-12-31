@@ -3,8 +3,6 @@ import RecorderCore
 import SwiftUI
 
 extension EditorTimelineRulerPress {
-    /// Option held at mouse-down is already claimed by range creation.
-    /// Command/Shift, or Option pressed later, can still bypass the magnet.
     func markerSnapModifiers(_ modifiers: NSEvent.ModifierFlags) -> NSEvent.ModifierFlags {
         stretchesMarker ? modifiers.subtracting(.option) : modifiers
     }
@@ -19,8 +17,6 @@ extension EditorTimelineView {
             guard ended else { return }
             if press.stretchesMarker {
                 guard item.marker.duration == nil else { return }
-                // A click opens a real, editable range. A held drag instead
-                // uses the original point as its anchor in either direction.
                 let anchor = item.outputTime
                 let length = min(2, duration)
                 let space = duration - anchor
@@ -44,9 +40,6 @@ extension EditorTimelineView {
         let hitsGrip = (startX - 6...startX + inner).contains(press.start.x)
             || (endX - inner...endX + 6).contains(press.start.x)
         let stretch = press.stretchesMarker || (endX > startX && hitsGrip)
-        // Keep the live cursor position continuous even when a single
-        // frame spans many points. An exact magnetic alignment wins over
-        // the frame grid, including cuts between ticks on retimed footage.
         func dragTime(from edge: TimeInterval, offsets: [TimeInterval] = [0]) -> TimeInterval {
             let proposed = min(max(edge + delta, 0), duration)
             let target = magneticTime(proposed, width: width, duration: duration,
@@ -105,15 +98,11 @@ extension EditorTimelineView {
     }
 }
 
-/// An editor in the marker lane follows the same scroll and zoom as the
-/// bookmark. No second window, default button or global key equivalent.
 final class TimelineMarkerNameField: NSTextField, NSTextFieldDelegate {
     let item: EditorRecordingMarker
     let backdrop: NSView = CompactBackdrop()
     var onFinish: ((String?) -> Void)?
 
-    /// A range narrower than the field temporarily opens around its own
-    /// center during editing. Only this drawing expands, never the times.
     private final class CompactBackdrop: NSView {
         override var isFlipped: Bool { true }
         override func draw(_ dirtyRect: NSRect) {
@@ -131,8 +120,6 @@ final class TimelineMarkerNameField: NSTextField, NSTextFieldDelegate {
     }
 
     static func editing(in window: NSWindow?) -> TimelineMarkerNameField? {
-        // The shared field editor's owner is an NSTextField, even though
-        // AppKit declares the delegate as an NSTextViewDelegate.
         guard let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor,
               let owner = editor.delegate as AnyObject? as? TimelineMarkerNameField,
               owner.currentEditor() === editor else { return nil }
@@ -142,8 +129,6 @@ final class TimelineMarkerNameField: NSTextField, NSTextFieldDelegate {
     init(item: EditorRecordingMarker) {
         self.item = item
         super.init(frame: .zero)
-        // Select the displayed name, including the generated number. Typing
-        // replaces it, and confirming it unchanged leaves an unnamed mark nil.
         stringValue = item.label
         setAccessibilityIdentifier("editor.timeline.markerName")
         setAccessibilityLabel(appLocalized("标记名称"))
@@ -173,8 +158,6 @@ final class TimelineMarkerNameField: NSTextField, NSTextFieldDelegate {
             backdrop.frame = CGRect(x: x, y: 0, width: size, height: TimelineMarkerStrip.height)
             rect = backdrop.frame.insetBy(dx: TimelineMarkerStrip.hitRadius + 4, dy: TimelineMarkerStrip.bandInset)
         }
-        // AppKit top-aligns its single-line field editor. Center the native
-        // line itself, not a taller rounded box around it.
         let height = intrinsicContentSize.height
         let target = CGRect(x: rect.minX, y: (rect.midY - height / 2).rounded(),
                             width: rect.width, height: height)

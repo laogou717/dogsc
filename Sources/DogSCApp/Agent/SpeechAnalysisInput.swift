@@ -1,8 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// Routing for analysis only. The render, the transcript and the waveform
-/// share one output clock. Playback and the saved mix stay untouched.
 enum SpeechInputMode: String, Sendable {
     case narration
     case recording
@@ -17,8 +15,6 @@ enum SpeechInputMode: String, Sendable {
 }
 
 struct SpeechAnalysisInput {
-    /// Imported primary video uses the external mixer too. Select its own
-    /// occurrences and edits by ID, even when an effect reuses the same file.
     struct Sources {
         let ids: Set<UUID>
         let edits: [AudioClip]
@@ -64,8 +60,6 @@ struct SpeechAnalysisInput {
         self.mode = mode
         var mix = project
         var tracks = media
-        // Captions and silence detection use the edited voices, not
-        // generated interaction sounds or an export-only loudness pass.
         tracks.interactionTracks = []
         tracks.interactionSource = nil
         mix.audio.matchExportLoudness = false
@@ -77,8 +71,6 @@ struct SpeechAnalysisInput {
         tracks.externalAudio = media.externalAudioWithSegmentVolumes(overrides, externalClips: sources.edits)
             .filter { sources.ids.contains($0.clip.id) && !$0.clip.isMuted && $0.clip.volume > 0 }
         let clips = tracks.externalAudio.map(\.clip)
-        // Detached recording sounds can be moved or muted independently.
-        // Exclude a system part only if its own audible microphone covers it.
         if mode == .narration {
             let microphones = clips.filter { $0.videoOrigin?.microphone == true }
             let excluded = Set(clips.compactMap { clip -> UUID? in
@@ -92,8 +84,6 @@ struct SpeechAnalysisInput {
             })
             tracks.externalAudio.removeAll { excluded.contains($0.clip.id) }
         }
-        // Clips can overlap and a detached voice can cross several edits.
-        // Sweep them once instead of scanning every import for every cut.
         let speech = tracks.externalAudio.map(\.clip.timing).sorted { $0.startTime < $1.startTime }
         var next = 0, audibleThrough = 0.0
         var rows: [SpeechEditAnalysis.Region] = []
@@ -144,11 +134,7 @@ struct SpeechAnalysisInput {
         microphoneSegments = mic
     }
 
-    // Retain the PCM owner until both readers finish. Avoid an AAC round trip
-    // and the associated encoder delay at every transcription.
     func render(isolation: isolated (any Actor)? = #isolation) async throws -> RenderedExportAudio {
-        // The local bundle already contains just the selected speech inputs.
-        // The exporter's recording-only filter would drop imported talk footage.
         guard let pcm = try await RenderedExportAudio.prepare(media: media, project: project,
             normalizesLoudness: false, includeExternalAudio: true) else {
             throw VideoExporterError.noAudioToExport

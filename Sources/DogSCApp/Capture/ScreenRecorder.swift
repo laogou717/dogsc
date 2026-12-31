@@ -18,8 +18,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
     @Published private(set) var firstFrameStartedAt: Date?
     private(set) var lastSystemAudioDiagnostics: AudioCaptureDiagnostics?
     private(set) var lastStopUsedNativeRecordingOutput = false
-    /// First accepted screen frame in Core Media's monotonic host clock.
-    /// Pointer recording consumes this value to share the video timeline epoch.
     var firstFrameStartedAtHostTime: TimeInterval? { nativeFirstFrameHostTime }
     var onUnexpectedStop: (@MainActor (RecordingRunID, any Error) -> Void)?
     var onNativeStreamWillPause: (@MainActor (RecordingRunID) -> Void)?
@@ -31,18 +29,12 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
 
     private let sampleQueue = DispatchQueue(
         label: "cn.laogou.dogsc.capture",
-        // ScreenCaptureKit delivery is deadline-sensitive: lowering this queue
-        // to userInitiated let the desktop stay at 118.92 Hz but reduced actual
-        // captured delivery to 32.21 fps. Keep only this tiny ingress callback
-        // interactive; encoding and file I/O remain on the lower writer queue.
         qos: .userInteractive
     )
     private var stream: SCStream?
     private var audioStream: SCStream?
     private var captureOutput: CaptureOutput?
     private var nativeRecordingSegment: (any NativeScreenRecordingSegmentProtocol)?
-    /// Stored as `AnyObject` so the recorder keeps its pre-macOS-15 deployment
-    /// target while conditionally owning the macOS 15 frame monitor.
     private var nativeFrameMonitor: AnyObject?
     private var nativeCompletedSegmentURLs: [URL] = []
     private var nativeCompletedRecordingDuration: TimeInterval = 0
@@ -64,9 +56,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
     private var requestedFrameRate: OutputFrameRate = .fps60
     private var measurementTask: Task<Void, Never>?
     private var runSafety = ScreenRecorderRunSafetyState()
-    /// Auxiliary (selected-app audio) stream failure while the primary stream
-    /// keeps capturing. Merged into `lastStopWarning` so the lost audio track
-    /// is surfaced without ending the recording.
     private var secondaryStreamTerminalError: (any Error)?
 
     init(
@@ -159,12 +148,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
                 throw ScreenRecorderError.noWindow
             }
             filter = SCContentFilter(desktopIndependentWindow: window)
-            // WindowServer can group a selected sheet with its owner, while
-            // contentRect still describes just the sheet. Fit then shrinks
-            // the whole group into the sheet's buffer and pads it with black.
-            // SCWindow has no parent ID. Only isolate a window enclosed by a
-            // larger window of the same process, so selecting the editor itself
-            // can still capture its own sheets. Ignore floating overlays above it.
             if #available(macOS 14.2, *), let pid = window.owningApplication?.processID, pid > 0,
                content.windows.contains(where: { other in
                    other.windowID != windowID && other.owningApplication?.processID == pid
@@ -174,10 +157,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
                 streamConfiguration.includeChildWindows = false
             }
             let pixelScale = max(CGFloat(filter.pointPixelScale), 1)
-            // The window frame is expressed in global logical points. The
-            // filter owns the exact captured content rect and its point-to-pixel
-            // scale, including macOS scaled display modes. Use that pair so the
-            // writer surface describes captured content rather than UI geometry.
             let contentSize = filter.contentRect.size
             let logicalWidth = contentSize.width > 0 ? contentSize.width : window.frame.width
             let logicalHeight = contentSize.height > 0 ? contentSize.height : window.frame.height
@@ -215,26 +194,14 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         let streamSurfaceDimensions = useNativeRecordingOutput
             ? configuration.captureResolutionLimit.applying(to: nativeSurfaceDimensions)
             : nativeSurfaceDimensions
-        // REC-003: preserve native Retina luma/detail until the writer's one
-        // explicit resize. Capture surfaces and encoded output intentionally
-        // remain separate ownership boundaries.
         streamConfiguration.width = streamSurfaceDimensions.width
         streamConfiguration.height = streamSurfaceDimensions.height
         streamConfiguration.captureResolution = NativeScreenRecordingBackendPolicy
             .captureResolution(for: configuration.source)
-        // Ask ScreenCaptureKit for the same hardware-native NV12 layout that
-        // H.264 consumes. A 4096x2304 BGRA stream moved about 2.25 GiB/s at
-        // 60 fps before encoding and visibly reduced WindowServer cadence on a
-        // ProMotion display. Convert the desktop once into the same SDR sRGB
-        // transfer contract used by preview/export instead of changing the
-        // transfer tag after capture.
         streamConfiguration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         streamConfiguration.colorSpaceName = CGColorSpace.sRGB as CFString
         streamConfiguration.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
         if #available(macOS 15.0, *) {
-            // Keep capture and the writer on one explicit SDR path. This is
-            // especially important on XDR/P3 displays, where an implicit HDR
-            // stream later tagged as Rec.709 produces the washed-out result.
             streamConfiguration.captureDynamicRange = .SDR
         }
         streamConfiguration.scalesToFit = true
@@ -244,17 +211,8 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         }
         streamConfiguration.minimumFrameInterval = CaptureStreamTimingPolicy.minimumFrameInterval(
             for: configuration.source, targetFrameRate: configuration.captureFrameRate)
-        // REC-001/REC-004: use SCK's bounded eight-surface pool so short
-        // encoder ownership spikes do not immediately back-pressure
-        // WindowServer and turn into missing desktop frames.
         streamConfiguration.queueDepth = CaptureStreamSurfacePolicy.queueDepth
-        // Keep the raw recording cursor-free. Pointer positions are recorded on
-        // a separate event track and rendered later, so the editor can replace,
-        // resize, smooth or hide the cursor without baking it into the video.
         streamConfiguration.showsCursor = false
-        // Never attach audio to the native recording stream. On this macOS
-        // runtime SCRecordingOutput writes bytes but can leave startCapture()
-        // suspended forever when same-stream audio is enabled.
         streamConfiguration.capturesAudio = false
         let stream = SCStream(filter: filter, configuration: streamConfiguration, delegate: self)
 
@@ -315,10 +273,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
                 nativeCaptureCodec = configuration.captureCodec
             }
         } else {
-            // REC-001/REC-004/NAT-001: the 60 fps path owns the single video
-            // stream and writer. Core Audio records system sound independently,
-            // so no second ScreenCaptureKit display compositor competes with
-            // WindowServer or the 4K VideoToolbox encoder.
             let created = try CaptureOutput(
                 run: run,
                 outputURL: outputURL,
@@ -341,9 +295,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
 
         var audioStream: SCStream?
         if needsScreenCaptureKitAudioFallback, let captureOutput {
-            // 系统声音独立流：与视频流分离，避免 SCK 同流音视频采集
-            // 拖累视频交付率。全部系统音频用 display 级 filter，
-            // 所选 App 音频用 application 级 filter。
             let audioDisplay = try preferredDisplay(
                 from: content.displays,
                 requestedDisplayID: configuration.displayID
@@ -368,13 +319,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
                 )
             }
             let audioConfiguration = SCStreamConfiguration()
-            // REC-001/REC-004: this stream exists only to receive .audio.
-            // Without an explicit low video cadence SCK still schedules a
-            // second display compositor at its default rate even though no
-            // .screen output is registered; the real 120 Hz A/B dropped the
-            // foreground source from 60.00 to 28.80 fps. Keep the unavoidable
-            // auxiliary surface tiny and refresh it only once per second while
-            // the audio clock continues independently at 48 kHz.
             audioConfiguration.width = 2
             audioConfiguration.height = 2
             audioConfiguration.minimumFrameInterval = CMTime(
@@ -419,10 +363,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             for: run
         ) else { throw ScreenRecorderError.runNotActive(run.runID) }
         beginPerformanceActivity()
-        // Start independent system audio first. Its raw samples and the first
-        // accepted video frame both use Core Media's host clock, so the
-        // final mux can precisely trim a short audio lead instead of losing the
-        // first audible event while waiting for the first video frame.
         if #available(macOS 14.2, *),
            let tap = coreAudioSystemAudioTap as? CoreAudioSystemAudioTap {
             try tap.start()
@@ -432,10 +372,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             if #available(macOS 15.0, *),
                let nativeRecordingSegment,
                let monitor = nativeFrameMonitor as? NativeScreenFrameMonitor {
-                // The delegate callback is only a lifecycle notification. Use
-                // the first complete SCK sample for the real shared epoch so
-                // system audio, pointer events and camera do not inherit a
-                // callback-scheduling offset from the native writer.
                 let observed = try await monitor.waitForFirstFrame(timeout: 5)
                 _ = try await nativeRecordingSegment.waitForStart(timeout: 5)
                 firstFrameStartedAt = observed.wallTime
@@ -554,8 +490,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
     ) async throws {
         let previous = surfaceRefresh.configuration(for: runID)
         surfaceRefresh.updateConfiguration(configuration, for: runID)
-        // A native update replaces the stream. Mint its identity after entering
-        // the gate so a queued change cannot target the retired predecessor.
         let update = usesNativeRecordingOutput ? nil : runSafety.makeSurfaceUpdate(for: runID)
         guard update != nil || (usesNativeRecordingOutput && isCapturing && runSafety.activeRunID == runID) else {
             throw ScreenRecorderError.runNotActive(runID)
@@ -672,13 +606,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
                   let finalURL = nativeFinalOutputURL else {
                 throw ScreenRecorderError.recordingFailed("苹果原生录制状态无效")
             }
-            // Keep the file output attached until its stream stops. Detaching
-            // it from a running stream briefly creates a sharing-only session.
-            // Resume every track from the replacement's first video frame.
             try ensureSurfaceUpdateMayApply(update)
-            // An unstructured task finishes this committed transition even
-            // when a newer UI request cancels its caller. Stop still wins via
-            // the run lifecycle; all callers retain the same operation gate.
             try await Task { @MainActor [self] in
                 do {
                     try await closeNativeStream(token: token, operation: "replace-screen")
@@ -722,8 +650,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         }
     }
 
-    /// Native pause/resume concatenates files, so use their media durations;
-    /// the custom writer instead publishes its exact host-to-source offset.
     func recordedSourceTime(atHostTime hostTime: TimeInterval) -> TimeInterval? {
         guard isCapturing, !isPaused else { return nil }
         if usesNativeRecordingOutput {
@@ -804,8 +730,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
 
     @available(macOS 15.0, *)
     private func appendCompletedNativeSegment(_ segment: NativeScreenRecordingSegment) async throws {
-        // Use the same container duration as the lossless concatenator, not
-        // callback wall time or an estimate from the last delivered frame.
         let duration = try await AVURLAsset(url: segment.outputURL).load(.duration)
         guard duration.isNumeric, duration > .zero else { throw ScreenRecorderError.noFrames }
         nativeCompletedSegmentURLs.append(segment.outputURL)
@@ -867,7 +791,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         )
         nativePausedFrameIntervals = []
         let segment = makeNativeContinuationSegment(token: token, finalURL: finalURL)
-        // The replacement is never started as a raw sharing-only stream.
         try replacement.addRecordingOutput(segment.recordingOutput)
         try replacement.addStreamOutput(monitor, type: .screen, sampleHandlerQueue: sampleQueue)
         guard runSafety.registerStreams(
@@ -930,16 +853,12 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         let nativeAudioDiagnosticsBeforeStop = await nativeSystemAudioOutput?
             .currentDiagnostics()
         if nativeSystemAudioOutput != nil {
-            // Freeze audio at the same logical stop boundary as video. Samples
-            // arriving while either writer drains must not extend the AAC track.
             await nativeSystemAudioOutput?.setPaused(true)
         }
         if #available(macOS 15.0, *) {
             (nativeFrameMonitor as? NativeScreenFrameMonitor)?.setPaused(true)
         }
         var streamStopError: (any Error)?
-        // Close native files with their streams, including filter changes and
-        // pause/resume. Only emergency recovery below may detach a writer.
         if let stream {
             do {
                 try await ScreenCaptureOperation.wait("stop-screen", timeoutMessage: appLocalized("系统录制停止确认超时，已继续保存完成写入的文件")) {
@@ -1035,8 +954,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             recordingFinalizationLogger.notice("native screen concatenate started: segments=\(self.nativeCompletedSegmentURLs.count, privacy: .public)")
             if let nativeAudioResult, let nativeFirstFrameHostTime {
                 do {
-                    // Merge multi-segment concatenation and system audio muxing
-                    // into one single passthrough export pass.
                     try await NativeScreenRecordingFinalizer.concatenate(
                         nativeCompletedSegmentURLs,
                         muxingSystemAudio: nativeAudioResult,
@@ -1064,9 +981,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             if let nativeAudioResult, nativeAudioResult.droppedSampleCount > 0 {
                 warnings.append(String(format: appLocalized("系统声音写入拥塞，丢弃了 %ld 个音频样本块"), nativeAudioResult.droppedSampleCount))
             }
-            // A discarded project is moved to Trash and can be restored, so
-            // its assembled video/audio must remain complete. Only the final
-            // PTS statistics are unused by discard/restart callers.
             if !discarding {
                 if let liveFinal = (nativeFrameMonitor as? NativeScreenFrameMonitor)?.finalMeasurement() {
                     lastMeasurement = liveFinal
@@ -1146,9 +1060,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
     }
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: any Error) {
-        // Keep the stopped object alive until its callback is checked. Native
-        // resume creates a replacement, so an allocator must not reuse the old
-        // address while its identity-only terminal event is still queued.
         let stoppedStream = StoppedCaptureStream(stream)
         Task { @MainActor [weak self, stoppedStream] in
             let streamIdentity = ObjectIdentifier(stoppedStream.stream)
@@ -1161,8 +1072,6 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
                     in: run
                   ) else { return }
             if role == .secondary {
-                // 所选 App 音频流意外停止：屏幕画面完好，只记录告警，
-                // 不得因此终止整段录制。
                 self.secondaryStreamTerminalError = error
                 return
             }
@@ -1240,10 +1149,6 @@ private struct StoppedCaptureStream: @unchecked Sendable {
     init(_ stream: SCStream) { self.stream = stream }
 }
 
-/// One-shot resumption of the `finish()` continuation, safe to call from the
-/// concurrent `finishWriting` completion and the timeout path. The first call
-/// wins; later calls (including the 15-second timeout after a normal finish)
-/// are ignored, so a wedged encoder can never double-resume the continuation.
 final class FinishResumeOnce: @unchecked Sendable {
     private let lock = NSLock()
     private var didResume = false

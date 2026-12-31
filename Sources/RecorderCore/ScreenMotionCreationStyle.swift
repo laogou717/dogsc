@@ -1,7 +1,5 @@
 import Foundation
 
-/// Reusable appearance and transition settings, independent of clip placement,
-/// identity and linked-camera groups.
 public struct ScreenMotionCreationStyle: Codable, Equatable, Sendable {
     public var target: ScreenMotionState
     public var entrance: ScreenEntrance?

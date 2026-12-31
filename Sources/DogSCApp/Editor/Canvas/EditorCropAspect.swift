@@ -2,9 +2,6 @@ import Foundation
 import RecorderCore
 import SwiftUI
 
-/// Aspect constraint for the crop draft. It is tool state, not document
-/// state: the committed crop is still a plain `NormalizedCrop`, so a locked
-/// ratio never leaks into the project or undo history.
 enum EditorCropAspect: Hashable, CaseIterable, Sendable {
     case free
     case original
@@ -32,7 +29,6 @@ enum EditorCropAspect: Hashable, CaseIterable, Sendable {
         }
     }
 
-    /// Width ÷ height in pixels, or nil when free.
     func pixelRatio(source: CGSize) -> Double? {
         switch self {
         case .free: nil
@@ -44,16 +40,12 @@ enum EditorCropAspect: Hashable, CaseIterable, Sendable {
         }
     }
 
-    /// The ratio in normalized crop space (width ÷ height of a
-    /// `NormalizedCrop` whose pixels have `pixelRatio`).
     func normalizedRatio(source: CGSize) -> Double? {
         pixelRatio(source: source).map {
             $0 * Double(max(source.height, 1)) / Double(max(source.width, 1))
         }
     }
 
-    /// The preset an existing crop already matches, so reopening a 16:9
-    /// crop shows 16:9 instead of 自由. A full-frame crop reads as free.
     static func matching(_ crop: NormalizedCrop, source: CGSize) -> EditorCropAspect {
         let crop = crop.clamped()
         guard crop != .full, source.width > 0, source.height > 0 else { return .free }
@@ -65,8 +57,6 @@ enum EditorCropAspect: Hashable, CaseIterable, Sendable {
     }
 }
 
-/// Tool state belongs to this document. Opening the inspector midway through a
-/// gesture must not rematch its ratio or disturb a different document.
 @MainActor @Observable
 final class EditorCropSession {
     private(set) var sourceID: UUID?
@@ -85,9 +75,6 @@ final class EditorCropSession {
     var isPreviewing = false
     var followsCrop = false
 
-    // A pointer stroke only changes geometry over the raw source. Replacing
-    // the imported source or the segment array on each sample would also
-    // wake the document inspector, preview and scene caches.
     struct Stroke {
         let interactionID: UUID
         let origin: NormalizedCrop
@@ -174,8 +161,6 @@ final class EditorCropSession {
         update(box, in: store)
     }
 
-    /// Add the canvas decision only at confirmation, to the same draft and
-    /// undo item as the crop. A free canvas already follows the main source.
     func finishFraming(in store: EditorStore) {
         finishStroke(in: store)
         guard store.cropPresentation.isActive, canFollow else { return }
@@ -206,9 +191,6 @@ final class EditorCropSession {
         }
     }
 
-
-    /// The rectangle the session is editing, read from whichever owner the
-    /// current scope names.
     func crop(in store: EditorStore) -> NormalizedCrop {
         if isSegmentOnly, let segmentID,
            let segment = store.previewProject.timeline.recordingSegment(id: segmentID) {
@@ -217,8 +199,6 @@ final class EditorCropSession {
         return sourceCrop(in: store.previewProject)
     }
 
-    /// The original screen's crop lives on the canvas, even for an older
-    /// package created before recording sources had their own manifest.
     private func sourceCrop(in project: RecorderProject) -> NormalizedCrop {
         if sourceID == RecordingSource.primaryID { return project.canvas.crop }
         return sourceID.flatMap { project.source($0)?.crop } ?? .full
@@ -235,16 +215,11 @@ final class EditorCropSession {
             if isSegmentOnly, let segmentID {
                 project.setSegmentCrop(crop, forSegmentID: segmentID)
             } else if let sourceID {
-                // One crop per recording: every occurrence of the source,
-                // styled or not, follows the same rectangle.
                 project.setCrop(crop, for: sourceID)
             }
         }
     }
 
-    /// Changing the scope moves where the rectangle is written, not the
-    /// rectangle itself: narrowing hands the recording back the crop it had
-    /// when the session opened, widening drops the clip's own rectangle.
     func setSegmentOnly(_ value: Bool, in store: EditorStore) {
         guard offersChoice, let segmentID, isSegmentOnly != value else { return }
         finishStroke(in: store)
@@ -263,10 +238,7 @@ final class EditorCropSession {
     }
 }
 
-/// Pure crop geometry in normalized source space (origin top-left).
 enum EditorCropGeometry {
-    /// Anchor a fresh rectangle at the press, in any direction. Measure both
-    /// ends in source space so the monitor's scale never changes the crop.
     static func drawn(from start: CGPoint, to end: CGPoint, in bounds: CGSize,
                       source: CGSize, ratio: Double?) -> NormalizedCrop {
         func unit(_ n: CGFloat, _ limit: CGFloat) -> Double { min(max(n / max(1, limit), 0), 1) }
@@ -276,8 +248,6 @@ enum EditorCropGeometry {
         var height = max(minimumFraction(for: source.height), abs(dy))
         if let ratio, ratio.isFinite, ratio > 0 {
             let room = min(dx < 0 ? x : 1 - x, (dy < 0 ? y : 1 - y) * ratio)
-            // At a source edge shift the minimum box inward instead of
-            // allowing one side of a constrained rectangle to collapse.
             let minimum = max(minimumFraction(for: source.width), minimumFraction(for: source.height) * ratio)
             width = min(1, ratio, max(minimum, min(max(width, height * ratio), room)))
             height = width / ratio
@@ -289,8 +259,6 @@ enum EditorCropGeometry {
         return ratio == nil ? aligned(crop, source: source) : crop.clamped()
     }
 
-    /// The largest rectangle of `ratio` inside the source, centred on the
-    /// current crop's centre and kept within the source.
     static func fitted(ratio: Double, around crop: NormalizedCrop) -> NormalizedCrop {
         let ratio = max(ratio, 0.001)
         var width = 1.0
@@ -337,9 +305,6 @@ enum EditorCropGeometry {
         return NormalizedCrop(x: left, y: top, width: right - left, height: bottom - top).clamped()
     }
 
-    /// Corners keep the opposite corner fixed and follow whichever axis the
-    /// pointer moved further along; edges keep the opposite edge fixed and
-    /// grow the other axis about its centre.
     private static func lockedResize(
         _ origin: NormalizedCrop,
         handle: CropHandle,
@@ -399,8 +364,6 @@ enum EditorCropGeometry {
         }
     }
 
-    /// Keep the sum of the two displayed margins and the selected pixels
-    /// equal to the original dimension, including non-integral drag endpoints.
     static func pixelSize(_ crop: NormalizedCrop, source: CGSize) -> CGSize {
         let box = crop.clamped()
         func extent(_ raw: CGFloat, _ leading: Double, _ trailing: Double) -> CGFloat {

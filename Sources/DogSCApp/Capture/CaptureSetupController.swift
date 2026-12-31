@@ -4,10 +4,6 @@ import CoreGraphics
 import Foundation
 import RecorderCore
 
-/// The presentation-only surface used by `CaptureSetupController`.
-///
-/// Concrete AppKit selectors remain behind this surface. Capture target
-/// identity and persisted configuration never live in a selector or overlay.
 @MainActor
 protocol CaptureSetupSelectorPresenting: AnyObject {
     var onDisplaySelect: ((CaptureDisplay, CaptureSelectionToken) -> Void)? { get set }
@@ -61,9 +57,6 @@ final class CaptureSetupSelectorPresenter: CaptureSetupSelectorPresenting {
     var onDeviceStart: ((CaptureDeviceInfo, CaptureSelectionToken) -> Void)?
     var onDeviceCancel: ((CaptureSelectionToken) -> Void)?
     var onDeviceRefresh: (() -> Void)?
-    /// Fired while the area selector's drag selection settles, before the
-    /// explicit 开始录制 confirm. Lets the controller publish the area
-    /// immediately so the start button is live without an extra step.
     var onAreaSelectionChanged: ((NormalizedRect) -> Void)?
 
     private let areaSelector: CaptureAreaSelector
@@ -165,8 +158,6 @@ final class CaptureSetupSelectorPresenter: CaptureSetupSelectorPresenting {
         } else {
             windowSelector.stop()
         }
-        // 关闭选择器窗口（不触发取消回调），录制蒙版接管显示：确认选区后
-        // 选框连续存在，不会等到录制开始才重新出现。
         areaSelector.dismissWithoutCompleting()
         if configuration.source == .area,
            let selection = configuration.area {
@@ -202,9 +193,6 @@ struct CaptureSetupProviders {
     )
 }
 
-/// Sole owner of setup configuration, target selection and selector
-/// presentation. AppModel supplies only application routing callbacks and takes
-/// an immutable `RecordingPlan` snapshot at the setup -> preparing boundary.
 @MainActor
 final class CaptureSetupController: ObservableObject {
     @Published private(set) var configuration: CaptureConfiguration
@@ -270,10 +258,6 @@ final class CaptureSetupController: ObservableObject {
         self.isDesignReview = isDesignReview
         let displays = providers.displays()
         availableDisplays = displays
-        // Live CMIO/AVCapture screen-device discovery is slow; defer it to the
-        // existing background catalog refresh at cold launch (and refresh on
-        // demand when the user opens the device picker). Injected test
-        // providers still populate synchronously.
         availableScreenDevices = usesCustomProviders ? providers.screenDevices() : []
         readiness = providers.readiness(productConfiguration, displays)
 
@@ -303,7 +287,6 @@ final class CaptureSetupController: ObservableObject {
         startRequestedToken = nil
         stopPresentation()
         framingToken = intent == .frame ? session.token : nil
-        // Resolve the originating screen before hiding the setup window.
         let requestedDisplayID = recorderDisplayID?()
         presentationSource = source
         onSelectionPresentationStarted?(source)
@@ -427,14 +410,11 @@ final class CaptureSetupController: ObservableObject {
 
     func refreshReadiness() {
         availableDisplays = providers.displays()
-        // Preferences may change in Settings while the recording island is hidden.
         publishConfiguration(configuration)
         readiness = providers.readiness(configuration, availableDisplays)
     }
 
     func refreshScreenDevices() {
-        // Opening the picker must not block on the hardware driver. Live
-        // scans share the connection observer's cancellation and teardown.
         if !usesCustomProviders, let onScreenDevicesRefresh {
             onScreenDevicesRefresh()
         } else {
@@ -442,8 +422,6 @@ final class CaptureSetupController: ObservableObject {
         }
     }
 
-    /// Returns the disconnected selected device ID so the hardware owner can
-    /// release that endpoint without making setup depend on a recorder.
     @discardableResult
     func updateScreenDevices(_ devices: [CaptureDeviceInfo]) -> String? {
         availableScreenDevices = devices
@@ -507,8 +485,6 @@ final class CaptureSetupController: ObservableObject {
         }
     }
 
-    /// The selector may already have closed before AppModel's synchronous
-    /// preflight refuses to start. Keep the confirmed target available to retry.
     func recordingStartDidNotProceed() {
         guard startRequestedToken != nil else { return }
         startRequestedToken = nil
@@ -523,16 +499,12 @@ final class CaptureSetupController: ObservableObject {
         selectionBaselineConfiguration = nil
         selectionBaselineTarget = nil
         _ = selection.reset()
-        // Invalidate the semantic session before closing AppKit surfaces.
-        // Some selectors synchronously report cancellation while stopping;
-        // those callbacks must already be stale and therefore be ignored.
         stopPresentation()
     }
 
     private func wirePresenterCallbacks() {
         presenter.onAreaSelectionChanged = { [weak self] rect in
             guard let self, presentationSource == .area, framingToken == nil else { return }
-            // Manual preselection remains a draft until explicitly confirmed.
             var updated = self.configuration
             updated.source = .area
             updated.area = rect.constrained()
@@ -757,12 +729,6 @@ final class CaptureSetupController: ObservableObject {
         configuration = normalized
     }
 
-    /// REC-001 / EXP-002: projects created by older builds may legitimately
-    /// keep 90/120 FPS metadata for playback compatibility, but opening one
-    /// must never leak that historical value into the next live recording.
-    /// The setup controller is the production recording boundary, so every
-    /// configuration entering it is normalized instead of merely hiding the
-    /// unsupported choices in the menu.
     private static func currentProductConfiguration(
         _ configuration: CaptureConfiguration
     ) -> CaptureConfiguration {

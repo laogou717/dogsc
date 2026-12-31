@@ -2,8 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// The row, its zoom projection and the individual SwiftUI clip take
-/// turns presenting the same labels. Reserve the same space on all three.
 enum TimelineFilmBadge {
     static let durationThreshold: CGFloat = 58
     static let nameThreshold: CGFloat = 116
@@ -24,8 +22,6 @@ enum TimelineFilmBadge {
         case hidden, compact, full
 
         init(width: CGFloat) {
-            // Keep two CJK characters plus an ellipsis before adding the media
-            // glyph and the source colour. A vacant nameplate looks like a button.
             self = width < TimelineFilmBadge.nameThreshold ? .hidden : (width < 146 ? .compact : .full)
         }
     }
@@ -37,8 +33,6 @@ enum TimelineFilmBadge {
     }
 }
 
-/// Both kinds of source use the same sampling grid here and in the individual
-/// filmstrip cells. Only a resting row is allowed to request missing samples.
 @MainActor
 class TimelineFilmView: TimelineDrawingView {
     struct Sample {

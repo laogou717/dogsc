@@ -11,8 +11,6 @@ enum ProjectCreation {
         return try draft.publish(draft.project)
     }
 
-    /// Publish a single complete package, even when the caller supplies an
-    /// initial sequence. An interrupted import leaves no empty project behind.
     static func create(title: String, ratio: CanvasAspectRatio, frameRate: OutputFrameRate,
                        paths: [URL], in parent: URL) async throws -> URL {
         let draft = try Draft(title: title, ratio: ratio, frameRate: frameRate, in: parent)
@@ -85,8 +83,6 @@ enum ProjectCreation {
         let directory: URL
     }
 
-    /// Stage the first batch under a new, private directory. The document only
-    /// references the batch once every clip has been checked and the save succeeds.
     static func prepare(_ urls: [URL], project: RecorderProject, session: RecordingSession) async throws -> Import {
         guard project.awaitingFirstImport, project.media == nil, !urls.isEmpty else {
             throw CocoaError(.fileReadUnsupportedScheme)
@@ -172,7 +168,6 @@ extension AppModel {
         do {
             guard try await workspace.flush(batch.project) != nil, id == editorSessionID else { throw CancellationError() }
         } catch {
-            // Only roll back copies if the package still contains the empty document.
             if let saved = try? ProjectStore.loadProject(at: session.packageURL, readOnly: true),
                saved.project.awaitingFirstImport {
                 try? FileManager.default.removeItem(at: batch.directory)

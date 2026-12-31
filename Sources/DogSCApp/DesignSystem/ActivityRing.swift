@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// One indeterminate progress mark in native and SwiftUI surfaces. Its layer
-/// can turn while a project opens without invalidating its parent every frame.
 struct ActivityRing: NSViewRepresentable {
     private let diameter: CGFloat
     private let tint: Color

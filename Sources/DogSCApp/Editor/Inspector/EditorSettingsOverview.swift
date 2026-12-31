@@ -1,9 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// A flat insert can be moved and resized but cannot display a background
-/// or device frame. Use the same capabilities when selecting a neighbour
-/// while a detail page is open as when opening the canvas directly.
 struct EditorClipCanvasTools {
     let offersFrameChoice: Bool
     let hasFrame: Bool
@@ -29,8 +26,6 @@ struct EditorClipCanvasTools {
     }
 }
 
-/// Only tools with a dedicated editing surface push a page. The canvas
-/// itself and clip controls keep their own state when navigating back.
 enum EditorSettingsPage: String, CaseIterable, Identifiable {
     case background, layout, mockup, cursor, camera, sound, opening, motion, screenEffects
 
@@ -105,7 +100,6 @@ enum EditorInspectorStackLevel: Equatable {
     case overview, settings, object
 }
 
-/// Anchor the navigation transition to the selected row's title.
 struct InspectorPageButton<Label: View>: View {
     let page: EditorSettingsPage
     let value: String
@@ -180,8 +174,6 @@ private struct InspectorRowLabel: View {
     }
 }
 
-/// Keep the standard toolbar hit target, keyboard handling and press wash.
-/// Preparing the destination never changes selection or sends an edit.
 private struct InspectorRowPressStyle: ButtonStyle {
     let page: EditorSettingsPage
     let locations: InspectorRowLocations
@@ -246,8 +238,6 @@ struct CanvasFrameTools<LayoutControls: View>: View {
     }
 }
 
-/// Whole-programme controls use the same row rhythm as the scene tools.
-/// Keep short adjustments inline, with the full opening editor a tap away.
 struct InspectorProgrammeLinks<Keyboard: View, Audio: View, Opening: View>: View {
     let audio: String?
     let opening: String
@@ -284,8 +274,6 @@ struct InspectorProgrammeLinks<Keyboard: View, Audio: View, Opening: View>: View
     }
 }
 
-/// Canvas and audio-track shortcuts can reveal a group without closing any
-/// of the controls the user already has open in this window.
 private struct InspectorInlineGroup<Controls: View>: View {
     let page: InspectorInlineSection
     let value: String
@@ -412,15 +400,11 @@ extension EditorInspectorView {
     }
 }
 
-/// A small set of output formats, with exact custom dimensions and all
-/// orientations still available beside the monitor.
 struct ProgrammeAspectStrip: View {
     let ratio: CanvasAspectRatio
     let custom: CanvasCustomAspectRatio
     let change: (CanvasAspectRatio, CanvasCustomAspectRatio?) -> Void
 
-    // The sample's 12:5 is deliberately distinct from an authored 2.39:1
-    // cinema project. Show uncommon active shapes in the same trailing slot.
     static let wide = CanvasCustomAspectRatio(width: 2.4, height: 1)
 
     var choices: [CanvasAspectRatio] {

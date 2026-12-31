@@ -2,8 +2,6 @@ import AppKit
 import CoreText
 import QuartzCore
 
-/// Resolve dynamic colors after AppKit has installed the card's backing layer
-/// and inherited the selection window's appearance, including the first draw.
 final class CaptureSelectionCardView: NSView {
     func useSelectionStyle(radius: CGFloat) {
         wantsLayer = true
@@ -31,8 +29,6 @@ final class CaptureSelectionCardView: NSView {
     }
 }
 
-/// One selection pill travels between ratios, just like the recorder's
-/// continuous surface. The native buttons keep their own hover and focus.
 final class AreaPresetSelectionView: NSView {
     private let selectionLayer = CALayer()
     private var targetFrame: CGRect?
@@ -149,7 +145,6 @@ final class AreaPresetButton: CaptureSelectionNativeButton {
         hasAppliedScale = true
         layoutScale = scale
         captureKeyboardFocusLineWidth = 1.5 * scale
-        // A ratio is its own name; the pill needs no pictogram beside it.
         captionLabel.font = .systemFont(ofSize: 12 * scale, weight: .semibold)
         symbolView.image = nil
         symbolView.isHidden = true
@@ -272,8 +267,6 @@ final class AreaActionButton: CaptureSelectionNativeButton {
             return
         }
         let scale = layoutScale
-        // Allocate the full safe label width, and use the native cell's
-        // height. Glyph measurements do not include NSTextField padding.
         let cellSize = buttonTitleLabel.cell?.cellSize ?? buttonTitleLabel.intrinsicContentSize
         let labelHeight = min(max(0, bounds.height - 8 * scale), ceil(cellSize.height))
         let preferredInset: CGFloat = (plain ? 4 : 8) * scale
@@ -289,8 +282,6 @@ final class AreaActionButton: CaptureSelectionNativeButton {
 
 }
 
-/// The dimension lock remains an unobtrusive link icon while retaining the
-/// same native press feedback as the toolbar's other buttons.
 final class AreaDimensionLinkButton: CaptureSelectionNativeButton {
     private var linked = false
 
@@ -436,7 +427,6 @@ final class EscapeHintContentView: NSView {
         return ceil(lineMetrics(content.title).width + lineMetrics(content.key).width + (12 + 44) * scale)
     }
 
-    /// One line on a pill: what to do, and the key that backs out.
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let scale = interfaceScale

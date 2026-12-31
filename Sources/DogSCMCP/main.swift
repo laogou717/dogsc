@@ -4,8 +4,6 @@ import ImageIO
 import UniformTypeIdentifiers
 import os
 
-// dogsc-mcp: a stdio MCP server for the application and editor bridges. It holds no project state itself.
-
 let editorArguments = Array(CommandLine.arguments.dropFirst())
 
 let outputQueue = DispatchQueue(label: "cn.laogou.dogsc-mcp.stdout")
@@ -99,11 +97,7 @@ func sendToolResult(id: Any, method: String, result: Any?, error: String?) {
     ]])
 }
 
-/// The editing guide (the dogsc-editor skill) travels with the server, so
-/// clients without a skills folder still learn units, tools and file rules.
 let instructions: String? = {
-    // The in-app CLIs already received this exact guide in their briefing.
-    // External integrations still need the complete standalone instructions.
     guard editorArguments.first != "--editor-session" else { return nil }
     let executable = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
     let skill = executable.deletingLastPathComponent().deletingLastPathComponent()
@@ -115,14 +109,11 @@ let instructions: String? = {
     return text.trimmingCharacters(in: .whitespacesAndNewlines)
 }()
 
-/// Keep the original PNG paths and geometry in the text result. Attach bounded
-/// previews so vision clients can inspect the frame in the same tool call.
 func previewImages(method: String, result: Any?) -> [[String: Any]] {
     let paths: [String]
     let format: UTType
     switch method {
     case "canvas.review":
-        // Already a bounded (at most 1008 px) JPEG. Avoid a second lossy pass.
         guard let path = (result as? [String: Any])?["path"] as? String,
               let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return [] }
         return [["type": "image", "mimeType": "image/jpeg", "data": data.base64EncodedString()]]
@@ -132,7 +123,7 @@ func previewImages(method: String, result: Any?) -> [[String: Any]] {
         format = .jpeg
     case "html.preview":
         paths = result as? [String] ?? []
-        format = .png // A motion page may be transparent.
+        format = .png
     default: return []
     }
     return paths.compactMap { path in
@@ -151,8 +142,6 @@ func previewImages(method: String, result: Any?) -> [[String: Any]] {
     }
 }
 
-// One stdio process serves one client. The in-app Codex session identifies
-// itself explicitly, external Codex clients send their name at initialize.
 func runServer() {
     var usesCodexSound = ProcessInfo.processInfo.environment["DOGSC_CODEX_SOUND"] == "1"
     while let line = readLine(strippingNewline: true) {
@@ -168,7 +157,7 @@ func runServer() {
             }
             continue
         }
-        guard let id = message["id"] else { continue } // other notifications need no reply
+        guard let id = message["id"] else { continue }
         switch method {
         case "initialize":
             if let client = params["clientInfo"] as? [String: Any],
@@ -200,8 +189,6 @@ func runServer() {
                 continue
             }
             if usesCodexSound && (name == "html_create" || name == "html_update") {
-                // The editor can distinguish new synthesized cues from preserved
-                // template sounds, embedded recordings and edits to existing cues.
                 arguments["allowNewLocalSounds"] = false
             }
             startBridgeCall(requestID: id, method: methodName, params: arguments)
@@ -210,13 +197,10 @@ func runServer() {
         }
     }
 
-    // Drain in-flight work and stdout before exiting on stdin EOF.
     rpcGroup.wait()
     outputQueue.sync {}
 }
 
-// Reading stdin and draining requests must not block Launch Services or
-// NSRunningApplication's main run loop during a cold launch.
 DispatchQueue.global(qos: .userInitiated).async {
     runServer()
     exit(EXIT_SUCCESS)

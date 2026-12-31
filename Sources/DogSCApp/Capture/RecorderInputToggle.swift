@@ -1,9 +1,5 @@
 import SwiftUI
 
-/// Single unified toggle style for all recorder popovers (header switches and
-/// option rows). Draws a crisp 30×18 mint-green capsule directly in SwiftUI —
-/// identical size everywhere, no AppKit NSSwitch wrapper bloat, and no macOS
-/// system-blue tint or focus ring bleed.
 struct RecorderInputToggleStyle: ToggleStyle {
     let title: String
 

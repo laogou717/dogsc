@@ -9,9 +9,6 @@ enum ExportOutputKind: String, CaseIterable, Identifiable, Equatable, Sendable {
     var fileExtension: String { self == .video ? "mp4" : "m4a" }
 }
 
-/// The visible export window chosen by the editor. A ranged export keeps the
-/// project's authored timeline clock intact; only the encoded file is rebased
-/// to start at zero.
 enum EditorExportScope: Equatable, Sendable {
     case fullProject
     case timelineRange(MediaTimeRange, firstIndex: Int, segmentIDs: [UUID])
@@ -21,8 +18,6 @@ enum EditorExportScope: Equatable, Sendable {
         return range
     }
 
-    /// The encoder accepts one continuous interval. Never fill gaps in a
-    /// Command-click selection with footage the user did not select.
     static func selection(_ ids: Set<UUID>, in map: TimelineMap) throws -> Self {
         guard !ids.isEmpty else { throw EditorExportRequestError.emptySelection }
         let indices = map.segments.indices.filter { ids.contains(map.segments[$0].id) }
@@ -48,9 +43,6 @@ enum EditorExportScope: Equatable, Sendable {
     }
 }
 
-/// One export input frozen to the exact on-disk file generation inspected by
-/// the editor. Keeping URL and version together prevents a path from silently
-/// resolving to replacement media after the user presses Export.
 struct EditorExportAsset: Equatable, Sendable {
     let url: URL
     let version: EditorMediaFileVersion
@@ -106,9 +98,6 @@ struct EditorExportAsset: Equatable, Sendable {
     }
 }
 
-/// Every URL needed by this particular project snapshot, paired with its file
-/// version. Muted or hidden optional media is intentionally omitted so an
-/// irrelevant file change cannot invalidate an otherwise deterministic job.
 struct EditorExportRecordingAssets: Equatable, Sendable {
     let source: EditorExportAsset
     let camera: EditorExportAsset?
@@ -149,9 +138,6 @@ struct EditorExportAssets: Equatable, Sendable {
         self.additionalSources = additionalSources
     }
 
-    /// Called once while building the request and again as the worker starts.
-    /// The second check closes the gap between the editor snapshot and the
-    /// background task opening its own AVAssets.
     func validateCurrentVersions() throws {
         try source.validateCurrentVersion(role: .screenRecording)
         try camera?.validateCurrentVersion(role: .cameraRecording)
@@ -173,9 +159,6 @@ struct EditorExportAssets: Equatable, Sendable {
     }
 }
 
-/// Immutable value handed across the main-actor/worker boundary. It contains
-/// only Sendable value snapshots: no AVAsset, AVAssetTrack or prepared preview
-/// composition is allowed to escape into the export worker.
 struct EditorExportRequest: Equatable, Sendable {
     let project: RecorderProject
     let mediaPlan: ProjectTimelineMediaPlan
@@ -254,8 +237,6 @@ enum EditorExportRequestError: LocalizedError, Equatable, Sendable {
     }
 }
 
-/// The worker needs the resolved source clocks and versions, never the
-/// editor's live player, mutable AVComposition or SwiftUI state.
 struct EditorExportSnapshot: Sendable {
     let generation: UInt64
     let request: EditorMediaRequest
@@ -290,9 +271,6 @@ struct EditorExportResources: Sendable {
 }
 
 private extension RecorderProject {
-    /// A razor cut should not restart the cursor spring, camera transition,
-    /// video decoder or audio mix. Only the immutable delivery snapshot can
-    /// elide it. Keep individually timed attachments and real edits separate.
     func joiningContinuousTakes() -> Self {
         guard case let .edited(cuts) = timeline.sourceSequence, cuts.count > 1 else { return self }
         var result = self
@@ -403,8 +381,6 @@ enum EditorExportRequestBuilder {
             validatedOutputRange = nil
         }
 
-        // Keep the original timeline for rendering, but only open images
-        // that can contribute to this export. Collision checks stay global.
         let segments = currentMediaPlan.timelineMap.segments.filter { segment in
             guard let range = validatedOutputRange else { return true }
             return segment.outputStart < range.end && segment.outputEnd > range.start
@@ -475,7 +451,6 @@ enum EditorExportRequestBuilder {
             additionalSources: additionalSources
         )
 
-        // Reject a replacement that occurred after preview preparation.
         try assets.validateCurrentVersions()
 
         let resolvedOutputURL = try (outputURL ?? makeDefaultOutputURL(
@@ -518,8 +493,6 @@ enum EditorExportRequestBuilder {
         )
     }
 
-    /// A cold bin file or a muted track still belongs to the project. Export
-    /// may skip opening it, but replacing it would destroy the original.
     private static func projectMediaURLs(_ project: RecorderProject) -> [URL] {
         var paths = Set(project.timeline.mediaAssets.map(\.path))
         for source in project.sources {
@@ -573,8 +546,6 @@ enum EditorExportRequestBuilder {
         )
     }
 
-    /// Filename and folder are independent UI choices, sharing the existing
-    /// non-overwriting suffix policy.
     static func makeOutputURL(
         in folder: URL,
         baseName: String,

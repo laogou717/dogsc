@@ -2,8 +2,6 @@ import RecorderCore
 import SwiftUI
 
 extension EditorInspectorView {
-    /// 这一段来自哪份录制：缩略图、名字和它的尺寸时长，点进去在素材箱里
-    /// 定位到它。尺寸和时长是认人用的，留在卡片上；源区间这类读数归「详情」。
     @ViewBuilder
     func recordingSourceCard(_ segment: ResolvedRecordingSegment) -> some View {
         if let source = editorStore.project.source(segment.sourceID) {
@@ -31,8 +29,6 @@ extension EditorInspectorView {
         }
     }
 
-    /// 声音这一块只放能调的东西。「有没有录到麦克风/摄像头」是诊断，
-    /// 它们和其他读数一起收在「详情」里。
     @ViewBuilder
     func recordingSourceSoundSection(_ segment: ResolvedRecordingSegment) -> some View {
         if sourceHasAudio || microphoneHasAudio {
@@ -55,7 +51,6 @@ extension EditorInspectorView {
         }
     }
 
-    /// 录了什么、没录什么，一行一项。
     func recordingAvailabilityRow(_ title: String, recorded: Bool) -> some View {
         HStack {
             Text(appLocalized(title)).foregroundStyle(RecordingDesign.secondary)
@@ -65,8 +60,6 @@ extension EditorInspectorView {
     }
 }
 
-/// Isolated from the large canvas view: only this small label polls the live
-/// output clock while playing. It never invalidates the rendered monitor.
 struct RecordingSourceCanvasBadge: View {
     static let visibilityKey = "editor.preview.showsRecordingName"
     @AppStorage(Self.visibilityKey) private var showsName = false

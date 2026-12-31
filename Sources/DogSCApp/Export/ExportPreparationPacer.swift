@@ -1,9 +1,6 @@
 import Foundation
 import QuartzCore
 
-/// The editor grants short leases. If its event loop stalls or the preview
-/// falls behind, the utility queue stops submitting frames without waiting for
-/// another UI callback. Foreground exports never have a pacer.
 final class ExportPreparationPacer: @unchecked Sendable {
     enum Budget: Equatable {
         case paused
@@ -23,8 +20,6 @@ final class ExportPreparationPacer: @unchecked Sendable {
     private enum PartState { case inactive, writing, closing }
     private var partState = PartState.inactive
 
-    /// Only a background picture section can be shortened. Never shorten an
-    /// audio mix, a prepared movie assembly or a user-requested export.
     struct Yielded: Error {}
     var checkpointRequested: Bool { condition.withLock { partState == .closing } }
 
@@ -50,9 +45,6 @@ final class ExportPreparationPacer: @unchecked Sendable {
     var waitingForSection: Bool { condition.withLock { waiting } }
     var requiresIdle: Bool { condition.withLock { idleOnly } }
 
-    /// A seek retires the monitor clock and every picture lent to it, but
-    /// doesn't change the export snapshot. A short hardware-only section can
-    /// finish on a new lease without following the old clock across the seek.
     func replaceReview(_ next: PlaybackPreparation?, at now: Double = CACurrentMediaTime()) {
         condition.withLock {
             guard currentReview !== next else { return }
@@ -75,8 +67,6 @@ final class ExportPreparationPacer: @unchecked Sendable {
         condition.unlock()
     }
 
-    /// Called on the editor's main loop. A missed heartbeat automatically
-    /// expires the lease, even when previewing is paused.
     func pulse(playing: Bool, busy: Bool, at now: Double = CACurrentMediaTime()) {
         condition.lock()
         defer { condition.unlock() }
@@ -106,8 +96,6 @@ final class ExportPreparationPacer: @unchecked Sendable {
         return budgetLocked(at: now)
     }
 
-    /// A worker that can use WebKit, software encoding or audio packing
-    /// must never borrow a playback lease, even in the middle of a seek.
     func requireIdle(_ value: Bool) {
         condition.lock()
         idleOnly = value
@@ -123,10 +111,6 @@ final class ExportPreparationPacer: @unchecked Sendable {
         try Task.checkCancellation()
     }
 
-    /// Re-evaluate the missing intervals after each closed section. On a
-    /// tight budget stay local. With headroom, use a cached stretch to fill
-    /// earlier holes or work ahead. Only a nearby, shareable section needs
-    /// the producer lead limit used by the preview's surface ring.
     enum Section: Equatable {
         case render(Int)
         case wait
@@ -148,9 +132,6 @@ final class ExportPreparationPacer: @unchecked Sendable {
                    pending[next].span.range.start <= near {
                     let shareable = pass.canDisplay(width: canvas.width, height: canvas.height)
                     let span = pending[next].span
-                    // Starting far behind the playhead makes both renderers
-                    // do the same work for several seconds. Join the next
-                    // contiguous section instead. Keep this one for backfill.
                     if shareable, rate >= 60, time - span.range.start > 0.45,
                        next + 1 < pending.count,
                        pending[next + 1].span.firstFrame == span.firstFrame + span.frameCount,
@@ -180,8 +161,6 @@ final class ExportPreparationPacer: @unchecked Sendable {
         }
     }
 
-    /// Packing a whole movie can write a lot of data. Allow this last pass
-    /// only after a continuous pause in editing, never on spare preview frames.
     func readyToPack(at now: Double = CACurrentMediaTime()) -> Bool {
         condition.lock()
         defer { condition.unlock() }
@@ -196,9 +175,6 @@ final class ExportPreparationPacer: @unchecked Sendable {
 
     var inFlightLimit: Int { budget() == .idle ? 2 : 1 }
 
-    /// Only the background writer's dispatch queue can block here. On a
-    /// pause it drains earlier frames before waiting. Never "catch up" by
-    /// bursting all the frames skipped during a drag.
     func waitForFrame(_ cancellation: ExportCancellationLatch, outputTime: Double? = nil) -> Bool {
         condition.lock()
         defer { condition.unlock() }

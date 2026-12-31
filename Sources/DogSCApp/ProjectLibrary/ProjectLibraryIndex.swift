@@ -13,8 +13,6 @@ struct ProjectFolder: Identifiable, Codable, Equatable {
     var fillsCover = false
 }
 
-/// Folders are local collections. Grouping projects never relocates a package
-/// (which might be open in the editor or live on a removable drive).
 @MainActor
 final class ProjectLibraryIndex: ObservableObject {
     static let shared = ProjectLibraryIndex()
@@ -30,8 +28,6 @@ final class ProjectLibraryIndex: ObservableObject {
     }
     private let defaults: UserDefaults
     private static let key = "DogSC.projectLibrary.v1"
-    // Membership, favorites and playhead changes update tiles in place.
-    // File moves and recency changes must also replace the scan results.
     @Published private(set) var listingRevision: UInt64 = 0
     func refreshListing() { listingRevision &+= 1 }
 
@@ -55,7 +51,9 @@ final class ProjectLibraryIndex: ObservableObject {
         if let i = catalog.folders.firstIndex(where: { $0.id == folder.id }) {
             let old = catalog.folders[i].photograph
             catalog.folders[i] = folder
+            #if !DOGSC_HEADLESS_ONLY
             if let old, old != folder.photograph { FolderArtwork.discard(old) }
+            #endif
         } else { catalog.folders.append(folder) }
     }
     func remove(_ folder: ProjectFolder) {
@@ -65,11 +63,11 @@ final class ProjectLibraryIndex: ObservableObject {
             next.links[path]?.folder = nil
         }
         catalog = next
+        #if !DOGSC_HEADLESS_ONLY
         if let id = folder.photograph { FolderArtwork.discard(id) }
+        #endif
     }
 
-    /// Validate the group against one live catalog, then publish one change.
-    /// A stale drag must never silently move a subset or recreate a removed link.
     func moveProjects(ids: Set<String>, in projects: [LibraryProject], to folder: UUID?) {
         guard !ids.isEmpty, folder == nil || folders.contains(where: { $0.id == folder }) else { return }
         let items = projects.filter { ids.contains($0.id) }

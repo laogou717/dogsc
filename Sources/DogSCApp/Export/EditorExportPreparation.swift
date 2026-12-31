@@ -4,8 +4,6 @@ import QuartzCore
 import RecorderCore
 import SwiftUI
 
-/// Memory-pressure notifications are delivered even when our window is behind
-/// another app. Let macOS recover before allocating any more video surfaces.
 @MainActor
 final class PreparationMemoryPressure {
     static let shared = PreparationMemoryPressure()
@@ -25,8 +23,6 @@ final class PreparationMemoryPressure {
     }
 }
 
-/// Snapshot once on the main actor. Validation and fingerprinting use only
-/// these values and never require a second media graph or video decoder.
 struct PreparationRequest: Sendable {
     let snapshot: EditorExportSnapshot
     let project: RecorderProject
@@ -53,7 +49,6 @@ struct PreparationRequest: Sendable {
     }
 }
 
-/// Progress is observed by the small toolbar indicator and sheet footer only.
 @MainActor @Observable
 final class EditorExportPreparation {
     nonisolated static let preferenceKey = "DogSC.prepareVideoWhenIdle"
@@ -63,13 +58,9 @@ final class EditorExportPreparation {
 
     private(set) var exporting = false
     private(set) var coverage: PreparedVideoCoverage?
-    // Only the progress ring/strip may show the previous count while we
-    // validate a moved package. A delivery always uses the current cache.
     private var relocating: PreparedVideoCoverage?
     var displayedCoverage: PreparedVideoCoverage? { coverage ?? relocating }
     var fraction: Double { coverage?.fraction ?? 0 }
-    // Transient frames are for progress feedback only. Reset on writer
-    // cancellation, before exporting or when a section becomes reusable.
     private(set) var renderingRange: Range<Int>?
     var renderingFrames: Int { renderingRange?.count ?? 0 }
     var displayedFraction: Double {
@@ -165,8 +156,6 @@ final class EditorExportPreparation {
         pause = nil
     }
 
-    /// Recheck storage after cleanup without dropping already validated
-    /// pictures or cancelling the writer of the current project.
     func resumeAfterCleanup() -> Bool {
         guard !running, !exporting, waitingForSpace || limitReached else { return false }
         finished = nil
@@ -179,15 +168,11 @@ final class EditorExportPreparation {
         exporting = true
         guard !defersBeauty else { return nil }
         if let cache { return cache }
-        // Turning off speculative work, or opening the export sheet before
-        // the preparation view mounts, does not invalidate finished pictures.
         guard let vault, let package else { return nil }
         return PreparedVideoCache(vault: vault, package: package, savesResults: false)
     }
 
     func endExport(delivered: Bool, preparedCoverage: PreparedVideoCoverage? = nil) {
-        // A cold or partially prepared export may have won the race. Do not
-        // start another encode of the same project after the user has finished.
         if delivered { finished = exportingTarget }
         if target != nil, target == exportingTarget, let preparedCoverage,
            delivered || preparedCoverage.count > 0 {
@@ -205,8 +190,6 @@ final class EditorExportPreparation {
 
     var needsPreparation: Bool { !defersBeauty && target != nil && target != finished && !exporting }
 
-    /// A read-only check, including when reopening an unedited project.
-    /// The caller owns cancellation and can compare a draft without switching targets.
     func lookup(context: EditorSessionContext, store: EditorStore, media: EditorMediaSession,
                 settings: ExportSettings) async throws -> PreparedVideoCoverage? {
         guard !defersBeauty, let requested = target, requested.session == context.id, requested.revision == store.exportRevision,
@@ -241,13 +224,10 @@ final class EditorExportPreparation {
             guard !Task.isCancelled, !running, needsPreparation else { return }
             coverage = result
             unavailable = result == nil
-            // Only a validated final mix can skip the idle pass on reopen.
             if result?.movieReady == true { finished = target }
-        } catch { /* A stale or missing index cannot prevent normal preparation. */ }
+        } catch {  }
     }
 
-    // Power and thermal checks are polled once per second. Memory pressure
-    // and recording priority must still revoke a permit on the very next tick.
     nonisolated static func powerPause(thermal: ProcessInfo.ThermalState, lowPower: Bool, onAC: Bool?) -> Pause? {
         if lowPower { return .lowPower }
         if thermal != .nominal { return .temperature }
@@ -293,8 +273,6 @@ final class EditorExportPreparation {
         playback.playbackPreparation = pacer.review
         activePacer = pacer
         var hover = playback.hoverPreviewTime
-        // Revoke permits on mouse-down, before the first drag/redraw. No
-        // project mutation or observation invalidation on individual events.
         let eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [
             .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged,
             .scrollWheel, .magnify, .keyDown
@@ -331,11 +309,9 @@ final class EditorExportPreparation {
                 if worker == nil || !paused {
                     blockedSince = nil
                 } else if resource != nil {
-                    // Recording, power and memory restrictions take priority over saving a section.
                     worker?.cancel()
                 } else if (playback.isPlaying && pacer.requiresIdle) ||
                             pacer.review?.load.yielded == true || now - (blockedSince ?? now) >= 3 {
-                    // Release the renderers, retaining a closed, playable prefix when possible.
                     if !pacer.requestCheckpoint() { worker?.cancel() }
                 } else if blockedSince == nil {
                     blockedSince = now
@@ -371,8 +347,6 @@ final class EditorExportPreparation {
             let input = PreparationRequest(context: context, project: store.project, media: prepared,
                                            normalize: requested.normalize)
             let task = Task.detached(priority: .utility) { [weak self] in
-                // The first access rasterizes the full vector cursor set.
-                // Keep that work off the editor's event loop.
                 try await ExportRenderInputs.prepare(request: input.make(), cursors: VideoExporter.cursorSources(), cache: cache,
                     pacer: pacer, playhead: playhead,
                     onCoverage: { [weak self] value in
@@ -384,7 +358,6 @@ final class EditorExportPreparation {
                         self.renderingRange = nil
                         self.coverage = value
                     }, onRendering: { [weak self] saved, rendered in
-                        // A queued callback may have outlived its writer or part.
                         guard let self, self.jobID == current, self.coverage?.count == saved,
                               rendered.count > self.renderingFrames else { return }
                         self.waitingForSpace = false
@@ -393,7 +366,6 @@ final class EditorExportPreparation {
                     })
             }
             worker = task
-            // Keep disk I/O off the UI heartbeat and frame submission paths.
             let diskMonitor = Task {
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -412,8 +384,6 @@ final class EditorExportPreparation {
             running = false
             limitReached = atLimit
             if let needed {
-                // Keep the existing coverage. A full disk should neither
-                // trigger a render loop nor require reopening the project.
                 waitingForSpace = true
                 pacer.requireIdle(false)
                 repeat {
@@ -435,7 +405,6 @@ final class EditorExportPreparation {
                 pacer.requireIdle(false)
                 continue
             }
-            // Leave uncached WebKit scenes and the final audio mix for idle.
             if reviewing {
                 if coverage?.movieReady == true { finished = requested }
                 pacer.requireIdle(true)
@@ -456,8 +425,6 @@ final class EditorExportPreparation {
     }
 }
 
-/// Keep the expensive media snapshot and observation out of EditorView's
-/// per-frame body. Opening a project alone never starts encoding.
 struct EditorExportPreparationHost: View {
     let context: EditorSessionContext
     let store: EditorStore
@@ -490,8 +457,6 @@ struct EditorExportPreparationHost: View {
 
     var body: some View {
         let preparation = context.exporter.preparation
-        // Transport changes revoke the lease immediately. Only a change to
-        // the export inputs or editor lifetime should discard the job.
         let _ = playback.isPlaying ? playback.frameClock.revision : 0
         let playbackEpoch = playback.isPlaying ? playback.discontinuityID : nil
         let package = context.projectIdentity.packageURL
@@ -585,8 +550,6 @@ struct ExportPreparationSummary: View {
             let label = coverage.movieReady ? appLocalized("成片已就绪") :
                 String(format: appLocalized("画面已准备 %@"), coverage.displayPercentage)
             HStack(spacing: 12) {
-                // The playhead can prepare a span in the middle first.
-                // Show cached ranges at their real positions, including gaps.
                 GeometryReader { geometry in
                     let step = geometry.size.width / CGFloat(coverage.total)
                     Path { path in

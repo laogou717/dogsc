@@ -3,8 +3,6 @@ import QuartzCore
 import RecorderCore
 import SwiftUI
 
-/// The overview uses the full programme clock even when the viewport is only
-/// a few seconds wide. Keep this observation out of the scroll/playhead path.
 struct AgentTimelineOverviewMarks: View {
     let activity: AgentTimelineActivity
     let revision: UInt64
@@ -33,8 +31,6 @@ struct AgentTimelineOverviewMarks: View {
         }
     }
 
-    /// Start on the first whole-timeline read as well as subsequent reads.
-    /// Keep a faint baseline until this turn ends or the timeline changes.
     private struct SurveyPulse: View {
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @State private var settled = false
@@ -49,15 +45,11 @@ struct AgentTimelineOverviewMarks: View {
     }
 }
 
-/// Paths for committed content, a movable viewport and a separate playhead.
-/// Only the latter two layers are touched during navigation.
 struct NativeTimelineOverviewView: NSViewRepresentable {
     let scrollView: NSScrollView?
     let playbackController: EditorPlaybackController
     let duration: TimeInterval
-    /// Width of the media axis (`[0, duration]`), excluding trailing drop padding.
     var contentWidth: CGFloat? = nil
-    /// Where the effects are across the whole recording, in their lane colours.
     var markers: [EditorOverviewMarker] = []
     var resize: ((ClosedRange<CGFloat>, Bool) -> Void)? = nil
 
@@ -247,7 +239,6 @@ final class NativeTimelineOverviewNSView: NSView {
         let size = trackLayer.bounds.size
         guard markerSize != size else { return }
         markerSize = size
-        // At most one layer per hue, even on a two-hour transcript.
         var paths: [EditorTimelineHue: CGMutablePath] = [:]
         for marker in markers {
             let path = paths[marker.hue] ?? CGMutablePath()
@@ -323,8 +314,6 @@ final class NativeTimelineOverviewNSView: NSView {
     private func updatePlayhead(time: TimeInterval? = nil, isPlaying: Bool = false) {
         let track = trackLayer.frame
         let time = time ?? playbackController?.outputTime ?? 0
-        // At fit zoom both rulers use the same scale. Paint through the
-        // top padding on every clock tick so the line meets the main head.
         let joined = (trackedScrollView?.timelineOverviewRect.width ?? contentWidth ?? track.width)
             >= ((trackedScrollView?.documentView as? NativeTimelineDocument)?.mediaWidth ?? contentWidth ?? track.width) - 0.5
         if isPlaying, !joined,
@@ -462,9 +451,6 @@ extension NativeTimelineOverviewNSView: EditorPlaybackTimelineObserver {
     }
 }
 
-/// Logical edges and the on-screen grips are separate. At 4096× the
-/// viewport can be smaller than one pixel; it must still be possible to
-/// drag the centre or an edge all the way to either endpoint.
 struct TimelineOverviewGeometry: Equatable {
     enum Part: Equatable { case leading, trailing, body, outside }
     let trackWidth: CGFloat

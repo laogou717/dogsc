@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Show an input failure even when the recorder bar or camera studio is on
-/// another display. The take and the foreground app keep running.
 @MainActor
 final class MicrophoneInterruptionNotice {
     private(set) var panel: NSPanel?

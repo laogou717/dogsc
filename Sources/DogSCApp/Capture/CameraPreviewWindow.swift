@@ -3,12 +3,6 @@ import AVFoundation
 import CoreMedia
 
 enum RecordingCameraPreviewScalePolicy {
-    /// Some external cameras expose their landscape image inside a portrait
-    /// pixel buffer. `resizeAspectFill` only sees that outer portrait buffer,
-    /// so without this correction it faithfully preserves the embedded top
-    /// and bottom bars. Restore the proven centre-band correction, but drive it
-    /// from the pixels actually delivered instead of a possibly stale device
-    /// format descriptor.
     static func correctionScale(sourceWidth: Int, sourceHeight: Int) -> CGFloat {
         guard sourceWidth > 0, sourceHeight > 0, sourceHeight > sourceWidth else {
             return 1
@@ -17,10 +11,6 @@ enum RecordingCameraPreviewScalePolicy {
     }
 }
 
-/// Thread-safe bridge from AVCaptureVideoDataOutput to the recording-page
-/// preview. Apple documents `sampleBufferRenderer` as safe to enqueue from a
-/// background thread. `DisplayImmediately` replaces any pending image instead
-/// of presenting an increasingly stale timestamp queue.
 final class ImmediateCameraPreviewFrameSink: @unchecked Sendable {
     private struct PendingFrame: @unchecked Sendable {
         let sampleBuffer: CMSampleBuffer
@@ -45,8 +35,6 @@ final class ImmediateCameraPreviewFrameSink: @unchecked Sendable {
         lock.lock()
         self.renderer = renderer
         if renderer == nil {
-            // Do not let a hidden/released preview keep the newest camera
-            // IOSurface alive until a queued render block happens to run.
             pendingFrame = nil
         }
         lock.unlock()
@@ -64,9 +52,6 @@ final class ImmediateCameraPreviewFrameSink: @unchecked Sendable {
         var shouldScheduleDrain = false
         lock.lock()
         if renderer != nil {
-            // A real-time preview needs the newest image, never an ordered
-            // backlog. Replacing this one retained sample also bounds the
-            // preview's IOSurface ownership independently of renderer speed.
             pendingFrame = PendingFrame(sampleBuffer: sampleBuffer)
             if !drainIsScheduled {
                 drainIsScheduled = true
@@ -106,15 +91,7 @@ final class ImmediateCameraPreviewFrameSink: @unchecked Sendable {
         if renderer.requiresFlushToResumeDecoding || renderer.status == .failed {
             renderer.flush()
         }
-        // WindowServer can stop consuming images during a Space animation.
-        // Do not exhaust the camera or beauty processor's IOSurface pool.
         guard renderer.isReadyForMoreMediaData else { return }
-        // The recording writer may still be consuming the capture sample on
-        // its own queue. Sample attachment dictionaries are mutable, so never
-        // add a renderer-only flag to that shared object concurrently. A
-        // CMSampleBuffer shallow copy owns a separate attachment dictionary
-        // while retaining the same CVPixelBuffer; this isolates metadata
-        // without copying the camera image.
         guard let displaySample = Self.displaySampleBuffer(copying: sampleBuffer) else {
             return
         }
@@ -185,8 +162,6 @@ final class CameraPreviewWindowController: NSObject {
     @objc private func visibilityChanged() {
         previewEnabled = RecordingDefaults().showsCameraPreview
         guard previewEnabled else {
-            // Stop rendering the floating sink only. Studio, settings and the
-            // actual recording share the camera session and must stay live.
             suspendPanel()
             return
         }
@@ -255,10 +230,6 @@ final class CameraPreviewWindowController: NSObject {
         applyPreferredShapeToPanel()
     }
 
-    /// Leaving the live-capture surface must release more than window
-    /// visibility. AVSampleBufferDisplayLayer retains its renderer and last
-    /// IOSurface even after the panel is ordered out, which keeps unnecessary
-    /// CoreMedia/VideoToolbox state alive throughout an editor session.
     func releaseResources() {
         request = .hidden
         presentationGeneration += 1
@@ -352,10 +323,6 @@ final class CameraPreviewWindowController: NSObject {
             panel.setContentSize(size)
         }
         if let surface = panel.contentView as? CameraPreviewSurface {
-            // `setContentSize` does not guarantee that an existing custom
-            // content view has completed its resize before this layout pass.
-            // A stale rectangular surface is exactly what flattens the top and
-            // bottom of a requested circle, so establish the aperture here.
             surface.frame = CGRect(origin: .zero, size: size)
             if let sourcePixelSize {
                 surface.updateSourceSize(
@@ -404,11 +371,7 @@ private final class CameraPreviewSurface: NSView {
     private var sourceSize: CGSize?
     private let apertureMaskLayer = CAShapeLayer()
     private let apertureBorderLayer = CAShapeLayer()
-    /// The compositor draws video outside an arbitrary path mask, which left a
-    /// circular bubble with four flat sides. A corner radius on the video's
-    /// own container is honoured exactly.
     private let videoClipLayer = CALayer()
-    /// Clear space the window keeps around the bubble on every side.
     static let margin: CGFloat = 12
 
     init(
@@ -419,8 +382,6 @@ private final class CameraPreviewSurface: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer = CALayer()
-        // Opaque inside the aperture: wherever the picture does not reach, the
-        // bubble is still a whole shape instead of a clipped one.
         layer?.backgroundColor = NSColor.black.cgColor
         layer?.mask = apertureMaskLayer
         apertureMaskLayer.fillColor = NSColor.black.cgColor
@@ -526,16 +487,11 @@ private final class CameraPreviewSurface: NSView {
 
     override func layout() {
         super.layout()
-        // The window carries a clear margin around the bubble, so the shape
-        // is never drawn against the window's own edge.
         let aperture = bounds.insetBy(dx: Self.margin, dy: Self.margin)
         let aperturePath = Self.aperturePath(
             shape: previewShape,
             bounds: aperture
         )
-        // The picture overscans the aperture. A camera that delivers a frame
-        // slightly short of its buffer otherwise leaves the circle with flat,
-        // empty edges.
         let viewport = CGRect(origin: .zero, size: aperture.size)
         let overscan: CGFloat = 1.1
         CATransaction.begin()
@@ -604,9 +560,6 @@ private final class CameraPreviewSurface: NSView {
     ) -> CGPath {
         switch shape {
         case .circle:
-            // An explicit ellipse path is immune to stale corner-radius and
-            // backing-layer bounds, and produces a true round aperture when the
-            // requested surface is square.
             return CGPath(ellipseIn: bounds, transform: nil)
         case .roundedSquare:
             return CGPath(

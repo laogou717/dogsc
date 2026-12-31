@@ -8,9 +8,6 @@ import RecorderCore
 import ScreenCaptureKit
 import VideoToolbox
 
-/// Serializes re-entrant async framework calls. An actor alone is not enough
-/// because actor methods may interleave at `await`; this gate deliberately
-/// holds ownership until the complete ScreenCaptureKit update returns.
 actor AsyncOperationGate {
     private var isLocked = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -84,10 +81,6 @@ struct CaptureOutputTerminalEvent: @unchecked Sendable {
     }
 }
 
-/// Keeps ScreenCaptureKit's delivery callback non-blocking while bounding the
-/// number of retained IOSurfaces. AVAssetWriterInput.append may briefly block;
-/// doing that work directly on SCK's sample queue caused upstream frame loss
-/// that never appeared in `writerDroppedFrames`.
 final class PendingSampleGate: @unchecked Sendable {
     private let lock = NSLock()
     private let limit: Int
@@ -122,10 +115,6 @@ final class PendingSampleGate: @unchecked Sendable {
     }
 }
 
-/// Core Media sample buffers are immutable/ref-counted for the lifetime of a
-/// stream callback, but the SDK does not declare the CF wrapper Sendable.
-/// Retaining it in this explicit boundary is required to move the sample from
-/// ScreenCaptureKit's delivery queue to our serial writer queue.
 struct RetainedSampleBuffer: @unchecked Sendable {
     let value: CMSampleBuffer
 }
@@ -143,10 +132,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
     private let audioInput: AVAssetWriterInput?
     private let writerQueue = DispatchQueue(
         label: "cn.laogou.dogsc.capture-writer",
-        // REC-001/REC-004: a real 54.7-second A/B showed that lowering this
-        // serial append path to userInitiated reduced complete SCK delivery to
-        // 28.126 fps. Keep the latency-sensitive append path interactive; a
-        // later real separate-process A/B also failed to improve SCK delivery.
         qos: .userInteractive
     )
     private let videoIngress = PendingSampleGate(limit: 8)
@@ -183,23 +168,10 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
     private var lastReceivedVideoTime: CMTime?
     private var lastRawVideoTime: CMTime?
     private var lastAudioPresentationTime: CMTime?
-    /// Normalizes incoming SCK system audio samples to the first accepted
-    /// PCM contract so mid-recording sample-rate or channel routing changes
-    /// (e.g. plugging in headphones / switching Bluetooth profiles) resample
-    /// cleanly instead of degrading audio or failing AVAssetWriter.
     private var audioNormalizer: RealtimeAudioSampleNormalizer?
-    /// Once audio has failed or changed format, keep writing video and drop
-    /// all further system-audio samples: the audio track is auxiliary and
-    /// must never take the whole recording down.
     private var audioDegraded = false
     private var maximumFrameInterval: TimeInterval = 0
-    /// REC-001/REC-002: retain ordered gaps, not just an average or a maximum.
-    /// One hour at 60 fps is about 1.7 MiB of Doubles, small enough to preserve
-    /// exact percentile and consecutive-stall evidence for the whole run.
     private var frameIntervals: [TimeInterval] = []
-    /// The once-per-second logger sorts only this bounded recent window. The
-    /// complete run is sorted once, during finish, so diagnostics never become
-    /// an increasing recording-time CPU cost.
 #if DEBUG
     private var recentFrameIntervals: [TimeInterval] = []
 #endif
@@ -207,11 +179,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
     private var isAwaitingResumeVideo = false
     private var pauseStartRawVideoTime: CMTime?
     private var accumulatedPauseDuration: CMTime = .zero
-    /// SCK delivers absolute host-time PTS (~9 days of uptime, e.g. 816764s).
-    /// AVAssetWriter's fragment writer misbehaves under such huge timestamps
-    /// (encoder-side -16341, triggered exactly when SCK's PTS jitters on app
-    /// launch / clicks). All frames are normalized to relative time from the
-    /// first frame (0-based), matching the convention of standard media files.
     private var sessionStartRawTime: CMTime?
     private let markerTimeOffset = OSAllocatedUnfairLock<TimeInterval?>(initialState: nil)
 
@@ -222,7 +189,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         }
     }
 
-    // Called only when the recording epoch changes, not on every video frame.
     private func publishMarkerTimeOffset() {
         let offset = sessionStartRawTime.map { ($0 + accumulatedPauseDuration).seconds }
         markerTimeOffset.withLock { $0 = offset?.isFinite == true ? offset : nil }
@@ -237,10 +203,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
     private var finishTimeoutWorkItem: DispatchWorkItem?
     private let captureColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
 
-    /// ScreenCaptureKit is asked to convert the desktop into SDR sRGB. The
-    /// gamut primaries and YCbCr matrix remain BT.709, but desktop SDR uses the
-    /// IEC sRGB transfer curve. Retagging those code values as BT.709 without a
-    /// pixel conversion lifts the midtones and produces the observed grey look.
     private static let captureVideoColorProperties: [String: String] = [
         AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
         AVVideoTransferFunctionKey: kCVImageBufferTransferFunction_sRGB as String,
@@ -262,15 +224,10 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         self.outputURL = outputURL
         self.targetFrameRate = frameRate
         self.onTerminalFailure = onTerminalFailure
-        // ProRes 需要 .mov 容器；H.264 保持 .mp4。
         writer = try AVAssetWriter(
             outputURL: outputURL,
             fileType: codec.usesMOVContainer ? .mov : .mp4
         )
-        // 分片间隔 10 秒（原 2 秒）：最小复现实验证明 2 秒短分片会触发
-        // MovieHeaderMaker 的 composition-offset 错误（-16341），
-        // 10 秒或不分片稳定。fragmented 能力保留（异常退出可恢复，
-        // 代价是异常时最多丢失最后 10 秒）。
         writer.movieFragmentInterval = CMTime(seconds: Double(RecordingSession.movieFragmentIntervalSeconds),
                                               preferredTimescale: 600)
         writer.initialMovieFragmentInterval = writer.movieFragmentInterval
@@ -279,8 +236,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         let bitrate: Int
         switch codec {
         case .proRes422:
-            // ProRes 422：视觉无损级、无码率参数（固定质量），
-            // Apple silicon 有独立 ProRes 硬件编码器。
             settings = [
                 AVVideoCodecKey: AVVideoCodecType.proRes422,
                 AVVideoWidthKey: width,
@@ -290,10 +245,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
             ]
             bitrate = 0
         case .hevc, .h264:
-            // Keep capture's editing-quality budget independent of export.
-            // HEVC is the native-resolution default because this
-            // Mac exposes a hardware 5K HEVC encoder but no hardware 5K H.264
-            // encoder. H.264 remains an explicit <=4K compatibility mode.
             bitrate = CaptureEncodingPolicy.videoBitrate(
                 width: width,
                 height: height,
@@ -305,52 +256,25 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
                 : AVVideoProfileLevelH264HighAutoLevel
             var compression: [String: Any] = [
                 AVVideoAverageBitRateKey: bitrate,
-                // REC-002: this configures encoder capacity only. Capture is
-                // still VFR: every complete SCK sample keeps its real PTS and
-                // no callback is filtered to the selected quality target.
                 AVVideoExpectedSourceFrameRateKey: frameRate.rawValue,
-                // 关键帧间隔 1 秒：关键帧密集便于编辑器任意位置精确寻帧
-                // （拖播放头/seek 时最多只需解码 1 秒前置帧）。
                 AVVideoMaxKeyFrameIntervalKey: frameRate.rawValue,
                 AVVideoProfileLevelKey: profileLevel,
                 kVTCompressionPropertyKey_RealTime as String: true,
-                // 禁 B 帧：真实环境（音视频双轨 + 分片）实测证明这是稳定组合。
-                // B 帧重排在真实环境（音视频交错 + fragmented 分片边界）下
-                // 会偶发 MovieHeaderMaker composition-offset 错误（-16341）——
-                // 02:26 复测失败证实。分片间隔 10 秒进一步降低触发概率。
                 AVVideoAllowFrameReorderingKey: false,
             ]
             if codec == .hevc {
-                // REC-003: AverageBitRate is only a soft target. The hardware
-                // encoder undershot a requested 130 Mbps to 9.45 Mbps in a
-                // real 5120x2666 recording, visibly softening small UI text
-                // even though the native pixel dimensions survived.
-                // Keep hardware real-time encoding, but make visual quality a
-                // first-class rate-control constraint instead of hoping that a
-                // high soft bitrate target will be consumed.
                 compression[
                     kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality
                         as String
                 ] = false
                 if #available(macOS 27.0, *) {
-                    // Unlike the older generic Quality hint, CQF is explicitly
-                    // defined to maintain consistent visual quality across
-                    // simple and complex frames, with or without bitrate limits.
-                    // The project deliberately builds with the macOS 26 SDK for
-                    // deployment compatibility, so use the public CFString value
-                    // here; the symbol itself was added to the macOS 27 SDK.
                     compression["ConstantQualityFactor"] = hevcQuality
                 } else {
-                    // Deployment fallback for systems before CQF. This remains
-                    // a quality constraint, not a lower-resolution substitute.
                     compression[kVTCompressionPropertyKey_Quality as String] = hevcQuality
                 }
             }
             let encoderSpecification: [String: Any]
             if codec == .hevc {
-                // NAT-001/REC-001: never silently fall back to a 5K software
-                // encoder. A missing hardware path must fail visibly instead
-                // of recreating the observed ~23 fps 5K H.264 fallback.
                 encoderSpecification = [
                     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder
                         as String: true,
@@ -365,9 +289,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
                 AVVideoCodecKey: avCodec,
                 AVVideoWidthKey: width,
                 AVVideoHeightKey: height,
-                // REC-003: SCK supplies the native Retina surface. Keep the
-                // only resolution change here, at the encoder boundary, so a
-                // 5K desktop is not first softened by SCK and then compressed.
                 AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
                 AVVideoColorPropertiesKey: Self.captureVideoColorProperties,
                 AVVideoCompressionPropertiesKey: compression,
@@ -438,15 +359,9 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         _ sampleBuffer: CMSampleBuffer,
         receivedAt: Date
     ) {
-        // ScreenCaptureKit can emit idle/blank transition samples before the
-        // first composited frame. They are valid CMSampleBuffers but contain no
-        // encodable image data; handing one to AVAssetWriter permanently fails
-        // the writer with kFigAssetWriterError_NoSampleMediaData.
         guard CMSampleBufferDataIsReady(sampleBuffer),
               CMSampleBufferGetImageBuffer(sampleBuffer) != nil else { return }
         guard isCompleteScreenFrame(sampleBuffer) else {
-            // 静止内容时 SCK 只交付 idle 状态帧：计数以反映真实交付率
-            // （悬浮窗据此区分“画面静止”与“编码瓶颈”）。
             idleFrameCount += 1
             return
         }
@@ -470,8 +385,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         }
 
         guard !isAwaitingResumeVideo else { return }
-        // 首帧归一化 + 暂停补偿合并为单一偏移：所有帧 PTS 从 0 开始，
-        // 避免巨大 host-time PTS 触发 AVAssetWriter fragment 写入 bug。
         let sessionStart = sessionStartRawTime ?? sampleBuffer.presentationTimeStamp
         if sessionStartRawTime == nil {
             sessionStartRawTime = sessionStart
@@ -484,9 +397,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         ) else { return }
         let presentationTime = adjustedBuffer.presentationTimeStamp
         if let lastReceivedVideoTime, presentationTime < lastReceivedVideoTime {
-            // SCK 在系统事件（显示器切换、时钟重同步、应用切换）后可能短暂
-            // 回退 PTS。非单调帧交给 AVAssetWriter 会直接让 writer 进入
-            // failed 状态，整段录制被终止——必须在此丢弃而不是交给 writer。
             let message = "discarding non-monotonic video PTS "
                 + "\(presentationTime.seconds) < \(lastReceivedVideoTime.seconds)"
             Self.logger.notice("\(message, privacy: .public)")
@@ -543,7 +453,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
             }
         } else if writer.status == .failed || writer.error != nil {
             writerDroppedFrameCount += 1
-            // 记录失败帧的元数据：SCK 区域采集可能交付尺寸/格式异常的帧。
             let frameWidth = adjustedBuffer.imageBuffer.flatMap {
                 CVPixelBufferGetWidth($0)
             } ?? -1
@@ -560,10 +469,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
                 stage: .videoAppend
             )
         } else {
-            // append 返回 false 且 writer 未失败 = 输入此刻瞬时背压（AVFoundation
-            // 契约），不是致命错误：丢弃本帧、等下一个样本，绝不能因此终止录制。
-            // 否则菜单模态循环等主线程阻塞导致的积压会误判为写入失败，
-            // 整段录制被意外停止。
             writerDroppedFrameCount += 1
         }
     }
@@ -617,7 +522,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
             return
         }
         if audioDegraded {
-            // 系统音频已经失败/格式变化：永久丢弃，视频继续。
             droppedAudioSampleCount += 1
             audioOtherDrops += 1
             return
@@ -646,10 +550,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         }
         audioNormalizer = normalizer
         if isAwaitingResumeVideo, let pauseStartRawVideoTime {
-            // 视频侧仍停留在暂停前的最后一帧（静止桌面不会产生 complete 帧）。
-            // 用恢复后首个音频样本的 PTS 测量暂停时长，让系统声音在视频帧恢复前
-            // 就能继续写入，而不是被无限期丢弃。pauseStartRawVideoTime 被清 nil 后，
-            // 视频侧首个 complete 帧到达时不会重复累加。
             let expectedNextFrame = CMTime(
                 value: 1,
                 timescale: CMTimeScale(targetFrameRate.rawValue)
@@ -664,7 +564,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
             isAwaitingResumeVideo = false
             publishMarkerTimeOffset()
         }
-        // 与视频共享同一归一化基准（首帧相对时间，避免巨大 host-time PTS）。
         let rawAudioTime = sampleBuffer.presentationTimeStamp.seconds
         if rawAudioTime.isFinite {
             if let lastDiagnosticAudioPresentationTime,
@@ -694,15 +593,11 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         }
         let audioTime = adjustedBuffer.presentationTimeStamp
         if let lastAudioPresentationTime, audioTime < lastAudioPresentationTime {
-            // 与视频同源：PTS 回退帧直接丢弃，避免 writer failed。
             droppedAudioSampleCount += 1
             audioNonMonotonicTimestampDrops += 1
             return
         }
         if let lastReceivedVideoTime {
-            // 音视频时钟交叉保护：SCK 系统音频时钟可能失步（PTS 大幅落后视频）。
-            // AVAssetWriter 的媒体排序器会因音视频时间错乱直接 failed（-16341），
-            // 必须在写入前拦截：音频时钟失步就降级系统音频，保住视频。
             let audioLag = CMTimeGetSeconds(lastReceivedVideoTime - audioTime)
             if audioLag.isFinite, audioLag > 2.0 {
                 let message = "system audio clock lags video by "
@@ -730,7 +625,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         }
         guard audioInput.append(adjustedBuffer) else {
             if writer.status == .failed || writer.error != nil {
-                // 记录失败时的音频样本元数据，供 Console.app 定位 -16341 根因。
                 let message = "audio append failed with writer error; "
                     + "pts=\(String(format: "%.4f", audioTime.seconds)) "
                     + "videoPts=\(String(format: "%.4f", lastReceivedVideoTime?.seconds ?? -1)) "
@@ -742,8 +636,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
                     stage: .audioAppend
                 )
             } else {
-                // append 失败但 writer 未死：永久降级系统音频（而不是只丢一帧
-                // 重试——同一格式问题会反复失败并可能最终搞挂 writer）。
                 let message = "system audio append failed; "
                     + "degrading audio to keep the video recording"
                 Self.logger.notice("\(message, privacy: .public)")
@@ -763,7 +655,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         guard terminalState.claim(stage) else { return }
         let failure = CaptureOutputTerminalFailure(stage: stage, underlyingError: error)
         terminalError = failure
-        // 记录完整底层错误，供 Console.app 排查 writer 真实失败原因。
         let nsError = error as NSError
         let diagnostic = nsError.userInfo[NSDebugDescriptionErrorKey] as? String ?? "—"
         let underlying = nsError.userInfo[NSUnderlyingErrorKey].map {
@@ -793,7 +684,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
                 if paused {
                     isPaused = true
                     markerTimeOffset.withLock { $0 = nil }
-                    // A deliberate pause is not a system-audio delivery stall.
                     skipsNextAudioDiagnosticInterval = true
                     pauseStartRawVideoTime = lastRawVideoTime
                     pauseStartWallTime = requestedAt
@@ -814,9 +704,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         }
     }
 
-    /// How long `finish()` waits for the encoder before cancelling and
-    /// reporting failure, so a wedged VideoToolbox session cannot leave the
-    /// app in `.finishing` forever.
     private static let finishWritingTimeout: TimeInterval = 15
 
     func finish() async throws -> FrameRateMeasurement? {
@@ -844,8 +731,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
                 videoInput.markAsFinished()
                 audioInput?.markAsFinished()
 
-                // Both finish paths resume exactly once, from @Sendable
-                // callbacks, so the one-shot claim lives behind a lock.
                 let resumeOnce = FinishResumeOnce(continuation)
                 let timeoutWorkItem = DispatchWorkItem { [weak self] in
                     guard let self else { return }
@@ -998,10 +883,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         includeIntervalDiagnostics: Bool = false
     ) -> FrameRateMeasurement? {
         guard let firstFrameWallTime else { return nil }
-        // 用墙钟时长而不是 PTS 跨度：SCK 交付的时间戳抖动会让 PTS 区间
-        // 高估瞬时帧率（悬浮窗曾显示 120 而实际文件只有 37fps）。
-        // 结束录制后，finishWriting 的编码器排空时间不能算作采集时长；暂停
-        // 区间同样不参与有效帧率，否则长暂停会被误报成严重掉帧。
         let measurementEnd = captureEndWallTime ?? wallTime ?? Date()
         let activePauseDuration = pauseStartWallTime.map {
             max(measurementEnd.timeIntervalSince($0), 0)
@@ -1030,9 +911,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         return measurement
     }
 
-    /// Once per second, publish the capture pipeline's real numbers so the
-    /// console can separate display limits, encoder throughput and idle
-    /// content when diagnosing a low delivered frame rate.
     private func logDiagnosticIfDue(_ measurement: FrameRateMeasurement) {
 #if DEBUG
         let now = CACurrentMediaTime()

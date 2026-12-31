@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-// Shared recorder/settings/editor selection feedback. Layout and hit regions
-// stay fixed while only the designated foreground content responds.
 private struct AppChoicePress: Sendable {
     var pressed = false
     var wasSelected = false
@@ -19,8 +17,6 @@ private extension EnvironmentValues {
     }
 }
 
-/// A native Button owns activation; the feedback joins a short tap and a held
-/// press into one response without delaying or duplicating the actual action.
 struct AppChoiceButton<Label: View>: View {
     let isSelected: Bool
     let action: () -> Void
@@ -36,8 +32,6 @@ struct AppChoiceButton<Label: View>: View {
 
     var body: some View {
         Button {
-            // Capture the role before the action changes selection. Tap to
-            // click and accessibility activation may skip isPressed entirely.
             feedback.activate(wasSelected: isSelected)
             action()
         } label: {
@@ -67,8 +61,6 @@ private final class AppChoiceFeedback: ObservableObject {
     }
 
     func activate(wasSelected: Bool) {
-        // Release any active press tint immediately when the choice commits so
-        // fast clicks never stick in a dimmed state after mouse-up.
         if press.pressed {
             press = AppChoicePress(pressed: false, wasSelected: wasSelected)
         }
@@ -108,8 +100,6 @@ private struct AppChoicePressStyle: ButtonStyle {
     }
 }
 
-/// Apply to the icon/text group, inside its stable padding and hit area.
-/// Current choice: both move together. Other choice: this group stays still.
 struct AppChoiceContentFeedback: ViewModifier {
     @Environment(\.appChoicePress) private var press
 
@@ -121,8 +111,6 @@ struct AppChoiceContentFeedback: ViewModifier {
     }
 }
 
-/// Other choice: only the glyph responds while held, then springs back on
-/// release. No second, action-triggered bounce after the mouse is already up.
 struct AppChoiceIconFeedback: ViewModifier {
     @Environment(\.appChoicePress) private var press
 

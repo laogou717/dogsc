@@ -6,8 +6,6 @@ import os
 import QuartzCore
 import RecorderCore
 
-/// All mutable frame/resource state below belongs to renderQueue. UI updates
-/// arrive as immutable snapshots; frame scheduling never waits for MainActor.
 final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     let mailbox = PreviewEngineMailbox()
     private var activeRevision: UInt64 = 0
@@ -20,7 +18,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private var currentDrawable: (any CAMetalDrawable)?
     var onDrawablePresented: (@Sendable (CFTimeInterval, TimeInterval) -> Void)?
 #if DEBUG
-    /// Report accepted camera sample times, not just the player's requested rate.
     var onCameraSample: (@Sendable (TimeInterval, TimeInterval, CVPixelBuffer) -> Void)?
 #endif
     var onProgress: (@Sendable (EditorPlaybackRenderTick) -> Void)?
@@ -119,7 +116,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             currentDrawable = frame.drawable
             renderCurrentFrame()
             currentDrawable = nil
-            // Diagnostic observers only. Native UI reads the transport directly.
             if let onProgress, let progress = source.tick(target: CACurrentMediaTime()) { onProgress(progress) }
         } else if playbackSource == nil {
             if work.redraw { lastSubmittedSignature = nil }
@@ -146,8 +142,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             self.presentationIsSuspended = true
             self.displayDriver.configure(layer: self.layer, active: false)
             self.lastSubmittedSignature = nil
-            // Pausing changes the clock, but the canvas stays visible. A
-            // scrub back across the cut can still use the warm WebKit page.
             if reason == .surfaceHidden {
                 self.stickerLayerCache.reset()
                 self.motionReplay.clear()
@@ -216,10 +210,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private func synchronizeCamera(_ source: PreviewPlaybackSource, tick: EditorPlaybackRenderTick) {
         guard tick.cameraIsAvailable, let player = source.cameraPlayer else { return }
         let clockTime = CMTimebaseGetTime(source.clock)
-        // A display tick can already target the first visible frame while
-        // the audio timebase is still in preroll (even negative at zero).
-        // Starting a video composition there can advance its clock without
-        // delivering pictures. Leave the parked frame until the clock lands.
         guard clockTime.isNumeric, clockTime.seconds >= source.startTime else { return }
         let action = EditorCameraSyncPolicy.action(outputTime: clockTime.seconds, isAvailable: true,
             cameraTime: player.currentTime().seconds,
@@ -248,8 +238,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
 
     private(set) var playbackSource: PreviewPlaybackSource?
     var playbackFrameProvider: SharedPreviewPlaybackFrameProvider?
-    // 以下成员放宽到模块内访问，仅供 SharedPreviewLayerRetirement /
-    // SharedPreviewRenderPipeline 扩展使用。
     private var presentationIsSuspended = true
     private var screenOutput: AVPlayerItemVideoOutput?
     private var cameraOutput: AVPlayerItemVideoOutput?
@@ -260,8 +248,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private var effectPrewarmPlans: [FrameRenderPlan] = []
     private var suppressCameraContent = false
     private var suppressScreenContent = false
-    // The clock movie under main-track HTML has no picture of its own.
-    // SharedFrameRenderer supplies the actual screen from the sought page.
     private let motionBacking = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 2, height: 2))
     private var screenFrame: CIImage?
     private var screenFrameSegmentID: UUID?
@@ -320,10 +306,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private var stickerFrames: [String: CIImage] = [:]
     let motionReplay = MotionReplayCache()
     private var motionBuffers: [MotionElementTarget: PreviewMotionFrames] = [:]
-    // Playback often stops just beyond an edit before the user scrubs back.
-    // Retain one page per recent target for six seconds across that handoff.
-    // The last expensive clip briefly keeps helper pages for immediate replay.
-    // No snapshots, outstanding requests or decoded video are held here.
     private var parkedMotionTargets: [(target: MotionElementTarget, token: UUID)] = []
 
     private func releaseMotionBuffers() {
@@ -357,7 +339,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private var motionEnds: [MotionElementTarget: TimeInterval] = [:]
     private var preparedMotionTarget: MotionElementTarget?
     private var lastMotionWarmTime = -Double.infinity
-    /// EDT-054: latest overlay-video frame per clip and the source time it shows.
     private let videoDecoder = VideoOverlayDecoder()
     private var overlayIndex: OverlayPlaybackIndex?
     private var videoScope = VideoOverlayDecoder.Scope()
@@ -380,11 +361,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     private var colorContract: FrameColorContract?
     private var colorProfile: CoreImageFrameColorProfile?
 
-    /// Decode pulls, resources, scene evaluation and GPU submission have one
-    /// serial owner, without a MainActor acknowledgment between frames.
-    /// Drain temporary Core Image/Metal Objective-C objects after each job,
-    /// rather than inheriting a worker pool with no per-job drain. Submitted
-    /// GPU commands retain their own resources until completion.
     let renderQueue = DispatchQueue(
         label: "cn.laogou.dogsc.preview-render",
         qos: .userInitiated,
@@ -393,7 +369,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     var renderGeneration: UInt64 { mailbox.configurationRevision }
     var presentationEpochID: UInt64 { mailbox.epoch }
     var previewRetirementGeneration: UInt64 { mailbox.retirementGeneration }
-    /// 仅 renderQueue 访问的上下文缓存。
     var queueContext: CIContext?
     var queueColorContract: FrameColorContract?
     var queueCommandQueue: MTLCommandQueue?
@@ -441,18 +416,10 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
     ) {
         if self.screenOutput !== screenOutput {
             self.screenOutput = screenOutput
-            // A ripple edit replaces the AVPlayerItemVideoOutput before the
-            // replacement decoder necessarily owns a pixel buffer. Keep the
-            // last immutable CIImage visible until the new output (or the
-            // exact paused-frame decoder) publishes its first frame. Clearing
-            // it here exposed CAMetalLayer's black fallback on every cut.
             contentRevision &+= 1
         }
         if self.cameraOutput !== cameraOutput {
             self.cameraOutput = cameraOutput
-            // The camera transport is rebuilt independently from the screen
-            // transport. Retaining its last decoded frame avoids a one-frame
-            // camera disappearance while both replacement players seek.
             contentRevision &+= 1
         }
         if self.pausedScreenImage !== pausedScreenImage {
@@ -520,18 +487,8 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         effectPrewarmPlans: [FrameRenderPlan]
     ) {
         if self.renderTick?.mediaGeneration != renderTick?.mediaGeneration {
-            // The controller swaps a fully prepared transport generation in
-            // one turn, but AVPlayerItemVideoOutput can still need a display
-            // refresh before `copyPixelBuffer` succeeds. Preserve the last
-            // submitted resources across that hand-off; the first decoded
-            // replacement frame atomically supersedes them below.
             contentRevision &+= 1
         } else if self.renderTick?.discontinuityID != renderTick?.discontinuityID {
-            // PRE-003/PRE-005: a transport discontinuity changes time, not the
-            // media resource. Keep the last valid frame visible until the
-            // async exact paused frame or the first resumed video-output frame
-            // arrives. Clearing it here created a deterministic black flash on
-            // every play/pause transition.
             contentRevision &+= 1
         }
         if colorContract != semanticScene.color {
@@ -570,15 +527,10 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             CATransaction.commit()
         }
         let currentScreenSlice = renderTick?.sourceFrame?.screenSlice
-        // An image's 1 fps movie is only a clock. Its first sample can arrive
-        // well after a fractional cut, so resolve the original before the
-        // slice ownership check, including on a paused seek.
         let isMotionClock = semanticScene.insertedMotion != nil
             && currentScreenSlice?.media?.motionPath == semanticScene.insertedMotion?.sourcePath
             && renderTick?.sourceFrame?.usesPrimaryFrameForCamera != true
         func submit(_ job: PreviewRenderJob) -> DrawableSubmission {
-            // A completion needs only the readiness flags. Don't retain every
-            // source image, layer and drawable through the entire GPU queue.
             let event = PreviewFrameReadiness(epoch: job.presentationEpochID, revision: job.generation,
                 includesCamera: job.includesCamera, includesScreen: job.includesScreen)
             let submitted = renderDrawable(for: job, renderCompletion: { [weak self] completed in
@@ -595,8 +547,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             }
             return submitted
         }
-        // Cached video is already composited. Never block this path on a
-        // placeholder movie, WebKit snapshots, camera or overlay decoders.
         if !usesPausedFrame, !isPointerPreview, !suppressScreenContent, !suppressCameraContent,
            liveMotionDrag == nil, let drawable = currentDrawable, let tick = renderTick,
            let picture = playbackSource?.timelinePreview?.picture(at: tick.outputTime) {
@@ -617,8 +567,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             _ = submit(job)
             return
         }
-        // Cursor, camera and subtitles share the same GPU frame and clock.
-        // Playback has no per-frame AppKit/Core Animation layer transaction.
         if let assetID = renderPlan.scene.cursor?.assetID,
            cursorAssetID != assetID || cursorFrame == nil {
             cursorAssetID = assetID
@@ -637,8 +585,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         if let image = semanticScene.insertedImage {
             decoded = ImageMediaFrameCache.shared.frame(at: assetURL(image.sourcePath), time: image.localTime)
         } else if isMotionClock {
-            // Don't wait for a black video sample before starting WebKit.
-            // The pending-motion check below holds the previous drawable.
             decoded = motionBacking
         } else if let renderTick, let screenOutput {
             decoded = decodedFrame(
@@ -690,10 +636,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             preparedBackgroundCache.reset()
             contentRevision &+= 1
         }
-        // Preserve an exact paused decode as the live-output fallback. The
-        // controller intentionally releases its CIImage when playback starts;
-        // retaining the CIImage here bridges that release to the decoder's
-        // first resumed pixel without presenting an empty drawable.
         if usesPausedFrame, !isMotionClock, semanticScene.insertedImage == nil || decoded == nil, let pausedScreenFrame,
            pausedScreenFrameSegmentID == currentScreenSlice?.segmentID {
             screenFrame = pausedScreenFrame
@@ -703,12 +645,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             screenFrameCrop = pausedScreenFrameCrop
             screenFrameGeneration = renderTick?.mediaGeneration
         }
-        // Keep the last presented drawable across source/crop/media-generation
-        // boundaries until the new slice owns a frame so we never flash a wrong
-        // recording or crop. Across same-source cuts during live playback, keep
-        // rendering at 60 Hz with the last decoded frame of that same recording
-        // while AVFoundation decodes the new GOP keyframe, so cursor bridges,
-        // zoom, 3D motion and subtitles never freeze at cut seams.
         let canHoldSameSourceFrameDuringPlayback = playbackSource != nil
             && screenFrame != nil
             && screenFrameGeneration == renderTick?.mediaGeneration
@@ -726,13 +662,9 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         }
         var screen = screenFrame
         if suppressScreenContent, let current = screen {
-            // 屏幕素材拖动抑制：几何不变但内容透明，由 SwiftUI 覆盖层即时绘制。
             screen = CIImage(color: .clear).cropped(to: current.extent)
         }
         guard let screen else {
-            // Do not fall back to the retired SwiftUI layer compositor.
-            // A precise paused frame or the first video-output frame will
-            // populate this surface as soon as AVFoundation makes it ready.
             if playbackSource == nil { retryStationaryFrame(revision: activeRevision, epoch: activeEpoch) }
             return
         }
@@ -755,8 +687,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         }()
         let cameraIsPrimaryPicture = !semanticScene.layerOrder.contains(.screen)
         if cameraIsPrimaryPicture, renderTick?.cameraIsAvailable == true, semanticScene.camera == nil {
-            // The transport can finish preparing before the view receives
-            // the camera geometry. Its next configuration supplies the scene.
             return
         }
         if !suppressCameraContent, let renderTick, renderTick.cameraIsAvailable,
@@ -777,14 +707,11 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         } else {
             cameraContinuity = .init()
         }
-        // Start the asynchronous resources on the first seek update. A
-        // stationary drawable is only needed when they can actually render.
         if let timing = currentDiagnosticFrame {
             timing.owner.screen(timing, revision: diagnosticScreenRevision)
         }
         let animations = motionResources(for: semanticScene)
         let videos = videoResources(for: semanticScene)
-        // Keep the last complete drawable while the incoming video's first frame decodes.
         guard !animations.pending, !videos.pending else { return }
         guard let drawable = currentDrawable else {
             displayDriver.requestFrame()
@@ -863,9 +790,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             preparedPicture: picture
         )
         let submitted = submit(job)
-        // A paused aspect change can receive two identical final layouts while
-        // the first is encoding. Only a committed present may suppress the next
-        // layout. Otherwise the last landscape drawable stays in portrait bounds.
         switch submitted {
         case .submitted:
             lastSubmittedSignature = signature
@@ -877,8 +801,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         }
     }
 
-    // The test for skipping an output read must match the test for presenting
-    // its cached pixel. Initial seek can already have consumed "new" status.
     private func hasUsableCameraFrame(for tick: EditorPlaybackRenderTick) -> Bool {
         cameraFrame != nil && cameraFrameSourceID == tick.sourceFrame?.cameraSlice?.sourceID &&
             PreviewCameraFrameContinuityPolicy.canUseCachedFrame(
@@ -896,8 +818,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
         allowCachedFrame: Bool,
         validSlice: TimelineMediaSlice?
     ) -> CIImage? {
-        // CanvasPreview evaluates FrameScene from this exact controller tick.
-        // The surface must never resample either transport clock independently.
         guard itemTime.isNumeric else { return nil }
         guard output.hasNewPixelBuffer(forItemTime: itemTime) || !allowCachedFrame else {
             return nil
@@ -916,7 +836,6 @@ final class SharedPreviewEngine: NSObject, @unchecked Sendable {
             preferredTransform: preferredTransform
         )
     }
-
 
 }
 
@@ -939,8 +858,6 @@ extension SharedPreviewEngine {
         lastMotionWarmTime = -.infinity
     }
 
-    /// The provider captures an immutable evaluation snapshot. Do not spend
-    /// a display deadline evaluating up to three unrelated future scenes.
     private func scheduleMotionLookahead(at time: TimeInterval, excluding live: Set<MotionElementTarget>,
                                          lookup: PreviewMotionLookup) {
         guard time < lastMotionWarmTime || time - lastMotionWarmTime >= 0.25 else { return }
@@ -967,8 +884,6 @@ extension SharedPreviewEngine {
                       let current = self.semanticScene else { return }
                 self.upcomingMotions = future
                 self.warmingTargets.removeAll(keepingCapacity: true)
-                // Playing clients apply the budget on the next tick. A paused
-                // preview has no tick and needs no redraw to start warming.
                 if self.playbackSource == nil { _ = self.motionResources(for: current) }
             }
         }
@@ -990,8 +905,6 @@ extension SharedPreviewEngine {
         }
         var output = MotionResources()
         if live.isEmpty && upcoming.isEmpty && motionBuffers.isEmpty { return output }
-        // FrameSceneEvaluator orders overlays back to front. A coalesced
-        // sample may also feed a higher layer, so never prune those groups.
         let prioritizeFront = playbackSource != nil && liveMotionDrag == nil && scene.animations.count > 1
             && live.count == inputs.count
             && zip(scene.animations, scene.animations.dropFirst()).allSatisfy { $0.layerIndex <= $1.layerIndex }
@@ -1009,8 +922,6 @@ extension SharedPreviewEngine {
         for target in Array(motionBuffers.keys) where budgets[target] == nil {
             parkMotion(target)
         }
-        // Give only the front layer extra lookahead. With no live motion,
-        // use the same allowance to get a head start on the next cut.
         let previousTarget = preparedMotionTarget
         preparedMotionTarget = nil
         if !isPointerPreview, !presentationIsSuspended, liveMotionDrag == nil,
@@ -1036,8 +947,6 @@ extension SharedPreviewEngine {
             output.pending = output.pending || sample.pending
             switch input.target {
             case .overlay(let id):
-                // A known-empty sample is ready. Skip the transparent layer
-                // and its copies, while still advancing the playback clock.
                 if sample.prepared?.rasterBytes == 0 { continue }
                 output.images[id] = sample.image
                 if sample.prepared?.opaque == true {
@@ -1095,18 +1004,12 @@ extension SharedPreviewEngine {
         Task { [videoDecoder, videoScope] in await videoDecoder.apply(videoScope) }
     }
 
-    /// Ready resources share the display link during playback. While stopped,
-    /// fold simultaneous decoder and WebKit replies into one mailbox update.
     private func resourceDidChange() {
         contentRevision &+= 1
         if playbackSource == nil && !presentationIsSuspended { redraw() }
     }
 
-    /// Overlay video frames available now; stale ones are requested and the
-    /// surface redraws when they land.
     func videoResources(for scene: FrameScene) -> (images: [UUID: CIImage], opaque: Set<UUID>, pending: Bool) {
-        // Only fill slots left by visible layers. When two videos enter at
-        // the same cut, preparing just one still stalls the whole composition.
         var retained = Set(scene.videos.map(\.id))
         var upcoming: [FrameVideoScene] = []
         let spare = PreviewVideoSlots.limit - retained.count
@@ -1125,9 +1028,6 @@ extension SharedPreviewEngine {
             let cached = videoFrames[id].flatMap { $0.path == path ? $0 : nil }
             images[id] = cached?.image
             if cached?.opaque == true { opaque.insert(id) }
-            // Keep one job per clip. On a scrub, stop a stale seek before
-            // spinning up another reader. The completion below re-evaluates
-            // the latest scene, coalescing all intervening pointer events.
             if let request = videoRequests[id], request.path == path,
                usesPausedFrame, request.time != step {
                 request.task.cancel()
@@ -1146,8 +1046,6 @@ extension SharedPreviewEngine {
             let path = assetURL(next.sourcePath).path
             let cached = videoFrames[next.id]
             if cached?.path != path || cached?.time != next.sourceTime {
-                // A backwards jump into the lead-in cannot reuse an image
-                // from the middle of this clip as its first frame.
                 videoFrames[next.id] = nil
                 needed.append((next.id, path, next.sourceTime))
                 admitted.insert(next.id)
@@ -1167,7 +1065,6 @@ extension SharedPreviewEngine {
                         self.videoFrames[id] = (path, step, decoded?.0 ?? fallback?.image,
                                                 decoded?.1 ?? fallback?.opaque ?? false)
                     }
-                    // A freed slot also lets the latest paused seek start.
                     self.resourceDidChange()
                 }
             }
@@ -1178,10 +1075,6 @@ extension SharedPreviewEngine {
 }
 
 extension SharedPreviewEngine {
-    /// WindowServer keeps the most recently presented drawable as the window's
-    /// visual backing even after AppKit dismantles the layer. Replace that
-    /// front buffer with a transparent 2×2 surface first, so the retained
-    /// snapshot costs kilobytes instead of one 53 MB 5K IOSurface.
     func presentTinyRetirementDrawable(
         _ request: PreviewLayerRetirementRequest,
         drawable: any CAMetalDrawable

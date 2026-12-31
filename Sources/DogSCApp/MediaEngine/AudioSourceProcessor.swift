@@ -2,10 +2,9 @@ import Accelerate
 import AVFoundation
 import Foundation
 
-/// Offline source peak protection, performed once before any timeline cuts.
 final class AudioSourceProcessor {
     static let knee: Float = 0.668_34
-    static let ceiling: Float = 0.841_40 // -1.5 dBFS sample ceiling; AAC headroom.
+    static let ceiling: Float = 0.841_40
     private let gain: Float
     private var envelope: Float = 1
     private let attack = Float(exp(-1 / (0.0008 * 48_000)))

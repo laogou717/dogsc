@@ -3,9 +3,6 @@ import os
 import QuartzCore
 import RecorderCore
 
-/// Owns both drawable acquisition and CAMetalDisplayLink on one run loop.
-/// A paused link still owns its layer: invalidate it before acquiring a
-/// stationary or retirement drawable with nextDrawable().
 final class PreviewDisplayDriver: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
     private struct State: @unchecked Sendable {
         var loop: CFRunLoop?
@@ -17,7 +14,6 @@ final class PreviewDisplayDriver: NSObject, CAMetalDisplayLinkDelegate, @uncheck
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let receive: @Sendable (PreviewDisplayFrame?) -> Void
     private var thread: Thread?
-    // The following two fields belong exclusively to the display thread.
     private var link: CAMetalDisplayLink?
     private weak var linkedLayer: CAMetalLayer?
 
@@ -98,8 +94,6 @@ final class PreviewDisplayDriver: NSObject, CAMetalDisplayLinkDelegate, @uncheck
             }
         }
         if !active, needsFrame, let layer {
-            // No display link can attach between invalidation and acquisition:
-            // both operations are confined to this thread.
             let frame = layer.nextDrawable().map {
                 PreviewDisplayFrame(drawable: $0, presentationTime: CACurrentMediaTime())
             }

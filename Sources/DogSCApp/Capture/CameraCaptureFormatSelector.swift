@@ -1,8 +1,6 @@
 import RecorderCore
 
 enum CameraCaptureFormatSelector {
-    /// For a webcam, keep the source orientation when choosing a quality tier.
-    /// Wired iOS screen capture continues to select its highest resolution.
     static func preferredFormatIndex(
         dimensions: [(width: Int, height: Int)],
         sourceIsLandscape: Bool?,
@@ -31,8 +29,6 @@ enum CameraCaptureFormatSelector {
                    && min($0.element.width, $0.element.height) == quality.height
            }) { return exact.offset }
 
-        // A quality tier available only in the other orientation may be selected
-        // from an older preference or before turning the camera.
         let pixelLimit = requestedQuality.map { $0.width * $0.height } ?? Int(1920.0 * 1080 * 1.05)
         let withinCap = candidates.filter { $0.element.width * $0.element.height <= pixelLimit }
         if !withinCap.isEmpty { return highestPixels(in: withinCap) }

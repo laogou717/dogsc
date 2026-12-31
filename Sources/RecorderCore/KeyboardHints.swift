@@ -1,7 +1,5 @@
 import Foundation
 
-/// Appearance belongs to the whole programme. Old projects and presets can
-/// omit it without rewriting their keyboard events or enabling capture.
 public struct KeyboardHintStyle: Codable, Equatable, Sendable {
     public static let scaleRange = 0.5...1.6
     public static let opacityRange = 0.0...1.0
@@ -23,8 +21,6 @@ public struct KeyboardHintStyle: Codable, Equatable, Sendable {
     }
 }
 
-/// Identifies an event within one use of a recording. Source ticks do not
-/// move when the programme is trimmed, rearranged or played at another rate.
 public struct KeyboardMarker: Identifiable, Equatable, Sendable {
     public struct ID: Hashable, Sendable {
         public let segmentID: UUID
@@ -42,13 +38,10 @@ public struct KeyboardMarker: Identifiable, Equatable, Sendable {
     var joinsPrevious = false
 }
 
-/// Only exceptions are persisted. The pointer stream is read-only, including
-/// when a hint is deleted. No key codes, characters or text are retained.
 public struct KeyboardHintEdit: Equatable, Codable, Sendable {
     public var hidden = false
     public var muted = false
     public var removed = false
-    // A manually timed hint takes over the original event in this occurrence.
     var timingGroup: UUID?
 
     public init() {}
@@ -57,10 +50,8 @@ public struct KeyboardHintEdit: Equatable, Codable, Sendable {
 }
 
 public struct KeyboardHintEdits: Equatable, Codable, Sendable {
-    // String and Int keys give deterministic JSON objects for export hashes.
     private var segments: [String: [Int: KeyboardHintEdit]] = [:]
 
-    // Optional so existing documents keep their compact per-event edits.
     var parts: [String: [KeyboardPart]]?
 
     public init() {}
@@ -86,8 +77,6 @@ public struct KeyboardHintEdits: Equatable, Codable, Sendable {
             let samples = Dictionary(grouping: parts?[segment] ?? [], by: \.group)
             for (tick, edit) in changes {
                 if let group = edit.timingGroup {
-                    // A trim removes only strokes outside the retained range.
-                    // Extending an edge can recover them, never synthesize new ones.
                     if samples[group]?.contains(where: { $0.contains(tick) && !$0.edit.suppressesSound }) == true {
                         continue
                     }
@@ -108,7 +97,6 @@ public struct KeyboardHintEdits: Equatable, Codable, Sendable {
         segments[right.uuidString] = tail.isEmpty ? nil : tail
     }
 
-    /// Also used when an export snapshot rejoins a continuous recording.
     public mutating func merge(_ next: UUID, into previous: UUID) {
         guard next != previous else { return }
         mergeParts(next, into: previous)
@@ -132,11 +120,6 @@ extension ProjectPointerTrack {
                                             endTime: min(event.time + hold, segment.outputRange.end))
                 if result.count > start {
                     let previous = result.count - 1
-                    // Joining only affects the displayed run. Audio keeps
-                    // every original input timestamp and its own suppression.
-                    // The recording already tells us whether typing resumes.
-                    // Bridge brief thinking pauses without extending the tail
-                    // after the last press or crossing a shortcut / hard cut.
                     let joins = activity == .typing && result[previous].activity == .typing
                         && event.time - result[previous].time <= 1.8
                     if joins {

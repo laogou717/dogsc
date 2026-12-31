@@ -2,10 +2,7 @@ import AVFoundation
 import Foundation
 import RecorderCore
 
-/// A cheap edit-decision composition over reusable source PCM. No rendered
-/// timeline file, loudness scan or DSP is invalidated by a cut or fader edit.
 final class PreparedTimelineAudio {
-    // Only immutable source assets cross preparation tasks; composition edits stay isolated.
     struct Source: @unchecked Sendable {
         let owner: PreparedAudioSource
         let loaded: LoadedTimelineTrack
@@ -50,8 +47,6 @@ final class PreparedTimelineAudio {
                     cachedSources: cachedSources, cache: cache)
             } catch {
                 try Task.checkCancellation()
-                // Decoding for quicker raw playback is optional. A cache or
-                // conversion failure must not prevent opening the project.
                 if normalized { throw error }
             }
         }
@@ -63,8 +58,6 @@ final class PreparedTimelineAudio {
                                        lanes: [[CMPersistentTrackID]], cachedSources: [AudioSourceKey: Source],
                                        cache: AudioSourceCache, isolation: isolated (any Actor)? = #isolation) async throws -> PreparedTimelineAudio {
         let shared = Set(lanes.joined())
-        // The sound banks are already mastered. Leave their sparse edits
-        // intact and out of the persistent source-analysis cache.
         let tracks = (bundle.recordingAudioTracks + bundle.externalAudio.map(\.track)).filter {
             normalized || shared.contains($0.trackID)
         }
@@ -103,8 +96,6 @@ final class PreparedTimelineAudio {
             }
             trackKeys.append(keys)
         }
-        // Independent recordings prepare concurrently, bounded to two readers
-        // so a large project cannot flood storage or starve video decoding.
         try await withThrowingTaskGroup(of: (AudioSourceKey, Source).self) { group in
             func enqueue(_ key: AudioSourceKey) {
                 group.addTask {
@@ -158,9 +149,6 @@ final class PreparedTimelineAudio {
     func mix(audio: AudioStyle, overrides: [UUID: PrimarySegmentAudioOverrides],
              externalClips: [AudioClip]? = nil, speech: [OverlayTiming]? = nil,
              includeExternalAudio: Bool = true) -> AVAudioMix? {
-        // A recording with a dedicated microphone keeps system/background
-        // audio at its recorded level. The policy follows source metadata,
-        // including when an export omits a fully muted microphone track.
         let voiceSourceIDs = Set(bundle.plan.sources.compactMap { id, source in
             source.manifest?.microphone != nil || source.microphoneRange != nil ? id : nil
         })
@@ -190,8 +178,6 @@ final class PreparedTimelineAudio {
                 sum += event.gain
                 maximum = max(maximum, sum)
             }
-            // Shared linear headroom prevents summed sources from clipping;
-            // it changes only native volume coefficients, never PCM files.
             if includeExternalAudio, let interaction = bundle.interactionSource {
                 maximum += interaction.peak(for: audio.soundMix)
             }
@@ -203,9 +189,6 @@ final class PreparedTimelineAudio {
     }
 }
 
-/// The source composition is frozen when the media session publishes it.
-/// Lane compaction and normalization only edit private mutable copies. No
-/// player or live fader state crosses over to this one-shot builder.
 struct PreviewAudioPreparation: @unchecked Sendable {
     let bundle: TimelineCompositionBundle
 
@@ -214,8 +197,6 @@ struct PreviewAudioPreparation: @unchecked Sendable {
         let mix: AVAudioMix?
     }
 
-    // Stay in the installing task so a newer edit cancels decode and mix
-    // together. Swift 6.0/6.1 already run nonisolated async off the caller.
     #if compiler(>=6.2)
     @concurrent
     #endif

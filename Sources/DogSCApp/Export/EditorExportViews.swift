@@ -47,19 +47,6 @@ struct EditorExportEstimate: Equatable, Sendable {
     }
 }
 
-/// Each editor owns its delivery snapshot. Results survive hiding the
-/// sheet, even if the timeline was edited while writing the movie.
-struct ExportSheetSession {
-    var activeOutputURL: URL?
-    var activeOutputKind: ExportOutputKind = .video
-    var activeDuration: TimeInterval = 0
-    var activeVideoCodec: ExportVideoCodec = .h264
-    var activeDimensions: CanvasDimensions?
-    var activeFrameRate: OutputFrameRate = .fps60
-    var activeQuality: ExportQuality = .high
-    var continuedInBackground = false
-}
-
 struct ExportSheet: View {
     let wallpaperURLResolver: EditorSessionContext.WallpaperURLResolver
     let projectAssetURLResolver: EditorSessionContext.ProjectAssetURLResolver
@@ -83,7 +70,6 @@ struct ExportSheet: View {
     @State private var selectedOutputKind: ExportOutputKind = .video
     @State private var showsSupportSheet = false
     @State private var didPrepareOutput = false
-    /// A job finished while the sheet was closed; keep its result on reopen.
     @State private var showsBackgroundResult = false
     @State private var finishedURL: URL?
     @StateObject private var resultMonitor = EditorAssetMonitor()
@@ -109,7 +95,6 @@ struct ExportSheet: View {
         self.playbackController = playbackController
     }
 
-    // Preserve the preview width while making space for longer English labels.
     private var english: Bool { AppLocalization.shared.locale.language.languageCode?.identifier == "en" }
     private var optionsWidth: CGFloat { english ? 358 : 300 }
 
@@ -127,7 +112,6 @@ struct ExportSheet: View {
             HStack(alignment: .top, spacing: 22) {
                 previewColumn
                     .frame(maxWidth: .infinity, alignment: .topLeading)
-                // The preview and footer keep the same geometry throughout a job.
                 AppPageSwap(id: phase, from: phase == .options ? .leading : .trailing) {
                     switch phase {
                     case .options:
@@ -213,8 +197,6 @@ struct ExportSheet: View {
         }
         .sheet(isPresented: $showsSupportSheet) { AppSupportSheet() }
     }
-
-    // MARK: - Header and footer
 
     private var header: some View {
         HStack(spacing: 10) {
@@ -315,8 +297,6 @@ struct ExportSheet: View {
             ? String(format: appLocalized("第 %d 段"), first + 1)
             : String(format: appLocalized("第 %d–%d 段"), first + 1, first + ids.count)
     }
-
-    // MARK: - Preview
 
     private var previewDuration: TimeInterval {
         if phase != .options, exporter.delivery.activeDuration > 0 { return exporter.delivery.activeDuration }
@@ -495,8 +475,6 @@ struct ExportSheet: View {
         guard (phase == .options ? selectedOutputKind : exporter.delivery.activeOutputKind) == .video else { return "M4A · \(time)" }
         return "\(exportDimensionsText) · \(outputFrameRate.rawValue) fps · \(selectedVideoCodec.displayName) · \(appLocalized(selectedQuality.displayName)) · \(time) · MP4"
     }
-
-    // MARK: - Options
 
     private var optionsColumn: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -759,8 +737,6 @@ struct ExportSheet: View {
         return FileManager.default.displayName(atPath: folder.path)
     }
 
-    /// Always visible below the preview. Long paths scroll inside the notice
-    /// without moving the footer, hiding the first line or resizing the sheet.
     private func exportNotice(_ text: String, isError: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if isError {
@@ -810,8 +786,6 @@ struct ExportSheet: View {
         if let disabledExportReason { return (appLocalized(disabledExportReason), false) }
         return nil
     }
-
-    // MARK: - Running and done
 
     private var runningColumn: some View {
         let progress = min(max(exporter.exportProgress, 0), 0.99)
@@ -970,12 +944,10 @@ struct ExportSheet: View {
     private func finishAndClose() {
         showsBackgroundResult = false
         exporter.delivery.continuedInBackground = false
-        // Keep the result visible until the native sheet has left the screen.
         finishedURL = completedExportURL
         dismiss()
     }
 
-    /// "3 分 40 秒" / "40 秒" / "1 小时 2 分".
     private static func spokenDuration(_ seconds: TimeInterval) -> String {
         let value = max(Int(seconds.isFinite ? seconds.rounded() : 0), 0)
         if value >= 3_600 {
@@ -987,7 +959,6 @@ struct ExportSheet: View {
         return String(format: appLocalized("%d 秒"), value)
     }
 
-    /// Retain tenths on short clips, including subsecond selections.
     static func clockText(_ time: TimeInterval) -> String {
         let seconds = max(time.isFinite ? time : 0, 0)
         if seconds > 0 && seconds < 60 {
@@ -1233,7 +1204,6 @@ struct ExportSheet: View {
 
     private func normalizedOutputFileName(_ text: String) -> String {
         var name = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // The extension is displayed separately and follows the output kind.
         for ext in [ExportOutputKind.video.fileExtension, ExportOutputKind.audio.fileExtension] {
             if name.lowercased().hasSuffix("." + ext.lowercased()) {
                 name.removeLast(ext.count + 1)
@@ -1289,10 +1259,6 @@ struct ExportSheet: View {
     }
 }
 
-/// Isolates 60–120 Hz hover scrubbing so hovering over the export preview never
-/// rebuilds `ExportSheet` or the live Metal `CanvasPreview` underneath.
-/// Only a file that has been written gets a check.
-/// Progress stays below 100% through mixing and final file publication.
 private struct DeliveryProgressMark: View {
     let fraction: Double
     let complete: Bool
@@ -1372,7 +1338,6 @@ private struct ExportPreviewScrubOverlay: View {
     }
 }
 
-/// The quiet coffee line under a finished export.
 private struct ExportCoffeeLinkStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         Surface(configuration: configuration)

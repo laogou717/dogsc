@@ -1,8 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// The assistant can resume in a fresh CLI process. Keep the identity of the
-/// last completed mix, never a second audio file or a partial export.
 struct AgentProgramAudio {
     struct Mix: Equatable {
         let thread: String?
@@ -69,8 +67,6 @@ struct AgentProgramAudio {
         mix == current && version == EditorMediaFileVersion(url: url)
     }
 
-    /// Preserve the exact requested path. FileManager clones on supported
-    /// volumes. Never hard-link two writable files in a conversation.
     func stageCopy(to temporary: URL) async throws -> Bool {
         try Task.checkCancellation()
         let source = url
@@ -89,9 +85,6 @@ struct AgentProgramAudio {
     }
 }
 
-/// Speech evidence is immutable for one analysis and paging request. Screen
-/// results are valid only while their actual sample jobs and source files
-/// match. Footage and timeline metadata are always read from the live edit.
 struct AgentSpeechPages {
     struct Query: Equatable {
         let analysis: String

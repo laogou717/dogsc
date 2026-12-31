@@ -2,22 +2,6 @@ import Foundation
 import RecorderCore
 import SwiftUI
 
-/// Observed only by the floating readout. Changing the inspector value
-/// should not publish an extra project or timeline update on every drag.
-@MainActor @Observable
-final class CanvasParameterFeedback {
-    struct Value: Equatable {
-        let owner: UUID
-        let title: String
-        let text: String
-    }
-    private(set) var value: Value?
-    func display(owner: UUID, title: String, text: String?) {
-        if let text { value = Value(owner: owner, title: title, text: text) }
-        else if value?.owner == owner { value = nil }
-    }
-}
-
 private struct CanvasParameterPill: View {
     let feedback: CanvasParameterFeedback
     var body: some View {

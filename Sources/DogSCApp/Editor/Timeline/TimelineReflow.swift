@@ -2,9 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// A move changes the slot under the cursor at each crossed midpoint. Animate
-/// the clip's common parent, keeping labels, frames and sound phase-locked.
-/// The next move starts from the position actually on screen, even in reverse.
 @MainActor
 final class TimelineReflow {
     private static let duration = 0.265
@@ -32,7 +29,6 @@ final class TimelineReflow {
         let old = slots[id]
         let group = old?.layer ?? CALayer()
         if old == nil {
-            // Pass over the vacant slot while the neighbouring clip moves.
             group.zPosition = 2.5
             root.addSublayer(group)
         }
@@ -62,9 +58,6 @@ final class TimelineReflow {
         current.removeAll(keepingCapacity: true)
     }
 
-    /// Sample the existing mix at its original time. The visible cut is only
-    /// translated during a reorder. Rebuilding the mix at each slot would both
-    /// stall the pointer and briefly draw the previous neighbour's waveform.
     func peaks(for segment: ResolvedRecordingSegment, frame: CGRect, viewport: CGRect,
                envelope: WaveformEnvelopeResult?, scale: CGFloat, expanded: Bool) -> CGPath? {
         guard let start = sources[segment.id], let envelope, envelope.samples.count > 1 else { return nil }

@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Positions are in AppKit screen points. Prefer the free space immediately
-/// above or below Settings. If both are unavailable, use its navigation column.
 struct PermissionStripPlacement: Equatable {
     let frame: CGRect
     let vertical: Bool
@@ -33,9 +31,6 @@ struct PermissionStripPlacement: Equatable {
     }
 }
 
-/// A password sheet or a trip to Finder can take longer than one poll.
-/// Hide immediately when Settings loses focus, without losing the guide.
-/// Retire it promptly once Settings closes or the user is back in DogSC.
 struct PermissionStripAbsence {
     private var firstMiss: TimeInterval?
     private var lastLimit: TimeInterval?
@@ -127,8 +122,6 @@ final class ApplicationBundleDragView: NSView, NSDraggingSource {
         addCursorRect(bounds, cursor: .openHand)
     }
 
-    // The icon is only the drag image. Hand other applications the actual
-    // signed bundle's file URL, without offering a bitmap or a web URL.
     static func fileItem(at url: URL) -> NSPasteboardItem {
         let file = NSPasteboardItem()
         file.setString(url.standardizedFileURL.absoluteString, forType: .fileURL)
@@ -154,8 +147,6 @@ final class ApplicationBundleDragView: NSView, NSDraggingSource {
         needsDisplay = true
         let item = NSDraggingItem(pasteboardWriter: Self.fileItem(at: strip.url))
         item.setDraggingFrame(bounds, contents: icon)
-        // A disappearing destination may never call endedAt. In that case
-        // stop suppressing panel placement once the mouse has been released.
         releaseCheck?.cancel()
         releaseCheck = Task { @MainActor [weak self] in
             var released: TimeInterval?
@@ -268,8 +259,6 @@ struct PermissionDragAssistantView: View {
         .appControlFocusAppearance()
     }
 
-    // Opening the next pane is always independent from granting access. A
-    // restart may be needed before the first switch reads back as enabled.
     private var shortcuts: some View {
         let layout = strip.vertical ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: 2))
         return layout {

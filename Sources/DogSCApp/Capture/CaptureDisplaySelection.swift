@@ -34,8 +34,6 @@ final class CaptureDisplaySelector {
             }
         }
         installKeyMonitor()
-        // With one display there is nothing to choose between: frame it at
-        // once so the island already offers the take.
         if panels.count == 1, let only = panels.first?.display {
             DispatchQueue.main.async { [weak self] in self?.select(only, token: token) }
         }
@@ -72,7 +70,6 @@ final class CaptureDisplaySelector {
         guard activeToken == token else { return }
         let screens = NSScreen.screens
         displays = CaptureDisplay.available(screens: screens)
-        // A removed target must never silently become the built-in display.
         if displays.isEmpty || selectedDisplayID.map({ selected in
             !displays.contains(where: { $0.id == selected })
         }) == true {
@@ -84,9 +81,6 @@ final class CaptureDisplaySelector {
     }
 
     private func makePointerScreenKey() {
-        // A selector belongs over the currently visible desktop, including
-        // another app's full-screen Space. Taking key input must not activate
-        // DogSC and move the user back to the editor's Space.
         let pointer = NSEvent.mouseLocation
         (panels.first(where: { $0.frame.contains(pointer) }) ?? panels.first)?
             .makeKeyAndOrderFront(nil)
@@ -238,9 +232,6 @@ private final class DisplaySelectionPresentation: ObservableObject {
     @Published var retiring = false
 }
 
-/// Choosing a display is framing it: a viewfinder closes in from beyond the
-/// screen's edges, and a small island at the foot names the display and starts
-/// the take. Clicking anywhere on a display also chooses it.
 private struct DisplaySelectionOverlay: View {
     @ObservedObject var presentation: DisplaySelectionPresentation
     @State private var arrived = false
@@ -251,7 +242,6 @@ private struct DisplaySelectionOverlay: View {
     let onCancel: () -> Void
 
     var body: some View {
-        // Entry and retirement have one owner each.
         let shown = arrived
         ZStack(alignment: .bottom) {
             Color.black.opacity(shown ? (selected ? 0.08 : 0.26) : 0)
@@ -293,9 +283,6 @@ private struct DisplaySelectionOverlay: View {
             }
             .buttonStyle(RecorderPillButtonStyle(kind: .quiet)).help("按 Esc 取消")
             Button(action: selected ? onStart : onSelect) {
-                // Both labels participate in sizing, including localization.
-                // Selection changes the action in place, never pushes the
-                // outer island wider while the inner pill is releasing.
                 ZStack {
                     Text(appLocalized("选择此显示器"))
                         .opacity(selected ? 0 : 1)

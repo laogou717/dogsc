@@ -3,9 +3,6 @@ import Observation
 import RecorderCore
 import SwiftUI
 
-/// EDT-055: a rubber-band selection drawn on empty timeline space. Only the
-/// box layer observes it, so moving the pointer never re-renders the whole
-/// timeline; clip rectangles are captured once when the drag begins.
 @MainActor
 @Observable
 final class TimelineMarqueeModel {
@@ -47,7 +44,6 @@ final class TimelineMarqueeModel {
         lastHit = nil
     }
 
-    /// Moves the box; returns the new hit sets only when they changed.
     func update(to point: CGPoint) -> (items: Set<EditorSelection>, primary: Set<UUID>)? {
         let box = CGRect(x: min(start.x, point.x), y: min(start.y, point.y),
                          width: max(abs(point.x - start.x), 1), height: max(abs(point.y - start.y), 1))
@@ -87,7 +83,6 @@ private struct TimelineMarqueeLayer: View {
     }
 }
 
-/// Hit area made of a row's clips only, so empty space passes through.
 struct TimelineClipsShape: Shape {
     let ranges: [ClosedRange<CGFloat>]
     var grip: CGRect?
@@ -108,12 +103,10 @@ struct TimelineClipsShape: Shape {
 }
 
 extension EditorTimelineView {
-    /// Clips that can join a group selection (primary segments keep their own set).
     static func isGroupSelectable(_ selection: EditorSelection) -> Bool {
         EditorTimelineSplitTarget(selection: selection) != nil
     }
 
-    /// Everything selected together, primary segments included.
     var groupSelectionCount: Int {
         multiSelection.count + (multiSelection.isEmpty && selectedPrimarySegmentIDs.count <= 1 ? 0 : selectedPrimarySegmentIDs.count)
     }
@@ -125,8 +118,6 @@ extension EditorTimelineView {
         return multiSelection
     }
 
-    // Motion and zoom begin a preview edit on mouse-down. Remember the
-    // pre-press selection so a click can still toggle the hit clip on mouse-up.
     func captureEffectPressSelection() {
         effectGripClickTarget = nil
         let modifiers = timelinePressModifiers
@@ -145,8 +136,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Only the clicked row has a linear order. Never select intervening
-    /// clips from an unrelated track just because their times overlap.
     func toggleInMultiSelection(_ selection: EditorSelection, modifiers: NSEvent.ModifierFlags,
                                 startingWith base: Set<EditorSelection>? = nil) {
         var items = base ?? itemsForExtendingSelection
@@ -174,8 +163,6 @@ extension EditorTimelineView {
         multiSelection = items
         editorStore.selection = selection
     }
-
-    // MARK: Marquee
 
     static func isTimelinePointerDrag(from start: CGPoint, to location: CGPoint) -> Bool {
         hypot(location.x - start.x, location.y - start.y) > 3
@@ -245,8 +232,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Publish the same membership as the clipboard, without its single-focus
-    /// fallback. A single picture clip keeps its normal inspector.
     var inspectorGroup: Set<EditorSelection> {
         if multiSelection.isEmpty && selectedPrimarySegmentIDs.count <= 1 { return [] }
         return multiSelection.union(selectedPrimarySegmentIDs.lazy.map(EditorSelection.primarySegment))
@@ -254,8 +239,6 @@ extension EditorTimelineView {
 
     func cancelTimelineMarquee() {
         guard let origin = marqueeModel.origin else { return }
-        // The focus and inspector were never published during the sweep.
-        // Do not put removed IDs back after an intervening structural edit.
         if origin.revision == editorStore.timelineRevision {
             multiSelection = origin.items
             selectedPrimarySegmentIDs = origin.primary
@@ -293,7 +276,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Every selectable clip's rectangle in timeline document coordinates.
     func marqueeTargets(width: CGFloat, duration: TimeInterval) -> [TimelineMarqueeModel.Target] {
         guard width > 0, duration > 0 else { return [] }
         let scale = width / duration
@@ -348,9 +330,6 @@ extension EditorTimelineView {
         return targets
     }
 
-    // MARK: Group edits
-
-    /// Start timings of the other selected added-material clips.
     func groupOverlayTimings(excluding dragged: EditorSelection) -> [EditorSelection: OverlayTiming] {
         var result: [EditorSelection: OverlayTiming] = [:]
         for clip in overlayTimelineClips {
@@ -373,8 +352,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Deletes everything selected as one undo step. Effects go first, then
-    /// primary segments ripple out one by one (at least one always stays).
     func removeGroupSelection() {
         let items = multiSelection
         let primary = selectedPrimarySegmentIDs
@@ -388,8 +365,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Delete retains a final primary clip. Cut must remove the entire
-    /// copied selection or leave both the timeline and clipboard untouched.
     func removingSelection(items: Set<EditorSelection>, primary: Set<UUID>, keepLast: Bool) throws -> ProjectTimeline {
         try Self.removingSelection(items: items, primary: primary, keepLast: keepLast,
                                    from: editorStore.project, sourceDurations: sourceDurations)

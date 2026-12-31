@@ -2,8 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// Draw the visible idle cuts together. Keep keying by the underlying file
-/// and its time origin, so replacing a source cannot leave its old pictures.
 struct TimelineFilmstripRow: NSViewRepresentable {
     struct Cell: Equatable {
         let index: Int
@@ -58,8 +56,6 @@ struct TimelineFilmstripRow: NSViewRepresentable {
             self.session = session
             self.content = content
             stop()
-            // Coalesce new contents and AppKit's following bounds change.
-            // During a zoom commit the old bounds still belong to the old row.
             renderedSize = .zero
             needsLayout = true
         }
@@ -85,7 +81,6 @@ struct TimelineFilmstripRow: NSViewRepresentable {
             var missing: [Sample] = []
             paint(content, session: session, missing: content.loadFrames ? { missing.append($0) } : nil)
             guard !missing.isEmpty else { return }
-            // Coalesce fast scrolls. Fill the actual viewport before the buffer.
             let order = missing
             loading = Task { @MainActor [weak self, weak session] in
                 do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
@@ -127,8 +122,6 @@ struct TimelineFilmstripRow: NSViewRepresentable {
             var buffer: [Sample] = []
             func picture(_ cell: Cell, leading: Bool = true, trailing: Bool = true) {
                 let box = leading && trailing ? EditorTimelineClipGeometry.face(cell.frame) : cell.frame
-                // Use the unrounded layout height for the sampling pitch.
-                // AppKit can round the row bounds to a different pixel.
                 let height = EditorTimelineClipGeometry.filmHeight(box.height, hasWaveform: content.hasWaveform, scale: drawingScale)
                 let visible = box.maxX > viewport.lowerBound && box.minX < viewport.upperBound
                 let target: ((Sample) -> Void)? = if visible || missing == nil { missing } else { { buffer.append($0) } }

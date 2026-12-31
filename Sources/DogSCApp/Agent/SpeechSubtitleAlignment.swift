@@ -1,8 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// Inward corrections supported by measured quiet audio. An edit boundary
-/// alone never assigns a token to a different clip.
 struct SpeechSubtitleAlignment: Sendable {
     struct Bounds {
         var start: Double
@@ -21,10 +19,7 @@ struct SpeechSubtitleAlignment: Sendable {
     let adjustments: [Adjustment]
     let unresolvedWords: [Int]
     let lowEnergyWords: [Int]
-    /// IDs of the first spoken tokens after a measured pause between words.
     let breakBeforeWords: Set<Int>
-    /// A cut can make two sentences appear to be spoken in a single breath.
-    /// Give the editor a semantic hint without shifting words or timing.
     let editedJoins: [Int: Double]
     private let rawWords: [SystemTranscriber.Word]
     private let acoustics: SpeechAcousticEvidence
@@ -137,9 +132,6 @@ struct SpeechSubtitleAlignment: Sendable {
         editedJoins = joins
     }
 
-    /// A tightened cut after a short clause can leave only a fraction of
-    /// the original pause. Require sustained low energy at the actual join
-    /// relative to speech on *both* sides. A source skip alone is not a pause.
     private static func hasSeparatedVoices(left: SystemTranscriber.Word, right: SystemTranscriber.Word,
                                            cut: Double, activity: SpeechActivity) -> Bool {
         guard right.start - left.end >= 0.15 - 0.000_01 else { return false }
@@ -158,10 +150,6 @@ struct SpeechSubtitleAlignment: Sendable {
         return Double(hi - lo) * step >= 0.08 - 0.000_01
     }
 
-    /// A recognizer run can include the previous syllable's tail on the left of
-    /// a cut. Look for a real dip and a sustained attack on the right. Edits
-    /// with continuous speech, clicks, or a word mostly on the left stay open
-    /// for review. All times refer to the rendered voice, including speed edits.
     private static func onsetAcrossEdit(word: SystemTranscriber.Word, cut: Double,
                                         activity: SpeechActivity) -> Double? {
         let left = cut - word.start, right = word.end - cut
@@ -175,8 +163,6 @@ struct SpeechSubtitleAlignment: Sendable {
         let hi = frame(min(word.end, cut + 0.16))
         guard lo < seam, seam < hi,
               let previous = levels[lo..<seam].max(), let peak = levels[seam..<hi].max() else { return nil }
-        // Shorter than the 40 ms pause detector. Require the dip within one
-        // frame of the seam and do not jump past a quieter initial syllable.
         let quiet = min(-38, min(previous, peak) - 14)
         let window = max(lo, seam - 1)..<min(hi, seam + 2)
         guard let dip = window.min(by: { levels[$0] < levels[$1] }), levels[dip] <= quiet else { return nil }
@@ -190,10 +176,6 @@ struct SpeechSubtitleAlignment: Sendable {
         return max(cut, onset)
     }
 
-    /// A long ASR token can own the whole wait before a word. If the
-    /// mixed track's noise estimate disagrees with the source recording,
-    /// its midpoint may still lie inside a proposed cut. Require a quiet
-    /// prefix and a sustained attack in this token, never a neighbouring one.
     private static func onsetAfterSourcePause(start: Double, end: Double,
                                               acoustics: SpeechAcousticEvidence) -> Double? {
         guard end - start >= 0.60 else { return nil }
@@ -210,9 +192,6 @@ struct SpeechSubtitleAlignment: Sendable {
         return gap.end
     }
 
-    /// Resolve a late attack before assigning a token to one side of
-    /// a cut. The previous syllable may be the only audible part on the
-    /// left, with the new attack within one measurement bin of the end.
     private static func lateOnset(_ word: SystemTranscriber.Word, acoustics: SpeechAcousticEvidence) -> Double? {
         let activity = acoustics.activity, step = activity.frameDuration
         guard word.end - word.start >= 0.30 else { return nil }
@@ -232,8 +211,6 @@ struct SpeechSubtitleAlignment: Sendable {
 
     private static func hasPause(from start: Double, to end: Double, acrossEdit: Bool,
                                  acoustics: SpeechAcousticEvidence) -> Bool {
-        // A quiet join between separately recorded phrases is stronger
-        // evidence than a breath inside a continuous sentence.
         let minimum = acrossEdit ? 0.22 : 0.40
         guard end - start >= minimum - 0.000_01 else { return false }
         return acoustics.groups(from: start, to: end).contains {
@@ -246,8 +223,6 @@ struct SpeechSubtitleAlignment: Sendable {
         return (first...range.upperBound).dropFirst().filter(breakBeforeWords.contains)
     }
 
-    /// Work inside this caption's actual token span. Removing leading silence
-    /// can cross silent ASR tokens, but never borrows a later caption's words.
     func bounds(from: Int, to: Int) -> Bounds {
         let ids = (from...to).filter { SpeechEditAnalysis.isSpoken(rawWords[$0].text) }
         let first = ids.first ?? from, last = ids.last ?? to
@@ -260,19 +235,12 @@ struct SpeechSubtitleAlignment: Sendable {
         var result = Bounds(start: start, end: end, basis: [])
         let groups = acoustics.groups(from: start, to: end)
         let tolerance = acoustics.activity.frameDuration * 1.1
-        // A first ASR token often owns the whole pause before its syllable.
-        // Keep the full measured pause, including isolated 10 ms noise bins,
-        // instead of abandoning any correction longer than 120 ms.
         if let leading = groups.first(where: {
             $0.start <= start + tolerance && $0.end > start + 0.03 && $0.end < end - 0.03
         }) {
             result.start = max(start, leading.end)
             result.basis.append("measured_leading_pause")
         }
-        // Some Chinese character ranges also include the preceding syllable's
-        // tail. A substantial quiet gap inside a single-character token
-        // separates that tail from the current syllable. Multiword runs do
-        // not use this rule: their internal pause may be real wording.
         let letters = first.text.filter { $0.isLetter || $0.isNumber }
         let singleSyllable = letters.count == 1 && letters.first?.isASCII == false
         if singleSyllable, first.end - first.start >= 0.3,
@@ -283,9 +251,6 @@ struct SpeechSubtitleAlignment: Sendable {
             result.start = gap.end
             result.basis.append("onset_after_preceding_tail")
         }
-        // A long token can cover a rest, a faint hesitation, another
-        // pause and then the actual syllable. Require both pauses and a
-        // distinct attack inside this same token before skipping the sound.
         if singleSyllable, result.start - first.start >= 0.40,
            let gap = groups.last(where: {
                $0.start > result.start && $0.start - result.start <= 0.18 &&
@@ -340,7 +305,6 @@ struct SpeechSubtitleAlignment: Sendable {
 }
 
 extension SpeechEditAnalysis {
-    /// Pages share the same transcript and retain global word indices.
     func captionPage(fromWord raw: Any?, frameRate: Int) throws -> [String: Any] {
         let count = transcript.words.count
         var page = 0..<count

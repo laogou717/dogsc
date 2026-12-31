@@ -2,8 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// Presentation shared by the live zoom and the resting timeline. All geometry
-/// is in the view's local points. A single row owns pointer and keyboard input.
 @MainActor
 class TimelineDrawingView: NSView {
     private(set) var panel: Ink!
@@ -65,8 +63,6 @@ class TimelineDrawingView: NSView {
         labels = resolved.text
     }
 
-    /// Artwork stays in viewport coordinates. Only displaced neighbours get a
-    /// shared parent so every part of the clip travels together on the GPU.
     func groupLayers(in parent: CALayer?) {
         let root = parent ?? layer
         cells.root = root
@@ -139,15 +135,12 @@ class TimelineDrawingView: NSView {
         box.frame = frame
         box.backgroundColor = color
         if tag {
-            // Tag layers can be shared between source swatches and label backgrounds.
             box.borderWidth = stroke == nil ? 0 : 1
             box.borderColor = stroke
         }
         box.cornerRadius = min(radius, frame.width * 0.5, frame.height * 0.5)
     }
 
-    /// Match the seated SwiftUI controls without resizing or tinting any
-    /// film tiles. Every piece uses pooled layers during live zoom.
     func outline(_ frame: CGRect, radius: CGFloat, film: Bool = false, primary: Bool = false,
                  handles: Bool = true) {
         let face = EditorTimelineClipGeometry.face(frame)
@@ -217,9 +210,6 @@ class TimelineDrawingView: NSView {
         layer.lineWidth = TimelineGlyph.stroke(for: size)
     }
 
-    // At fit-to-window scale hundreds of captions can be narrower than
-    // one character. Keep every cut, but draw their bodies together. During
-    // a reorder each independently moving group still owns its own paths.
     final class CompactCues {
         var plates = [EditorTimelineHue: CGMutablePath]()
         let marks = CGMutablePath()
@@ -287,9 +277,6 @@ class TimelineDrawingView: NSView {
         }
     }
 
-    // Retain only local silhouettes, never project-sized images. A zoom
-    // moves the same columns to fractional x positions many times before a
-    // new column appears. Keep cache keys independent of the viewport.
     private var contours = [TimelineAudioClipWaveform.Contour: CGPath]()
 
     private func sound(for clip: TimelineOverlayClip, input: EditorMediaInput, frame: CGRect,
@@ -302,8 +289,6 @@ class TimelineDrawingView: NSView {
         let area = TimelineSoundBand.waveRect(in: CGRect(x: leading, y: frame.minY, width: width, height: frame.height))
         guard let slice = peaks.contour(in: area.size, data: data) else { return }
         let color = selected ? panel.inverse : panel.sound
-        // A long, detailed clip seldom repeats in a single viewport. Skip
-        // the cache to keep it under 96 × 256 peak pairs per drawing view.
         guard slice.key.count <= 256 else {
             fill(TimelineAudioClipWaveform.path(for: slice.key, width: slice.width, data: data, origin: area.origin), color)
             return
@@ -322,8 +307,6 @@ class TimelineDrawingView: NSView {
         }
     }
 
-    /// Sample the same grid as the individual filmstrip. This path is
-    /// synchronous during a pinch, so only use frames already in memory.
     private func drawOverlayFilm(_ clip: TimelineOverlayClip, input: EditorMediaInput, frame: CGRect,
                                  leading: CGFloat, width: CGFloat) {
         guard frame.width > 0, frame.height > 0 else { return }
@@ -461,8 +444,6 @@ class TimelineDrawingView: NSView {
 
 }
 
-/// Each pool is local to one drawing view. Layers are reused at their
-/// natural resolution and never stretch an old snapshot of the timeline.
 @MainActor
 final class ScalePool<L: CALayer> {
     let depth: CGFloat
@@ -494,7 +475,6 @@ final class ScalePool<L: CALayer> {
         if count < lastCount {
             for i in count..<lastCount {
                 values[i].isHidden = true
-                // A previously dense row should not pin inactive thumbnails.
                 if values[i].contents != nil { values[i].contents = nil }
             }
         }

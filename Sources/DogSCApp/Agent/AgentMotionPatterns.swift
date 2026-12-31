@@ -1,7 +1,5 @@
 import Foundation
 
-/// Source-level hints for comparing different files. Never execute an HTML
-/// document, render a frame, or reject artwork because of a possible match.
 actor AgentMotionPatterns {
     struct Placement: Sendable {
         let path: String
@@ -22,9 +20,6 @@ actor AgentMotionPatterns {
         }
     }
 
-    /// Close neighbours are review points, not evidence of a bad cut. Include
-    /// the same asset twice if it really is placed back-to-back. Ignore a
-    /// background layer that spans both sides of the cut.
     static func joins(_ clips: [Placement], involving path: String? = nil) -> [[String: Double]] {
         let ordered = clips.filter { $0.duration > 0 }.sorted { $0.start < $1.start }
         var active: [Placement] = []
@@ -33,9 +28,6 @@ actor AgentMotionPatterns {
             active.removeAll { $0.start + $0.duration < next.start - 0.5 }
             for previous in active where previous.start < next.start {
                 let end = previous.start + previous.duration
-                // A travelling camera can carry a handoff for a second or
-                // more. Allow longer overlaps on long scenes, while keeping
-                // simultaneous sustained layers out of the list.
                 let handoff = min(2, max(0.5, min(previous.duration, next.duration) * 0.25))
                 guard end < next.start + next.duration, end <= next.start + handoff,
                       path == nil || previous.path == path || next.path == path else { continue }
@@ -99,7 +91,6 @@ actor AgentMotionPatterns {
             if let layout = frame.layout(at: clip) { layouts[layout, default: []].append(i) }
             if let entrance = sample.entrance { entrances[entrance, default: []].append(i) }
         }
-        // Coalesce matching evidence by occurrence, not by filename or title.
         var groups: [[Int]: Match] = [:]
         for (layout, indices) in layouts where indices.count > 1 {
             groups[indices] = Match(starts: indices.map { clips[$0].start }.sorted(), layout: layout)
@@ -130,8 +121,6 @@ actor AgentMotionPatterns {
         return sample
     }
 
-    /// Inspect only the outer wrappers, taking position and size from nested
-    /// elements when necessary. A shared theme or an invisible stage is not a card.
     private static func frame(in html: String, canvas: CGSize) -> Frame? {
         let header = String(html.prefix(65_536)).lowercased()
         guard let body = header.range(of: #"<body\b[^>]*>"#, options: .regularExpression) else { return nil }
@@ -191,15 +180,10 @@ actor AgentMotionPatterns {
         return nil
     }
 
-    /// Compare the first authored actions, excluding the shared motion library,
-    /// setup code, art/text, time constants and the viewport scaling boilerplate.
     private static func entrance(in html: String) -> String? {
         guard let seek = html.range(of: #"\bseek\s*(?::\s*function\s*)?\([^)]{0,60}\)\s*\{"#,
                                     options: .regularExpression) else { return nil }
         var start = seek.upperBound
-        // A chapter can forward its local clock to an entirely different
-        // renderer. "render(offset + t)" and a subsequent seek(0) provide
-        // no evidence about what actually enters the frame.
         let opening = html[start...].prefix(180)
         if let call = opening.prefixMatch(of: /\s*(?:return\s+)?([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\([^;{}]{0,100}\)\s*;?\s*\}/) {
             let name = NSRegularExpression.escapedPattern(for: String(call.1))

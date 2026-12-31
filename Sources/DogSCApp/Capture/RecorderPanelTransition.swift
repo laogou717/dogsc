@@ -1,8 +1,6 @@
 import AppKit
 import QuartzCore
 
-/// One owner for recorder-window opacity. A cancelled fade may finish late,
-/// but only the latest visibility request can order the window out.
 @MainActor
 final class RecorderPanelTransition {
     private var revision: UInt64 = 0
@@ -12,13 +10,9 @@ final class RecorderPanelTransition {
         guard !wantsVisible || !window.isVisible else { return }
         revision &+= 1
         wantsVisible = true
-        // The window now fits the controls, including while resizing. The
-        // first click must work even when no global mouse move preceded it.
         window.ignoresMouseEvents = false
         if !window.isVisible { window.alphaValue = animated ? 0 : 1 }
         window.orderFrontRegardless()
-        // Showing the same setup view again need not cause a SwiftUI update,
-        // a move or an occlusion notification. Restore its child explicitly.
         window.editorShortcut?.schedule()
         animate(window, to: 1, animated: animated)
     }
@@ -50,7 +44,6 @@ final class RecorderPanelTransition {
         completion: (@MainActor @Sendable () -> Void)? = nil
     ) {
         NSAnimationContext.runAnimationGroup { context in
-            // Reduced motion keeps a brief fade, with no window movement.
             context.duration = animated
                 ? (NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.10 : 0.18)
                 : 0

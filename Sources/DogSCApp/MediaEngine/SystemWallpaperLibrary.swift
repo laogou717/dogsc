@@ -70,8 +70,6 @@ enum SystemWallpaperLibrary {
         videoExtensions.contains(url.pathExtension.lowercased())
     }
 
-    /// A .madesktop file is a download descriptor. Its thumbnailPath is a
-    /// Settings poster, never a substitute for the local image in a movie.
     static func resolvedMediaURL(
         forDesktopImageURL url: URL,
         locations: SystemWallpaperLocations = .init(),
@@ -97,7 +95,6 @@ enum SystemWallpaperLibrary {
     private static func downloadedPicture(
         id: String, locations: SystemWallpaperLocations, files: [SystemWallpaperFiles.File]?
     ) -> URL? {
-        // The synchronous new-recording path only needs the download stores.
         var downloads = SystemWallpaperFiles()
         if files == nil { downloads.collect(locations.downloads, from: .downloads) }
         return (files ?? downloads.files).first {
@@ -124,8 +121,6 @@ enum SystemWallpaperLibrary {
         workspaceURL: URL?, locations: SystemWallpaperLocations, files: [SystemWallpaperFiles.File]? = nil
     ) -> CurrentDesktopResolution? {
         let storedSelection = storedDesktopSelection(at: locations.index)
-        // An explicit file on the requested display is more specific than
-        // the global Store default. Ignore the OS placeholder for providers.
         let placeholder = workspaceURL?.lastPathComponent == "DefaultDesktop.heic"
             && workspaceURL?.deletingLastPathComponent().lastPathComponent == "CoreServices"
         if let url = workspaceURL, !placeholder || storedSelection == nil,
@@ -156,8 +151,6 @@ enum SystemWallpaperLibrary {
         return nil
     }
 
-    /// Only the public screen query needs AppKit's main thread. Directory
-    /// traversal, plist reads and metadata inspection stay on the worker.
     fileprivate static func scan(
         locations: SystemWallpaperLocations, workspaceURL: URL?, previous: [SystemWallpaperAsset]
     ) async -> SystemWallpaperScanResult {
@@ -183,8 +176,6 @@ enum SystemWallpaperLibrary {
         return names
     }
 
-    /// Probe tracks, not frames. Reuse known-good metadata on refresh, and
-    /// bound concurrency even for a fully downloaded Aerial collection.
     private static func validFiles(
         _ source: [SystemWallpaperFiles.File], previous: [SystemWallpaperAsset]
     ) async -> [SystemWallpaperFiles.File] {
@@ -545,8 +536,6 @@ final class SystemWallpaperCatalog: ObservableObject {
         self.currentDesktopURL = currentDesktopURL
     }
 
-    /// O(1) wallpaper lookup by path without scanning the catalog or issuing
-    /// per-asset `realpath` syscalls during inspector slider redraws.
     func asset(forPath path: String) -> SystemWallpaperAsset? {
         if let direct = assetsByCanonicalPath[path] {
             return direct
@@ -584,8 +573,6 @@ final class SystemWallpaperCatalog: ObservableObject {
     }
 
     func refresh() async {
-        // The catalog owns the work. A tab transition can cancel the first
-        // subscriber while the replacement is already awaiting this scan.
         if let inFlight {
             await inFlight.value
             return
@@ -636,8 +623,6 @@ final class SystemWallpaperCatalog: ObservableObject {
     ) -> [SystemWallpaperGroup] {
         Dictionary(grouping: source) { $0.familyName.localizedLowercase }
             .map { key, assets in
-                // Physical aliases were removed during discovery. A translated
-                // display name is not an identity: two Aerials can share it.
                 let variants = Dictionary(grouping: assets, by: \.variantName)
                 var nextNumber: [String: Int] = [:]
                 let distinct = assets.map { asset in
@@ -705,9 +690,6 @@ private actor SystemWallpaperThumbnailDecodeGate {
 
 @MainActor
 enum SystemWallpaperThumbnailLoader {
-    /// System HEIC files and Aerial videos can be 4K/6K. The picker only draws
-    /// a roughly 92×54 point card, so keep one shared, bounded thumbnail cache
-    /// and never decode a full still merely to populate the grid.
     private static let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 42
@@ -716,10 +698,6 @@ enum SystemWallpaperThumbnailLoader {
     }()
 
     private static let gridAspectRatio: CGFloat = 92.0 / 54.0
-    /// A wallpaper page can expose many local 4K movies at once. Allowing every
-    /// visible tile to launch an AVAssetImageGenerator concurrently can starve
-    /// the selected movie's first hardware decode. Two background generators
-    /// keep scrolling responsive without competing with live playback.
     private static let videoDecodeGate = SystemWallpaperThumbnailDecodeGate(
         limit: 2
     )
@@ -733,14 +711,10 @@ enum SystemWallpaperThumbnailLoader {
         cache.object(forKey: cacheKey(for: url))
     }
 
-    /// `SystemWallpaperAsset.url` is already standardized and symlink-resolved
-    /// during the background scan, so tile lookup avoids `realpath` syscalls.
     static func cachedImage(for asset: SystemWallpaperAsset) -> NSImage? {
         cache.object(forKey: asset.thumbnailKey as NSString)
     }
 
-    // The quick strip and the grid can request the same still before the
-    // first decode has populated the cache. Share only that small thumbnail.
     private static var pendingStills: [String: Task<NSImage?, Never>] = [:]
 
     static func image(for asset: SystemWallpaperAsset) async -> NSImage? {
@@ -759,9 +733,6 @@ enum SystemWallpaperThumbnailLoader {
         return await task.value
     }
 
-    /// The selected tile and canvas preview share one path-keyed cache. A
-    /// visible tile can therefore become an immediate poster for a 6K HEIC or
-    /// 4K screensaver instead of making the canvas repeat the same decode.
     static func image(at url: URL, isVideo: Bool, precomputedKey: NSString? = nil) async -> NSImage? {
         let key = precomputedKey ?? cacheKey(for: url)
         if let cached = cache.object(forKey: key) {

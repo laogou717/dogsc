@@ -2,8 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// A complete color editor in one popover. The owning input groups this
-/// session into one undo command, including both dragging and hex entry.
 struct EditorColorPalette: View {
     let title: String
     let value: HexColor
@@ -44,8 +42,6 @@ struct EditorColorPalette: View {
                         .accessibilityHidden(true)
                     TextField("#RRGGBB", text: $hexText)
                         .textFieldStyle(.plain)
-                        // Use the system text selection so selected hex values
-                        // remain readable in both appearances.
                         .tint(nil)
                         .font(.appUI(size: 12.5, weight: .medium).monospacedDigit())
                         .accessibilityLabel(String(format: appLocalized("%@十六进制值"), appLocalized(title)))
@@ -130,8 +126,6 @@ struct EditorColorPalette: View {
         }
     }
 
-    /// The system sampler magnifies the screen; a click anywhere — the
-    /// preview included — becomes the colour.
     private func sampleScreen() {
         NSColorSampler().show { picked in
             guard let srgb = picked?.usingColorSpace(.sRGB) else { return }
@@ -234,8 +228,6 @@ struct EditorColorPalette: View {
 
     private func rebase(_ color: HexColor) {
         let hsb = Self.components(of: color)
-        // Black and gray have no meaningful hue. Retain the user's hue so
-        // increasing brightness/saturation does not unexpectedly jump to red.
         if hsb.saturation > 0.0001 { hue = hsb.hue }
         saturation = hsb.saturation
         brightness = hsb.brightness
@@ -252,7 +244,6 @@ struct EditorColorPalette: View {
     }
 }
 
-/// Colours settled on recently, newest first, shared by every picker.
 @MainActor
 enum EditorColorHistory {
     private static let key = "editor.recentColors"

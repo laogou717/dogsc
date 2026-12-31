@@ -1,7 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// The HTML preview and the saved override use the same precision.
 enum MotionElementParameter: Equatable, Sendable {
     case scale, rotation, opacity, radius, strokeWidth
 
@@ -67,8 +66,6 @@ enum MotionElementParameter: Equatable, Sendable {
     }
 }
 
-/// Move only the paused WebKit preview during a drag. Rebuilding the element
-/// tree or publishing a document on every mouse event interrupts the gesture.
 struct MotionElementSlider: View {
     let editorStore: EditorStore
     let target: MotionElementTarget

@@ -42,13 +42,6 @@ enum CoreAudioSystemAudioTapError: LocalizedError {
     }
 }
 
-/// System-audio capture backed by Apple's Core Audio process-tap API.
-///
-/// REC-001/REC-002/REC-004/NAT-001: a second display-level SCStream cut the
-/// measured foreground cadence from 60.00 to 28.80 fps even when its auxiliary
-/// surface was only 2x2 at 1 fps. A process tap reads the HAL audio mix without
-/// creating another WindowServer compositor, while retaining host-clock PTS for
-/// the native-video passthrough mux.
 @available(macOS 14.2, *)
 final class CoreAudioSystemAudioTap: @unchecked Sendable {
     private let ioQueue = DispatchQueue(
@@ -71,7 +64,6 @@ final class CoreAudioSystemAudioTap: @unchecked Sendable {
         let description: CATapDescription
         switch scope {
         case .all:
-            // The complete output mix includes playback from DogSC's editor.
             description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
         case .selectedApplication:
             guard let selectedApplicationBundleIdentifier else {

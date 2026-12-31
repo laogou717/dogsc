@@ -1,7 +1,5 @@
 import Foundation
 
-/// Persistable evidence for one real-time audio writer. Audio callbacks are
-/// packet based, so counts describe sample buffers rather than PCM frames.
 public struct AudioCaptureDiagnostics: Codable, Equatable, Sendable {
     public let receivedSampleBuffers: Int
     public let appendedSampleBuffers: Int

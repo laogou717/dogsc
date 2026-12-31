@@ -1,8 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// The choice and the audition remain available before opting in. Only the
-/// enabled rows need a fader, aligned to the inspector's normal columns.
 struct EditorInteractionSoundControls: View {
     let editorStore: EditorStore
     let playbackController: EditorPlaybackController

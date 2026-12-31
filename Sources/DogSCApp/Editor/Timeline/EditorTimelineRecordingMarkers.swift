@@ -30,8 +30,6 @@ struct EditorRecordingMarker: Identifiable {
         outputEnd = max(outputTime, min(outputTime + (marker.duration ?? 0), limit))
     }
 
-    /// The ruler and both AI clients use the same occurrences, in output order.
-    /// A reused recording can present one mark on more than one segment.
     static func mapped(_ markers: [RecordingMarker], in map: TimelineMap) -> [Self] {
         var items = [Self]()
         for marker in markers {
@@ -44,8 +42,6 @@ struct EditorRecordingMarker: Identifiable {
         return items
     }
 
-    /// A live drag is purely visual until mouse-up. Preserve the button
-    /// identity across cuts, even when the destination clock changes.
     init(previewing item: Self, range: ClosedRange<TimeInterval>) {
         marker = item.marker
         segmentID = item.segmentID
@@ -54,8 +50,6 @@ struct EditorRecordingMarker: Identifiable {
     }
 
     var label: String { marker.name ?? String(format: appLocalized("标记 %d"), marker.number) }
-    // Names remain available to the marker list, accessibility and AI even
-    // when a point is closed. Only an actual interval can carry ruler text.
     var rangeLabel: String? { outputEnd > outputTime ? label : nil }
 
     var timestamp: String {
@@ -68,8 +62,6 @@ struct EditorRecordingMarker: Identifiable {
     }
 }
 
-/// The ruler addresses both recordings and inserted main-track media.
-/// Resolve only the start. The range length stays on the output clock.
 struct RecordingMarkerTarget {
     private let segment: ResolvedRecordingSegment
     var segmentID: UUID { segment.id }
@@ -111,6 +103,7 @@ struct RecordingMarkerTarget {
     }
 }
 
+#if !DOGSC_HEADLESS_ONLY
 extension EditorTimelineView {
     var recordingMarkers: [EditorRecordingMarker] {
         guard let timelineMap else { return [] }
@@ -129,7 +122,6 @@ extension EditorTimelineView {
 
     var recordingMarkerMenu: some View {
         EditorViewScope {
-            // Keep time reads out of the timeline's view hierarchy during playback.
             let _ = restingClock.time
             let target = markerTarget(at: playbackTime)
             EditorMarkerListControl(markerKey: editorStore.shortcuts[.marker], markers: recordingMarkers,
@@ -142,7 +134,6 @@ extension EditorTimelineView {
 
     func rulerInput(width: CGFloat, duration: TimeInterval,
                     visibleRange: ClosedRange<TimeInterval>) -> some View {
-        // A long range may span the entire viewport without a visible end.
         let show = gestureOwnership.primaryEdgeID == nil && primaryReorderDraft == nil
         let visible = show ? timelineMap.map {
             derivedPresentationCache.visibleMarkers(editorStore.project.recordingMarkers, map: $0,
@@ -160,13 +151,10 @@ extension EditorTimelineView {
                                marker: marker)
         }
         .onChange(of: selectedRecordingMarker?.id) { _, current in
-            // Undo, trimming and agent edits may retire the selected occurrence.
             if current == nil { editorStore.timelineMarkerSelection = nil }
         }
     }
 
-    /// Resolve against the whole edited timeline, not the playhead or the
-    /// visible bucket. An edit can remove this occurrence but retain its source.
     var selectedRecordingMarker: EditorRecordingMarker? {
         guard let id = editorStore.timelineMarkerSelection else { return nil }
         return recordingMarkers.first { $0.id == id }
@@ -197,8 +185,6 @@ extension EditorTimelineView {
         if rulerPress != nil { cancelActiveTimelineGesture() }
         do {
             try editorStore.commitInteraction()
-            // The ruler can repeat a source marker or omit it after a trim.
-            // Clear the project's originals in a single undoable change.
             var project = editorStore.project
             project.recordingMarkers.removeAll()
             try editorStore.replaceProject(with: project, actionName: appLocalized("清除所有标记"))
@@ -218,9 +204,6 @@ extension EditorTimelineView {
     }
 }
 
-/// A point is a single bookmark. Its two halves separate at their tips,
-/// leaving the exact output interval (not the hit slop) for the caption.
-/// Shared with the temporary scale and reorder projection.
 struct TimelineMarkerStrip {
     static let height: CGFloat = 18
     static let hitRadius: CGFloat = 9
@@ -240,13 +223,10 @@ struct TimelineMarkerStrip {
         CGRect(x: start, y: Self.bandInset, width: end - start, height: Self.height - 2 * Self.bandInset)
     }
 
-    // Leave a grab zone in the middle even when zoomed far out.
     static func edgeHitWidth(span: CGFloat) -> CGFloat { min(6, max(0, span) / 3) }
 
     var caps: CGPath {
         let path = CGMutablePath()
-        // One continuous outline for a point. Stroking the two closed
-        // halves together would draw a seam through its empty center.
         if !isRange {
             let x = start, top = band.minY + 1, bottom = band.maxY - 1, r = Self.half
             path.move(to: CGPoint(x: x, y: bottom))
@@ -277,21 +257,17 @@ struct TimelineMarkerStrip {
         return filled ? path : path.copy(strokingWithWidth: 1.2, lineCap: .round, lineJoin: .round, miterLimit: 2)
     }
 
-    // Clip to the visible interior and stop before the next handle. When
-    // space runs out, never borrow the empty ruler on either side.
     func captionSpace(visible: ClosedRange<CGFloat>) -> CGRect? {
         let left = max(start, visible.lowerBound) + 3
         let right = min(end - 3, visible.upperBound - 3, rightLimit - 10)
-        // At 11 pt this fits a character and a truncation mark, including
-        // field padding, even on a two-second range at 15 points/second.
         guard right - left >= 24 else { return nil }
         return CGRect(x: left, y: band.minY, width: right - left, height: band.height)
     }
 
     func textRect(width: CGFloat, visible: ClosedRange<CGFloat>) -> CGRect {
         guard width > 0, let space = captionSpace(visible: visible) else { return .zero }
-        // Match the borderless field editor's 2 pt side padding.
         let size = min(width, space.width - 4)
         return CGRect(x: space.midX - size / 2, y: space.minY, width: ceil(size) + 1, height: space.height)
     }
 }
+#endif

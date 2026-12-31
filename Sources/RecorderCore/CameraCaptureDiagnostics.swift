@@ -1,8 +1,5 @@
 import Foundation
 
-/// Persistable evidence for one camera recording. It lives in RecorderCore so
-/// the standalone project-store verifier and the signed App share the exact
-/// same recovery-manifest schema.
 public struct CameraCaptureDiagnostics: Codable, Equatable, Sendable {
     public let receivedFrames: Int
     public let appendedFrames: Int
@@ -12,10 +9,6 @@ public struct CameraCaptureDiagnostics: Codable, Equatable, Sendable {
     public let systemUnknownDrops: Int
     public let encoderBackpressureDrops: Int
     public let nonMonotonicTimestampDrops: Int
-    /// Samples rejected before preview/encoding because Core Media had not
-    /// made their data ready or the CVPixelBuffer layout was structurally
-    /// incomplete. Keeping this separate from device/system drops identifies
-    /// reconnect and format-renegotiation failures after a recording ends.
     public let invalidSampleDrops: Int
     public let normalizedFrames: Int
     public let formatChanges: Int
@@ -31,10 +24,7 @@ public struct CameraCaptureDiagnostics: Codable, Equatable, Sendable {
     public let finalBytesPerRow: [Int]?
     public let elapsed: TimeInterval
     public let maximumFrameInterval: TimeInterval
-    /// AVCaptureSession stopped delivering because the device was interrupted
-    /// (for example another client took the camera).
     public let sessionInterruptionCount: Int
-    /// Runtime failures reported by AVCaptureSession's notification channel.
     public let sessionRuntimeErrorCount: Int
 
     public init(
@@ -112,9 +102,6 @@ public struct CameraCaptureDiagnostics: Codable, Equatable, Sendable {
         case sessionInterruptionCount, sessionRuntimeErrorCount
     }
 
-    /// Recovery manifests written before the integrity gate do not contain the
-    /// new layout fields. Decode those projects with neutral defaults instead
-    /// of turning diagnostics evolution into a project compatibility break.
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         receivedFrames = try values.decode(Int.self, forKey: .receivedFrames)

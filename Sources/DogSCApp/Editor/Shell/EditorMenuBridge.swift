@@ -1,13 +1,6 @@
 import AppKit
 import Combine
 
-/// Owns the editor-facing File/Edit main-menu entries.
-///
-/// The app ships without a WindowGroup scene, so no standard Edit menu ever
-/// existed and undo/redo was reachable only through the toolbar buttons.
-/// Menu items here validate on demand against the live UndoManager (and an
-/// editable text field's own undo manager first), mirroring how the Delete
-/// key monitor already respects text editing.
 @MainActor
 final class EditorMenuBridge: NSObject, NSMenuItemValidation {
     static let shared = EditorMenuBridge()
@@ -34,31 +27,20 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
         "cn.laogou.dogsc.file-menu.export-project-media"
     )
 
-    /// The current editor generation's undo manager, attached by EditorView
-    /// for exactly as long as that editor is alive.
     private weak var editorUndoManager: UndoManager?
     private weak var editorStore: EditorStore?
     private(set) var isEditorActive = false
 
-    /// EditorView subscribes and presents its export sheet; the menu must not
-    /// reach into SwiftUI state directly.
     let importRecordingRequest = PassthroughSubject<Void, Never>()
     let exportRequest = PassthroughSubject<Void, Never>()
-    /// The project toolbar only contains project-scoped actions. The system
-    /// Display menu routes this reference panel into the live editor sheet.
     let shortcutCheatsheetRequest = PassthroughSubject<Void, Never>()
-    /// Fold the side panels for more canvas; ⌥⌘I imports a recording project.
     let toggleLibraryRequest = PassthroughSubject<Void, Never>()
     let toggleInspectorRequest = PassthroughSubject<Void, Never>()
-    /// Opens the library on the remembered page (e.g. from a subtitle).
     let revealLibraryRequest = PassthroughSubject<Void, Never>()
-    /// ⌘K: the one-line AI prompt over the canvas.
     let showAssistantRequest = PassthroughSubject<Void, Never>()
     let recentProjectsRequest = PassthroughSubject<Void, Never>()
     let toggleRecorderRequest = PassthroughSubject<Void, Never>()
     let quickPromptRequest = PassthroughSubject<Void, Never>()
-    /// A live editor can ask for time to detach a SwiftUI sheet. Termination
-    /// must also work when there is no editor subscribed to this signal.
     @MainActor final class QuitPreparation {
         var isDismissingPanel = false
     }
@@ -71,16 +53,10 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
         pendingQuit = preparation
         if isEditorActive { prepareForQuit.send(preparation) }
 
-        // terminate(_:) runs a nested AppKit loop for .terminateLater. Inside
-        // a Dispatch main-queue block that loop cannot service the MainActor
-        // task that saves the project and replies. Enter from a run-loop timer
-        // instead, including after dismissing a sheet.
         Timer.scheduledTimer(withTimeInterval: preparation.isDismissingPanel ? 0.2 : 0, repeats: false) { [self] _ in
             MainActor.assumeIsolated {
                 guard pendingQuit === preparation else { return }
                 terminate()
-                // A synchronous refusal returns here. An asynchronous refusal
-                // may already have admitted a new request in the nested loop.
                 if pendingQuit === preparation { pendingQuit = nil }
             }
         }
@@ -88,8 +64,6 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
 
     func replyToQuit(_ application: NSApplication, allowing termination: Bool) {
         application.reply(toApplicationShouldTerminate: termination)
-        // The next shortcut can arrive before terminate(_:) returns. Its
-        // timer runs in default mode, after AppKit leaves the nested loop.
         if !termination { pendingQuit = nil }
     }
 
@@ -123,8 +97,6 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
 
     func installMainMenuItems() {
         guard let mainMenu = NSApplication.shared.mainMenu, mainMenu.numberOfItems > 0 else { return }
-        // A scene rebuild can reuse the File root for Help. Remove it before
-        // looking for our identifier so the command is restored in this pass.
         removeUnavailableHelpMenu(from: mainMenu)
         if !mainMenu.items.contains(where: { $0.identifier == fileMenuIdentifier }) {
             let fileMenu = NSMenu(title: appLocalized("文件"))
@@ -220,11 +192,6 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
         AppPreferences.openFolderInFinder(AppPreferences.exportDirectoryURL)
     }
 
-    /// The floating recorder has no editable text, resizable document window,
-    /// or full-screen surface. Leaving Edit/View/Window visible there exposes
-    /// almost entirely disabled system commands. Keep those menus for the
-    /// editor, where they describe real actions, and leave the recorder with
-    /// only application-level and file-opening commands.
     func setEditorMenuItemsVisible(_ isVisible: Bool) {
         guard let mainMenu = NSApplication.shared.mainMenu else { return }
 
@@ -268,16 +235,11 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
 
     }
 
-    /// The app does not ship an Apple Help Book. Leaving SwiftUI's generated
-    /// `showHelp:` item in place therefore ends in a system "help not found"
-    /// alert. Do not expose a dead menu until the product has real in-app help.
     private func removeUnavailableHelpMenu(from mainMenu: NSMenu) {
         let showHelpSelector = #selector(NSApplication.showHelp(_:))
         let generatedHelpMenu = NSApplication.shared.helpMenu
         let generatedHelpRoots = mainMenu.items.dropFirst().filter { root in
             guard let submenu = root.submenu else { return false }
-            // AppKit may fill Help's commands only after its first opening.
-            // Identify the role and both supported titles before that happens.
             return submenu === generatedHelpMenu
                 || submenu.items.contains(where: { $0.action == showHelpSelector })
                 || ["帮助", "Help"].contains(submenu.title)
@@ -289,9 +251,6 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
         }
     }
 
-    /// SwiftUI already provides the native Edit menu (cut/copy/paste/select
-    /// all). Reuse its undo/redo rows instead of inserting a second top-level
-    /// "编辑" menu beside it.
     private func installEditItems(in mainMenu: NSMenu) {
         let undoSelector = Selector(("undo:"))
         let redoSelector = Selector(("redo:"))
@@ -361,8 +320,6 @@ final class EditorMenuBridge: NSObject, NSMenuItemValidation {
         )
     }
 
-    /// Identify native menu roles by public actions, never by user/project
-    /// titles. Actions, validation, targets and shortcuts remain unchanged.
     private func localizeStandardMenuItems(in mainMenu: NSMenu) {
         let actionKeys: [String: String] = [
             "cut:": "剪切", "copy:": "拷贝", "paste:": "粘贴", "selectAll:": "全选",

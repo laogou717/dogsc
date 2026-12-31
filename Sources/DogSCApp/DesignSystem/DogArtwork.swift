@@ -1,7 +1,5 @@
 import AppKit
 
-// A single silhouette at all scales. Draw in a 1000-unit, top-left coordinate
-// space. The head is cut out of the counter of the D (even-odd winding).
 enum DogArtwork {
     static let eye = CGPoint(x: 550, y: 463)
 
@@ -91,8 +89,6 @@ enum DogArtwork {
     }
 }
 
-
-
 extension DogArtwork {
     static func paint(_ g: CGContext, theme: DogLight, detail: Bool = true,
                       eyeAmount: Double = 1) {
@@ -146,8 +142,6 @@ extension DogArtwork {
     }
 }
 
-/// Pigments belong to the illustration. Only small interface marks inherit
-/// the user's text and focus colours.
 enum DogLight {
     case day, night
     var dark: Bool { self == .night }

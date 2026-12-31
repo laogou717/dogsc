@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Custom floating surface, shared by inputs, destination and recording actions.
-/// One panel owns outside-click / Escape dismissal; switching anchors replaces it.
 @MainActor
 final class RecorderPopoverPresenter: ObservableObject {
     static let shared = RecorderPopoverPresenter()
@@ -58,7 +56,6 @@ final class RecorderPopoverPresenter: ObservableObject {
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self, weak panel] event in
             if event.type == .keyDown, event.keyCode == 53 { self?.dismiss(); return nil }
             if event.type != .keyDown, event.window !== panel {
-                // Clicking the same trigger should close, not close then reopen.
                 if anchorRect.contains(NSEvent.mouseLocation) { self?.dismiss(); return nil }
                 self?.dismiss()
             }
@@ -88,15 +85,12 @@ final class RecorderPopoverPresenter: ObservableObject {
         current?.close()
     }
 
-    /// File panels own their scheduling and activation. Retain the stable owner
-    /// before removing this transient window, without queuing a second handoff.
     func dismissForFilePanel() -> NSWindow? {
         let owner = panel?.parent
         dismiss()
         return owner
     }
 
-    /// Finish the triggering mouse-up before changing the app's workspace phase.
     func dismissAndPerform(_ action: @escaping @MainActor () -> Void) {
         let owner = panel?.parent
         dismiss()
@@ -240,8 +234,6 @@ struct RecorderTrayCloseButton: View {
     }
 }
 
-/// One line in a list. As an alternative it carries a radio mark; as a menu
-/// action it is plain text, ticked when it is a setting that is on.
 struct RecorderChoiceRow: View {
     let title: String
     var selected = false

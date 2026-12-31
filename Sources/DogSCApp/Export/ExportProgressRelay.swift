@@ -1,9 +1,6 @@
 import Foundation
 import os
 
-/// Pure state machine for coalescing worker progress without losing the newest
-/// value. Keeping scheduling outside this value makes its cancellation and
-/// latest-value semantics deterministic.
 struct ExportProgressCoalescer {
     private(set) var latestValue: Double?
     private(set) var deliveryIsScheduled = false
@@ -40,10 +37,6 @@ struct ExportProgressCoalescer {
     }
 }
 
-/// Bridges per-frame export progress to the editor UI at a bounded cadence.
-/// The renderer may complete frames faster than real time; queuing one
-/// MainActor task per frame would make progress reporting compete with the
-/// encoder and repeatedly rebuild the complete export sheet.
 final class ExportProgressRelay: @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(
         initialState: ExportProgressCoalescer()

@@ -4,8 +4,6 @@ import QuartzCore
 import RecorderCore
 import SwiftUI
 
-/// Closing or preparing another take keeps this one. Only the trash action
-/// schedules deletion, after a short undo window.
 enum RecordingCompletionLayout {
     static let width: CGFloat = 358
     static let stripWidth: CGFloat = 288
@@ -15,7 +13,6 @@ enum RecordingCompletionLayout {
     static let undoWindow: TimeInterval = 5
 }
 
-/// What the card shows: the take, or the strip after the user chose.
 enum RecordingCompletionState: Equatable {
     case take
     case saved(name: String, folder: String, url: URL)
@@ -29,7 +26,6 @@ final class RecordingCompletionCardModel: ObservableObject {
     let playback = EditorAssetPreviewPlayback()
 }
 
-/// A finished take stays outside the editor until the user chooses its next step.
 @MainActor
 final class RecordingCompletionWindowController {
     static let windowIdentifier = NSUserInterfaceItemIdentifier("dogsc.recording-completion")
@@ -40,7 +36,6 @@ final class RecordingCompletionWindowController {
     private let card = RecordingCompletionCardModel()
     private var undoTask: Task<Void, Never>?
     private var lingerTask: Task<Void, Never>?
-    /// A delete waiting out its undo window; the files move only after it.
     private var pendingTrash = false
 
     func show(model: AppModel, preferredScreen: NSScreen?) {
@@ -98,11 +93,7 @@ final class RecordingCompletionWindowController {
         panel.makeKeyAndOrderFront(nil)
     }
 
-    /// The app leaves the completion phase (saved, opened, deleted). A saved
-    /// or deleted take keeps its strip up briefly; anything else closes now.
     func close(openingEditor: Bool = false) {
-        // Hand the take to the editor without delaying construction of its
-        // playback graph. A second readiness notification must not restart it.
         if openingEditor, card.state == .take, let panel {
             guard !panel.ignoresMouseEvents else { return }
             panel.ignoresMouseEvents = true
@@ -117,8 +108,6 @@ final class RecordingCompletionWindowController {
         }
     }
 
-    // MARK: Actions
-
     private func save(anotherTake: Bool = false) {
         guard let model, card.state == .take, !model.isResolvingCompletedRecording else { return }
         card.playback.unload()
@@ -129,8 +118,6 @@ final class RecordingCompletionWindowController {
                   model.editorSessionID == session, await model.saveCompletedRecording(),
                   model.phase == .setup, let url = model.lastSavedRecordingURL else { return }
             if anotherTake {
-                // Saving resets the previous target. Go through the ordinary
-                // picker (or studio preview), even for a single display.
                 model.confirmRecorderChoice(source)
                 return
             }
@@ -156,8 +143,6 @@ final class RecordingCompletionWindowController {
         }
     }
 
-    /// Takes the card down to the undo strip at once; the package moves to
-    /// the Trash only when the undo window ends.
     private func trash() {
         guard let model, card.state == .take, !model.isResolvingCompletedRecording else { return }
         card.playback.unload()
@@ -170,7 +155,6 @@ final class RecordingCompletionWindowController {
             if await model.discardCompletedRecording(resumingLiveInputs: true) {
                 self.dismissAnimated()
             } else {
-                // Could not move it: the take comes back with the reason.
                 self.card.state = .take
                 self.fit(animated: true)
             }
@@ -206,14 +190,11 @@ final class RecordingCompletionWindowController {
         }
     }
 
-    // MARK: Window
-
     private func fit(animated: Bool, anchor visibleFrame: NSRect? = nil) {
         guard let panel, let host else { return }
         host.layoutSubtreeIfNeeded()
         let size = host.fittingSize
         let visible = visibleFrame ?? panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? panel.frame
-        // The card keeps its bottom-right corner where it is.
         let corner = visibleFrame != nil
             ? NSPoint(x: visible.maxX - 28, y: visible.minY + 28)
             : NSPoint(x: panel.frame.maxX, y: panel.frame.minY)
@@ -232,7 +213,6 @@ final class RecordingCompletionWindowController {
         panel.invalidateShadow()
     }
 
-    /// Slides in from the screen edge it sits against.
     private func slideIn(_ window: RecordingCompletionPanel) {
         let target = window.frame
         let reduces = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -295,8 +275,6 @@ final class RecordingCompletionWindowController {
     }
 }
 
-/// The result is shown without activating the app. Its first click should
-/// perform the chosen action, rather than being consumed as activation.
 private final class RecordingCompletionHostingView: NSHostingView<RecordingCompletionCard> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var needsPanelToBecomeKey: Bool { true }
@@ -383,8 +361,6 @@ private struct RecordingCompletionCard: View {
         .onChange(of: model.errorMessage) { _, _ in DispatchQueue.main.async { layoutChanged() } }
     }
 
-    // MARK: The take
-
     private var take: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
@@ -434,7 +410,6 @@ private struct RecordingCompletionCard: View {
         .frame(width: width)
     }
 
-    /// Omit decorative icons before abbreviating localized button labels.
     private enum ActionLayout { case full, labels, compact, icons }
 
     private func actions(_ layout: ActionLayout) -> some View {
@@ -489,8 +464,6 @@ private struct RecordingCompletionCard: View {
             .accessibilityIdentifier("recording.completion.edit")
         }
     }
-
-    // MARK: The strip after a choice
 
     private func strip(title: String, detail: String, dimmed: Bool, action: String,
                        perform: @escaping () -> Void, seconds: TimeInterval) -> some View {
@@ -556,14 +529,13 @@ private struct RecordingCompletionCard: View {
             try Task.checkCancellation()
             card.thumbnail = frame
         } catch is CancellationError { return }
-        catch { /* A missing thumbnail must never block saving or editing. */ }
+        catch {  }
         guard !Task.isCancelled else { return }
         loadingPreview = false
         layoutChanged()
     }
 }
 
-/// A hairline that drains while the strip waits.
 private struct CompletionCountdown: View {
     let seconds: TimeInterval
     @State private var remaining: CGFloat = 1
@@ -583,7 +555,6 @@ private struct CompletionCountdown: View {
     }
 }
 
-/// Keep the edit action prominent in the compact review footer.
 private struct CompletionButtonStyle: ButtonStyle {
     let primary: Bool
     var height: CGFloat = 32
@@ -611,7 +582,6 @@ private struct CompletionIconButtonStyle: ButtonStyle {
     }
 }
 
-/// One bounded still-frame decode; the generator is isolated to this request.
 private final class RecordingCompletionPreviewRequest: @unchecked Sendable {
     private let generator: AVAssetImageGenerator
 

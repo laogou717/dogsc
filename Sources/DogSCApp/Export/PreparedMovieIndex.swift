@@ -2,14 +2,9 @@ import AVFoundation
 import Foundation
 import RecorderCore
 
-/// The video track of a completed MP4 can itself supply editable pictures.
-/// Read the sample table, never the compressed payload, to locate closed GOPs.
-/// A movie with an unsupported table can still be delivered in full.
 struct PreparedMovieIndex: Sendable {
     let key: PreparedMovieKey
     let sections: [String: PreparedVideoLayout]?
-    /// Original pieces covered by this movie. Their bounds may be coarser
-    /// than the new index. They may still be evicted under storage pressure.
     let coveredPieces: [String: PreparedVideoLayout]
 
     init(key: PreparedMovieKey, indexed: Bool = false, replacing original: PreparedMovieKey? = nil) {
@@ -26,10 +21,6 @@ struct PreparedMovieIndex: Sendable {
               let sync = try syncFrames(track, count: key.span.frameCount, rate: rate)
         else { return Self(key: key) }
 
-        // A ten-second prepared piece normally contains several independent
-        // picture groups. Reuse them on both sides of a title edit without
-        // making the encoder emit more keyframes or writing extra files.
-        // Bound the work on long movies and ignore tiny scene-change groups.
         let minimum = max(rate.rawValue, min(8 * rate.rawValue, key.span.frameCount / 1_024))
         var boundaries = [0]
         for frame in sync where frame - boundaries[boundaries.count - 1] >= minimum
@@ -67,7 +58,6 @@ struct PreparedMovieIndex: Sendable {
             let frame = Int(time.value)
             guard !seen[frame] else { return nil }
             if cursor.currentSampleSyncInfo.sampleIsFullSync.boolValue {
-                // No frame from either side may be reordered across the cut.
                 guard frame == decoded, largest == frame - 1 else { return nil }
                 sync.append(frame)
             }
@@ -78,8 +68,6 @@ struct PreparedMovieIndex: Sendable {
         return decoded == count && sync.first == 0 ? sync : nil
     }
 
-    /// Only a complete frame grid can return the original movie.
-    /// The interval planner handles trims, appends and other partial hits.
     static func spans(_ layouts: [PreparedVideoLayout], request: EditorExportRequest) -> [PreparedVideoSpan]? {
         let duration = request.mediaPlan.outputDuration
         let rate = request.project.exportSettings.frameRate
@@ -100,15 +88,10 @@ struct PreparedMovieIndex: Sendable {
 }
 
 extension PreparedVideoPlan {
-    /// Choose the most reusable layout. An earlier file may contain larger
-    /// sections than the individual fragments saved around an edited caption.
     static func resolve(request: EditorExportRequest, dimensions: CGSize, cursors: [CursorAssetID: CursorAssetMetrics],
                         history: [String: PreparedVideoLayout], sections: [String: PreparedVideoLayout],
                         previous: [String: PreparedVideoLayout] = [:], shortSectionsIn: Range<TimeInterval>? = nil,
                         fingerprintOrigin: PreparedVideoOwner? = nil) -> Self? {
-        // Prefer the original layout of either completed movie on a full
-        // hit. Resolving partial/shifted coverage then uses both histories,
-        // including stand-alone pictures from prior preparation passes.
         for sections in [sections, previous] where !sections.isEmpty {
             guard let spans = PreparedMovieIndex.spans(Array(sections.values), request: request),
                   let packed = Self(request: request, dimensions: dimensions, cursors: cursors,

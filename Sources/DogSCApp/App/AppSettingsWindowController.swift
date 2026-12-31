@@ -1,17 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// Presents one reusable native settings window regardless of which DogSC
-/// surface is active. The app does not own a SwiftUI WindowGroup, so relying on
-/// the Settings scene's responder-chain action leaves the standard menu item
-/// disabled while the editor's AppKit window is key.
 @MainActor
 final class AppSettingsWindowController {
     static let preferredSize = NSSize(width: 490, height: 490)
     static let minimumSize = NSSize(width: 462, height: 396)
 
-    /// Fit the display where Settings opens. Opening a detail page never resizes
-    /// the window or restarts the layout of a page already in motion.
     static func contentSize(preferred: NSSize, available: NSSize) -> NSSize {
         func fitted(_ value: CGFloat, _ minimum: CGFloat, _ limit: CGFloat) -> CGFloat {
             min(max(value, minimum), max(minimum, limit - 48), limit)
@@ -49,8 +43,6 @@ final class AppSettingsWindowController {
         }
     )
 
-    /// Opening Privacy from an existing project must not reset recording,
-    /// replay onboarding or bring the welcome window in front of the user.
     @discardableResult
     func openPrivacySettings(_ section: String) -> Bool {
         permissionAssistant.hide()
@@ -61,7 +53,6 @@ final class AppSettingsWindowController {
         }
         return true
     }
-
 
     private init() {
         closeObserver = NotificationCenter.default.addObserver(
@@ -91,8 +82,6 @@ final class AppSettingsWindowController {
     }
 
     private func finishPresentation(request: Int) {
-        // Activation and the menu's dismissal are separate AppKit events.
-        // Finish after both, without a guessed delay or a floating window level.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.pendingPresentation == request, NSApp.isActive,
                   let window = self.controller?.window else { return }
@@ -120,7 +109,6 @@ final class AppSettingsWindowController {
         if navigation.selectedSection != destination {
             navigation.selectedSection = destination
         }
-        // The editor may still be activating when its toolbar receives the click.
         let origin = source ?? NSApp.keyWindow ?? NSApp.mainWindow
         let owner = origin === window ? window.parent : origin
         let editor = owner?.identifier == recorderEditorWindowIdentifier && owner?.isVisible == true ? owner : nil
@@ -142,8 +130,6 @@ final class AppSettingsWindowController {
                 editor.addChildWindow(window, ordered: .above)
             }
         }
-        // AppKit resets a child to its parent's level on attachment. Apply the
-        // capture order afterwards, including on repeated visits to About.
         window.level = CaptureWindowLevelPolicy.settingsLevel(among: NSApp.windows)
         self.controller = controller
         presentationRequest += 1
@@ -190,33 +176,22 @@ final class AppSettingsWindowController {
         window.titleVisibility = .hidden
         window.titlebarSeparatorStyle = .none
         window.isReleasedWhenClosed = false
-        // Settings is an explicit user action, not a launch-restorable surface.
         window.isRestorable = false
         window.tabbingMode = .disallowed
         window.animationBehavior = .documentWindow
-        // show() raises the card only when there are floating capture tools.
-        // Never pin it over other apps when switching away.
         window.level = .normal
         window.hidesOnDeactivate = true
         window.contentMinSize = Self.minimumSize
-        // Allow the preferences to appear in the editor’s Space, including a
-        // full-screen editor, without making the settings window full-screen.
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             window.standardWindowButton(button)?.isHidden = true
         }
-        // Attaching a geometry-driven NSHostingController may replace the
-        // original content rect with its 1 pt fitting size. Give the window
-        // its own initial size *after* attachment. Subsequent opens preserve
-        // the last user size and fit it to the active display in show().
         window.setContentSize(Self.preferredSize)
         window.center()
         return NSWindowController(window: window)
     }
 }
 
-/// Dim only the editor that opened the card. A view in its existing content
-/// hierarchy keeps the shadow and hit area of the settings window native.
 @MainActor
 private final class SettingsBackdrop: NSView {
     weak var settings: NSWindow?

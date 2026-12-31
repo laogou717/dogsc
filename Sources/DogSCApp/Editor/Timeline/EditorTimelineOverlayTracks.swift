@@ -45,9 +45,6 @@ enum EditorOverlayTimingEditing {
 }
 
 extension EditorTimelineView {
-    /// EDT-061: built once per change of the added-material clips and shared
-    /// by every lane, label and height lookup in a render (previously each
-    /// lookup rebuilt and re-sorted every clip, hundreds of times per frame).
     var overlayTimelineClips: [TimelineOverlayClip] {
         derivedPresentationCache.overlayClips(for: editorStore, reordering: primaryReorderPreviewTimeline)
     }
@@ -154,13 +151,10 @@ extension EditorTimelineDerivedPresentationCache {
         }
     }
 
-    /// Simultaneous clips get their own row, non-overlapping clips share one.
     func packLaneRows(_ lane: TimelineLane, clips: [TimelineOverlayClip]) -> [[TimelineOverlayClip]] {
         var rows: [[TimelineOverlayClip]] = []
         var rowEnds: [TimeInterval] = []
         for clip in clips where lane.contains(clip) {
-            // Touching edges share a row; a few milliseconds of float drift
-            // after snapping must not push a clip onto a second row.
             if let row = rowEnds.firstIndex(where: { $0 <= clip.timing.startTime + 0.005 }) {
                 rows[row].append(clip)
                 rowEnds[row] = clip.timing.endTime
@@ -187,10 +181,6 @@ extension EditorTimelineView {
     func rowPitch(for lane: TimelineLane) -> CGFloat { baseRowPitch(for: lane) * trackScale }
     func rowInset(for lane: TimelineLane) -> CGFloat { TimelineRowMetrics.inset(for: rowPitch(for: lane)) }
 
-    // MARK: Groups (画面叠加 / 画面效果)
-
-    /// Expanded, a group shows at most three layers; the rest fold into a
-    /// "还有 N 层 · 展开" row.
     static var maximumVisibleOverlayLayers: Int { 3 }
 
     var collapsedLaneGroups: Set<String> {
@@ -215,7 +205,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Clips a group's collapsed row draws as occupancy bands.
     func laneGroupClips(_ group: TimelinePostLane) -> [TimelineOverlayClip] {
         let hidden = derivedPresentationCache.hiddenPostLanes(hiddenPostLanesRaw)
         return overlayTimelineClips.filter { clip in
@@ -224,7 +213,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Part of the timeline layout key: anything that changes lane rows.
     var laneGroupLayoutKey: String {
         collapsedTimelineGroupsRaw + (showsAllOverlayLayers ? "|all" : "")
     }
@@ -248,7 +236,6 @@ extension EditorTimelineView {
         derivedPresentationCache.laneSummary(for: overlayTimelineClips)
     }
 
-    /// Visual layers from top (front) to bottom (back).
     var visualLayers: [Int] { laneSummary.visualLayers }
 
     var draggingSound: Bool { timelineMediaDragActive && recordingDropPreview.item?.kind == .audio }
@@ -266,8 +253,6 @@ extension EditorTimelineView {
         return lanes + [AudioDropPlacement.newLane(after: lanes, locks: editorStore.trackLocks.tracks)]
     }
 
-    /// Keep captions next to the recording. An expanded group shares its
-    /// disclosure with its first row; a folded one occupies a single band.
     var upperLanes: [TimelineLane] {
         var lanes: [TimelineLane] = []
         let titles = draggingVisual || !isPostLaneHidden(.titles)
@@ -279,8 +264,6 @@ extension EditorTimelineView {
             if isLaneGroupCollapsed(.layers) && !draggingVisual {
                 lanes.append(.groupHeader(.layers))
             } else {
-                // Count actual compositing layers for disclosure, including
-                // both companion rows of the last visible layer.
                 let limit = showsAllOverlayLayers ? layers.count : Self.maximumVisibleOverlayLayers
                 for layer in layers.prefix(limit) {
                     if titles && summary.contents[.titles(layer)] != nil { lanes.append(.titles(layer)) }
@@ -295,7 +278,6 @@ extension EditorTimelineView {
         return lanes
     }
 
-    /// Below the motion tracks, show just the affected rows, then audio.
     var lowerLanes: [TimelineLane] {
         var lanes: [TimelineLane] = []
         if hasEffectsLane && !motionGroupFolded {
@@ -316,12 +298,10 @@ extension EditorTimelineView {
 
     var postLanesHeight: CGFloat { (upperLanes + lowerLanes).reduce(0) { $0 + laneHeight($1) } }
 
-    /// Where the recording lane begins (below the ruler and upper lanes).
     var primaryLaneTop: CGFloat {
         timelineRulerHeight + upperLanes.reduce(0) { $0 + laneHeight($1) }
     }
 
-    /// A visual layer keeps its name as clips change. Its glyph can still reflect the contents.
     func laneTitle(_ lane: TimelineLane) -> String {
         switch lane {
         case .subtitles: return "字幕"
@@ -349,7 +329,6 @@ extension EditorTimelineView {
         return first
     }
 
-    /// Document y of a lane's top edge.
     func laneTop(_ lane: TimelineLane) -> CGFloat {
         if let i = upperLanes.firstIndex(of: lane) {
             return timelineRulerHeight + upperLanes[..<i].reduce(0) { $0 + laneHeight($1) }
@@ -365,8 +344,6 @@ extension EditorTimelineView {
         clip.lane
     }
 
-    /// Where a clip moved vertically to document y would land: an existing
-    /// compatible track, or a new one above/below the stack.
     func laneDropTarget(for clip: TimelineOverlayClip, atY y: CGFloat) -> EditorDropLane? {
         switch clip.kind {
         case .video, .sticker, .animation:
@@ -394,7 +371,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Row centre of a clip inside its lane, in document coordinates.
     func clipCenterY(_ clip: TimelineOverlayClip) -> CGFloat? {
         guard let lane = lane(of: clip),
               let row = laneRows(lane).firstIndex(where: { $0.includes(clip.kind.selection(id: clip.id)) })
@@ -402,7 +378,6 @@ extension EditorTimelineView {
         return laneTop(lane) + (CGFloat(row) + 0.5) * rowPitch(for: lane)
     }
 
-    /// Swaps a whole layer with the next one above (+1) or below (-1).
     func moveLayer(_ layer: Int, toward direction: Int) {
         let order = visualLayers.sorted()
         guard let index = order.firstIndex(of: layer), order.indices.contains(index + direction) else { return }
@@ -417,7 +392,6 @@ extension EditorTimelineView {
 
     enum LayerMove { case front, forward, backward, back }
 
-    /// Moves one clip onto its own layer in front of / behind its neighbours.
     func moveClip(_ clip: TimelineOverlayClip, _ move: LayerMove) {
         let order = visualLayers.sorted()
         let target: Int
@@ -441,7 +415,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Moves an audio clip to another audio row (a new row past the last one).
     func moveAudioClip(_ clip: TimelineOverlayClip, by delta: Int) {
         commitTimelineEdit(editorStore, action: "调整音轨") { timeline in
             guard let i = timeline.audioClips.firstIndex(where: { $0.id == clip.id }) else { return }
@@ -610,8 +583,6 @@ extension EditorTimelineView {
                     .contentShape(Rectangle())
                     .gesture(timelineMarqueeGesture(width: width, duration: duration))
             default:
-                // Empty space belongs to the timeline background, which
-                // draws the selection marquee.
                 EmptyView()
             }
 
@@ -635,8 +606,6 @@ extension EditorTimelineView {
                     .offset(y: clipRowInset)
                     .allowsHitTesting(false)
             }
-            // Like the zoom and 3D lanes: a "+" over empty space where a
-            // click would create a subtitle (or an effect).
             if lane == .subtitles || lane.group == .effects {
                 EditorTimelineCreateIndicator(
                     hover: laneHover,
@@ -676,7 +645,6 @@ extension EditorTimelineView {
 
     }
 
-    /// Shows where a dragged clip or library item will land.
     @ViewBuilder
     func laneDropHighlight(_ lane: TimelineLane) -> some View {
         let hue = EditorTimelineHue.forLane(lane)
@@ -729,8 +697,6 @@ extension EditorTimelineView {
         .padding(.leading, 4)
     }
 
-    /// Drag across the subtitle lane to add a subtitle for that span (a click
-    /// adds two seconds); it never overlaps an existing subtitle.
     func subtitleCreateGesture(width: CGFloat, duration: TimeInterval) -> some Gesture {
         func time(_ x: CGFloat) -> TimeInterval { min(max(Double(x / max(width, 1)) * duration, 0), duration) }
         return DragGesture(minimumDistance: 0)
@@ -763,7 +729,6 @@ extension EditorTimelineView {
             }
     }
 
-    /// Right-click anywhere on the timeline: the everyday edits in one place.
     @ViewBuilder
     func timelineContextMenu() -> some View {
         if groupSelectionCount > 1 {
@@ -794,7 +759,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// A context command must neither extend a group nor move the playhead.
     private func selectSingleContextClip(_ selection: EditorSelection) {
         multiSelection = []
         selectedPrimarySegmentIDs = []
@@ -802,7 +766,6 @@ extension EditorTimelineView {
         editorStore.selection = selection
     }
 
-    /// Stacking and track moves for a clip, like an editor's arrange menu.
     @ViewBuilder
     func clipArrangeMenu(_ clip: TimelineOverlayClip) -> some View {
         if groupSelectionCount > 1, multiSelection.contains(clip.kind.selection(id: clip.id)) {
@@ -852,10 +815,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Only clips near the viewport become views. A long transcript can put
-    /// hundreds of subtitles in one row; materializing all of them made every
-    /// selection, hover and drag re-diff the whole document. The row gesture,
-    /// hover and menu still read the complete `clips` array.
     private func viewportClips(
         _ clips: EditorTimelineOverlayRow,
         width: CGFloat,
@@ -868,17 +827,12 @@ extension EditorTimelineView {
         )
         let dragged = overlayTimelineDrag?.id
         let selected = editorStore.timelineFocus.overlay
-        // A picked-up card has its own viewport layer. The preview clock may
-        // still sample this edit without displacing the original underneath.
         let live = overlayUsesSurface ? nil : editorStore.timelinePreview.project(for: editorStore.interaction?.id)?.timeline
         let ripple: (ids: Set<UUID>, delta: Double)? = {
             guard let drag = overlayTimelineDrag, !drag.rippleFollowerIDs.isEmpty,
                   let hold = live?.videoClips.first(where: { $0.id == drag.id }) else { return nil }
             return (drag.rippleFollowerIDs, hold.timing.duration - drag.original.duration)
         }()
-        // Retain live edits even if the original position is offscreen.
-        // A reorder already has an index of its projected times. Only an
-        // unprojected freeze-frame ripple can move arbitrary hidden followers.
         let candidates: [Int]
         if ripple != nil {
             candidates = Array(clips.indices)
@@ -940,8 +894,6 @@ extension EditorTimelineView {
             let selection = clip.kind.selection(id: clip.id)
             return focused == selection || selected.contains(selection) || hovered == selection
                 || drag?.id == clip.id || overlayGroupOriginals[selection] != nil
-                // While playing we only display previously decoded posters.
-                // Mount an image loader if one is needed when playback stops.
                 || (allowsImages && clip.isFilm && clip.sourcePath != nil && clip.timing.duration * scale >= 24)
         }
         let grip: TimelineOverlayClip? = selected.count <= 1 ? visibleClips.first(where: {
@@ -952,10 +904,6 @@ extension EditorTimelineView {
                    width: max($0.timing.duration / max(duration, 0.001) * width, 3), height: clipRowHeight)
         }
         return ZStack(alignment: .topLeading) {
-            // Match the zoom lane's layout contract: the lane itself owns the
-            // complete 0...duration coordinate space.  Offset clip views are
-            // only visual occupants of that space; their intrinsic widths must
-            // never determine the row origin or its gesture coordinates.
             Color.clear
                 .frame(width: width, height: clipRowHeight)
                 .allowsHitTesting(false)
@@ -1002,9 +950,6 @@ extension EditorTimelineView {
                 let isFollowingPrimary = following
                     && reorder?.attachedOverlayOwners[clip.id] != nil
                 let isOverlayMoving = isHeld && drag?.mode == .move
-                // Resizing the outer frame reflows Text at its native size.
-                // Rebuild the content only when a detail actually appears or
-                // disappears, not for every new x coordinate in a zoom gesture.
                 let key = OverlayCellKey(clip, placement: placement, scale: scale, viewport: viewport,
                                          selected: isSelected, emphasis: emphasis,
                                          moving: (isOverlayMoving && !onSurface) || isFollowingPrimary,
@@ -1045,16 +990,12 @@ extension EditorTimelineView {
             }
         }
         .frame(width: width, height: clipRowHeight, alignment: .leading)
-        // Audio rows explicitly route blank presses to the marquee.
         .contentShape(creationLane != nil || drawsMarqueeOnEmptyDrag
             ? AnyShape(Rectangle())
             : AnyShape(TimelineClipsShape(ranges: visibleClips.map {
                 CGFloat($0.timing.startTime / max(duration, 0.001)) * width
                     ... CGFloat($0.timing.endTime / max(duration, 0.001)) * width
             }, grip: gripRect)))
-        // EDT-062: hover, menu and tooltip live on the row, not on each clip.
-        // Hundreds of per-clip AppKit bridges (menus, tracking areas, tooltips)
-        // made opening a project with many subtitles take seconds.
         .onContinuousHover { phase in
             switch phase {
             case let .active(point):
@@ -1069,8 +1010,6 @@ extension EditorTimelineView {
         }
         .contextMenu {
             EditorDeferredMenuContent {
-                // A zoom or a track scroll can put a different clip under a
-                // stationary pointer without delivering another hover event.
                 let pressed: TimelineOverlayClip? = if let time = clipboardContextTime {
                     overlayClip(at: time * scale, clips: visibleClips, timelineWidth: width, duration: duration)
                 } else {
@@ -1087,8 +1026,6 @@ extension EditorTimelineView {
             }
         }
         .help(appLocalized("拖动中部移动；拖动两端调整时长"))
-        // The lane owns the gesture. A clip must never be both the moving
-        // visual and the coordinate system that interprets that movement.
         .gesture(overlayTrackGesture(
             clips: clips.clips,
             timelineWidth: width,
@@ -1205,7 +1142,6 @@ extension EditorTimelineView {
                     cancelActiveTimelineGesture()
                     return
                 }
-                // Mouse-up can carry a newer position than the last display tick.
                 updateOverlayPointer(value, width: timelineWidth, duration: duration,
                                      rowTop: rowTop, rowHeight: rowHeight)
                 EditorDragFrameCoalescer.shared.flush()
@@ -1220,7 +1156,6 @@ extension EditorTimelineView {
                     moveVisualToMain(drag.id, at: time)
                     return
                 }
-                // Keep the document exact and let only the pickup settle.
                 if laneTarget == nil { interactionMotion.surface?.land() }
                 else { interactionMotion.surface?.cancel() }
                 var instant = Transaction(animation: nil)
@@ -1520,7 +1455,6 @@ extension EditorTimelineView {
             return true
         }
         editorStore.updateTimelineInteraction(affectsCanvas: affectsCanvas, updatesTimeline: !overlayUsesSurface) { project in
-            // The rest of a group selection moves by the same amount.
             for (item, original) in groupOriginals {
                 var moved = original
                 moved.startTime = min(max(original.startTime + groupDelta, 0), max(outputDuration - original.duration, 0))
@@ -1586,7 +1520,6 @@ extension EditorTimelineView {
                     ? drag.kind.moveActionName
                     : drag.kind.resizeActionName
             )
-            // A move/resize is not an instruction to seek to this object.
         } catch {
             editorStore.cancelInteraction()
             onError(error.localizedDescription)
@@ -1617,8 +1550,6 @@ private struct OverlayCellKey: Equatable {
         self.moving = moving
         showsHandles = placement.width >= TimelineTrimGrip.minimumInsideWidth
 
-        // A label follows the visible portion of a long clip. Limit waveform
-        // drawing to those same pixels without stretching the source audio.
         let window = placement.labelWindow(in: viewport)
         leading = window?.lowerBound ?? 0
         visibleWidth = window.map { $0.upperBound - $0.lowerBound }
@@ -1627,7 +1558,6 @@ private struct OverlayCellKey: Equatable {
         let audio = original.kind == .audio
         if audio, scale > 0, placement.split == nil, placement.width > 3 {
             displayed.sourceStart += leading / scale * original.playbackRate
-            // Avoid changing an otherwise identical cache key on every zoom.
             if window != nil || abs(placement.width - original.timing.duration * scale) > 0.001 {
                 displayed.timing.duration = width / scale
             }
@@ -1644,8 +1574,6 @@ private struct OverlayCellKey: Equatable {
     }
 }
 
-/// The two audio lanes reserve their top line for the actual media name.
-/// A short sound still has its full waveform when the name cannot fit.
 enum TimelineSoundBand {
     static let titleThreshold: CGFloat = 48
     static let labelHeight: CGFloat = 16
@@ -1658,7 +1586,6 @@ enum TimelineSoundBand {
     }
 }
 
-/// Keep text, short cues and pictures at their natural proportions throughout a zoom.
 private struct OverlayCellLabel: View {
     let key: OverlayCellKey
     let hue: EditorTimelineHue
@@ -1748,9 +1675,7 @@ struct TimelineOverlayClip: Identifiable, Equatable {
     var playbackRate: Double = 1
     var isEffect = false
     var isVoiceover = false
-    /// Shared visual stacking layer (pictures, motion graphics, videos).
     var layer = 0
-    /// Audio row for music and effects.
     var audioLane = 0
     var isMuted = false
     var isTitle = false
@@ -1778,88 +1703,6 @@ struct TimelineOverlayClip: Identifiable, Equatable {
     }
 }
 
-/// EDT-054: visibility groups of the added-material lanes (track menu).
-enum TimelinePostLane: String, CaseIterable {
-    case titles, layers, subtitles, effects, audio
-
-    // Older preferences use "layers" for the whole compositing stack.
-    // Keep that key for folding, with distinct keys for the two eye buttons.
-    var visibilityKey: String { self == .layers ? "pictures" : rawValue }
-
-    var title: String {
-        switch self {
-        case .titles: "标题"
-        case .subtitles: "字幕"
-        case .layers: "画面层"
-        case .effects: "画面效果"
-        case .audio: "音频"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .titles: "textformat"
-        case .subtitles: "captions.bubble"
-        case .layers: "square.3.layers.3d"
-        case .effects: "circle.dotted"
-        case .audio: "waveform"
-        }
-    }
-}
-
-/// One timeline row derived from content, like an editor track: rows appear
-/// when something is on them and disappear when emptied.
-enum TimelineLane: Hashable {
-    case subtitles
-    /// Titles and pictures can share the same compositing layer. Give each
-    /// its own edit row without changing a single saved layer index.
-    case titles(Int)
-    case layer(Int)
-    case screenEffects
-    case effects
-    case audio(Int)
-    /// A group's name row (画面叠加 / 画面效果); folded, it shows bands.
-    case groupHeader(TimelinePostLane)
-    /// "还有 N 层 · 展开" below the third visible picture layer.
-    case moreLayers(Int)
-
-    var visualLayer: Int? {
-        switch self {
-        case let .titles(index), let .layer(index): index
-        default: nil
-        }
-    }
-
-    var visibilityGroup: TimelinePostLane {
-        if case .titles = self { return .titles }
-        return group
-    }
-
-    var group: TimelinePostLane {
-        switch self {
-        case .subtitles: .subtitles
-        case .layer, .titles, .moreLayers: .layers
-        case .screenEffects, .effects: .effects
-        case .audio: .audio
-        case let .groupHeader(group): group
-        }
-    }
-
-    /// Rows that carry clips (not a group header or the "more" row).
-    var holdsClips: Bool {
-        switch self {
-        case .groupHeader, .moreLayers: false
-        default: true
-        }
-    }
-
-    func contains(_ clip: TimelineOverlayClip) -> Bool {
-        if case let .groupHeader(group) = self { return clip.lane.group == group }
-        return self == clip.lane
-    }
-}
-
-/// The audio file's own waveform for the part this clip plays.
 struct TimelineAudioClipWaveform: View, Equatable {
     let input: EditorMediaInput
     let sourceStart: TimeInterval
@@ -1881,8 +1724,6 @@ struct TimelineAudioClipWaveform: View, Equatable {
             && lhs.ink == rhs.ink
     }
 
-    // sourceStart is relative to the audio track's start, just as in
-    // TimelineCompositionBuilder. Leave silence after the end of a short file.
     nonisolated func sampleWindow(in data: EditorTimelineWaveformData) -> (indices: Range<Int>, fraction: Double)? {
         let length = data.sourceRange.duration
         guard data.version == input.version, !data.samples.isEmpty,
@@ -1896,8 +1737,6 @@ struct TimelineAudioClipWaveform: View, Equatable {
         return (lower..<upper, min(1, (length - sourceStart) / sourceDuration))
     }
 
-    // A slice used repeatedly in the score (music, drum hits) has the
-    // same peaks until its sample range or on-screen column count changes.
     nonisolated struct Contour: Hashable {
         let version: EditorMediaFileVersion
         let indices: Range<Int>
@@ -1913,7 +1752,6 @@ struct TimelineAudioClipWaveform: View, Equatable {
         return (Contour(version: input.version, indices: window.indices, count: count, height: size.height), width)
     }
 
-    /// Use the same peaks and source window in the live and settled timelines.
     nonisolated func bars(in size: CGSize, data: EditorTimelineWaveformData, origin: CGPoint = .zero) -> CGPath {
         guard let slice = contour(in: size, data: data) else { return CGMutablePath() }
         return Self.path(for: slice.key, width: slice.width, data: data, origin: origin)
@@ -1966,11 +1804,6 @@ struct TimelineAudioClipWaveform: View, Equatable {
         }
     }
 }
-/// Each audio file is decoded once for the timeline, however often its clip
-/// views are rebuilt (scrolling, zooming, re-rendering).
-/// Keep the small index on the UI actor. AppKit can run an entire window
-/// zoom synchronously before a queued read of the cache would get a turn.
-/// File access and analysis stay on a background task.
 @MainActor
 final class TimelineAudioWaveformCache {
     static let shared = TimelineAudioWaveformCache()
@@ -1978,8 +1811,6 @@ final class TimelineAudioWaveformCache {
     private var loading: [EditorMediaFileVersion: Task<EditorTimelineWaveformData?, Never>] = [:]
     private var insertionOrder: [EditorMediaFileVersion] = []
 
-    /// Copy-on-write snapshot for a live zoom. Never start an audio read
-    /// from pointer movement, even if the user uncovers a new file.
     func cached() -> [EditorMediaFileVersion: EditorTimelineWaveformData] { entries }
 
     func waveform(for input: EditorMediaInput) async -> EditorTimelineWaveformData? {
@@ -2003,10 +1834,7 @@ final class TimelineAudioWaveformCache {
     }
 }
 
-
 extension EditorOverlayTimelineKind {
-    /// Kinds whose vertical drag picks another lane (picture layers, audio
-    /// rows). Subtitles and region effects live on a single track.
     var changesLaneByDrag: Bool {
         switch self {
         case .video, .sticker, .animation, .audio: true
@@ -2015,9 +1843,6 @@ extension EditorOverlayTimelineKind {
     }
 }
 
-/// Precomputed invariant subtitle placement constraints captured once at drag
-/// start so every 60–120 Hz drag tick resolves in O(1)/O(log N) instead of
-/// re-sorting all subtitles or computing O(K×N) Cartesian products per pixel.
 struct EditorSubtitleDragConstraints: Equatable {
     let leadingFloor: TimeInterval
     let trailingCeiling: TimeInterval
@@ -2094,7 +1919,6 @@ struct EditorSubtitleDragConstraints: Equatable {
 
     func resolvedGroupDelta(wanted: Double) -> Double {
         let target = min(max(wanted, groupLower), groupUpper)
-        // Binary search sorted non-overlapping blocked delta ranges.
         var lo = 0, hi = mergedBlockedDeltas.count
         while lo < hi {
             let mid = (lo + hi) / 2
@@ -2146,12 +1970,7 @@ struct EditorSubtitleDragConstraints: Equatable {
     }
 }
 
-/// The subtitle lane is one track: lines never overlap. A moved line lands
-/// in the free gap nearest to where it was dropped; a trimmed edge stops at
-/// its neighbour.
 enum EditorSubtitleTrackPlacement {
-    /// Translate the group together into the closest available position.
-    /// Forbidden deltas are the collisions with unselected cues.
     static func groupDelta(wanted: Double, originals: [OverlayTiming], subtitles: [OverlayTiming],
                            others: [OverlayTiming], duration: Double) -> Double {
         guard let first = originals.map(\.startTime).min(), let last = originals.map(\.endTime).max() else { return 0 }
@@ -2166,8 +1985,6 @@ enum EditorSubtitleTrackPlacement {
             }
         }
         blocked.sort { $0.0 < $1.0 }
-        // Merge overlapping forbidden ranges once; avoid comparing every
-        // candidate with every collision on each frame of a large selection.
         var merged: [(Double, Double)] = []
         for range in blocked {
             if let last = merged.last, range.0 < last.1 {
@@ -2206,7 +2023,6 @@ enum EditorSubtitleTrackPlacement {
             return timing
         case .move:
             let length = proposed.duration
-            // Free gaps between the other lines, in output time.
             var gaps: [ClosedRange<TimeInterval>] = []
             var cursor: TimeInterval = 0
             for other in sorted {
@@ -2228,12 +2044,7 @@ enum EditorSubtitleTrackPlacement {
     }
 }
 
-
-/// Document pitch includes both gutters. Every pointer action, AI mark,
-/// and layer uses this same geometry at the current panel density.
 enum TimelineRowMetrics {
-    // The picture and sound rows need room for two pieces of information.
-    // Keep the same pitch for every overlapping row of one lane.
     static func pitch(for lane: TimelineLane, contents: Set<EditorTimelineHue>) -> CGFloat {
         switch lane {
         case .subtitles: 42

@@ -2,8 +2,6 @@ import AppKit
 import Foundation
 import os
 
-/// Resolves locally installed coding CLIs (`codex`, `claude`, `agy`), parses
-/// their semantic versions, and provides one-click install / update actions.
 enum AgentCLI {
     enum InstallMethod: String, Equatable, Sendable {
         case npm
@@ -40,18 +38,13 @@ enum AgentCLI {
         return result.joined(separator: ":")
     }
 
-    /// Official Codex builds that ship inside OpenAI's desktop apps.
     private static let bundledCodex = [
         "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
         "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
         "\(NSHomeDirectory())/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
     ]
 
-    /// Only positive resolutions are cached so newly installed CLIs are picked
-    /// up immediately without restarting DogSC.
     private static let cache = OSAllocatedUnfairLock(initialState: [String: Installation]())
-    /// Short-TTL cache for `isInstalled` so SwiftUI rows/popovers do not stat
-    /// 15+ PATH entries on every body evaluation.
     private static let availabilityCache = OSAllocatedUnfairLock(
         initialState: [String: (installed: Bool, checkedAt: CFAbsoluteTime)]()
     )
@@ -74,9 +67,6 @@ enum AgentCLI {
         }
     }
 
-    /// Cheap check for views: is any copy on disk? Never runs the tool, so it
-    /// is safe inside SwiftUI updates. Uses a short TTL so repeated SwiftUI
-    /// body evaluations avoid hitting `stat()` across every PATH directory.
     static func isInstalled(_ name: String) -> Bool {
         let now = CFAbsoluteTimeGetCurrent()
         if let entry = availabilityCache.withLock({ $0[name] }),
@@ -94,7 +84,6 @@ enum AgentCLI {
         return installed
     }
 
-    /// Finds every CLI's newest copy off the main thread.
     static func prewarm(_ names: [String]) {
         DispatchQueue.global(qos: .utility).async {
             for name in names { _ = resolve(name) }
@@ -117,8 +106,6 @@ enum AgentCLI {
         }.value
     }
 
-    /// Several copies of a CLI can be installed (npm, Homebrew, inside an app).
-    /// Always pick the newest version found.
     static func resolve(_ name: String, forceRefresh: Bool = false) -> Installation? {
         if !forceRefresh, let hit = cache.withLock({ $0[name] }),
            FileManager.default.isExecutableFile(atPath: hit.path) {
@@ -157,8 +144,6 @@ enum AgentCLI {
         return extractSemver(from: text)
     }
 
-    /// Extracts the first `major.minor[.patch]` semantic version from CLI output,
-    /// handling formats like `codex-cli 0.167.0`, `2.1.322 (Claude Code)`, `1.5.25`.
     static func extractSemver(from text: String) -> String? {
         guard let range = text.range(of: #"\d+\.\d+(?:\.\d+)?"#, options: .regularExpression) else {
             return nil
@@ -166,7 +151,6 @@ enum AgentCLI {
         return String(text[range])
     }
 
-    /// Returns true when `lhs` is strictly older than `rhs` (`major.minor.patch`).
     static func compare(_ lhs: String, _ rhs: String) -> Bool {
         func parts(_ v: String) -> [Int] {
             let core = extractSemver(from: v) ?? v
@@ -180,8 +164,6 @@ enum AgentCLI {
         }
         return false
     }
-
-    // MARK: Install / Update Commands
 
     enum ActionPlan: Equatable, Sendable {
         case shell(command: String, summary: String)
@@ -247,15 +229,11 @@ enum AgentCLI {
         }
     }
 
-    /// Strips ANSI escape sequences and carriage returns from CLI progress output.
     static func stripANSI(_ text: String) -> String {
         text.replacingOccurrences(of: "\u{001B}\\[[0-9;?]*[ -/]*[@-~]", with: "", options: .regularExpression)
             .replacingOccurrences(of: "\r", with: "\n")
     }
 
-    /// Runs a shell command in Terminal.app (used for interactive CLI sign-in
-    /// flows like `claude auth login` and `agy auth login`). Falls back to
-    /// copying the command when macOS denies Terminal automation.
     @MainActor
     static func runInTerminal(_ command: String) -> String? {
         let pathPrefix = "export PATH=\"\(searchPath):$PATH\""
@@ -282,9 +260,6 @@ enum AgentCLI {
         return nil
     }
 
-    /// Executes an install/update shell command directly in-app with no Terminal
-    /// window required, streaming cleaned single-line progress updates through
-    /// `AgentCLICommand`'s race-free serial reader.
     static func runShellCommand(
         _ command: String,
         timeout: TimeInterval = 180,
@@ -358,8 +333,6 @@ enum AgentCLI {
     }
 }
 
-/// Tracks installed CLI versions, remote latest versions, and live in-app
-/// install/update progress for Settings and the AI panel.
 @MainActor
 final class AgentCLIStatusStore: ObservableObject {
     static let shared = AgentCLIStatusStore()
@@ -408,8 +381,6 @@ final class AgentCLIStatusStore: ObservableObject {
         actionStates[executable] ?? .idle
     }
 
-    /// Refreshes local installations (and optionally queries remote registries
-    /// when `checkRemote` is true or the cache is older than 30 minutes).
     func refresh(forceLocal: Bool = false, checkRemote: Bool = false, userInitiated: Bool = false) {
         let shouldCheckRemote = checkRemote || lastCheckedAt == nil || Date().timeIntervalSince(lastCheckedAt ?? .distantPast) > 1800
         if forceLocal {

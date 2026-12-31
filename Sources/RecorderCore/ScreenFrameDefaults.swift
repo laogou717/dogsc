@@ -1,7 +1,5 @@
 import Foundation
 
-/// Authored against the canonical 1080-point short edge. Selecting a different
-/// style starts from its design, rather than carrying another frame's overrides.
 public struct ScreenFrameDefaults: Equatable, Sendable {
     public let frameScale: Double
     public let toolbarScale: Double
@@ -50,7 +48,5 @@ public extension CanvasStyle {
         borderWidth = preset.borderWidth
         borderColor = preset.borderColor
         shadowStrength = preset.shadowStrength
-        // Title/address are authored content, not geometry presets. Crop,
-        // placement, canvas ratio and background also belong to other tools.
     }
 }

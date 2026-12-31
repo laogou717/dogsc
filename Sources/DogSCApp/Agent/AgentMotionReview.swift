@@ -1,8 +1,6 @@
 import AppKit
 import RecorderCore
 
-/// Evidence for the author, not a score or a reason to reject a valid edit.
-/// Ordinary summaries and playback never execute any additional page scripts.
 @MainActor
 final class AgentMotionReview {
     private struct Scene: Equatable {
@@ -16,8 +14,6 @@ final class AgentMotionReview {
         let bytes: Int
     }
 
-    // A revision is immutable. Include instance overrides, trim, rate and canvas
-    // in the key so copied clips need not have the same results as the original.
     private struct Entry {
         let scene: Scene
         let report: [String: Any]
@@ -76,8 +72,6 @@ final class AgentMotionReview {
                   let start = motion["start"] as? Double,
                   let length = motion["duration"] as? Double, length > 0 else { continue }
             if Task.isCancelled { return nil }
-            // Warn while a series is being authored, without re-running any
-            // other page on create/update. Only unchanged cached instances count.
             let requested = (path == nil || file == path) && (instance == nil || identifier == instance)
             guard requested || cache[id] != nil else { continue }
             if requested { count += 1 }
@@ -135,8 +129,6 @@ final class AgentMotionReview {
         return summary
     }
 
-    // An author may supply an asynchronous seek which never resolves. Keep
-    // review bounded, independent of the lifetime of the preview and exporter.
     private static func measure(_ scene: Scene) async -> [String: Any]? {
         let renderer = HTMLMotionRenderer(orderedWindows: false, reviewOnly: true)
         defer { renderer.close() }

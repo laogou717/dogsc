@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The editor draws its own line glyphs (AppLineIcon, the 20-unit grid of
-/// the EDT-078 icon set) instead of mixing in system symbols. Call sites keep the familiar
-/// symbol names; a name without a drawn glyph still renders the system one.
 enum EditorSymbolCatalog {
     static func kind(for systemName: String) -> AppLineIcon.Kind? {
         switch systemName {
@@ -146,14 +143,10 @@ enum EditorSymbolCatalog {
     }
 }
 
-/// A drawn glyph for a symbol name. Without a drawn version the system
-/// symbol is used, honouring the surrounding font exactly as before.
 struct EditorSymbol: View {
     let systemName: String
     var size: CGFloat
 
-    /// The editor's glyph sizes: 10 (tags), 12 (inline, badges), 14 (rows,
-    /// buttons), 16 (toolbars, tiles), 18 (large tiles), 20 (empty states).
     static let scale: [CGFloat] = [10, 12, 14, 16, 18, 20, 24, 28]
 
     init(_ systemName: String, size: CGFloat = 14) {
@@ -170,8 +163,6 @@ struct EditorSymbol: View {
     }
 }
 
-/// `Label` with a drawn glyph; label styles (icon only, title only) still
-/// apply because this is a real Label.
 struct EditorSymbolLabel: View {
     private let title: Text
     private let systemImage: String
@@ -195,9 +186,6 @@ struct EditorSymbolLabel: View {
     }
 }
 
-/// The same drawn glyph as an AppKit image (menus, capture overlays, status
-/// item). A template image, so AppKit tints it like any symbol. Names
-/// without a drawn glyph fall back to the system symbol.
 enum EditorSymbolImage {
     private struct CacheKey: Hashable {
         let kind: AppLineIcon.Kind

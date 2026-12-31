@@ -1,7 +1,5 @@
 import Foundation
 
-/// The gesture uses the rail's fixed coordinate space and its initial scale,
-/// even when changing duration rescales the schedule drawn underneath it.
 struct EditorOpeningTimingDrag {
     enum Adjustment: Equatable {
         case duration

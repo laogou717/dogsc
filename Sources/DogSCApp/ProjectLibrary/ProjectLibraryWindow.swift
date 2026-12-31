@@ -180,8 +180,6 @@ struct ProjectLibraryView: View {
             }
             .background { gestures }
             .coordinateSpace(name: LibraryProjectDrag.space)
-            // Subscribe outside the per-page scroll view. A retiring lazy
-            // grid must not overwrite the next page's hit rectangles.
             .onPreferenceChange(LibraryItemFrames.self) { selection.frames = $0 }
             .onPreferenceChange(LibraryFolderFrames.self) { drag.targets = $0 }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { drag.bounds = CGRect(origin: .zero, size: $0) }
@@ -471,7 +469,6 @@ extension View {
     }
 }
 
-/// Match the editor's drawn controls, including their optical width in lists.
 struct LibraryLabel: View {
     let text: String
     let icon: AppLineIcon.Kind

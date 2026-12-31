@@ -2,11 +2,6 @@ import AppKit
 import Foundation
 import RecorderCore
 
-/// The single display-identity policy used at every capture boundary.
-///
-/// A caller that supplies an ID has selected a concrete privacy boundary. That
-/// identity must never degrade to another display. Default selection is allowed
-/// only when no ID was requested explicitly.
 enum CaptureDisplayResolver {
     static func resolve<Candidate>(
         requestedID: UInt32?,

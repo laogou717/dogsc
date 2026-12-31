@@ -33,8 +33,6 @@ enum FirstUseTourKind: String, CaseIterable {
     }
 }
 
-/// A single feature reminder for people who finished the editor tour before
-/// this control existed. Never reset the user's other onboarding choices.
 enum ExportPreferencesIntroduction {
     static let target = "editor.export.preferences"
     static let seenKey = "onboarding.editor.exportPreferences.v1.seen"
@@ -67,8 +65,6 @@ extension View {
     }
 
     func firstUseTour(_ kind: FirstUseTourKind, enabled: Bool = true) -> some View {
-        // Share the window's real silhouette, including native title bar
-        // corners and full screen. Only the help card needs its own panel.
         overlay {
             FirstUseTourBridge(kind: kind, target: nil, enabled: enabled)
                 .ignoresSafeArea(.container, edges: .top)
@@ -78,8 +74,6 @@ extension View {
     }
 }
 
-/// Anchors follow the live controls' layout, including resizing and display moves.
-/// They do not publish into AppModel or the editor render/timeline state.
 private struct FirstUseTourBridge: NSViewRepresentable {
     let kind: FirstUseTourKind
     let target: String?
@@ -124,8 +118,6 @@ private final class FirstUseTourAnchorView: NSView {
         lastEnabled = enabled
         lastHighlight = highlight
         let controller = FirstUseTourController.controller(for: kind)
-        // A retired SwiftUI branch can leave the window after its replacement
-        // has attached. Never let its final, windowless layout reclaim the key.
         if window == nil { controller.detach(self) }
         else { controller.attach(self) }
     }
@@ -134,9 +126,6 @@ private final class FirstUseTourAnchorView: NSView {
 @MainActor
 final class FirstUseTourController {
     private static var controllers: [FirstUseTourKind: FirstUseTourController] = [:]
-    // Focus notifications may resume a temporarily suspended tour. A complete
-    // permission-page visit needs a stronger gate, including its opening film
-    // and System Settings round trip, even for an already-authorized install.
     private static var permissionPageIsPresented = false
     private static var permissionIntroIsActive = false
     private static var appDialogIsPresented = false
@@ -163,8 +152,6 @@ final class FirstUseTourController {
             else { controller.resume() }
         }
     }
-    /// The workspace monitors and this guide can be installed in either
-    /// order. Reserve only navigation keys while the callout is on screen.
     static func ownsNavigation(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown else { return false }
         return controllers.values.contains { $0.canNavigate(event) }
@@ -217,8 +204,6 @@ final class FirstUseTourController {
     private var lastCardIndex = -1
     private var needsEntrance = false
     private var isHandedOffFromIntro = false
-    /// The guide has not been finished or skipped, so it will present itself
-    /// as soon as its page allows.
     var isPending: Bool { !completed }
     private var preferenceKey: String { "onboarding.tour.\(kind.rawValue).completed" }
     private var isBlockedByModalSurface: Bool {
@@ -231,8 +216,6 @@ final class FirstUseTourController {
         self.kind = kind
         completed = UserDefaults.standard.bool(forKey: "onboarding.tour.\(kind.rawValue).completed")
         if kind == .recorder {
-            // A nonactivating recorder can open a menu without any key-window
-            // change. Keep the current step and let the menu own the space.
             popoverObservation = RecorderPopoverPresenter.shared.$identifier.sink { [weak self] id in
                 let isOpen = id != nil
                 guard let self, self.recorderPopoverIsOpen != isOpen else { return }
@@ -303,9 +286,6 @@ final class FirstUseTourController {
         suspend()
     }
 
-
-    /// Called before opening System Settings or a modal App surface. Never keep
-    /// a tutorial panel above an OS permission/password dialog.
     func suspend() { isSuspended = true; dismissGuide() }
     func resume() {
         guard !isDismissing, !completed, !isBlockedByModalSurface else { return }
@@ -405,8 +385,6 @@ final class FirstUseTourController {
     }
 
     private func update() {
-        // A layout update queued before opening Settings must not cancel the
-        // fresh permission check that is resuming this suspended tour.
         guard !isSuspended, !isBlockedByModalSurface else { return }
         guard !completed, let host, host.enabled, let owner, owner.isVisible,
               !owner.isMiniaturized, NSApp.isActive, !NSApp.isHidden,
@@ -420,15 +398,11 @@ final class FirstUseTourController {
                 flow.step == .screen ? "屏幕录制已授权，无需重复设置。可以继续查看下一步。"
                     : "辅助功能已授权，无需重复设置。可以继续查看下一步。", step.symbol, side: step.side)
         }
-        // An inspector can be folded by hand mid-tour, including when the
-        // window becomes narrow. Never strand the user on a stale card.
         let fallback = step.target == "editor.inspector" ? targets["editor.inspector.button"]?.view : nil
         let primary = targets[step.target]?.view
         guard let anchor = [primary, fallback].compactMap({ $0 }).first(where: {
             $0.window === owner && !$0.bounds.isEmpty && !$0.isHiddenOrHasHiddenAncestor
         }) else {
-            // A missing control must not leave a spotlight over a previous
-            // layout. Attaching the next live anchor requests a fresh update.
             if cardPanel != nil { dismissGuide() }
             return
         }
@@ -439,8 +413,6 @@ final class FirstUseTourController {
         let visible = desktop.insetBy(dx: 12, dy: 12)
         if cardPanel == nil {
             if kind == .permissions {
-                // The permission window has already settled into place during the introduction handoff.
-                // Install the spotlight immediately to avoid a gap in the handoff.
                 installGuide()
             } else {
                 guard startTask == nil else { return }
@@ -486,15 +458,12 @@ final class FirstUseTourController {
         let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         shadeView.show(target: shadeView.convert(anchor.bounds, from: anchor),
                        highlight: anchor.highlight, glides: changedStep && !reducesMotion)
-        // Keep the real target aligned during window movement. Only a step
-        // change gives the compact callout a short opacity transition.
         let didResize = cardPanel.frame.size != cardFrame.size
         if cardFrame != cardPanel.frame { cardPanel.setFrame(cardFrame, display: false) }
         cardPanel.contentView?.layoutSubtreeIfNeeded()
         cardPanel.displayIfNeeded()
         if didResize { cardPanel.invalidateShadow() }
         if changedStep, !reducesMotion {
-            // The callout lets the spotlight lead, then settles beside it.
             cardPanel.alphaValue = 0
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.145
@@ -637,8 +606,6 @@ final class FirstUseTourController {
         isHandedOffFromIntro = false
     }
 
-    /// Aim the card at the live control, but keep it clear of the whole bar
-    /// and any framing button. Try the other sides before sacrificing the gap.
     static func cardFrame(target: CGRect, size: CGSize, visible: CGRect, side: FirstUseTourStep.Side,
                           avoiding obstacle: CGRect? = nil) -> CGRect {
         let anchor = obstacle ?? target
@@ -655,7 +622,6 @@ final class FirstUseTourController {
         case .left: [left, right, above, below]
         case .right: [right, left, above, below]
         }
-        // Allow for rounding the card's origin to whole points.
         let minimumGap = gap - 1
         let clearance = anchor.insetBy(dx: -minimumGap, dy: -minimumGap)
         var fallback: CGRect?
@@ -678,10 +644,6 @@ private final class FirstUseTourPanel: NSPanel {
     override func cancelOperation(_ sender: Any?) { onSkip?() }
 }
 
-/// The dimmer never receives input, even inside its opaque region. The live
-/// permission button remains clickable; there is no synthetic forwarded click.
-/// The recorder only moves a focus ring, leaving the bar's fill and alpha
-/// untouched. Larger windows also dim the area outside that ring.
 final class FirstUseTourShadeView: NSView {
     private let shade: CAShapeLayer?
     private let edge = CAShapeLayer()
@@ -778,7 +740,6 @@ final class FirstUseTourShadeView: NSView {
             glide.toValue = path
             layer.add(glide, forKey: "glide")
         } else {
-            // A resize or layout change can interrupt an in-flight step.
             layer.removeAnimation(forKey: "glide")
         }
         layer.path = path
@@ -830,8 +791,6 @@ struct FirstUseTourCard: View {
             Text(appLocalized(step.detail))
                 .font(.appUI(size: 12.5, weight: .medium)).foregroundStyle(EditorTheme.bodyText)
                 .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
-                // Reserve three lines so advancing a recorder step keeps the
-                // buttons in place. Longer localized text can still expand.
                 .frame(minHeight: kind == .recorder ? 51 : nil, alignment: .topLeading)
             HStack(spacing: 6) {
                 Text("\(index + 1) / \(count)")

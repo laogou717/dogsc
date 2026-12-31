@@ -2,7 +2,6 @@ import CoreMedia
 import NaturalLanguage
 @preconcurrency import Speech
 
-/// Capture buffers are retained, and both the writer and recognizer only read them.
 struct MicrophoneSpeechSample: @unchecked Sendable {
     let buffer: CMSampleBuffer
 }

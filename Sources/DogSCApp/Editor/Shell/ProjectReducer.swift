@@ -1,8 +1,6 @@
 import Foundation
 import RecorderCore
 
-// MARK: - Reversible project commands
-
 enum ProjectCommand: Equatable, Sendable {
     case replaceCanvas(before: CanvasStyle, after: CanvasStyle)
     case replaceCamera(before: CameraStyle, after: CameraStyle)
@@ -124,10 +122,6 @@ enum ProjectCommand: Equatable, Sendable {
         return .replaceProject(before: project, after: replacement)
     }
 
-    /// Builds one atomic command from independently optional domain changes.
-    /// Callers can therefore prepare every affected domain from the same
-    /// baseline without manufacturing no-op commands. A single real change is
-    /// returned directly; multiple changes preserve their authored order.
     static func batching(_ optionalCommands: [ProjectCommand?]) -> ProjectCommand? {
         let commands = optionalCommands.compactMap { $0 }.flatMap(flattenedCommands)
         switch commands.count {
@@ -181,8 +175,6 @@ enum ProjectCommand: Equatable, Sendable {
         return .replaceZoom(before: existing, after: moved)
     }
 
-    /// Converts a transient gesture into one domain-specific command. Changes
-    /// outside the selected domain are intentionally ignored.
     static func committing(_ draft: EditorInteractionDraft) throws -> ProjectCommand? {
         let before = draft.baselineProject
         let after = draft.previewProject
@@ -224,8 +216,6 @@ enum ProjectCommand: Equatable, Sendable {
         case .keyboard, .primarySegment, .screenEffect, .mosaic, .sticker, .animation, .audioClip, .subtitle, .videoClip:
             return replacingTimeline(in: before, with: after.timeline)
         case .zoom:
-            // 缩放手势可能同时改动相邻片段（相接修复/回落时长归一），按整段
-            // 数组比对并作为一次时间线替换提交，撤销才能精确还原全部改动。
             guard before.zoomAnimations != after.zoomAnimations else { return nil }
             var timeline = before.timeline
             timeline.zoomClips = after.zoomAnimations
@@ -442,10 +432,7 @@ enum ProjectReducer {
 
 }
 
-
 extension ProjectTimeline {
-    /// Repair the exit only on surviving predecessors of a removed run.
-    /// Use the authored duration, including an explicit zero, and fit the new gap.
     mutating func removeZoomClips(_ ids: Set<UUID>, defaultReturn: TimeInterval) {
         guard !ids.isEmpty else { return }
         let ordered = zoomClips.sorted {

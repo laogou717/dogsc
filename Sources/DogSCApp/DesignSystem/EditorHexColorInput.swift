@@ -1,7 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// Local text state plus the stable color captured when an edit begins.
 struct HexColorDraft: Equatable {
     private(set) var committed: HexColor
     private(set) var text: String
@@ -31,17 +30,12 @@ struct HexColorDraft: Equatable {
         text = committed.hexString
     }
 
-    /// Synchronizes an external undo, preset or project switch while this
-    /// field is not actively editing.
     mutating func rebase(_ value: HexColor) {
         committed = value
         text = value.hexString
     }
 }
 
-/// Shared background/border color editor. Valid picker and text changes are
-/// published immediately for visual feedback; the owner decides how the whole
-/// editing session is committed as one undoable command.
 struct EditorHexColorInput: View {
     let title: String
     let value: HexColor
@@ -79,8 +73,6 @@ struct EditorHexColorInput: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            // Same row grammar as every parameter: name on the left, the
-            // value (a swatch and its hex) on the right.
             HStack(spacing: EditorPropertyRowMetrics.gap) {
                 Text(appLocalized(title))
                     .font(.appUI(size: 13))
@@ -165,9 +157,6 @@ struct EditorHexColorInput: View {
             }
         }
         .onChange(of: value) { _, newValue in
-            // Our own preview keeps the original text-edit baseline for Esc.
-            // Undo or another external edit must replace even a focused draft,
-            // otherwise blur would publish the old color over that edit.
             guard !interactionIsActive || newValue != pickerDraft else { return }
             draft.rebase(newValue)
             pickerDraft = newValue
@@ -242,8 +231,6 @@ struct EditorHexColorInput: View {
     }
 }
 
-/// Gives every editor color well the same direct-preview and single-command
-/// lifecycle as the transactional sliders.
 struct EditorTransactionalColorInput: View {
     let editorStore: EditorStore
     let title: String

@@ -1,11 +1,6 @@
 import Foundation
 
-/// Some USB cameras switch to a synthetic 30 Hz timestamp stream while
-/// continuing to deliver at ~29.97 Hz. Measure that change against the Mac's
-/// monotonic clock. Never use individual callback times as frame PTS.
 struct CameraCaptureClock {
-    /// Two ticks of rounding in the camera writer's 90 kHz timescale.
-    /// A real 29.97 frame is three ticks longer than a 30 Hz frame.
     static func isFixedInterval(_ interval: Double) -> Bool {
         let frames = (interval * 30).rounded()
         return (1...2).contains(frames) && abs(interval - frames / 30) <= 2.0 / 90_000
@@ -38,8 +33,6 @@ struct CameraCaptureClock {
         previous = now
 
         guard Self.isFixedInterval(delta) else {
-            // A real host timestamp can return in one step. Do not apply
-            // both the clock's own catch-up and our accumulated correction.
             if correction > 0, abs(last.latency - now.latency - correction) < 0.010,
                delta > correction + 0.015 {
                 correction = 0
@@ -55,7 +48,6 @@ struct CameraCaptureClock {
         if floor == nil { windowStart = sample }
         if now.latency < (floor?.latency ?? .infinity) { floor = now }
         if sample - windowStart >= 8, let minimum = floor {
-            // Minimum latency in a window rejects scheduling/backpressure spikes.
             history.append(minimum)
             floor = nil
             if history.count == 4 {
@@ -76,8 +68,6 @@ struct CameraCaptureClock {
         }
         if let origin, let verified {
             let measured = verified.latency - origin.latency + min(sample - verified.time, 16) * rate
-            // Slew by at most 0.4% while acquiring lock. An isolated queue
-            // stall must not be turned into either a cut or a permanent offset.
             let target = carried + measured
             correction += min(max(target - correction, -0.004 * delta), 0.004 * delta)
             correction = max(0, correction)

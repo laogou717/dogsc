@@ -36,9 +36,6 @@ public enum EditorTimelineMath {
         min(1.2, max(timelineDuration * 0.15, 0.5))
     }
 
-    /// 把一次拖动/点选的范围拟合进两段之间的空隙：落在回落窗口"洞口"里时
-    /// 吸到相接，间隙再小也尽量放下（贴合两侧、缩短回落窗口、最短 0.08s），
-    /// 只有完全没有空隙时才拒绝创建。
     public static func fitZoomAnimation(
         start: TimeInterval,
         end: TimeInterval,
@@ -67,7 +64,6 @@ public enum EditorTimelineMath {
 
         let minimumDuration = 0.08
         var s = min(max(min(start, end), lowerTouch), upper)
-        // 起点落入洞口：吸到与前一段相接。
         if s < lowerClear { s = lowerTouch }
         let isClick = abs(end - start) < 0.08
         let requestedLength: TimeInterval
@@ -79,8 +75,6 @@ public enum EditorTimelineMath {
         var e = s + requestedLength
         if e > upper {
             e = upper
-            // 保持长度优先：整段左移进空隙；空隙连最短时长都放不下时，
-            // 缩成刚好填满空隙（两端相接）。
             let shifted = max(e - requestedLength, lowerTouch)
             if upper - shifted >= minimumDuration {
                 s = shifted
@@ -89,7 +83,6 @@ public enum EditorTimelineMath {
             }
         }
         guard e - s >= minimumDuration - 0.000_1, e - s > 0.001 else { return nil }
-        // 回落窗口适配剩余间隙（可短，不留就相接下一段）。
         let fittedExit = min(transitionDuration, max(upper - e, 0))
         return ZoomAnimationClip(
             startTime: s,
@@ -105,8 +98,6 @@ public enum EditorTimelineMath {
         )
     }
 
-
-
     public static func clampedTime(
         atX x: Double,
         width: Double,
@@ -115,7 +106,6 @@ public enum EditorTimelineMath {
         guard width.isFinite, width > 0, duration.isFinite, duration > 0 else { return 0 }
         return min(max(x / width, 0), 1) * duration
     }
-
 
     public static func zoomSegments(
         from animations: [ZoomAnimationClip],
@@ -158,16 +148,10 @@ public enum EditorTimelineMath {
             left.movementGroupID = movement
             right.movementGroupID = movement
         }
-        // A split creates two touching camera states. Keep an actual hand-off
-        // duration on the right clip so editing its focus produces a smooth
-        // pan/zoom instead of an instantaneous jump at the cut.
         right.enterDuration = max(animation.enterDuration, 0.15)
         return (left, right)
     }
 
-    /// 相邻两段缩放的合法关系：片段区间不重叠，且要么"相接"（间隙在容差内，
-    /// 前一段的退出过渡休眠、后一段从前一段状态过渡），要么给前一段留足整个
-    /// 退出回落窗口。落在窗口中段（没接上又没让开）会在视觉上把回落拦腰切断。
     public static func zoomSequenceIsValid(
         previous: ZoomAnimationClip,
         next: ZoomAnimationClip,
@@ -181,7 +165,6 @@ public enum EditorTimelineMath {
         return next.startTime >= previous.endTime + exit - 0.000_1
     }
 
-    /// 没有显式退出时长的片段在成为结尾时按默认过渡计（回落总是平滑的）。
     public static func effectiveExitDuration(
         of clip: ZoomAnimationClip,
         defaultExit: TimeInterval
@@ -189,11 +172,6 @@ public enum EditorTimelineMath {
         clip.paceMode == .pullBack ? 0 : clip.requestedExitDuration(defaultTransition: defaultExit)
     }
 
-    /// 拖动/调整一段缩放后修复退出时长：被编辑片段及其前驱一旦不再与后一段
-    /// 相接就成为"结尾"——退出时长为 0 时补上默认过渡，避免结尾瞬跳回 1×。
-    /// 补上的时长按剩余间隙封顶：超出间隙会让 effectEndTime 越过邻居起点，
-    /// 提交校验失败、整个拖动被回滚（用户看到的是"松手又缩回去了"）。
-    /// 仍相接的片段保持不变（退出时长继续休眠）。
     public static func exitNormalizations(
         afterEditing id: UUID,
         among animations: [ZoomAnimationClip],
@@ -255,7 +233,6 @@ public enum EditorTimelineMath {
         let nextStart = next?.startTime ?? duration
         let ownExit = effectiveExitDuration(of: animation, defaultExit: defaultExit)
         let touchStart = nextStart - animation.duration
-        // 间隙连片段区间本身都放不下（贴住两侧也不够长）：拒绝移动。
         guard touchStart >= previousEnd - 0.000_1 else { return animation }
 
         func isValid(_ start: TimeInterval) -> Bool {
@@ -267,7 +244,6 @@ public enum EditorTimelineMath {
             return (touchesPrevious || clearsPrevious) && (touchesNext || clearsNext)
         }
 
-        // 自由夹取到绝对边界；落入"洞口"时吸附到最近的合法位置（磁吸相接）。
         var start = min(max(proposedStart, previousEnd), touchStart)
         if !isValid(start) {
             let candidates = [
@@ -359,10 +335,6 @@ public enum EditorTimelineMath {
         return resized
     }
 
-    /// 缩放轨道的指针命中测试。与 `zoomTimeline` 的布局公式保持一致：片段条
-    /// 垂直居中、最短渲染宽度 14pt、手柄仅对选中/悬停的片段出现。命中的唯一
-    /// 消费者是轨道级单一拖动手势——不再把创建/移动/调整拆成三个相互竞争的
-    /// 手势（兄弟手势竞争曾让空白创建手势抢走片段上的每一次按下）。
     public static func zoomHitZone(
         x: Double,
         y: Double,
@@ -409,17 +381,12 @@ public enum EditorTimelineMath {
             return zone(for: segments[index]) ?? .empty
         }
 
-        // 后声明的片段渲染在更上层；命中测试也从最上层开始。
         for segment in segments.reversed() {
             if let hit = zone(for: segment) { return hit }
         }
         return .empty
     }
 
-
-    /// Generic fast path used by the editor's already ordered presentation
-    /// clips. It avoids mapping the complete track to temporary tuples on every
-    /// hover event. Legacy unordered inputs still receive deterministic z-order.
     public static func motionHitZone<Element>(
         x: Double,
         y: Double,
@@ -495,8 +462,6 @@ public enum EditorTimelineMath {
         return .empty
     }
 
-    /// 运动片段的创建拟合：与缩放创建同思路——起点落入前一段回落窗口"洞口"
-    /// 时吸到相接，小间隙贴合两侧并适配回落窗口，完全没有空隙才返回 nil。
     public static func fitMotionTiming(
         start: TimeInterval,
         end: TimeInterval,
@@ -520,8 +485,6 @@ public enum EditorTimelineMath {
         )
     }
 
-    /// Direct-item overload for editor presentation clips. The common hover
-    /// path no longer builds a second full timing array before fitting a gap.
     public static func fitMotionTiming<Element>(
         start: TimeInterval,
         end: TimeInterval,
@@ -572,7 +535,6 @@ public enum EditorTimelineMath {
         }
         guard e - s >= minimumDuration - 0.000_1, e - s > 0.001 else { return nil }
         let fittedReturn = min(returnDuration, max(upper - e, 0))
-        // 进入过渡按传入速度（默认整段），不超过整段时长，其余为保持
         let fittedLeadIn = min(max(leadInDuration ?? (e - s), 0), e - s)
         return TransitionTiming(
             startTime: s,
@@ -585,10 +547,6 @@ public enum EditorTimelineMath {
         )
     }
 
-    /// Finds the item immediately before/at the requested start and its direct
-    /// successor without sorting or materializing another array. Canonical
-    /// ordered tracks use binary search; two bounded scans preserve support for
-    /// legacy unordered project inputs.
     private static func creationNeighbours<Element>(
         at rawStart: TimeInterval,
         in items: [Element],
@@ -666,10 +624,6 @@ public enum EditorTimelineMath {
             : lhsTiming.startTime < rhsTiming.startTime
     }
 
-
-    /// Direct-item overload for drag previews. Updating a motion clip occurs on
-    /// every pointer event, so callers should not have to map the complete track
-    /// to temporary timing tuples merely to repair one return transition.
     public static func motionReturnNormalizations<Element>(
         afterEditing editedID: UUID,
         among items: [Element],

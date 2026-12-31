@@ -134,8 +134,6 @@ final class VideoExporter: ObservableObject {
         }
 
         exportTask = Task { [self] in
-            // Export is a user-initiated job even when its editor is hidden.
-            // Balance the activity on success, failure, and cancellation.
             let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated,
                 reason: "正在导出录屏作品")
             var preparedCoverage: PreparedVideoCoverage?
@@ -146,9 +144,6 @@ final class VideoExporter: ObservableObject {
                 progressRelay.invalidate()
                 ProcessInfo.processInfo.endActivity(activity)
             }
-            // The worker writes to a sibling .tmp file and atomically promotes
-            // it only on success, so a pre-existing file at the target URL is
-            // never truncated or destroyed by a failed or cancelled export.
             do {
                 try await Self.performExport(
                     request: request,
@@ -186,7 +181,6 @@ final class VideoExporter: ObservableObject {
                                             stage: status.stage, progress: exportProgress)
                 }
             }
-            // A cancellation can still leave independently closed sections.
             if fullVideo, let cache,
                let schedule = try? OutputFrameSchedule(duration: request.mediaPlan.outputDuration,
                                                         frameRate: request.project.exportSettings.frameRate),
@@ -224,9 +218,6 @@ final class VideoExporter: ObservableObject {
         status.remaining = status.stage == .processing ? estimate.remaining : nil
     }
 
-    /// An export result belongs to the editor generation that produced it.
-    /// Reusing the application-wide exporter for another project must not show
-    /// the previous project's file as if the new project had just exported.
     func resetResultForNewEditorSession() {
         guard !isExporting else { return }
         delivery = ExportSheetSession()
@@ -241,9 +232,6 @@ final class VideoExporter: ObservableObject {
     }
 
     nonisolated static func loadInputs(_ request: EditorExportRequest) async throws -> ExportRenderInputs {
-        // The request builder checked these versions on the main thread. Check
-        // again here before opening worker-owned AVAssets so a replacement in
-        // the scheduling gap cannot produce a mixed-generation export.
         try request.assets.validateCurrentVersions()
         let project = request.project
         guard project.media != nil else {
@@ -319,9 +307,6 @@ final class VideoExporter: ObservableObject {
                 sceneWallpaperImages[key] = image
             }
         }
-        // Validate every sticker and inserted image header upfront without
-        // pinning full-resolution decoded CIImages in RAM; frames are served on
-        // demand through the bounded `ImageMediaFrameCache`.
         for (_, asset) in request.assets.stickers where request.outputKind == .video {
             guard ImageMediaFrameCache.shared.information(at: asset.url) != nil else {
                 throw VideoExporterError.unreadableAsset(
@@ -360,7 +345,6 @@ final class VideoExporter: ObservableObject {
             sceneWallpaperImages: sceneWallpaperImages, sceneWallpaperVideos: sceneWallpaperVideos)
     }
 
-    /// Returns the number of video frames reused without decoding or encoding.
     @discardableResult
     nonisolated static func performExport(
         request: EditorExportRequest,
@@ -375,9 +359,6 @@ final class VideoExporter: ObservableObject {
         let project = request.project
         var reusedFrames = 0
         let finalOutputURL = request.outputURL
-        // Write to a sibling temporary file and promote it atomically only
-        // after the writer completes, so an export failure or cancellation
-        // never truncates or destroys a pre-existing file at the target URL.
         let temporaryOutputURL = ExportFileTransaction.makeTemporaryURL(
             for: finalOutputURL
         )
@@ -415,8 +396,6 @@ final class VideoExporter: ObservableObject {
         return reusedFrames
     }
 
-    /// `naturalSize` is encoded-pixel geometry. The editor and exporter must
-    /// use this display geometry after applying the track orientation matrix.
     nonisolated static func displayedVideoSize(
         naturalSize: CGSize,
         preferredTransform: CGAffineTransform
@@ -427,8 +406,6 @@ final class VideoExporter: ObservableObject {
         return CGSize(width: abs(rect.width), height: abs(rect.height))
     }
 
-    /// Applies `preferredTransform` to decoded pixels and moves the resulting
-    /// image back to a zero-based extent so downstream crop math stays stable.
     nonisolated static func orientVideoFrameForDisplay(
         _ image: CIImage,
         preferredTransform: CGAffineTransform
@@ -538,8 +515,6 @@ final class VideoExporter: ObservableObject {
         )
     }
 
-
-    /// The options sheet, cached-picture lookup and encoder use one pixel grid.
     nonisolated static func requestedDimensions(for project: RecorderProject, primary: CGSize,
                                                native: CGSize) -> CanvasDimensions {
         let crop = project.canvas.crop.clamped()

@@ -5,8 +5,6 @@ import Foundation
 import RecorderCore
 
 extension SharedFrameRenderer {
-    /// Operate on the already-composited live picture, so camera, click ring,
-    /// pointer and overlays share the same crop. Subtitles remain at reading size.
     nonisolated static func renderOpening(_ source: CIImage, _ opening: FrameOpening, extent: CGRect) -> CIImage {
         let w = extent.width, h = extent.height, unit = min(w, h)
         let center = CGPoint(x: extent.midX, y: extent.midY)
@@ -43,8 +41,6 @@ extension SharedFrameRenderer {
             ]).cropped(to: extent)
 
         case .triptych:
-            // Three live macro crops. Offset their pulls, align all pictures
-            // before the last hairline recedes. Portrait compositions use rows.
             let horizontal = w >= h
             let side = (horizontal ? w : h) * (0.31 - 0.14 * opening.ramp(0.08, 0.92))
             let seam = max(1, unit * 0.005) * (1 - opening.ramp(0.52, 0.97))

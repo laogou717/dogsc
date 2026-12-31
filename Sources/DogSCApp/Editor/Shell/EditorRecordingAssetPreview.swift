@@ -2,8 +2,6 @@ import AVFoundation
 import Foundation
 import RecorderCore
 
-/// A recording is its screen, camera and microphones, including their source
-/// trims. Reuse the programme's media planner rather than previewing just MP4.
 @MainActor
 enum EditorRecordingAssetPreview {
     struct Result {
@@ -28,7 +26,6 @@ enum EditorRecordingAssetPreview {
 }
 
 extension RecordingSource {
-    /// One uninterrupted source clock for bin playback and placements of a marked range.
     @MainActor func loadTracksAndPlan(includingCamera: Bool) async throws -> (TimelineRecordingSourceTracks, ProjectTimelineMediaPlan) {
         func url(_ reference: ProjectMediaReference?) -> URL? {
             reference.map { ProjectFiles.url($0.relativePath) }

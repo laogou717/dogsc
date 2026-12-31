@@ -1,14 +1,6 @@
 import Foundation
 
-/// Cheap validation gates for immutable playback-track construction. Authored
-/// editor arrays normally stay in deterministic start-time order and drag
-/// constraints prevent clips from crossing neighbours. Reusing that input
-/// avoids sorting and allocating another full array for every interaction
-/// draft; malformed/legacy input still takes the original repair path.
 enum TimelineTrackOrdering {
-    /// Match the indexed camera and screen evaluators. A lead-in can
-    /// inherit the preceding pose, and a clip without a return holds its
-    /// target until the next one. A completed return breaks that dependency.
     static func influencing<Element>(
         _ clips: [Element], from first: Int?, through last: Int?,
         in window: Range<TimeInterval>, timing: KeyPath<Element, TransitionTiming>

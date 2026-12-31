@@ -20,10 +20,6 @@ private struct CameraLetterboxMediaVersion: Hashable, Sendable {
     }
 }
 
-/// Sync-point edits only change the camera clock; they do not change camera
-/// pixels. Share the initial three-frame black-bar analysis across every media
-/// composition generation, including callers that arrive while it is still in
-/// flight. Keeping the completed Task also caches a legitimate nil result.
 private actor CameraLetterboxAnalysisCache {
     private var tasks: [CameraLetterboxMediaVersion: Task<NormalizedCrop?, Never>] = [:]
     private var order: [CameraLetterboxMediaVersion] = []
@@ -47,15 +43,9 @@ private actor CameraLetterboxAnalysisCache {
     }
 }
 
-/// 摄像头素材的黑边检测与裁剪。竖屏模式的运动相机/手机会把横向感光画面
-/// 装进带上下黑边的竖向画框（或反之），直接进 PIP 后近乎全黑。这里按内容
-/// 亮度估计真实画面包围盒，预览与导出共用同一份检测结果把黑边裁掉。
 enum CameraLetterboxAnalysis {
     private static let cache = CameraLetterboxAnalysisCache()
 
-    /// 按时间轴均匀采样若干帧，从多帧中选择重复出现的稳定内容区。
-    /// 不能取简单并集：一帧亮绿色错帧就会把全片裁切区扩张到损坏区。
-    /// 没有可信黑边时返回 nil，调用方按原样使用素材。
     static func normalizedContentCrop(for url: URL) async -> NormalizedCrop? {
         await cache.value(for: url)
     }
@@ -67,23 +57,11 @@ enum CameraLetterboxAnalysis {
               duration.isFinite, duration > 0.2 else { return nil }
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        // 黑边检测只在打开项目时做一次。原先把 1080x1920 母片
-        // 压到 90x160，一个检测格就代表约 12 个源像素，边界插值
-        // 足以在 PIP 底部留下整条黑缝。用 640 长边保留边界精度，
-        // 仍远低于原片解码/预览成本。
         generator.maximumSize = CGSize(width: 640, height: 640)
-        // This is spatial content detection, not frame-accurate editing. Exact
-        // seeks force a long-GOP camera file to decode forward from a keyframe
-        // for every one of the nine samples. A nearby frame carries the same
-        // letterbox geometry while allowing AVFoundation to choose an already
-        // accessible sample and substantially reducing first-open latency.
         let samplingTolerance = CMTime(seconds: 0.12, preferredTimescale: 600)
         generator.requestedTimeToleranceBefore = samplingTolerance
         generator.requestedTimeToleranceAfter = samplingTolerance
 
-        // Probe three representative frames first. Standard full-frame Mac
-        // cameras have no letterbox bars and can return nil immediately without
-        // six additional keyframe seeks on project open.
         var candidates: [NormalizedCrop] = []
         let initialFractions: [Double] = [0.2, 0.5, 0.8]
         for fraction in initialFractions {
@@ -110,9 +88,6 @@ enum CameraLetterboxAnalysis {
         return stableCrop(from: candidates)
     }
 
-    /// 纯逻辑：从单张位图估计内容包围盒（归一化、左上角原点）。
-    /// 行/列平均亮度超过阈值即视为内容；只有黑边至少占某一维 3%、且内容
-    /// 保留至少 20% 时才认为存在黑边，避免误裁暗场素材。
     static func contentBounds(in image: CGImage) -> NormalizedCrop? {
         guard image.width > 0, image.height > 0 else { return nil }
         let gridWidth = min(image.width, 360)
@@ -158,11 +133,6 @@ enum CameraLetterboxAnalysis {
         }
         for x in 0..<gridWidth { colLuma[x] /= Double(gridHeight) }
 
-        // A portrait container can carry a real landscape camera band plus
-        // black/grey padding. Bright padding and green corruption are not
-        // camera content. Prefer the textured band crossing the frame centre;
-        // keep the older luminance detector as a fallback for synthetic/flat
-        // content and pillarboxing.
         if gridHeight > gridWidth,
            let band = centralDetailedBand(rowDetail) {
             let bars = band.first + (gridHeight - 1 - band.last)
@@ -186,9 +156,6 @@ enum CameraLetterboxAnalysis {
                   let last = luma.lastIndex(where: { $0 > threshold }) else { return nil }
             return (first, last)
         }
-        // 行/列均值会互相稀释：竖向黑边（内容带矮）把每一列的均值拉低，横向
-        // 黑边（内容柱窄）把每一行的均值拉低。任一轴检出内容即可，未检出的
-        // 轴视为满幅；两轴都失败才是真的没有内容。
         let rows = contentRange(rowLuma)
         let cols = contentRange(colLuma)
         guard rows != nil || cols != nil else { return nil }
@@ -203,10 +170,6 @@ enum CameraLetterboxAnalysis {
               Double(horizontalBars) >= Double(gridWidth) * 0.03
                 || Double(verticalBars) >= Double(gridHeight) * 0.03
         else { return nil }
-        // 下采样后，检出的第一/最后一行仍可能是黑边与内容的
-        // 插值混合行。对确认存在黑边的一侧内收一个高精度取样格；
-        // 满幅边仍保留到 0/1。这里宁可少不到 3 个源像素，
-        // 也不能让解码缩放把混合行拉成可见黑缝。
         func conservativeBounds(
             _ range: (first: Int, last: Int),
             count: Int
@@ -229,10 +192,6 @@ enum CameraLetterboxAnalysis {
         ).clamped()
     }
 
-    /// Finds a continuous textured horizontal band near the centre. Short
-    /// low-detail gaps inside a face/background are bridged; large uniform
-    /// black/grey padding remains outside. A fully corrupted textured frame
-    /// produces a near-full band and is rejected by the caller.
     private static func centralDetailedBand(
         _ rowDetail: [Double]
     ) -> (first: Int, last: Int)? {
@@ -279,9 +238,6 @@ enum CameraLetterboxAnalysis {
             }
     }
 
-    /// Groups nearly identical crops and returns the median crop in the largest
-    /// group. This keeps a single corrupt/dark frame from moving the whole
-    /// project's camera framing.
     static func stableCrop(from candidates: [NormalizedCrop]) -> NormalizedCrop? {
         guard !candidates.isEmpty else { return nil }
         let tolerance = 0.065
@@ -319,8 +275,6 @@ enum CameraLetterboxAnalysis {
         return areas[areas.count / 2]
     }
 
-    /// 预览与导出共用的像素级裁剪：按归一化内容区裁掉黑边并把原点归零，
-    /// 保证下游用 extent 推导的几何（PIP 宽高比、aspect-fill）一致。
     static func cropped(_ image: CIImage, to crop: NormalizedCrop) -> CIImage {
         let rect = coreImageCropRect(sourceExtent: image.extent, crop: crop)
         return image
@@ -328,8 +282,6 @@ enum CameraLetterboxAnalysis {
             .transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
     }
 
-    /// `NormalizedCrop` 约定左上角原点，Core Image 使用左下角原点。
-    /// 非对称黑边若不翻转 y，会裁错一边，并在画中画顶部留缝。
     static func coreImageCropRect(
         sourceExtent: CGRect,
         crop: NormalizedCrop
@@ -342,7 +294,6 @@ enum CameraLetterboxAnalysis {
         )
     }
 
-    /// 检测后的显示尺寸：几何求值（PIP 宽高比）必须使用裁掉黑边后的尺寸。
     static func croppedDisplaySize(_ size: CGSize?, crop: NormalizedCrop?) -> CGSize? {
         guard let size, let crop else { return size }
         return CGSize(width: size.width * crop.width, height: size.height * crop.height)

@@ -2,9 +2,6 @@ import AVFoundation
 import Foundation
 import RecorderCore
 
-/// Reads independent GOPs in decode order. MP4 edit lists can add an initial
-/// PTS offset, empty marker buffers and negative DTS. Only real video samples
-/// go to the destination; its one edit list is written by AVAssetWriter.
 final class PreparedVideoReader {
     private struct Track {
         let file: PreparedVideoFile
@@ -40,8 +37,6 @@ final class PreparedVideoReader {
             guard file.isIntact, file.span.firstFrame == nextFrame else { throw Self.invalid }
             nextFrame += file.span.frameCount
             i += 1
-            // All leases into one unchanged run of the same movie need
-            // only one sample table and one sequential reader.
             if file.embedded, let inode = file.version.fileNumber, let volume = file.version.fileSystemNumber {
                 while i < files.count, files[i].embedded,
                       files[i].storedFirstFrame == file.storedFirstFrame + (nextFrame - file.span.firstFrame),
@@ -67,9 +62,6 @@ final class PreparedVideoReader {
                   cursor.presentationTimeStamp.isNumeric else { throw Self.invalid }
             let first = cursor.presentationTimeStamp
             let scale = OutputFrameSchedule.presentationTimescale
-            // HEVC can store signed composition offsets. Its first PTS/DTS
-            // pair alone then says nothing about later B-frames. Inspect only
-            // the selected entries of the sample table, never their payloads.
             let offset = Int64(file.storedFirstFrame)
             if offset > 0, cursor.stepInDecodeOrder(byCount: offset) != offset { throw Self.invalid }
             for frame in 0..<count {
@@ -83,8 +75,6 @@ final class PreparedVideoReader {
             if file.embedded {
                 let start = CMTime(value: Int64(file.storedFirstFrame) * schedule.ticksPerFrame, timescale: scale)
                 let duration = CMTime(value: Int64(count) * schedule.ticksPerFrame, timescale: scale)
-                // AVAssetReader accepts movie time, but compressed samples
-                // retain the track's edit-list offset (often two B-frames).
                 section = CMTimeRange(start: start, duration: duration)
                 expectedOrigin = first + start
             }
@@ -150,9 +140,6 @@ final class PreparedVideoReader {
                 guard !previousSourceDTS.isValid || sample.decodeTimeStamp > previousSourceDTS else { throw Self.invalid }
                 previousSourceDTS = sample.decodeTimeStamp
             }
-            // A very short patch may have fewer B-frames than its neighbors.
-            // Preserve each closed GOP's presentation order, but use one decode
-            // clock across the entire CFR movie to avoid duplicate DTS at joins.
             let pts = CMTime(value: Int64(span.firstFrame + position) * schedule.ticksPerFrame, timescale: scale)
             let dts = CMTime(value: Int64(span.firstFrame + received) * schedule.ticksPerFrame,
                              timescale: scale) - decodeLead

@@ -1,8 +1,6 @@
 import AVFoundation
 import Foundation
 
-/// Native output-clock volume events. Playback never owns a processing tap
-/// or infers segment positions from decoder callback timestamps.
 enum TimelineAudioEnvelope {
     struct Span {
         let range: CMTimeRange
@@ -16,9 +14,6 @@ enum TimelineAudioEnvelope {
     ) -> AVMutableAudioMixInputParameters {
         let input = AVMutableAudioMixInputParameters(track: track)
         let fallback = min(max(defaultGain.isFinite ? defaultGain : 0, 0), 1)
-        // Keep the composition's rational time. Rebuilding this as nanoseconds
-        // can make AVAudioMix miss the gain restoration at a fractional cut,
-        // leaving all following speech muted until a seek.
         let valid = spans.filter { $0.range.start.isNumeric && $0.range.end.isNumeric && $0.range.duration > .zero }
             .sorted { $0.range.start < $1.range.start }
         var ordered: [Span] = []
@@ -40,8 +35,6 @@ enum TimelineAudioEnvelope {
                 input.setVolumeRamp(fromStartVolume: fallback, toEndVolume: fallback,
                     timeRange: CMTimeRange(start: previousEnd, end: start))
             }
-            // Explicit constant ranges prevent AVFoundation from treating
-            // adjacent setVolume events as a ramp through the previous cut.
             input.setVolumeRamp(fromStartVolume: gain, toEndVolume: gain,
                 timeRange: span.range)
             previousEnd = end

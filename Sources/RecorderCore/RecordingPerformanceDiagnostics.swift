@@ -8,8 +8,6 @@ public enum RecordingThermalState: String, Codable, Equatable, Sendable {
     case unknown
 }
 
-/// One low-frequency system/process sample associated with a recording run.
-/// Media-path counters remain in their dedicated screen/camera/audio types.
 public struct RecordingPerformanceSample: Codable, Equatable, Sendable {
     public let elapsed: TimeInterval
     public let processCPUPercent: Double
@@ -50,7 +48,6 @@ public struct RecordingPerformanceSummary: Codable, Equatable, Sendable {
     public let minimumAvailableDiskBytes: Int64?
     public let worstThermalState: RecordingThermalState
 
-
     public init(sample: RecordingPerformanceSample) {
         sampleCount = 1
         peakProcessCPUPercent = sample.processCPUPercent
@@ -61,10 +58,6 @@ public struct RecordingPerformanceSummary: Codable, Equatable, Sendable {
         worstThermalState = sample.thermalState
     }
 
-    /// Extends a persisted peak summary without retaining or rescanning its
-    /// complete sample history. The JSONL recovery journal remains the source
-    /// of truth for individual samples; this value is only the compact manifest
-    /// summary needed while a recording is active.
     public func including(_ sample: RecordingPerformanceSample) -> Self {
         Self(
             sampleCount: sampleCount + 1,
@@ -106,7 +99,6 @@ public struct RecordingPerformanceSummary: Codable, Equatable, Sendable {
         self.minimumAvailableDiskBytes = minimumAvailableDiskBytes
         self.worstThermalState = worstThermalState
     }
-
 
     private static func maximum<T: Comparable>(_ lhs: T?, _ rhs: T?) -> T? {
         switch (lhs, rhs) {

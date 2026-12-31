@@ -3,8 +3,6 @@ import Foundation
 import OSLog
 import RecorderCore
 
-/// A worker may finish after cancellation. Its result stays owned here, so
-/// the caller can stop waiting without touching a decoder still in use.
 final class ExportPendingResult<Value>: @unchecked Sendable {
     private let condition = NSCondition()
     private var result: Result<Value, any Error>?
@@ -39,11 +37,6 @@ final class ExportPendingResult<Value>: @unchecked Sendable {
     }
 }
 
-/// AVAssetReader.h forbids cancelReading concurrently with copyNextSampleBuffer.
-/// All reader operations stay serialized on `queue` while a small bounded
-/// prefetch buffer overlaps hardware video/audio decoding with Metal GPU
-/// rendering and VideoToolbox encoding — eliminating per-frame NSCondition
-/// allocations and decode-wait bubbles.
 final class ExportSampleReader: @unchecked Sendable {
     private struct RetainedSample: @unchecked Sendable {
         let value: CMSampleBuffer
@@ -167,10 +160,6 @@ final class ExportSampleReader: @unchecked Sendable {
     }
 }
 
-/// Decode each retained slice from its own original track. A single composed
-/// track can stall when it switches between H.264/HEVC or different dimensions.
-/// The media plan still owns all cut, speed and source-offset calculations.
-/// Mutable cursor state belongs exclusively to the export video queue.
 final class ExportTimelineVideoReader: @unchecked Sendable {
     private static let logger = Logger(subsystem: "cn.laogou.dogsc", category: "export")
     private let sources: [UUID: LoadedTimelineTrack]
@@ -216,9 +205,6 @@ final class ExportTimelineVideoReader: @unchecked Sendable {
                 guard time.isFinite, sampleStart.isFinite else { continue }
                 guard time < sourceEnd - 0.000_000_001 else { break }
                 if sampleStart < sourceStart - 0.000_000_001 {
-                    // Decoder preroll is not a selected frame. Only retain a
-                    // frame genuinely spanning the cut as a VFR fallback when
-                    // the entire selection contains no new image sample.
                     let end = time + sample.outputDuration.seconds
                     if end.isFinite, end > sourceStart {
                         leadingHeldBuffer = sample.imageBuffer
@@ -283,8 +269,6 @@ final class ExportTimelineVideoReader: @unchecked Sendable {
             throw VideoExporterError.unusableMediaRange(role)
         }
         let assetReader = try AVAssetReader(asset: loaded.asset)
-        // Decode hardware-native NV12 directly into Metal-compatible IOSurfaces
-        // (matching live preview) to cut memory bandwidth by 2.67x vs 32BGRA.
         let output = AVAssetReaderTrackOutput(track: loaded.track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferMetalCompatibilityKey as String: true,
@@ -295,8 +279,6 @@ final class ExportTimelineVideoReader: @unchecked Sendable {
             throw VideoExporterError.cannotReadMediaTrack(role: role, media: .video)
         }
         assetReader.add(output)
-        // A range export may begin halfway through a long retained slice.
-        // Keep a small preroll without decoding the entire preceding take.
         let target = sourceStart + max(outputTime - slice.outputStart, 0) * sourceScale
         let readStart = max(sourceStart, min(target - 0.1, sourceEnd - 1 / 60_000))
         assetReader.timeRange = CMTimeRange(

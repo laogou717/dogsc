@@ -12,14 +12,10 @@ enum AgentAttachmentPasteboard {
         let supported = AgentChatModel.imageExtensions.union(AgentChatModel.textExtensions)
         let allFileURLs = (pasteboard.readObjects(forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).filter(\.isFileURL)
-        // If Finder copied files, never fall back to NSImage (which would grab
-        // a file icon for unsupported extensions like .mp4 or .pdf).
         if !allFileURLs.isEmpty {
             let matching = allFileURLs.filter { supported.contains($0.pathExtension.lowercased()) }
             return matching.isEmpty ? nil : .files(matching)
         }
-        // Rich text / HTML copies from editors often attach a TIFF/PDF preview
-        // alongside styled text; prefer normal text paste unless raw PNG is present.
         let types = Set(pasteboard.types ?? [])
         let hasRichText = types.contains(.rtf) || types.contains(.rtfd) || types.contains(.html)
         if hasRichText && !types.contains(.png) {
@@ -31,8 +27,6 @@ enum AgentAttachmentPasteboard {
     }
 }
 
-/// Handle composer shortcuts before SwiftUI's field editor treats Return as
-/// submission or consumes image paste. IME confirmation remains native.
 struct AgentComposerInputBridge: NSViewRepresentable {
     let isFocused: Bool
     let onSubmit: @MainActor () -> Void
@@ -92,7 +86,6 @@ final class AgentComposerInputAnchor: NSView {
                 return nil
             }
         }
-        // KeyCode 9 is ANSI 'V', keeping ⌘V working across non-Latin keyboard layouts.
         let isPasteKey = event.keyCode == 9 || event.charactersIgnoringModifiers?.lowercased() == "v"
         if isPasteKey, modifiers == [.command] {
             return onPaste() ? nil : event

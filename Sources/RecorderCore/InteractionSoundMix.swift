@@ -1,5 +1,3 @@
-/// Per-project choices, independent of recorded events and their visibility.
-/// An older project had a single fader and no choice of sound.
 public struct InteractionSoundMix: Codable, Equatable, Sendable {
     public enum Motion: String, CaseIterable, Codable, Sendable { case original, bass }
     public enum Click: String, CaseIterable, Codable, Sendable { case quiet, crisp, trackpad }
@@ -43,7 +41,6 @@ public struct InteractionSoundMix: Codable, Equatable, Sendable {
     public init(from decoder: any Decoder) throws {
         self.init()
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        // An unfamiliar voice should never make an entire recording unreadable.
         motion = (try? values.decode(Motion.self, forKey: .motion)) ?? motion
         click = (try? values.decode(Click.self, forKey: .click)) ?? click
         typing = (try? values.decode(Typing.self, forKey: .typing)) ?? typing

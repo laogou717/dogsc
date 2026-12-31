@@ -3,8 +3,6 @@ import Foundation
 import os
 import RecorderCore
 
-/// WebKit stays on its required actor. The playback engine only reads ready
-/// lookahead frames; it never waits for a page snapshot or a main-thread reply.
 final class PreviewMotionFrames: @unchecked Sendable {
     struct Sample {
         let prepared: PreparedMotionFrame?
@@ -14,9 +12,6 @@ final class PreviewMotionFrames: @unchecked Sendable {
         let displayed: Int?
     }
 
-    /// A delayed producer can publish a window older than the last frame
-    /// already read by Metal. Keep that frame until the producer catches up.
-    /// An explicit seek can still select a frame behind the previous one.
     static func readyIndex(in indices: some Sequence<Int>, wanted: Int, floor: Int, presented: Int?) -> Int? {
         var minimum = floor
         if let presented, presented <= wanted { minimum = max(minimum, presented) }
@@ -96,8 +91,6 @@ final class PreviewMotionFrames: @unchecked Sendable {
             s.exact = exact
             if s.playbackEpoch != playbackEpoch {
                 s.playbackEpoch = playbackEpoch
-                // Keep the anchor fixed as audio advances. A late first
-                // paint can catch up, but a frame from before a seek cannot.
                 s.firstPlaybackFrame = max(s.wanted - 1, 0)
             }
             let floor = playbackEpoch == nil ? 0 : s.firstPlaybackFrame
@@ -112,8 +105,6 @@ final class PreviewMotionFrames: @unchecked Sendable {
             }
             let original = s.frames[s.wanted].flatMap { $0.playbackOnly ? nil : $0 }
             let pixels = exact && !failed ? original : fallback
-            // A file can come back at the same path (e.g. an atomic save).
-            // Recheck on the next sampled frame, never poll an idle project.
             let now = ProcessInfo.processInfo.systemUptime
             let needsPreparation = now >= s.recheckAt || !failed && (
                 s.lastProcessedContent != content
@@ -139,8 +130,6 @@ final class PreviewMotionFrames: @unchecked Sendable {
         }
     }
 
-    /// Keep a recent fallback for a sudden reveal without continuously
-    /// snapshotting a page underneath an opaque, full-canvas bitmap.
     func needsCoveredRefresh(at time: Double, epoch: UInt64) -> Bool {
         state.withLock { $0.playbackEpoch != epoch || abs($0.time - time) >= 0.1 }
     }
@@ -180,7 +169,6 @@ final class PreviewMotionFrames: @unchecked Sendable {
         let frames = buffer.preparedFrames, failures = buffer.failedFrameIndices, missing = buffer.sourceIsMissing
         let changed = state.withLock { s -> (@Sendable () -> Void)? in
             guard s.content == content else { return nil }
-            // Cache fills must not request another stationary drawable.
             let wanted = s.wanted
             let floor = s.playbackEpoch == nil ? 0 : s.firstPlaybackFrame
             let presented = s.playbackEpoch == nil ? nil : s.lastFrame?.index

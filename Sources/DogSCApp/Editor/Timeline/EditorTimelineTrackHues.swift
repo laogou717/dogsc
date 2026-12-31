@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Lane identity is conveyed by its glyph, content and label. The same
-/// blue always identifies the active edit, even across different lanes.
 enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
     case primary, title, subtitle, overlay, picture, animation, zoom, motion3D, cameraMotion, screenEffect, region, audio, soundEffect
 
@@ -72,7 +70,6 @@ enum EditorTimelineHue: Equatable, Hashable, CaseIterable {
     }
 }
 
-/// Pointer modes share the same layout and exact hit positions.
 enum EditorTimelineTool: Equatable {
     case select
     case cut
@@ -81,12 +78,10 @@ enum EditorTimelineTool: Equatable {
 
 @MainActor
 enum EditorTimelineScissorsCursor {
-    /// The pointer turns into scissors while the Cut tool is active.
     static let cursor: NSCursor = {
         guard let symbol = EditorSymbolImage.image(.scissors, size: 16) else { return .crosshair }
         let size = NSSize(width: 22, height: 22)
         let image = NSImage(size: size, flipped: false) { rect in
-            // Match the editor's selection and cut-guide accent.
             let inset = rect.insetBy(dx: 3, dy: 3)
             for offset in [CGPoint(x: -1, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 0, y: -1), CGPoint(x: 0, y: 1)] {
                 Self.tinted(symbol, .white).draw(in: inset.offsetBy(dx: offset.x, dy: offset.y))
@@ -108,8 +103,6 @@ enum EditorTimelineScissorsCursor {
     }
 }
 
-/// A selected film keeps its frames unfiltered. The keyline separates
-/// the blue rim from any footage, even when the image itself is blue.
 struct EditorTimelineClipSelectionChrome: View {
     let cornerRadius: CGFloat
     let emphasis: EditorTimelineClipEmphasis
@@ -164,7 +157,6 @@ struct EditorTimelineClipSelectionChrome: View {
 }
 
 extension View {
-    /// Paint stays inside the authored time range, even at very high zoom.
     func editorTimelineHueClip(
         _ hue: EditorTimelineHue,
         emphasis: EditorTimelineClipEmphasis,
@@ -196,7 +188,6 @@ extension View {
     }
 }
 
-/// Inset the paint only. Preserve the whole clip for gestures and timing.
 struct TimelineClipFace: Shape {
     var radius: CGFloat = EditorTimelineClipGeometry.corner
 
@@ -206,7 +197,6 @@ struct TimelineClipFace: Shape {
     }
 }
 
-/// A range in progress has no handles until the endpoint is committed.
 struct TimelineRangePreview: View {
     let hue: EditorTimelineHue
 

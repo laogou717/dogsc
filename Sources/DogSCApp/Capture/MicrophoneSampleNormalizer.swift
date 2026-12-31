@@ -1,7 +1,5 @@
 import AVFoundation
 
-/// Shared AAC encoder output settings for real-time screen, system-audio, and
-/// microphone capture writers.
 enum RealtimeAACWriterSettings {
     static var stereo48k: [String: Any] {
         [
@@ -13,11 +11,6 @@ enum RealtimeAACWriterSettings {
     }
 }
 
-/// The AAC input has one PCM contract for the lifetime of a take. Device
-/// metadata or hardware sample-rate/channel routing can change between callbacks
-/// (e.g. plugging in headphones or switching Bluetooth profiles). Fast-paths
-/// identical descriptions with zero copy, and resamples mismatches via
-/// `AVAudioConverter` so capture keeps running without losing audio.
 final class RealtimeAudioSampleNormalizer {
     let description: CMAudioFormatDescription
     private let target: AVAudioFormat
@@ -44,8 +37,6 @@ final class RealtimeAudioSampleNormalizer {
         guard count > 0, count <= Int(Int32.max),
               input.streamDescription.pointee.mFormatID == kAudioFormatLinearPCM,
               input.sampleRate > 0 else { throw formatError }
-        // The same stream and channel layout, with different incidental Core
-        // Media extensions. Keep the original PCM block without resampling.
         if input.isEqual(target), let data = sample.dataBuffer {
             converter = nil
             var result: CMSampleBuffer?

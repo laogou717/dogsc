@@ -3,8 +3,6 @@ import CoreText
 import Foundation
 import RecorderCore
 
-/// The typing icon loops through a bounded set of poses. The timeline
-/// supplies the phase so scrubbing, preview and export share every pose.
 enum KeyboardHintRasterizer {
     private final class Cache: @unchecked Sendable {
         let images = NSCache<NSString, CIImage>()
@@ -32,7 +30,6 @@ enum KeyboardHintRasterizer {
         var top = canvas.maxY - canvas.height * 0.05
         let x = right - image.extent.width
         if let subtitle, let box = SubtitleRasterizer.boxRect(for: subtitle, canvasSize: canvas.size) {
-            // Caption layout is top-down. Core Image placement is bottom-up.
             let caption = CGRect(x: canvas.minX + box.minX, y: canvas.maxY - box.maxY,
                                  width: box.width, height: box.height)
             let rest = CGRect(x: x, y: top - height, width: image.extent.width, height: height)
@@ -53,7 +50,6 @@ enum KeyboardHintRasterizer {
         let size = height * (typing ? 0.39 : 0.51)
         let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, size, nil)
             ?? CTFontCreateWithName("HelveticaNeue-Medium" as CFString, size, nil)
-        // The final key is separated from its modifiers by a small hairline.
         let symbols = title.split(separator: " ")
         let pieces = !typing && symbols.count > 1
             ? [symbols.dropLast().joined(separator: " "), String(symbols.last!)] : [title]
@@ -105,8 +101,6 @@ enum KeyboardHintRasterizer {
         return ctx.makeImage()
     }
 
-    /// Use the editor's keyboard silhouette at every export size. The
-    /// fallback Unicode keycap is tiny and varies across system fonts.
     private static func drawTyping(in ctx: CGContext, pose: Int, rect: CGRect) {
         let unit = rect.height / 24
         ctx.translateBy(x: rect.midX, y: rect.midY)
@@ -119,7 +113,6 @@ enum KeyboardHintRasterizer {
         ctx.addPath(CGPath(roundedRect: .init(x: -17, y: -5.5, width: 16, height: 11),
                            cornerWidth: 2.3, cornerHeight: 2.3, transform: nil))
         ctx.strokePath()
-        // Only the keys move. Keep the outline, text and plate steady.
         let phase = CGFloat(pose) / 30
         for index in 0..<4 {
             let x = -14.1 + CGFloat(index) * 3.4

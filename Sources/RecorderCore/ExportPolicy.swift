@@ -1,7 +1,5 @@
 import Foundation
 
-/// The post-production state, rather than capture-time switches, decides
-/// which optional files are required to render a project.
 public struct RequiredProjectMedia: Equatable, Sendable {
     public let systemAudio: Bool
     public let cameraVideo: Bool
@@ -43,8 +41,6 @@ public struct RequiredProjectMedia: Equatable, Sendable {
     }
 }
 
-/// Shared by the export UI and the encoder so the estimate cannot advertise a
-/// different policy from the job that will actually run.
 public enum ExportEncodingPolicy {
     public static let audioBitrate = 192_000
 
@@ -55,9 +51,6 @@ public enum ExportEncodingPolicy {
         codec: ExportVideoCodec = .h264,
         quality: ExportQuality = .high
     ) -> Int {
-        // H.264 SDR delivery targets at 30/60 fps. Interpolate by actual
-        // encoded pixel count so portrait, square and native sizes follow
-        // the same budget rather than depending on a resolution label.
         let anchors: [(pixels: Double, fps30: Double, fps60: Double)] = [
             (1_280 * 720, 5_000_000, 7_500_000),
             (1_920 * 1_080, 8_000_000, 12_000_000),
@@ -92,7 +85,6 @@ public enum ExportEncodingPolicy {
     }
 }
 
-/// Capture keeps its editing-quality budget independently of delivery presets.
 public enum CaptureEncodingPolicy {
     public static func videoBitrate(
         width: Int,
@@ -100,13 +92,10 @@ public enum CaptureEncodingPolicy {
         frameRate: Int
     ) -> Int {
         let pixels = max(width * height, 1)
-        // High-resolution ceilings: the flat 65 Mbps cap (fine for 1080p)
-        // visibly bands and blocks screen content at 1440p+ / 4K, where the
-        // pixel-count formula alone already asks for 80–165 Mbps.
         let ceiling: Int
-        if pixels >= 7_000_000 { // ≈ 4K (3840×2160 = 8.29M)
+        if pixels >= 7_000_000 {
             ceiling = 130_000_000
-        } else if pixels >= 3_500_000 { // ≈ 1440p (2560×1440 = 3.69M)
+        } else if pixels >= 3_500_000 {
             ceiling = 100_000_000
         } else {
             ceiling = 65_000_000

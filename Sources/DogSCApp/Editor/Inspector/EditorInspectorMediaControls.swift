@@ -48,7 +48,6 @@ extension EditorInspectorView {
 
                 let styles: [CursorMotionStyle] = [.smooth, .medium, .rapid]
                 let current = scene.motion.cursor
-                // Old projects retain their exact curve until the user picks a new one.
                 let previous = current == .none ? "线性" : current.rawValue
                 EditorInspectorSection("移动手感", detail: styles.contains(current) ? nil : appLocalized(previous)) {
                     EditorSegmentedControl(
@@ -243,8 +242,6 @@ extension EditorInspectorView {
         }
     }
 
-    /// Consult the displayed source and the same host resolution as export.
-    /// A normally fullscreen presenter can have an editable inset at this frame.
     func cameraLayerScene(at time: TimeInterval) -> FrameScene? {
         let project = editorStore.previewProject
         guard let id = mediaSession.sourceID(at: time),
@@ -480,8 +477,6 @@ extension EditorInspectorView {
                         size: editorStore.sceneEditingProject.camera.size
                     )
                 }
-                // EDT-063: saved layouts live in one compact menu on the same
-                // row instead of a half-empty second row.
                 EditorActionMenu(title: "我的摄像头布局预设", items:
                     savedLayoutPresets.map { preset in
                         .action(preset.name) { applySavedLayoutPreset(preset) }
@@ -643,7 +638,6 @@ extension EditorInspectorView {
                 .foregroundStyle(EditorTheme.secondaryText)
                 .fixedSize()
                 .frame(minWidth: 36, alignment: .leading)
-            // Same order as the cursor's timing: earlier on the left.
             Button(action: onAdvance) {
                 Text(appLocalized("提前")).frame(maxWidth: .infinity)
             }
@@ -691,10 +685,6 @@ extension EditorInspectorView {
         }
     }
 
-    /// Positive delta advances the visible camera by sampling a later source
-    /// frame at the same output time. Negative delta delays it. Editing the
-    /// persisted source trim means preview and export consume one identical
-    /// mapping rather than applying a player-only correction.
     func adjustCameraSync(by delta: TimeInterval) {
         var project = editorStore.project
         guard let sourceID = playheadSourceID, var media = project.source(sourceID)?.media, var camera = media.camera else { return }
@@ -782,8 +772,6 @@ extension EditorInspectorView {
         }
     }
 
-    /// Read the programme inventory even when the playhead is over a silent insert.
-    /// The compact footer only exposes channels that can be adjusted.
     func programmeAudioRows(showsMissing: Bool = false) -> some View {
         EditorParameterGroup {
             if projectHasSystemAudio {
@@ -954,16 +942,11 @@ extension EditorInspectorView {
                 }
             }
             if let segmentID = selectedPrimarySegmentForAudio {
-                // The clip's own edits (split, merge, restore, delete) sit with
-                // its sound, so selecting a clip never hides what can be done
-                // with it behind another tab.
                 primarySegmentInspector(id: segmentID)
             }
         }
     }
 
-    /// A silent placeholder where a channel would sit, so the page shows
-    /// what the recording did not capture.
     func audioGhostStrip(
         _ title: String,
         icon: AppLineIcon.Kind
@@ -1149,8 +1132,6 @@ extension EditorInspectorView {
 
 }
 
-/// Measure the ink rather than the image canvas. Both the grid and the live
-/// sample keep the native aspect ratio and the asset's original click point.
 struct CursorArtwork {
     let size: CGSize
     let offset: CGSize
@@ -1305,8 +1286,6 @@ struct CursorClickEffectStylePicker: View {
     }
 }
 
-/// The tile and the replay use the same geometry as a click in the video.
-/// Only the hovered tile runs, once from the beginning of the gesture.
 struct CursorClickEffectPreviewGlyph: View {
     let style: CursorClickEffectStyle
     let isActive: Bool
@@ -1364,7 +1343,6 @@ struct CursorClickEffectPreviewGlyph: View {
     }
 }
 
-/// 点击颜色选择器：包含跟随光标主题色快捷选项、高频预设色板与自定义拾色器。
 struct CursorClickColorPicker: View {
     let editorStore: EditorStore
     let selectedColor: HexColor?
@@ -1401,8 +1379,6 @@ struct CursorClickColorPicker: View {
                 ForEach(Self.presets, id: \.hex) { preset in
                     let isSelected = selectedColor == preset.hex
                     Button { onSelect(preset.hex) } label: {
-                        // A hairline keeps light swatches visible on paper;
-                        // the selection ring stands off by a hair of island.
                         Circle().fill(Color(hex: preset.hex))
                             .overlay(Circle().strokeBorder(EditorTheme.chrome(0.12), lineWidth: 0.5))
                             .frame(width: 18, height: 18)
@@ -1458,8 +1434,6 @@ struct CursorClickColorPicker: View {
     }
 }
 
-/// An illustrative preview responds to an explicit replay or a setting change;
-/// it never runs a perpetual animation just because this page is selected.
 private struct EditorCursorStylePreview: View {
     let style: CursorStyle
     let motion: MotionStyle
@@ -1479,14 +1453,10 @@ private struct EditorCursorStylePreview: View {
     })
 
     @ViewBuilder private func pointer(_ asset: ResolvedCursorAsset, at time: Double, width: CGFloat) -> some View {
-        // Idle hiding belongs to the footage. Leave the chosen shape visible
-        // when the demo stops, even for a very short idle delay.
         let sample = Self.demo.evaluation(at: min(time, Self.click + 1), motion: motion, style: demoStyle).cursor
         if let image = asset.image, let sample {
             let extent = min(48, max(22, 29 * style.size))
             let art = CursorArtwork(asset: asset, extent: extent)
-            // Reserve the full ripple around the hotspot, including for arrows
-            // with a tip near the top. Keep that landing point stable during the click.
             let clickHeight = min(38, extent * 0.65 * style.clickScale)
             let limit = Self.sampleHeight / 2 - 3 - clickHeight
             let tipY = art.clickPoint.height

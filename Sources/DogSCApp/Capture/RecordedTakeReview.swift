@@ -3,9 +3,6 @@ import RecorderCore
 import SwiftUI
 
 extension AppModel {
-    /// A previous editor can still own ProjectFiles.package while a new
-    /// capture is waiting in the corner. Resolve this copy against its own
-    /// session. Never change the active document to audition a finished take.
     var sourceForReview: RecordingSource? {
         guard let recordingURL else { return nil }
         var source = project.source(RecordingSource.primaryID)
@@ -27,8 +24,6 @@ extension AppModel {
     }
 }
 
-/// The take opens on a still. The composition is loaded on demand and
-/// belongs to this card alone, even if an editor is open behind it.
 struct RecordedTakeReview: View {
     let model: AppModel
     @ObservedObject var playback: EditorAssetPreviewPlayback

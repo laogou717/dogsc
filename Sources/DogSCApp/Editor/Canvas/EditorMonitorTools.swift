@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// The overlay is a sibling of the preview. It never reaches the compositor.
 struct EditorCompositionGrid: View {
     var body: some View {
         Canvas { graphics, size in
@@ -18,7 +17,6 @@ struct EditorCompositionGrid: View {
     }
 }
 
-/// Listening volume doesn't redraw the monitor or create user edits.
 struct EditorListeningLevel: View {
     let playback: EditorPlaybackController
     let compact: Bool

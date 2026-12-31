@@ -3,8 +3,6 @@ import CoreImage
 import Foundation
 import Metal
 
-/// Shared with the display-link queue. Only exact, already decoded frames
-/// cross the lock. Disk access, seeking and decoding run on a single worker.
 final class TimelinePreviewReader: @unchecked Sendable {
     private struct Section {
         let frames: Range<Int>
@@ -62,9 +60,6 @@ final class TimelinePreviewReader: @unchecked Sendable {
         return sections[index].key == section.key && sections[index].origin == section.origin
     }
 
-    /// Keep the display-link reader and any matching predecoded frames alive
-    /// across appends. A revision also wakes the worker if a cut was added
-    /// while the playhead was stationary at the old edge.
     func update(_ pieces: [TimelinePreviewPiece]) {
         let sorted = pieces.flatMap { piece in
             piece.ranges.map { Section(frames: $0, key: piece.key.id, file: piece.file,
@@ -175,8 +170,6 @@ final class TimelinePreviewReader: @unchecked Sendable {
         deinit { reader.cancelReading() }
     }
 
-    /// Convert on the read-ahead worker. A late or unavailable Metal surface
-    /// falls back to the decoded video buffer, with the same colour contract.
     private final class DisplayPool {
         private let profile: CoreImageFrameColorProfile
         private let context: CIContext
@@ -214,8 +207,6 @@ final class TimelinePreviewReader: @unchecked Sendable {
         }
     }
 
-    // Ownership passes to the next worker only after running is reset under
-    // the lock. Never wait for AVFoundation or Metal on the display queue.
     private var decoder: Decoder?
     private var displayPool: DisplayPool?
     private func fill() async {
@@ -224,7 +215,6 @@ final class TimelinePreviewReader: @unchecked Sendable {
         defer { withExtendedLifetime(retired) {} }
         while let work = lock.withLock({ () -> (Request, [Section])? in
             guard let wanted = requested, !invalid else {
-                // Release the reader on this worker, outside the display lock.
                 retired = decoder
                 decoder = nil
                 running = false

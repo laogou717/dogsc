@@ -2,9 +2,6 @@ import AVFoundation
 import os
 import RecorderCore
 
-/// Locate an outgoing screen inside the next recording (e.g. the same screen
-/// in a smaller monitor). The result is in source coordinates, independent of
-/// playback resolution. Never run image analysis on the display or writer loop.
 enum RecordingMatch {
     private struct Frame: Hashable {
         let file: EditorMediaFileVersion
@@ -21,8 +18,6 @@ enum RecordingMatch {
         }
     }
 
-    /// Cache only the measurement, never pixels or decoders. Repeated scrubs,
-    /// zoom changes and cuts elsewhere leave the two source timestamps intact.
     private struct Pair: Hashable { let before, after: Frame }
     private static let cache = OSAllocatedUnfairLock(initialState: [Pair: CGRect]())
 
@@ -45,7 +40,6 @@ enum RecordingMatch {
             if let value = cache.withLock({ $0[key] }) {
                 region = value
             } else {
-                // A missing thumbnail must never make otherwise playable media fail to open.
                 guard let outgoing = try? await before.thumbnail() else { continue }
                 try Task.checkCancellation()
                 guard let incoming = try? await after.thumbnail() else { continue }
@@ -65,8 +59,6 @@ enum RecordingMatch {
         return result
     }
 
-    // Both images use the same normalized grid. An integral image gives the
-    // average brightness of a tile at any scale in four array reads.
     private struct Luma {
         static let w = 2048, h = 1152, stride = w + 1
         let sums: [Int32]
@@ -107,8 +99,6 @@ enum RecordingMatch {
         }
     }
 
-    /// Contrast-normalized tile correlation. Reject featureless templates,
-    /// competing copies, and layouts where an unmodified cut is just as good.
     private struct Template {
         let columns, rows: Int
         var samples: [Double] = []
@@ -140,8 +130,6 @@ enum RecordingMatch {
             return 2 * dot / max(1, energy + squared - sum * sum / Double(samples.count))
         }
 
-        /// On a zoomed 5K screen a one-pixel error in the search grid is
-        /// visible. Integrate fractional tile edges instead of rounding them.
         func refine(_ image: Luma, _ box: Box) -> CGRect? {
             let width = Double(Luma.w), height = Double(Luma.h)
             var top = [Double](repeating: 0, count: columns + 1)
@@ -179,8 +167,6 @@ enum RecordingMatch {
 
             var w = Double(box.w), cx = Double(box.x) + w / 2, cy = Double(box.y) + Double(box.h) / 2
             var score = similarity(cx, cy, w)
-            // Search around the centre so changing the width doesn't also
-            // shift the subject. Move each opposing edge by the same step.
             for step in [4.0, 2, 1, 0.5, 0.25, 0.125, 0.0625] {
                 if Task.isCancelled { return nil }
                 for (dx, dy, dw) in [(step, 0.0, 0.0), (0.0, step, 0.0), (0.0, 0.0, step * 2)] {
@@ -197,8 +183,6 @@ enum RecordingMatch {
                 }
             }
             let scale = w / width
-            // A false match would create a new zoom. Prefer the authored
-            // transition if only the large blocks of colour line up.
             guard score >= 0.88, scale < 0.98 else { return nil }
             return CGRect(x: cx / width - scale / 2, y: cy / height - scale / 2, width: scale, height: scale)
         }
@@ -213,8 +197,6 @@ enum RecordingMatch {
         let identity = coarse.score(target, Box(x: 0, y: 0, w: Luma.w))
         guard identity < 0.90 else { return nil }
         var candidates: [(Box, Double)] = []
-        // At each scale compare a 16 × 9 grid. Require an unambiguous
-        // improvement over simply carrying the preceding viewport across.
         for w in stride(from: Luma.w * 5 / 16, through: Luma.w * 15 / 16, by: 32) {
             if Task.isCancelled { return nil }
             for y in stride(from: 0, through: Luma.h - w * 9 / 16, by: 18) {

@@ -1,8 +1,5 @@
 import AVFoundation
 
-/// Only a running, looping preview prepares the next pair. The current
-/// composition owns playback until the scheduled boundary. A cancelled
-/// read, late decoder or short loop can always use the ordinary seek path.
 @MainActor
 final class PreviewRepeatHead {
     @MainActor
@@ -57,8 +54,6 @@ final class PreviewRepeatHead {
             }
             return
         }
-        // A scheduled rate change on the audio timebase can take effect
-        // before the video clock if it is committed too far in advance.
         let lead = speed == 1 ? 0.30 : 0.17
         guard (0.12...lead).contains(remaining) else { return }
         let host = CMClockGetTime(clock) + CMTime(seconds: remaining, preferredTimescale: 60_000)

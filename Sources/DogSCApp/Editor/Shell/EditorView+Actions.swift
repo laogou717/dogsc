@@ -7,8 +7,6 @@ import UniformTypeIdentifiers
 extension EditorView {
     func cancelTitleEdit() {
         guard isEditingTitle else { return }
-        // End editing before releasing focus so the blur callback cannot save
-        // the discarded draft or create a rename transaction.
         isEditingTitle = false
         titleDraft = context.projectIdentity.titleDraft(for: editorStore.project.title)
         titleFieldFocused = false
@@ -84,9 +82,6 @@ extension EditorView {
         }
     }
 
-    /// The one way a bin file reaches the timeline: it lands where the
-    /// placement says — the playhead, a drop point on a layer, or the main
-    /// track — and brings only the span its in and out marks enclose.
     func place(_ placement: EditorMediaPlacement) {
         let asset = placement.asset
         guard ProjectFiles.exists(asset.path) else {
@@ -99,8 +94,6 @@ extension EditorView {
             MediaAudition.shared.stop()
             EditorAssetMonitor.shared.playback.pause()
         }
-        // Only a file that can carry the programme joins the main track;
-        // anything else dropped there goes on a layer of its own.
         if placement.lane == .mainTrack {
             guard asset.kind == .video || asset.kind == .image
                 || (asset.kind == .animation && HTMLMotion.isHTMLMotion(asset.path)) else {
@@ -138,7 +131,6 @@ extension EditorView {
             }
             return
         }
-        // Placing and moving onto the dropped-on track is one undo step.
         func settle() {
             guard lane != .newLayer, asset.kind != .audio else { return }
             commitTimelineEdit(editorStore, action: "放置素材") { editorStore.assign(editorStore.selection, to: lane, in: &$0) }
@@ -310,27 +302,16 @@ extension EditorView {
                 return nil
             }
             guard command == .play else { return event }
-            // Previewing a bin file borrows the monitor, and with it Space:
-            // the key must drive the picture the viewer is looking at.
             if EditorAssetMonitor.shared.isPreviewing {
                 NSApplication.shared.keyWindow?.makeFirstResponder(nil)
                 EditorAssetMonitor.shared.playback.toggle()
                 return nil
             }
-            // EDT-015: transport owns Space whenever the user is not typing.
-            // A focused AppKit button/slider must not remain the first
-            // responder and replay its own action on the next key press.
             NSApplication.shared.keyWindow?.makeFirstResponder(nil)
-            // Release timeline-only selections/auditions before transport.
-            // Posting synchronously ensures the normal playback request wins
-            // over any pending camera-sync audition.
             NotificationCenter.default.post(
                 name: .editorWillTogglePlaybackFromSpace,
                 object: playbackController
             )
-            // Media can be rebuilding after a sync-point edit. Do not discard
-            // Space in that interval: queue the user's play request and start
-            // as soon as the new generation is ready.
             playbackController.togglePlaybackFromUserIntent(for: editorStore.project.timeline.sourceSequence)
             return nil
         }
@@ -365,9 +346,6 @@ extension EditorView {
 
     func synchronizePrimarySegmentSelection(with selection: EditorSelection?) {
         guard case let .primarySegment(id) = selection else {
-            // ⇧/⌘-adding a clip keeps the primary segments already selected.
-            // A completed mixed box is authoritative even after the user
-            // releases the modifier or selects another member of the box.
             if let selection, editorStore.timelineGroupDraft.contains(selection) { return }
             let modifiers = NSEvent.modifierFlags
             if selection != nil, modifiers.contains(.shift) || modifiers.contains(.command) { return }
@@ -385,11 +363,6 @@ extension EditorView {
         }
     }
 
-    /// SwiftUI's title TextField lives in the full-size custom title bar. In
-    /// that hierarchy, clicking the canvas or timeline does not consistently
-    /// resign the field editor. Observe editor mouse-downs and end title
-    /// editing only when the click is outside any text input; the original
-    /// event is still delivered to the clicked control.
     func installTitleEditingMouseMonitor() {
         guard titleEditingMouseMonitor == nil else { return }
         titleEditingMouseMonitor = NSEvent.addLocalMonitorForEvents(
@@ -399,18 +372,12 @@ extension EditorView {
                     == "cn.laogou.dogsc.editor-window",
                   !event.targetsPresentedContent else { return event }
             playbackController.noteEditorInput()
-            // AppKit will hit-test the click. A second walk of the entire
-            // hosting hierarchy is only needed to decide whether to end editing.
             guard isEditingTitle || (event.window?.firstResponder as? NSTextView)?.isEditable == true else {
                 return event
             }
             let targetsTextInput = (isEditingTitle && titleInputRegion.contains(event))
                 || mouseEventTargetsTextInput(event)
 
-            // NSTextView keeps its caret even after the user resumes working
-            // on empty inspector/timeline chrome. End any editable field when
-            // the click is genuinely outside another text input, restoring
-            // S/Q/W/Space to the global editor shortcut router immediately.
             if !targetsTextInput,
                let textView = event.window?.firstResponder as? NSTextView,
                textView.isEditable {

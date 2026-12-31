@@ -1,7 +1,5 @@
 import Foundation
 
-/// Energy evidence is independent of recognizer token gaps. It describes
-/// measured audio, not sentence completeness or permission to make an edit.
 struct SpeechAcousticEvidence: Sendable {
     struct Quiet: Sendable {
         let start: Double
@@ -29,8 +27,6 @@ struct SpeechAcousticEvidence: Sendable {
         try self.init(activity: activity, ranges: ranges, forSubtitles: false)
     }
 
-    /// Captions follow the rendered voice mix across edit points. A quiet clip
-    /// can contain only room tone, so its own peak is a poor reference for speech.
     init(subtitleActivity activity: SpeechActivity) throws {
         try self.init(activity: activity, ranges: [(0, UUID(), 0, activity.duration)], forSubtitles: true)
     }
@@ -41,10 +37,6 @@ struct SpeechAcousticEvidence: Sendable {
         let step = activity.frameDuration
         let minContrast: Float = forSubtitles ? 12 : 10
 
-        // Per-source speech/floor reference keeps multi-second pauses (>6 s)
-        // from dropping to -65 dB when a local 6 s window contains only room
-        // tone, while still keeping each imported recording's mic gain isolated
-        // and refusing to mark room tone as silence in speech-free recordings.
         var rangesBySource: [UUID: [(Int, Int)]] = [:]
         for (_, sourceID, start, end) in ranges {
             let lo = max(0, min(activity.levels.count, Int(ceil(start / step))))
@@ -74,9 +66,6 @@ struct SpeechAcousticEvidence: Sendable {
             if p90 - floor >= minContrast {
                 sourceReference[sourceID] = (floor, p90)
             } else if totalFrames >= minVoicedFrames {
-                // Sparse speech in a recording dominated by >90% silent waiting:
-                // require at least ~1 s of sustained above-floor activity so
-                // isolated mouse clicks in a speech-free clip never fake speech.
                 var active: [Float] = []
                 for (lo, hi) in spans {
                     for idx in lo..<hi where activity.levels[idx] >= floor + minContrast {
@@ -108,9 +97,6 @@ struct SpeechAcousticEvidence: Sendable {
                     let window = activity.levels[max(lo, i - context)..<min(hi, i + block + context)].sorted()
                     let floor = window[Int(Double(window.count - 1) * 0.15)]
                     let peak = window[Int(Double(window.count - 1) * 0.9)]
-                    // Without local contrast, energy alone cannot identify
-                    // room tone as silence unless this source has clear speech
-                    // elsewhere and the entire local window sits down at room tone.
                     if peak - floor >= minContrast {
                         if forSubtitles {
                             threshold = max(-65, min(-38, floor + 10, peak - 10))
@@ -128,9 +114,6 @@ struct SpeechAcousticEvidence: Sendable {
                     } else {
                         threshold = -65
                     }
-                    // A noise gate can drive the lower percentile to -100 dB
-                    // between words. Anchor to this recording's speech as well,
-                    // unless the window has its own quieter speaker.
                     if let ref, ref.peak - ref.floor >= 22 {
                         let localSpeech = peak - floor >= minContrast && (peak > ref.peak - 14 ||
                             (peak - floor >= 18 && peak >= -50))
@@ -157,8 +140,6 @@ struct SpeechAcousticEvidence: Sendable {
         quiet = result.sorted { $0.start < $1.start }
         var groups: [PauseGroup] = []
         for interval in quiet {
-            // An isolated click in a pause must not become a caption onset.
-            // Keep the narrower grouping for intervals offered for deletion.
             if let last = groups.last,
                interval.start - last.end <= (forSubtitles && last.end - last.start >= 0.08
                    && interval.end - interval.start >= 0.08 ? 0.040_001 : 0.020_001),
@@ -201,8 +182,6 @@ struct SpeechAcousticEvidence: Sendable {
         return result
     }
 
-    /// A suggested quiet point may fall inside an ASR run. Return it as
-    /// evidence; the cut resolver never substitutes it for an explicit time.
     func candidate(from: Double, to: Double, anchor: Double, region: Int?) -> Quiet? {
         intervals(from: from, to: to).filter { region == nil || $0.region == region }.min {
             func distance(_ span: Quiet) -> Double {
@@ -213,15 +192,11 @@ struct SpeechAcousticEvidence: Sendable {
         }
     }
 
-    /// Always keep fine samples at an edit edge, independently of the optional
-    /// broad waveform page. The window can include audio about to be removed.
     func edgeEvidence(at time: Double, from lower: Double, to upper: Double) -> [String: Any] {
         let from = max(lower, time - 0.15, 0)
         let to = min(upper, time + 0.15, activity.duration)
         guard to > from else { return ["time": time, "measured": false] }
         let step = activity.frameDuration
-        // Whole measurement bins only, so a neighbouring recording cannot
-        // leak into this edge's measurements.
         let lo = max(0, min(activity.levels.count, Int(ceil(from / step))))
         let hi = max(lo, min(activity.levels.count, Int(floor(to / step))))
         func peak(from a: Double, to b: Double) -> Double? {
@@ -264,8 +239,6 @@ struct SpeechAcousticEvidence: Sendable {
             let step = activity.frameDuration
             let lo = max(0, min(activity.levels.count, Int(floor(from / step))))
             let hi = max(lo, min(activity.levels.count, Int(ceil(to / step))))
-            // Peak bins retain short consonants. Detail increases naturally
-            // when the caller requests a smaller window.
             let stride = max(Int(ceil(Double(hi - lo) / 1500)), 1)
             let bins = Swift.stride(from: lo, to: hi, by: stride).map { i in
                 Double((activity.levels[i..<min(i + stride, hi)].max() ?? -120).rounded())

@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The timeline has a window-level arrow-key monitor. Give an actively edited
-/// slider a real responder so that monitor can defer to the control instead
-/// of stepping the movie while the user adjusts a parameter.
 struct EditorSliderKeyboardBridge: NSViewRepresentable {
     let requestsFocus: Bool
     let isEnabled: Bool

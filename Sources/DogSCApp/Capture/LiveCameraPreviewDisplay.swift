@@ -1,9 +1,6 @@
 import AppKit
 import AVFoundation
 
-/// WindowServer can replace the display surface even when a floating camera
-/// panel stays visible across Spaces. The capture session and file writer
-/// outlive these presentation-only layers.
 @MainActor
 final class LiveCameraPreviewDisplay: NSObject {
     let container = CALayer()
@@ -35,8 +32,6 @@ final class LiveCameraPreviewDisplay: NSObject {
     @objc private func displayChanged() {
         retireLayer()
         guard window != nil else { return }
-        // A floating panel can still be on screen while AppKit reports it as
-        // occluded during a Space change. Keep delivering live camera frames.
         let display = AVSampleBufferDisplayLayer()
         display.videoGravity = gravity
         display.frame = container.bounds

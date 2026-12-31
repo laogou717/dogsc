@@ -1,8 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// The four pickers have an asynchronous target selection. A standalone
-/// camera uses the studio instead and must never resolve to a display.
 enum RecorderSourceMode: CaseIterable, Sendable {
     case display, window, area, device
 
@@ -38,8 +36,6 @@ extension CaptureSource {
     var offersCountdown: Bool { capturesDesktop || self == .cameraOnly }
 }
 
-/// The auxiliary button prepares a target. Only the blue record button
-/// may ask the picker to go straight into the countdown.
 enum CaptureSelectionIntent: Sendable {
     case frame, record
 }
@@ -52,8 +48,6 @@ struct CaptureSelectionToken: RawRepresentable, Equatable, Hashable, Sendable {
     }
 }
 
-/// A confirmed source target. Transient hover and loading data never enter the
-/// persisted `CaptureConfiguration`; only this value may materialize a target.
 enum CaptureSelectionTarget: Equatable, Sendable {
     case display(id: UInt32, name: String)
     case window(
@@ -179,8 +173,6 @@ enum CaptureSelectionReducer {
     }
 }
 
-/// Owns token issuance and guarantees that callbacks from an older selector
-/// session cannot mutate the currently visible selection.
 @MainActor
 final class CaptureSelectionCoordinator {
     private(set) var state: CaptureSelectionState = .idle
@@ -225,9 +217,6 @@ final class CaptureSelectionCoordinator {
         return state != before
     }
 
-    /// Invalidates the current session without reusing its generation. External
-    /// lifecycle resets (closing a project or abandoning a recording) use this;
-    /// selector callbacks must continue to use token-scoped `cancel(token:)`.
     @discardableResult
     func reset() -> Bool {
         guard state != .idle else { return false }

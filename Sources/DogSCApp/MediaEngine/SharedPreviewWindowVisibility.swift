@@ -3,8 +3,6 @@ import QuartzCore
 
 typealias PreviewSleepCoverHandler = (Bool, @escaping () -> Void) -> Void
 
-/// Owns window notifications and suspension state for one preview surface.
-/// The background engine owns frame scheduling and drawable acquisition.
 @MainActor
 final class SharedPreviewWindowVisibilityController: NSObject {
     private weak var view: SharedRenderedPreviewNSView?
@@ -133,12 +131,8 @@ final class SharedPreviewWindowVisibilityController: NSObject {
             retirementWatchdog = nil
             isAwaitingResumedFrame = false
             hasRetiredForSuspension = false
-            // A new view first attaches while its window is still hidden.
-            // There is no last frame to freeze and no drawable to retire yet.
             guard hasResumed else { return }
             view.suspendRendering()
-            // Freeze the last valid pixels and cursor while the cover fades.
-            // Rendering is already suspended; this is not continued playback.
             requestSleepCover(true)
             let revision = transitionRevision
             let canShowTransition = window?.isVisible == true
@@ -147,8 +141,6 @@ final class SharedPreviewWindowVisibilityController: NSObject {
             if !canShowTransition || view.onSleepCoverChanged == nil {
                 finishSuspension(revision: revision)
             } else {
-                // Hidden/dismantled SwiftUI animations may never report their
-                // completion. Bound resource retention without a polling loop.
                 retirementWatchdog = Task { @MainActor [weak self] in
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                     self?.finishSuspension(revision: revision)
@@ -171,9 +163,6 @@ final class SharedPreviewWindowVisibilityController: NSObject {
         view.renderCurrentFrame()
     }
 
-    /// The current drawable is rendered and its presentation command finished.
-    /// A fully opaque cover may occlude it, so do not wait for an onscreen
-    /// presentedTime event before allowing that cover to start fading away.
     func previewFrameBecameReady(epochID: UInt64) {
         guard !isSuspended, isAwaitingResumedFrame,
               let view, view.presentationEpochID == epochID else { return }
@@ -183,8 +172,6 @@ final class SharedPreviewWindowVisibilityController: NSObject {
 
     private func requestSleepCover(_ covered: Bool) {
         let revision = transitionRevision
-        // Attaching a native view can occur during SwiftUI's update. Keep all
-        // cover state changes out of that pass and reject stale notifications.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.transitionRevision == revision else { return }
             if let handler = self.view?.onSleepCoverChanged {

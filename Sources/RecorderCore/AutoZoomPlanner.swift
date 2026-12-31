@@ -1,9 +1,6 @@
 import Foundation
 
 public enum AutoZoomPlanner {
-    /// Plan each retained occurrence independently. Drop the physical stop
-    /// click once per recording, before cuts, then keep every authored camera
-    /// envelope inside its segment so focus never follows a different source.
     public static func makeAnimations(
         in timelineMap: TimelineMap,
         eventsBySource: [UUID: [PointerEventRecord]],
@@ -51,8 +48,6 @@ public enum AutoZoomPlanner {
             guard event.kind == .leftClick || event.kind == .rightClick else { return nil }
             return PointerClick(time: event.time, location: event.location)
         }
-        // The last click of a recording is the one that stops it (the stop
-        // button or shortcut menu). It is not content and gets no zoom.
         if discardLastClick, let last = clicks.indices.max(by: { clicks[$0].time < clicks[$1].time }) {
             clicks.remove(at: last)
         }
@@ -73,10 +68,6 @@ public enum AutoZoomPlanner {
         return mergingConnectedAutomaticEnvelopes(extended)
     }
 
-    /// Repairs the exact fully-automatic track emitted by the previous planner
-    /// without touching a track the user has edited or supplemented manually.
-    /// Existing recordings then keep the automatic camera alive for pointer
-    /// activity after the click, just like newly recorded projects.
     public static func repairingLegacyAutomaticAnimations(
         _ animations: [ZoomAnimationClip],
         for pointerEvents: [PointerEventRecord],
@@ -87,9 +78,6 @@ public enum AutoZoomPlanner {
               animations.allSatisfy({ $0.origin == .automatic }) else {
             return animations
         }
-        // Fast-path for modern projects: skip scanning hundreds of thousands of
-        // pointer events when automatic clips already match the merged modern
-        // envelope with current easing and cannot match any legacy 0.42s plan.
         let tolerance = 0.000_001
         let needsCurrentEnvelopeUpgrade = animations.contains(where: { $0.easing != easing })
             || mergingConnectedAutomaticEnvelopes(animations) != animations
@@ -106,10 +94,6 @@ public enum AutoZoomPlanner {
             guard event.kind == .leftClick || event.kind == .rightClick else { return nil }
             return PointerClick(time: event.time, location: event.location)
         }
-        // A previous launch may already have upgraded the project's global
-        // motion default to spring while the old automatic clips stayed cubic.
-        // Match both the current project default and the known legacy default,
-        // then regenerate with the current default below.
         var legacyEasings = [easing]
         if easing != .cubic {
             legacyEasings.append(.cubic)
@@ -122,10 +106,6 @@ public enum AutoZoomPlanner {
                         || matchesSourceClampedAutomaticPlan(animations, expected)
                 )
         }
-        // The immediately preceding planner already used the current spring
-        // and duration, but persisted every spatial focus group as another
-        // touching clip. Fold the stored clips themselves so a source-clamped
-        // final range keeps its real recording boundary.
         if needsCurrentEnvelopeUpgrade {
             let currentSegmentedPlans = legacyEasings.flatMap { legacyEasing -> [[ZoomAnimationClip]] in
                 let currentSegmented = makeAnimations(
@@ -163,11 +143,6 @@ public enum AutoZoomPlanner {
                 for: clicks,
                 easing: legacyEasing
             )
-            // The recorder also prolonged legacy holds through continuous
-            // pointer activity before saving. Those clips can end exactly
-            // where the next automatic region starts (with a zero-length
-            // exit), so comparing only with click-only output misses real
-            // untouched projects.
             let activityExtendedCurrentLegacy = extendingAutomaticHoldsThroughPointerActivity(
                 currentLegacy,
                 clicks: clicks,
@@ -188,9 +163,6 @@ public enum AutoZoomPlanner {
         let matchesKnownAutomaticPlanner = knownLegacyPlans.contains(where: matchesExpectedPlan)
         guard matchesKnownAutomaticPlanner else { return animations }
 
-        // Regenerate only a recognisable untouched automatic track. This
-        // upgrades the old one-clip-per-click output to stable spatial click
-        // groups while preserving every manual or edited track verbatim.
         let regrouped = makeAnimations(
             for: clicks,
             enterDuration: currentDuration,
@@ -205,9 +177,6 @@ public enum AutoZoomPlanner {
         return mergingConnectedAutomaticEnvelopes(extended)
     }
 
-    /// The planner used by existing v5 projects before nearby clicks were
-    /// grouped into one stable camera region. It emitted one automatic clip per
-    /// click, with directly adjacent clips inside the temporal group.
     private static func makePerClickLegacyAnimations(
         for clicks: [PointerClick],
         zoomScale: Double = 1.6,
@@ -274,11 +243,6 @@ public enum AutoZoomPlanner {
             && abs(candidate.exitDuration - expected.exitDuration) <= tolerance
     }
 
-    /// A recording can stop while the final automatic envelope is still
-    /// holding or returning. Project finalisation clamps that last clip to the
-    /// source duration and removes the now-out-of-range exit transition. All
-    /// earlier clips still match the planner byte-for-byte, so recognise only
-    /// that narrowly defined final-clip difference as untouched output.
     private static func matchesSourceClampedAutomaticPlan(
         _ candidates: [ZoomAnimationClip],
         _ expected: [ZoomAnimationClip]
@@ -303,10 +267,6 @@ public enum AutoZoomPlanner {
             && candidateLast.exitDuration <= tolerance
     }
 
-    /// CAM-001/CAM-003: a click starts the automatic camera, but pointer
-    /// activity determines when it is safe to leave. Keep the final stable
-    /// region of each click group alive while pointer events remain continuous,
-    /// then allow a short settle before the authored return transition.
     private static func extendingAutomaticHoldsThroughPointerActivity(
         _ planned: [ZoomAnimationClip],
         clicks: [PointerClick],
@@ -316,8 +276,6 @@ public enum AutoZoomPlanner {
     ) -> [ZoomAnimationClip] {
         guard !planned.isEmpty, !clicks.isEmpty else { return planned }
         let normalizedEvents = PointerEventTimelineOrdering.normalized(pointerEvents)
-        // Keyboard beats share the recording clock, but never keep a
-        // camera hold alive after the pointer has stopped moving.
         let orderedEvents = normalizedEvents.allSatisfy { $0.time >= 0 && $0.keyboardActivity == nil }
             ? normalizedEvents
             : normalizedEvents.filter { $0.time >= 0 && $0.keyboardActivity == nil }
@@ -360,12 +318,6 @@ public enum AutoZoomPlanner {
             guard extendedEnd > clip.endTime + 0.000_1 else { continue }
             result[index].endTime = extendedEnd
             if nextStart.isFinite {
-                // `endTime` is the end of the hold, not the end of the clip's
-                // visual effect. Extending the hold without shortening its
-                // return transition can make `effectEndTime` cross the next
-                // clip's start and produce an invalid project. Preserve as
-                // much of the authored return as fits, or hand off directly
-                // when activity reaches the next region.
                 result[index].exitDuration = min(
                     result[index].exitDuration,
                     max(nextStart - extendedEnd, 0)
@@ -429,17 +381,6 @@ public enum AutoZoomPlanner {
         return lower
     }
 
-    /// CAM-001...CAM-005: one short, continuous interaction burst owns one zoom
-    /// envelope and one persistent camera controller. The preceding planner
-    /// represented every spatial click group inside that burst as another
-    /// touching clip. Even though scale stayed continuous, each clip restarted
-    /// its local easing and automatic-focus cache from zero velocity, producing
-    /// visible stop/start motion during click-heavy recordings.
-    ///
-    /// Only exact planner-shaped automatic neighbours are folded. A longer
-    /// recording still produces multiple editable envelopes: a time gap,
-    /// return transition, different visual policy, or any manual clip starts a
-    /// separate animation.
     private static func mergingConnectedAutomaticEnvelopes(
         _ animations: [ZoomAnimationClip]
     ) -> [ZoomAnimationClip] {
@@ -473,10 +414,6 @@ public enum AutoZoomPlanner {
         return result
     }
 
-    /// Builds the current editable animation model directly. The legacy
-    /// keyframe migration path intentionally remains separate: routing new
-    /// recordings through it collapsed multiple click focuses and counted the
-    /// return transition twice.
     public static func makeAnimations(
         for clicks: [PointerClick],
         zoomScale: Double = 1.6,
@@ -505,12 +442,6 @@ public enum AutoZoomPlanner {
             guard let first = temporalGroup.first,
                   let last = temporalGroup.last else { continue }
 
-            // Nearby clicks form one camera region. Keeping that region stable
-            // is more important than centring every individual click: buttons,
-            // fields and list items in the same visible area should move only
-            // the cursor, not the whole screen. A new region is created only
-            // when the accumulated click bounds no longer fit comfortably in
-            // the zoomed viewport.
             let visibleExtent = 1 / max(zoomScale, 1)
             let focusGroups = spatialFocusGroups(
                 temporalGroup,
@@ -633,9 +564,5 @@ public enum AutoZoomPlanner {
         }
     }
 
-
-
 }
 
-/// Lock-protected exact-match cache for the sorted zoom track used by the
-/// fallback sampling path (callers that do not supply a prebuilt track).

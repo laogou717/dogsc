@@ -1,14 +1,9 @@
 import Darwin
 import Foundation
 
-/// Fast start for our own flat AVAssetWriter files. Keep the complete writer
-/// output until the new copy is closed. A different container layout, a full
-/// volume or an unsupported filesystem can still deliver the original movie.
 enum ExportMovieHeader {
     private enum LayoutError: Error { case unsupported }
 
-    /// Only accept the writer's single, self-contained audio/video sample
-    /// tables. Metadata with unknown file offsets must not be relocated.
     private static func relocate(_ bytes: UnsafeMutableRawBufferPointer,
                                  media: Range<UInt64>) throws {
         func number(_ offset: Int) -> UInt32 {
@@ -35,8 +30,6 @@ enum ExportMovieHeader {
                 }
             }
         }
-        // Each track must have exactly one chunk-offset table. Restrict
-        // descent to the known parent-child pairs, even for malformed sizes.
         func visit(_ range: Range<Int>, parent: String) throws -> Int {
             var i = range.lowerBound, tables = 0
             while i < range.upperBound {
@@ -67,8 +60,6 @@ enum ExportMovieHeader {
               try (1...2).contains(visit(8..<bytes.count, parent: "moov")) else { throw LayoutError.unsupported }
     }
 
-    /// Called only on an unpublished file. No bytes of a user's destination
-    /// or a prepared movie that might still be leased are changed in place.
     static func placeFirst(in url: URL, pacer: ExportPreparationPacer? = nil) async throws -> Bool {
         try Task.checkCancellation()
         let source = try FileHandle(forReadingFrom: url)

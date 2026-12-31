@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// NSHostingView can report a background scene even in the key editor.
-/// Use the editor and library visibility signals that own these surfaces.
-/// The five bars share one phase; no display ticks reach the transcript.
 struct AssistantMeter: View {
     @Environment(\.libraryPageActive) private var visible
     @Environment(\.editorIsActive) private var active
@@ -29,8 +26,6 @@ struct AssistantMeter: View {
     }
 }
 
-/// This stays visible when the user is reading earlier messages or has
-/// switched away from the assistant. The stop button never moves with text.
 struct AssistantCompactStatus: View {
     let work: AgentTurnProgress
     let compact: Bool
@@ -83,9 +78,6 @@ struct LiveActivityRow: View {
         }
     }
 
-    // Keep the live range, measured progress and most recent receipt in one
-    // slot. Adding and removing a line on every call also scrolls all the
-    // messages above it when the reader is following the bottom.
     @ViewBuilder
     private var statusLine: some View {
         let activity = work.activity
@@ -124,8 +116,6 @@ struct LiveActivityRow: View {
         }
     }
 
-    /// The time beside the title belongs to the whole turn. A long gap
-    /// since the last observable event has its own explicitly labelled clock.
     private var header: some View {
         TimelineView(.periodic(from: .now, by: 1)) { tick in
             let title = work.displayTitle(at: tick.date)

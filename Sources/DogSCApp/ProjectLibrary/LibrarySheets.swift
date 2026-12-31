@@ -213,8 +213,6 @@ struct EditFolderSheet: View {
     }
 }
 
-/// A native Menu sizes SVG menu items using their intrinsic image dimensions.
-/// Keep the artwork and the hit areas independent in both states of the picker.
 struct FolderBadgePicker: View {
     @Binding var selection: String
     @State private var open = false

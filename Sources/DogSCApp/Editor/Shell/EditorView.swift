@@ -6,8 +6,6 @@ import RecorderCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Only the inspector column reads its route. A navigation-only change should
-/// not cause the enclosing geometry reader to rebuild the stage and timeline.
 @MainActor @Observable
 final class EditorInspectorRoute {
     var explicitTab: InspectorTab?
@@ -20,8 +18,6 @@ final class EditorInspectorRoute {
         page = .background
     }
 
-    /// Routing lives with the workspace so hiding the column, including in
-    /// compact windows, does not discard a clip's task or skip a selection.
     func followSelection(from previous: EditorSelection?, to next: EditorSelection?, in project: RecorderProject) {
         explicitTab = EditorInspectorRouting.explicitTabAfterSelectionChange(next, current: explicitTab)
         if case .primarySegment = previous, case let .primarySegment(id) = next {
@@ -39,16 +35,12 @@ final class EditorInspectorRoute {
     }
 }
 
-/// The history buttons can change without rebuilding the monitor, inspector
-/// or the scroll document. Their model belongs to this editor's undo manager.
 @MainActor @Observable
 final class EditorHistoryAvailability {
     var canUndo = false
     var canRedo = false
 }
 
-/// Evaluate the closure in a child body. Reading the project title, history,
-/// or an individual track should invalidate the corresponding surface only.
 struct EditorViewScope<Content: View>: View {
     @ViewBuilder let content: () -> Content
     var body: some View { content() }
@@ -57,14 +49,10 @@ struct EditorViewScope<Content: View>: View {
 struct EditorView: View {
     let context: EditorSessionContext
     let hostActions: EditorHostActions
-    /// `ExportSheet` observes `exporter` directly; observing it on the root
-    /// `EditorView` would rebuild the entire studio 15×/s behind the sheet.
     let exporter: VideoExporter
     @State var editorStore: EditorStore
     @State var mediaSession: EditorMediaSession
     @State var playbackController: EditorPlaybackController
-    /// The bin's preview takes over the monitor, so the stage observes it:
-    /// previewing swaps the progress row and the canvas bar for the file's.
     @ObservedObject var assetMonitor = EditorAssetMonitor.shared
     @Environment(\.undoManager) var undoManager
     @Environment(\.colorScheme) var workspaceColorScheme
@@ -76,9 +64,7 @@ struct EditorView: View {
     @State var exportPreferences = EditorExportPreferenceSession()
     @State var exportScope: EditorExportScope = .fullProject
     @State var showsShortcutCheatsheet = false
-    /// UndoManager's flags are not observable; mirror them from its notices.
     @State var history = EditorHistoryAvailability()
-    /// A short "Undo: Adjust Zoom" chip, so ⌘Z is never a silent jump.
     @State var undoToast: EditorUndoToast?
     @State var showsScenePresetPopover = false
     @State var savedStylePresets: [EditorStylePreset] = []
@@ -104,8 +90,6 @@ struct EditorView: View {
     @State var titleInputRegion = EditorTextInputRegion()
     @State var isEditingTitle = false
     @State var titleDraft = ""
-    /// Sync repair is an exceptional workflow, not a permanent editor lane.
-    /// The camera inspector owns its disclosure while the timeline mirrors it.
     @State var isCameraSyncEditing = false
     @State var inspectorRoute = EditorInspectorRoute()
     @State var showsQuickPrompt = false
@@ -117,7 +101,6 @@ struct EditorView: View {
     @AppStorage(AppPreferences.previewResolutionModeKey)
     var previewResolutionMode = EditorPreviewResolutionMode.defaultValue
     @State var preferredTimelineHeight: CGFloat?
-    /// EDT-061: a height the user dragged the timeline to (0 = automatic).
     @AppStorage("editor.timeline.userHeight") var userTimelineHeight = 0.0
     @State var timelineResizeOrigin: CGFloat?
     @State var timelineHeightDraft: Double?
@@ -129,15 +112,11 @@ struct EditorView: View {
     @State var isWindowResizing = false
     @StateObject private var zoomSession = EditorWindowZoomSession()
 
-    // The monitor itself retains its dimensions during a double-click.
-    // Leave the selection and overlay hierarchy mounted until it settles.
     var isResizingMonitor: Bool { isWorkspaceReflowing || isWindowResizing }
 
-    /// Preview-only canvas shape transition (ratio / orientation changes).
     @State var canvasAspectMorph: EditorCanvasAspectMorph?
     @State var settledStageAspect: EditorStageAspectInput?
     @State var workspaceReflowTask: Task<Void, Never>?
-    /// EDT-054: left library panel (media bin, subtitles, AI).
     @AppStorage("editor.libraryPanel.visible") var showsLibraryPanel = true
     @AppStorage("editor.libraryPanel.width") var libraryPanelWidth = EditorPanelLayout.defaultLibraryWidth
     @State var libraryResizeOrigin: Double?
@@ -148,13 +127,7 @@ struct EditorView: View {
     @State var inspectorResizeDraft: Double?
     @FocusState var titleFieldFocused: Bool
     @FocusState var previewCanvasFocused: Bool
-    /// A notification or another panel can take key status while this process
-    /// remains active. Timeline-local gestures need that window boundary too;
-    /// an application-level resign notification alone is insufficient.
     @State var windowDeactivationRevision: UInt64 = 0
-    /// The last-focused primary clip remains `EditorStore.selection`; this set
-    /// adds transient multi-selection for ranged export without changing the
-    /// persisted project or the inspector's single-target editing semantics.
 
     init(context: EditorSessionContext) {
         self.context = context
@@ -163,7 +136,6 @@ struct EditorView: View {
         let store = EditorStore(sessionID: context.id, document: context.document, selection: .canvas)
         let playback = EditorPlaybackController()
         if let position = context.playhead?.time, position > 0 { playback.latestOutputTime = position }
-        // Resolve the resting scene before the inspector builds its bindings.
         store.sceneEditingSegmentID = store.project.timeline.recordingSegment(
             atOutputTime: playback.restingClock.time
         )?.id
@@ -181,18 +153,12 @@ struct EditorView: View {
 
     var body: some View {
         GeometryReader { window in
-            // Native window zoom changes the proposed size every display tick.
-            // Keep the expensive contents of each column at one layout until
-            // AppKit finishes. Interactive edge drags still reflow normally.
             let windowZoom = zoomSession.layout
             let size = window.size
             let base = windowZoom?.source ?? size
             let layout = EditorWorkspaceLayout(size: base, screenSize: workspaceScreenSize)
             let panels = panelLayout(width: base.width)
             let mode = editorStore.monitorMode
-            // Docked studio layout: a slim title bar, the stage with its
-            // transport HUD, the inspector docked to the right edge, and the
-            // timeline spanning the full width below. Panels meet at hairlines.
             VStack(spacing: 0) {
                 ZStack {
                     if mode.focused { screeningTitle.transition(.opacity) }
@@ -218,8 +184,6 @@ struct EditorView: View {
                     }
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
-                            // Keep one tour anchor while startup sizing or a live
-                            // resize swaps the media shelf for the narrow rail.
                             ZStack(alignment: .leading) {
                                 if panels.hasBin {
                                     EditorLibraryPanel(editorStore: editorStore, mediaSession: mediaSession,
@@ -308,10 +272,6 @@ struct EditorView: View {
                 }
             }
         }
-        // The title bar starts at the window's top edge; the native traffic
-        // lights are re-centred on its midline by the lifecycle bridge.
-        // The window enforces its minimum. A second minimum in SwiftUI
-        // applies below the traffic lights and clips the bottom overview.
         .ignoresSafeArea(.container, edges: .top)
         .background(EditorTheme.backgroundDeep)
         .tint(EditorTheme.accent)
@@ -338,8 +298,6 @@ struct EditorView: View {
                     projectTitle: projectDisplayTitle,
                     onResignKey: {
                         endSplitterDrag()
-                        // The crop ratio card is a key child of the editor. Its
-                        // number fields still belong to the same crop gesture.
                         if isCropping, editorWindow?.childWindows?.contains(where: {
                             $0.identifier?.rawValue == "editor.content-sized-popover"
                         }) == true { return }
@@ -458,7 +416,6 @@ struct EditorView: View {
                       actions: [.init(id: "acknowledge", title: "知道了", role: .primary)])
         }
         .onReceive(EditorMenuBridge.shared.exportRequest) { _ in
-            // 菜单栏 ⌘E 与工具栏导出按钮同一条路径。
             presentExport(scope: .fullProject)
         }
         .onReceive(EditorMenuBridge.shared.toggleLibraryRequest) { _ in
@@ -511,8 +468,6 @@ struct EditorView: View {
             EditorMediaSessionSync(context: context, editorStore: editorStore, mediaSession: mediaSession,
                                    playbackController: playbackController, normalizesAudioLoudness: normalizesAudioLoudness)
                 .equatable()
-                // Re-subscribe to the current document with the new asset
-                // resolver. The editor, transport and media session stay alive.
                 .id(context.projectIdentity.packageURL)
             EditorLiveAudioMixSyncView(
                 editorStore: editorStore,
@@ -599,8 +554,6 @@ struct EditorView: View {
             EditorMenuBridge.shared.attachEditor(undoManager: manager, store: editorStore)
             refreshUndoAvailability()
         }
-        // Not NSUndoManagerCheckpoint: reading canUndo/canRedo posts a
-        // checkpoint itself, which would loop.
         .onReceive(NotificationCenter.default.publisher(for: .NSUndoManagerDidCloseUndoGroup)) { note in
             guard (note.object as? UndoManager) === undoManager else { return }
             DispatchQueue.main.async { refreshUndoAvailability() }
@@ -625,9 +578,6 @@ struct EditorView: View {
             return inspectorRoute.explicitTab ?? EditorInspectorRouting.tab(for: editorStore.selection)
         }
         nonmutating set {
-            // Selecting another frame page usually changes only the inspector.
-            // A redundant @Published selection would also invalidate the stage
-            // and timeline, including the current playback preview.
             if inspectorRoute.explicitTab != newValue, selectedInspector != newValue {
                 inspectorRoute.explicitTab = newValue
             }
@@ -649,9 +599,6 @@ struct EditorView: View {
     var sourceHasAudio: Bool { mediaSession.hasSystemAudio }
     var microphoneHasAudio: Bool { mediaSession.hasMicrophoneAudio }
 
-    /// A hidden row can no longer explain or reselect the clip being edited.
-    /// Leave the authored animation untouched, but return the inspector to the
-    /// matching track/global context as soon as its selected row is hidden.
     func restoreSelectionAfterHidingTimelineTrack(
         _ visibility: EditorTimelineTrackVisibility
     ) {
@@ -675,9 +622,6 @@ struct EditorView: View {
         editorStore.selection = fallback
     }
 
-    /// Crop mode is not independent view state. The interaction draft is the
-    /// single owner of both the active tool and its preview project, so every
-    /// toolbar, inspector and canvas branch observes the same fact.
     var cropPresentation: EditorCropPresentation {
         editorStore.cropPresentation
     }
@@ -701,9 +645,6 @@ struct EditorView: View {
     }
 }
 
-/// Narrow observer that forwards live audio fader/mute previews from
-/// `timelinePreview` to `AVAudioMix` without forcing root `EditorView`
-/// rebuilds on every slider tick.
 private struct EditorLiveAudioMixSyncView: View {
     let editorStore: EditorStore
     @ObservedObject var audioPreviewChannel: EditorPreviewChannel
@@ -725,7 +666,6 @@ private struct EditorLiveAudioMixSyncView: View {
     }
 }
 
-/// Keep selection routing outside the workspace layout's dependency graph.
 struct EditorSelectionObserver: View {
     let store: EditorStore
     var initial = false
@@ -737,8 +677,6 @@ struct EditorSelectionObserver: View {
     }
 }
 
-/// Only the document and media lifecycle determine transport configuration.
-/// Inspector navigation and viewport movement do not rederive it.
 struct EditorMediaSessionSync: View, Equatable {
     @State private var request: EditorMediaRequest?
     @State private var timing: EditorCameraTimingRequest?
@@ -756,8 +694,6 @@ struct EditorMediaSessionSync: View, Equatable {
 
     var body: some View {
         Color.clear.frame(width: 0, height: 0)
-            // Consume the published value, not a read of document.project
-            // during objectWillChange, which can still be the pre-delete edit.
             .onReceive(context.document.$project) { project in
                 let next = context.mediaRequest(for: project)
                 playbackController.cancelSupersededPlayback(for: next.sourceSequence)
@@ -789,7 +725,6 @@ struct EditorMediaSessionSync: View, Equatable {
                     }
                 }
                 await mediaSession.prepare(request)
-                // Once the player is ready its own preview owns any new work.
                 priming?.cancel()
                 if !Task.isCancelled, case .failed = mediaSession.lifecycle {
                     playbackController.cancelSupersededPlayback(for: nil)
@@ -806,9 +741,6 @@ struct EditorMediaSessionSync: View, Equatable {
                 cameraTimingRevision: mediaSession.cameraTimingRevision,
                 normalizesAudioLoudness: normalizesAudioLoudness
             )) {
-                // There is no previous player to retire until the first
-                // successful preparation. The media session already reports
-                // opening progress and failure, including missing resources.
                 if mediaSession.prepared == nil, playbackController.lifecycle == .empty { return }
                 let initialMix = EditorLiveAudioMixState(project: editorStore.previewProject)
                 let rates: [UUID: Int] = editorStore.project.sources.reduce(into: [:]) { values, source in
@@ -847,8 +779,6 @@ struct EditorMediaSessionSync: View, Equatable {
     }
 }
 
-/// Keep both columns at least as tall as the larger window. Reveal the
-/// existing rows from the top instead of resizing two scrolling trees.
 private struct EditorZoomColumn: ViewModifier {
     let height: CGFloat?
 
@@ -860,9 +790,6 @@ private struct EditorZoomColumn: ViewModifier {
     }
 }
 
-/// The first new geometry reads the source size directly. Publishing at
-/// willStartLiveResize would lay out the whole workspace twice before the
-/// window has moved a single point. Publish once when AppKit lets go.
 private final class EditorWindowZoomSession: ObservableObject {
     let objectWillChange = ObservableObjectPublisher()
     @MainActor var layout: EditorWindowZoomLayout?

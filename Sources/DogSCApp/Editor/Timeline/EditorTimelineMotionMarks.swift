@@ -1,8 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// A miniature, symbolic profile. The full compositor may continue the
-/// exit beyond the authored clip. Its mark stays inside the editable bounds.
 struct TimelineZoomProfile: Equatable {
     let rise: CGFloat
     let returns: Bool
@@ -15,9 +13,6 @@ struct TimelineZoomProfile: Equatable {
     }
 }
 
-/// Keep the focus, amount and easing legible as one quiet line. An
-/// extremely narrow clip shows just its motion; a long clip keeps the
-/// information near its visible leading edge instead of under the label.
 struct TimelineZoomDiagram {
     let width: CGFloat
     let extended: Bool
@@ -149,8 +144,6 @@ struct TimelineMotionMark: View {
 }
 
 extension EditorTimelineView {
-    /// A short clip can put its visible trim handle over an adjacent clip.
-    /// Keep the body hit for a click, but use the displayed handle on drag.
     func effectDragTarget(hit: ZoomTrackHitZone, grip: ZoomTrackHitZone?,
                           selection: (UUID) -> EditorSelection) -> ZoomTrackHitZone {
         guard let grip, !timelinePressModifiers.contains(.option) else { return hit }

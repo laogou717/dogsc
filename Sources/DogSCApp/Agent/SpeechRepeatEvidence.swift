@@ -1,7 +1,5 @@
 import Foundation
 
-/// Lexical candidates for comparing takes. No choice of which occurrence to
-/// keep is made here; intentional repetitions and ASR errors remain possible.
 struct SpeechRepeatEvidence: Sendable {
     struct Match: Sendable {
         let firstFrom: Int
@@ -22,8 +20,6 @@ struct SpeechRepeatEvidence: Sendable {
                 characters.append(character); owners.append(index)
             }
         }
-        // Short stutters (这个这个, 速度速度) need adjacent, whole words.
-        // Broad n-gram matching would also flag unrelated short phrases.
         let restarts = Self.adjacentRestarts(words)
         guard characters.count >= 8 else { matches = restarts; return }
         var seeds: [String: [Int]] = [:]
@@ -37,7 +33,6 @@ struct SpeechRepeatEvidence: Sendable {
                 words[owners[b]].start - words[owners[$0]].start <= Self.searchWindow
             }
             for a in nearby where owners[a + 3] < owners[b] {
-                // Only expand each maximal match once, from its first in-window seed.
                 if a > 0, b > 0, characters[a - 1] == characters[b - 1],
                    words[owners[b - 1]].start - words[owners[a - 1]].start <= Self.searchWindow { continue }
                 var count = 4
@@ -72,7 +67,6 @@ struct SpeechRepeatEvidence: Sendable {
                 let a = spoken[j]
                 phrase = tokens[a] + phrase
                 guard phrase.count <= 3, words[b].start - words[a].start <= 2.5 else { break }
-                // Keep conventional reduplications such as 看看 and 谢谢 out.
                 guard phrase.count >= 2 || ["我", "你", "他", "这", "那", "就", "是", "呃", "嗯"].contains(phrase) else { continue }
                 var next = ""
                 for k in i..<min(i + 3, spoken.count) {

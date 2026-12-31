@@ -3,7 +3,6 @@ import CoreImage
 import Foundation
 import SwiftUI
 
-/// One outline for the rendered mask and the editor’s selection and hit target.
 struct ContinuousCornerShape: Shape {
     let radius: CGFloat
 
@@ -16,11 +15,6 @@ struct ContinuousCornerShape: Shape {
     }
 }
 
-/// GPU analytic continuous-corner (squircle) coverage mask shared by preview and export.
-///
-/// Evaluated directly inside Core Image's Metal fusion pass with zero CPU path
-/// rasterization, zero IOSurface allocations, and zero cache thrashing during
-/// animated zoom, opening, camera, or overlay transitions.
 enum ContinuousCornerMask {
     private static let kernel: CIColorKernel? = {
         let source = """

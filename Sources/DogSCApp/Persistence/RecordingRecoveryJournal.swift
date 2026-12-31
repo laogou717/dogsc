@@ -1,9 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// Immutable input for one recovery checkpoint. AppModel captures live state
-/// on MainActor, then this value crosses to the journal actor for system probes,
-/// JSON encoding and file I/O.
 struct RecordingRecoverySnapshot: Sendable {
     let state: String
     let session: RecordingSession
@@ -17,9 +14,6 @@ struct RecordingRecoverySnapshot: Sendable {
     var screenRelativePath = "media/screen-0001.mp4"
 }
 
-/// Orders every recording-time recovery write away from MainActor. Final-state
-/// writes use the same actor, so an in-flight heartbeat can never overwrite a
-/// later `complete`, `failed` or `discarded` manifest.
 actor RecordingRecoveryJournal {
     func persist(_ snapshot: RecordingRecoverySnapshot) throws {
         if snapshot.appendsPerformanceSample,

@@ -1,8 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// All bounds are normalized to the canvas, including the bounding box of
-/// rotated stickers. A gesture captures these once, before editing the model.
 struct CanvasOverlayAlignment {
     var peers: [CGRect] = []
     var size: CGSize = .zero
@@ -30,13 +28,11 @@ struct CanvasOverlayAlignment {
             let delta = abs(target - value)
             guard target >= lower - 1e-8, target <= upper + 1e-8, delta <= distance else { return }
             result = Axis(position: target, guide: guide, gaps: gaps)
-            // A subpixel rounding tie must keep the centre ahead of an edge.
             distance = delta - 1e-8
         }
         consider(0.5, 0.5)
         consider(half, 0)
         consider(1 - half, 1)
-        // Peer alignment has a smaller capture radius than the artboard.
         distance = min(distance, 5 / max(length, 1))
         var before: Double?, after: Double?
         for rect in peers {
@@ -55,7 +51,6 @@ struct CanvasOverlayAlignment {
         if let before, let after, after - before > extent {
             let mid = (before + after) / 2
             let gaps = Gaps(before: before...(mid - half), after: (mid + half)...after)
-            // Show equal spacing even when it coincides with the centre guide.
             if abs(result.position - mid) < 1e-8 {
                 result.gaps = gaps
             } else {

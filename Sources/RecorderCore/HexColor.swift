@@ -1,7 +1,5 @@
 import Foundation
 
-/// One canonical 24-bit sRGB color value shared by project persistence,
-/// preview scene evaluation and export rendering.
 public struct HexColor: Hashable, Sendable, Codable {
     public struct Components: Equatable, Sendable {
         public let red: Double
@@ -17,13 +15,11 @@ public struct HexColor: Hashable, Sendable, Codable {
 
     public let rgb24: UInt32
 
-    /// Creates a color from a programmer-authored 24-bit RGB literal.
     public init(rgb24: UInt32) {
         precondition(rgb24 <= 0xFF_FF_FF, "HexColor requires a 24-bit RGB value")
         self.rgb24 = rgb24
     }
 
-    /// Strictly accepts `RRGGBB` or `#RRGGBB`, with surrounding whitespace.
     public init?(_ source: String) {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         let digits = trimmed.first == "#" ? String(trimmed.dropFirst()) : trimmed
@@ -42,7 +38,6 @@ public struct HexColor: Hashable, Sendable, Codable {
         )
     }
 
-    /// The sole persisted and display representation.
     public var hexString: String {
         String(format: "#%06X", rgb24)
     }

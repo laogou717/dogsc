@@ -1,11 +1,6 @@
 import AVFoundation
 import RecorderCore
 
-/// A long fast-forward can leave AVPlayer decoding only sync samples even
-/// after the edit returns to 1x. Keep those samples on a different video track
-/// so the normal decoder can preroll while the audio clock keeps running.
-/// Only the player gets a copy. Export, scrubbing and project data keep the
-/// original one-track composition and its exact source mappings.
 enum PreviewVideoPlayback {
     @MainActor
     static func item(
@@ -48,8 +43,6 @@ enum PreviewVideoPlayback {
                 continue
             }
             let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
-            // AVVideoComposition has a single render size. Fill it without
-            // letterboxing, then restore the per-source geometry in Core Image.
             if size != canvas {
                 layer.setTransform(CGAffineTransform(scaleX: canvas.width / size.width,
                                                      y: canvas.height / size.height), at: range.start)

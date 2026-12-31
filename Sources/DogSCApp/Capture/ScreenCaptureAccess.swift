@@ -4,8 +4,6 @@ import OSLog
 import RecorderCore
 import ScreenCaptureKit
 
-/// A granted preflight does not guarantee that replayd can identify the
-/// running executable when it asks for shareable content.
 enum ScreenCaptureAccessIssue: LocalizedError, Equatable {
     case replacedBuild
     case notAuthorized
@@ -41,13 +39,9 @@ enum ScreenCaptureAccess {
         guard source.capturesDesktop else { return nil }
         guard !RunningAppBuild.current.checkForReplacement() else { throw ScreenCaptureAccessIssue.replacedBuild }
         let running = source == .window ? [] : SkydiveOverlay.runningProcessIDs
-        // Normally reuse preflight. A launch while initializing the camera or
-        // writers needs a fresh exclusion before the very first video frame.
         if let prepared, running.isEmpty || running.isSubset(of: SkydiveOverlay.processIDs(in: prepared.applications)) {
             return prepared
         }
-        // A hidden Skydive has no entry in the on-screen catalog. Include it
-        // before its first action, as well as selected windows on other Spaces.
         let needsHiddenWindows = source == .window || !running.isEmpty
         return try await content(excludingDesktopWindows: false, onScreenWindowsOnly: !needsHiddenWindows)
     }
@@ -61,8 +55,6 @@ enum ScreenCaptureAccess {
         return preflight() ? .deniedForSession : .notAuthorized
     }
 
-    /// Retry only a lost service connection, once, before any writer starts.
-    /// A privacy denial must never cause another authorization request.
     static func request<Value>(
         build: RunningAppBuild = .current,
         preflight: () -> Bool = { CGPreflightScreenCaptureAccess() },

@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// A single silent demonstration, scoped to the current hint. It only draws
-/// into the card and never touches the actual selection, playhead or history.
 struct EditorLesson: View {
     enum Example { case library, monitor, inspector, timeline, trim, assistant, deliver }
     let step: Example
@@ -86,8 +84,6 @@ private struct LessonArt: View, Animatable {
                 guard w > 0.5 else { return }
                 let r = CGRect(x: x, y: y, width: w, height: h)
                 let path = Path(roundedRect: r, cornerRadius: 4)
-                // A small vector landscape, so the lesson never decodes a movie
-                // or samples the editor's assets while a project is loading.
                 let daylight = DogLight.day
                 let sky = daylight.pigment(scene == 3 ? .dusk : scene == 5 ? .air : .frost)
                 let ridge = daylight.pigment(scene == 3 ? .azure : scene == 5 ? .fold : .air)

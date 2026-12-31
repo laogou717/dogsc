@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Each tool uses the same 22-point grid and rounded nib. The small movement
-/// describes the operation, leaving every symbol legible while at rest.
 struct EditorShelfSymbol: Shape {
     let shelf: EditorLibraryPanel.Page
     var amount: CGFloat
@@ -23,7 +21,6 @@ struct EditorShelfSymbol: Shape {
         }
         switch shelf {
         case .media:
-            // Stacked film frames. Separate the back layer just a little.
             box(2, 6 + a * 0.5, 16, 12, 3)
             line(6, 3.5 - a * 0.5, 17.5, 3.5 - a * 0.5)
             p.addQuadCurve(to: CGPoint(x: 20.5, y: 6.5), control: CGPoint(x: 20.5, y: 3.5 - a * 0.5))
@@ -53,7 +50,7 @@ struct EditorShelfSymbol: Shape {
                 let x = CGFloat(3 + 4 * i)
                 line(x, 11 - h, x, 11 + h)
             }
-        case .ai: break // Uses the shared AI edit sparkle.
+        case .ai: break
         }
         return p.applying(CGAffineTransform(translationX: rect.minX, y: rect.minY)
             .scaledBy(x: rect.width / 22, y: rect.height / 22))

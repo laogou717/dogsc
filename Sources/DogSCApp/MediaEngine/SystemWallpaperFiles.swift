@@ -1,8 +1,6 @@
 import Foundation
 import ImageIO
 
-/// Keep discovery, desktop descriptor lookup and change detection on the same
-/// set of wallpaper-specific directories. Never enumerate a user's photo library.
 struct SystemWallpaperLocations: Sendable {
     var userLibrary = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")
     var localLibrary = URL(fileURLWithPath: "/Library", isDirectory: true)
@@ -35,8 +33,6 @@ struct SystemWallpaperLocations: Sendable {
     }
 }
 
-/// Directory mtimes alone miss both nested updates and writes to an existing
-/// download. stat also notices a same-path, same-size atomic replacement.
 struct WallpaperFileVersion: Hashable, Sendable {
     let device: dev_t
     let inode: ino_t
@@ -49,7 +45,6 @@ struct WallpaperFileVersion: Hashable, Sendable {
     init?(_ url: URL) {
         var info = stat()
         guard stat(url.path, &info) == 0 else { return nil }
-        // Cloud-only placeholders have a logical size but no local bytes.
         guard info.st_flags & UInt32(SF_DATALESS) == 0 else { return nil }
         device = info.st_dev
         inode = info.st_ino
@@ -70,7 +65,6 @@ struct WallpaperWatch: Sendable {
     @discardableResult
     mutating func record(_ url: URL) -> WallpaperFileVersion? {
         let version = WallpaperFileVersion(url)
-        // Preserve a missing directory too. Its first download creates it.
         states.updateValue(version, forKey: url)
         return version
     }
@@ -103,7 +97,6 @@ struct SystemWallpaperFiles {
         for root in roots {
             let folder = watch.record(root)
             if folder == nil {
-                // Optional directories are normally absent until the first download.
                 if access(root.path, R_OK) != 0 && (errno == EACCES || errno == EPERM) { hasAccessIssue = true }
                 continue
             }
@@ -136,8 +129,6 @@ struct SystemWallpaperFiles {
                 let video = SystemWallpaperLibrary.isVideoURL(url)
                 guard video || (source != .movies && SystemWallpaperLibrary.isImageURL(url)),
                       !name.contains("thumbnail") else { continue }
-                // Provider resources live on the sealed system volume. Recheck
-                // the bundle roots, not hundreds of immutable picker images.
                 let stamp = source == .provider ? WallpaperFileVersion(url) : watch.record(url)
                 guard let version = stamp, version.isRegular, version.size > 0 else { continue }
                 guard manager.isReadableFile(atPath: url.path) else { denied = true; continue }
@@ -152,8 +143,6 @@ struct SystemWallpaperFiles {
         }
     }
 
-    /// Older MobileAsset stores sometimes use a generic payload filename
-    /// inside a hash-named .asset directory. The sibling plist carries its ID.
     private mutating func mobileAssetName(for url: URL, root: URL) -> String? {
         var directory = url.deletingLastPathComponent()
         while directory.path.count > root.path.count {
@@ -173,8 +162,6 @@ struct SystemWallpaperFiles {
         return nil
     }
 
-    /// Extension bundles also ship picker posters, icons and textures. File size
-    /// is a poor proxy for resolution: a 214px poster can exceed a flat 6K HEIC.
     static func isImage(_ url: URL, provider: Bool) -> Bool {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options),

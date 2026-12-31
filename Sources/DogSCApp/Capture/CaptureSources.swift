@@ -5,19 +5,12 @@ import QuartzCore
 import ScreenCaptureKit
 import SwiftUI
 
-// The recording boundary must remain visible over arbitrary screen content.
 let captureSelectionAccentNSColor = NSColor(calibratedWhite: 1, alpha: 1)
 
-// Keep the same surface in the native and SwiftUI pickers.
 let captureSelectionInkNSColor = SkyInk.title
 let captureSelectionSurfaceNSColor = SkyInk.tools
-/// The fill of the action that starts a take.
 let captureSelectionPlatinumNSColor = SkyInk.action
 
-/// AppKit-backed capture selectors cannot use SwiftUI ButtonStyle, but they
-/// should still share the same short hover lift and pressed settle as the
-/// display/device selectors. Subclasses keep ownership of their materials;
-/// this base class adds a transient shade within the existing button bounds.
 class CaptureSelectionNativeButton: NSButton {
     private var interactionTrackingArea: NSTrackingArea?
     private let interactionShadeLayer = CAShapeLayer()
@@ -53,8 +46,6 @@ class CaptureSelectionNativeButton: NSButton {
         keyboardFocusLayer.zPosition = 2
         keyboardFocusLayer.opacity = 0
         layer?.addSublayer(keyboardFocusLayer)
-        // @Published emits before its stored value changes; use the emitted
-        // value so a pointer click clears the cue even if focus stays here.
         keyboardFocusObservation = AppKeyboardFocusVisibility.shared.$isVisible.sink { [weak self] visible in
             self?.updateCaptureKeyboardFocusAppearance(navigationIsVisible: visible)
         }
@@ -101,8 +92,6 @@ class CaptureSelectionNativeButton: NSButton {
         return accepted
     }
 
-    // Native selectors share the existing discrete input observer. Disabled
-    // retirement controls release it before their window fades out.
     private func updateCaptureKeyboardFocusTracking() {
         let shouldTrack = window != nil && isEnabled
         if tracksKeyboardFocus != shouldTrack {
@@ -194,9 +183,6 @@ class CaptureSelectionNativeButton: NSButton {
         updateCaptureInteractionAppearance()
     }
 
-    /// Moving a toolbar can move a tracking area away from a stationary
-    /// pointer without delivering mouseExited. Read geometry after placement,
-    /// and reconcile siblings on native input instead of retaining old events.
     func refreshCapturePointerState() {
         let hovering: Bool
         if isEnabled, !isHiddenOrHasHiddenAncestor, let window,

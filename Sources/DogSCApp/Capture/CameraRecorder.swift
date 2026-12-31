@@ -27,7 +27,6 @@ final class CameraRecorder: NSObject,
     private let role: MovieCaptureRole
     private var sessionEventMonitor: CameraCaptureSessionEventMonitor?
 
-    // sessionQueue-confined state
     private var activity: CaptureActivity = .idle {
         didSet {
             let owns = activity.ownsRecordingOutput
@@ -84,8 +83,6 @@ final class CameraRecorder: NSObject,
                 self?.handleCaptureSessionEventLocked(event)
             }
         }
-        // A file output terminates on a device format change. Consume samples
-        // ourselves so iOS renegotiation cannot end the user-visible take.
         synchronizedVideoOutput.alwaysDiscardsLateVideoFrames = true
         synchronizedVideoOutput.setSampleBufferDelegate(self, queue: sessionQueue)
         deviceAudioOutput.audioSettings = [
@@ -107,8 +104,6 @@ final class CameraRecorder: NSObject,
     var onRuntimeFormatChange: (@MainActor (CameraRuntimeFormat) -> Void)? {
         get { syncOnSessionQueue { runtimeFormatHandler } }
         set {
-            // Keep callback changes ordered with start/stop, without making the
-            // switch wait behind a cold device start or teardown on this queue.
             sessionQueue.async { [self] in runtimeFormatHandler = newValue }
         }
     }
@@ -126,8 +121,6 @@ final class CameraRecorder: NSObject,
         fastStateLock.withLock { $0.recordingStartedAt }
     }
 
-    /// Returns file time on the host clock, anchored to the first video sample
-    /// and excluding completed pauses for camera and wired-device capture.
     func recordedSourceTime(atHostTime targetHostTime: TimeInterval) -> TimeInterval? {
         fastStateLock.withLock { state in
             guard state.ownsRecordingOutput,
@@ -227,16 +220,10 @@ final class CameraRecorder: NSObject,
         }
     }
 
-    /// Phase transitions such as setup -> editor are synchronous at the UI
-    /// boundary. Enqueue the actual AVCaptureSession stop immediately without
-    /// forcing that transition to keep an unstructured Swift Task alive.
     func requestPreviewStop() {
         sessionQueue.async { [self] in stopLivePreviewLocked() }
     }
 
-    /// Editor/termination boundaries release the configured device graph, not
-    /// merely the running clock. Retaining AVCaptureDeviceInput after
-    /// stopRunning() leaves CoreMediaIO device state and buffers resident.
     func requestIdleResourceRelease() {
         sessionQueue.async { [self] in releaseIdleResourcesLocked() }
     }
@@ -359,8 +346,6 @@ final class CameraRecorder: NSObject,
                 }
             }
         } catch { videoFailure = error }
-        // Close the independent audio writer even when the video writer fails.
-        // A cancelled waiter leaves an active finalizer for the next stop call.
         do { try await finishDeviceAudio() }
         catch {
             Self.logger.error("device audio finalization failed: \(String(describing: error as NSError), privacy: .public)")
@@ -397,9 +382,6 @@ final class CameraRecorder: NSObject,
         didOutput incoming: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        // The delegate queue is `sessionQueue`; keeping the body nonisolated
-        // satisfies the Objective-C protocol while every mutation remains on
-        // the recorder's one serial queue.
         dispatchPrecondition(condition: .onQueue(sessionQueue))
         if output === deviceAudioOutput {
             appendDeviceAudioLocked(incoming)
@@ -430,8 +412,6 @@ final class CameraRecorder: NSObject,
             layout: validated.layout,
             hostTime: hostTime
         )
-        // Continue observing through a deliberate pause. The writer applies
-        // the shared pause duration once, after conversion to the host clock.
         let recordingTime = isCompanionCamera && activity.ownsRecordingOutput
             ? companionClock.hostTime(sample: hostTime, received: CMClockGetTime(CMClockGetHostTimeClock()).seconds)
             : hostTime
@@ -441,8 +421,6 @@ final class CameraRecorder: NSObject,
             layout: validated.layout,
             rawTime: recordingTime
         )
-        // Wrap the frame for recording before giving preview consumers access
-        // to the same camera buffer and its format attachments.
         fastStateLock.withLock { $0.previewSampleHandler }?(sampleBuffer)
     }
 
@@ -549,19 +527,11 @@ final class CameraRecorder: NSObject,
             let pts = CMTime(seconds: outputTime, preferredTimescale: 90_000)
             if let previous = sampleWriterLastOutputTime,
                pts.seconds <= previous {
-                // The host-clock PTS is authoritative. Never manufacture time by
-                // spacing duplicate/backward samples at an assumed 25/30 FPS;
-                // that turns a short camera hiccup into permanent slow motion.
                 cameraDiagnostics.recordNonMonotonicTimestampDrop()
                 cameraDiagnostics.logIfDue(hostTime: rawTime)
                 return
             }
 
-            // Apple requires real-time sample callbacks to finish within one
-            // frame budget. Waiting here previously blocked AVCaptureSession for
-            // up to one second, created a stale-frame backlog and desynchronized
-            // the camera. If hardware encoding is briefly busy, keep elapsed
-            // media time and drop only this frame.
             guard input.isReadyForMoreMediaData else {
                 cameraDiagnostics.recordEncoderBackpressureDrop()
                 cameraDiagnostics.logIfDue(hostTime: rawTime)
@@ -614,8 +584,6 @@ final class CameraRecorder: NSObject,
             }
         } catch {
             Self.logger.error("capture sample writer failed role=\(String(describing: self.role), privacy: .public) error=\(String(describing: error as NSError), privacy: .public)")
-            // If conversion failed before append, a healthy writer can still
-            // finalize the current fragment through the normal stop path.
             if recordingStartedAtStorage != nil, sampleWriter?.status == .writing,
                reportCaptureFailureLocked(error) { return }
             finishSampleWriterLocked(error: error)
@@ -631,8 +599,6 @@ final class CameraRecorder: NSObject,
               let firstVideoTime = sampleWriterFirstHostTime,
               sampleBuffer.isValid, CMSampleBufferDataIsReady(sampleBuffer),
               let hostTime = captureSampleHostTime(sampleBuffer, session: session) else { return }
-        // Both tracks use the video's pause-free clock. Late device sound may
-        // begin at any point without changing the video writer's track format.
         let outputTime = hostTime - firstVideoTime - sampleWriterAccumulatedPause
         guard outputTime.isFinite, outputTime >= 0,
               deviceLastAudioTime.map({ outputTime > $0 }) ?? true,
@@ -654,7 +620,6 @@ final class CameraRecorder: NSObject,
             try await RecordingAudioMuxer.muxSystemAudio(
                 result, videoStartedAtHostTime: 0, into: videoURL)
         }
-        // Keep the separate audio file for recovery if final muxing fails.
         try? FileManager.default.removeItem(at: audio.outputURL)
     }
 
@@ -676,8 +641,6 @@ final class CameraRecorder: NSObject,
             deviceDuration: (session.inputs.first as? AVCaptureDeviceInput)?.device.activeVideoMinFrameDuration.seconds ?? .nan
         )
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
-        // Match ScreenCaptureOutput: larger fragment intervals and disabled B-frame
-        // reordering avoid -16341 composition-offset failures on VFR cameras.
         writer.movieFragmentInterval = CMTime(seconds: Double(RecordingSession.movieFragmentIntervalSeconds),
                                               preferredTimescale: 600)
         let codec: AVVideoCodecType = switch captureCodec {
@@ -697,8 +660,6 @@ final class CameraRecorder: NSObject,
                 kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: true,
             ],
         ]
-        // Some encoders only accept the average budget. Keep recording at
-        // the negotiated resolution and cadence if they reject optional tuning.
         if compression[kVTCompressionPropertyKey_Quality as String] != nil,
            !writer.canApply(outputSettings: settings, forMediaType: .video) {
             compression[kVTCompressionPropertyKey_Quality as String] = nil
@@ -758,8 +719,6 @@ final class CameraRecorder: NSObject,
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         ]
         if let nativeSize {
-            // On macOS the session negotiates a UVC mode from the output's
-            // requirements at commit/start, even after setting device.activeFormat.
             settings[kCVPixelBufferWidthKey as String] = Int(nativeSize.width)
             settings[kCVPixelBufferHeightKey as String] = Int(nativeSize.height)
             settings[AVVideoScalingModeKey] = AVVideoScalingModeResizeAspect
@@ -782,10 +741,6 @@ final class CameraRecorder: NSObject,
             for: device, role: role, resolution: role == .camera ? captureResolution : nil
         )
         let hasCurrentOutput = session.outputs.contains { $0 === synchronizedVideoOutput }
-        // Fast path: when live camera preview is already running on the exact
-        // same device, resolution, and active hardware format, keep the session
-        // running seamlessly into recording instead of stopping/restarting the
-        // camera (which previously caused a 300-800ms black pause on Record).
         if role == .camera,
            isConfigured,
            session.isRunning,
@@ -797,8 +752,6 @@ final class CameraRecorder: NSObject,
            device.activeFormat === format {
             return
         }
-        // Both webcams and wired devices can renegotiate their format between
-        // preview and recording, so reapply it at every configuration boundary.
         if session.isRunning { session.stopRunning() }
         let input = try AVCaptureDeviceInput(device: device)
         isConfigured = false
@@ -834,9 +787,6 @@ final class CameraRecorder: NSObject,
         let externalCamera = role == .camera && device.deviceType == .external
         configureVideoOutput(nativeSize: externalCamera ? dimensions : nil)
         if role == .camera {
-            // Query locked-duration support only after the output graph exists;
-            // support may depend on the complete session configuration. nil is
-            // the native/automatic mode and explicitly removes an earlier lock.
             try CameraCaptureDeviceConfigurator.restoreAutomaticCadence(
                 to: input,
                 device: device
@@ -854,7 +804,6 @@ final class CameraRecorder: NSObject,
                 let size = CMVideoFormatDescriptionGetDimensions(native.formatDescription)
                 guard (size.width > size.height) == (width > height),
                       let formatIndex = device.formats.firstIndex(of: native) else { return false }
-                // Return the sample to AVFoundation before renegotiating its input.
                 sessionQueue.async { [weak self] in
                     self?.switchCameraFormatLocked(inputID: inputID, formatIndex: formatIndex, size: size)
                 }
@@ -913,9 +862,6 @@ final class CameraRecorder: NSObject,
                 reason: "摄像头被其他应用或系统中断"
             )
         case .interruptionEnded:
-            // The capture session may restart automatically. The first sample
-            // after that boundary must establish a fresh format/layout instead
-            // of inheriting metadata cached before another client took over.
             runtimeFormatMonitor.reset(keepingCapacity: true)
             sampleIntegrityGate.reset()
             Self.logger.notice("camera session interruption ended; sample contract reset")
@@ -1041,8 +987,6 @@ final class CameraRecorder: NSObject,
                       self.sampleWriterIsFinishing,
                       let finishedWriter = self.sampleWriter,
                       ObjectIdentifier(finishedWriter) == writerID else { return }
-                // A timed-out writer can finish after a new preview/recording
-                // starts. Only this exact stop request may release its graph.
                 let error: (any Error)? = finishedWriter.status == .completed
                     ? nil
                     : finishedWriter.error ?? CameraRecorderError.recordingFailed(
@@ -1174,6 +1118,3 @@ final class CameraRecorder: NSObject,
     }
 }
 
-/// See CameraRecorder: the unchecked conformance only bridges Objective-C delegate
-/// callbacks. Session, outputs, continuations, monitoring level and lifecycle state
-/// all live on one serial queue.

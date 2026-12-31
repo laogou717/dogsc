@@ -3,8 +3,6 @@ import Observation
 import RecorderCore
 import SwiftUI
 
-/// The projection is in unscaled document points. A long incoming clip can
-/// continue off screen, but it must never shrink to the width of its label.
 struct TimelineInsertionGap: Equatable {
     let time: Double
     let length: Double
@@ -24,16 +22,12 @@ struct TimelineInsertionGap: Equatable {
         self.splitsEffects = splitsEffects
         self.seam = anchor / duration * width
         self.advance = advance
-        // At the last cut there is no trailing canvas. Reveal the leading
-        // edge of the incoming media without moving the scroll position.
         self.reserve = anchor == duration ? min(advance, EditorTimelineGeometry.endAppendReserveWidth(for: width), width) : 0
     }
 
     var leading: CGFloat { seam - reserve }
     var trailing: CGFloat { leading + advance }
 
-    /// Edits beginning at the cut follow the right piece. A hold covering
-    /// the cut extends across ordinary media, but a recording splits it.
     func projection(start: Double, end: Double, split: Bool = false) -> (delta: CGFloat, extra: CGFloat, cut: CGFloat?) {
         if start >= time - 0.000_001 { return (advance - reserve, 0, nil) }
         guard end > time + 0.000_001 else { return (-reserve, 0, nil) }
@@ -45,8 +39,6 @@ struct TimelineInsertionGap: Equatable {
     }
 }
 
-/// Only in-process drags have trustworthy metadata before release. The
-/// editor owns the live position so a move never edits or seeks the project.
 @MainActor
 @Observable
 final class EditorRecordingDropPreview {
@@ -59,8 +51,6 @@ final class EditorRecordingDropPreview {
         var isMovement = false
         var thumbnail: NSImage?
         var waveform: [Double] = []
-        /// The bin supplies a coarse envelope for the entire file. The
-        /// incoming block shows only the marked, currently visible interval.
         static func envelope(_ samples: [Double], duration: Double?,
                              marks: ClosedRange<Double>?) -> [Double] {
             guard !samples.isEmpty, let marks else { return samples }

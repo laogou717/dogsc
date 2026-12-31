@@ -49,8 +49,6 @@ private enum EditorInspectorScrollContext: Hashable {
     case settings(EditorSettingsPage)
 }
 
-/// Owns inspector navigation, controls, and interactive undo grouping. The
-/// parent editor coordinates crop completion and provides system-facing work.
 struct EditorInspectorView: View, Equatable {
     let editorStore: EditorStore
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
@@ -65,7 +63,6 @@ struct EditorInspectorView: View, Equatable {
     let isCropping: Bool
     @Binding var cropDraft: NormalizedCrop
     let onMovement: (ZoomPaceMode) -> Void
-    /// Parameter panel width. Tool navigation is owned by the workspace.
     let contentWidth: CGFloat
     let contentHeight: CGFloat
     let canCollapse: Bool
@@ -98,15 +95,11 @@ struct EditorInspectorView: View, Equatable {
     }
 
     @Binding private var showsClipCanvas: Bool
-    /// Restoring a settings page and opening it interactively must resolve
-    /// the same controls, including on a fresh inspector instance.
     var selectedFrameInspectorTab: FrameInspectorTab {
         settingsPage?.frameTab ?? (editorStore.selection == .screen ? .layout : .background)
     }
-    /// The requested tool. Layout and programme audio expand in the current pane.
     @Binding var settingsPage: EditorSettingsPage?
     @State private var scrollPositions = AppScrollPositionMemory<EditorInspectorScrollContext>()
-    /// The page "forward" returns to after going back to 全片设置.
     @State private var forwardPage: EditorSettingsPage?
     @State private var forwardClip: (id: UUID, page: EditorSettingsPage)?
     @State private var rowLocations = InspectorRowLocations()
@@ -174,8 +167,6 @@ struct EditorInspectorView: View, Equatable {
 
     private var inspectorTimelineMap: TimelineMap? {
         let sequence = editorStore.project.timeline.sourceSequence
-        // The visible clips and the inspector must agree even while audio
-        // preparation lags behind a reorder or a scene edit.
         return timelineIndex.timelineMap(sourceSequence: sequence, sourceDurations: mediaSession.sourceDurations)
             ?? mediaSession.mediaPlan?.timelineMap
     }
@@ -208,9 +199,6 @@ struct EditorInspectorView: View, Equatable {
     var timelineDuration: TimeInterval { mediaSession.outputDuration }
     var sourceHasAudio: Bool { sourceInventory.hasAudio }
     var microphoneHasAudio: Bool { microphoneInventory.hasAudio }
-    /// Whole-video pages describe the programme, not the clip under the
-    /// playhead: an inserted clip has no recording source, but the project
-    /// still owns every camera, microphone and pointer track it recorded.
     var projectHasSystemAudio: Bool { mediaSession.hasSystemAudio }
     var projectHasMicrophoneAudio: Bool { mediaSession.hasMicrophoneAudio }
     var projectHasCameraVideo: Bool { mediaSession.hasCameraVideo }
@@ -218,9 +206,6 @@ struct EditorInspectorView: View, Equatable {
         editorStore.project.sources.contains { $0.media.pointerEvents != nil }
     }
 
-    /// A clip's own page is the clip, not whichever tool was last used: the
-    /// rail tool only owns the panel once a settings page has been pushed
-    /// under that clip (声音 then still scopes itself to the clip).
     private var primarySelectionKeepsInspectorTask: Bool {
         guard case .primarySegment = editorStore.selection, settingsPage != nil else { return false }
         return selectedInspector != .frame
@@ -242,8 +227,6 @@ struct EditorInspectorView: View, Equatable {
         }
     }
 
-    /// Appearance edits land on one occurrence. The header must say so
-    /// instead of claiming the whole programme.
     var sceneScopeLabel: String? {
         guard let id = sceneEditingCandidateID else { return nil }
         if case let .edited(segments) = editorStore.previewProject.timeline.sourceSequence,
@@ -253,9 +236,6 @@ struct EditorInspectorView: View, Equatable {
         return nil
     }
 
-    /// The clip whose framing no longer follows its recording, for the pages
-    /// a crop is visible on. Separate from the appearance scope: a clip can be
-    /// framed on its own without carrying an appearance override.
     var segmentCropScopeID: UUID? {
         guard !isCropping, !isGroupSelection else { return nil }
         let candidate: UUID?
@@ -271,8 +251,6 @@ struct EditorInspectorView: View, Equatable {
         return candidate
     }
 
-    /// Which clip the appearance controls are routed to while the page
-    /// itself still presents as whole-video.
     var sceneScopeContextSegmentID: UUID? {
         guard !isCropping, !isGroupSelection, let id = sceneEditingCandidateID else { return nil }
         switch stackLevel {
@@ -288,7 +266,6 @@ struct EditorInspectorView: View, Equatable {
         }
     }
 
-    /// The hint for edits routed through the playhead is local to this panel.
     var sceneEditingMarkerTarget: UUID? {
         guard let id = sceneScopeContextSegmentID else { return nil }
         if case let .primarySegment(selected) = editorStore.selection, selected == id { return nil }
@@ -323,13 +300,10 @@ struct EditorInspectorView: View, Equatable {
         .onChange(of: editorStore.selection) { _, _ in
             rowLocations.tapped = nil
             if case .keyboard = editorStore.selection { expandedPanels.insert(.keyboard) }
-            // Stay on Effects when comparing neighbouring shots. Return to
-            // framing after leaving the motion tool or picking an overlay.
             if !shotPages.contains(shotPage) { shotPage = .framing }
         }
     }
 
-    /// The 画面 page's own controls show (as opposed to an object page).
     private var showsFrameInspectorNavigation: Bool {
         guard selectedInspector == .frame, !isCropping else { return false }
         switch editorStore.selection {
@@ -342,23 +316,17 @@ struct EditorInspectorView: View, Equatable {
         }
     }
 
-    /// A short material browser keeps its fixed blur control while making
-    /// room for the thumbnails. Other inspector tasks keep their spacing.
     var usesCompactBackgroundLayout: Bool {
         showsFrameInspectorNavigation && selectedFrameInspectorTab == .background
             && contentHeight < 340
     }
 
-    /// Keep the selected clip's context visible without pushing its audio
-    /// controls out of a short inspector. Other audio scopes keep their layout.
     var usesCompactSelectedAudioLayout: Bool {
         guard selectedInspector == .audio, !isCropping, contentHeight < 340,
               case .primarySegment = editorStore.selection else { return false }
         return true
     }
 
-    // Track selection can request the same mixer as the footer. Only a
-    // clip needs its own sound editor and edit commands.
     private var inlineSoundRequest: Bool {
         guard settingsPage == .sound, case .audio = editorStore.selection else { return false }
         return projectHasSystemAudio || projectHasMicrophoneAudio
@@ -368,16 +336,12 @@ struct EditorInspectorView: View, Equatable {
         inlineSoundRequest || settingsPage == .layout ? nil : settingsPage
     }
 
-    /// Which level of the stack is showing. Objects selected on the canvas or
-    /// timeline always win; otherwise a pushed settings page, else the overview.
     var stackLevel: EditorInspectorStackLevel {
         if isCropping { return .object }
         if isGroupSelection { return .object }
         switch editorStore.selection {
         case .canvas, .screen, .keyboard, nil, .cursor, .camera, .audio, .zoomTrack, .screenMotionTrack:
             return requestedDetail == nil ? .overview : .settings
-        // Switching between clip and canvas keeps the selected occurrence.
-        // A pushed detail returns to the same pane and scroll position.
         case .primarySegment:
             return requestedDetail == nil ? .object : .settings
         default:
@@ -417,9 +381,6 @@ struct EditorInspectorView: View, Equatable {
 
     private var presentsClipCanvas: Bool { offersClipPanes && showsClipCanvas }
 
-    /// Previewing the destination of a gesture must not write to the editor.
-    /// The interactive surface keeps the real bindings, including undo and
-    /// scope. Only an inactive surface needs a projected navigation state.
     private func navigationSurface(_ page: EditorSettingsPage?) -> some View {
         var layer = self
         if page != requestedDetail, stackLevel != .object || returnsToSegment {
@@ -478,8 +439,6 @@ struct EditorInspectorView: View, Equatable {
         }
     }
 
-    /// Keep the overview light. The background browser lives on its own
-    /// page so opening the inspector doesn't load the wallpaper collection.
     private var canvasOverview: some View {
         let id = sceneScopeContextSegmentID
         let project = editorStore.previewProject
@@ -550,8 +509,6 @@ struct EditorInspectorView: View, Equatable {
         InspectorDetailRow(page: page, value: value, locations: rowLocations, open: openSettingsPage)
     }
 
-    /// The same scope stays on the same baseline while opening a setting.
-    /// Sound on a selected clip has its own routing, separate from appearance.
     private var headerScope: String? {
         guard stackLevel == .settings else { return nil }
         if settingsPage == .motion || settingsPage == .screenEffects { return nil }
@@ -646,8 +603,6 @@ struct EditorInspectorView: View, Equatable {
         .accessibilityLabel(appLocalized(stackTitle))
     }
 
-    /// The same back target is available in every tool. A page opened
-    /// from one clip returns to that clip before leaving its scope.
     private var inspectorBack: (help: String, identifier: String, action: () -> Void)? {
         guard stackLevel != .overview, !isCropping else { return nil }
         if returnsToSegment && requestedDetail != nil {
@@ -659,8 +614,6 @@ struct EditorInspectorView: View, Equatable {
         return (appLocalized("返回设置（⌘[）"), "editor.settings.back", goToOverview)
     }
 
-    /// The middle crumb: the clip an element belongs to, or the settings
-    /// page a clip belongs to (运镜 for zooms and 3D moves).
     private var breadcrumbParent: (title: String, action: () -> Void)? {
         if MotionElementEditor.shared.target != nil, !MotionElementEditor.shared.selected.isEmpty {
             let clip = editorStore.selection
@@ -719,8 +672,6 @@ struct EditorInspectorView: View, Equatable {
     private var stackSubtitle: String? {
         if isGroupSelection { return "值不同的显示 —" }
         guard stackLevel == .object, !isCropping else { return nil }
-        // A filename disambiguates similar layers. Labels such as “selected
-        // subtitle” only repeat the title and displace the actual controls.
         switch editorStore.selection {
         case .videoClip: return inspectorHeader.scope
         case let .primarySegment(id): return editorStore.project.timeline.recordingSegment(id: id)?.media?.name
@@ -734,7 +685,6 @@ struct EditorInspectorView: View, Equatable {
     }
 
     func goToOverview() {
-        // Remember where we were so "forward" can come back to it.
         if stackLevel != .overview {
             let destination = requestedDetail ?? EditorSettingsPage.page(for: selectedInspector, frame: selectedFrameInspectorTab)
             forwardPage = destination == .layout ? nil : destination
@@ -743,7 +693,6 @@ struct EditorInspectorView: View, Equatable {
         if editorStore.selection != .canvas { editorStore.selection = .canvas }
     }
 
-    /// Leaves a clip's settings page without leaving the clip.
     func closeSettingsPage() {
         if case let .primarySegment(id) = editorStore.selection, let settingsPage {
             forwardClip = (id, settingsPage)
@@ -751,7 +700,6 @@ struct EditorInspectorView: View, Equatable {
         settingsPage = nil
     }
 
-    /// Back: a clip's page returns to that clip, everything else to 全片设置.
     func goBack() {
         guard stackLevel != .overview, !isCropping else { return }
         if case .screenEffect = editorStore.selection {
@@ -954,8 +902,6 @@ struct EditorInspectorView: View, Equatable {
         }
     }
 
-    /// The canvas keeps the adjustments used across tasks. Each pushed
-    /// page contains only the tools unique to that task.
     @ViewBuilder
     var frameInspector: some View {
         VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
@@ -1093,8 +1039,6 @@ struct EditorInspectorView: View, Equatable {
 
     var openingSequenceSection: some View {
         let sequence = editorStore.previewProject.openingSequence
-        // Same rule the renderer uses: the roster belongs to the recording the
-        // programme opens on, not to any camera anywhere in the project.
         let hasOpeningCamera = editorStore.previewProject.openingDeclaresCamera
             && !editorStore.sceneEditingPreviewProject.camera.isHidden
         let hasOpeningSticker = editorStore.previewProject.timeline.stickerClips.contains {
@@ -1351,8 +1295,6 @@ struct EditorInspectorView: View, Equatable {
         .padding(.bottom, 4)
     }
 
-    /// Padding, corner, stroke and shadow are one family of "how the screen
-    /// sits on the canvas": four knobs on one row.
     var screenAppearanceTarget: ScreenAppearanceTarget {
         if let id = sceneEditingCandidateID { return .segment(id) }
         if case let .primarySegment(id) = editorStore.selection,
@@ -1524,8 +1466,6 @@ struct EditorInspectorView: View, Equatable {
         EditorCropInspector(cropDraft: $cropDraft, store: editorStore)
     }
 
-    // MARK: - Primary segment panel
-
     struct PrimarySegmentPanelContext {
         let segment: ResolvedRecordingSegment
         let index: Int
@@ -1548,8 +1488,6 @@ struct EditorInspectorView: View, Equatable {
         return segments.first { $0.id == id }?.media?.usesFrameStyle ?? false
     }
 
-    /// Scope text only needs an interval. Avoid computing every cut and gap
-    /// in the project just to label the two endpoints.
     func sceneScopeSegment(_ id: UUID) -> ResolvedRecordingSegment? {
         guard let map = inspectorTimelineMap,
               let index = timelineIndex.primaryIndex(for: map.segments).positions[id] else { return nil }
@@ -1581,12 +1519,8 @@ struct EditorInspectorView: View, Equatable {
         )
     }
 
-    /// Source, sound and edits live on the clip pane. Frame settings share
-    /// the same canvas as the overview and retain this clip as their target.
     @ViewBuilder
     func primarySegmentInspector(id: UUID) -> some View {
-        // The source, crop, embedded sound and edit sections can extend
-        // several screens below the fold. Materialize them as they approach.
         LazyVStack(alignment: .leading, spacing: 14) {
             if let context = primarySegmentContext(id: id) {
                 primarySegmentSection(context)
@@ -1629,9 +1563,6 @@ struct EditorInspectorView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 声音 页在底部嵌了一份片段面板。片段页现在自己就有来源、外观和裁切，
-    /// 整份嵌进去就是重复；在那一层只留时间与操作，面包屑的「片段」负责
-    /// 回到完整的片段页。
     private var showsPrimarySegmentDetails: Bool {
         !(stackLevel == .settings && settingsPage == .sound)
     }
@@ -1713,8 +1644,6 @@ struct EditorInspectorView: View, Equatable {
         }
     }
 
-    /// 「裁切这份录制」在逐片段裁切已经存在的前提下会误导：裁切会话打开时
-    /// 才选范围，这里只说明范围怎么选。
     @ViewBuilder
     private func primarySegmentCropSection(_ context: PrimarySegmentPanelContext) -> some View {
         let occurrences = editorStore.project.segmentCount(forSourceID: context.segment.sourceID)
@@ -1732,8 +1661,6 @@ struct EditorInspectorView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 「片段」区：这是第几段、来自哪份录制、在整片的哪个位置，倍速写在右上。
-    /// 区间、时长、录到了什么这些读数谁都不是每次都要看，收进折叠的「详情」。
     @ViewBuilder
     private func primarySegmentSection(_ context: PrimarySegmentPanelContext) -> some View {
         EditorInspectorSection("片段信息", icon: .film, detail: playbackRateText(context.segment.playbackRate)) {
@@ -1794,9 +1721,6 @@ struct EditorInspectorView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 分割、合并、还原剪切在时间线上都有手势、快捷键和右键菜单，面板里
-    /// 再铺一遍长列表只是噪音；它们收进「更多剪辑操作」，还原剪切的
-    /// "已剪多少"仍能看到。删除不在这里：破坏性操作在页面最底下。
     @ViewBuilder
     private func primarySegmentEditingSection(id: UUID, context: PrimarySegmentPanelContext) -> some View {
         EditorInspectorSection("剪辑", icon: .scissors) {
@@ -1890,9 +1814,6 @@ struct EditorInspectorView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 删除是这一页唯一不可挽回的操作，所以它不混在别的分区里：它在页面最
-    /// 底下，和上面的内容之间只有「剪辑」那一区收尾的分隔线——页面上每一区
-    /// 之间都是这条线，删除也就读作"这一段结束之后的事"。
     @ViewBuilder
     private func primarySegmentDestructiveFooter(context: PrimarySegmentPanelContext) -> some View {
         segmentActionRow(
@@ -1905,7 +1826,6 @@ struct EditorInspectorView: View, Equatable {
         .padding(.top, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-
 
     func primarySegmentInfoRow(
         _ title: String,
@@ -1936,7 +1856,6 @@ struct EditorInspectorView: View, Equatable {
         return EditorSliderValueFormat.compact(rate, unit: "×")
     }
 
-    /// One row inside the grouped 片段操作 list: icon tile + title + hover lift.
     @ViewBuilder
     func segmentActionRow(
         _ title: String,
@@ -2004,7 +1923,6 @@ struct EditorInspectorView: View, Equatable {
             onError(error.localizedDescription)
             return
         }
-        // 与时间线 S 键同一习惯：分割后选中右侧新片段。
         editorStore.selection = .primarySegment(rightID)
     }
 
@@ -2270,9 +2188,6 @@ struct EditorInspectorView: View, Equatable {
                         )
                     }
                     if animation.target == .recording && shotPage == .framing {
-                        // Keep the shared map above the optional controls. A first drag
-                        // previews manual focus immediately, but even a scrolled inspector
-                        // must keep its full content height until the gesture commits.
                         let origin = editorStore.project.zoomAnimations.first { $0.id == animation.id }?.origin
                             ?? animation.origin
                         if origin == .automatic {
@@ -2465,8 +2380,6 @@ struct EditorInspectorView: View, Equatable {
     }
 }
 
-/// Row body for the grouped 片段操作 list: clear normally, a soft rounded
-/// lift on hover or press so the whole panel reads as one list.
 private struct SegmentActionRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> Body {
         Body(configuration: configuration)
@@ -2496,8 +2409,6 @@ private struct SegmentActionRowStyle: ButtonStyle {
     }
 }
 
-/// Scopes `SystemWallpaperCatalog` observation to the frame preview header so
-/// wallpaper catalog updates never re-evaluate the entire inspector panel.
 private struct EditorWallpaperAwareFramePreview: View {
     let canvas: CanvasStyle
     let wallpaperSource: BackgroundSource

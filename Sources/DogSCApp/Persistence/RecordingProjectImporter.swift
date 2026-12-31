@@ -7,8 +7,6 @@ struct RecordingImportPreview: Identifiable, Sendable {
     let id = UUID()
     let packageURL: URL
     let project: RecorderProject
-    /// Other recordings in the source bin are optional. Don't open their
-    /// tracks or require them to be online to import this recording.
     let otherRecordings: [RecordingSource]
     let sourceDurations: [UUID: TimeInterval]
     let sourceSizes: [UUID: CGSize]
@@ -55,16 +53,11 @@ struct PreparedRecordingImportBatch: Sendable {
     }
 }
 
-/// What copying a recording into the project will actually cost. On one APFS
-/// volume a copy clones blocks and costs almost nothing, so only a
-/// cross-volume import is worth warning about.
 struct RecordingImportCopyCost: Equatable, Sendable {
     var crossesVolumes = false
     var bytes: Int64 = 0
 }
 
-/// Match the actual recording tracks. Local source UUIDs and copy paths change
-/// at import, and primaryID is the same in every project.
 private struct RecordingImportSelection {
     let ids: [UUID: UUID]
     let newSources: [UUID]
@@ -108,7 +101,6 @@ private struct RecordingImportSelection {
         let keys: Set<URLResourceKey> = [.fileSizeKey, .volumeURLKey, .fileContentIdentifierKey]
         guard let a = try? lhs.resourceValues(forKeys: keys), let b = try? rhs.resourceValues(forKeys: keys),
               a.fileSize == b.fileSize else { return false }
-        // APFS clones share a content identifier on their volume until changed.
         if let volume = a.volume, volume == b.volume, let content = a.fileContentIdentifier,
            content != 0, content == b.fileContentIdentifier { return true }
         return FileManager.default.contentsEqual(atPath: lhs.path, andPath: rhs.path)
@@ -122,8 +114,6 @@ enum RecordingProjectImporter {
         let existingID: UUID?
     }
 
-    /// Never open the source project in the editor or decode pointer streams
-    /// just to populate the shelf. Match the same tracks as the actual import.
     static func recentRecording(at url: URL, in current: RecorderProject, destination: URL) async throws -> RecentRecording {
         let loaded = try ProjectStore.loadProject(at: url, readOnly: true)
         var project = loaded.project
@@ -141,9 +131,6 @@ enum RecordingProjectImporter {
             existingID: selection.alreadyImported ? selection.ids[RecordingSource.primaryID] : nil)
     }
 
-
-    /// Prepare the complete batch before committing a single undoable edit.
-    /// A failed or cancelled member removes every new directory in the batch.
     static func prepareBatch(_ previews: [RecordingImportPreview], into current: RecorderProject,
                              packageURL: URL, sourceDurations: [UUID: TimeInterval],
                              options: RecordingProjectImportOptions) async throws -> PreparedRecordingImportBatch {
@@ -173,11 +160,8 @@ enum RecordingProjectImporter {
         }
     }
 
-    /// Show the additional storage required for copies on another volume.
     static func copyCost(of previews: [RecordingImportPreview], into destination: URL?,
                          includingOthers: Bool = false) -> RecordingImportCopyCost {
-        // The device a path sits on is exactly what decides whether
-        // clonefile can share blocks instead of writing them again.
         func volume(_ url: URL) -> dev_t? {
             var url = url.standardizedFileURL
             var info = stat()
@@ -212,8 +196,6 @@ enum RecordingProjectImporter {
         case new(RecordingImportPreview)
     }
 
-    /// Read-only: neither source migrations, locks nor recent-project history
-    /// are written. Future schema rejection follows the normal opening path.
     static func inspect(_ url: URL, includingOthers: Bool = false) async throws -> RecordingImportPreview {
         let candidate = try await inspect(url, existingIn: nil, destination: nil, includingOthers: includingOthers)
         guard case let .new(preview) = candidate else { throw RecordingImportError.missingRecording }
@@ -282,8 +264,6 @@ enum RecordingProjectImporter {
             }
             crops[source.id] = tracks.cameraContentCrop
         }
-        // The card represents the uncut recording, not the source project's
-        // edited programme (which may reference entirely different media).
         guard let duration = durations[RecordingSource.primaryID], duration.isFinite, duration > 0 else {
             throw RecordingImportError.missingRecording
         }
@@ -299,8 +279,6 @@ enum RecordingProjectImporter {
         }
     }
 
-    /// Stage only declared recording tracks. The source project's media bin,
-    /// HTML dependencies and edit history stay in their own package.
     static func prepare(_ preview: RecordingImportPreview, into current: RecorderProject,
                         packageURL: URL, sourceDurations: [UUID: TimeInterval],
                         options: RecordingProjectImportOptions) async throws -> PreparedRecordingImport {
@@ -361,9 +339,6 @@ enum RecordingProjectImporter {
     }
 }
 
-/// Clones each file on APFS, falling back to a real copy across volumes.
-/// A private staging directory is published only after every required file
-/// and the resulting project validate; undo keeps files available for redo.
 private final class RecordingImportFiles {
     let source: URL
     let destination: URL
@@ -390,8 +365,6 @@ private final class RecordingImportFiles {
               (try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])).isRegularFile == true else {
             throw RecordingImportError.missingFile(url.lastPathComponent)
         }
-        // Never reproduce previous Sources/.../Project chains or absolute
-        // user paths. Equal basenames from distinct recordings stay separate.
         let prefix = url.deletingLastPathComponent().path == source.path ? "Project" : "Project/tracks/\(copied.count)"
         let relative = prefix + "/" + url.lastPathComponent
         let target = staging.appendingPathComponent(relative)
@@ -424,8 +397,6 @@ extension EditorStore {
             sourceDurations: sourceDurations, options: options)
     }
 
-    /// One undoable step that leaves the imported recordings in the bin and
-    /// reveals the first of them; placing them is the user's own next move.
     @discardableResult
     func importRecordingProjects(_ previews: [RecordingImportPreview], into packageURL: URL,
                                  sourceDurations: [UUID: TimeInterval],

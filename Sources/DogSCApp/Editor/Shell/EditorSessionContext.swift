@@ -4,9 +4,6 @@ import Foundation
 import Observation
 import RecorderCore
 
-/// Versioned, immutable media inputs captured when one editor generation is
-/// opened. Replacing a project creates a new context instead of mutating these
-/// values underneath an existing player or export request.
 struct EditorSessionMediaInputs: Equatable, Sendable {
     let source: EditorMediaInput?
     let camera: EditorMediaInput?
@@ -35,9 +32,6 @@ struct EditorSessionMediaInputs: Equatable, Sendable {
     }
 }
 
-/// The package name is the trustworthy identity for untouched/default-title
-/// projects. It is presentation-only: opening `Sample Project.dogscproject` must not
-/// silently rewrite project.json merely to replace `未命名录制`.
 struct EditorProjectIdentity: Equatable, Sendable {
     static let defaultProjectTitle = "未命名录制"
 
@@ -66,8 +60,6 @@ struct EditorProjectIdentity: Equatable, Sendable {
     }
 }
 
-/// Resolves project resources against the package that belonged to this
-/// editor generation. It never consults AppModel's later current session.
 struct EditorWallpaperResolver: Sendable {
     let projectSession: RecordingSession?
 
@@ -102,8 +94,6 @@ struct EditorWallpaperResolver: Sendable {
     }
 }
 
-/// Narrow observable bridge for state and commands owned by the application
-/// shell. Editor views observe this adapter, never the recording AppModel.
 @MainActor @Observable
 final class EditorHostActions {
     private(set) var persistenceStatus: ProjectPersistenceStatus
@@ -111,9 +101,7 @@ final class EditorHostActions {
     private(set) var errorRevision: UInt64 = 0
 
     private let openProjectAction: () -> Void
-    /// EDT-054: copies a bin image into the project for use as a sticker.
     var importOverlayImageFileAction: (URL) -> String? = { _ in nil }
-    /// EDT-054: the open project's package, for project-relative assets.
     var projectPackageURL: () -> URL? = { nil }
     private let deleteProjectAction: () -> Void
     private let chooseWallpaperAction: () async -> BackgroundSource?
@@ -165,8 +153,6 @@ final class EditorHostActions {
         errorMessageUpdates
             .sink { [weak self] message in
                 guard let self else { return }
-                // A repeated failure is a new notice and gets its full reading
-                // time; an older card's timer must not clear the new one.
                 if self.errorMessage != message { self.errorMessage = message }
                 self.errorRevision &+= 1
             }
@@ -193,7 +179,6 @@ final class EditorHostActions {
         importOverlayImageFileAction(url)
     }
 
-
     func pasteOverlayImage() -> String? {
         pasteOverlayImageAction()
     }
@@ -219,9 +204,6 @@ final class EditorHostActions {
     }
 }
 
-/// One atomic editor generation. The document is intentionally the sole
-/// mutable project owner; every other field is a dependency or immutable
-/// identity captured at the AppModel -> editor composition boundary.
 @MainActor
 struct EditorSessionContext {
     typealias WallpaperURLResolver = (BackgroundSource) -> URL?
@@ -239,6 +221,11 @@ struct EditorSessionContext {
     private let mediaPreparation: EditorMediaSession.Preparation
     private let wallpaperURLResolver: WallpaperURLResolver
     private let projectAssetURLResolver: ProjectAssetURLResolver
+    private let canPreRenderTimelineResolver: () -> Bool
+
+    var canPreRenderTimeline: Bool {
+        canPreRenderTimelineResolver()
+    }
 
     init(
         id: EditorSessionID,
@@ -250,7 +237,8 @@ struct EditorSessionContext {
         projectAssetTransfer: EditorProjectAssetTransfer,
         mediaPreparation: @escaping EditorMediaSession.Preparation,
         wallpaperURLResolver: @escaping WallpaperURLResolver,
-        projectAssetURLResolver: @escaping ProjectAssetURLResolver
+        projectAssetURLResolver: @escaping ProjectAssetURLResolver,
+        canPreRenderTimeline: (() -> Bool)? = nil
     ) {
         self.id = id
         self.document = document
@@ -262,6 +250,9 @@ struct EditorSessionContext {
         self.mediaPreparation = mediaPreparation
         self.wallpaperURLResolver = wallpaperURLResolver
         self.projectAssetURLResolver = projectAssetURLResolver
+        self.canPreRenderTimelineResolver = canPreRenderTimeline ?? { [weak exporter] in
+            !(exporter?.preparation.exporting ?? false)
+        }
     }
 
     private struct AdditionalSourceCacheKey: Hashable {
@@ -280,8 +271,6 @@ struct EditorSessionContext {
 
     private let additionalSourceInputCache = AdditionalSourceInputCache()
 
-    /// Dynamic timeline/media-manifest state comes from the shared document;
-    /// file identities and pointer records remain pinned to this generation.
     func mediaRequest(for project: RecorderProject) -> EditorMediaRequest {
         var request = EditorMediaRequest(
             editorSessionID: id,
@@ -353,9 +342,7 @@ struct EditorSessionContext {
     }
 }
 
-/// Replaces the whole immutable context only when AppModel publishes an
-/// editor-generation or atomic media-location revision. It deliberately does
-/// not subscribe to AppModel.objectWillChange.
+#if !DOGSC_HEADLESS_ONLY
 @MainActor
 final class EditorSessionContextProvider: ObservableObject {
     @Published private(set) var context: EditorSessionContext
@@ -370,15 +357,12 @@ final class EditorSessionContextProvider: ObservableObject {
             .removeDuplicates { $0 == $1 }
             .sink { [weak self, weak model] sessionID, _ in
                 guard let self, let model else { return }
-                // @Published delivers the next ID before the model getter changes.
                 context = EditorSessionContext(model: model, sessionID: sessionID)
             }
     }
 }
 
 extension EditorSessionContext {
-    /// The only AppModel-aware composition point. No editor view retains or
-    /// observes AppModel after this immutable snapshot has been constructed.
     init(model: AppModel, sessionID: UUID? = nil) {
         let id = EditorSessionID(rawValue: sessionID ?? model.editorSessionID)
         let initialPersistenceStatus = model.persistenceStatus
@@ -475,17 +459,18 @@ extension EditorSessionContext {
                 try await TimelinePreviewCompositionLoader.prepare(request: request)
             },
             wallpaperURLResolver: wallpaperResolver.resolve,
-            projectAssetURLResolver: wallpaperResolver.resolve(relativePath:)
+            projectAssetURLResolver: wallpaperResolver.resolve(relativePath:),
+            canPreRenderTimeline: { [weak exporter = model.exporter] in
+                !(exporter?.preparation.exporting ?? false) && !WindowCoordinator.captureNeedsPriority
+            }
         )
         if let package = projectIdentity.packageURL {
             playhead = model.playheadHistory.entry(for: package, createdAt: document.project.createdAt)
         }
     }
 }
+#endif
 
-
-/// Keep the local resume position across launches without saving UI state
-/// into a portable project. A replacement file at the same path starts fresh.
 @MainActor
 final class EditorPlayheadHistory {
     @MainActor
@@ -501,7 +486,6 @@ final class EditorPlayheadHistory {
         }
 
         func remember(_ position: TimeInterval, duration: TimeInterval) {
-            // A quick close while loading must not overwrite a valid position.
             guard position.isFinite, duration.isFinite, duration > 0 else { return }
             time = EditorPlaybackClockPolicy.clampedTime(position, duration: duration)
             if ProjectLibraryIndex.shared.contains(package) {

@@ -1,8 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// One animation sampling contract for the native display loop and its CPU
-/// plan cache. The paused/export evaluators are deliberately not quantized.
 enum PreviewAnimationCadence {
     static let framesPerSecond = 60
 
@@ -51,8 +49,6 @@ enum PreviewAnimationPreparation {
             Interval(start: $0.timing.startTime, end: $0.timing.endTime,
                      entryDuration: $0.enterDuration)
         }
-        // The first translucent frame needs the full stacked graph even
-        // when a page becomes opaque a few frames later.
         for clip in evaluation.project.timeline.animationClips where clip.opacity > 0 {
             result.append(Interval(start: clip.timing.startTime, end: clip.timing.endTime,
                                    entryDuration: 2.0 / Double(PreviewAnimationCadence.framesPerSecond)))
@@ -60,9 +56,6 @@ enum PreviewAnimationPreparation {
         return result
     }
 
-    /// Sample the nearest real combined graphs, including opening phases in
-    /// which staggered camera/stickers are visible. Evaluating the complete
-    /// project at each timestamp naturally includes overlapping effects.
     static func prewarmTimes(
         around time: TimeInterval,
         using evaluation: CanvasPlaybackEvaluationContext

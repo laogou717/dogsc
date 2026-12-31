@@ -3,9 +3,6 @@ import CoreImage
 import RecorderCore
 import SwiftUI
 
-/// The top of every 画面 page: the project's own frame on the wallpaper it
-/// has chosen, drawn with the live margin, corner, stroke, shadow and mockup
-/// so turning any control repaints a picture rather than a number.
 struct EditorFramePreview: View {
     let canvas: CanvasStyle
     let screenImage: NSImage?
@@ -53,8 +50,6 @@ struct EditorFramePreview: View {
             }
             .animation(SpringMotion.fade, value: wallpaper?.id)
         }
-        // Dragging a slider repaints this live; animating each value would
-        // make the picture trail the pointer.
         .transaction { $0.animation = nil }
         .task(id: projectImagePath) {
             guard let relativePath = projectImagePath,
@@ -135,12 +130,8 @@ struct EditorFramePreview: View {
     }
 }
 
-/// Inspector and programme use the same crop, bezel, corner radii and shadow.
-/// Raster work stays off the main actor while sliders and splitters are moving.
 actor EditorFramePreviewRasterizer {
     static let shared = EditorFramePreviewRasterizer()
-    // The first access to shared comes from a SwiftUI task. Defer Metal
-    // setup until image() runs on this actor, off the UI thread.
     private lazy var context = CIContext(options: [.cacheIntermediates: false])
 
     func image(scene: FrameScene, resources: SharedFrameRenderResources,

@@ -19,8 +19,6 @@ enum VoiceoverError: LocalizedError {
 }
 
 extension EditorStore {
-    /// Plan against the entire available suffix while recording. Never lay
-    /// the live take over another clip, a locked track or background music.
     func voiceoverLane(for timing: OverlayTiming, preferred: Int? = nil) -> Int {
         let locks = trackLocks.tracks
         let rows = Dictionary(grouping: project.timeline.audioClips, by: \.lane)
@@ -34,8 +32,6 @@ extension EditorStore {
             ?? AudioDropPlacement.newLane(after: Array(rows.keys), locks: locks)
     }
 
-    /// Keep the original take in the package. Only trim the timeline
-    /// occurrence, so the user can still adjust the in/out points later.
     @discardableResult
     func addVoiceover(from file: URL, at start: TimeInterval, sourceStart: TimeInterval = 0,
                       duration: TimeInterval, package: URL, preferredLane: Int? = nil) throws -> AudioClip {
@@ -71,8 +67,6 @@ extension EditorStore {
     }
 }
 
-/// Lives with one editor's transport. The capture session starts only on
-/// explicit confirmation. Neither playback gain nor speed enters the project.
 @MainActor @Observable
 final class EditorVoiceover: EditorPlaybackTimelineObserver {
     enum Phase { case idle, preparing, recording, finishing }
@@ -130,9 +124,6 @@ final class EditorVoiceover: EditorPlaybackTimelineObserver {
 
         func prepare(deviceID: String?, startInput: @MainActor (MicrophoneRecorder, URL, String?) async throws -> Void) async throws {
             try await startInput(input, file, deviceID)
-            // Normal input proceeds on the first packet, including very
-            // quiet microphones. Retry a completely silent stream once,
-            // before starting the picture. Never restart during speech.
             guard waveform.lastSignal == nil else { return }
             for _ in 0..<15 {
                 if waveform.lastSignal != nil { return }
@@ -214,8 +205,6 @@ final class EditorVoiceover: EditorPlaybackTimelineObserver {
         }
     }
 
-    // Follow the same display ticks as the playhead. Leave discontinuities
-    // and end-of-playback to the capture watchdog, never to a drawn frame.
     func editorPlaybackTimelineDidUpdate(_ snapshot: EditorPlaybackTimelineSnapshot) {
         guard phase == .recording, snapshot.isPlaying, !snapshot.isSeeking, let take else { return }
         let offset = snapshot.outputTime - take.start
@@ -230,17 +219,12 @@ final class EditorVoiceover: EditorPlaybackTimelineObserver {
             finish(keep: false, error: VoiceoverError.changed)
             return
         }
-        // Read the transport clock directly. Display ticks may be throttled
-        // when the preview is occluded or a frame is expensive to render.
         let transportTime = player.primaryPlayer?.currentTimeSeconds ?? player.outputTime
         let offset = max(0, (transportTime.isFinite ? transportTime : player.outputTime) - run.start)
         let recorded = run.input.recordedSourceTime(atHostTime: CMClockGetTime(CMClockGetHostTimeClock()).seconds)
-        // The first microphone packet precedes the first moving picture by
-        // the AVPlayer preroll. Trim that latency, not the user's speech.
         if run.sourceStart == nil, offset > 0.01, let recorded {
             run.sourceStart = max(0, recorded - offset)
         }
-        // Keep silence on the timeline. A speaker may simply have paused.
         let lastSignal = max(0, (run.waveform.lastSignal ?? 0) - (run.sourceStart ?? 0))
         let silent = offset - lastSignal > 1.5
         if missingSignal != silent { missingSignal = silent }
@@ -257,8 +241,6 @@ final class EditorVoiceover: EditorPlaybackTimelineObserver {
         }
     }
 
-    /// AVPlayer can post the end notification between two level-meter ticks.
-    /// Seal the take on the programme clock before normal preview rewind.
     func reachedEnd() {
         guard phase == .recording, let run = take else { return }
         elapsed = run.duration - run.start
@@ -286,8 +268,6 @@ final class EditorVoiceover: EditorPlaybackTimelineObserver {
         }
         let end = min(run.start + elapsed, run.duration)
         Task { [self] in
-            // Cancellation can race a pending permission sheet or first
-            // packet. Do not publish or unlink until the writer is closed.
             await pending?.value
             defer {
                 try? FileManager.default.removeItem(at: run.file)

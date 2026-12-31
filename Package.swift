@@ -3,7 +3,6 @@
 import PackageDescription
 import Foundation
 
-// Regression suites stay local; public checkouts build without their directories.
 let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let localTestTargets: [Target] = ["DogSCApp", "RecorderCore"].compactMap { module in
     let name = "\(module)Tests"
@@ -14,9 +13,6 @@ let localTestTargets: [Target] = ["DogSCApp", "RecorderCore"].compactMap { modul
     return .testTarget(name: name, dependencies: [.byName(name: module)], path: path)
 }
 
-// SwiftUI's initial layout touches thousands of concrete types. On this
-// compiler the direct accessors save ~350 ms on the first editor load.
-// This frontend option is toolchain-specific. Re-measure on the next Swift.
 #if compiler(>=6.4) && compiler(<6.5)
 let editorBuildSettings: [SwiftSetting] = [
     .unsafeFlags(

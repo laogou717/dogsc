@@ -19,9 +19,6 @@ struct CaptureWindowInfo: Identifiable, Equatable, Sendable {
     static func available() async throws -> [CaptureWindowInfo] {
         let content = try await ScreenCaptureAccess.content(
             excludingDesktopWindows: true,
-            // Full-screen windows live in separate Spaces. Keep their exact
-            // identities in the catalog; CGWindowList still restricts hover
-            // and clicks to the frontmost visible window under the pointer.
             onScreenWindowsOnly: false
         )
         let ignoredSystemApplications: Set<String> = [
@@ -83,7 +80,6 @@ final class CaptureWindowSelector {
     private var intent: CaptureSelectionIntent = .record
     private let stackLookup: @MainActor () -> [CaptureWindowSurface]
     private let catalogLookup: @MainActor () async throws -> [CaptureWindowInfo]
-    // Hover is presentation only; selectedWindowID owns the confirmed identity.
     private var hoveredWindow: CaptureWindowInfo?
     private var selectedWindowID: UInt32?
     private var pendingSelectionClick: PendingSelectionClick?
@@ -166,8 +162,6 @@ final class CaptureWindowSelector {
         }
         let createsGuidePanels = overlayPanels.isEmpty
         if createsGuidePanels {
-            // A new take has no selector session. Rebuild only the guide for
-            // the original window ID, without selection callbacks or focus.
             overlayPanels = NSScreen.screens.map { WindowSelectionPanel(screen: $0) }
             windows = [selected]
         }
@@ -195,8 +189,6 @@ final class CaptureWindowSelector {
 
     func updateRecordingGeometry(_ geometry: CaptureWindowGeometry?) {
         guard isRecordingHighlight, let selectedWindowID else { return }
-        // A missing WindowServer result is not the end of a recording. Keep
-        // the last guide until a visible position for the same window arrives.
         guard let geometry, geometry.windowID == selectedWindowID,
               overlayPanels.contains(where: {
                   CaptureOverlayScreenPolicy.localCutout(
@@ -251,8 +243,6 @@ final class CaptureWindowSelector {
             [weak self] event in
             guard let self, activeToken == token else { return event }
             if event.type == .mouseMoved {
-                // Match the pointer at event cadence using the cached stack.
-                // Clicks re-read the live stack before committing an identity.
                 refreshHoverHighlight(token: token)
                 return event
             }
@@ -273,8 +263,6 @@ final class CaptureWindowSelector {
         guard modifiers.subtracting(.shift).isEmpty else { return false }
         switch event.keyCode {
         case 36, 49, 76:
-            // Keyboard confirmation requires an explicit choice; a hover is
-            // never enough to start recording a real user's window.
             if !event.isARepeat { startSelectedWindow(token: token) }
             return true
         case 48, 123...126, 18...21, 22, 23, 25, 26, 28:
@@ -326,24 +314,18 @@ final class CaptureWindowSelector {
                 refreshedWindows = try await catalogLookup()
             } catch let issue as ScreenCaptureAccessIssue {
                 guard !Task.isCancelled else { return }
-                // Stop polling on a terminal access failure, even when the
-                // selector already displayed a successful first catalog.
                 cancelSelection(token: token, issue: issue)
                 return
             } catch {
                 refreshedWindows = nil
             }
             guard activeToken == token, !Task.isCancelled else { return }
-            // A successful empty catalog means the window disappeared. A
-            // transient ScreenCaptureKit error must not impersonate that state.
             if let refreshedWindows {
                 windows = refreshedWindows
                 if let pendingClickAtRefresh {
                     completeSelectionClick(pendingClickAtRefresh)
                 } else if let pendingSelectionClick,
                           windows.contains(where: { $0.id == pendingSelectionClick.windowID }) {
-                    // A click made during the initial catalog fetch may use its
-                    // exact identity as soon as that identity becomes available.
                     completeSelectionClick(pendingSelectionClick)
                 }
             }
@@ -422,7 +404,6 @@ final class CaptureWindowSelector {
                 startSelectedWindow(token: token)
                 return
             }
-            // A single click switches even if the two windows overlap.
             unlockMissingSelection(token: token)
             guard activeToken == token else { return }
         }
@@ -562,12 +543,9 @@ final class CaptureWindowSelector {
                 recordingHighlight: isRecordingHighlight
             )
             if isRecordingHighlight && (panel !== targetPanel || localCutout == nil) {
-                // Retain the panel for moves back to this display, but take
-                // it out of every Space while another display owns the guide.
                 transition.settlePresentation([panel])
                 panel.orderOut(nil)
             } else if animatePresentation {
-                // New takes reveal only guides with a visible target.
                 transition.present(panel)
             } else {
                 panel.orderFrontRegardless()
@@ -799,7 +777,6 @@ final class WindowSelectionOverlayView: NSView {
         self.recordingHighlight = recordingHighlight
         if self.showsControls {
             titleLabel.stringValue = appName ?? ""
-            // A window titled after its own app says nothing new; show its size.
             let size = windowSize.map { "\(Int($0.width)) × \(Int($0.height))" } ?? ""
             if let windowTitle, !windowTitle.isEmpty, windowTitle != appName { detailLabel.stringValue = windowTitle }
             else { detailLabel.stringValue = size }
@@ -888,8 +865,6 @@ final class WindowSelectionOverlayView: NSView {
         onCancel?()
     }
 
-    /// An independent, full-screen shape keeps the outside dimmed while the
-    /// confirmation card and its preview update. The chosen window is a hole.
     private func updateSelectionMask() {
         let visibleTarget = cutoutFrame?.intersection(bounds)
         let hasTarget = visibleTarget.map {
@@ -919,8 +894,6 @@ final class WindowSelectionOverlayView: NSView {
         dimmingLayer.fillColor = NSColor.black.withAlphaComponent(
             recordingHighlight ? 0.48 : selectionLocked ? 0.35 : 0.27
         ).cgColor
-        // A pale under-stroke keeps the same four marks legible over dark,
-        // light and saturated windows. No full-screen pulse on confirmation.
         for stroke in [outlineLayer, rim] {
             stroke.frame = bounds
             stroke.path = borderPath
@@ -938,7 +911,6 @@ final class WindowSelectionOverlayView: NSView {
             return
         }
         if moves, let previousBorder, let borderPath, let previousMask {
-            // Source every interrupted move from its live presentation path.
             for (layer, from, to) in [(dimmingLayer, previousMask, maskPath as CGPath),
                                      (outlineLayer, previousBorder, borderPath), (rim, previousBorder, borderPath)] {
                 let glide = CABasicAnimation(keyPath: "path")

@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Ephemeral editor feedback. Ongoing failures retain their own save/preview
-/// status entry; this card never holds the workspace until manually dismissed.
 struct EditorTransientNotice: View {
     let message: String
     let dismiss: () -> Void

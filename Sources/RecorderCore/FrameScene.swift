@@ -1,6 +1,5 @@
 import Foundation
 
-/// Backend-neutral size used by the immutable frame contract.
 public struct CompositionSize: Equatable, Sendable {
     public var width: Double
     public var height: Double
@@ -13,8 +12,6 @@ public struct CompositionSize: Equatable, Sendable {
     public var shortEdge: Double { min(width, height) }
 }
 
-/// Explicit color intent for every preview and export frame. Render backends
-/// may use different APIs, but they must not choose device-dependent defaults.
 public enum FrameColorSpace: String, Equatable, Sendable {
     case linearSRGB
     case sRGB
@@ -35,10 +32,6 @@ public struct FrameColorContract: Equatable, Sendable {
         self.isHDR = isHDR
     }
 
-    /// Desktop SDR is captured through ScreenCaptureKit's explicit sRGB
-    /// conversion. Rec.709 and sRGB share the same primaries but not the same
-    /// transfer curve, so the transfer intent must not be collapsed to
-    /// "Rec.709" and later changed by metadata alone.
     public static let sdrDesktop = FrameColorContract()
 }
 
@@ -46,7 +39,6 @@ public struct FrameShadow: Equatable, Sendable {
     public var color: HexColor
     public var opacity: Double
     public var radius: Double
-    /// Top-left-origin canvas coordinates; positive Y moves the shadow down.
     public var offset: CompositionPoint
 
     public init(
@@ -64,7 +56,6 @@ public struct FrameShadow: Equatable, Sendable {
 
 public struct FrameBackgroundScene: Equatable, Sendable {
     public var source: BackgroundSource
-    /// Blur radius in output-canvas pixels.
     public var blurRadius: Double
     public var patternScale: Double
     public var patternOpacity: Double
@@ -104,9 +95,6 @@ public enum FrameScreenChromeKind: Equatable, Sendable {
 
 }
 
-/// Fully evaluated vector chrome. Geometry is expressed in the same top-left
-/// canvas coordinates as the screen, so the single renderer can draw it before
-/// applying the screen's 3D projection.
 public struct FrameScreenChromeScene: Equatable, Sendable {
     public var kind: FrameScreenChromeKind
     public var outerRect: CompositionRect
@@ -153,8 +141,6 @@ public struct FrameScreenChromeScene: Equatable, Sendable {
     }
 }
 
-/// Decorations are deliberately evaluated into `FrameScene`. The renderer
-/// never reads `CanvasStyle` or chooses a visual preset on its own.
 public enum FrameScreenDecoration: Equatable, Sendable {
     case none
     case chrome(FrameScreenChromeScene)
@@ -173,7 +159,6 @@ public struct FrameMosaicScene: Equatable, Sendable {
     public var style: MosaicEffectStyle
     public var intensity: Double
     public var spotlightDimming: Double
-    /// Eased visibility shared by blur or spotlight dimming during interval edges.
     public var transitionProgress: Double
 
     public init(
@@ -199,8 +184,6 @@ public struct FrameMosaicScene: Equatable, Sendable {
     }
 }
 
-/// A treatment of the entire programme picture, before final subtitles.
-/// Its clock is the output clock, including after seeks and source cuts.
 public struct FrameOpening: Equatable, Sendable {
     public let preset: OpeningSequencePreset
     public let phase: Double
@@ -235,15 +218,10 @@ public struct FrameScreenScene: Equatable, Sendable {
     public var decoration: FrameScreenDecoration
     public var mosaics: [FrameMosaicScene]
     public var opacity: Double
-    /// Normalized pivot point in `finalRect` used for 3D perspective rotation
-    /// and on-canvas anchor editing.
     public var projectionAnchor: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.5)
-    /// Live resolved source-space zoom focus point for on-canvas zoom puck editing.
     public var zoomFocus: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.5)
-    /// The optical centre for framing effects stays independent of depth of field.
     public var lensCenter: CompositionPoint?
     public var focalPoint: CompositionPoint?
-    /// Direction of the sharp strip in projected canvas radians (positive y down).
     public var focusBandAngle: Double?
     public var texture: LensTexture = .none
     public var textureAmount = 0.0
@@ -254,10 +232,7 @@ public struct FrameScreenScene: Equatable, Sendable {
     public var focusBlur: Double = 0
     public var zoomBlur: Double = 0
     public var motionBlur = CompositionPoint(x: 0, y: 0)
-    /// EDT-054: an inserted video fills the screen frame (cover), since its
-    /// aspect differs from the recording the frame is shaped for.
     public var fillsFrame = false
-    /// The source keeps its own aspect while the surrounding card morphs.
     public var contentAspectRatio: Double? = nil
 
     public var sourceContentRect: CompositionRect {
@@ -269,7 +244,6 @@ public struct FrameScreenScene: Equatable, Sendable {
             y: finalRect.y + (finalRect.height - height) / 2, width: width, height: height)
     }
 
-    /// The cursor and the sharp plane share this source-to-screen transform.
     func pointerOnScreenPlane(_ location: NormalizedPoint) -> CompositionPoint? {
         let crop = sourceCrop.clamped()
         let u = (location.x - crop.x) / crop.width
@@ -313,10 +287,7 @@ public struct FrameScreenScene: Equatable, Sendable {
 }
 
 public struct FrameCameraScene: Equatable, Sendable {
-    /// The video immediately beneath this camera inset in paint order.
     public var insetVideoID: UUID?
-    /// A normally foreground camera sits just below this video, still above
-    /// graphics on lower tracks. A fullscreen talking head stays on the base.
     public var coveringVideoID: UUID?
     public var rect: CompositionRect
     public var contentFill: CameraContentFillLayout?
@@ -360,16 +331,12 @@ public struct FrameCameraScene: Equatable, Sendable {
 }
 
 public enum FrameCursorAttachment: Equatable, Sendable {
-    /// The cursor is authored in the recorded-screen coordinate space and must
-    /// be transformed with that decorated layer, including future 3D motion.
     case screen
 }
 
 public struct FrameCursorScene: Equatable, Sendable {
     public var assetID: CursorAssetID
     public var metrics: CursorAssetMetrics
-    /// Canonical 2D layout. In 3D only the hotspot is projected. The sprite
-    /// and click feedback keep their authored size in canvas pixels.
     public var layout: CursorRenderLayout
     public var isClicking: Bool
     public var clickPhase: PointerClickPhase?
@@ -378,8 +345,6 @@ public struct FrameCursorScene: Equatable, Sendable {
     public var clickOpacity: Double
     public var clickScale: Double
     public var rotationRadians: Double
-    /// Hotspot-anchored scale of the cursor bitmap only (click effects keep
-    /// their own geometry). 1 means at rest.
     public var pressScale: Double
     public var shadow: FrameShadow?
     public var attachment: FrameCursorAttachment
@@ -440,9 +405,6 @@ public struct FrameStickerScene: Equatable, Sendable {
     public var backdropBlurIncludesCamera: Bool
     public var hidesScreen: Bool
     public var hidesCamera: Bool
-    /// Entrance/exit visibility before the user's authored sticker opacity is
-    /// applied. Joined background treatment lives separately in the frame
-    /// backdrop so two partially visible images cannot expose the recording.
     public var transitionProgress: Double
     public var layerIndex: Int
     public var sourceTime: TimeInterval = 0
@@ -461,7 +423,6 @@ public enum FrameLayerRole: String, Equatable, Sendable {
     case videos
 }
 
-/// One overlay video at this frame (EDT-054).
 public struct FrameVideoScene: Equatable, Sendable {
     public var maskShape: VideoMaskShape
     public var maskCornerRadius: Double
@@ -488,7 +449,6 @@ public struct FrameVideoScene: Equatable, Sendable {
         id = clip.id
         sourcePath = clip.sourcePath
         let mapped = clip.isFreezeFrame ? 0 : clip.sourceStart + max(time - clip.timing.startTime, 0) * clip.playbackRate
-        // A valid half-open tail can round onto the exclusive source boundary.
         if let end = clip.sourceFileEnd, mapped >= end, mapped <= end + VideoClip.sourceTimeTolerance {
             sourceTime = end.nextDown
         } else {
@@ -505,8 +465,6 @@ public struct FrameVideoScene: Equatable, Sendable {
         layerIndex = clip.layerIndex
     }
 
-    /// A translucent video or the empty corners outside a mask can still
-    /// show the camera. Only a fully covered camera bounds counts as a cut.
     func covers(_ rect: CompositionRect, on canvas: CompositionSize) -> Bool {
         guard opacity >= 1 else { return false }
         let w = width * canvas.width, h = w * aspect
@@ -520,8 +478,6 @@ public struct FrameVideoScene: Equatable, Sendable {
 
     mutating func applyZoom(_ sample: ZoomSample, sourceAspect: Double, canvasAspect: Double) {
         guard sample.scale > 1 || sample.framingProgress > 0 else { return }
-        // The focus picker shows the original media. Map that point through the user's
-        // existing crop before animating the whole card, including its rounded mask.
         guard let fill = CameraContentFill.layout(sourceWidth: 1, sourceHeight: sourceAspect,
             target: .init(x: 0, y: 0, width: 1, height: aspect), focus: contentPosition,
             contentScale: contentScale, overscan: 1) else { return }
@@ -541,19 +497,15 @@ public struct FrameVideoScene: Equatable, Sendable {
     }
 }
 
-/// The subtitle line visible at this frame, with its style (EDT-054).
 public struct FrameSubtitleScene: Equatable, Sendable {
     public var cueID: UUID
     public var text: String
     public var secondaryText: String?
     public var style: SubtitleStyle
-    /// Seconds since the cue began and until it ends, for entrances/exits.
     public var elapsed: TimeInterval
     public var remaining: TimeInterval
 }
 
-/// One Rive motion graphic at this frame. `localTime` is clip-local and is
-/// quantised to the plan's frame grid by the renderer, never advanced freely.
 public struct FrameAnimationScene: Equatable, Sendable {
     public var playbackRate: Double
     public var id: UUID
@@ -568,15 +520,11 @@ public struct FrameAnimationScene: Equatable, Sendable {
     public var layerIndex: Int
     public var elementEdits: [String: MotionElementEdit]
     public var hostsCamera = false
-    /// A second framing of the already presented main picture, evaluated
-    /// before any overlay. It has no media clock or audio of its own.
     public struct MainTrackInset: Equatable, Sendable {
         public var frame: FrameCameraScene
         public var aboveGraphics: Bool
     }
     public var mainTrackInset: MainTrackInset?
-    /// The fixed hole and its presentation position in canvas coordinates.
-    /// Both exclude the native underlay's antialiasing bleed.
     public struct MovingMatte: Equatable, Sendable {
         public var aperture, presented: CompositionRect
         public var cornerRadius, reveal: Double
@@ -599,9 +547,6 @@ public struct FrameAnimationScene: Equatable, Sendable {
     }
 }
 
-/// EDT-071: an HTML motion on the main track at this frame. Its picture
-/// replaces the screen source, so the screen's framing (full canvas or the
-/// recording's frame style) applies to it like to any inserted video.
 public struct FrameInsertedMotionScene: Equatable, Sendable {
     public var playbackRate: Double = 1
     public var sourcePath: String
@@ -619,7 +564,6 @@ public struct FrameInsertedMotionScene: Equatable, Sendable {
     }
 }
 
-/// An original still/GIF evaluated on the inserted segment's source clock.
 public struct FrameInsertedImageScene: Equatable, Sendable {
     public var sourcePath: String
     public var localTime: TimeInterval
@@ -630,8 +574,6 @@ public struct FrameInsertedImageScene: Equatable, Sendable {
     }
 }
 
-/// Complete immutable interpretation of one project time. A renderer may read
-/// media frames and this value, but must never read `RecorderProject` directly.
 public struct FrameKeyboardHint: Equatable, Sendable {
     public let activity: KeyboardActivity
     public let visibility: Double
@@ -698,7 +640,6 @@ public struct FrameScene: Equatable, Sendable {
     }
 }
 
-/// One output-frame request. Preview and export consume one identical scene.
 public struct FrameRenderPlan: Equatable, Sendable {
     public var outputDuration: TimeInterval
     public var frameRate: Int
@@ -715,13 +656,7 @@ public struct FrameRenderPlan: Equatable, Sendable {
     }
 }
 
-/// The only project-aware per-frame interpreter. Render backends receive the
-/// resulting immutable plan and API-specific media-frame handles separately.
 public enum FrameSceneEvaluator {
-    /// A preview may reuse an expensive video-frame plan at 30/60 Hz, but the
-    /// pointer still belongs to the display-link clock. Re-evaluate only its
-    /// recorded path, visibility, shape and click phase against that plan's
-    /// screen geometry; never quantize those to the cached video-frame time.
     public static func refreshingCursor(
         in plan: FrameRenderPlan,
         at presentationTime: TimeInterval,
@@ -748,12 +683,8 @@ public enum FrameSceneEvaluator {
         var result = plan
         if result.scene.insertedImage != nil,
            let playback = project.timeline.insertedPlayback(atOutputTime: time) {
-            // Native image animation follows the media clock, independently
-            // of the low-rate video stand-in and cached geometry samples.
             result.scene.insertedImage?.localTime = playback.localTime
         }
-        // Keep the cached video/background phase. Advancing scene.time here
-        // would also re-render a full-canvas animated wallpaper at cursor Hz.
         result.scene.cursor = result.scene.insertedImage != nil ? nil : cursorScene(
             sample: pointer?.cursor,
             project: project,
@@ -873,12 +804,8 @@ public enum FrameSceneEvaluator {
     ) -> FrameScene {
         let width = max(canvasSize.width, 2)
         let height = max(canvasSize.height, 2)
-        // Let the media plan decide membership at fractional recording cuts,
-        // including when sampling the camera on either side of a transition.
         let cameraSourceSize = cameraTimeline?.contains(outputTime: time) == false ? nil : cameraSourceSize
         let cameraAspect = cameraSourceSize.map { max($0.width, 1) / max($0.height, 1) }
-        // Resolve both sides against the authored global defaults. Applying
-        // the incoming override first would erase an outgoing inherited style.
         let boundary = project.timeline.recordingSegmentBoundary(atOutputTime: time)
         let sampleTime = time.isFinite ? max(time, 0) : 0
         let allZooms = zoomTrack?.bounded(to: outputDuration)
@@ -902,23 +829,17 @@ public enum FrameSceneEvaluator {
         let geometrySourceAspectRatio = insertedMedia?.imagePath != nil ? nil : geometrySourceAspectRatio
             ?? recordingAspects?.sourceAspectRatio(atOutputTime: time, sourceID: recordingSourceID)
         if insertedMedia?.imagePath != nil, insertedMedia?.usesFrameStyle == false {
-            // A flat image still uses the fitted source geometry, padding and
-            // authored transform. Only recording frame chrome is omitted.
             project.canvas.cornerRadius = 0
             project.canvas.borderWidth = 0
             project.canvas.shadowStrength = 0
             project.canvas.screenFrame = .none
         }
-        // The opening roster belongs to the recording that starts the output,
-        // and `project.media` is about to become the current frame's source.
         let openingSourceID = project.openingRecordingSourceID
         let openingDeclaresCamera = project.openingDeclaresCamera
         let activeSource = (recordingSourceID ?? boundary.segment?.resolvedSourceID).flatMap { project.source($0) }
         if let source = activeSource {
             project.media = source.media
         }
-        // Keep the editor’s two independently authored tracks separate.
-        // The scene under the playhead still controls canvas, camera and cursor.
         let (recordingTrack, returning) = recordingZooms.recordingPlayback(
             at: sampleTime, boundary: boundary, project: sourceProject, spatial: resolvedScreenTrack)
         let zoomShots = recordingTrack.authoredShots(at: sampleTime)
@@ -1033,12 +954,7 @@ public enum FrameSceneEvaluator {
             motion: zoomMotion, spatial: resolvedScreenTrack, pointer: pointerTrack, aspects: recordingAspects,
             sourceAspect: sourceAspectRatio, layoutAspect: layoutAspectRatio,
             size: canvasSize, styleScale: styleScale)
-        // The opening roster must remain stable for its whole duration. Using
-        // the current frame's active clips made every earlier element change
-        // delay and duration when a sticker or camera appeared mid-opening.
         let hasOpeningSticker = resolvedStickerTrack.hasOpeningSticker
-        // A camera size measured on another recording's segment says nothing
-        // about the opening, so it only counts for the opening's own source.
         let hasOpeningCamera = (openingDeclaresCamera
             || (cameraSourceSize != nil && openingSourceID == (recordingSourceID ?? RecordingSource.primaryID)))
             && !project.camera.isHidden
@@ -1054,8 +970,6 @@ public enum FrameSceneEvaluator {
             canvasHeight: height
         )
         var screenGeometry = geometry.screen
-        // A programme opening owns the first entrance. Never play the tail
-        // of a second, hidden entrance once the opening finishes.
         if let clip = activeScreenMotionClip, let direction = clip.entrance,
            !((project.openingSequence.preset.isEditorial || availableOpeningElements.contains(.screen))
                 && project.openingSequence.isEnabled
@@ -1105,9 +1019,6 @@ public enum FrameSceneEvaluator {
             groupScale: screenOpening.scale
         )
         let projectionRect = decoration.projectionRect ?? screenGeometry.finalRect
-        // The inspector point addresses recorded content. The complete chrome,
-        // border and shadow share its projection, but asymmetric decoration
-        // must never reinterpret 0/0 as the outer toolbar corner.
         let projectedQuad = screenGeometry.projectedQuad(in: projectionRect,
             extraPitch: screenOpening.rotationX, extraYaw: screenOpening.rotationY,
             extraPerspective: screenOpening.perspective)
@@ -1146,8 +1057,6 @@ public enum FrameSceneEvaluator {
         screen.zoomFocus = geometry.screen.zoom.focus
         let sequence = project.openingSequence
         if sequence.isEnabled, sequence.preset.isEditorial, sampleTime < sequence.duration {
-            // Use a retained click, never the current mouse position. The focus
-            // must stay put while the viewport pulls back.
             var target = NormalizedPoint(x: 0.5, y: 0.5)
             let crop = screen.sourceCrop.clamped()
             if let click = pointerTrack?.openingFocus() {
@@ -1186,8 +1095,6 @@ public enum FrameSceneEvaluator {
             screen.textureAmount = lens.texture.strength
         }
         if lens.depth > 0 || lens.blur > 0 || lens.vignette > 0 || screen.texture != .none {
-            // Resolve both tracks on the cropped plane. When a zoom hands off
-            // to 3D, move the focal plane continuously and expose only once.
             let crop = screen.sourceCrop.clamped()
             let optical = automaticCamera?.opticalFocus ?? zoom.focus
             let zoomPoint = SIMD2((optical.x - crop.x) / crop.width, (optical.y - crop.y) / crop.height)
@@ -1196,8 +1103,6 @@ public enum FrameSceneEvaluator {
             let total = optics.strength + zoomWeight
             let center = SIMD2<Double>(repeating: 0.5)
             let shotPoint = total > 0 ? zoomPoint + (planePoint - zoomPoint) * (optics.strength / total) : center
-            // A look that remains visible outside a shot needs a continuous
-            // optical centre, even if the first sampled zoom is off-axis.
             let continuous = project.motion.lens.effectScope == .whole ||
                 project.timeline.screenEffectClips.contains { !$0.components.isEmpty && $0.timing.contains(sampleTime) }
             let point = continuous ? center + (shotPoint - center) * min(1, lensWeight) : shotPoint
@@ -1206,8 +1111,6 @@ public enum FrameSceneEvaluator {
                 y: screen.finalRect.y + screen.finalRect.height * point.y)
             let mapper = projectedQuad.projector(from: projectionRect)
             screen.lensCenter = mapper?.project(anchor)
-            // Keep the last pointer position when its glyph hides on idle.
-            // Manual 3D controls the screen pose, not the depth-of-field target.
             let hotspot = pointer.cursor?.location ?? pointer.position
             let target = hotspot.flatMap(screen.pointerOnScreenPlane) ?? anchor
             let focus = handoff?.focus(at: sampleTime, target: target, screen: screen,
@@ -1215,8 +1118,6 @@ public enum FrameSceneEvaluator {
             screen.focalPoint = mapper?.project(focus) ?? screen.lensCenter
             screen.vignette = lens.vignette
             if lens.depth > 0, let center = screen.focalPoint {
-                // Project the automatic band before mixing it with a manual
-                // canvas angle, including through a change of shot direction.
                 let pitch = abs(screenGeometry.rotationX + screenOpening.rotationX)
                 let yaw = abs(screenGeometry.rotationY + screenOpening.rotationY)
                 let degrees = (18 * 18 + 72 * yaw) / (18 + pitch + yaw)
@@ -1230,8 +1131,6 @@ public enum FrameSceneEvaluator {
         if lens.blur > 0 && lensWeight > 0 {
             let dt = 1.0 / 120
             if let clip = activeScreenMotionClip, optics.strength > 0 || transferring {
-                // Sample geometry only. Never decode another frame or accumulate
-                // playback history. Clamp to this shot so cuts cannot smear.
                 func neighbor(_ t: Double) -> ScreenSceneEvaluation {
                     let time: Double
                     if let junction, transferring {
@@ -1278,8 +1177,6 @@ public enum FrameSceneEvaluator {
         func animationTime(_ clip: AnimationClip) -> TimeInterval {
             clip.cameraSlot?.usesRecordingCamera == true ? hostTime : sampleTime
         }
-        // Indices are optional for export, paused authoring and older callers.
-        // Reject a stale snapshot even if an edit kept the same clip count.
         let lookup = overlayIndex?.matches(project.timeline) == true ? overlayIndex : nil
         let activeAnimations = (lookup?.candidateAnimations(sampleTime, host: hostTime) ?? project.timeline.animationClips)
             .filter { $0.opacity > 0 && $0.timing.contains(animationTime($0)) }
@@ -1303,8 +1200,6 @@ public enum FrameSceneEvaluator {
             return frame
         }
         let cameraOnly = insertedMedia == nil && (activeSource?.capture.source ?? project.capture.source) == .cameraOnly
-        // A camera-only take has no screen plane. Resolve the primary
-        // plane once here for scrubbing, playback and both export paths.
         let cameraIsFullscreen = geometry.camera.map {
             abs($0.rect.x) < 0.001 && abs($0.rect.y) < 0.001
                 && abs($0.rect.width - width) < 0.001 && abs($0.rect.height - height) < 0.001
@@ -1394,9 +1289,6 @@ public enum FrameSceneEvaluator {
                         pose.contentPosition = slot.contentPosition ?? base.contentPosition
                         pose.contentScale = slot.contentScale ?? base.contentScale
                     case .video:
-                        // During a base fullscreen-to-shape cut the native rect
-                        // still includes a fullscreen blend. Keep the inset shaped
-                        // on both sides of that cut.
                         guard settledCamera.isFullscreen || cameraBase != nil else { return base }
                         var state = CameraMotionState(base: settledCamera)
                         state.layout = .shape(settledCamera.shape)
@@ -1501,8 +1393,6 @@ public enum FrameSceneEvaluator {
         var order: [FrameLayerRole] = cameraOnly ? [.background] : [.background, .screen]
         if cameraBehindOverlays, let camera, camera.opacity > 0 { order.append(.camera) }
         if cursor != nil { order.append(.cursor) }
-        // Spotlight is one dimming effect above the complete base picture,
-        // not separate treatments for the wallpaper and screen texture.
         if activeMosaics.contains(where: { $0.style == .spotlight }) {
             order.append(.spotlight)
         }
@@ -1521,7 +1411,6 @@ public enum FrameSceneEvaluator {
             let cueTime = SubtitleCue.lookupTime(at: sampleTime)
             let matched: SubtitleCue?
             if project.timeline.subtitleCuesAreSorted {
-                // O(log N) binary search with zero linear fallback on silent gap frames.
                 var lo = 0, hi = cues.count
                 while lo < hi {
                     let mid = (lo + hi) / 2
@@ -1555,9 +1444,6 @@ public enum FrameSceneEvaluator {
             }
         }()
         if subtitle != nil { order.append(.subtitles) }
-        // EDT-054: inside a main-track inserted video the recording's camera,
-        // cursor and regions do not apply. An explicitly scoped preset may
-        // supply this occurrence's own crop without borrowing the recording's.
         let playback = boundary.insertedPlayback(at: sampleTime)
         let inserted = playback?.media
         let insertedNow = inserted != nil
@@ -1567,12 +1453,7 @@ public enum FrameSceneEvaluator {
             presentedScreen.sourceCrop = sourceProject.resolvedCrop(for: boundary.segment)
             presentedScreen.mosaics = []
             presentedScreen.fillsFrame = inserted.imagePath == nil
-            // EDT-067: by default a main-track insert (title card, black)
-            // covers the whole canvas with no frame styling.
             if !inserted.usesFrameStyle, inserted.imagePath == nil {
-                // Start with the same cover framing as legacy full-canvas
-                // inserts, then transform the actual source rectangle. Scaling
-                // down can reveal the whole image instead of a cropped tile.
                 let aspect = max(sourceAspectRatio * presentedScreen.sourceCrop.width
                     / max(presentedScreen.sourceCrop.height, 0.001), 0.001)
                 let scale = min(max(project.canvas.contentScale, 0.25), 4)
@@ -1677,9 +1558,6 @@ public enum FrameSceneEvaluator {
         return (stickers, sample.backdrop)
     }
 
-    /// Sticker motion deliberately travels from outside the canvas instead of
-    /// shifting by a token 8%. `progress` is eased before it reaches this
-    /// function, so entry and exit share one continuous, non-linear path.
     private static func stickerAnimationTransform(
         preset: StickerAnimationPreset,
         progress: Double,
@@ -1688,9 +1566,6 @@ public enum FrameSceneEvaluator {
     ) -> (scale: Double, offset: NormalizedPoint) {
         let p = min(max(progress, 0), 1)
         let travel = 1 - p
-        // Keep the historical generous off-canvas travel for normal stickers,
-        // but extend it when a user makes the card unusually wide so no edge
-        // remains visible at progress zero.
         let halfExtent = max(width, 0.02) / 2
         let outsideLeading = min(-0.85, -halfExtent - 0.06)
         let outsideTrailing = max(1.85, 1 + halfExtent + 0.06)
@@ -1704,9 +1579,6 @@ public enum FrameSceneEvaluator {
         case .none, .fade:
             break
         case .pop:
-            // The target stays stable while the card accelerates out of a
-            // smaller footprint; smootherStep avoids the old linear-looking
-            // scale and keeps the final frame exactly at 1×.
             scale = 0.72 + p * 0.28
         case .slideLeft:
             offset.x = left * travel
@@ -1765,8 +1637,6 @@ public enum FrameSceneEvaluator {
         let distance = max(edge, 0) + 0.18 * (vertical ? height : width)
         let travel = sign * distance * r
         let arc = 4 * progress * r
-        // Let translation lead, so the face of the card is still turning
-        // when it reaches the frame and settles without a spring rebound.
         let turn = r * (1 + 1.7 * progress)
         var sample = OpeningSample(opacity: min(1, 5 * progress), scale: 1 - 0.19 * turn,
             offset: CompositionPoint(x: vertical ? -width * 0.024 * arc : travel,
@@ -1808,10 +1678,6 @@ public enum FrameSceneEvaluator {
             curve: sequence.motionCurve
         )
         let remaining = 1 - eased
-        // Translation settles quickly enough to feel responsive, while a 3D
-        // pose needs to remain visible after the card enters the canvas. The
-        // former shared quartic falloff reduced tilt to almost zero before the
-        // first useful on-canvas frame.
         let rotationRemaining = pow(1 - linear, 1.5)
         let overshoot = 1 + 1.35 * pow(linear - 1, 3) + 0.35 * pow(linear - 1, 2)
         let scaleStart: Double
@@ -1926,10 +1792,6 @@ public enum FrameSceneEvaluator {
         return x * x * x * (x * (x * 6 - 15) + 10)
     }
 
-    /// Keep privacy and presentation semantics explicit. Ordinary redaction
-    /// defaults to `.none`; authored linear/smooth transitions are evaluated
-    /// identically by preview and export, with independently hard edges when
-    /// either duration is zero.
     private static func overlayEffectProgress(
         timing: OverlayTiming,
         style: MosaicTransitionStyle,
@@ -2002,8 +1864,6 @@ public enum FrameSceneEvaluator {
             width: geometry.finalRect.width + leftInset + rightInset,
             height: geometry.finalRect.height + topInset + bottomInset
         )
-        // A slight overlap fills the source's rounded top-corner cutouts while
-        // preserving the exact content rectangle and crop calculation.
         let toolbarRect = CompositionRect(
             x: outerRect.x,
             y: outerRect.y,
@@ -2133,8 +1993,6 @@ public enum FrameSceneEvaluator {
         )
         let vx = sample.velocity.x * content.width / crop.width
         let vy = sample.velocity.y * content.height / crop.height
-        // A short shutter, capped relative to the sprite. Only the glyph is
-        // exposed, not the recorded click ring or the underlying screen.
         let distance = hypot(vx, vy) / Double(max(24, frameRate))
         scene.blurRadius = min(layout.size.height * 0.20, max(0, distance * 0.22 - 0.45))
         scene.blurAngle = atan2(-vy, vx)

@@ -1,19 +1,13 @@
 import CoreImage
 import Foundation
 
-/// A single, materialized preview raster. Two web workers can seek
-/// independently without retaining a chain of prior frame composites.
 struct HTMLMotionReference: Sendable {
     let layout: HTMLMotionLayout
     let image: CIImage
     let opaque: Bool
-    // A CIImage backed by an IOSurface may not expose its pixelBuffer.
-    // Retain the original immutable upload for an occasional reference update.
     var upload: MotionPreviewSurfaces.Upload? = nil
 }
 
-/// Describes paint after a seek in CSS coordinates, in DOM order. Unknown
-/// paint isn't represented here and always goes through full WebKit capture.
 struct HTMLMotionLayout: Sendable {
     private struct Item: Sendable {
         let key: String
@@ -43,8 +37,6 @@ struct HTMLMotionLayout: Sendable {
         self.items = items
     }
 
-    /// Include both the vacated pixels and new ink, including deleted or
-    /// reordered elements. An empty rectangle means exact reference reuse.
     func changes(from old: Self, viewport: CGSize) -> CGRect? {
         guard modified == old.modified, background == old.background else { return nil }
         var dirty = CGRect.null
@@ -53,16 +45,12 @@ struct HTMLMotionLayout: Sendable {
             if i < items.count { dirty = dirty.union(items[i].bounds) }
             if i < old.items.count { dirty = dirty.union(old.items[i].bounds) }
         }
-        // WebKit clips SVG paths at slightly different subpixels if the
-        // horizontal origin shifts. Preserve the page's left edge.
         if (hasVectors || old.hasVectors), !dirty.isNull {
             dirty = dirty.union(CGRect(x: 0, y: dirty.minY, width: 1, height: dirty.height))
         }
         return dirty.intersection(CGRect(origin: .zero, size: viewport))
     }
 
-    // Align edges to both grids, so fractional 5K scales keep exactly the
-    // original glyph sampling and gradient origin. Round out, never inward.
     static func alignedRegion(_ rect: CGRect, viewport: CGSize, output: CGSize) -> CGRect? {
         var a = Int(viewport.height), b = Int(output.height)
         while b != 0 { (a, b) = (b, a % b) }
@@ -75,9 +63,6 @@ struct HTMLMotionLayout: Sendable {
         return CGRect(x: x, y: y, width: right - x, height: bottom - y)
     }
 
-    // A transparent text band needs no retained pixels. For a painted
-    // backdrop or widely separated elements, compare each box to the
-    // reference. No DOM mutation, asynchronous observer or extra WebKit IPC.
     static let measurePreviewPaint = """
     const root = document.documentElement;
     let lo = Infinity, hi = -Infinity, nodes = 0, transparent = true, length = 0;
@@ -195,8 +180,6 @@ struct HTMLMotionLayout: Sendable {
     """
 }
 
-/// A partial bitmap keeps its original pixel scale. Its offset is in
-/// bottom-left Core Image pixels. A new reference needs the complete raster.
 struct HTMLMotionCapture: Sendable {
     let bitmap: CGImage?
     var originY: Int? = nil
@@ -210,8 +193,6 @@ struct HTMLMotionCapture: Sendable {
         guard let originY else { return HTMLMotionRenderer.fitted(raster, to: size) }
         let region = raster.transformed(by: CGAffineTransform(translationX: CGFloat(originX), y: CGFloat(originY)))
         if let reference {
-            // Replace, including transparent pixels. Source-over alone leaves
-            // the old glyphs behind for translucent or disappearing layers.
             let mask = CIImage(color: .white).cropped(to: region.extent)
             return region.applyingFilter("CIBlendWithAlphaMask", parameters: [
                 kCIInputMaskImageKey: mask, kCIInputBackgroundImageKey: reference.image

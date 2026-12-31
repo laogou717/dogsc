@@ -3,8 +3,6 @@ import RecorderCore
 import SwiftUI
 
 enum EditorTitleMetrics {
-    // Leave one character of typing room. Replacing a selected name must
-    // not collapse the field and move the confirmation button to the left.
     static func inputWidth(original: String, draft: String, limit: CGFloat) -> CGFloat {
         let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         func width(_ text: String) -> CGFloat {
@@ -32,10 +30,6 @@ extension EditorView {
             isCropping: isCropping,
             sourceSize: stageSourceSize
         )
-        // One clock drives the shape change: the stage frame and the rendered
-        // canvas read the same interpolated ratio on every display frame, so
-        // the picture reflows continuously in both directions. Paused (no
-        // per-frame work) whenever no morph is running.
         return TimelineView(.animation(paused: canvasAspectMorph == nil)) { timeline in
             let ratio = EditorCanvasAspectMorph.displayed(
                 target: aspectInput,
@@ -64,7 +58,6 @@ extension EditorView {
             return
         }
         let now = Date()
-        // Retargeting mid-flight starts from the shape on screen right now.
         let from = canvasAspectMorph?.value(at: now) ?? settled.ratio
         let morph = EditorCanvasAspectMorph(from: from, to: new.ratio, start: now)
         canvasAspectMorph = morph
@@ -133,8 +126,6 @@ extension EditorView {
                         }
                     }
                     .overlay { EditorConsoleHUDOverlay() }
-                    // Previewing one asset takes over the monitor; the
-                    // programme must not go on playing behind it.
                     .overlay { EditorAssetMonitorOverlay() }
                     .onChange(of: EditorAssetMonitor.shared.isPreviewing) { _, previewing in
                         if previewing { playbackController.pause() }
@@ -167,13 +158,9 @@ extension EditorView {
                     }
                     .animation(SpringMotion.fade, value: stylePresetAppliedNotice)
                     .animation(SpringMotion.fade, value: undoToast?.id)
-                    // Clipping trims pixels, not the hit regions of enlarged
-                    // screen/camera overlays. Fence them inside the monitor.
                     .contentShape(Rectangle())
                     .modifier(EditorMonitorFit(width: canvasWidth, height: canvasHeight))
                     .padding(.horizontal, inset)
-                // The one thin progress line between the picture and the
-                // transport: the accent shows what has played; drag to seek.
                 Group {
                     if assetMonitor.isPreviewing, !isCropping {
                         EditorAssetPreviewProgress(playback: assetMonitor.playback)
@@ -192,8 +179,6 @@ extension EditorView {
                 }
                 .frame(height: EditorCanvasBarMetrics.progressHitHeight)
                 .padding(.horizontal, inset)
-                // The video keeps its backing size during a window zoom. Its
-                // controls must still fit the live space between the columns.
                 monitorFooter
                     .padding(.horizontal, inset)
                     .firstUseTourTarget("editor.canvasbar", in: .editor, highlight: .rounded(EditorInterfaceRadius.group))
@@ -219,16 +204,12 @@ extension EditorView {
         }
     }
 
-    /// Every workspace divider behaves the same: drag writes memory only and
-    /// freezes the canvas raster, release persists, double-click restores.
     func beginSplitterDrag() {
         reflowGeneration &+= 1
         workspaceReflowTask?.cancel()
         if !isWorkspaceReflowing { isWorkspaceReflowing = true }
     }
 
-    /// A divider can lose its mouse-up when the editor resigns key. Settle
-    /// the last visible size once, whichever callback arrives first.
     func endSplitterDrag() {
         guard libraryResizeOrigin != nil || inspectorResizeOrigin != nil || timelineResizeOrigin != nil else { return }
         EditorDragFrameCoalescer.shared.flush()
@@ -312,7 +293,6 @@ extension EditorView {
             .offset(x: 4)
     }
 
-    /// Drag the inspector's left edge to resize it.
     var inspectorResizeHandle: some View {
         Color.clear
             .frame(width: 8)
@@ -347,16 +327,9 @@ extension EditorView {
     }
 
     func editorInspectorColumn(width: CGFloat) -> some View {
-        // Freeze the width passed into `EditorInspectorView` during active
-        // splitter dragging so `.equatable()` skips diffing the 2,200-line
-        // inspector tree on every drag pixel; the outer container clips smoothly
-        // and commits the exact width once on release.
         let stableContentWidth = inspectorResizeDraft == nil ? width : EditorInspectorSizing.clampedContentWidth(CGFloat(inspectorWidth))
         return GeometryReader { column in
             VStack(spacing: 0) {
-                // EditorInspectorView only branches on `contentHeight < 340`;
-                // passing a discrete threshold avoids diffing the entire
-                // inspector on every vertical pixel during window resize.
                 editorInspector(
                     contentWidth: stableContentWidth,
                     contentHeight: column.size.height < 340 ? 300 : 800
@@ -395,7 +368,6 @@ extension EditorView {
         .accessibilityIdentifier("editor.project.menu")
     }
 
-    /// The order of title, disclosure and pencil doesn't change while typing.
     func editorToolbar(layout: EditorWorkspaceLayout, width: CGFloat) -> some View {
         let compact = width < 1120
         let inspectorShown = !editorStore.monitorMode.hidesSides && panelLayout(width: width).hasInspector
@@ -655,7 +627,6 @@ extension EditorView {
             .help(String(format: appLocalized("上一帧（%@） · 后退 5 帧（%@）"),
                          editorStore.shortcuts[.previousFrame].label, editorStore.shortcuts[.backFive].label))
             .accessibilityLabel("上一帧")
-            // The one solid control: an ink disc, the glyph in the panel tone.
             Button {
                 playbackController.togglePlaybackFromUserIntent(for: editorStore.project.timeline.sourceSequence)
             } label: {
@@ -689,7 +660,6 @@ extension EditorView {
         let total = clipDuration ?? transportDuration
         let duration = Self.transportTimestamp(total)
         return HStack(spacing: 4) {
-            // Reserve enough digits for the whole programme without laying out the bar on each tick.
             Text(duration)
                 .hidden()
                 .fixedSize()
@@ -817,8 +787,6 @@ extension EditorView {
                     if !currentPanels.hasInspector { toggleInspector() }
                 },
                 onKeyboardSelected: {
-                    // A second click can come from another settings page even
-                    // when the timeline selection itself hasn't changed.
                     inspectorRoute.followSelection(from: nil, to: editorStore.selection, in: editorStore.previewProject)
                     if !currentPanels.hasInspector { toggleInspector() }
                 },
@@ -838,8 +806,6 @@ extension EditorView {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// Pass actual layout inputs across the workspace boundary. The bindings
-    /// and callbacks read live @State locations throughout this session.
     private struct TimelineInputs: Equatable {
         let session: EditorSessionID
         let store: ObjectIdentifier
@@ -882,8 +848,6 @@ extension EditorView {
         .disabled(isCropping || monitorFocused)
     }
 
-    /// Drag the line above the timeline to give the picture or the tracks
-    /// more room; double-click returns to automatic sizing.
     func timelineResizeHandle(current: CGFloat, maximum: CGFloat) -> some View {
         Color.clear
             .frame(height: 9)
@@ -930,7 +894,6 @@ extension EditorView {
     }
 }
 
-/// Keep the controls independent of per-frame playhead observation.
 private struct EditorReviewTools: View {
     let player: EditorPlaybackController
 
@@ -971,8 +934,6 @@ private struct EditorReviewTools: View {
     }
 }
 
-/// During title-bar zoom only this outer fit changes. The renderer, grid,
-/// crop handles and other overlays keep a single source aspect and centre.
 private struct EditorMonitorFit: ViewModifier {
     let width: CGFloat
     let height: CGFloat

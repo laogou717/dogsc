@@ -2,16 +2,11 @@ import AVFoundation
 import Foundation
 import RecorderCore
 
-/// Value-only geometry captured with a prepared generation. The display link
-/// never opens files or consults the primary recording for another source.
 struct EditorRecordingGeometry: Equatable, Sendable {
     let screenSize: CGSize
     let cameraSize: CGSize?
 }
 
-/// Values used to lay out the workspace. A rebuilt AV composition may have
-/// a different edit order and still use the very same recording files. Keep
-/// this projection free of transport objects, output times and pointer data.
 struct EditorRecordingCatalog: Equatable {
     let inventories: [UUID: EditorMediaInventories]
     let screens: [UUID: EditorMediaInput]
@@ -197,9 +192,6 @@ extension TimelineCompositionBundle {
     }
 }
 
-/// Native resolution uses the largest used recording while the canvas ratio
-/// stays anchored to the primary recording. Export, its size label and full
-/// quality preview all consume this same pixel envelope.
 enum EditorRecordingCanvasGeometry {
     static func sourceSize(project: RecorderProject, sizes: [UUID: CGSize],
                            recordingIDs: Set<UUID>? = nil) -> CGSize {
@@ -216,10 +208,6 @@ enum EditorRecordingCanvasGeometry {
         let envelope = CGSize(width: primary.width * scale, height: primary.height * scale)
         let canvas = project.canvas.pixelDimensions(resolution: .source,
             sourcePixelSize: CanvasDimensions(width: Int(envelope.width), height: Int(envelope.height)))
-        // Fitting a portrait phone's envelope INSIDE a landscape canvas used
-        // to turn 1320×2868 into a 1320×742 full-quality render. Preserve the
-        // device's pixel density by expanding the background envelope instead.
-        // Desktop-only projects retain their existing native canvas contract.
         for (id, size) in sizes where used.contains(id) && project.source(id)?.capture.source == .device {
             let sourceCrop = project.source(id)?.crop.clamped() ?? .full
             let density = max(size.width * sourceCrop.width / CGFloat(max(canvas.width, 2)),

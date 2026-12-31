@@ -1,8 +1,6 @@
 import AppKit
 import QuartzCore
 
-/// Fade the composited window contents as one surface. Animating only SwiftUI
-/// colours misses native scroll views and dynamic NSColor-backed controls.
 @MainActor
 enum WindowAppearanceTransition {
     static func apply(_ appearance: NSAppearance?, to window: NSWindow) {
@@ -24,17 +22,10 @@ enum WindowAppearanceTransition {
         }
     }
 
-    /// Dissolves the window from its current pixels into whatever the next
-    /// state change draws. A frozen snapshot covers the window while SwiftUI,
-    /// AppKit layers and asynchronous canvases all redraw underneath; only
-    /// once they have settled does the snapshot fade away, so nothing pops
-    /// in late or flashes through a half-updated layout.
     static func crossfade(_ window: NSWindow?, duration: TimeInterval = 0.26, change: () -> Void) {
         crossfade(window, duration: duration, waitsForPreviewFrame: false, change: change)
     }
 
-    /// Notified by the preview surface each time it presents a frame; a
-    /// crossfade that waits for the preview fades only after that.
     static func previewFramePresented() {
         let waiting = pendingReveals
         pendingReveals.removeAll()
@@ -43,10 +34,6 @@ enum WindowAppearanceTransition {
 
     private static var pendingReveals: [() -> Void] = []
 
-    /// `waitsForPreviewFrame`: hold the snapshot until the Metal preview
-    /// has presented a frame of the new state (crop enter/exit rebuilds a
-    /// 5K frame, which can take longer than the fixed beat), capped at
-    /// 0.6 s so nothing can stay frozen.
     static func crossfade(_ window: NSWindow?, duration: TimeInterval = 0.26,
                           waitsForPreviewFrame: Bool, change: () -> Void) {
         guard let window, let frameView = window.contentView,
@@ -62,7 +49,6 @@ enum WindowAppearanceTransition {
         let reveal = {
             guard !revealed else { return }
             revealed = true
-            // One more beat so SwiftUI overlays (veil, handles) commit too.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = duration
@@ -74,7 +60,6 @@ enum WindowAppearanceTransition {
             }
         }
         if waitsForPreviewFrame {
-            // Skip frames already in flight for the old state.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
                 guard !revealed else { return }
                 pendingReveals.append(reveal)
@@ -86,10 +71,6 @@ enum WindowAppearanceTransition {
     }
 }
 
-/// A frozen picture of the window that never takes clicks. The window
-/// server already holds the composited pixels (including Metal canvases), so
-/// copying them is near-instant; redrawing the view tree into a bitmap on the
-/// main thread is the slow path and only a fallback.
 private final class WindowSnapshotView: NSImageView {
     init?(capturing view: NSView) {
         let bounds = view.bounds
@@ -118,8 +99,6 @@ private final class WindowSnapshotView: NSImageView {
         CGRect, UInt32, UInt32, UInt32
     ) -> Unmanaged<CGImage>?
 
-    /// Looked up at run time: the call is still the fastest way to copy one
-    /// window's own pixels, and needs no capture session or async hop.
     private static let windowImageFunction: WindowImageFunction? = {
         guard let handle = dlopen(nil, RTLD_NOW),
               let symbol = dlsym(handle, "CGWindowListCreateImage") else { return nil }
@@ -128,8 +107,6 @@ private final class WindowSnapshotView: NSImageView {
 
     private static func windowServerImage(of window: NSWindow) -> CGImage? {
         guard let capture = windowImageFunction else { return nil }
-        // .null bounds = the window's own frame; option 1<<3 = including
-        // window; image option 1<<0 = ignore framing (no shadow).
         return capture(.null, 1 << 3, UInt32(window.windowNumber), 1 << 0)?.takeRetainedValue()
     }
 }

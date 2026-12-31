@@ -26,9 +26,6 @@ public enum RecordingSourceEditing {
         }
     }
 
-    /// `sourceRange` is the span of the recording to insert; nil inserts all
-    /// of it. A recording auditioned in the monitor with in and out marks is
-    /// inserted as exactly what was marked.
     public static func insertingFullRecording(_ sourceID: UUID, into project: RecorderProject,
                                              atOutputTime time: TimeInterval,
                                              sourceDurations: [UUID: TimeInterval],
@@ -86,10 +83,6 @@ public enum RecordingSourceEditing {
         return result
     }
 
-    /// A project whose main track still points at a removed recording cannot
-    /// be rendered at all, yet the rest of the edit is intact. Loading drops
-    /// those segments so the user can reopen and rescue the project instead
-    /// of facing a preview that fails before the editor appears.
     public static func droppingMissingSources(
         from project: RecorderProject
     ) -> (project: RecorderProject, droppedSegments: Int) {
@@ -99,8 +92,6 @@ public enum RecordingSourceEditing {
         guard case let .edited(segments) = project.timeline.sourceSequence else { return (result, 0) }
         let kept = segments.filter { $0.media != nil || available.contains($0.resolvedSourceID) }
         guard kept.count < segments.count else { return (result, 0) }
-        // An empty sequence is not a valid edit; fall back to the untouched
-        // primary recording, which is also what a project starts from.
         result.timeline.sourceSequence = kept.isEmpty ? .fullRecording : .edited(kept)
         result.timeline.primarySegmentAudioOverrides = ProjectTimelineEditing.prunedPrimarySegmentAudioOverrides(
             result.timeline.primarySegmentAudioOverrides, sourceSequence: result.timeline.sourceSequence)

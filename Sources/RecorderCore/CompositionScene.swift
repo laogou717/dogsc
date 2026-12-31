@@ -43,8 +43,6 @@ public struct ScreenSceneEvaluation: Equatable, Sendable {
     public var viewport: ZoomViewportTransform
     var optics = ScreenMotionOptics()
 
-    /// Drawing and exposure sampling must use the same path. An opening
-    /// adds its own tilt to both ends before interpolation.
     func projectedQuad(in rect: CompositionRect, extraPitch: Double = 0, extraYaw: Double = 0,
                        extraPerspective: Double = 0) -> ProjectedScreenQuad {
         let anchor = CompositionPoint(x: finalRect.x + finalRect.width * projectionAnchor.x,
@@ -80,9 +78,6 @@ public struct ScreenDecorationInsets: Equatable, Sendable {
     public static let zero = ScreenDecorationInsets()
 }
 
-/// Shared screen-frame measurements used before motion layout and again while
-/// lowering the final vector chrome. Keeping this formula in one place makes
-/// the motion anchor account for the exact same toolbar the renderer draws.
 public enum ScreenFrameGeometry {
     public static func decorationInsetsAtScaleOne(
         style: ScreenFrameStyle,
@@ -139,15 +134,7 @@ public struct CompositionSceneEvaluation: Equatable, Sendable {
     public var camera: CameraSceneEvaluation?
 }
 
-/// Pure scene geometry shared by SwiftUI preview and Core Image export.
-/// Coordinates use a top-left origin; the Core Image renderer performs only
-/// the final Y-axis conversion. Keeping all layout decisions here prevents
-/// preview/export drift as editor controls evolve.
 public enum CompositionSceneEvaluator {
-    /// Visual measurements in the project model are authored against a
-    /// 1080-pixel short edge. Scaling them with the output short edge keeps
-    /// padding, radii, borders, blur and shadows compositionally identical at
-    /// 1080p, 4K and every preview size.
     public static func canonicalStyleScale(
         canvasWidth: Double,
         canvasHeight: Double
@@ -155,11 +142,6 @@ public enum CompositionSceneEvaluator {
         max(min(canvasWidth, canvasHeight), 1) / 1080
     }
 
-    /// The current scene and previous-frame geometry read the same authored
-    /// motion tracks. A tiny exact-match cache (Equatable arrays, no
-    /// fingerprints) prevents rebuilding their sorted indexes on every frame.
-    /// `static let` keeps the reference immutable; the `@unchecked Sendable` +
-    /// NSLock boundary matches the export pipeline's shared-state pattern.
     private static let motionTrackCache = MotionTrackCacheStore()
 
     public static func evaluate(
@@ -193,9 +175,6 @@ public enum CompositionSceneEvaluator {
         let padding = min(max(project.canvas.padding * scale, 0), maximumPadding)
         let availableWidth = max(width - padding * 2, 2)
         let availableHeight = max(height - padding * 2, 2)
-        // Decide full bleed in the authored canvas. Preview rasters round to pixels;
-        // export may round again to an even codec size. A matching source covers
-        // those last fractional pixels at its own aspect, including during zoom.
         let canvasAspect = layoutAspectRatio ?? (width / height)
         let fullBleed = padding == 0 && project.canvas.screenFrame == .none
             && abs(croppedAspect / canvasAspect - 1) < 1e-9
@@ -261,9 +240,6 @@ public enum CompositionSceneEvaluator {
                 inheritedAutomaticFocus: inheritedAutomaticScreenMotionFocus
             )
         }
-        // Layout with the full border and asymmetric chrome at both endpoints.
-        // Intermediate offsets live in pixels, even when the card passes
-        // through exactly the size of the canvas.
         func placedRect(_ sample: ScreenMotionSample) -> CompositionRect {
             let size = min(max(sample.state.scale, 0.2), 4)
             let w = fittedRect.width * size, h = fittedRect.height * size
@@ -297,10 +273,6 @@ public enum CompositionSceneEvaluator {
         )
         let viewport: ZoomViewportTransform
         if let junction, blending {
-            // Frame the complete outgoing/incoming flat endpoint once. Add
-            // only its share of the travel and magnification to the moving
-            // card. Reframing after interpolation would clamp edge targets
-            // twice, multiplying scales and briefly reversing the camera.
             let clip = junction.zoom
             let fraction = 1 - screenMotionSample.optics.strength
             let focus = ZoomInterpolator.automaticTargetFocus(for: clip, automaticFocus: automaticZoomFocus)
@@ -324,10 +296,6 @@ public enum CompositionSceneEvaluator {
             }
             viewport = ZoomViewportTransform.make(from: zoom, crop: crop, covering: visibleRect)
         }
-        // Placement centres the complete card. Keep that same centre while
-        // magnifying it: asymmetric chrome (such as a browser toolbar) must
-        // not grow away from the already-centred content rectangle. The
-        // source-space focus still supplies the authored viewport travel.
         let decorationGrowth = manualScale * (viewport.scale - 1) / 2
         let finalRect = CompositionRect(
             x: baseRect.midX - baseRect.width * viewport.scale / 2
@@ -351,8 +319,6 @@ public enum CompositionSceneEvaluator {
             rotationZ: screenMotion.rotationZ,
             perspective: min(max(screenMotion.perspective, 0), 2),
             projectionAnchor: screenMotionSample.projectionAnchor,
-            // Full-canvas content has no inner card cut-outs. Keep the authored
-            // radius in the project so it returns when the layout has margins.
             finalCornerRadius: cornerWeight * max(project.canvas.cornerRadius, 0)
                 * scale * manualScale * viewport.scale,
             finalBorderWidth: baseBorderWidth * viewport.scale,
@@ -362,8 +328,6 @@ public enum CompositionSceneEvaluator {
         )
 
         let camera = cameraAspectRatio.map { aspectRatio in
-            // `project` 已按这一刻解析到当前片段（FrameScene 调用前写入
-            // settledCamera），所以这里的基准就是逐片段摄像头姿态。
             let baseCameraMotion = CameraMotionState(base: project.camera)
             let cameraMotion = (cameraMotionTrack ?? motionTrackCache.cameraTrack(
                 for: project.timeline.cameraMotionClips
@@ -387,10 +351,6 @@ public enum CompositionSceneEvaluator {
         return CompositionSceneEvaluation(screen: screen, camera: camera)
     }
 
-
-    /// Resolves a continuous camera-motion sample into final canvas geometry.
-    /// Shape changes and fullscreen transitions therefore use the same rect,
-    /// radius, border and opacity contract in preview and export.
     public static func evaluateCamera(
         style: CameraStyle,
         motion sample: CameraMotionSample,
@@ -406,8 +366,6 @@ public enum CompositionSceneEvaluator {
         let zoomScale = 1 + (style.scaleDuringZoom - 1) * zoomProgress
         let preferredCameraHeight = min(
             max(base * sample.size * zoomScale, 72 * max(styleScale, 0.000_1)),
-            // 大目标可以到角：上限放宽到画布的 1.2 倍（此前 0.8 会把
-            // "大目标+角落"裁掉，两边的屏幕始终露出来）。
             base * 1.2
         )
         let preferredCameraWidth = preferredCameraHeight * max(sample.aspectRatio, 0.01)
@@ -420,9 +378,6 @@ public enum CompositionSceneEvaluator {
         let cameraHeight = preferredCameraHeight * fitScale
         let positionX = min(max(sample.position.x, 0), 1)
         let positionY = min(max(sample.position.y, 0), 1)
-        // 0 and 1 dock against a safe margin (border and shadow included), not
-        // the canvas edge, so a corner camera is never cut. A camera larger
-        // than the canvas still docks flush and may overhang (x can be negative).
         let insetX = cameraEdgeInset(canvas: width, camera: cameraWidth, base: base, style: style, styleScale: styleScale)
         let insetY = cameraEdgeInset(canvas: height, camera: cameraHeight, base: base, style: style, styleScale: styleScale)
         let shapedRect = CompositionRect(
@@ -450,9 +405,6 @@ public enum CompositionSceneEvaluator {
         )
     }
 
-    /// Distance kept between a docked camera and the canvas edge along one
-    /// axis: 3.5 % of the short side plus the border and the shadow's reach,
-    /// shrinking to zero when the camera leaves no room for it.
     public static func cameraEdgeInset(
         canvas: Double,
         camera: Double,
@@ -471,10 +423,6 @@ public enum CompositionSceneEvaluator {
     }
 }
 
-/// Lock-protected exact-match cache for sorted motion tracks. The evaluator
-/// may run concurrently on preview and export threads; a bounded linear scan
-/// (≤4 entries) over Equatable clip arrays is far cheaper than re-sorting the
-/// tracks for every motion-blur sample.
 private final class MotionTrackCacheStore: @unchecked Sendable {
     private let lock = NSLock()
     private var screenEntries: [(key: [ScreenMotionClip], track: ScreenMotionTrack)] = []

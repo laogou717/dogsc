@@ -47,7 +47,6 @@ struct RecorderInputPopover: View {
             }
             .animation(RecorderMotion.settle, value: isOn)
         }
-        // The list is always current when it opens; nobody should have to ask.
         .onAppear { if kind != .systemAudio { model.refreshCaptureDevicesInBackground() } }
     }
 
@@ -150,11 +149,7 @@ struct RecorderInputPopover: View {
     }
 }
 
-/// The last couple of seconds of the microphone, scrolling. Quiet rooms draw
-/// a resting line; speech draws itself.
 struct RecorderLevelWave: View {
-    /// Only the 20 Hz clock reads `meter.value`; observing `meter` here would
-    /// double-invalidate the waveform view on every audio meter sample.
     let meter: LiveMicrophoneLevelState
     @State private var samples = [Double](repeating: 0, count: 44)
     private let clock = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
@@ -186,9 +181,6 @@ struct RecorderLevelWave: View {
     }
 }
 
-/// Everything that is not needed for every take: where it goes, how it is
-/// encoded, the memo, settings, and the way out. Controls explain
-/// themselves; there are no captions.
 struct RecorderSavePopover: View {
     private static var expand: Animation? {
         RecorderMotion.reduces ? nil : .timingCurve(0.2, 0, 0, 1, duration: 0.24)
@@ -381,8 +373,6 @@ struct RecorderSavePopover: View {
                         }
                     }
                     .padding(.leading, 20)
-                    // Rows fade in place while the rows below make room;
-                    // nothing slides over the label above (EDT-065).
                     .transition(RecorderMotion.reduces ? .identity : .asymmetric(
                         insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.08)),
                         removal: .opacity.animation(.easeOut(duration: 0.08))))

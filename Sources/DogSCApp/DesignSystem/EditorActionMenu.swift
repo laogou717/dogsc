@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// The editor uses its own readable action cards; AppKit still owns popover
-/// placement, focus and outside-click dismissal.
 struct EditorActionMenu<Label: View>: View {
     let title: String
     private let itemsProvider: () -> [RecorderMenuItem]
@@ -122,8 +120,6 @@ struct EditorActionMenu<Label: View>: View {
                 let detailWidth = item.detail.map {
                     AppTypography.regularTextWidth($0, size: 12)
                 } ?? 0
-                // Include both insets, the spacer and both of its gaps. The
-                // checkmark reserves its column even on unselected actions.
                 let row: CGFloat = 8 + 16 + 12 + 2 * 8 + 13
                 let icon: CGFloat = item.systemImage == nil ? 0 : 18 + 8
                 return max(titleWidth, detailWidth) + row + icon

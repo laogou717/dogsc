@@ -3,9 +3,6 @@ import CoreImage
 import CoreText
 import RecorderCore
 
-/// Core Text subtitle raster shared by preview and export (EDT-054). The
-/// box is cached by content and size; the entrance/exit is applied as a
-/// transform per frame, so animation costs no re-raster (except typing).
 enum SubtitleRasterizer {
     private final class Cache: @unchecked Sendable {
         let storage: NSCache<NSString, CIImage> = {
@@ -18,9 +15,6 @@ enum SubtitleRasterizer {
     static let entranceDuration: TimeInterval = 0.28
 
     static func resolvedFont(_ style: SubtitleStyle, size: CGFloat) -> CTFont {
-        // CoreText + immutable NSFontDescriptor (toll-free bridged CTFontDescriptor)
-        // is thread-safe for preview renderQueue and export videoQueue without
-        // touching the main-thread-only NSFontManager singleton.
         if let family = style.fontFamily, !family.isEmpty {
             let weightValue: CGFloat = style.bold ? 0.4 : 0.0
             let traits: [CFString: Any] = [
@@ -48,8 +42,6 @@ enum SubtitleRasterizer {
             ?? CTFontCreateWithName("HelveticaNeue" as CFString, size, nil)
         var descriptor = CTFontCopyFontDescriptor(base) as NSFontDescriptor
         if style.bold {
-            // Match the released app's `.semibold` bold weight for all built-in
-            // system subtitle fonts rather than `.emphasizedSystem` (`.bold`).
             descriptor = descriptor.addingAttributes([
                 .traits: [NSFontDescriptor.TraitKey.weight: NSFont.Weight.semibold],
             ])
@@ -70,8 +62,6 @@ enum SubtitleRasterizer {
         resolvedFont(style, size: size)
     }
 
-    /// Visual raster cache key excluding `bottomMargin` and `entrance` so
-    /// vertical subtitle drags and entrance changes hit the cached bitmap 100%.
     private static func rasterKey(for subtitle: FrameSubtitleScene, visibleCharacters: Int?, canvasSize: CGSize) -> NSString {
         let s = subtitle.style
         return "\(subtitle.text)|\(subtitle.secondaryText ?? "")|\(s.font.rawValue)|\(s.fontFamily ?? "")|\(s.bold)|\(s.fontScale)|\(s.textColor.hexString)|\(s.backgroundOpacity)|\(Int(canvasSize.width.rounded()))x\(Int(canvasSize.height.rounded()))|\(visibleCharacters ?? -1)" as NSString
@@ -83,8 +73,6 @@ enum SubtitleRasterizer {
     }
     private static let sizeCache = SizeCache()
 
-    /// Measures the subtitle box size using CoreText typographic bounds only,
-    /// without allocating a CGContext or rasterizing a CGImage on the main thread.
     private static func measureBoxSize(for subtitle: FrameSubtitleScene, canvasSize: CGSize) -> CGSize {
         let style = subtitle.style
         let key = rasterKey(for: subtitle, visibleCharacters: nil, canvasSize: canvasSize)
@@ -127,9 +115,6 @@ enum SubtitleRasterizer {
         return boxSize
     }
 
-    /// The unanimated box at its resting place (Core Image coordinates).
-    /// Each language is exactly one line: a line too long for the frame is
-    /// set smaller instead of wrapping into a tall block.
     private static func box(for subtitle: FrameSubtitleScene, visibleCharacters: Int?, canvasRect: CGRect) -> CIImage? {
         let style = subtitle.style
         let key = rasterKey(for: subtitle, visibleCharacters: visibleCharacters, canvasSize: canvasRect.size)
@@ -187,7 +172,6 @@ enum SubtitleRasterizer {
                                        cornerWidth: baseSize * 0.3, cornerHeight: baseSize * 0.3, transform: nil))
                 context.fillPath()
             }
-            // Core Graphics draws from the bottom: secondary line first.
             var baseline = padding * 0.55 + secondarySize * 0.32
             if let secondary {
                 context.textPosition = CGPoint(x: (boxSize.width - width(secondary)) / 2, y: baseline)
@@ -241,7 +225,6 @@ enum SubtitleRasterizer {
         return image.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(opacity))])
     }
 
-    /// The resting box in top-left canvas points, for canvas hit-testing.
     static func boxRect(for subtitle: FrameSubtitleScene, canvasSize: CGSize) -> CGRect? {
         let boxSize = measureBoxSize(for: subtitle, canvasSize: canvasSize)
         guard boxSize.width > 1, boxSize.height > 1 else { return nil }

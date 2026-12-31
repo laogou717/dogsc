@@ -1,8 +1,5 @@
 import Foundation
 
-/// Times a single assistant turn using a monotonic clock. Bridge calls may
-/// overlap. The remaining wall time includes CLI work, transport and user/model
-/// waits and cannot be attributed to model inference alone.
 struct AgentTurnTiming {
     let start: TimeInterval
     private var dispatched: TimeInterval?
