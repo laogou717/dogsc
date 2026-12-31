@@ -7,6 +7,11 @@ struct RecordingResumeTiming: Sendable {
     let hostTime: TimeInterval
     let accumulatedPauseDuration: TimeInterval
 
+    fileprivate init(hostTime: TimeInterval, accumulatedPauseDuration: TimeInterval) {
+        self.hostTime = hostTime
+        self.accumulatedPauseDuration = accumulatedPauseDuration
+    }
+
     init?(
         videoStartedAtHostTime: TimeInterval,
         resumedAtHostTime: TimeInterval,
@@ -22,6 +27,34 @@ struct RecordingResumeTiming: Sendable {
             resumedAtHostTime - videoStartedAtHostTime - completedVideoDuration,
             0
         )
+    }
+}
+
+/// A continuous writer keeps its input streams alive while paused. In that
+/// case only the deliberate pause counts. The interval between two complete
+/// samples can include minutes of static content or a delayed first callback.
+struct ContinuousRecordingClock: Sendable {
+    private var pausedAt: TimeInterval?
+    private(set) var lastResume: RecordingResumeTiming?
+    var isPaused: Bool { pausedAt != nil }
+
+    mutating func pause(at hostTime: TimeInterval) {
+        guard hostTime.isFinite, pausedAt == nil,
+              hostTime >= (lastResume?.hostTime ?? 0) else { return }
+        pausedAt = hostTime
+    }
+
+    mutating func resume(at hostTime: TimeInterval) -> RecordingResumeTiming? {
+        guard let start = pausedAt, hostTime.isFinite, hostTime >= start else { return nil }
+        let timing = RecordingResumeTiming(hostTime: hostTime,
+            accumulatedPauseDuration: (lastResume?.accumulatedPauseDuration ?? 0) + (hostTime - start))
+        lastResume = timing
+        pausedAt = nil
+        return timing
+    }
+
+    func accepts(sampleHostTime: TimeInterval) -> Bool {
+        !isPaused && sampleHostTime.isFinite && sampleHostTime >= (lastResume?.hostTime ?? 0)
     }
 }
 

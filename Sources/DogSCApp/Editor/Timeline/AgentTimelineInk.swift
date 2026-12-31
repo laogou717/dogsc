@@ -463,6 +463,9 @@ private final class AgentTimelinePointer {
     private func text(for cue: AgentTimelineCue, edge: AgentTimelineLayout.Projection.Edge?) -> String {
         let action: String = switch cue.kind {
         case .prepare: appLocalized("准备音频")
+        case .marker: appLocalized("已添加标记")
+        case .pointer: appLocalized("查看鼠标轨迹")
+        case .motionPreview: appLocalized("预览动效")
         case .listen: appLocalized("检查口播")
         case .inspect: cue.spans.count == 1 ? appLocalized("查看画面")
             : String(format: appLocalized("查看 %lld 帧"), Int64(cue.spans.count))

@@ -73,10 +73,12 @@ extension EditorTimelineView {
         // land on a hidden/folded zoom lane or on the primary filmstrip.
         if recordingDropPreview.item?.isMovement == true { return .main }
         if point.y >= primaryLaneTop && point.y < primaryLaneTop + primaryTimelineHeight { return .main }
+        if let template = recordingDropPreview.item?.template, template.primary && !template.singleDesign { return nil }
         for lane in upperLanes + lowerLanes where point.y >= laneTop(lane) && point.y < laneTop(lane) + laneHeight(lane) {
             switch lane {
             case let .layer(index), let .titles(index):
                 return .overlay(laneSummary.destinationRow(layer: index, title: recordingDropPreview.item?.isTitle == true))
+            case .audio where recordingDropPreview.item?.scene != nil || recordingDropPreview.item?.template != nil: return nil
             case .audio, .groupHeader(.layers), .moreLayers: return .overlay(lane)
             default: break
             }
@@ -87,7 +89,7 @@ extension EditorTimelineView {
     func updateMediaDrop(at point: CGPoint, isRecording: Bool, width: CGFloat, duration: Double) -> Bool {
         let raw = mainTrackDropTime(atX: point.x, width: width, duration: duration)
         guard let target = mediaDropTarget(at: point, time: raw, duration: duration),
-              (!isRecording && recordingDropPreview.item?.isTitle != true) || target.recordingLane != nil else {
+              (!isRecording && recordingDropPreview.item?.overlayOnly != true) || target.recordingLane != nil else {
             recordingDropPreview.location = nil
             timelineSnap.reset()
             return false
@@ -100,7 +102,13 @@ extension EditorTimelineView {
         let time: Double
         if draggingSound {
             time = AudioDropPlacement.timing(at: raw, length: recordingDropPreview.item?.duration, duration: duration).startTime
-        } else if lane == nil, recordingDropPreview.item?.isTitle != true, recordingDropPreview.item?.isMovement != true {
+        } else if let title = recordingDropPreview.item?.template, !title.primary || lane != nil {
+            time = min(max(raw, 0), max(0, duration - title.duration))
+        } else if let scene = recordingDropPreview.item?.scene, scene.isOverlay || lane != nil {
+            time = scene.overlayTiming(at: raw, duration: duration).startTime
+        } else if recordingDropPreview.item?.isSticker == true {
+            time = min(max(raw, 0), max(0, duration - 0.25))
+        } else if lane == nil, recordingDropPreview.item?.overlayOnly != true, recordingDropPreview.item?.isMovement != true {
             time = timelineMap.map { RecordingProjectImport.insertionTime(raw, map: $0) } ?? raw
         } else {
             time = raw
@@ -138,7 +146,7 @@ extension EditorTimelineView {
     func prepareMediaDrop(at point: CGPoint, width: CGFloat, duration: TimeInterval, isRecording: Bool) -> (@MainActor ([EditorMediaDrag.Item]) -> Void)? {
         let time = mainTrackDropTime(atX: point.x, width: width, duration: duration)
         guard let target = mediaDropTarget(at: point, time: time, duration: duration),
-              (!isRecording && recordingDropPreview.item?.isTitle != true) || target.recordingLane != nil else { return nil }
+              (!isRecording && recordingDropPreview.item?.overlayOnly != true) || target.recordingLane != nil else { return nil }
         if draggingSound { recordingDropPreview.commitVerticalPosition() }
         return { items in
             let drop = TimelineMediaDrop(items)
@@ -186,6 +194,62 @@ extension EditorTimelineView {
                     revealTimelineTracks([.audioClip(clip.id)])
                     playbackController.seek(to: clip.timing.startTime, pausing: true)
                 } catch { onError(appErrorDescription(error)) }
+                return
+            }
+            if case let .sticker(key) = item {
+                guard let lane = target.recordingLane else { return }
+                let layer: Int? = if case let .layer(index) = lane { index } else { nil }
+                do {
+                    let clip = try editorStore.addShelfSticker(key, at: time, duration: duration, layer: layer)
+                    multiSelection = []
+                    selectedPrimarySegmentIDs = []
+                    EditorAssetMonitor.shared.returnToProgramme()
+                    revealTransferredOverlay()
+                    editorStore.trackReveal.send(.sticker(clip.id))
+                    playbackController.seek(to: clip.timing.startTime, pausing: true)
+                } catch { onError(appErrorDescription(error)) }
+                return
+            }
+            if case let .titleTemplate(id, digest) = item {
+                guard let lane = target.recordingLane else { return }
+                let layer: Int? = if case let .layer(index) = lane { index } else { nil }
+                playbackController.pause(revealingPlayhead: false)
+                Task { @MainActor in
+                    do {
+                        let placed = try await editorStore.placeSavedTitle(id, digest: digest, at: time,
+                            onMain: lane == .mainTrack ? nil : false, layer: layer,
+                            sourceDurations: sourceDurations, session: mediaSession)
+                        multiSelection = placed.items.count > 1 ? placed.items : []
+                        selectedPrimarySegmentIDs = placed.primaryIDs
+                        EditorAssetMonitor.shared.returnToProgramme()
+                        revealTimelineTracks(Array(placed.items))
+                        editorStore.trackReveal.send(placed.selection)
+                        playbackController.seek(to: placed.previewTime, pausing: true)
+                        editorStore.claimTimelineKeyboardFocus()
+                    } catch is CancellationError {}
+                    catch { onError(appErrorDescription(error)) }
+                }
+                return
+            }
+            if case let .titleScene(scene) = item {
+                guard let lane = target.recordingLane else { return }
+                let layer: Int? = if case let .layer(index) = lane { index } else { nil }
+                let main = lane == .mainTrack && !scene.isOverlay
+                playbackController.pause(revealingPlayhead: false)
+                Task { @MainActor in
+                    do {
+                        let placed = try await editorStore.addTitleScene(scene, at: time, onMain: main,
+                            layer: layer, sourceDurations: sourceDurations, session: mediaSession)
+                        multiSelection = []
+                        selectedPrimarySegmentIDs = []
+                        EditorAssetMonitor.shared.returnToProgramme()
+                        revealTimelineTracks([placed.selection])
+                        editorStore.trackReveal.send(placed.selection)
+                        playbackController.seek(to: placed.previewTime, pausing: true)
+                        editorStore.claimTimelineKeyboardFocus()
+                    } catch is CancellationError { }
+                    catch { onError(appErrorDescription(error)) }
+                }
                 return
             }
             if case let .title(card) = item {

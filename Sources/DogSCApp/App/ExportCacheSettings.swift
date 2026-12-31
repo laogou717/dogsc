@@ -135,7 +135,6 @@ struct ExportCacheSettings: View {
         let warning = AppDialog(
             title: "调低缓存上限？",
             message: "当前项目的部分缓存可能被清理，下次需要重新渲染。项目和素材会保留。",
-            layout: .cacheReduction,
             actions: [
                 .init(id: "cancel", title: "取消", role: .cancel),
                 .init(id: "reduce", title: "调低上限", role: .destructive)

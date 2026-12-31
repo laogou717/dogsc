@@ -190,14 +190,12 @@ extension CanvasPreview {
         case let .sticker(id):
             guard let clip = editorStore.previewProject.timeline.stickerClips.first(where: { $0.id == id }),
                   let sticker = scene.stickers.first(where: { $0.id == id }) else { return nil }
-            let width = canvasSize.width * sticker.width * sticker.scale
-            let sourceSize = resolvedStickerImages[sticker.relativePath]?.size ?? CGSize(width: 1, height: 1)
-            let height = width * max(sourceSize.height, 1) / max(sourceSize.width, 1)
+            let size = sticker.editingSize(canvasWidth: canvasSize.width,
+                                           image: resolvedStickerImages[sticker.relativePath]?.size)
             let center = CGPoint(
                 x: canvasSize.width * (sticker.position.x + sticker.offset.x),
                 y: canvasSize.height * (sticker.position.y + sticker.offset.y)
             )
-            let size = CGSize(width: width, height: height)
             let bounds = rotatedStickerBounds(center: center, size: size, rotation: sticker.rotationRadians)
             let handle = stickerRotationHandleGeometry(
                 center: center, size: size, rotation: sticker.rotationRadians, canvasSize: canvasSize
@@ -313,42 +311,67 @@ extension CanvasPreview {
 
     // MARK: 贴图
 
-    /// The two things reached for most on a pasted picture: how it comes
-    /// in, and whether the recording steps aside. Everything else lives in
-    /// the inspector.
+    /// Annotations expose their editable ink, text and direction here.
+    /// Ordinary pictures keep their original background switch.
     func stickerQuickEditor(_ clip: StickerClip) -> some View {
         let motion = StickerMotionStyle(clip.animation)
         return EditorFloatBar {
-            EditorActionMenu(title: "贴图动画", items: StickerMotionStyle.allCases.map { style in
-                .action(style.entranceTitle, isOn: motion == style) {
-                    guard style != motion else { return }
-                    replaceSticker(id: clip.id, actionName: "选择贴图动画") {
-                        $0.animation = style.preset(direction: StickerSlideDirection($0.animation) ?? .left)
+            if let pen = clip.design?.motion {
+                EditorActionMenu(title: "贴图风格", items: StickerInk.Style.allCases.map { style in
+                    .action(style.name, isOn: style == pen.style) {
+                        guard style != pen.style else { return }
+                        do { try editorStore.editStickerDesign(id: clip.id) { $0.changeInkStyle(to: style) } }
+                        catch { onError(appErrorDescription(error)) }
                     }
+                }, showsHover: false) {
+                    stickerMenuLabel(pen.style.name)
                 }
-            }, showsHover: false) {
-                EditorFloatBarButtonSurface {
-                    HStack(spacing: 5) {
-                        Text(appLocalized(motion.entranceTitle))
-                        AppLineIcon(kind: .chevronDown, size: 9).foregroundStyle(EditorTheme.tertiaryText)
-                    }
-                }
+                .accessibilityValue(appLocalized(pen.style.name))
+            } else {
+                stickerEntranceMenu(clip, motion: motion)
             }
-            .help("选择贴图动画")
-            .accessibilityValue(appLocalized(motion.entranceTitle))
             EditorFloatBarSeparator()
-            EditorFloatBarButton(
-                title: "仅背景",
-                help: clip.hidesScreen ? "恢复录屏画面" : "隐藏录屏画面，仅保留画布背景与贴图",
-                isOn: clip.hidesScreen
-            ) {
-                replaceSticker(id: clip.id, actionName: clip.hidesScreen ? "关闭贴图仅背景" : "开启贴图仅背景") {
-                    $0.hidesScreen.toggle()
+            if let design = clip.design, design.inkKind != nil || StickerSymbol(rawValue: design.symbol) != nil {
+                StickerQuickControls(store: editorStore, id: clip.id, design: design, onError: onError)
+                    .id(clip.id)
+            } else {
+                EditorFloatBarButton(
+                    title: "仅背景",
+                    help: clip.hidesScreen ? "恢复录屏画面" : "隐藏录屏画面，仅保留画布背景与贴图",
+                    isOn: clip.hidesScreen
+                ) {
+                    replaceSticker(id: clip.id, actionName: clip.hidesScreen ? "关闭贴图仅背景" : "开启贴图仅背景") {
+                        $0.hidesScreen.toggle()
+                    }
                 }
             }
             EditorFloatBarSeparator()
             EditorFloatBarButton(icon: .trash, help: "删除") { removeSelectedFloatBarOverlay() }
         }
+    }
+
+    private func stickerMenuLabel(_ title: String) -> some View {
+        EditorFloatBarButtonSurface {
+            HStack(spacing: 5) {
+                Text(appLocalized(title))
+                AppLineIcon(kind: .chevronDown, size: 9).foregroundStyle(EditorTheme.tertiaryText)
+            }
+        }
+    }
+
+    private func stickerEntranceMenu(_ clip: StickerClip, motion: StickerMotionStyle) -> some View {
+        EditorActionMenu(title: "贴图动画", items: StickerMotionStyle.allCases.map { style in
+            .action(style.entranceTitle, isOn: motion == style) {
+                guard style != motion else { return }
+                replaceSticker(id: clip.id, actionName: "选择贴图动画") {
+                    $0.animation = style.preset(direction: StickerSlideDirection($0.animation) ?? .left)
+                }
+            }
+        }, showsHover: false) {
+            stickerMenuLabel(motion.entranceTitle)
+        }
+        .help("选择贴图动画")
+        .accessibilityValue(appLocalized(motion.entranceTitle))
     }
 
     // MARK: 动效里的元素
@@ -557,6 +580,54 @@ extension CanvasPreview {
         }
     }
 
+}
+
+private struct StickerQuickControls: View {
+    let store: EditorStore
+    let id: UUID
+    let design: StickerDesign
+    let onError: (String) -> Void
+    @State private var editingText = false
+    @State private var editingInk = false
+    @State private var draftInk: HexColor?
+
+    var body: some View {
+        Button { editingInk = true } label: {
+            EditorFloatBarButtonSurface(isOn: editingInk) {
+                Circle().fill(Color(hex: draftInk ?? design.ink))
+                    .overlay { Circle().strokeBorder(EditorTheme.chrome(0.18), lineWidth: 0.75) }
+                    .frame(width: 15, height: 15)
+            }
+        }
+        .buttonStyle(.editorToolbarPress)
+        .help(appLocalized("标注颜色"))
+        .accessibilityLabel(appLocalized("标注颜色"))
+        .accessibilityValue(design.ink.hexString)
+        .editorPopover(isPresented: $editingInk, arrowEdge: .bottom, establishesKeyboardEntry: false) {
+            EditorColorPalette(title: "标注颜色", value: design.ink) { draftInk = $0 }
+                .onDisappear {
+                    guard let draftInk else { return }
+                    self.draftInk = nil
+                    if draftInk != design.ink { update { $0.ink = draftInk } }
+                }
+        }
+        if let text = design.text {
+            EditorFloatBarTextButton(text: text, isPresented: $editingText) { newText in
+                update { $0.text = newText }
+            }
+        }
+        if design.supportsMirror {
+            EditorFloatBarButton(icon: .mirror, help: "水平翻转", isOn: design.mirrored) {
+                update { $0.mirrored.toggle() }
+            }
+        }
+    }
+
+    private func update(_ change: (inout StickerDesign) -> Void) {
+        guard store.project.timeline.stickerClips.contains(where: { $0.id == id && $0.design == design }) else { return }
+        do { try store.editStickerDesign(id: id, change: change) }
+        catch { onError(appErrorDescription(error)) }
+    }
 }
 
 /// The float bar's "编辑文字" button: opens a small field for the element's

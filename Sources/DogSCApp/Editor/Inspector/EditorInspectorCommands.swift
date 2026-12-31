@@ -352,9 +352,8 @@ extension EditorInspectorView {
                       editorStore.project.timeline.screenMotionClips[index].origin != value
                 else { return }
                 var updated = editorStore.project
-                let reference = updated.trackingReference(
-                    for: updated.timeline.screenMotionClips[index], at: playbackController.outputTime,
-                    pointer: mediaSession.mediaPlan?.pointer
+                let reference = mediaSession.trackingReference(
+                    for: updated.timeline.screenMotionClips[index], at: playbackController.outputTime, in: updated
                 )
                 updated.timeline.screenMotionClips[index].setPointerFollow(value == .automatic, trackingAt: reference)
                 do {

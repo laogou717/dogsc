@@ -4,14 +4,14 @@ import RecorderCore
 extension AgentTimelineWork.Action {
     var isCommit: Bool {
         switch self {
-        case .join, .captions, .correction, .placement, .update, .removal: true
-        case .prepare, .listen, .inspect, .inspectClips, .preview, .cutting, .checkingCaptions: false
+        case .join, .captions, .correction, .placement, .update, .removal, .marker: true
+        case .prepare, .listen, .inspect, .inspectClips, .preview, .cutting, .checkingCaptions, .pointer, .motionPreview: false
         }
     }
     var isCaption: Bool { self == .captions || self == .correction || self == .checkingCaptions }
     var isSelection: Bool { self == .preview || self == .cutting }
-    var isClip: Bool { self == .inspectClips || self == .placement || self == .update || self == .removal }
-    var isInspection: Bool { self == .inspect || self == .inspectClips || self == .listen || self == .checkingCaptions }
+    var isClip: Bool { self == .inspectClips || self == .motionPreview || self == .placement || self == .update || self == .removal }
+    var isInspection: Bool { self == .inspect || self == .inspectClips || self == .listen || self == .checkingCaptions || self == .pointer || self == .motionPreview }
     var acknowledgment: TimeInterval { isInspection ? 2.4 : isCommit ? 1.14 : 0.82 }
 }
 
@@ -50,7 +50,7 @@ struct AgentTimelineCue: Equatable {
                 completedCuts = processed
                 spans = Array(work.spans.suffix(max(1, processed)))
             } else {
-                spans = work.spans
+                spans = work.reviewedTime.map { [.init(start: $0, end: $0)] } ?? work.spans
             }
         }
         guard duration.isFinite, duration > 0, !spans.isEmpty else { return nil }
@@ -307,6 +307,7 @@ struct AgentTimelineLayout: Equatable {
 
     private func track(for kind: AgentTimelineWork.Action) -> ClosedRange<CGFloat> {
         // Hidden, deleted and folded clips have no reliable onscreen row.
+        if kind == .marker { return 2...max(3, min(ruler, TimelineMarkerStrip.height) - 2) }
         if kind.isClip { return underRuler }
         if kind.isCaption {
             // The subtitle lane can be hidden or just about to appear.

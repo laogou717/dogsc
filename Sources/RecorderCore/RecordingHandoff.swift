@@ -75,7 +75,8 @@ struct RecordingHandoff {
         duration = min(0.36, current.outputDuration, entry)
         // A crop or an intervening cut changes the coordinate system. Never
         // leave a registration transform half applied when that clip ends.
-        let canMeasure = current.outputDuration + 1e-6 >= entry &&
+        let canMeasure = current.mediaRotation == nil && prior.mediaRotation == nil &&
+            current.outputDuration + 1e-6 >= entry &&
             project.resolvedCrop(for: prior) == .full && project.resolvedCrop(for: current) == .full
         measurementID = canMeasure ? current.id : nil
         region = canMeasure ? matches[current.id].flatMap { $0.canFrameRecording(at: previous.scale) ? $0 : nil } : nil
@@ -84,20 +85,26 @@ struct RecordingHandoff {
     /// A new pointer stream changes the target, not the instantaneous focal
     /// plane. Sample the retained side of the cut even on a random seek.
     func focus(at time: Double, target: CompositionPoint, screen: FrameScreenScene,
-               project: RecorderProject, pointer: ProjectPointerTrack?) -> CompositionPoint {
+               project: RecorderProject, pointer: ProjectPointerTrack?,
+               aspects: RecordingAspectTransitions? = nil, sourceAspect: Double = 1) -> CompositionPoint {
         guard let pointer, let p = SegmentAppearanceTransition.progress(at: max(time, edge.start),
             boundary: edge.start, duration: duration) else { return target }
-        let tail = pointer.evaluation(at: edge.start - min(prior.outputDuration / 2, 0.000_01),
+        let probe = edge.start - min(prior.outputDuration / 2, 0.000_01)
+        let tail = pointer.evaluation(at: probe,
             motion: prior.sceneStyle?.motion ?? project.motion, style: prior.sceneStyle?.cursor ?? project.cursorStyle)
         guard let point = tail.cursor?.location ?? tail.position else { return target }
         let oldCrop = project.resolvedCrop(for: prior).clamped()
-        let u = (point.x - oldCrop.x) / oldCrop.width
-        let v = (point.y - oldCrop.y) / oldCrop.height
-        guard (0...1).contains(u), (0...1).contains(v) else { return target }
+        var local = NormalizedPoint(x: (point.x - oldCrop.x) / oldCrop.width, y: (point.y - oldCrop.y) / oldCrop.height)
+        if let rotation = prior.mediaRotation {
+            let aspect = aspects?.sourceAspectRatio(atOutputTime: probe, sourceID: prior.resolvedSourceID) ?? sourceAspect
+            local = MediaRotation.Transform(rotation: rotation, sourceAspect: aspect * oldCrop.width / oldCrop.height)
+                .forward(local)
+        }
+        guard (0...1).contains(local.x), (0...1).contains(local.y) else { return target }
         let box = region ?? .full
         let content = screen.sourceContentRect
-        let x = content.x + content.width * (box.x + box.width * u)
-        let y = content.y + content.height * (box.y + box.height * v)
+        let x = content.x + content.width * (box.x + box.width * local.x)
+        let y = content.y + content.height * (box.y + box.height * local.y)
         return CompositionPoint(x: x + (target.x - x) * p, y: y + (target.y - y) * p)
     }
 }
@@ -149,7 +156,10 @@ struct RecordingZoomReturn {
                 project: prior, time: start, canvasWidth: size.width, canvasHeight: size.height,
                 sourceAspectRatio: aspect, layoutAspectRatio: layoutAspect, styleScale: styleScale,
                 automaticZoomFocus: focus, zoomTrack: zooms, screenMotionTrack: spatial,
-                zoomMotion: motion).screen
+                zoomMotion: motion, mediaTransform: previous.mediaRotation.map {
+                    let crop = prior.canvas.crop.clamped()
+                    return .init(rotation: $0, sourceAspect: aspect * crop.width / crop.height)
+                }).screen
         }
 
         var outgoing = endpoint(first)

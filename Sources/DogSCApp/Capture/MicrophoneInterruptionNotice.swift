@@ -22,7 +22,7 @@ final class MicrophoneInterruptionNotice {
         panel.hidesOnDeactivate = false
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .ignoresCycle]
-        let view = NSHostingView(rootView: AppDialogCard(dialog: card, input: AppDialogInput(""), width: 340,
+        let view = NSHostingView(rootView: AppDialogCard(dialog: card, input: AppDialogInput(""),
             respond: { [weak self] _ in self?.dismiss() }))
         panel.contentView = view
         panel.setContentSize(view.fittingSize)

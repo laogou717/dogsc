@@ -89,6 +89,25 @@
             <array><string>public.data</string></array>
         </dict>
         <dict>
+            <key>UTTypeIdentifier</key>
+            <string>cn.laogou.dogsc.sticker-drag</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>cn.laogou.dogsc.title-template</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+            <key>UTTypeDescription</key>
+            <string>DogSC Title Template</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>dogsctitle</string></array>
+            </dict>
+        </dict>
+        <dict>
             <key>UTTypeConformsTo</key>
             <array>
                 <string>com.apple.package</string>

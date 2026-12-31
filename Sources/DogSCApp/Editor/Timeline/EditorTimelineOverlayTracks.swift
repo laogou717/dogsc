@@ -83,7 +83,7 @@ extension EditorTimelineDerivedPresentationCache {
             TimelineOverlayClip(
                 id: sticker.id,
                 timing: sticker.timing,
-                title: sticker.titleCard?.text ?? names.image(sticker.relativePath, fallback: orderedStickers.count > 1
+                title: sticker.titleCard?.text ?? sticker.annotationTitle ?? names.image(sticker.relativePath, fallback: orderedStickers.count > 1
                     ? String(format: appLocalized("贴图 · 层 %lld"), Int64(rank + 1))
                     : appLocalized("贴图")),
                 kind: .sticker,
@@ -100,10 +100,11 @@ extension EditorTimelineDerivedPresentationCache {
             TimelineOverlayClip(
                 id: $0.id,
                 timing: $0.timing,
-                title: motionNames.name(for: $0.sourcePath),
+                title: $0.titleSceneLabel ?? motionNames.name(for: $0.sourcePath),
                 kind: .animation,
                 layerIndex: 10_000 + $0.layerIndex,
-                layer: $0.layerIndex
+                layer: $0.layerIndex,
+                isTitle: $0.titleSceneID != nil
             )
         }
         let audio = timeline.audioClips.map {
@@ -708,10 +709,15 @@ extension EditorTimelineView {
 
     private func highlightsVisualDrop(on lane: TimelineLane) -> Bool {
         guard case let .layer(layer) = overlayDragTarget, lane.visualLayer == layer else { return false }
-        let title = overlayTimelineDrag.flatMap { drag in
-            drag.kind == .sticker ? editorStore.project.timeline.stickerClips.first { $0.id == drag.id }?.titleCard : nil
-        }
-        return lane == laneSummary.destinationRow(layer: layer, title: title != nil)
+        let timeline = editorStore.project.timeline
+        let title = overlayTimelineDrag.map { drag in
+            switch drag.kind {
+            case .sticker: timeline.stickerClips.first { $0.id == drag.id }?.titleCard != nil
+            case .animation: timeline.animationClips.first { $0.id == drag.id }?.titleSceneID != nil
+            default: false
+            }
+        } ?? false
+        return lane == laneSummary.destinationRow(layer: layer, title: title)
     }
 
     private func audioNumber(_ lane: TimelineLane) -> Int? { if case let .audio(n) = lane { n } else { nil } }
@@ -902,8 +908,7 @@ extension EditorTimelineView {
                     clip.sourceStart = audio.sourceStart
                     clip.playbackRate = audio.playbackRate
                 } else if let drag = overlayTimelineDrag, drag.id == clip.id, drag.mode == .leading {
-                    clip.sourceStart = max(0, drag.sourceStart
-                        + (timing.startTime - drag.original.startTime) * drag.playbackRate)
+                    clip.sourceStart = drag.leadingSourceStart(at: timing.startTime)
                 }
             }
             guard (clip.timing.endTime >= range.lowerBound && clip.timing.startTime <= range.upperBound)
@@ -1406,10 +1411,15 @@ extension EditorTimelineView {
         case .sticker:
             if let c = timeline.stickerClips.first(where: { $0.id == clip.id }) {
                 drag.sourceStart = c.sourceStart; drag.playbackRate = c.playbackRate
+                if mode == .leading, c.relativePath.lowercased().hasSuffix(".gif") {
+                    let url = ProjectFiles.url(c.relativePath)
+                    drag.stickerLoopDuration = ImageMediaFrameCache.shared.information(at: url)?.animationDuration
+                }
             }
         case .animation:
             if let c = timeline.animationClips.first(where: { $0.id == clip.id }) {
                 drag.sourceStart = c.timeOffset; drag.playbackRate = c.playbackRate
+                drag.isTitleScene = c.titleSceneID != nil
             }
         case .video:
             if let c = timeline.videoClips.first(where: { $0.id == clip.id }) {
@@ -1540,8 +1550,7 @@ extension EditorTimelineView {
                 }) else { return }
                 project.timeline.stickerClips[index].timing = timing
                 if drag.mode == .leading {
-                    project.timeline.stickerClips[index].sourceStart = max(0, drag.sourceStart
-                        + (timing.startTime - drag.original.startTime) * drag.playbackRate)
+                    project.timeline.stickerClips[index].sourceStart = drag.leadingSourceStart(at: timing.startTime)
                 }
             case .animation:
                 guard let index = project.timeline.animationClips.firstIndex(where: {
@@ -1549,8 +1558,10 @@ extension EditorTimelineView {
                 }) else { return }
                 project.timeline.animationClips[index].timing = timing
                 if drag.mode == .leading {
-                    project.timeline.animationClips[index].timeOffset = max(0, drag.sourceStart
-                        + (timing.startTime - drag.original.startTime) * drag.playbackRate)
+                    project.timeline.animationClips[index].timeOffset = drag.leadingSourceStart(at: timing.startTime)
+                }
+                if drag.mode != .move, drag.isTitleScene {
+                    project.timeline.animationClips[index].updateTitleSpan()
                 }
             case .audio:
                 guard let index = project.timeline.audioClips.firstIndex(where: {
@@ -1558,8 +1569,7 @@ extension EditorTimelineView {
                 }) else { return }
                 project.timeline.audioClips[index].timing = timing
                 if drag.mode == .leading {
-                    project.timeline.audioClips[index].sourceStart = max(0, drag.sourceStart
-                        + (timing.startTime - drag.original.startTime) * drag.playbackRate)
+                    project.timeline.audioClips[index].sourceStart = drag.leadingSourceStart(at: timing.startTime)
                 }
             case .subtitle:
                 guard let index = project.timeline.subtitleCues.firstIndex(where: {
@@ -1572,8 +1582,7 @@ extension EditorTimelineView {
                 }) else { return }
                 project.timeline.videoClips[index].timing = timing
                 if drag.mode == .leading {
-                    project.timeline.videoClips[index].sourceStart = max(0, drag.sourceStart
-                        + (timing.startTime - drag.original.startTime) * drag.playbackRate)
+                    project.timeline.videoClips[index].sourceStart = drag.leadingSourceStart(at: timing.startTime)
                 }
             }
         }

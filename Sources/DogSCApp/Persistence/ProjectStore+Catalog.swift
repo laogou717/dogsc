@@ -76,6 +76,19 @@ struct RecentProjectSummary: Identifiable, Equatable, Sendable {
 /// and package filename intentionally share this value so Finder, the editor
 /// and the Dock never describe the same take differently.
 enum RecordingProjectNaming {
+    /// The review field edits a visible project name, not a path. In
+    /// particular, pasted Finder names must not create hidden packages.
+    static func reviewTitle(_ draft: String?, original: String) -> String {
+        guard var name = draft?.trimmingCharacters(in: .whitespacesAndNewlines),
+              name != original else { return original }
+        let suffix = ".dogscproject"
+        if name.lowercased().hasSuffix(suffix) { name.removeLast(suffix.count) }
+        let separators = CharacterSet.newlines.union(CharacterSet(charactersIn: "\0\t"))
+        name = name.components(separatedBy: separators).joined(separator: " ")
+        name = String(name.drop(while: { $0 == "." || $0.isWhitespace }))
+        return ProjectStore.sanitizedPackageBaseName(name) ?? original
+    }
+
     static func title(
         for configuration: CaptureConfiguration,
         createdAt: Date
@@ -467,14 +480,7 @@ extension ProjectStore {
     }
 
     static func renamePackageDestination(at currentURL: URL, toTitle newTitle: String) -> URL {
-        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return currentURL }
-        let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>")
-        let sanitized = trimmed
-            .components(separatedBy: invalid)
-            .joined(separator: "-")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !sanitized.isEmpty else { return currentURL }
+        guard let sanitized = sanitizedPackageBaseName(newTitle) else { return currentURL }
 
         let parent = currentURL.deletingLastPathComponent()
         var destination = parent.appendingPathComponent("\(sanitized).dogscproject", isDirectory: true)

@@ -5,22 +5,33 @@ import SwiftUI
 /// Aspect constraint for the crop draft. It is tool state, not document
 /// state: the committed crop is still a plain `NormalizedCrop`, so a locked
 /// ratio never leaks into the project or undo history.
-enum EditorCropAspect: Hashable, CaseIterable, Sendable {
+enum EditorCropAspect: Hashable, Sendable {
     case free
     case original
-    case widescreen
-    case vertical
-    case square
-    case classic
+    case fixed(Double, title: String)
+
+    static let widescreen = Self.fixed(16 / 9, title: "16:9")
+    static let vertical = Self.fixed(9 / 16, title: "9:16")
+    static let square = Self.fixed(1, title: "1:1")
+    static let classic = Self.fixed(4 / 3, title: "4:3")
+    static let presets: [Self] = [.free, .original, .widescreen, .vertical, .square, .classic]
+
+    @MainActor
+    static func initial(for canvas: CanvasStyle) -> Self {
+        // A source or a previous selection can be exactly 16:9 even when
+        // the user explicitly chose adaptive framing.
+        guard let ratio = canvas.resolvedFixedAspectRatio else { return .free }
+        for case let .fixed(value, title) in presets where value == ratio {
+            return .fixed(value, title: title)
+        }
+        return .fixed(ratio, title: EditorCanvasRatioSelector.title(for: canvas))
+    }
 
     var title: String {
         switch self {
         case .free: "自由"
         case .original: "原始"
-        case .widescreen: "16:9"
-        case .vertical: "9:16"
-        case .square: "1:1"
-        case .classic: "4:3"
+        case let .fixed(_, title): title
         }
     }
 
@@ -37,10 +48,7 @@ enum EditorCropAspect: Hashable, CaseIterable, Sendable {
         switch self {
         case .free: nil
         case .original: Double(max(source.width, 1) / max(source.height, 1))
-        case .widescreen: 16.0 / 9.0
-        case .vertical: 9.0 / 16.0
-        case .square: 1
-        case .classic: 4.0 / 3.0
+        case let .fixed(ratio, _): ratio
         }
     }
 
@@ -50,18 +58,6 @@ enum EditorCropAspect: Hashable, CaseIterable, Sendable {
         pixelRatio(source: source).map {
             $0 * Double(max(source.height, 1)) / Double(max(source.width, 1))
         }
-    }
-
-    /// The preset an existing crop already matches, so reopening a 16:9
-    /// crop shows 16:9 instead of 自由. A full-frame crop reads as free.
-    static func matching(_ crop: NormalizedCrop, source: CGSize) -> EditorCropAspect {
-        let crop = crop.clamped()
-        guard crop != .full, source.width > 0, source.height > 0 else { return .free }
-        let ratio = crop.width * Double(source.width) / max(crop.height * Double(source.height), 1)
-        return [.widescreen, .vertical, .square, .classic, .original].first { option in
-            guard let target = option.pixelRatio(source: source) else { return false }
-            return abs(ratio / target - 1) < 0.004
-        } ?? .free
     }
 }
 
@@ -81,6 +77,7 @@ final class EditorCropSession {
     private var automaticallyFollows = false
 
     var aspect: EditorCropAspect = .free
+    private(set) var aspectChoices = EditorCropAspect.presets
     var showsGrid = true
     var isPreviewing = false
     var followsCrop = false
@@ -125,7 +122,9 @@ final class EditorCropSession {
     var canFollow: Bool { !offersChoice || !isSegmentOnly }
 
     func begin(target: ResolvedRecordingSegment, segments: [ResolvedRecordingSegment],
-               in project: RecorderProject, sourceSize: CGSize, primarySize: CGSize) {
+               in store: EditorStore, sourceSize: CGSize, primarySize: CGSize) {
+        store.beginInteraction(tool: .crop, selection: .crop, commandScope: .project)
+        let project = store.project
         self.sourceSize = sourceSize
         stroke = nil
         sourceID = target.media == nil ? target.sourceID : nil
@@ -135,8 +134,10 @@ final class EditorCropSession {
         duration = target.outputDuration
         occurrences = target.media == nil ? project.segmentCount(forSourceID: target.sourceID) : 1
         isSegmentOnly = target.media != nil || target.crop != nil
-        let initialCrop = project.resolvedCrop(for: project.timeline.recordingSegment(id: target.id))
-        aspect = EditorCropAspect.matching(initialCrop, source: sourceSize)
+        let initialCrop = crop(in: store).clamped()
+        aspect = .initial(for: project.canvas)
+        aspectChoices = EditorCropAspect.presets
+        if !aspectChoices.contains(aspect) { aspectChoices.append(aspect) }
         showsGrid = true
         isPreviewing = false
         initialRatio = EditorWorkspaceGeometry.aspectRatio(canvas: project.canvas, sourceSize: primarySize)
@@ -144,9 +145,14 @@ final class EditorCropSession {
         let sourceRatio = sourceSize.width / max(sourceSize.height, 1) * initialCrop.width / initialCrop.height
         followsCrop = (automaticallyFollows && !isSegmentOnly)
             || (occurrences == segments.count && target.crop == nil && abs(initialRatio - sourceRatio) < 0.003)
+        if let ratio = aspect.normalizedRatio(source: sourceSize) {
+            let box = EditorCropGeometry.initialSelection(initialCrop, ratio: ratio, source: sourceSize)
+            if box != initialCrop { update(box, in: store) }
+        }
     }
 
     func choose(_ option: EditorCropAspect, draft: Binding<NormalizedCrop>) {
+        guard option != aspect else { return }
         aspect = option
         guard let ratio = option.normalizedRatio(source: sourceSize) else { return }
         withAnimation(SpringMotion.standard) {
@@ -289,16 +295,19 @@ enum EditorCropGeometry {
         return ratio == nil ? aligned(crop, source: source) : crop.clamped()
     }
 
-    /// The largest rectangle of `ratio` inside the source, centred on the
-    /// current crop's centre and kept within the source.
-    static func fitted(ratio: Double, around crop: NormalizedCrop) -> NormalizedCrop {
+    /// Fit the lock before the first drag. Preserve an existing crop exactly
+    /// when it matches, otherwise keep its center and trim only the excess.
+    static func initialSelection(_ crop: NormalizedCrop, ratio: Double, source: CGSize) -> NormalizedCrop {
+        guard abs(crop.width - crop.height * ratio) > 1e-10 else { return crop }
+        let width = min(crop.width, crop.height * ratio)
+        let minimum = max(minimumFraction(for: source.width), minimumFraction(for: source.height) * ratio)
+        return fitted(ratio: ratio, around: crop, width: max(width, minimum))
+    }
+
+    static func fitted(ratio: Double, around crop: NormalizedCrop, width requested: Double = 1) -> NormalizedCrop {
         let ratio = max(ratio, 0.001)
-        var width = 1.0
-        var height = 1.0 / ratio
-        if height > 1 {
-            height = 1
-            width = ratio
-        }
+        let width = min(requested, 1, ratio)
+        let height = width / ratio
         let centerX = crop.x + crop.width / 2
         let centerY = crop.y + crop.height / 2
         return NormalizedCrop(
@@ -315,26 +324,43 @@ enum EditorCropGeometry {
         dx: Double,
         dy: Double,
         ratio: Double?,
-        minimumWidth: Double,
-        minimumHeight: Double
+        source: CGSize,
+        shift: Bool = false
     ) -> NormalizedCrop {
-        if let ratio {
-            return lockedResize(origin, handle: handle, dx: dx, dy: dy, ratio: max(ratio, 0.001),
-                                minimumWidth: minimumWidth, minimumHeight: minimumHeight)
-        }
-        var left = origin.x
-        var right = origin.x + origin.width
-        var top = origin.y
-        var bottom = origin.y + origin.height
+        let minimumWidth = minimumFraction(for: source.width)
+        let minimumHeight = minimumFraction(for: source.height)
         let movesLeft = [.topLeft, .left, .bottomLeft].contains(handle)
         let movesRight = [.topRight, .right, .bottomRight].contains(handle)
         let movesTop = [.topLeft, .top, .topRight].contains(handle)
         let movesBottom = [.bottomLeft, .bottom, .bottomRight].contains(handle)
-        if movesLeft { left = min(max(left + dx, 0), right - minimumWidth) }
-        if movesRight { right = max(min(right + dx, 1), left + minimumWidth) }
-        if movesTop { top = min(max(top + dy, 0), bottom - minimumHeight) }
-        if movesBottom { bottom = max(min(bottom + dy, 1), top + minimumHeight) }
-        return NormalizedCrop(x: left, y: top, width: right - left, height: bottom - top).clamped()
+        let corner = (movesLeft || movesRight) && (movesTop || movesBottom)
+        if let lock = ratio ?? (shift && corner ? origin.width / max(origin.height, 0.0001) : nil) {
+            return lockedResize(origin, handle: handle, dx: dx, dy: dy, ratio: max(lock, 0.001),
+                                minimumWidth: minimumWidth, minimumHeight: minimumHeight)
+        }
+
+        // Snap just the moving edge. An earlier ratio crop can have
+        // subpixel margins that must survive a trim on the other axis.
+        func snap(_ value: Double, _ pixels: CGFloat) -> Double {
+            let count = max(1, pixels.rounded())
+            return (value * count).rounded() / count
+        }
+        var box = origin
+        let right = origin.x + origin.width
+        let bottom = origin.y + origin.height
+        if movesLeft {
+            box.x = min(max(snap(origin.x + dx, source.width), 0), right - minimumWidth)
+            box.width = right - box.x
+        } else if movesRight {
+            box.width = max(min(snap(right + dx, source.width), 1) - origin.x, minimumWidth)
+        }
+        if movesTop {
+            box.y = min(max(snap(origin.y + dy, source.height), 0), bottom - minimumHeight)
+            box.height = bottom - box.y
+        } else if movesBottom {
+            box.height = max(min(snap(bottom + dy, source.height), 1) - origin.y, minimumHeight)
+        }
+        return box.clamped()
     }
 
     /// Corners keep the opposite corner fixed and follow whichever axis the

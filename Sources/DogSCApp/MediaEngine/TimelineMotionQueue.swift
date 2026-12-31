@@ -17,19 +17,30 @@ final class TimelineMotionQueue {
         let edits: [String: MotionElementEdit]
     }
 
-    /// A hint for the next contiguous local ticks, never the time source.
-    /// The scene evaluator's actual clock and viewport win on every request.
+    /// The first tick is always the scene evaluator's exact local sample.
+    /// Only one unit-speed layer may also speculate for consecutive ticks.
     struct Run: Sendable {
         let rate: Int
         let frames: Range<Int>
+        let isPrimary: Bool
+        let layerID: UUID?
 
-        init?(localTime: Double, rate: Int, playbackRate: Double, remaining: Double, count: Int) {
-            guard playbackRate == 1, rate > 0, count > 0, remaining > 0,
-                  let first = Int(exactly: floor(localTime * Double(rate) + 1e-6)), first >= 0,
-                  first <= Int.max - count else { return nil }
-            let length = min(Double(count), ceil(remaining * Double(rate) - 1e-7))
-            guard let length = Int(exactly: length), length > 0 else { return nil }
+        static func tick(_ time: Double, rate: Int) -> Int? {
+            guard rate > 0, let value = Int(exactly: floor(time * Double(rate) + 1e-6)),
+                  value >= 0, value < Int.max else { return nil }
+            return value
+        }
+
+        init?(localTime: Double, rate: Int, playbackRate: Double, remaining: Double, count: Int,
+              isPrimary: Bool = true, layerID: UUID? = nil) {
+            guard playbackRate.isFinite, playbackRate > 0, count > 0, remaining > 0,
+                  let first = Self.tick(localTime, rate: rate) else { return nil }
+            let length = isPrimary && playbackRate == 1
+                ? min(Double(count), ceil(remaining * Double(rate) - 1e-7)) : 1
+            guard let length = Int(exactly: length), length > 0, first <= Int.max - length else { return nil }
             self.rate = rate
+            self.isPrimary = isPrimary
+            self.layerID = layerID
             frames = first..<(first + length)
         }
     }
@@ -140,7 +151,7 @@ final class TimelineMotionQueue {
                 let picture = await renderer.capture(path: page.path, properties: page.properties,
                     time: Double(frame) / Double(rate), pixelSize: page.size, edits: page.edits,
                     preview: false, allowBands: true, reference: reference, allowNativeCanvas: true,
-                    document: document?.html)
+                    document: document)
                 if let self, !closed {
                     available.append(renderer)
                     if let picture {
@@ -149,13 +160,7 @@ final class TimelineMotionQueue {
                         if let document {
                             cache?.offer(picture, for: .init(source: document.source, rate: rate, frame: frame))
                         }
-                        // An immutable full frame is safe for out-of-order workers.
-                        // Never chain patches or reuse a scaled/partial bitmap.
-                        if self.reference == nil, let layout = picture.layout,
-                           picture.originY == nil, let bitmap = picture.bitmap,
-                           CGFloat(bitmap.width) == page.size.width, CGFloat(bitmap.height) == page.size.height {
-                            self.reference = HTMLMotionReference(layout: layout, image: CIImage(cgImage: bitmap), opaque: false)
-                        }
+                        if self.reference == nil { self.reference = picture.immutableReference(for: page.size) }
                         schedule()
                     }
                 }

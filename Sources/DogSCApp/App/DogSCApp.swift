@@ -14,6 +14,9 @@ let recorderMainWindowIdentifier = NSUserInterfaceItemIdentifier(
 /// performs the intended edit after a notification or another app took focus.
 private final class EditorFirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    // The toolbar extends under the native title bar. A first click on its
+    // controls must not also qualify as a Window Server drag.
+    override var mouseDownCanMoveWindow: Bool { false }
 }
 
 @main
@@ -340,6 +343,34 @@ enum WindowCoordinator {
     private static var presentationObservation: AnyCancellable?
     private static var model: AppModel?
     static var recorderModel: AppModel? { model }
+    static var isRecorderVisible: Bool {
+        guard let panel = recorderPanelController?.window else { return false }
+        return panel.isVisible && panel.isOnActiveSpace && !panel.isMiniaturized && panel.alphaValue > 0
+    }
+
+    /// Unlike the editor's toggle, an automation retry must never hide the bar.
+    static func presentRecorderForAssistant() {
+        NSApp.activate(ignoringOtherApps: true)
+        ProjectLibraryWindow.shared.dismissForRecording()
+        guard !ProjectLibraryWindow.shared.visible else { return }
+        if let model, model.phase == .setup, permissionWindowController?.isOnWelcomePage == true {
+            permissionWindowController?.dismissHomeForRecording()
+            if permissionWindowController?.isManualGuideActive == true || model.showsRequiredPermissionGate {
+                permissionWindowController?.bringToFront()
+                return
+            }
+            apply(phase: .setup, model: model)
+        }
+        if !isRecorderVisible, let editor = activeEditorModel,
+           editor === model || hidesRecorderBesideEditor,
+           let window = NSApp.windows.first(where: { editorWindowController.owns($0) }) {
+            toggleRecorder(from: window)
+        } else if isRecorderVisible {
+            recorderPanelController?.bringToFront()
+        } else {
+            bringCurrentWindowFront()
+        }
+    }
     private static var recordingMarkerHotKey: RecordingMarkerHotKey?
     /// A project opened by Finder or the Dock recent-items menu should appear
     /// on the system main display. AppKit's global frame autosave otherwise
@@ -619,8 +650,8 @@ enum WindowCoordinator {
               !model.showsRequiredPermissionGate,
               permissionWindowController?.isManualGuideActive != true else { return }
         endCaptureSourceSelection()
-        NSApplication.shared.activate(ignoringOtherApps: true)
         guard let window = recorderPanelController?.window, window.isVisible else { return }
+        if window.canBecomeMain { NSApplication.shared.activate(ignoringOtherApps: true) }
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(nil)
     }

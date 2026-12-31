@@ -433,6 +433,54 @@ extension AppModel {
         return currentSession?.packageURL == sessionURL ? destination : nil
     }
 
+    /// The recorder usually archived the take before showing Review. Reuse
+    /// that directory on rename, or archive a recovery take in one move.
+    /// Only a successful move hands the new path to the library and editor.
+    func commitCompletedRecording(_ session: RecordingSession, closing: Bool) async throws -> URL {
+        let original = project
+        let oldURL = session.packageURL
+        let title = completedRecordingTitle
+        let renaming = title != original.title
+        if !closing && !renaming { return oldURL }
+        if isCurrentProjectSaved && !renaming {
+            guard let saved = try await workspace.flushAndInvalidate(original) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return saved.packageURL
+        }
+
+        var snapshot = original
+        snapshot.title = title
+        let destination = isCurrentProjectSaved
+            ? ProjectStore.renamePackageDestination(at: oldURL, toTitle: title)
+            : try ProjectStore.automaticSaveDestination(for: snapshot, session: session)
+        if renaming { snapshot.title = destination.deletingPathExtension().lastPathComponent }
+        let moved: ProjectMoveReceipt?
+        do {
+            moved = closing
+                ? try await workspace.moveAndInvalidate(snapshot, to: destination)
+                : try await workspace.move(snapshot, to: destination)
+        } catch {
+            // flushAndMove writes project.json first. A collision or a
+            // permissions error must not leave that title on the old package.
+            if renaming, currentSession?.packageURL == oldURL {
+                try await workspace.flush(original)
+            }
+            throw error
+        }
+        guard let moved else { throw CocoaError(.fileWriteUnknown) }
+        let url = moved.session.packageURL
+        if oldURL.standardizedFileURL != url.standardizedFileURL {
+            recordProjectMove(from: oldURL, to: url)
+        }
+        if !closing {
+            workspace.applyPersistedTitle(snapshot.title)
+            relocateEditorMedia(for: snapshot, to: moved.session)
+            refreshRecentProjects()
+        }
+        return url
+    }
+
     /// The completion page retains ownership while its final save runs. A
     /// normal recording is already archived; if automatic archiving failed,
     /// retry the configured destination without asking for another location.
@@ -447,22 +495,11 @@ extension AppModel {
             isResolvingCompletedRecording = false
             if phase == .recordingComplete { recorderTransitionStage = .idle }
         }
-        let snapshot = project
         do {
-            let savedURL: URL
-            if isCurrentProjectSaved {
-                guard let saved = try await workspace.flushAndInvalidate(snapshot) else {
-                    throw CocoaError(.fileWriteUnknown)
-                }
-                savedURL = saved.packageURL
-            } else {
-                let destination = try ProjectStore.automaticSaveDestination(for: snapshot, session: session)
-                guard let moved = try await workspace.moveAndInvalidate(snapshot, to: destination) else {
-                    throw CocoaError(.fileWriteUnknown)
-                }
-                savedURL = moved.session.packageURL
+            let savedURL = try await commitCompletedRecording(session, closing: true)
+            if session.packageURL.standardizedFileURL == savedURL.standardizedFileURL {
+                ProjectStore.registerRecentProject(savedURL)
             }
-            ProjectStore.registerRecentProject(savedURL)
             lastSavedRecordingURL = savedURL
             // Warnings were visible on the completion page. Do not re-present
             // them as an unrelated setup error after the user keeps the take.
@@ -507,7 +544,7 @@ extension AppModel {
         }
     }
 
-    private func appendCompletedRecordingError(_ message: String) {
+    func appendCompletedRecordingError(_ message: String) {
         if let previous = errorMessage, !previous.isEmpty, previous != message {
             errorMessage = previous + "\n\n" + message
         } else {
@@ -638,7 +675,7 @@ extension AppModel {
         if run.startedTracks.contains(.pointer) { pointerRecorder.pause() }
     }
 
-    func resumeAuxiliaryTracks(for run: RecordingRun, at timing: RecordingResumeTiming? = nil) {
+    func resumeAuxiliaryTracks(for run: RecordingRun, at timing: RecordingResumeTiming) {
         if run.startedTracks.contains(.camera) { cameraRecorder.resume(at: timing) }
         if run.startedTracks.contains(.microphone) { microphoneRecorder.resume(at: timing) }
         if run.startedTracks.contains(.pointer) { pointerRecorder.resume(at: timing) }

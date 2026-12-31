@@ -18,6 +18,8 @@ final class AgentProjectCommands {
         let connected: @MainActor (URL) -> Bool
         let activate: @MainActor (Bool) -> Void
         let open: @MainActor (URL) async throws -> Void
+        var recorder: @MainActor () -> (any AgentRecordingDevice)? = { nil }
+        var showRecorder: @MainActor () -> Void = {}
 
         @MainActor static var live: Self {
             Self(index: .shared, destination: { ProjectStore.savedProjectsFolder }, scan: LibraryProject.scan,
@@ -40,12 +42,15 @@ final class AgentProjectCommands {
                      NSApp.activate(ignoringOtherApps: true)
                      ProjectLibraryWindow.shared.open(url)
                      await model?.projectOpenTask?.value
+                 }, recorder: { WindowCoordinator.recorderModel }, showRecorder: {
+                     WindowCoordinator.presentRecorderForAssistant()
                  })
         }
     }
 
     private let channel = AgentBridgeServer.Channel(scope: .application)
     private let host: Host
+    private let recording = AgentRecordingCommands()
     private(set) var switching = false
     private(set) var terminating = false
 
@@ -83,7 +88,7 @@ final class AgentProjectCommands {
         guard let value = params["projectPath"] else { return }
         guard let path = value as? String, path.hasPrefix("/"),
               sameProject(current, URL(fileURLWithPath: path, isDirectory: true)) else {
-            throw Failure(message: "The active project changed. Check app_status and the intended project before importing.")
+            throw Failure(message: "The active project changed. Check app_status and the intended project before continuing.")
         }
     }
 
@@ -170,7 +175,11 @@ final class AgentProjectCommands {
     /// requests to the editor that happens to be attached at delivery time.
     func perform(_ method: String, _ p: [String: Any]) async throws -> Any {
         try Task.checkCancellation()
-        if method != "app.status", terminating || host.current()?.projectTransitionInProgress == true {
+        // Opening the new edit can itself be asynchronous. Status and
+        // stopping the already-owned take cannot depend on the editor being idle.
+        let monitoring = method == "recording.status" ||
+            (method == "recording.control" && p["action"] as? String == "stop")
+        if method != "app.status", !monitoring, terminating || host.current()?.projectTransitionInProgress == true {
             throw Failure(message: "DogSC is closing or changing projects. Check app_status before continuing.")
         }
         switch method {
@@ -182,13 +191,32 @@ final class AgentProjectCommands {
                 info["canSwitchProject"] = false
             }
             return info
+        case "recording.status", "recording.prepare", "recording.start", "recording.control":
+            guard !switching || monitoring, !terminating, let device = host.recorder() else {
+                throw Failure(message: "Recording is unavailable. Check app_status and show the recording bar with app_launch.")
+            }
+            if method == "recording.prepare" {
+                switching = true
+                defer { switching = false }
+                return try await recording.prepare(p, on: device)
+            }
+            return try recording.perform(method, p, on: device)
         case "project.list": return try await list(p)
         case "app.launch":
             guard let flag = (p["showLibrary"] ?? false) as? NSNumber,
                   CFGetTypeID(flag) == CFBooleanGetTypeID() else { throw Failure(message: "showLibrary must be a boolean.") }
             guard !switching else { throw Failure(message: "A project operation is in progress.") }
-            if flag.boolValue { try requireAvailable() }
-            host.activate(flag.boolValue)
+            guard let show = (p["showRecorder"] ?? false) as? NSNumber,
+                  CFGetTypeID(show) == CFBooleanGetTypeID(), !(flag.boolValue && show.boolValue) else {
+                throw Failure(message: "Choose either showRecorder or showLibrary with a boolean value.")
+            }
+            if show.boolValue {
+                try requireAvailable()
+                host.showRecorder()
+            } else {
+                if flag.boolValue { try requireAvailable() }
+                host.activate(flag.boolValue)
+            }
             return status()
         case "project.open", "project.create", "project.summary", "media.import", "media.list", "timeline.get": break
         default: throw Failure(message: "Unknown application command.")

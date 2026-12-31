@@ -99,6 +99,11 @@ final class EditorStore {
     // Page changes belong to this window. Persist on departure so the
     // preferences of unrelated panels are not refreshed on every click.
     var libraryPage = EditorLibraryPanel.lastPage()
+    @ObservationIgnored var titleLibrary: TitleTemplateLibrary = .shared
+    @ObservationIgnored var titleWorkshopLoad: UUID?
+    var titleWorkshop: TitleWorkshopRequest?
+    var revealTitleTemplate: UUID?
+    let stickerShelf: StickerShelfState
     /// Ephemeral feedback belongs to this editor, never the saved project.
     let agentTimelineActivity = AgentTimelineActivity()
     /// Explicit reveals (library, inspector, paste) open the relevant
@@ -296,8 +301,10 @@ final class EditorStore {
         sessionID: EditorSessionID = EditorSessionID(),
         document: ProjectDocument,
         selection: EditorSelection? = nil,
-        undoManager: UndoManager? = nil
+        undoManager: UndoManager? = nil,
+        stickerLibrary: EditorStickerLibrary? = nil
     ) {
+        self.stickerShelf = StickerShelfState(library: stickerLibrary)
         self.sessionID = sessionID
         self.document = document
         let timeline = document.project.timeline
@@ -468,7 +475,14 @@ final class EditorStore {
               scope.position(in: project) != nil,
               scope.scale(in: project) != nil
         else { return false }
-        beginInteraction(tool: tool, selection: selection)
+        // A title uses the screen transform but must stay selected as the
+        // same clip, including the text and sound controls in its inspector.
+        if scope == .screen(.base), let id = sceneEditingSegmentID,
+           self.selection == .primarySegment(id), project.timeline.recordingSegment(id: id)?.media != nil {
+            beginInteraction(tool: tool, selection: .primarySegment(id), commandScope: .canvas)
+        } else {
+            beginInteraction(tool: tool, selection: selection)
+        }
         return true
     }
 
@@ -616,7 +630,9 @@ final class EditorStore {
     }
 
     func perform(_ command: ProjectCommand, actionName: String? = nil) throws {
-        try apply(command, actionName: actionName ?? command.defaultActionName, registersUndo: true)
+        let name = actionName ?? command.defaultActionName
+        if try publishInkChangesIfNeeded(command, actionName: name) { return }
+        try apply(command, actionName: name, registersUndo: true)
     }
 
     /// Applies several independently prepared domain commands as one document
@@ -799,6 +815,9 @@ final class EditorStore {
             throw LockedTimelineEdit(track: track)
         }
 
+        // A media loader may return after its assistant turn was stopped.
+        // Check before publishing resources or starting a new undo entry.
+        if Self.isAgentMutation && !restoresSelection { try Task.checkCancellation() }
         // Publish external resources (clipboard or title art) after validation
         // and track checks succeed. Nothing below this point can throw.
         try beforePublish()
@@ -810,7 +829,8 @@ final class EditorStore {
            ),
            let updatedSticker = nextProject.timeline.stickerClips.first(
                where: { $0.id == id }
-           ), previousSticker.titleCard == nil, updatedSticker.titleCard == nil {
+           ), previousSticker.titleCard == nil, updatedSticker.titleCard == nil,
+           previousSticker.design == nil, updatedSticker.design == nil {
             AppPreferences.rememberStickerCreationDefaultsIfChanged(
                 before: previousSticker,
                 after: updatedSticker

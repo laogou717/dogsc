@@ -294,7 +294,8 @@ public struct ProjectPointerTrack: Equatable, Sendable {
     /// The pointer path is measured in the source. The 3D pivot lives on
     /// the cropped card, just like a manually placed inspector anchor.
     func automaticScreenPose(
-        at time: Double, clip: ScreenMotionClip, motion: MotionStyle, crop: NormalizedCrop
+        at time: Double, clip: ScreenMotionClip, motion: MotionStyle, crop: NormalizedCrop,
+        mediaTransform: MediaRotation.Transform? = nil
     ) -> LensPose {
         var proxy = clip.automaticFocusProxyClip()
         let crop = crop.clamped()
@@ -308,9 +309,12 @@ public struct ProjectPointerTrack: Equatable, Sendable {
         }
         proxy.focus = .init(x: crop.x + 0.5 * crop.width, y: crop.y + 0.5 * crop.height)
         var pose = automaticCameraPose(at: time, clip: proxy, motion: motion, crop: crop, projected: true)
-        if crop == .full { return pose }
+        if crop == .full && mediaTransform == nil { return pose }
+        // Only a recorded pointer lives in source coordinates. The no-pointer
+        // fallback above is already a placement on the displayed card.
         func local(_ point: NormalizedPoint) -> NormalizedPoint {
-            NormalizedPoint(x: (point.x - crop.x) / crop.width, y: (point.y - crop.y) / crop.height).constrained(to: 0)
+            let cropped = NormalizedPoint(x: (point.x - crop.x) / crop.width, y: (point.y - crop.y) / crop.height)
+            return (mediaTransform?.forward(cropped) ?? cropped).constrained(to: 0)
         }
         pose.focus = local(pose.focus)
         pose.opticalFocus = pose.opticalFocus.map(local)
@@ -765,7 +769,8 @@ public extension RecorderProject {
     /// The inspector and the canvas must measure a placement against the
     /// same stabilised, crop-local position that preview and export use.
     func trackingReference(for clip: ScreenMotionClip, at time: TimeInterval,
-                           pointer: ProjectPointerTrack?) -> NormalizedPoint? {
+                           pointer: ProjectPointerTrack?,
+                           sourceAspectRatio: (UUID) -> Double? = { _ in nil }) -> NormalizedPoint? {
         guard let pointer else { return nil }
         let sample = time >= clip.timing.startTime && time < clip.timing.effectEndTime
             ? time : clip.timing.startTime
@@ -775,6 +780,14 @@ public extension RecorderProject {
         var candidate = clip
         candidate.origin = .automatic
         let span = ScreenMotionTrack(timeline.screenMotionClips).trackingSpan(for: candidate, project: self)
-        return pointer.automaticScreenFocus(at: sample, clip: span, motion: motion, crop: crop)
+        let segment = timeline.recordingSegment(atOutputTime: sample)
+        let transform = segment.flatMap { segment in
+            segment.mediaRotation.map { rotation in
+                let aspect = segment.media?.sourceAspectRatio ?? sourceAspectRatio(segment.resolvedSourceID) ?? 1
+                return MediaRotation.Transform(rotation: rotation, sourceAspect: aspect * crop.width / crop.height)
+            }
+        }
+        return pointer.automaticScreenPose(at: sample, clip: span, motion: motion, crop: crop,
+                                           mediaTransform: transform).focus
     }
 }

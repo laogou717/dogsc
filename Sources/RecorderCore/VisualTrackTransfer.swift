@@ -10,6 +10,9 @@ public struct MainTrackVisualStyle: Codable, Equatable, Sendable {
 public struct VisualClipSound: Codable, Equatable, Sendable {
     public var path: String
     public var volume: Double
+    /// Separate from gain so turning an effect back on restores the mix.
+    /// On the primary track this flag lives in PrimarySegmentAudioOverrides.
+    public var isMuted: Bool?
     public var fadeIn: TimeInterval
     public var fadeOut: TimeInterval
 
@@ -123,8 +126,10 @@ public enum VisualTrackTransfer {
         switch clip {
         case let .animation(c):
             media.cameraSlot = c.cameraSlot
+            media.titleSceneID = c.titleSceneID
             media.motionPath = c.sourcePath; media.properties = c.properties; media.elementEdits = c.elementEdits
             media.soundPath = c.soundtrack?.path; media.transferSound = c.soundtrack
+            media.transferSound?.isMuted = nil
         case let .video(c):
             if c.isFreezeFrame { media.stillRole = .freeze }
             else { media.transferSound = VisualClipSound(path: c.sourcePath, volume: c.volume) }
@@ -134,7 +139,7 @@ public enum VisualTrackTransfer {
         timeline.videoClips.removeAll { $0.id == id }
         timeline.animationClips.removeAll { $0.id == id }
         timeline.stickerClips.removeAll { $0.id == id }
-        let segment: RecordingSegment
+        var segment: RecordingSegment
         if case let .video(c) = clip, let sourceID = c.recordingSourceID, sourceDurations[sourceID] != nil {
             segment = RecordingSegment(
                 id: id,
@@ -150,8 +155,12 @@ public enum VisualTrackTransfer {
                 sourceDuration: clip.timing.duration * clip.playbackRate, playbackRate: clip.playbackRate,
                 media: media, sceneStyle: clip.mainTrackStyle?.sceneStyle)
         }
+        if case let .video(video) = clip { segment.mediaRotation = video.mediaRotation }
         var result = try ProjectTimelineEditing.insertPrimarySegments(in: timeline, segments: [segment],
             atOutputTime: time, sourceDurations: sourceDurations)
+        if case let .animation(c) = clip, c.soundtrack?.isMuted == true {
+            result.primarySegmentAudioOverrides[id] = PrimarySegmentAudioOverrides(isSystemMuted: true)
+        }
         if let detachedAudio {
             let map = try TimelineMap(sourceSequence: result.sourceSequence, sourceDurations: sourceDurations)
             guard let placed = map.segments.first(where: { $0.id == id }) else {
@@ -247,6 +256,7 @@ public enum VisualTrackTransfer {
             clip.videoAudio = overrides?.videoAudio ?? info.recordingAudio
             clip.volume = volume
             clip.mainTrackStyle = MainTrackVisualStyle(usesFrameStyle: false, screenAppearance: nil, sceneStyle: segment.sceneStyle)
+            clip.mediaRotation = segment.mediaRotation
             timeline.videoClips.append(clip)
             try ProjectTimelineEditing.validate(timeline, sourceDurations: sourceDurations)
             return timeline
@@ -269,13 +279,18 @@ public enum VisualTrackTransfer {
             clip.id = id; clip.timing = timing; clip.sourcePath = path
             clip.timeOffset = segment.sourceStart; clip.playbackRate = segment.playbackRate
             clip.cameraSlot = media.cameraSlot
+            clip.titleSceneID = media.titleSceneID
             clip.properties = media.properties; clip.elementEdits = media.elementEdits
             clip.layerIndex = targetLayer; clip.mainTrackStyle = style
             if let soundPath = media.soundPath {
                 clip.soundtrack = VisualClipSound(path: soundPath, volume: volume,
                     fadeIn: media.transferSound?.fadeIn ?? 0, fadeOut: media.transferSound?.fadeOut ?? 0)
             }
-            if copying { clip.soundtrack?.volume = 0 }
+            if media.titleSceneID != nil {
+                if media.soundPath == nil { clip.soundtrack = nil }
+                clip.soundtrack?.volume = overrides?.systemVolume ?? media.transferSound?.volume ?? 1
+                clip.soundtrack?.isMuted = copying || overrides?.isSystemMuted == true ? true : nil
+            } else if copying { clip.soundtrack?.volume = 0 }
             timeline.animationClips.append(clip)
         } else if var clip = stickerOrigin {
             if let path = media.imagePath { clip.relativePath = path }
@@ -296,6 +311,7 @@ public enum VisualTrackTransfer {
             clip.isFreezeFrame = media.stillRole != nil
             clip.videoAudio = overrides?.videoAudio
             clip.volume = volume; clip.layerIndex = targetLayer; clip.mainTrackStyle = style
+            clip.mediaRotation = segment.mediaRotation
             timeline.videoClips.append(clip)
         }
         try ProjectTimelineEditing.validate(timeline, sourceDurations: sourceDurations)

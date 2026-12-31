@@ -1199,22 +1199,20 @@ struct EditorDestructiveButtonStyle: ButtonStyle {
         let configuration: Configuration
 
         var body: some View {
-            // EDT-079: red text at the foot of a page; a faint red ground
-            // appears only under the pointer.
             HStack(spacing: 6) {
                 AppLineIcon(kind: .trash, size: 15)
                 configuration.label.lineLimit(1).fixedSize()
             }
                 .font(.appUI(size: 13, weight: .medium))
                 .foregroundStyle(
-                    EditorTheme.destructiveText.opacity(!isEnabled ? 0.4 : 1)
+                    EditorTheme.focus.opacity(!isEnabled ? 0.4 : 1)
                 )
                 .padding(.horizontal, 11)
                 .frame(minHeight: 30)
                 .background(
                     RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
                         .fill(
-                            EditorTheme.recording.opacity(
+                            EditorTheme.accent.opacity(
                                 !isEnabled ? 0
                                     : configuration.isPressed ? 0.16
                                     : isHovered ? 0.10 : 0
@@ -1250,7 +1248,7 @@ struct EditorDestructiveIconButtonStyle: ButtonStyle {
             configuration.label
                 .font(.appUI(size: 11, weight: .semibold))
                 .foregroundStyle(
-                    EditorTheme.destructiveText.opacity(
+                    EditorTheme.focus.opacity(
                         !isEnabled ? 0.32
                             : isHovered ? 0.98 : 0.76
                     )
@@ -1259,7 +1257,7 @@ struct EditorDestructiveIconButtonStyle: ButtonStyle {
                 .background(
                     Circle()
                         .fill(
-                            EditorTheme.destructiveText.opacity(
+                            EditorTheme.accent.opacity(
                                 configuration.isPressed ? 0.16
                                     : isHovered && isEnabled ? 0.10 : 0
                             )

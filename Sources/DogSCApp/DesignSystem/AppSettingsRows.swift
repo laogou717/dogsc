@@ -172,7 +172,8 @@ struct AppSheetButtonStyle: ButtonStyle {
                 .frame(height: large ? 36 : 32)
                 .background(background(hover: hover, pressed: pressed), in: shape)
                 .contentShape(shape)
-                .appKeyboardFocus(in: shape)
+                .appKeyboardFocus(in: shape, color: kind == .primary
+                    ? EditorTheme.onAccentFill.opacity(0.65) : EditorTheme.chrome(0.40))
                 .opacity(isEnabled ? 1 : 0.42)
                 .onHover { hovered = $0 }
                 .animation(SpringMotion.micro, value: hovered)

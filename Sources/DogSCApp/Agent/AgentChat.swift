@@ -103,6 +103,9 @@ final class AgentChatModel: ObservableObject {
         var frameCount: Int? = nil
         var firstFrame: Double? = nil
         var lastFrame: Double? = nil
+        /// A bridge-verified range, historical only. Do not copy arbitrary
+        /// tool details or paths into follow-up prompts.
+        var historicalRange: String? = nil
         var completedAfter: TimeInterval? = nil
 
         var readOnlyMethod: String? {
@@ -115,6 +118,7 @@ final class AgentChatModel: ObservableObject {
                 ("读取了项目信息", "project.summary"),
                 ("读取了现有字幕", "subtitles.get"),
                 ("查看了素材箱", "media.list"),
+                ("查看了贴图库", "sticker.list"),
                 ("查看了画面", "canvas.snapshot"),
                 ("预览了动效画面", "html.preview"),
                 ("查看了时间线", "timeline.inspect"),
@@ -123,7 +127,7 @@ final class AgentChatModel: ObservableObject {
         }
 
         private static let readOnlyMethods: Set<String> = [
-            "project.summary", "media.list", "timeline.get", "timeline.inspect",
+            "project.summary", "media.list", "sticker.list", "title.list", "title.read", "timeline.get", "timeline.inspect",
             "pointer.events", "subtitles.get", "settings.get", "app.help",
             "template.read", "audio.transcribe", "audio.analyzeEdits", "audio.previewCuts", "canvas.snapshot", "canvas.review", "html.preview",
         ]
@@ -167,6 +171,8 @@ final class AgentChatModel: ObservableObject {
         var reverted: Bool? = nil
         /// Structured marker so provider-switch history doesn't rely on localized string prefixes.
         var isProviderSwitch: Bool? = nil
+        enum Interruption: String, Codable, Sendable { case stopped, superseded, failed }
+        var interruption: Interruption? = nil
     }
 
     /// A past conversation of this project, newest first in the history list.
@@ -1007,6 +1013,14 @@ final class AgentChatModel: ObservableObject {
     /// consecutive reads of the same kind only need one title and a count.
     static func promptHistory(_ source: ArraySlice<Message>) -> [Message] {
         let recent = source.reversed().lazy.compactMap { message -> Message? in
+            if let interruption = message.interruption {
+                let reason = switch interruption {
+                case .stopped: "The user stopped this turn."
+                case .superseded: "A newer request interrupted this turn. Follow the latest request."
+                case .failed: "The previous turn ended with an error."
+                }
+                return Message(role: .assistant, text: "[\(reason) Some work may have been applied. Check the live timeline before resuming. Do not repeat completed edits or assume unfinished actions succeeded.]")
+            }
             switch message.role {
             case .user:
                 var text = message.text
@@ -1029,7 +1043,9 @@ final class AgentChatModel: ObservableObject {
                 for group in AgentStepGroup.collect(message.steps ?? []) {
                     guard let step = group.steps.first else { continue }
                     if step.done {
-                        completed.append(group.isRepeatedRead ? "\(group.title) ×\(group.steps.count)" : group.title)
+                        let title = group.isRepeatedRead ? "\(group.title) ×\(group.steps.count)" : group.title
+                        let ranges = group.steps.compactMap(\.historicalRange).suffix(3)
+                        completed.append(ranges.isEmpty ? title : "\(title) (then at \(ranges.joined(separator: ", ")))")
                     } else {
                         finishRun()
                         let failure = [step.title, step.detail].compactMap { $0 }.joined(separator: " · ")
@@ -1040,6 +1056,10 @@ final class AgentChatModel: ObservableObject {
                 return summaries.isEmpty ? nil : Message(role: .assistant, text: summaries.joined(separator: "\n"))
             case .result where message.reverted == true:
                 return Message(role: .assistant, text: "[User reverted the previous turn's edits.]")
+            case .result:
+                let changes = (message.changes ?? []).prefix(16).map { "\($0.label) \($0.value)" }
+                guard !changes.isEmpty else { return nil }
+                return Message(role: .assistant, text: "[Applied during that turn: \(changes.joined(separator: " · ")). Times may have shifted.]")
             case .activity where message.isProviderSwitch == true || message.text.hasPrefix(appLocalized("已切换到")):
                 return Message(role: .assistant, text: "[The conversation moved to another AI here; continue it.]")
             default:
@@ -1050,8 +1070,13 @@ final class AgentChatModel: ObservableObject {
     }
 
     private func startTurn(_ request: String, attachments: [Attachment], provider: Provider, prepareSpeech: Bool = false) {
+        guard AgentBridgeServer.shared.externalCalls == 0 else {
+            messages.append(Message(role: .user, text: request, attachments: attachments.isEmpty ? nil : attachments))
+            messages.append(Message(role: .error, text: appLocalized("外部助手正在操作这个项目，请稍后重试。")))
+            return
+        }
         var history = Self.promptHistory(messages[...])
-        if let resume = AgentBridgeServer.shared.audioContinuation(for: currentThreadID) {
+        if let resume = AgentBridgeServer.shared.editingContinuation(for: currentThreadID) {
             history.append(Message(role: .assistant, text: resume))
         }
         messages.append(Message(role: .user, text: request, attachments: attachments.isEmpty ? nil : attachments))
@@ -1089,12 +1114,10 @@ final class AgentChatModel: ObservableObject {
         AgentBridgeServer.shared.timelineActivity.onEvent = { [weak self] event in
             guard let self, event.turn == turn, self.acceptsOutput(from: turn) else { return }
             if provider == .gemini { self.antigravitySession?.noteProgress() }
-            // The bridge owns each call's lifetime. Timeline resolution
-            // supplies its real range. Shortcut preparation runs independently.
-            if event.phase == .resolved || (event.method == "audio.prepare" && event.isActive) {
+            // The bridge owns call lifetimes. Preparatory audio can belong
+            // to a real transcription call, so don't count its overlay twice.
+            if event.phase == .resolved, event.method != "audio.prepare" {
                 self.work.begin(event.call, method: event.method, detail: event.detail)
-            } else if event.method == "audio.prepare" {
-                self.work.end(event.call)
             }
         }
         let command = provider.executable
@@ -1124,8 +1147,28 @@ final class AgentChatModel: ObservableObject {
         requestStop(interrupting: false)
     }
 
+    private var textMessages: [String: UUID] = [:]
+
+    private func applyPendingTexts() {
+        guard !pendingStreamTexts.isEmpty else { return }
+        let batch = pendingStreamTexts
+        pendingStreamTexts = []
+        for item in batch where !item.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let id = textMessages[item.key], let index = self.messages.firstIndex(where: { $0.id == id }) {
+                self.messages[index].text = item.value
+                self.streamingMessageID = id
+            } else {
+                let message = Message(role: .assistant, text: item.value)
+                textMessages[item.key] = message.id
+                self.messages.append(message)
+                self.streamingMessageID = message.id
+            }
+        }
+    }
+
     private func requestStop(interrupting: Bool) {
         guard isRunning, !isStopping else { return }
+        applyPendingTexts()
         stopRequested = true
         interruptRequested = interrupting
         isStopping = true
@@ -1279,7 +1322,8 @@ final class AgentChatModel: ObservableObject {
         pendingActivityFlushTask?.cancel()
         pendingActivityFlushTask = nil
         pendingLiveActivity = nil
-        pendingStreamTexts = []
+        applyPendingTexts()
+        textMessages.removeAll()
         streamingMessageID = nil
         if hasUnsavedStreamingEdits {
             saveConversation()
@@ -1316,8 +1360,12 @@ final class AgentChatModel: ObservableObject {
         }
         let continues = interruptRequested && !queued.isEmpty
         stopRequested = false
-        if let error, !stopped { messages.append(Message(role: .error, text: error, action: action, detail: detail)) }
-        if stopped, !continues { messages.append(Message(role: .activity, text: appLocalized("已停止"))) }
+        if let error, !stopped {
+            messages.append(Message(role: .error, text: error, action: action, detail: detail, interruption: .failed))
+        }
+        if stopped, !continues {
+            messages.append(Message(role: .activity, text: appLocalized("已停止"), interruption: .stopped))
+        }
         isRunning = false
         isStopping = false
         work.reset()
@@ -1330,7 +1378,7 @@ final class AgentChatModel: ObservableObject {
         AgentBridgeServer.shared.liveProgress = nil
         interruptRequested = false
         if continues {
-            messages.append(Message(role: .activity, text: appLocalized("已打断，继续处理你的新消息")))
+            messages.append(Message(role: .activity, text: appLocalized("已打断，继续处理你的新消息"), interruption: .superseded))
         }
         if !queued.isEmpty, !stopped || continues {
             DispatchQueue.main.async { [weak self] in self?.sendQueued() }
@@ -1380,10 +1428,17 @@ final class AgentChatModel: ObservableObject {
         case "timeline_add_video", "timeline_add_sticker": return appLocalized("正在放置素材")
         case "timeline_insert_black": return appLocalized("正在插入黑场")
         case "media_list": return appLocalized("正在查看素材箱")
+        case "title_list": return appLocalized("正在查看标题库")
+        case "title_read": return appLocalized("正在读取标题模板")
+        case "title_create": return appLocalized("正在制作标题模板")
+        case "title_place": return appLocalized("正在添加标题模板")
+        case "sticker_list": return appLocalized("正在查看贴图库")
         case "image_download": return appLocalized("正在下载图片")
         case "media_import": return appLocalized("正在导入素材")
         case "template_read": return appLocalized("正在查看动效模板")
         case "audio_export": return appLocalized("正在导出音频")
+        case "video_export", "video_export_status": return appLocalized("正在导出视频")
+        case "video_export_cancel": return appLocalized("正在取消导出")
         case "Read", "read_file", "ReadFile": return appLocalized("正在读文件")
         case "Write", "Edit", "write_file", "replace", "WriteFile": return appLocalized("正在写文件")
         case "Bash", "run_shell_command", "Shell": return appLocalized("正在运行命令")
@@ -1808,7 +1863,7 @@ final class AgentChatModel: ObservableObject {
         var context = history
         if let message = checkpoint?.messageID, let index = messages.firstIndex(where: { $0.id == message }) {
             context = Self.promptHistory(messages.dropFirst(index + 1).dropLast())
-            if let resume = AgentBridgeServer.shared.audioContinuation(for: thread) {
+            if let resume = AgentBridgeServer.shared.editingContinuation(for: thread) {
                 context.append(Message(role: .assistant, text: resume))
             }
         }
@@ -1838,25 +1893,6 @@ final class AgentChatModel: ObservableObject {
             var nativeID = checkpoint?.conversationID
             let previous = checkpoint
             var succeeded = false
-            var textMessages: [String: UUID] = [:]
-
-            func applyPendingTexts() {
-                guard !pendingStreamTexts.isEmpty else { return }
-                let batch = pendingStreamTexts
-                pendingStreamTexts = []
-                for item in batch where !item.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    if let id = textMessages[item.key], let index = self.messages.firstIndex(where: { $0.id == id }) {
-                        self.messages[index].text = item.value
-                        self.streamingMessageID = id
-                    } else {
-                        let message = Message(role: .assistant, text: item.value)
-                        textMessages[item.key] = message.id
-                        self.messages.append(message)
-                        self.streamingMessageID = message.id
-                    }
-                }
-            }
-
             AgentBridgeServer.shared.dispatchedPrompt(prompt, reused: reused)
             try session.send(prompt, onSilence: { [weak self] silence in
                 guard let self, self.acceptsOutput(from: runningTurn) else { return }
@@ -1907,13 +1943,13 @@ final class AgentChatModel: ObservableObject {
                     if update.status != nil {
                         self.streamingFlushTask?.cancel()
                         self.streamingFlushTask = nil
-                        applyPendingTexts()
+                        self.applyPendingTexts()
                     } else if self.streamingFlushTask == nil {
                         self.streamingFlushTask = Task { @MainActor [weak self] in
                             try? await Task.sleep(for: .milliseconds(35))
                             guard let self, self.acceptsOutput(from: runningTurn) else { return }
                             self.streamingFlushTask = nil
-                            applyPendingTexts()
+                            self.applyPendingTexts()
                         }
                     }
                 }
@@ -1928,7 +1964,7 @@ final class AgentChatModel: ObservableObject {
                 guard let self, self.turnID == runningTurn else { return }
                 self.streamingFlushTask?.cancel()
                 self.streamingFlushTask = nil
-                if !self.stopRequested { applyPendingTexts() }
+                if !self.stopRequested { self.applyPendingTexts() }
                 if let error, let problem = Self.cliProblem(in: error + "\n" + detail, name: "Antigravity CLI") {
                     self.finish(reply: nil, error: problem.message, action: problem.action, detail: detail, turn: runningTurn)
                 } else {

@@ -386,11 +386,7 @@ extension EditorTimelineView {
     ) -> Bool {
         var project = editorStore.project
         guard let sourceID = cameraSyncSourceID, var media = project.source(sourceID)?.media, var camera = media.camera else { return false }
-        if let index = camera.syncAnchors.firstIndex(where: { $0.id == anchor.id }) {
-            camera.syncAnchors[index] = anchor
-        } else {
-            camera.syncAnchors.append(anchor)
-        }
+        camera.setSyncAnchor(anchor)
         media.camera = camera
         project.setMedia(media, for: sourceID)
         do {

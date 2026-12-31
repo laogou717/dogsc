@@ -17,11 +17,15 @@ struct EditorWindowChromeInteraction: NSViewRepresentable {
 
 @MainActor
 final class EditorWindowChromeView: NSView {
+    private var pendingDrag: NSEvent?
+
     override var acceptsFirstResponder: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        pendingDrag = nil
         guard let window else { return }
 
         if event.clickCount == 2 {
@@ -29,10 +33,22 @@ final class EditorWindowChromeView: NSView {
             return
         }
 
-        // The editor extends SwiftUI content through a transparent title bar,
-        // so AppKit cannot infer a drag region from an empty SwiftUI Spacer.
-        // Forward blank-chrome drags to the owning window explicitly.
-        window.performDrag(with: event)
+        pendingDrag = event
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let down = pendingDrag, let window, down.window === window else { return }
+        // A small wobble while activating the editor is still a click.
+        // Hand off the original press once, preserving native Space dragging.
+        let start = down.locationInWindow
+        let point = event.locationInWindow
+        guard hypot(point.x - start.x, point.y - start.y) >= 3 else { return }
+        pendingDrag = nil
+        window.performDrag(with: down)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        pendingDrag = nil
     }
 }
 

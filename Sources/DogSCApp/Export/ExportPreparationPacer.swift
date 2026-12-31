@@ -22,6 +22,8 @@ final class ExportPreparationPacer: @unchecked Sendable {
     private var idleOnly = false
     private enum PartState { case inactive, writing, closing }
     private var partState = PartState.inactive
+    private var handedToExport = false
+    var exportOwnsCheckpoint: Bool { condition.withLock { handedToExport } }
 
     /// Only a background picture section can be shortened. Never shorten an
     /// audio mix, a prepared movie assembly or a user-requested export.
@@ -31,9 +33,10 @@ final class ExportPreparationPacer: @unchecked Sendable {
     func beginPart() { condition.withLock { partState = .writing } }
     func endPart() { condition.withLock { partState = .inactive } }
 
-    func requestCheckpoint() -> Bool {
+    func requestCheckpoint(forExport: Bool = false) -> Bool {
         condition.withLock {
             guard partState != .inactive else { return false }
+            if forExport { handedToExport = true }
             partState = .closing
             condition.broadcast()
             return true

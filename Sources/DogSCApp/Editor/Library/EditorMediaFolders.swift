@@ -129,10 +129,11 @@ struct EditorInlineNameField: View {
     let id: UUID
     let name: String
     let label: String
+    var draftChanged: ((String) -> Void)? = nil
     let finish: (String?) -> Void
 
     var body: some View {
-        InlineName(name: name, label: label, finish: finish)
+        InlineName(name: name, label: label, draftChanged: draftChanged, finish: finish)
             .id(id)
             .padding(.horizontal, 5)
             .frame(maxWidth: .infinity).frame(height: 24)
@@ -143,6 +144,7 @@ struct EditorInlineNameField: View {
     private struct InlineName: NSViewRepresentable {
         let name: String
         let label: String
+        let draftChanged: ((String) -> Void)?
         let finish: (String?) -> Void
 
         func makeNSView(context: Context) -> Field {
@@ -161,9 +163,14 @@ struct EditorInlineNameField: View {
             return field
         }
 
-        func updateNSView(_ field: Field, context: Context) { field.finish = finish }
+        func updateNSView(_ field: Field, context: Context) {
+            field.isEnabled = context.environment.isEnabled
+            field.draftChanged = draftChanged
+            field.finish = finish
+        }
 
         final class Field: NSTextField, NSTextFieldDelegate {
+            var draftChanged: ((String) -> Void)?
             var finish: ((String?) -> Void)?
 
             override func viewDidMoveToWindow() {
@@ -173,6 +180,10 @@ struct EditorInlineNameField: View {
                     guard let self, self.window != nil else { return }
                     self.selectText(nil)
                 }
+            }
+
+            func controlTextDidChange(_ notification: Notification) {
+                draftChanged?(stringValue)
             }
 
             func controlTextDidEndEditing(_ notification: Notification) {

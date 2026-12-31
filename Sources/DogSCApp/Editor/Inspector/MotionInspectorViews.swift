@@ -106,8 +106,8 @@ struct ScreenMotionTargetInspector: View {
 
     private func trackingReference(_ clip: ScreenMotionClip) -> NormalizedPoint? {
         guard clip.origin == .automatic else { return nil }
-        return editorStore.previewProject.trackingReference(
-            for: clip, at: focusSampleTime(for: clip), pointer: mediaSession.mediaPlan?.pointer
+        return mediaSession.trackingReference(
+            for: clip, at: focusSampleTime(for: clip), in: editorStore.previewProject
         )
     }
 

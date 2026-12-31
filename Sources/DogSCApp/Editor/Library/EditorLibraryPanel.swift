@@ -46,6 +46,41 @@ private struct LibraryPageReveal: ViewModifier {
     }
 }
 
+/// Hover uses type metadata only. Finder may expose nothing but a file URL,
+/// so the actual destination is always resolved from the files at release.
+private struct LibraryFileDrop: DropDelegate {
+    struct Hint: Equatable {
+        let templates: Bool
+        let media: Bool
+
+        var title: String {
+            switch (templates, media) {
+            case (true, true): appLocalized("松开导入模板和素材")
+            case (true, false): appLocalized("松开导入模板")
+            case (false, true): appLocalized("松开导入素材")
+            default: appLocalized("松开即可导入")
+            }
+        }
+    }
+
+    let types: [UTType]
+    @Binding var hint: Hint?
+    let receive: ([NSItemProvider]) -> Bool
+
+    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: types) }
+    func dropEntered(info: DropInfo) {
+        let titleType = UTType(filenameExtension: TitleTemplate.fileExtension)
+        hint = Hint(templates: titleType.map { info.hasItemsConforming(to: [$0]) } ?? false,
+                    media: info.hasItemsConforming(to: [.image, .movie, .audio, .html]))
+    }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .copy) }
+    func dropExited(info: DropInfo) { hint = nil }
+    func performDrop(info: DropInfo) -> Bool {
+        defer { hint = nil }
+        return receive(info.itemProviders(for: types))
+    }
+}
+
 /// The left library keeps each page's scroll position and draft after its first visit.
 struct EditorLibraryPanel: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -57,6 +92,7 @@ struct EditorLibraryPanel: View, Equatable {
         case media = "素材"
         case titles = "标题"
         case subtitles = "字幕"
+        case stickers = "贴图"
         case sound = "声音"
         case ai = "AI"
         var id: String { rawValue }
@@ -89,7 +125,7 @@ struct EditorLibraryPanel: View, Equatable {
     var restingClock: EditorPlaybackRestingClock?
     let command: (EditorShelfCommand) -> Void
     let onCollapse: () -> Void
-    @State private var isDropTargeted = false
+    @State private var dropHint: LibraryFileDrop.Hint?
     @State private var openFolderID: UUID?
     @State private var searching = false
     // An already visible page does not need a second layout to record
@@ -106,6 +142,12 @@ struct EditorLibraryPanel: View, Equatable {
     }
 
     private var page: Page { editorStore.libraryPage }
+
+    // Requesting a content type as well as .fileURL can make SwiftUI hand
+    // us just the bytes of a Finder file, losing its path and extension.
+    private var dropTypes: [UTType] {
+        page == .stickers || page == .ai ? [.fileURL, .image] : [.fileURL]
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -142,10 +184,13 @@ struct EditorLibraryPanel: View, Equatable {
                         }
                     }
                 }
-                ForEach([Page.titles, .sound]) { item in
-                    pageLayer(item) {
-                        EditorClipShelf(page: item, store: editorStore, command: command)
-                    }
+                pageLayer(.titles) {
+                    EditorTitleSceneShelf(store: editorStore, fileDropTargeted: page == .titles && dropHint?.templates == true,
+                                          command: command)
+                        .disabled(editorStore.cropPresentation.isActive)
+                }
+                pageLayer(.sound) {
+                    EditorClipShelf(store: editorStore, command: command)
                 }
                 pageLayer(.subtitles) {
                     ScrollView {
@@ -153,12 +198,16 @@ struct EditorLibraryPanel: View, Equatable {
                     }
                     .scrollIndicators(.never)
                 }
+                pageLayer(.stickers) {
+                    EditorStickerShelf(state: editorStore.stickerShelf, command: command)
+                        .disabled(editorStore.cropPresentation.isActive)
+                }
                 pageLayer(.ai) {
                     // The conversation owns its scrolling and keeps the
                     // composer pinned to the bottom.
                     EditorAIInspector()
                 }
-                if isDropTargeted {
+                if dropHint != nil && page != .titles {
                     RoundedRectangle(cornerRadius: EditorInterfaceRadius.group, style: .continuous)
                         .strokeBorder(EditorTheme.accent, style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
                         .background(RoundedRectangle(cornerRadius: EditorInterfaceRadius.group, style: .continuous).fill(EditorTheme.selectionWash))
@@ -173,14 +222,17 @@ struct EditorLibraryPanel: View, Equatable {
                 }
             }
             .clipped()
-            .animation(SpringMotion.standard, value: isDropTargeted)
+            .animation(SpringMotion.standard, value: dropHint)
         }
         .background(EditorTheme.panelSurface)
-        // One drop target for the whole panel: on the AI page files become
-        // reference attachments, everywhere else they join the media bin.
-        .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
-            let toChat = page == .ai
-            if !toChat {
+        // Keep a single file destination across the title folder, its buttons
+        // and the expanded grid.
+        .onDrop(of: dropTypes, delegate: LibraryFileDrop(types: dropTypes, hint: $dropHint) { providers in
+            if page == .stickers {
+                guard !editorStore.cropPresentation.isActive else { return false }
+                return editorStore.stickerShelf.accept(providers)
+            }
+            if page != .ai {
                 let destination = page == .media ? openFolderID : nil
                 return importDrop(providers, destination: destination)
             }
@@ -192,7 +244,7 @@ struct EditorLibraryPanel: View, Equatable {
                             AgentChatModel.shared.attach([url])
                         }
                     }
-                } else if toChat, provider.canLoadObject(ofClass: NSImage.self) {
+                } else if provider.canLoadObject(ofClass: NSImage.self) {
                     _ = provider.loadObject(ofClass: NSImage.self) { image, _ in
                         guard let image = image as? NSImage else { return }
                         Task { @MainActor in AgentChatModel.shared.attach(image: image) }
@@ -200,7 +252,7 @@ struct EditorLibraryPanel: View, Equatable {
                 }
             }
             return true
-        }
+        })
     }
 
     private func pageLayer<Content: View>(_ item: Page, @ViewBuilder content: () -> Content) -> some View {
@@ -232,6 +284,11 @@ struct EditorLibraryPanel: View, Equatable {
                 .foregroundStyle(EditorTheme.primaryText)
                 .lineLimit(1)
             Spacer(minLength: 0)
+            if page == .titles, let dropHint {
+                Text(dropHint.title)
+                    .font(EditorTypography.controlLabel).foregroundStyle(EditorTheme.focus)
+                    .lineLimit(1).padding(.trailing, 6).allowsHitTesting(false)
+            }
             if page == .media {
                 Button {
                     withAnimation(SpringMotion.wash) { searching.toggle() }
@@ -281,17 +338,30 @@ struct EditorLibraryPanel: View, Equatable {
 
     private func importDrop(_ providers: [NSItemProvider], destination: UUID?) -> Bool {
         return EditorMediaDrag.readAll(providers,
-            onFailure: { editorStore.reportError?(appLocalized("无法读取拖入的素材，请重新拖入。")) }) { items in
-            let urls = items.compactMap { item -> URL? in
-                if case let .file(url) = item { return url }
-                return nil
+            onFailure: { editorStore.reportError?(appLocalized("无法读取拖入的文件，请重新拖入。")) }) { items in
+            var templates: [URL] = []
+            var media: [URL] = []
+            for case let .file(url) in items {
+                if url.pathExtension.lowercased() == TitleTemplate.fileExtension {
+                    templates.append(url)
+                } else {
+                    media.append(url)
+                }
             }
-            importIntoBin(urls, destination: destination)
+            // A mixed drop still imports its media, without flashing the bin
+            // or changing its selection while the templates are being read.
+            if !media.isEmpty { importIntoBin(media, destination: destination, reveal: templates.isEmpty) }
+            if !templates.isEmpty { editorStore.importTitleTemplates(templates) }
         }
     }
 
-    private func importIntoBin(_ urls: [URL], destination: UUID?) {
+    private func importIntoBin(_ urls: [URL], destination: UUID?, reveal: Bool = true) {
         let assets = editorStore.importMediaAssets(urls, into: destination)
+        guard reveal else { return }
+        if page == .titles, assets.isEmpty, !urls.contains(where: { $0.pathExtension.lowercased() == "dogscproject" }) {
+            editorStore.reportError?(appLocalized("请拖入 .dogsctitle 格式的标题模板。"))
+            return
+        }
         editorStore.libraryPage = .media
         if let asset = assets.first {
             UserDefaults.standard.set("project", forKey: "editor.mediaLibrary.scope")

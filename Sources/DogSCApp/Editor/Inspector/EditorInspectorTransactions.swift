@@ -15,6 +15,7 @@ enum EditorSliderValueFormat: Equatable, Hashable, Sendable {
     case seconds
     /// Angles in degrees ("180°").
     case degrees
+    case preciseDegrees
     /// One decimal for small spring-like quantities ("1.2").
     case decimal1
     /// Legacy two-decimal readout where no clearer semantic exists.
@@ -33,6 +34,8 @@ enum EditorSliderValueFormat: Equatable, Hashable, Sendable {
             return "\(Self.trimmed(value))s"
         case .degrees:
             return "\(Int(value.rounded()))°"
+        case .preciseDegrees:
+            return Self.compact(value, unit: "°", digits: 1)
         case .decimal1:
             return String(format: "%.1f", value)
         case .decimal2:
@@ -54,6 +57,8 @@ enum EditorSliderValueFormat: Equatable, Hashable, Sendable {
             return Self.trimmed(value)
         case .degrees:
             return "\(Int(value.rounded()))"
+        case .preciseDegrees:
+            return Self.compact(value, digits: 1)
         case .decimal1:
             return String(format: "%.1f", value)
         case .decimal2:

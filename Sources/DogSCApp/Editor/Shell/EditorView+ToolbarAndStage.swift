@@ -136,6 +136,15 @@ extension EditorView {
                     // Previewing one asset takes over the monitor; the
                     // programme must not go on playing behind it.
                     .overlay { EditorAssetMonitorOverlay() }
+                    .onDrop(of: [EditorMediaDrag.stickerType], isTargeted: nil) { providers, point in
+                        defer { EditorMediaDrag.endLocalDrag() }
+                        guard !isCropping, !monitorFocused, canvasWidth > 0, canvasHeight > 0 else { return false }
+                        let position = NormalizedPoint(x: min(1, max(0, point.x / canvasWidth)),
+                                                       y: min(1, max(0, point.y / canvasHeight)))
+                        return EditorMediaDrag.read(providers) { item in
+                            if case let .sticker(id) = item { placeShelfSticker(id, at: position) }
+                        }
+                    }
                     .onChange(of: EditorAssetMonitor.shared.isPreviewing) { _, previewing in
                         if previewing { playbackController.pause() }
                     }

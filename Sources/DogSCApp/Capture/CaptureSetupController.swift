@@ -351,6 +351,55 @@ final class CaptureSetupController: ObservableObject {
         }
     }
 
+    /// Reuse the same selection state and target materialization as the bar.
+    /// Never trigger onStartRequested, and never choose a fallback window.
+    func prepareVisibleTarget(_ source: RecorderSourceMode, id: UInt32?,
+                              stillVisible: @MainActor () -> Bool) async throws {
+        guard stillVisible(), !isPresentingSelection, providers.hasScreenRecordingPermission() else {
+            throw RecordingPlanError.targetDoesNotMatchConfiguration
+        }
+        // A display or region has no owning app. Do not implicitly switch
+        // window-only audio to the whole desktop, even in the native picker.
+        if configuration.recordsSystemAudio, configuration.systemAudioScope == .selectedApplication, source != .window {
+            throw RecordingPlanError.targetDoesNotMatchConfiguration
+        }
+        if id == nil, source.allowsFraming {
+            selectSource(source, intent: .frame)
+            return
+        }
+        let original = configuration
+        let token = selectionToken
+        let target: CaptureSelectionTarget
+        var window: CaptureWindowInfo?
+        switch source {
+        case .display:
+            let displays = providers.displays()
+            guard let display = displays.first(where: { id == nil ? displays.count == 1 : $0.id == id }) else {
+                throw RecordingPlanError.displayUnavailable
+            }
+            availableDisplays = displays
+            target = .display(id: display.id, name: display.name)
+        case .window:
+            guard let id, let chosen = try await providers.windows().first(where: { $0.id == id }) else {
+                throw RecordingPlanError.windowUnavailable
+            }
+            window = chosen
+            target = .window(id: chosen.id, name: chosen.pickerLabel,
+                applicationBundleIdentifier: chosen.applicationBundleIdentifier, applicationName: chosen.applicationName)
+        default: throw RecordingPlanError.targetDoesNotMatchConfiguration
+        }
+        try Task.checkCancellation()
+        let candidate = target.materializing(in: original)
+        guard stillVisible(), !isPresentingSelection, selectionToken == token, configuration == original,
+              !original.recordsSystemAudio || original.systemAudioScope == candidate.systemAudioScope else {
+            throw RecordingPlanError.targetDoesNotMatchConfiguration
+        }
+        let session = selection.choose(source)
+        startRequestedToken = nil
+        if let window { availableWindows = availableWindows.filter { $0.id != window.id } + [window] }
+        guard confirm(target, token: session.token) else { throw RecordingPlanError.targetDoesNotMatchConfiguration }
+    }
+
     func replaceConfiguration(_ replacement: CaptureConfiguration) {
         publishConfiguration(replacement)
         refreshReadiness()
@@ -631,6 +680,11 @@ final class CaptureSetupController: ObservableObject {
         token: CaptureSelectionToken
     ) -> Bool {
         guard selection.isCurrent(token) else { return false }
+        if framingToken == token, configuration.recordsSystemAudio, configuration.systemAudioScope == .selectedApplication,
+           window.applicationBundleIdentifier == nil {
+            cancel(token: token, errorMessage: "没有找到所选窗口所属的 App")
+            return false
+        }
         availableWindows = availableWindows.filter { $0.id != window.id } + [window]
         return confirm(
             .window(

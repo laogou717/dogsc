@@ -10,7 +10,8 @@ enum EditorMediaDrag {
     static let mediaType = UTType(exportedAs: "cn.laogou.dogsc.media-drag", conformingTo: .data)
     static let recordingType = UTType(exportedAs: "cn.laogou.dogsc.recording-drag", conformingTo: .data)
     static let audioType = UTType(exportedAs: "cn.laogou.dogsc.audio-drag", conformingTo: .data)
-    static let types: [UTType] = [mediaType, recordingType, audioType, .fileURL]
+    static let stickerType = UTType(exportedAs: "cn.laogou.dogsc.sticker-drag", conformingTo: .data)
+    static let types: [UTType] = [mediaType, recordingType, audioType, stickerType, .fileURL]
     private static let logger = Logger(subsystem: "cn.laogou.dogsc", category: "media-drag")
     @MainActor private static var localType: UTType?
     @MainActor private static var localItem: Item?
@@ -34,6 +35,9 @@ enum EditorMediaDrag {
     enum Item: Codable, Sendable {
         case asset(UUID, ClosedRange<Double>? = nil)
         case title(TitleCard)
+        case titleScene(TitleScene)
+        case titleTemplate(UUID, String)
+        case sticker(String)
         case score(EditorSoundCue, ClosedRange<Double>? = nil)
         case movement(ZoomPaceMode)
         case library(String, ClosedRange<Double>? = nil)
@@ -52,6 +56,7 @@ enum EditorMediaDrag {
 
     private static func payloadType(_ item: Item, isAudio: Bool) -> UTType {
         switch item {
+        case .sticker: return stickerType
         case .recording: return recordingType
         case .score: return audioType
         case let .library(path, _) where MediaAssetKind.kind(forExtension: (path as NSString).pathExtension) == .audio:
@@ -99,7 +104,7 @@ enum EditorMediaDrag {
     @discardableResult
     static func readAll(_ providers: [NSItemProvider], onFailure: @escaping @MainActor () -> Void = {},
                         receive: @escaping @MainActor ([Item]) -> Void) -> Bool {
-        for type in [mediaType, recordingType, audioType] {
+        for type in [mediaType, recordingType, audioType, stickerType] {
             if let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(type.identifier) }) {
                 provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
                     guard let data, let item = try? JSONDecoder().decode(Item.self, from: data) else {
@@ -165,7 +170,7 @@ enum EditorMediaDrag {
         case let .asset(id, _): return store.project.timeline.mediaAssets.first { $0.id == id }
         case let .library(path, _): return store.importMediaAssets([URL(fileURLWithPath: path)]).first
         case let .file(url): return store.importMediaAssets([url]).first
-        case .recording, .title, .score, .movement: return nil
+        case .recording, .title, .titleScene, .titleTemplate, .score, .movement, .sticker: return nil
         }
     }
 }

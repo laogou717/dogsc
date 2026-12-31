@@ -53,6 +53,28 @@ struct PreparationRequest: Sendable {
     }
 }
 
+/// Closing a writer only drains frames already submitted. Never wait for
+/// WebKit, a wedged encoder or a slow disk indefinitely on foreground export.
+struct ExportSectionHandoff: Sendable {
+    let worker: Task<Double, Error>
+
+    func finish(within limit: Duration = .milliseconds(500)) async {
+        let (events, completion) = AsyncStream<Void>.makeStream()
+        let timeout = Task {
+            try await Task.sleep(for: limit)
+            completion.finish()
+        }
+        Task {
+            _ = await worker.result
+            completion.finish()
+        }
+        // Awaiting this stream also returns immediately on export cancellation.
+        for await _ in events {}
+        timeout.cancel()
+        worker.cancel()
+    }
+}
+
 /// Progress is observed by the small toolbar indicator and sheet footer only.
 @MainActor @Observable
 final class EditorExportPreparation {
@@ -72,10 +94,7 @@ final class EditorExportPreparation {
     // cancellation, before exporting or when a section becomes reusable.
     private(set) var renderingRange: Range<Int>?
     var renderingFrames: Int { renderingRange?.count ?? 0 }
-    var displayedFraction: Double {
-        guard let value = displayedCoverage, value.total > 0 else { return 0 }
-        return min(1, Double(value.count + renderingFrames) / Double(value.total))
-    }
+    var displayedFraction: Double { displayedCoverage?.fraction ?? 0 }
     enum Pause { case interaction, preview, recording, memory, temperature, lowPower, battery, unknownPower }
     var waitingForResources: Bool {
         switch pause {
@@ -171,6 +190,16 @@ final class EditorExportPreparation {
         guard !running, !exporting, waitingForSpace || limitReached else { return false }
         finished = nil
         return true
+    }
+
+    /// Transfer the current part synchronously, before SwiftUI notices the
+    /// export and cancels the background view task. The foreground plan must
+    /// validate the resulting prefix against the actual export snapshot.
+    func takeOpenSectionForExport() -> ExportSectionHandoff? {
+        guard !exporting, !defersBeauty, let worker, !worker.isCancelled,
+              activePacer?.requestCheckpoint(forExport: true) == true else { return nil }
+        self.worker = nil
+        return ExportSectionHandoff(worker: worker)
     }
 
     func beginExport(package: URL? = nil) -> PreparedVideoCache? {
@@ -401,7 +430,9 @@ final class EditorExportPreparation {
                     if await cache.shouldStopWriting() { task.cancel(); return }
                 }
             }
-            let result = await withTaskCancellationHandler { await task.result } onCancel: { task.cancel() }
+            let result = await withTaskCancellationHandler { await task.result } onCancel: {
+                if !pacer.exportOwnsCheckpoint { task.cancel() }
+            }
             diskMonitor.cancel()
             let needed = await cache.spaceNeeded
             let atLimit = await cache.limitReached
@@ -552,8 +583,8 @@ struct EditorExportPreparationHost: View {
                 guard enabled else { preparation.reset(); return }
                 preparation.enter(context.id, revision: trigger.revision, media: trigger.media, timing: trigger.timing,
                                   package: trigger.package, normalize: trigger.normalize,
-                                  defersBeauty: PreparedVideoPlan.requiresContinuousBeauty(
-                                    project: store.project, camera: mediaSession.mediaPlan?.camera))
+                                  defersBeauty: PreparedBeautySections(
+                                    project: store.project, camera: mediaSession.mediaPlan?.camera).coversMovie)
                 guard !trigger.busy, !preparation.defersBeauty, case .ready = trigger.media else { return }
                 let profile = store.project.exportSettings
                 if !trigger.armed || preferences.isPresented || profile != lastProfile || lastPackage != trigger.package {

@@ -67,7 +67,15 @@ enum ExportFileTransaction {
         progress?(1)
     }
 
-    static func promote(temporaryURL: URL, to finalURL: URL) throws {
+    static func promote(temporaryURL: URL, to finalURL: URL, replacing: Bool = true) throws {
+        if !replacing {
+            // A name that was free at the start may have been taken during
+            // encoding. Publish atomically without replacing files or links.
+            guard renamex_np(temporaryURL.path, finalURL.path, UInt32(RENAME_EXCL)) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            return
+        }
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: finalURL.path) {
             _ = try fileManager.replaceItemAt(finalURL, withItemAt: temporaryURL)

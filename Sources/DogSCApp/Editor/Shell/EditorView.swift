@@ -267,6 +267,14 @@ struct EditorView: View {
                                         performShelfCommand(.addScore(cue, range))
                                         return
                                     }
+                                    if case let .titleTemplate(id, digest) = local {
+                                        performShelfCommand(.titleTemplate(id, digest))
+                                        return
+                                    }
+                                    if case let .titleScene(scene) = local {
+                                        performShelfCommand(.titleScene(scene, onMain: !scene.isOverlay))
+                                        return
+                                    }
                                     if case let .title(title) = local {
                                         performShelfCommand(.addTitle(title))
                                         return
@@ -393,6 +401,13 @@ struct EditorView: View {
         .onReceive(EditorMenuBridge.shared.toggleRecorderRequest) { _ in
             guard !isCropping, !isEditingTitle, recordingImportTask == nil else { return }
             WindowCoordinator.toggleRecorder(from: editorWindow)
+        }
+        .sheet(item: $editorStore.titleWorkshop) { request in
+            TitleWorkshop(store: editorStore, request: request, aspect: titlePreviewAspect)
+                .onAppear {
+                    playbackController.pause()
+                    EditorAssetMonitor.shared.returnToProgramme()
+                }
         }
         .sheet(isPresented: $showsRecentProjects, onDismiss: openSelectedProject) {
             recentProjectsPanel
@@ -551,7 +566,8 @@ struct EditorView: View {
             editorStore.outputDuration = { [mediaSession] in mediaSession.outputDuration }
             AgentBridgeServer.shared.snapshotWallpaperURL = context.wallpaperURL
             AgentBridgeServer.shared.pointerEventsBySource = { [mediaSession] in mediaSession.pointerEventsBySource }
-            AgentBridgeServer.shared.attach(store: editorStore, playback: playbackController, outputDuration: { [mediaSession] in mediaSession.outputDuration },
+            AgentBridgeServer.shared.attach(store: editorStore, playback: playbackController,
+                                            titleMediaSession: mediaSession, outputDuration: { [mediaSession] in mediaSession.outputDuration },
                                             recordingDurations: { [mediaSession] in mediaSession.sourceDurations },
                                             canvasSize: { [mediaSession, editorStore] in
                                                 let size = mediaSession.canvasSourceSize(for: editorStore.project)
@@ -563,6 +579,10 @@ struct EditorView: View {
                                                     sourcePixelSize: CanvasDimensions(width: Int(size.width), height: Int(size.height)))
                                                 return CGSize(width: d.width, height: d.height)
                                             })
+            if AgentBridgeServer.shared.videoExport?.exporter !== exporter {
+                AgentBridgeServer.shared.videoExport = AgentVideoExport(exporter: exporter, asset: context.projectAssetURL,
+                    sourceSize: { [mediaSession] project in mediaSession.canvasSourceSize(for: project) })
+            }
             AgentBridgeServer.shared.projectPackageURL = { [hostActions] in hostActions.projectPackageURL() }
             ProjectFiles.setPackage(hostActions.projectPackageURL())
             AgentChatModel.shared.loadConversation()

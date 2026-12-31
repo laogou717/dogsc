@@ -5,8 +5,7 @@ import SwiftUI
 /// retain their system UI; they are not application confirmation dialogs.
 struct AppDialog {
     enum Layout {
-        case standard, projectDecision, projectDeletion, cacheReduction
-        var isCompactDecision: Bool { self != .standard }
+        case standard, projectDecision, projectDeletion
     }
     struct Action: Identifiable {
         enum Role { case cancel, secondary, primary, destructive }
@@ -33,7 +32,7 @@ struct AppDialog {
     let actions: [Action]
 
     static func projectDeletion(_ title: String) -> AppDialog {
-        .init(title: "删除这个项目？", message: "项目和录制素材会一起移到废纸篓，清空前可恢复。",
+        .init(title: "将项目移到废纸篓？", message: "清空废纸篓前，可恢复项目和素材。",
               symbol: "trash", itemTitle: title, layout: .projectDeletion,
               actions: [
                 .init(id: "cancel", title: "取消", role: .cancel),
@@ -44,6 +43,13 @@ struct AppDialog {
     var cancelActionID: String? {
         actions.first(where: { $0.role == .cancel })?.id
             ?? (actions.count == 1 && actions[0].role != .destructive ? actions[0].id : nil)
+    }
+
+    // Emphasis and keyboard defaults are independent. Restart/discard can be
+    // the blue action, but only an explicit confirmation may run them.
+    var emphasizedActionID: String? {
+        actions.first(where: { $0.role == .primary })?.id
+            ?? actions.first(where: { $0.role == .destructive })?.id
     }
 
     // Return never silently selects a destructive action.
@@ -68,46 +74,25 @@ final class AppDialogInput: ObservableObject {
 struct AppDialogCard: View {
     let dialog: AppDialog
     @ObservedObject var input: AppDialogInput
-    var width: CGFloat = 360
-    var drawsSurface = true
+    static let preferredWidth: CGFloat = 336
+    var width: CGFloat = Self.preferredWidth
     let respond: (AppDialog.Response) -> Void
     @FocusState private var inputFocused: Bool
     @State private var dismissHovered = false
-    private var isCompactDecision: Bool { dialog.layout.isCompactDecision }
-    private var contentInset: CGFloat { 20 }
-    private var actionInset: CGFloat { contentInset }
-    private var surfaceRadius: CGFloat { EditorInterfaceRadius.floating }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 18) {
             information
-                .padding(.horizontal, contentInset)
-                .padding(.top, contentInset)
             actions
-                .padding(.top, isCompactDecision ? 18 : 20)
-                .padding(.horizontal, actionInset)
-                .padding(.bottom, actionInset)
         }
+        .padding(20)
         .frame(width: width, alignment: .leading)
-        .background {
-            if drawsSurface {
-                RoundedRectangle(cornerRadius: surfaceRadius, style: .continuous)
-                    .fill(EditorTheme.panelRaised)
-            }
-        }
-        .overlay {
-            if drawsSurface {
-                RoundedRectangle(cornerRadius: surfaceRadius, style: .continuous)
-                    .strokeBorder(EditorTheme.chrome(0.20), lineWidth: 0.5)
-                    .allowsHitTesting(false)
-            }
-        }
+        .appDialogSurface()
         // Native window shadow extends beyond the hit frame. Presentation is
         // owned by the presenter, after fitting/layout and orderFront finish.
         .accessibilityElement(children: .contain)
         .accessibilityLabel(appLocalized(dialog.title))
         .accessibilityIdentifier("app.dialog.card")
-        .appControlFocusAppearance()
         .onAppear {
             inputFocused = dialog.input != nil
         }
@@ -123,7 +108,8 @@ struct AppDialogCard: View {
             }
             HStack(alignment: .center, spacing: 12) {
                 Text(appLocalized(dialog.title))
-                    .font(.appUI(size: 15, weight: .semibold))
+                    .font(EditorTypography.pageTitle)
+                    .accessibilityAddTraits(.isHeader)
                     .foregroundStyle(EditorTheme.primaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 if dialog.layout == .projectDecision, let cancelID = dialog.cancelActionID {
@@ -133,32 +119,22 @@ struct AppDialogCard: View {
             }
 
             if dialog.layout == .projectDeletion, let title = dialog.itemTitle {
-                HStack(spacing: 7) {
-                    AppLineIcon(kind: .folder, size: 15)
-                        .foregroundStyle(EditorTheme.secondaryText)
-                        .accessibilityHidden(true)
-                    Text(verbatim: title)
-                        .font(.appUI(size: 13, weight: .medium))
-                        .foregroundStyle(EditorTheme.primaryText)
-                        .lineLimit(1).truncationMode(.middle)
-                        .help(title)
-                        .accessibilityIdentifier("app.dialog.projectName")
+                projectSummary(title)
+                    .padding(.top, 14)
+            } else {
+                ViewThatFits(in: .vertical) {
+                    message
+                    ScrollView { message }.frame(height: 180)
                 }
-                .padding(.top, 14)
-            }
+                .frame(maxHeight: 180)
+                .padding(.top, 8)
 
-            ViewThatFits(in: .vertical) {
-                message
-                ScrollView { message }.frame(height: 180)
-            }
-            .frame(maxHeight: 180)
-            .padding(.top, 8)
-
-            if dialog.layout != .projectDeletion, let title = dialog.itemTitle {
-                Text(title).font(.appUI(size: 12, weight: .medium))
-                    .lineLimit(isCompactDecision ? 1 : 2).truncationMode(.middle)
-                    .foregroundStyle(EditorTheme.secondaryText)
-                    .padding(.top, 10)
+                if let title = dialog.itemTitle {
+                    Text(title).font(.appUI(size: 12, weight: .medium))
+                        .lineLimit(dialog.layout == .projectDecision ? 1 : 2).truncationMode(.middle)
+                        .foregroundStyle(EditorTheme.secondaryText)
+                        .padding(.top, 10)
+                }
             }
 
             if dialog.input != nil {
@@ -175,42 +151,43 @@ struct AppDialogCard: View {
         }
     }
 
-    private var actions: some View {
-        Group {
-            if dialog.layout == .projectDeletion || dialog.layout == .cacheReduction {
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    ForEach(dialog.actions) { action in
-                        // Use the editor's blue confirmation treatment. The
-                        // semantic role stays destructive so Return cancels.
-                        Button { choose(action.id) } label: {
-                            HStack(spacing: 6) {
-                                if dialog.layout == .projectDeletion, action.role == .destructive {
-                                    AppLineIcon(kind: .trash, size: 14).accessibilityHidden(true)
-                                }
-                                Text(appLocalized(action.title)).lineLimit(1)
-                            }
-                        }
-                        .buttonStyle(.appSheet(action.role == .destructive ? .primary : .ghost))
-                        .accessibilityIdentifier("app.dialog.action.\(action.id)")
-                    }
-                }
-            } else if isCompactDecision {
-                HStack(spacing: 8) {
-                    ForEach(dialog.actions.filter { $0.role != .cancel }) { action in
-                        actionButton(action)
-                    }
-                }
-            } else if dialog.actions.count <= 2 {
-                HStack(spacing: 8) {
-                    ForEach(dialog.actions) { action in actionButton(action) }
-                }
-            } else {
-                VStack(spacing: 8) {
-                    ForEach(stackedActions) { action in actionButton(action) }
-                }
+    private func projectSummary(_ title: String) -> some View {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = name.isEmpty ? appLocalized("未命名项目") : name
+        return HStack(spacing: 10) {
+            AppLineIcon(kind: .projectCards, size: 22)
+                .foregroundStyle(EditorTheme.focus)
+                .frame(width: 40, height: 40)
+                .background(EditorTheme.selectionWash, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: label)
+                    .font(.appUI(size: 13, weight: .medium))
+                    .foregroundStyle(EditorTheme.primaryText)
+                    .lineLimit(1).truncationMode(.middle)
+                    .help(label)
+                    .accessibilityIdentifier("app.dialog.projectName")
+                message
             }
         }
+    }
+
+    private var actions: some View {
+        // Closing a project already exposes Cancel in the title bar.
+        let visible = dialog.actions.filter { dialog.layout != .projectDecision || $0.role != .cancel }
+        return ViewThatFits(in: .horizontal) {
+            if visible.count <= 2 {
+                HStack(spacing: 8) {
+                    ForEach(visible) { action in actionButton(action) }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            // Long translations and recovery options need the full width.
+            VStack(spacing: 8) {
+                ForEach(stackedActions(visible)) { action in actionButton(action, expanded: true) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private func dismissButton(_ cancelID: String, icon: AppLineIcon.Kind, label: String) -> some View {
@@ -231,11 +208,11 @@ struct AppDialogCard: View {
 
     /// Top to bottom: the answer that moves forward, then the alternatives,
     /// then backing out.
-    private var stackedActions: [AppDialog.Action] {
+    private func stackedActions(_ actions: [AppDialog.Action]) -> [AppDialog.Action] {
         func rank(_ role: AppDialog.Action.Role) -> Int {
             switch role { case .primary: 0; case .destructive: 1; case .secondary: 2; case .cancel: 3 }
         }
-        return dialog.actions.enumerated().sorted {
+        return actions.enumerated().sorted {
             (rank($0.element.role), $0.offset) < (rank($1.element.role), $1.offset)
         }.map(\.element)
     }
@@ -243,19 +220,15 @@ struct AppDialogCard: View {
     private var message: some View {
         Text(appLocalized(dialog.message))
             .font(.appUI(size: 12)).foregroundStyle(EditorTheme.secondaryText)
-            .lineSpacing(isCompactDecision ? 3 : 4).frame(maxWidth: .infinity, alignment: .leading)
+            .lineSpacing(3).frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
     }
 
-    private func actionButton(_ action: AppDialog.Action) -> some View {
-        Button { choose(action.id) } label: {
-            Text(appLocalized(action.title)).font(.appUI(size: 12, weight: .medium))
-                .lineLimit(1).padding(.horizontal, 12)
-                .frame(maxWidth: .infinity,
-                       minHeight: 32)
+    private func actionButton(_ action: AppDialog.Action, expanded: Bool = false) -> some View {
+        AppDialogButton(title: action.title, primary: dialog.emphasizedActionID == action.id, expanded: expanded) {
+            choose(action.id)
         }
-        .buttonStyle(AppDialogButtonStyle(role: action.role))
         .disabled(!dialog.isEnabled(action, input: input.text))
         .accessibilityIdentifier("app.dialog.action.\(action.id)")
     }
@@ -267,57 +240,31 @@ struct AppDialogCard: View {
     }
 }
 
-private struct AppDialogButtonStyle: ButtonStyle {
-    let role: AppDialog.Action.Role
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var hovered = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(foreground)
-            .background(background, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                    .strokeBorder(hairline, lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                    .fill(EditorTheme.chrome(isEnabled && (hovered || configuration.isPressed) ? EditorStateWash.hover : 0))
-                    .allowsHitTesting(false)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
-            .appKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous),
-                              color: role == .primary ? EditorTheme.onAccentFill.opacity(0.65) : EditorTheme.chrome(0.40))
-            .scaleEffect(configuration.isPressed && isEnabled && !SpringMotion.reducesMotion ? 0.97 : 1)
-            .opacity(isEnabled ? 1 : 0.38)
-            .onHover { hovered = $0 }
-            .animation(SpringMotion.micro, value: hovered)
-            .animation(SpringMotion.micro, value: configuration.isPressed)
+/// Update offers are nonmodal, but share the same surface and controls as
+/// app decisions. The owner of each dialog still handles its own shortcuts.
+extension View {
+    func appDialogSurface() -> some View {
+        let shape = RoundedRectangle(cornerRadius: EditorInterfaceRadius.floating, style: .continuous)
+        return background(EditorTheme.panelRaised, in: shape)
+            .overlay { shape.strokeBorder(EditorTheme.chrome(0.20), lineWidth: 0.5).allowsHitTesting(false) }
+            .tint(EditorTheme.focus)
+            .appControlFocusAppearance()
     }
+}
 
-    private var foreground: Color {
-        switch role {
-        case .primary: EditorTheme.onAccentFill
-        case .destructive: EditorTheme.destructiveText
-        default: EditorTheme.primaryText
-        }
-    }
+struct AppDialogButton: View {
+    let title: String
+    var primary = false
+    var expanded = false
+    let action: () -> Void
 
-    private var background: Color {
-        switch role {
-        case .primary: return EditorTheme.accent
-        case .destructive: return EditorTheme.destructiveText.opacity(0.10)
-        case .secondary, .cancel: return EditorTheme.panelRaised
+    var body: some View {
+        Button(action: action) {
+            Text(appLocalized(title))
+                .lineLimit(1)
+                .frame(minWidth: 40, maxWidth: expanded ? .infinity : nil)
         }
-    }
-
-    private var hairline: Color {
-        switch role {
-        case .primary: return .clear
-        case .destructive: return EditorTheme.destructiveText.opacity(0.22)
-        case .secondary, .cancel: return EditorTheme.hairline
-        }
+        .buttonStyle(.appSheet(primary ? .primary : .normal))
     }
 }
 
@@ -372,8 +319,7 @@ enum AppDialogPresenter {
                                  id: UUID) -> AppDialog.Response {
         let screen = owner?.screen ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
-        let preferredWidth: CGFloat = dialog.layout.isCompactDecision ? 336 : 340
-        let width = min(preferredWidth, visible.width - 32)
+        let width = min(AppDialogCard.preferredWidth, visible.width - 32)
         let input = AppDialogInput(dialog.input ?? "")
         let panel = AppDialogPanel(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
         var response = AppDialog.Response(actionID: nil)

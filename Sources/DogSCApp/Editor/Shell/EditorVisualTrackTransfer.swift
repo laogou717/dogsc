@@ -67,7 +67,7 @@ extension EditorTimelineView {
             switch lane {
             case let .layer(n), let .titles(n):
                 target = .layer(n)
-                hovered = laneSummary.destinationRow(layer: n, title: false)
+                hovered = laneSummary.destinationRow(layer: n, title: press.segment.media?.titleSceneID != nil)
             case .groupHeader(.layers), .moreLayers: hovered = lane
             default: break
             }
@@ -167,7 +167,9 @@ extension EditorTimelineView {
                     let file = try await StillVideoMaker.makeSolid(color: CGColor(gray: 0, alpha: 1), into: folder, duration: length)
                     generated = file
                     media = InsertedMedia(path: ProjectFiles.portable(file.path), fileDuration: length,
-                        name: URL(fileURLWithPath: c.sourcePath).deletingPathExtension().lastPathComponent, motionPath: c.sourcePath)
+                        name: c.personalTitleName ?? c.titleScene.map { appLocalized($0.definition.name) }
+                            ?? URL(fileURLWithPath: c.sourcePath).deletingPathExtension().lastPathComponent,
+                        motionPath: c.sourcePath)
                 case let .sticker(c):
                     let length = max(c.sourceStart + c.timing.duration * c.playbackRate, StillVideoMaker.fileDuration)
                     let file = try await StillVideoMaker.makeImageStandIn(into: folder, duration: length)

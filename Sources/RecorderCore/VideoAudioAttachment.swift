@@ -74,6 +74,10 @@ public enum VideoAudioAttachment: Codable, Equatable, Sendable {
             let bytes = Array(SHA256.hash(data: Data((owner.uuidString + part.id.uuidString).utf8)))
             clip.id = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
                                   bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+            // Older linked recordings gave each part its own group. Pair
+            // system and microphone by video occurrence at projection time,
+            // keeping detached groups and other copies independent.
+            if clip.videoOrigin?.isRecordingSound == true { clip.videoOrigin?.group = owner }
             clip.sourceStart += (start - part.timing.startTime) * part.playbackRate
             clip.timing = OverlayTiming(startTime: timing.startTime + (start - sourceStart) / rate,
                                         duration: (end - start) / rate)

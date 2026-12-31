@@ -261,10 +261,19 @@ extension EditorInspectorView {
                 if let title = clip.titleCard {
                     EditorTitleInspector(store: editorStore, id: id, title: title, onError: onError)
                         .id(id)
+                    Button(appLocalized("存为标题模板…")) { editorStore.saveTitleSelection([.sticker(id)]) }
+                        .buttonStyle(.editorQuiet)
+                } else if let design = clip.design, let kind = design.inkKind, let pen = design.motion {
+                    inkInspector(clip, design: design, kind: kind, pen: pen)
+                        .id(id)
+                    stickerGeometryAndTiming(clip)
+                } else if let design = clip.design, let symbol = StickerSymbol(rawValue: design.symbol) {
+                    EditorStickerInspector(store: editorStore, id: id, design: design, symbol: symbol, onError: onError)
+                        .id(id)
                 }
                 EditorInspectorSection("外观", icon: .halfCircle) {
                     overlaySlider("阴影", value: stickerBinding(id: id, keyPath: \.shadowOpacity, fallback: clip.shadowOpacity), resetValue: StickerClip.inspectorDefaults.shadowOpacity, range: 0...1, format: .percent)
-                    if clip.titleCard == nil || clip.borderWidth > 0 || clip.cornerRadius > 0 {
+                    if (clip.titleCard == nil && clip.design == nil) || clip.borderWidth > 0 || clip.cornerRadius > 0 {
                         overlaySlider("圆角", value: stickerBinding(id: id, keyPath: \.cornerRadius, fallback: clip.cornerRadius), resetValue: StickerClip.inspectorDefaults.cornerRadius, range: 0...160, format: .points)
                         overlaySlider("描边", value: stickerBinding(id: id, keyPath: \.borderWidth, fallback: clip.borderWidth), resetValue: StickerClip.inspectorDefaults.borderWidth, range: 0...40, format: .points)
                         if clip.borderWidth > 0 {
@@ -320,45 +329,58 @@ extension EditorInspectorView {
                     .help(appLocalized("贴图期间隐藏摄像头"))
                 }
 
-                EditorInspectorSection("位置与尺寸", icon: .move) {
-                    EditorPositionPad(
-                        title: "位置",
-                        point: clip.position,
-                        onChanged: { point in
-                            updateStickerPositionDraft(id: id, point: point)
-                        },
-                        onEnded: {
-                            commitOverlayDraft(actionName: "移动贴图")
-                        },
-                        onCancelled: { editorStore.cancelInteraction() },
-                        onTextPreviewValidityChanged: {
-                            updateEditorTextPreviewValidity(
-                                store: editorStore, isValid: $0,
-                                commandScope: .selection, selection: .sticker(id),
-                                actionName: "移动贴图"
-                            )
-                        },
-                        snapsToGrid: false,
-                        anchorSteps: [0.15, 0.5, 0.85]
-                    )
-                    overlaySlider("大小", value: stickerBinding(id: id, keyPath: \.width, fallback: clip.width), resetValue: StickerClip.inspectorDefaults.width, range: 0.02...1.5, format: .percent)
-                    overlaySlider("旋转", value: stickerBinding(id: id, keyPath: \.rotationDegrees, fallback: clip.rotationDegrees), resetValue: StickerClip.inspectorDefaults.rotationDegrees, range: -180...180, format: .degrees)
-                    if editorStore.previewProject.timeline.stickerClips.count > 1 {
-                        stickerLayerRow(id: id)
-                    }
-                }
-
-                EditorInspectorSection("动画", icon: .sparkle) {
-                    stickerEntranceRows(id: id, clip: clip)
-                    stickerExitRow(id: id, clip: clip)
-                    stickerDurationRow(id: id, clip: clip)
-                }
+                if clip.design?.inkKind == nil { stickerGeometryAndTiming(clip) }
 
                 removeOverlayButton(title: clip.titleCard == nil ? "删除贴图" : "删除标题")
                     .padding(.top, 14)
             }
         } else {
             missingOverlayView
+        }
+    }
+
+    @ViewBuilder private func stickerGeometryAndTiming(_ clip: StickerClip) -> some View {
+        let id = clip.id
+        EditorInspectorSection("位置与尺寸", icon: .move) {
+            EditorPositionPad(
+                title: clip.design?.inkKind == .pointer ? "点击位置" : "位置",
+                point: clip.position,
+                onChanged: { point in
+                    updateStickerPositionDraft(id: id, point: point)
+                },
+                onEnded: {
+                    commitOverlayDraft(actionName: "移动贴图")
+                },
+                onCancelled: { editorStore.cancelInteraction() },
+                onTextPreviewValidityChanged: {
+                    updateEditorTextPreviewValidity(
+                        store: editorStore, isValid: $0,
+                        commandScope: .selection, selection: .sticker(id),
+                        actionName: "移动贴图"
+                    )
+                },
+                snapsToGrid: false,
+                anchorSteps: [0.15, 0.5, 0.85]
+            )
+            if let kind = clip.design?.inkKind, let pen = clip.design?.motion {
+                inkSizeRows(clip, kind: kind, pen: pen)
+            } else {
+                overlaySlider("大小", value: stickerBinding(id: id, keyPath: \.width, fallback: clip.width), resetValue: StickerClip.inspectorDefaults.width, range: 0.02...1.5, format: .percent)
+            }
+            overlaySlider("旋转", value: stickerBinding(id: id, keyPath: \.rotationDegrees, fallback: clip.rotationDegrees), resetValue: StickerClip.inspectorDefaults.rotationDegrees, range: -180...180, format: .degrees)
+            if editorStore.previewProject.timeline.stickerClips.count > 1 {
+                stickerLayerRow(id: id)
+            }
+        }
+
+        EditorInspectorSection("动画", icon: .sparkle) {
+            if let kind = clip.design?.inkKind, let pen = clip.design?.motion {
+                inkTimingRows(clip, kind: kind, pen: pen)
+            } else {
+                stickerEntranceRows(id: id, clip: clip)
+                stickerExitRow(id: id, clip: clip)
+                stickerDurationRow(id: id, clip: clip)
+            }
         }
     }
 

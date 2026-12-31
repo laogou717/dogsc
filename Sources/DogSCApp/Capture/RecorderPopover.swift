@@ -38,7 +38,10 @@ final class RecorderPopoverPresenter: ObservableObject {
         }.appControlFocusAppearance())
         let height = min(max(host.view.fittingSize.height, 80), maxHeight)
         let frame = placedFrame(height: height)
-        let panel = RecorderConfigurationPanel(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        // The settings surface must be eligible for the same Space as the bar.
+        let mask: NSWindow.StyleMask = owner.styleMask.contains(.nonactivatingPanel)
+            ? [.borderless, .nonactivatingPanel] : [.borderless]
+        let panel = RecorderConfigurationPanel(contentRect: frame, styleMask: mask, backing: .buffered, defer: false)
         panel.setFrame(frame, display: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear

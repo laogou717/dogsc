@@ -153,10 +153,9 @@ struct CanvasPreview: View {
     @State var screenTiltOrigin: (id: UUID, x: Double, y: Double)?
     @State var screenRotationOrigin: CanvasRotationOrigin?
     @State var screenResizeAxis: CGSize?
-    @State var isScreenTiltGizmoHovered = false
-    /// On-canvas zoom focus puck drag state.
-    @State var zoomFocusDragOrigin: (id: UUID, focus: NormalizedPoint)?
-    @State var isZoomFocusGizmoHovered = false
+    @GestureState var motionAnchorHeld = false
+    @State var motionAnchorDrag: CanvasMotionAnchorDrag?
+    @State var hoveredMotionAnchor: EditorSelection?
     @State var cameraDragOrigin: NormalizedPoint?
     @State var cameraDragScope: EditorCanvasEditScope?
     @State var cameraSizeOrigin: Double?
@@ -165,6 +164,7 @@ struct CanvasPreview: View {
     /// mode (drag pans `contentPosition`, pinch zooms `contentScale`).
     @State var cameraFramingDragOrigin: NormalizedPoint?
     @State var lastCameraTapTime: TimeInterval = 0
+    @State var lastTitleTap: (target: MotionElementTarget, time: TimeInterval, point: CGPoint)?
 
     var isCameraMaskFramingActive: Bool {
         get { editorStore.isCameraMaskFramingActive }
@@ -267,15 +267,19 @@ struct CanvasPreview: View {
 
     var editScope: EditorCanvasEditScope {
         if case let .primarySegment(id) = editorStore.selection,
-           id == insertedImageSegmentID {
+           id == directlyEditableInsertID {
             return .screen(.base)
         }
         return EditorCanvasEditScope(selection: editorStore.selection)
     }
 
-    var insertedImageSegmentID: UUID? {
-        let segment = project.timeline.recordingSegment(atOutputTime: playbackController.latestOutputTime)
-        return segment?.media?.imagePath != nil ? segment?.id : nil
+    /// Stills and built-in titles have one visual surface. Other HTML pages
+    /// keep their per-element editor, even when selected on the main track.
+    var directlyEditableInsertID: UUID? {
+        guard let segment = project.timeline.recordingSegment(atOutputTime: playbackController.latestOutputTime),
+              let media = segment.media,
+              media.imagePath != nil || (media.titleSceneID != nil && media.motionPath != nil) else { return nil }
+        return segment.id
     }
 
     var cameraInteractionScope: EditorCanvasEditScope {
@@ -381,7 +385,13 @@ struct CanvasPreview: View {
                     }
                 }
                 .onExitCommand {
-                    if isCameraMaskFramingActive {
+                    let editingInk = editorStore.interaction?.selection == editorStore.selection
+                        && editorStore.project.timeline.stickerClips.contains {
+                            $0.design?.inkKind != nil && editorStore.selection == .sticker($0.id)
+                        }
+                    if activeAnchorDrag != nil || editingInk {
+                        editorStore.cancelInteraction()
+                    } else if isCameraMaskFramingActive {
                         isCameraMaskFramingActive = false
                         cameraFramingDragOrigin = nil
                     }
@@ -500,9 +510,25 @@ struct CanvasPreview: View {
             if let target { motionElementEditor.begin(target) } else { motionElementEditor.end() }
         }
         .onChange(of: editorStore.interaction?.selection) { _, selection in
-            if selection != directCanvasManipulationSelection, isDirectCanvasManipulation {
+            if let active = directCanvasManipulationSelection, selection != active {
+                // The transform operates on the screen, but the draft remains
+                // owned by the selected title/still. Keep its mouse-down origin.
+                if active == .screen, case let .primarySegment(id) = selection, id == directlyEditableInsertID { return }
                 clearCanvasManipulationPresentation()
             }
+        }
+        // The handle can disappear before mouse-up when the selection
+        // changes. The monitor still owns the gesture's cancellation.
+        .onChange(of: editorStore.interaction?.id) { _, id in
+            if let drag = motionAnchorDrag, drag.interactionID != id {
+                canvasSnapGuideX = nil
+                canvasSnapGuideY = nil
+            }
+        }
+        .onChange(of: motionAnchorHeld) { _, held in
+            guard !held, motionAnchorDrag != nil else { return }
+            if activeAnchorDrag != nil { editorStore.cancelInteraction() }
+            motionAnchorDrag = nil
         }
         .onChange(of: isEditorActive) { _, active in
             if !active { playbackPlanCache.invalidate() }
@@ -581,7 +607,8 @@ struct CanvasPreview: View {
                         canvasSize: rasterCanvasSize, activeTick: activeTick)
                 }
                 if isEditorActive {
-                    canvasManipulationFeedback(canvasSize: liveCanvasSize).zIndex(300)
+                    canvasManipulationFeedback(canvasSize: liveCanvasSize, screen: renderedFrame.layout.frameScene.screen)
+                        .zIndex(300)
                 }
             }
         }
@@ -763,7 +790,7 @@ struct CanvasPreview: View {
            case let .zoom(id) = editorStore.selection,
            let clip = project.zoomAnimations.first(where: { $0.id == id }),
            clip.target == .recording {
-            zoomFocusGizmo(clip: clip, scene: layout.frameScene.screen, canvasSize: canvasSize)
+            motionAnchorGizmo(.zoom(clip), scene: layout.frameScene.screen, canvasSize: canvasSize)
                 .id(id).zIndex(250)
         }
     }
@@ -782,10 +809,14 @@ struct CanvasPreview: View {
         guard !playbackController.isPlaying, !isCropping else { return nil }
         if case let .animation(id) = editorStore.selection,
            let clip = editorStore.project.timeline.animationClips.first(where: { $0.id == id }),
-           HTMLMotion.isHTMLMotion(clip.sourcePath), clip.timing.contains(playbackController.outputTime) {
+           clip.titleSceneID == nil, HTMLMotion.isHTMLMotion(clip.sourcePath), clip.timing.contains(playbackController.outputTime) {
             return .overlay(id)
         }
-        return insertedMotionSegmentID().map { .mainTrack($0) }
+        // Built-in titles are a single canvas. Their named fields are edited
+        // in the title inspector rather than as arbitrary HTML elements.
+        guard let id = insertedMotionSegmentID(),
+              editorStore.project.timeline.recordingSegment(id: id)?.media?.titleSceneID == nil else { return nil }
+        return .mainTrack(id)
     }
 
     /// The main-track segment under the playhead, when it plays an HTML motion.
@@ -799,6 +830,19 @@ struct CanvasPreview: View {
             start = end
         }
         return nil
+    }
+
+    func titleTap(_ target: MotionElementTarget, at point: CGPoint) {
+        guard target.titlePath(in: editorStore.project.timeline) != nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let twice = lastTitleTap.map { $0.target == target && now - $0.time <= NSEvent.doubleClickInterval
+            && hypot($0.point.x - point.x, $0.point.y - point.y) <= 4 } ?? false
+        if twice || NSApp.currentEvent?.clickCount == 2 {
+            lastTitleTap = nil
+            editorStore.editTitle(target, text: true)
+        } else {
+            lastTitleTap = (target, now, point)
+        }
     }
 
     func screenSelectionTarget(
@@ -821,8 +865,9 @@ struct CanvasPreview: View {
             onCanvasFocused()
             // EDT-073: inside a main-track HTML motion the picture is that
             // clip, not the recording.
-            editorStore.selection = (insertedMotionSegmentID() ?? insertedImageSegmentID)
+            editorStore.selection = (directlyEditableInsertID ?? insertedMotionSegmentID())
                 .map { .primarySegment($0) } ?? selection
+            if let id = directlyEditableInsertID { titleTap(.mainTrack(id), at: point) }
         }
         .onHover {
             updateCanvasHover(selection, hovering: $0)
@@ -831,7 +876,7 @@ struct CanvasPreview: View {
         .accessibilityHint("点击以选择屏幕")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
-            editorStore.selection = (insertedMotionSegmentID() ?? insertedImageSegmentID)
+            editorStore.selection = (directlyEditableInsertID ?? insertedMotionSegmentID())
                 .map { .primarySegment($0) } ?? selection
         }
     }

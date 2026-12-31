@@ -2,6 +2,17 @@ import CryptoKit
 import Foundation
 import RecorderCore
 
+extension ProjectMediaManifest {
+    /// Match the playback clock when fingerprinting both the project and
+    /// its loaded sources. Leave the saved anchors and undo history intact.
+    var preparedVideoManifest: Self {
+        guard let camera, !camera.syncAnchors.isEmpty, camera.syncAnchorsForPlayback.isEmpty else { return self }
+        var copy = self
+        copy.camera?.syncAnchors.removeAll()
+        return copy
+    }
+}
+
 /// Keep floating-point arithmetic noise from turning a split followed by
 /// a join into a new frame. A one-frame or sub-frame edit is still distinct.
 private func pictureTime(_ seconds: Double) -> Double {
@@ -164,7 +175,8 @@ struct PreparedVideoFingerprint {
         for (id, source) in plan.sources.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
             try Task.checkCancellation()
             var picture = SHA256()
-            var manifest = source.manifest
+            let rendered = source.manifest?.preparedVideoManifest
+            var manifest = rendered
             manifest?.microphone = nil
             try picture.append(manifest, using: encoder)
             let visible: [MediaTimeRange?] = [source.videoRange, source.cameraRange]
@@ -180,7 +192,7 @@ struct PreparedVideoFingerprint {
             recordings[id] = Data(picture.finalize())
 
             try sound.append(id, using: encoder)
-            try sound.append(source.manifest, using: encoder)
+            try sound.append(rendered, using: encoder)
             let audible: [MediaTimeRange?] = [source.videoRange, source.systemAudioRange, source.microphoneRange]
             try sound.append(audible.map { $0.map { [$0.start, $0.duration] } }, using: encoder)
         }
@@ -231,6 +243,11 @@ struct PreparedVideoFingerprint {
         let end = span.range.end + 1
         try payload.appendField(span.frameCount, using: encoder)
         try payload.appendField(pictureTime(span.range.duration), using: encoder)
+        // Existing projects keep their original embedded title files. Only
+        // invalidate prepared sections that could contain the old framing.
+        if versions.contains(where: { TitleSceneAssets.isPortraitPage(($0.standardizedPath as NSString).lastPathComponent) }) {
+            try payload.appendField("portrait-framing-v2", using: encoder)
+        }
         // Retire prepared pixels from the old cross-recording zoom blend
         // without dropping unrelated sections, single-take projects or audio.
         if zip(cuts, cuts.dropFirst()).contains(where: { a, b in
@@ -307,6 +324,9 @@ struct PreparedVideoFingerprint {
             try payload.appendField(cut.media, using: encoder)
             try payload.appendField(cut.sceneStyle, using: encoder)
             try payload.appendField(cut.crop, using: encoder)
+            if let rotation = cut.mediaRotation {
+                try payload.appendField(rotation, using: encoder)
+            }
             if (cut.sceneStyle?.canvas ?? project.canvas).backgroundSource.usesProgrammeClock { fixed = true }
         }
         if project.motion.lens.mode != .classic || lenses.contains(where: { $0.mode != .classic }) ||
@@ -512,11 +532,19 @@ struct PreparedMovieKey: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         var hash = SHA256()
-        // An old per-cut mix can contain a permanent mute after a fractional
-        // cut. Reuse the pictures, but do not deliver that cached soundtrack.
+        // Adjacent cuts now change gain in the silent space between
+        // occurrences. Keep earlier single-take and insert-only mixes valid.
+        let recordingCuts = (audio.system || audio.microphone) &&
+            request.mediaPlan.primary.slices.lazy.filter { $0.media == nil }.prefix(2).count > 1
         let revisedMix = !project.timeline.primarySegmentAudioOverrides.isEmpty ||
             request.mediaPlan.primary.slices.contains { abs($0.sourceTimeScale - 1) > 0.000_001 }
-        try hash.append(revisedMix ? "mix-v2" : "mix-v1", using: encoder)
+        try hash.append(recordingCuts ? "mix-v3" : (revisedMix ? "mix-v2" : "mix-v1"), using: encoder)
+        // Keep prepared pictures and unrelated delivery mixes addressable.
+        if request.normalizesAudioLoudness && (audio.system || audio.external.contains(where: {
+            $0.videoOrigin?.isRecordingSound == true && $0.videoOrigin?.microphone == false
+        })) {
+            try hash.append("recording-levels-v1", using: encoder)
+        }
         hash.update(data: plan.sourceSignature)
         // Bind file versions to their roles. The same set of files can be
         // assigned to different recordings without changing its membership.

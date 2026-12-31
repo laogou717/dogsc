@@ -15,7 +15,8 @@ extension CanvasPreview {
         let isInsert = project.timeline.insertedMedia(atOutputTime: playbackController.latestOutputTime) != nil
         let bounds = quad.bounds
         let scaleReference = max(min(scene.finalRect.width, scene.finalRect.height), 1)
-        let selection = scope.selection ?? .screen
+        let selection = scope == .screen(.base) && isInsert
+            ? directlyEditableInsertID.map(EditorSelection.primarySegment) ?? .screen : scope.selection ?? .screen
         let chrome = canvasObjectChrome(for: selection, isSelected: true)
         let isResizing = screenScaleOrigin != nil
         let motionClip: ScreenMotionClip? = if case let .screen(.motion(id)) = scope {
@@ -80,7 +81,10 @@ extension CanvasPreview {
                                     }
                                     return
                                 }
+                                let xTravel = canvasSize.width - CGFloat(scene.baseRect.width)
+                                let yTravel = canvasSize.height - CGFloat(scene.baseRect.height)
                                 if screenDragOrigin == nil {
+                                    guard !isInsert || abs(xTravel) >= 1 || abs(yTravel) >= 1 else { return }
                                     guard beginSceneCanvasInteraction(
                                         scope: scope,
                                         operation: .move
@@ -108,21 +112,17 @@ extension CanvasPreview {
                                 // 的几分之几）配套：像素位移按 offset 对 pos 的导数
                                 // （画布尺寸 − 内容尺寸）换算；放大时为负值——抓取内容
                                 // 右拖等于可见区域左移，始终跟手。
-                                let xTravel = abs(canvasSize.width - CGFloat(scene.baseRect.width)) < 1
-                                    ? 1
-                                    : canvasSize.width - CGFloat(scene.baseRect.width)
-                                let yTravel = abs(canvasSize.height - CGFloat(scene.baseRect.height)) < 1
-                                    ? 1
-                                    : canvasSize.height - CGFloat(scene.baseRect.height)
+                                // A full-bleed insert has no travel on that axis.
+                                // Do not silently pin it to a corner for the next resize.
                                 let proposed = NormalizedPoint(
-                                    x: min(max(origin.x + Double(value.translation.width / xTravel), 0), 1),
-                                    y: min(max(origin.y + Double(value.translation.height / yTravel), 0), 1)
+                                    x: abs(xTravel) < 1 ? origin.x : min(max(origin.x + Double(value.translation.width / xTravel), 0), 1),
+                                    y: abs(yTravel) < 1 ? origin.y : min(max(origin.y + Double(value.translation.height / yTravel), 0), 1)
                                 )
                                 // 屏幕素材吸附画布中心
                                 let snapped = CanvasSnapMath.snapped(
                                     proposed,
-                                    anchorsX: [0.5],
-                                    anchorsY: [0.5],
+                                    anchorsX: abs(xTravel) < 1 ? [] : [0.5],
+                                    anchorsY: abs(yTravel) < 1 ? [] : [0.5],
                                     thresholdX: CanvasSnapMath.normalizedThreshold(
                                         along: xTravel
                                     ),
@@ -162,6 +162,11 @@ extension CanvasPreview {
                             canvasSnapGuideY = nil
                         }
                 )
+                .simultaneousGesture(SpatialTapGesture().onEnded { tap in
+                    if case let .primarySegment(id) = selection {
+                        titleTap(.mainTrack(id), at: tap.location)
+                    }
+                })
                 .onHover {
                     updateCanvasHover(selection, hovering: $0)
                 }
@@ -176,23 +181,24 @@ extension CanvasPreview {
                 )
                 .accessibilityAddTraits([.isButton, .isSelected])
                 .accessibilityAction {
-                    if let selection = scope.selection {
-                        editorStore.selection = selection
-                    }
+                    editorStore.selection = selection
                 }
 
-            let corners: [OverlayResizeCorner] = motionClip == nil ? [.bottomRight] : OverlayResizeCorner.allCases
+            let corners: [OverlayResizeCorner] = motionClip != nil || isInsert ? OverlayResizeCorner.allCases : [.bottomRight]
             ForEach(corners) { corner in
                 let grip = ScreenResizeGrip(quad: quad, corner: corner)
+                let axis = isInsert && motionClip == nil
+                    ? grip.scaleAxis(in: scene.finalRect, alignment: contentPosition, scale: contentScale)
+                    : CGSize(width: grip.axis.width * 1.35 / scaleReference, height: grip.axis.height * 1.35 / scaleReference)
                 EditorCanvasHandle(active: isResizing)
                     .highPriorityGesture(screenResizeGesture(scope: scope, contentScale: contentScale,
-                        scene: scene, canvasSize: canvasSize, axis: grip.axis, reference: scaleReference))
+                        scene: scene, canvasSize: canvasSize, axis: axis))
                     .position(grip.position(inside: motionClip != nil || isInsert ? canvasSize : nil))
                     .accessibilityHidden(true)
             }
             if let clip = motionClip {
                 screenRotationHandle(clip: clip, scene: scene, canvasSize: canvasSize)
-                screenAnchorGizmo(clip: clip, scene: scene, canvasSize: canvasSize, scope: scope)
+                motionAnchorGizmo(.screen(clip), scene: scene, canvasSize: canvasSize)
             }
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
@@ -200,7 +206,7 @@ extension CanvasPreview {
 
     private func screenResizeGesture(
         scope: EditorCanvasEditScope, contentScale: Double, scene: FrameScreenScene,
-        canvasSize: CGSize, axis: CGSize, reference: Double
+        canvasSize: CGSize, axis: CGSize
     ) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .global)
             .onChanged { value in
@@ -224,7 +230,7 @@ extension CanvasPreview {
                     let limits = scope == .screen(.base)
                         && project.timeline.insertedMedia(atOutputTime: playbackController.latestOutputTime) == nil
                         ? 0.7...2.2 : 0.25...4
-                    let scale = origin + travel * 1.35 / reference
+                    let scale = origin + travel
                     editorStore.updateCanvasScale(min(max(scale, limits.lowerBound), limits.upperBound), scope: interactionScope)
                 }
             }
@@ -241,263 +247,6 @@ extension CanvasPreview {
                 scheduleScreenDragPreviewClear()
                 scheduleCameraDragPreviewClear()
             }
-    }
-
-    /// The puck sets composition. The tracking switch owns pointer follow,
-    /// and dragging elsewhere on the card controls its orientation.
-    func screenAnchorGizmo(
-        clip: ScreenMotionClip,
-        scene: FrameScreenScene,
-        canvasSize: CGSize,
-        scope: EditorCanvasEditScope
-    ) -> some View {
-        let rawX = scene.finalRect.x + scene.finalRect.width * scene.projectionAnchor.x
-        let rawY = scene.finalRect.y + scene.finalRect.height * scene.projectionAnchor.y
-        let anchorPoint = CGPoint(
-            x: min(max(CGFloat(rawX), 14), max(canvasSize.width - 14, 14)),
-            y: min(max(CGFloat(rawY), 14), max(canvasSize.height - 14, 14))
-        )
-        let isDraggingAnchor = screenDragOrigin != nil && screenDragScope == scope
-        let active = isDraggingAnchor || isScreenTiltGizmoHovered
-        let isAutomatic = clip.origin == .automatic && !isDraggingAnchor
-
-        return ZStack {
-            if isDraggingAnchor {
-                Path { path in
-                    path.move(to: CGPoint(x: anchorPoint.x, y: 0))
-                    path.addLine(to: CGPoint(x: anchorPoint.x, y: canvasSize.height))
-                    path.move(to: CGPoint(x: 0, y: anchorPoint.y))
-                    path.addLine(to: CGPoint(x: canvasSize.width, y: anchorPoint.y))
-                }
-                .stroke(
-                    EditorTheme.accent.opacity(0.45),
-                    style: StrokeStyle(lineWidth: 0.75, dash: [3, 3])
-                )
-                .allowsHitTesting(false)
-            }
-
-            ZStack {
-                Circle()
-                    .fill(.white)
-                    .overlay {
-                        Circle().strokeBorder(
-                            active || isAutomatic ? EditorTheme.accent.opacity(0.85) : Color.black.opacity(0.14),
-                            lineWidth: active ? 1.5 : 0.75
-                        )
-                    }
-                    .shadow(color: .black.opacity(0.22), radius: 1, y: 0.5)
-                    .shadow(color: .black.opacity(0.24), radius: 5, y: 2)
-                    .frame(width: 24, height: 24)
-                Circle()
-                    .fill(active || isAutomatic ? EditorTheme.accent : Color(white: 0.14))
-                    .frame(width: 8, height: 8)
-            }
-            .frame(width: 38, height: 38)
-            .contentShape(Circle())
-            .scaleEffect(isDraggingAnchor ? 1.12 : active ? 1.05 : 1)
-            .animation(SpringMotion.micro, value: active)
-            .onHover { isScreenTiltGizmoHovered = $0 }
-            .editorCursor(isDraggingAnchor ? .closedHand : .pointingHand)
-            // Keep the drag & tap gestures strictly on the 38×38 circle BEFORE
-            // `.position(...)`: `.position` expands its frame to the entire
-            // canvas, so attaching a gesture after it would hijack body drags.
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { value in
-                        EditorDragFrameCoalescer.shared.submit {
-                            if screenDragOrigin == nil {
-                                editorStore.cancelInteraction()
-                                editorStore.beginInteraction(
-                                    tool: .editScreenMotion,
-                                    selection: .screenMotion(clip.id)
-                                )
-                                screenDragOrigin = scene.projectionAnchor
-                                screenDragScope = scope
-                            }
-                            guard let origin = screenDragOrigin else { return }
-                            let currentClip = project.timeline.screenMotionClips.first(where: { $0.id == clip.id }) ?? clip
-                            let recenter = min(max((currentClip.target.scale - 1) / 2, 0), 1) * 0.62
-                            let travelX = max((1 - recenter) * Double(canvasSize.width), 40)
-                            let travelY = max((1 - recenter) * Double(canvasSize.height), 40)
-                            let proposed = NormalizedPoint(
-                                x: min(max(origin.x + Double(value.translation.width) / travelX, 0), 1),
-                                y: min(max(origin.y + Double(value.translation.height) / travelY, 0), 1)
-                            )
-                            let snapped = CanvasSnapMath.snapped(
-                                proposed,
-                                anchorsX: [0.5],
-                                anchorsY: [0.5],
-                                thresholdX: CanvasSnapMath.normalizedThreshold(along: CGFloat(travelX)),
-                                thresholdY: CanvasSnapMath.normalizedThreshold(along: CGFloat(travelY))
-                            )
-                            canvasSnapGuideX = snapped.guideX
-                            canvasSnapGuideY = snapped.guideY
-                            let reference = currentClip.origin == .automatic ? project.trackingReference(
-                                for: currentClip, at: playbackController.outputTime, pointer: mediaSession.mediaPlan?.pointer
-                            ) : nil
-                            editorStore.updateInteraction { project in
-                                guard let index = project.timeline.screenMotionClips.firstIndex(where: { $0.id == clip.id }) else { return }
-                                project.timeline.screenMotionClips[index].positionAnchor(snapped.point, trackingAt: reference)
-                            }
-                        }
-                    }
-                    .onEnded { _ in
-                        EditorDragFrameCoalescer.shared.flush()
-                        if screenDragOrigin != nil {
-                            commitCanvasInteraction(actionName: "调整屏幕 3D 锚点")
-                        }
-                        screenDragOrigin = nil
-                        screenDragScope = nil
-                        canvasSnapGuideX = nil
-                        canvasSnapGuideY = nil
-                    }
-            )
-            .onTapGesture(count: 2) {
-                var updated = editorStore.project
-                guard let index = updated.timeline.screenMotionClips.firstIndex(where: { $0.id == clip.id }) else { return }
-                let reference = clip.origin == .automatic ? updated.trackingReference(
-                    for: clip, at: playbackController.outputTime, pointer: mediaSession.mediaPlan?.pointer
-                ) : nil
-                updated.timeline.screenMotionClips[index].positionAnchor(.init(x: 0.5, y: 0.5), trackingAt: reference)
-                do {
-                    try editorStore.replaceProject(with: updated, actionName: "居中屏幕 3D 锚点")
-                } catch {
-                    onError(error.localizedDescription)
-                }
-            }
-            .help(appLocalized(isAutomatic ? "拖动调整构图并保留鼠标跟随，双击居中" : "拖动调整 3D 缩放锚点，双击居中"))
-            .accessibilityLabel(appLocalized("3D 缩放锚点"))
-            .accessibilityHint(appLocalized("拖动调整 3D 缩放锚点"))
-            .position(anchorPoint)
-        }
-    }
-
-    /// Projected zoom focus puck on the monitor canvas when a recording zoom
-    /// clip is selected. Matches the 3D anchor puck's visual language and drag
-    /// feel: drag to reposition focus (auto-switching `.automatic` → `.manual`),
-    /// double-click to center.
-    func zoomFocusGizmo(
-        clip: ZoomAnimationClip,
-        scene: FrameScreenScene,
-        canvasSize: CGSize
-    ) -> some View {
-        let isDraggingFocus = zoomFocusDragOrigin?.id == clip.id
-        let liveFocus = clip.origin == .automatic && !isDraggingFocus ? scene.zoomFocus : clip.focus
-        let crop = scene.sourceCrop.clamped()
-        let normX = (liveFocus.x - crop.x) / max(crop.width, 0.000_1)
-        let normY = (liveFocus.y - crop.y) / max(crop.height, 0.000_1)
-        let raw = CompositionPoint(
-            x: scene.finalRect.x + normX * scene.finalRect.width,
-            y: scene.finalRect.y + normY * scene.finalRect.height
-        )
-        let projected = scene.projectedQuad.project(raw, from: scene.projectionRect) ?? raw
-        let focusPoint = CGPoint(
-            x: min(max(CGFloat(projected.x), 14), max(canvasSize.width - 14, 14)),
-            y: min(max(CGFloat(projected.y), 14), max(canvasSize.height - 14, 14))
-        )
-        let active = isDraggingFocus || isZoomFocusGizmoHovered
-        let isAutomatic = clip.origin == .automatic && !isDraggingFocus
-
-        return ZStack {
-            if isDraggingFocus {
-                Path { path in
-                    path.move(to: CGPoint(x: focusPoint.x, y: 0))
-                    path.addLine(to: CGPoint(x: focusPoint.x, y: canvasSize.height))
-                    path.move(to: CGPoint(x: 0, y: focusPoint.y))
-                    path.addLine(to: CGPoint(x: canvasSize.width, y: focusPoint.y))
-                }
-                .stroke(
-                    EditorTheme.accent.opacity(0.45),
-                    style: StrokeStyle(lineWidth: 0.75, dash: [3, 3])
-                )
-                .allowsHitTesting(false)
-            }
-
-            ZStack {
-                Circle()
-                    .fill(.white)
-                    .overlay {
-                        Circle().strokeBorder(
-                            active || isAutomatic ? EditorTheme.accent.opacity(0.85) : Color.black.opacity(0.14),
-                            lineWidth: active ? 1.5 : 0.75
-                        )
-                    }
-                    .shadow(color: .black.opacity(0.22), radius: 1, y: 0.5)
-                    .shadow(color: .black.opacity(0.24), radius: 5, y: 2)
-                    .frame(width: 24, height: 24)
-                Circle()
-                    .fill(active || isAutomatic ? EditorTheme.accent : Color(white: 0.14))
-                    .frame(width: 8, height: 8)
-            }
-            .frame(width: 38, height: 38)
-            .contentShape(Circle())
-            .scaleEffect(isDraggingFocus ? 1.12 : active ? 1.05 : 1)
-            .animation(SpringMotion.micro, value: active)
-            .onHover { isZoomFocusGizmoHovered = $0 }
-            .editorCursor(isDraggingFocus ? .closedHand : .pointingHand)
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { value in
-                        EditorDragFrameCoalescer.shared.submit {
-                            if zoomFocusDragOrigin == nil {
-                                editorStore.cancelInteraction()
-                                editorStore.beginInteraction(
-                                    tool: .editZoom,
-                                    selection: .zoom(clip.id)
-                                )
-                                zoomFocusDragOrigin = (clip.id, liveFocus)
-                            }
-                            guard let origin = zoomFocusDragOrigin else { return }
-                            let travelX = max(scene.baseRect.width, 40)
-                            let travelY = max(scene.baseRect.height, 40)
-                            let proposed = NormalizedPoint(
-                                x: min(max(origin.focus.x + Double(value.translation.width) / travelX * crop.width, 0), 1),
-                                y: min(max(origin.focus.y + Double(value.translation.height) / travelY * crop.height, 0), 1)
-                            )
-                            let snapped = CanvasSnapMath.snapped(
-                                proposed,
-                                anchorsX: [0.5],
-                                anchorsY: [0.5],
-                                thresholdX: CanvasSnapMath.normalizedThreshold(along: CGFloat(travelX)),
-                                thresholdY: CanvasSnapMath.normalizedThreshold(along: CGFloat(travelY))
-                            )
-                            canvasSnapGuideX = snapped.guideX
-                            canvasSnapGuideY = snapped.guideY
-                            editorStore.updateInteraction { project in
-                                guard let index = project.zoomAnimations.firstIndex(where: { $0.id == clip.id }) else { return }
-                                project.zoomAnimations[index].origin = .manual
-                                project.zoomAnimations[index].focus = snapped.point
-                                    .constrained(to: ZoomViewportTransform.focusEdgeInset)
-                            }
-                        }
-                    }
-                    .onEnded { _ in
-                        EditorDragFrameCoalescer.shared.flush()
-                        if zoomFocusDragOrigin != nil {
-                            commitCanvasInteraction(actionName: "调整缩放焦点")
-                        }
-                        zoomFocusDragOrigin = nil
-                        canvasSnapGuideX = nil
-                        canvasSnapGuideY = nil
-                    }
-            )
-            .onTapGesture(count: 2) {
-                var updated = editorStore.project
-                guard let index = updated.zoomAnimations.firstIndex(where: { $0.id == clip.id }) else { return }
-                updated.zoomAnimations[index].origin = .manual
-                updated.zoomAnimations[index].focus = NormalizedPoint(x: 0.5, y: 0.5)
-                do {
-                    try editorStore.replaceProject(with: updated, actionName: "居中缩放焦点")
-                } catch {
-                    onError(error.localizedDescription)
-                }
-            }
-            .help(appLocalized(isAutomatic ? "自动跟随焦点 · 拖动切换手动定位，双击居中" : "拖动调整缩放焦点，双击居中"))
-            .accessibilityLabel(appLocalized("缩放焦点"))
-            .accessibilityHint(appLocalized("拖动调整缩放焦点"))
-            .position(focusPoint)
-        }
-        .frame(width: canvasSize.width, height: canvasSize.height)
     }
 
     @ViewBuilder
@@ -891,9 +640,12 @@ extension CanvasPreview {
                     }
                     target = .zoom(id)
                     originScale = clip.scale
+                case let .primarySegment(id) where id == directlyEditableInsertID:
+                    target = .screen
+                    originScale = interactionSceneProject.canvas.contentScale
                 case .screen, .canvas, nil:
                     target = .screen
-                    originScale = editorStore.sceneEditingPreviewProject.canvas.contentScale
+                    originScale = interactionSceneProject.canvas.contentScale
                 default:
                     return false
                 }

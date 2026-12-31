@@ -52,10 +52,51 @@ struct AssistantCompactStatus: View {
     }
 }
 
+struct AgentConcurrentOperations: View {
+    let calls: [AgentTurnProgress.Operation]
+    let date: Date
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            rows.fixedSize(horizontal: false, vertical: true)
+            ScrollView { rows }.scrollBounceBehavior(.basedOnSize)
+        }
+        .frame(width: 288)
+        .frame(maxHeight: 290)
+        .foregroundStyle(EditorTheme.primaryText)
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(calls) { operation in
+                let item = operation.activity
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(item.title).lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let units = item.units {
+                            Text(units).monospacedDigit().foregroundStyle(EditorTheme.focus)
+                        }
+                        Text(AgentChatModel.elapsedText(date.timeIntervalSince(operation.startedAt)))
+                            .monospacedDigit().foregroundStyle(EditorTheme.tertiaryText)
+                    }
+                    if let detail = item.detail {
+                        Text(detail).lineLimit(1).foregroundStyle(EditorTheme.secondaryText)
+                    }
+                }
+            }
+        }
+        .font(.appUI(size: 12, weight: .medium))
+        .frame(width: 260, alignment: .leading)
+        .padding(14)
+    }
+}
+
 struct LiveActivityRow: View {
     let work: AgentTurnProgress
     var showMark = true
     @State private var showSummary = false
+    @State private var showCalls = false
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     private var hasSummary: Bool {
@@ -80,6 +121,9 @@ struct LiveActivityRow: View {
             .font(.appUI(size: 12))
             .foregroundStyle(EditorTheme.secondaryText)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onChange(of: work.calls.count) { _, count in
+            if count < 2 { showCalls = false }
         }
     }
 
@@ -137,6 +181,20 @@ struct LiveActivityRow: View {
                         .foregroundStyle(EditorTheme.focus)
                         .lineLimit(1)
                         .help(title)
+                    if work.calls.count > 1 {
+                        Button { showCalls.toggle() } label: {
+                            Text("+\(work.calls.count - 1)")
+                                .font(.appUI(size: 11, weight: .semibold))
+                                .monospacedDigit().foregroundStyle(EditorTheme.focus)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(EditorTheme.focus.opacity(0.10), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help(appLocalized("查看同时进行的操作"))
+                        .popover(isPresented: $showCalls, arrowEdge: .bottom) {
+                            AgentConcurrentOperations(calls: work.calls, date: tick.date)
+                        }
+                    }
                     Spacer(minLength: 0)
                     if let start = work.startedAt {
                         Text(String(format: appLocalized("本轮 %@"), AgentChatModel.elapsedText(tick.date.timeIntervalSince(start))))

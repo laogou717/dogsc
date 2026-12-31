@@ -130,7 +130,13 @@ enum LegacyMotionDefaultsUpgrade {
 @MainActor
 final class AppModel: ObservableObject {
     private(set) var purpose: AppModelPurpose
-    @Published var phase: AppPhase = .setup
+    @Published var phase: AppPhase = .setup {
+        didSet {
+            if oldValue == .recordingComplete && phase != .recordingComplete {
+                completedRecordingTitleDraft = nil
+            }
+        }
+    }
     @Published var recorderTransitionStage = RecorderTransitionStage.idle
     let workspace: ProjectWorkspace
     let captureSetup: CaptureSetupController
@@ -154,6 +160,12 @@ final class AppModel: ObservableObject {
     /// barrier finishes. Keep the completion card present and disable repeat
     /// actions instead of briefly opening an editor or another recording.
     @Published var isResolvingCompletedRecording = false
+    // Keep typing out of the document and its autosave pipeline. Closing the
+    // card or quitting also needs the last keystroke, even before focus moves.
+    var completedRecordingTitleDraft: String?
+    var completedRecordingTitle: String {
+        RecordingProjectNaming.reviewTitle(completedRecordingTitleDraft, original: project.title)
+    }
     /// Where the last completed take was saved (the completion card's
     /// "Saved" strip opens it from there).
     var lastSavedRecordingURL: URL?
@@ -284,14 +296,19 @@ final class AppModel: ObservableObject {
     var pendingRecordingRestartGeneration: UInt64 = 0
     var microphoneMeterTask: Task<Void, Never>?
     var recordingRuns = RecordingRunState()
+    /// A completed run is no longer active during the handoff to the editor.
+    private(set) var completedTake: (run: RecordingRunID, package: URL)?
+
     private var countdownSkip: RecorderCountdown.Skip?
     var preparationTask: Task<Void, Never>?
+    var stopAfterPreparation: RecordingRunID?
     var pauseTransitionTask: Task<Void, Never>?
     var finishingTask: Task<Void, Never>?
     lazy var captureDeviceLifecycle = CaptureDeviceLifecycle { [weak self] in
         self?.refreshCaptureDevicesInBackground()
     }
     var stopRequestedDuringPauseTransition = false
+    private var devicePauseClock = ContinuousRecordingClock()
     var pauseStartedAt: Date?
     var accumulatedPausedDuration: TimeInterval = 0
     convenience init(
@@ -345,12 +362,12 @@ final class AppModel: ObservableObject {
         recorder.onUnexpectedStop = { [weak self] runID, error in
             self?.handleUnexpectedCaptureStop(runID: runID, error: error)
         }
-        recorder.onNativeStreamWillPause = { [weak self] runID in
+        recorder.onStreamWillPause = { [weak self] runID in
             guard let self, let run = recordingRuns.active, run.id == runID else { return }
             pauseAuxiliaryTracks(for: run)
             beginPauseAccounting()
         }
-        recorder.onNativeStreamDidResume = { [weak self] runID, timing in
+        recorder.onStreamDidResume = { [weak self] runID, timing in
             guard let self, let run = recordingRuns.active, run.id == runID else { return }
             resumeAuxiliaryTracks(for: run, at: timing)
             resumePauseAccounting()
@@ -498,11 +515,14 @@ final class AppModel: ObservableObject {
         }
         if plan.target != nil { captureSetup.beginRecordingPresentation(for: plan) }
         recorderTransitionStage = .checkingPermissions
+        stopAfterPreparation = nil
         phase = .preparing
         errorMessage = nil
         isRecordingPaused = false
         pauseStartedAt = nil
         accumulatedPausedDuration = 0
+        devicePauseClock = ContinuousRecordingClock()
+        completedTake = nil
         let run = recordingRuns.begin(plan)
         preparingInterruptedError = nil
         recordingInterruption = nil
@@ -746,7 +766,7 @@ final class AppModel: ObservableObject {
                 switch plan.configuration.source {
                 case .device:
                     mediaTimelineOrigin = deviceRecorder.recordingStartedAt ?? Date()
-                    primaryHostTime = nil
+                    primaryHostTime = deviceRecorder.firstFrameHostTime
                 case .cameraOnly:
                     mediaTimelineOrigin = cameraRecorder.recordingStartedAt ?? Date()
                     primaryHostTime = cameraRecorder.firstFrameHostTime
@@ -805,6 +825,10 @@ final class AppModel: ObservableObject {
                 phase = .recording
                 preparationTask = nil
                 startRecoveryHeartbeat(session: session, runID: run.id, plan: plan)
+                if stopAfterPreparation == run.id {
+                    stopAfterPreparation = nil
+                    stopRecording()
+                }
             } catch {
                 guard recordingRuns.isCurrent(run.id) else { return }
                 let cancelledLeadIn = !createdRecordingSession && error is CancellationError
@@ -1186,6 +1210,7 @@ final class AppModel: ObservableObject {
             guard recordingRuns.end(run.id) != nil else { return }
             finishingTask = nil
             if recordingURL != nil {
+                if let package = currentSession?.packageURL { completedTake = (run.id, package) }
                 // REC-005: finalization normally stops the recording session;
                 // run the idle-preview stop again at the phase boundary so no
                 // fallback/stale preview can keep the privacy light active.
@@ -1212,6 +1237,16 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Finder, the project library, editor resume state and an external
+    /// recording client must keep referring to the same take after a rename.
+    func recordProjectMove(from old: URL, to new: URL) {
+        ProjectStore.recordMovedRecentProject(from: old, to: new)
+        playheadHistory.moved(from: old, to: new)
+        if completedTake?.package.standardizedFileURL == old.standardizedFileURL {
+            completedTake?.package = new
+        }
+    }
+
     func toggleRecordingPause() {
         guard phase == .recording,
               !isPauseTransitioning,
@@ -1231,45 +1266,31 @@ final class AppModel: ObservableObject {
                 }
             }
             guard phase == .recording, recordingRuns.isCurrent(run.id) else { return }
-            let renewsNativeStream = run.startedTracks.contains(.screen)
-                && recorder.usesNativePauseSessions
+            let screen = run.startedTracks.contains(.screen)
             if isRecordingPaused {
-                if renewsNativeStream {
-                    // A replacement SCK stream has a real startup interval.
-                    // Keep auxiliary tracks paused until its first frame, then
-                    // use the video media clock rather than callback wall time.
+                if screen {
+                    // ScreenRecorder resumes the other tracks at the same boundary.
+                    // Native sessions must also wait for the first replacement frame.
                     guard await recorder.resume(runID: run.id) != nil,
                           recordingRuns.isCurrent(run.id), recorder.isCapturing,
                           !recorder.isPaused else { return }
                 } else {
-                    let timing: RecordingResumeTiming?
                     let now = CMClockGetTime(CMClockGetHostTimeClock()).seconds
-                    if run.plan.configuration.source == .cameraOnly,
-                       let start = cameraRecorder.firstFrameHostTime,
-                       let duration = cameraRecorder.recordedSourceTime(atHostTime: now) {
-                        timing = RecordingResumeTiming(videoStartedAtHostTime: start,
-                            resumedAtHostTime: now, completedVideoDuration: duration)
-                    } else {
-                        timing = nil
-                    }
+                    guard let timing = devicePauseClock.resume(at: now) else { return }
+                    if run.startedTracks.contains(.device) { deviceRecorder.resume(at: timing) }
                     resumeAuxiliaryTracks(for: run, at: timing)
-                    if run.startedTracks.contains(.device) {
-                        deviceRecorder.resume()
-                    } else if run.startedTracks.contains(.screen) {
-                        await recorder.resume(runID: run.id)
-                        guard recordingRuns.isCurrent(run.id), !recorder.isPaused else { return }
-                    }
                 }
                 resumePauseAccounting()
                 isRecordingPaused = false
             } else {
-                if run.startedTracks.contains(.device) {
-                    deviceRecorder.pause()
-                } else if run.startedTracks.contains(.screen) {
+                if screen {
                     await recorder.pause(runID: run.id)
                     guard recordingRuns.isCurrent(run.id), recorder.isPaused else { return }
+                } else {
+                    devicePauseClock.pause(at: CMClockGetTime(CMClockGetHostTimeClock()).seconds)
+                    if run.startedTracks.contains(.device) { deviceRecorder.pause() }
+                    pauseAuxiliaryTracks(for: run)
                 }
-                if !renewsNativeStream { pauseAuxiliaryTracks(for: run) }
                 beginPauseAccounting()
                 isRecordingPaused = true
             }

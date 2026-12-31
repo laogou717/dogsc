@@ -1354,26 +1354,29 @@ extension EditorTimelineView {
 
     func enqueueTimelineZoomWithWheel(deltaY: CGFloat, at pointer: CGFloat) {
         guard timelineDuration > 0 else { return }
+        let lastInput = ContinuousClock.now
         timelineZoomInputCoalescer.enqueue(
             currentZoom: timelineZoom,
             deltaY: deltaY,
             pointerViewportX: pointer
         ) { targetZoom, pointerViewportX in
-            zoomTimeline(to: targetZoom, pointerViewportX: pointerViewportX)
+            zoomTimeline(to: targetZoom, pointerViewportX: pointerViewportX, lastInput: lastInput)
         }
     }
 
     func enqueueTimelineZoom(scaleBy factor: Double) {
+        let lastInput = ContinuousClock.now
         timelineZoomInputCoalescer.enqueue(
             currentZoom: timelineZoom, scaleBy: factor, pointerViewportX: nil
         ) { targetZoom, pointerViewportX in
-            zoomTimeline(to: targetZoom, pointerViewportX: pointerViewportX)
+            zoomTimeline(to: targetZoom, pointerViewportX: pointerViewportX, lastInput: lastInput)
         }
     }
 
     /// TLZ-001/PRE-005: update scale and offset simultaneously. A frame at
     /// the new width with the old origin moves the frame beneath the pointer.
-    func zoomTimeline(to requestedZoom: Double, pointerViewportX: CGFloat?, leadingFraction: CGFloat? = nil) {
+    func zoomTimeline(to requestedZoom: Double, pointerViewportX: CGFloat?, leadingFraction: CGFloat? = nil,
+                      lastInput: ContinuousClock.Instant = .now) {
         let newZoom = EditorTimelineZoomPolicy.clamped(requestedZoom)
         guard newZoom != timelineZoom else { return }
         guard let scrollView = timelineScrollView else {
@@ -1418,7 +1421,7 @@ extension EditorTimelineView {
         }
         defer { if shouldProject { CATransaction.commit() } }
         if shouldProject, let document {
-            document.startProjection(scene: scaleScene(width: currentWidth)) { width, visible in
+            document.startProjection(scene: scaleScene(width: currentWidth), lastInput: lastInput) { width, visible in
                 commitTimelineScale(width: width, visible: visible)
             }
         } else {

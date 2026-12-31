@@ -16,15 +16,21 @@ struct EditorAnimationInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
             if let clip {
-                Color.clear.frame(height: 0)
-                    .task(id: clip.sourcePath) {
-                        declared = await AnimationFrames.declaredProperties(sourcePath: clip.sourcePath)
-                    }
-                Text(URL(fileURLWithPath: clip.sourcePath).lastPathComponent)
-                    .font(EditorTypography.helper)
-                    .foregroundStyle(EditorTheme.tertiaryText)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                if clip.isDesignedTitle {
+                    EditorTitleSceneInspector(store: editorStore, target: .overlay(clipID), scene: clip.titleScene,
+                                              properties: clip.properties)
+                        .id(clipID)
+                } else {
+                    Color.clear.frame(height: 0)
+                        .task(id: clip.sourcePath) {
+                            declared = await AnimationFrames.declaredProperties(sourcePath: clip.sourcePath)
+                        }
+                    Text(URL(fileURLWithPath: clip.sourcePath).lastPathComponent)
+                        .font(EditorTypography.helper)
+                        .foregroundStyle(EditorTheme.tertiaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
                 EditorInspectorSection("布局", icon: .layout) {
                     EditorTransactionalPositionPad(
                         editorStore: editorStore,
@@ -45,7 +51,7 @@ struct EditorAnimationInspector: View {
                 EditorInspectorSection("外观", icon: .halfCircle) {
                     clipSlider("不透明度", \.opacity, 0...1)
                 }
-                if clip.soundtrack != nil {
+                if !clip.isDesignedTitle, clip.soundtrack != nil {
                     EditorInspectorSection("声音", icon: .speaker) {
                         timelineSlider(editorStore, "音量", 0...1, resetValue: 1, format: .percent,
                             get: { $0.animationClips.first { $0.id == clipID }?.soundtrack?.volume ?? 1 },
@@ -55,19 +61,19 @@ struct EditorAnimationInspector: View {
                             })
                     }
                 }
-                if HTMLMotion.isHTMLMotion(clip.sourcePath) {
+                if !clip.isDesignedTitle, HTMLMotion.isHTMLMotion(clip.sourcePath) {
                     EditorMotionElementsSection(editorStore: editorStore, target: .overlay(clipID))
                 }
-                if !declared.isEmpty {
+                if !clip.isDesignedTitle, !declared.isEmpty {
                     EditorInspectorSection("动效参数", icon: .sliders) {
                         ForEach(declared) { property in propertyControl(property, clip: clip) }
                     }
                 }
                 Button(role: .destructive) {
-                    do { try editorStore.removeSelectedOverlay(actionName: "删除动效") }
+                    do { try editorStore.removeSelectedOverlay(actionName: !clip.isDesignedTitle ? "删除动效" : "删除标题") }
                     catch { editorStore.reportError?(error.localizedDescription) }
                 } label: {
-                    Text("删除动效").frame(maxWidth: .infinity)
+                    Text(appLocalized(!clip.isDesignedTitle ? "删除动效" : "删除标题")).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.editorDestructive)
             }
@@ -89,6 +95,7 @@ struct EditorAnimationInspector: View {
             if let duration, let available, available > clip.timing.startTime {
                 timeline.animationClips[i].timeOffset = 0
                 timeline.animationClips[i].timing.duration = min(duration / clip.playbackRate, available - clip.timing.startTime)
+                timeline.animationClips[i].updateTitleSpan()
                 timeline.organizeVisualLayers()
             }
         }
@@ -284,6 +291,8 @@ struct EditorCommittingTextField: View {
     let title: String
     let text: String
     var showsTitle = true
+    var limit: Int? = nil
+    var multiline = false
     var focusesOnAppear = false
     var onSubmitAction: (() -> Void)? = nil
     let onCommit: (String) -> Void
@@ -293,13 +302,24 @@ struct EditorCommittingTextField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if showsTitle {
-                Text(title).font(EditorTypography.controlLabel).foregroundStyle(EditorTheme.secondaryText)
+                HStack {
+                    Text(title).font(EditorTypography.controlLabel).foregroundStyle(EditorTheme.secondaryText)
+                    if let limit, focused {
+                        Spacer()
+                        Text("\((draft ?? text).count)/\(limit)").font(EditorTypography.caption.monospacedDigit())
+                            .foregroundStyle(EditorTheme.tertiaryText)
+                    }
+                }
             }
-            TextField("", text: Binding(get: { draft ?? text }, set: { draft = $0 }))
+            TextField("", text: Binding(get: { draft ?? text }, set: { value in
+                draft = limit.map { String(value.prefix($0)) } ?? value
+            }), axis: multiline ? .vertical : .horizontal)
                 .textFieldStyle(.plain)
                 .font(.appUI(size: 12))
+                .lineLimit(1...(multiline ? 5 : 1))
                 .padding(.horizontal, 8)
-                .frame(height: 28)
+                .padding(.vertical, multiline ? 6 : 0)
+                .frame(minHeight: 28)
                 .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
                 .focused($focused)
                 .onAppear { if focusesOnAppear { focused = true } }

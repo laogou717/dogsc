@@ -208,6 +208,8 @@ final class UpdateDialog: ObservableObject {
         } else {
             panel.setContentSize(size)
         }
+        host.view.layoutSubtreeIfNeeded()
+        AppWindowSurface.clip(host.view, radius: EditorInterfaceRadius.floating)
         panel.invalidateShadow()
     }
 
@@ -241,7 +243,7 @@ final class UpdateDialog: ObservableObject {
 }
 
 struct UpdateDialogCard: View {
-    static let maximumSize = CGSize(width: 360, height: 238)
+    static let maximumSize = CGSize(width: 360, height: 260)
     @ObservedObject var dialog: UpdateDialog
 
     var body: some View {
@@ -250,7 +252,7 @@ struct UpdateDialogCard: View {
             HStack(spacing: 11) {
                 DogMark(size: 38)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(appLocalized(page.title)).font(.appUI(size: 16, weight: .semibold))
+                    Text(appLocalized(page.title)).font(EditorTypography.pageTitle)
                         .accessibilityAddTraits(.isHeader)
                     if !page.version.isEmpty {
                         Text(verbatim: page.version).font(.appUI(size: 12.5)).foregroundStyle(EditorTheme.secondaryText)
@@ -261,13 +263,12 @@ struct UpdateDialogCard: View {
             if !page.notes.isEmpty {
                 ViewThatFits(in: .vertical) {
                     notes(page.notes)
-                    ScrollView { notes(page.notes) }
-                        .scrollBounceBehavior(.basedOnSize)
-                        .frame(maxHeight: 108)
+                    scrollingNotes(page.notes)
                 }
                 .font(.appUI(size: 13))
             } else if let url = page.notesLink {
-                Link(appLocalized("查看更新说明"), destination: url).font(.appUI(size: 13))
+                Link(appLocalized("查看更新说明"), destination: url)
+                    .font(.appUI(size: 13)).foregroundStyle(EditorTheme.focus)
             }
             if page.showsProgress {
                 HStack(spacing: 10) {
@@ -295,22 +296,36 @@ struct UpdateDialogCard: View {
                 HStack(spacing: 8) {
                     Spacer()
                     if let action = page.secondary {
-                        Button(appLocalized(action.title)) { dialog.choose(.secondary, on: page.id) }
-                            .buttonStyle(.appSheet).keyboardShortcut(.cancelAction)
+                        AppDialogButton(title: action.title) { dialog.choose(.secondary, on: page.id) }
+                            .keyboardShortcut(.cancelAction)
                     }
                     if let action = page.primary {
-                        Button(appLocalized(action.title)) { dialog.choose(.primary, on: page.id) }
-                            .buttonStyle(.appSheetPrimary).keyboardShortcut(.defaultAction)
+                        AppDialogButton(title: action.title, primary: true) { dialog.choose(.primary, on: page.id) }
+                            .keyboardShortcut(.defaultAction)
                     }
                 }
             }
         }
-        .padding(16)
+        .padding(20)
         .frame(width: Self.maximumSize.width, alignment: .leading)
         .foregroundStyle(EditorTheme.primaryText)
-        .background(EditorTheme.panelRaised)
-        .clipShape(RoundedRectangle(cornerRadius: EditorInterfaceRadius.floating, style: .continuous))
-        .appControlFocusAppearance()
+        .appDialogSurface()
+    }
+
+    private func scrollingNotes(_ value: String) -> some View {
+        // Let a partially visible line trail off. At the end the padding
+        // scrolls under the fade, leaving the last line fully readable.
+        let fade: CGFloat = 16
+        return ScrollView { notes(value).padding(.bottom, fade) }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: 108)
+            .overlay(alignment: .bottom) {
+                LinearGradient(colors: [EditorTheme.panelRaised.opacity(0), EditorTheme.panelRaised],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: fade)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
     }
 
     private func notes(_ value: String) -> some View {

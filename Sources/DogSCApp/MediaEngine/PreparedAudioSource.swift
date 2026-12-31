@@ -90,16 +90,17 @@ final class PreparedAudioSource: @unchecked Sendable {
         let cancellation = ExportCancellationLatch()
         return try await withTaskCancellationHandler {
             do {
-                let profile: AudioLoudnessAnalyzer.Profile
+                var profile: AudioLoudnessAnalyzer.Profile
                 if key.boostsLoudness {
                     // Measure loudness directly in memory (zero disk writes) so
                     // normalized sources write the uncompressed .caf file ONCE
                     // instead of writing, rereading, and rewriting gigabytes.
-                    profile = try measureLoudness(asset: asset, track: track, range: range, cancellation: cancellation)
+                    profile = try measureLoudness(asset: asset, track: track, range: range,
+                        calibration: key.calibration ?? .voice, cancellation: cancellation)
                 } else {
                     profile = .unity
                 }
-                let peak = try decodeAndWrite(
+                let levels = try decodeAndWrite(
                     asset: asset,
                     track: track,
                     range: range,
@@ -109,7 +110,8 @@ final class PreparedAudioSource: @unchecked Sendable {
                 )
                 try Task.checkCancellation()
                 try key.validate()
-                return PreparedAudioSource(url: outputURL, range: range, peak: peak, profile: profile, directory: directory)
+                if key.calibration == .system { profile.originalPeak = levels.inputPeak }
+                return PreparedAudioSource(url: outputURL, range: range, peak: levels.peak, profile: profile, directory: directory)
             } catch {
                 try? FileManager.default.removeItem(at: directory)
                 throw error
@@ -128,6 +130,7 @@ final class PreparedAudioSource: @unchecked Sendable {
         asset: AVURLAsset,
         track: AVAssetTrack,
         range: CMTimeRange,
+        calibration: AudioLoudnessAnalyzer.Calibration,
         cancellation: ExportCancellationLatch
     ) throws -> AudioLoudnessAnalyzer.Profile {
         let reader = try AVAssetReader(asset: asset)
@@ -176,7 +179,7 @@ final class PreparedAudioSource: @unchecked Sendable {
         }
         if cancellation.isRequested { throw VideoExporterError.cancelled }
         guard samples.status == .completed else { throw samples.error ?? VideoExporterError.exportFailed("声音读取未完成") }
-        return meter.profile
+        return meter.profile(for: calibration)
     }
 
     private static func decodeAndWrite(
@@ -186,7 +189,7 @@ final class PreparedAudioSource: @unchecked Sendable {
         to url: URL,
         gain: Float,
         cancellation: ExportCancellationLatch
-    ) throws -> Float {
+    ) throws -> (peak: Float, inputPeak: Float?) {
         let reader = try AVAssetReader(asset: asset)
         reader.timeRange = range
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: pcmFormat.settings)
@@ -266,6 +269,6 @@ final class PreparedAudioSource: @unchecked Sendable {
         if cancellation.isRequested { throw VideoExporterError.cancelled }
         guard samples.status == .completed else { throw samples.error ?? VideoExporterError.exportFailed("声音读取未完成") }
         try pad(to: total)
-        return peak
+        return (peak, processor?.inputPeak)
     }
 }

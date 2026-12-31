@@ -58,7 +58,10 @@ struct EditorCanvasRatioSelector: View {
     private var customIsSelected: Bool {
         editingCustom || (canvas.aspectRatio == .custom && !presets.contains(where: isSelected))
     }
-    private var valueLabel: String {
+    private var valueLabel: String { appLocalized(Self.title(for: canvas)) }
+
+    /// The canvas button and the crop controls describe the same authored ratio.
+    static func title(for canvas: CanvasStyle) -> String {
         // Keep even very large user-entered pairs inside the popover; the
         // toolbar must never grow wider because of the authored ratio text.
         if canvas.aspectRatio == .custom {
@@ -66,9 +69,9 @@ struct EditorCanvasRatioSelector: View {
             if let exact = (Self.landscapePresets + Self.portraitPresets).first(where: {
                 $0.ratio == .custom && abs($0.width / $0.height - canvas.customAspectRatio.value) < 1e-9
             }) { return exact.label }
-            return w / h < 10 && number(w).count + number(h).count <= 6 ? "\(number(w)):\(number(h))" : appLocalized("自定义")
+            return w / h < 10 && number(w).count + number(h).count <= 6 ? "\(number(w)):\(number(h))" : "自定义"
         }
-        return appLocalized(canvas.aspectRatio.rawValue)
+        return canvas.aspectRatio.rawValue
     }
     private var customValue: CanvasCustomAspectRatio? {
         guard let width = Double(widthText), let height = Double(heightText),
@@ -84,8 +87,8 @@ struct EditorCanvasRatioSelector: View {
     private func prepareFields() {
         showsPortrait = (canvas.resolvedFixedAspectRatio ?? 1) < 1
         editingCustom = false
-        widthText = number(canvas.customAspectRatio.width)
-        heightText = number(canvas.customAspectRatio.height)
+        widthText = Self.number(canvas.customAspectRatio.width)
+        heightText = Self.number(canvas.customAspectRatio.height)
     }
 
     private var entryButton: some View {
@@ -137,8 +140,8 @@ struct EditorCanvasRatioSelector: View {
                 ForEach(presets) { preset in presetRow(preset) }
             }
             simpleRow(title: "自定义", kind: .pencil, selected: customIsSelected) {
-                widthText = number(canvas.customAspectRatio.width)
-                heightText = number(canvas.customAspectRatio.height)
+                widthText = Self.number(canvas.customAspectRatio.width)
+                heightText = Self.number(canvas.customAspectRatio.height)
                 editingCustom = true
             }
             if editingCustom {
@@ -289,7 +292,7 @@ struct EditorCanvasRatioSelector: View {
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    private func number(_ value: Double) -> String {
+    private static func number(_ value: Double) -> String {
         String(format: "%.3f", value).replacingOccurrences(of: "\\.?0+$", with: "", options: .regularExpression)
     }
 }

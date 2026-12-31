@@ -151,6 +151,8 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
     /// Width relative to the canvas; height follows `aspect` (h / w).
     public var width: Double
     public var aspect: Double
+    public var mediaRotation: MediaRotation?
+    public var orientedAspect: Double { mediaRotation?.swapsAxes == true ? 1 / max(aspect, 0.0001) : aspect }
     public var opacity: Double
     public var volume: Double
     public var layerIndex: Int
@@ -182,7 +184,7 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
     private enum CodingKeys: String, CodingKey {
         case recordingSourceID, isFreezeFrame, cameraMode, legacyAutoCoverage, cameraInsetMirrored, cameraInsetShape, cameraInsetPosition, cameraInsetSize
         case maskShape, maskCornerRadius, contentPosition, contentScale
-        case id, timing, sourcePath, sourceStart, position, width, aspect, opacity, volume, layerIndex, playbackRate, mainTrackStyle, videoAudio, sourceFileEnd
+        case id, timing, sourcePath, sourceStart, position, width, aspect, mediaRotation, opacity, volume, layerIndex, playbackRate, mainTrackStyle, videoAudio, sourceFileEnd
     }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -191,6 +193,7 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
             position: try c.decode(NormalizedPoint.self, forKey: .position), width: try c.decode(Double.self, forKey: .width),
             aspect: try c.decode(Double.self, forKey: .aspect), opacity: try c.decode(Double.self, forKey: .opacity),
             volume: try c.decode(Double.self, forKey: .volume), layerIndex: try c.decode(Int.self, forKey: .layerIndex))
+        mediaRotation = try c.decodeIfPresent(MediaRotation.self, forKey: .mediaRotation)?.nonIdentity
         maskShape = try c.decodeIfPresent(VideoMaskShape.self, forKey: .maskShape) ?? .rectangle
         maskCornerRadius = try c.decodeIfPresent(Double.self, forKey: .maskCornerRadius) ?? Self.defaultMaskRadius
         guard Self.maskRadiusRange.contains(maskCornerRadius) else {
@@ -221,12 +224,13 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
 
     public mutating func fillCanvas(canvasAspect: Double) {
         position = .init(x: 0.5, y: 0.5)
-        width = max(1, 1 / max(aspect * canvasAspect, 0.0001))
+        width = max(1, 1 / max(orientedAspect * canvasAspect, 0.0001))
         maskShape = .rectangle
     }
 
-    public var maskAspect: Double { maskShape == .circle ? 1 : aspect }
+    public var maskAspect: Double { maskShape == .circle ? 1 : orientedAspect }
     public var framingAxes: (horizontal: Bool, vertical: Bool) {
+        let aspect = orientedAspect
         guard let fill = CameraContentFill.layout(sourceWidth: 1, sourceHeight: aspect,
             target: .init(x: 0, y: 0, width: 1, height: maskAspect), contentScale: contentScale, overscan: 1)
         else { return (false, false) }
@@ -234,6 +238,7 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
     }
 
     private var minimumAspectForAutomaticInset: Double? {
+        let aspect = orientedAspect
         // Fitted video edges can be a fraction of a pixel shy of the canvas.
         let tolerance = 0.002
         guard maskShape == .rectangle, opacity >= 0.999, width > 0, aspect > 0,
@@ -275,14 +280,17 @@ public extension ProjectTimeline {
     /// The track a new picture/motion/video clip should go on: the lowest
     /// layer that is free for its whole span and in front of everything it
     /// overlaps. A new track opens only when it overlaps the top one.
-    func visualLayer(for timing: OverlayTiming, excluding id: UUID? = nil) -> Int {
+    /// An explicit drop may reuse an empty span of a particular row, but
+    /// must never hide an existing clip behind another on the same row.
+    func visualLayer(for timing: OverlayTiming, excluding id: UUID? = nil, preferring layer: Int? = nil) -> Int {
         let spans = stickerClips.filter { $0.id != id }.map { ($0.layerIndex, $0.timing) }
             + animationClips.filter { $0.id != id }.map { ($0.layerIndex, $0.timing) }
             + videoClips.filter { $0.id != id }.map { ($0.layerIndex, $0.timing) }
-        guard let lowest = spans.map(\.0).min() else { return 0 }
+        guard let lowest = spans.map(\.0).min() else { return layer ?? 0 }
         let overlapping = spans.filter {
             $0.1.startTime < timing.endTime - 0.000_001 && $0.1.endTime > timing.startTime + 0.000_001
         }.map(\.0)
+        if let layer, !overlapping.contains(layer) { return layer }
         return overlapping.max().map { $0 + 1 } ?? lowest
     }
 
@@ -377,7 +385,8 @@ public extension ProjectTimeline {
         } + animationClips.compactMap { clip in
             guard let sound = clip.soundtrack else { return nil }
             return AudioClip(id: clip.id, timing: clip.timing, sourcePath: sound.path, sourceStart: clip.timeOffset,
-                volume: sound.volume, fadeIn: sound.fadeIn, fadeOut: sound.fadeOut, kind: .effect, playbackRate: clip.playbackRate)
+                volume: sound.volume, isMuted: sound.isMuted == true, fadeIn: sound.fadeIn, fadeOut: sound.fadeOut,
+                kind: .effect, playbackRate: clip.playbackRate)
         }
     }
 }

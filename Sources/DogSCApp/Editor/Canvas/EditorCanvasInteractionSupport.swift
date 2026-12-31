@@ -208,8 +208,10 @@ extension CanvasPreview {
         scene: FrameScreenScene,
         canvasSize: CGSize
     ) -> NSImage? {
-        guard !playbackController.isPlaying,
-              project.timeline.insertedMedia(atOutputTime: playbackController.latestOutputTime)?.imagePath == nil,
+        // The paused movie behind a still or a generated title is only a
+        // clock. Keep compositing its real picture throughout the drag.
+        let media = project.timeline.insertedMedia(atOutputTime: playbackController.latestOutputTime)
+        guard !playbackController.isPlaying, media?.imagePath == nil, media?.motionPath == nil,
               let paused = playbackController.pausedScreenImage else { return nil }
         // 视口恒等（无缩放/平移）时 finalRect 与 baseRect 完全重合
         let base = scene.baseRect

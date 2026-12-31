@@ -302,7 +302,8 @@ private extension RecorderProject {
                previous.resolvedSourceID == cut.resolvedSourceID,
                previous.playbackRate == cut.playbackRate,
                abs(previous.sourceEnd - cut.sourceStart) < 1e-9,
-               previous.crop == cut.crop, previous.sceneStyle == cut.sceneStyle,
+               previous.crop == cut.crop, previous.mediaRotation == cut.mediaRotation,
+               previous.sceneStyle == cut.sceneStyle,
                previous.media == cut.media, cut.media?.transferSound == nil, cut.media?.overlayOrigin == nil,
                timeline.primarySegmentAudioOverrides[cut.id]?.videoAudio == nil,
                timeline.primarySegmentAudioOverrides[previous.id] == timeline.primarySegmentAudioOverrides[cut.id] {

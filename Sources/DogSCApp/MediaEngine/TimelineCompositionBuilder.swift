@@ -51,6 +51,7 @@ struct TimelineRecordingAudio {
     let role: Role
     let retimed: Bool
     let track: AVMutableCompositionTrack
+    let segmentIndices: [Int]
 }
 
 /// Immutable AVFoundation media prepared from `ProjectTimelineMediaPlan`.
@@ -160,22 +161,32 @@ struct TimelineCompositionBundle {
         timePitchAlgorithm: AVAudioTimePitchAlgorithm = .spectral,
         masterGain: Float = 1
     ) -> AVAudioMix? {
+        resolvedAudioMix(audio: audio, ranges: primarySegmentAudioMixRanges(audio: audio, overrides: overrides),
+            external: externalAudioWithSegmentVolumes(overrides, externalClips: externalClips, speech: speech),
+            includeExternalAudio: includeExternalAudio, timePitchAlgorithm: timePitchAlgorithm, masterGain: masterGain)
+    }
+
+    /// Use the exact same resolved faders for headroom and playback, including
+    /// per-cut recording gain and the live levels of detached audio.
+    func resolvedAudioMix(
+        audio: AudioStyle, ranges: [TimelineSegmentAudioMixRange], external: [TimelineExternalAudioTrack],
+        includeExternalAudio: Bool, timePitchAlgorithm: AVAudioTimePitchAlgorithm, masterGain: Float
+    ) -> AVAudioMix? {
         let baseMicVolume = audio.isMicrophoneMuted
             ? 0
             : Float(min(max(audio.microphoneVolume, 0), 1))
         let baseSysVolume = audio.isSystemMuted
             ? 0
             : Float(min(max(audio.systemVolume, 0), 1))
-        let ranges = zip(plan.timelineMap.segments, primarySegmentAudioMixRanges(audio: audio, overrides: overrides)).map {
-            TimelineSegmentAudioMixRange(range: $0.1.range,
-                systemTrackVolume: $0.1.systemTrackVolume * masterGain,
-                microphoneTrackVolume: $0.1.microphoneTrackVolume * masterGain)
-        }
         return TimelineCompositionBuilder.audioMix(
             recordingAudio: recordingAudio,
             systemVolume: baseSysVolume * masterGain,
-            primarySegmentRanges: ranges,
-            externalAudio: externalAudioWithSegmentVolumes(overrides, externalClips: externalClips, speech: speech)
+            primarySegmentRanges: ranges.map {
+                TimelineSegmentAudioMixRange(range: $0.range,
+                    systemTrackVolume: $0.systemTrackVolume * masterGain,
+                    microphoneTrackVolume: $0.microphoneTrackVolume * masterGain)
+            },
+            externalAudio: external
                 .filter { includeExternalAudio || $0.clip.kind == .voiceover || $0.clip.videoOrigin?.isRecordingSound == true },
             interactions: includeExternalAudio ? interactionTracks.map { ($0.track, Float($0.channel.volume(in: audio.soundMix))) } : [],
             microphoneVolume: baseMicVolume * masterGain,
@@ -187,7 +198,7 @@ struct TimelineCompositionBundle {
 
 struct TimelineSegmentAudioMixRange: Equatable, Sendable {
     let range: CMTimeRange
-    let systemTrackVolume: Float
+    var systemTrackVolume: Float
     let microphoneTrackVolume: Float
 }
 
@@ -229,20 +240,52 @@ enum TimelineCompositionBuilder {
             slices: plan.primary.slices, sources: sources.mapValues(\.screen),
             sourceTimeOffsets: plan.sourceTimeOffsets, mediaType: .video, role: "主轨画面",
             into: primaryComposition, inserted: insertedVideo)
+        let segments = plan.timelineMap.segments
+        let indices = Dictionary(uniqueKeysWithValues: segments.enumerated().map { ($0.element.id, $0.offset) })
+        struct RecordingLane {
+            var slices: [TimelineMediaSlice] = []
+            var cuts: [Int] = []
+            var end: TimeInterval = 0
+        }
         func audioTracks(_ plan: TimelineMediaPlan?, sources: [UUID: LoadedTimelineTrack],
                          role: TimelineRecordingAudio.Role) throws -> [TimelineRecordingAudio] {
             guard let plan, !sources.isEmpty else { return [] }
-            // At most two tracks per role, regardless of cut count. Keep the
-            // original output positions so both lanes share live fader edits.
-            return try [false, true].compactMap { retimed in
-                let slices = plan.slices.filter {
-                    sources[$0.sourceID] != nil && (abs($0.sourceTimeScale - 1) > 0.000_001) == retimed
+            // AVFoundation smooths faders at adjacent edits. Keep gain changes
+            // in the gaps between clips on the same lane. Two lanes suffice
+            // for ordinary cuts. Reserve up to four for single-frame edits at
+            // 60 fps without opening a new decoder for every cut.
+            var tracks: [TimelineRecordingAudio] = []
+            for retimed in [false, true] {
+                var lanes: [RecordingLane] = []
+                for slice in plan.slices where sources[slice.sourceID] != nil &&
+                    (abs(slice.sourceTimeScale - 1) > 0.000_001) == retimed {
+                    guard let cut = indices[slice.segmentID] else {
+                        throw TimelineCompositionError.invalidSlice(role: role == .system ? "系统声音" : "麦克风",
+                                                                    segmentID: slice.segmentID)
+                    }
+                    let segment = segments[cut]
+                    let slot: Int
+                    if let ready = lanes.firstIndex(where: {
+                        $0.cuts.last == cut || segment.outputStart - $0.end >= 0.05 - 0.000_001
+                    }) {
+                        slot = ready
+                    } else if lanes.count < 4 {
+                        slot = lanes.count
+                        lanes.append(RecordingLane())
+                    } else {
+                        slot = lanes.indices.min(by: { lanes[$0].end < lanes[$1].end }) ?? 0
+                    }
+                    lanes[slot].slices.append(slice)
+                    if lanes[slot].cuts.last != cut { lanes[slot].cuts.append(cut) }
+                    lanes[slot].end = segment.outputEnd
                 }
-                guard !slices.isEmpty else { return nil }
-                let track = try insert(slices: slices, sources: sources, sourceTimeOffsets: [:], mediaType: .audio,
-                    role: role == .system ? "系统声音" : "麦克风", into: primaryComposition)
-                return TimelineRecordingAudio(role: role, retimed: retimed, track: track)
+                for lane in lanes {
+                    let track = try insert(slices: lane.slices, sources: sources, sourceTimeOffsets: [:], mediaType: .audio,
+                        role: role == .system ? "系统声音" : "麦克风", into: primaryComposition)
+                    tracks.append(TimelineRecordingAudio(role: role, retimed: retimed, track: track, segmentIndices: lane.cuts))
+                }
             }
+            return tracks
         }
         let system = try audioTracks(plan.systemAudio, sources: sources.compactMapValues(\.systemAudio), role: .system)
         let microphones = try audioTracks(plan.microphone, sources: sources.compactMapValues(\.microphone), role: .microphone)
@@ -396,8 +439,10 @@ enum TimelineCompositionBuilder {
         }
         for lane in recordingAudio {
             let mic = lane.role == .microphone
-            let spans: [TimelineAudioEnvelope.Span] = primarySegmentRanges.map {
-                .init(range: $0.range, gain: mic ? $0.microphoneTrackVolume : $0.systemTrackVolume)
+            let spans: [TimelineAudioEnvelope.Span] = lane.segmentIndices.compactMap { index in
+                guard primarySegmentRanges.indices.contains(index) else { return nil }
+                let range = primarySegmentRanges[index]
+                return .init(range: range.range, gain: mic ? range.microphoneTrackVolume : range.systemTrackVolume)
             }
             let input = TimelineAudioEnvelope.parameters(track: lane.track,
                 defaultGain: mic ? microphoneVolume : systemVolume, spans: spans)

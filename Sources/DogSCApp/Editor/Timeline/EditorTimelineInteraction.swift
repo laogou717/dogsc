@@ -127,7 +127,8 @@ struct PrimarySegmentReorderDraft: Equatable {
             let placed = ResolvedRecordingSegment(id: segment.id,
                 sourceStart: segment.sourceStart, sourceDuration: segment.sourceDuration,
                 playbackRate: segment.playbackRate, outputStart: start, media: segment.media,
-                sourceID: segment.sourceID, sceneStyle: segment.sceneStyle)
+                sourceID: segment.sourceID, sceneStyle: segment.sceneStyle,
+                crop: segment.crop, mediaRotation: segment.mediaRotation)
             start += placed.outputDuration
             return placed
         }
@@ -212,7 +213,8 @@ struct PrimaryEdgePreview: Equatable {
         local = ResolvedRecordingSegment(
             id: original.id, sourceStart: max(0, sourceStart), sourceDuration: max(0, sourceDuration),
             playbackRate: retime ?? original.playbackRate, outputStart: 0,
-            media: original.media, sourceID: original.sourceID, sceneStyle: original.sceneStyle, crop: original.crop
+            media: original.media, sourceID: original.sourceID, sceneStyle: original.sceneStyle,
+            crop: original.crop, mediaRotation: original.mediaRotation
         )
     }
 }
@@ -393,7 +395,8 @@ enum EditorPrimaryTimelinePresentation {
                 playbackRate: playbackRate,
                 outputStart: outputStart,
                 media: segment.media,
-                sourceID: segment.sourceID, sceneStyle: segment.sceneStyle
+                sourceID: segment.sourceID, sceneStyle: segment.sceneStyle,
+                crop: segment.crop, mediaRotation: segment.mediaRotation
             )
             outputStart += displayed.outputDuration
             return displayed
@@ -850,6 +853,8 @@ struct EditorOverlayTimelineDrag: Equatable {
     var playbackRate: Double = 1
 
     var sourceFileEnd: TimeInterval?
+    var stickerLoopDuration: TimeInterval?
+    var isTitleScene = false
     var isFreezeFrame = false
     var subtitleConstraints: EditorSubtitleDragConstraints?
     private(set) var rippleFollowerIDs: Set<UUID> = []
@@ -876,9 +881,20 @@ struct EditorOverlayTimelineDrag: Equatable {
 
     var minimumLeadingStartTime: TimeInterval {
         switch kind {
-        case .sticker, .animation, .audio, .video: max(0, original.startTime - sourceStart / max(playbackRate, 0.001))
+        case .animation where isTitleScene: 0
+        case .animation, .audio, .video: max(0, original.startTime - sourceStart / max(playbackRate, 0.001))
+        // A still image can cover any interval. An animated GIF repeats.
         default: 0
         }
+    }
+
+    func leadingSourceStart(at start: TimeInterval) -> TimeInterval {
+        let offset = sourceStart + (start - original.startTime) * playbackRate
+        // When revealing an earlier loop, keep the existing frames at their
+        // original timeline positions, even after a split or speed change.
+        guard offset < 0, let period = stickerLoopDuration, period > 0 else { return max(0, offset) }
+        let phase = offset.truncatingRemainder(dividingBy: period)
+        return phase < 0 ? period + phase : 0
     }
 }
 

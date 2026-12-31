@@ -51,7 +51,8 @@ final class AgentMotionReview {
     }
 
     func report(for motions: [[String: Any]], in timeline: ProjectTimeline, viewport: CGSize,
-                path: String? = nil, instance: String? = nil) async -> [String: Any]? {
+                path: String? = nil, instance: String? = nil,
+                willMeasure: ((Double, Double) -> Void)? = nil) async -> [String: Any]? {
         var variants: [UUID: ([String: AnimationPropertyValue], [String: MotionElementEdit])] = [:]
         for clip in timeline.animationClips {
             variants[clip.id] = (clip.properties, clip.elementEdits)
@@ -99,7 +100,9 @@ final class AgentMotionReview {
                 result = entry.report
             } else {
                 guard requested else { continue }
-                guard ContinuousClock.now < deadline, let measured = await Self.measure(scene) else {
+                guard ContinuousClock.now < deadline else { unresolved.append(start); continue }
+                willMeasure?(start, length)
+                guard let measured = await Self.measure(scene) else {
                     unresolved.append(start)
                     continue
                 }

@@ -6,8 +6,11 @@ import RecorderCore
 /// file alone is not evidence: the camera could simply have stopped early.
 enum CameraClockAnalysis {
     static func transition(camera: LoadedTimelineTrack?, reference: ProjectMediaReference?) throws -> TimeInterval? {
+        // Source tracks survive an editor sync-point edit. Measure independently
+        // of the initial anchors so deleting the last legacy point can restore
+        // the clock immediately, just as reopening the file would.
         guard let camera, let reference, let stop = reference.sourceEndTime,
-              reference.sourceTimeScale == nil, reference.syncAnchors.isEmpty else { return nil }
+              reference.sourceTimeScale == nil else { return nil }
         let end = camera.timeRange.end.seconds
         let missing = stop - end
         // Most takes exit before opening the sample index. No pixel decode.

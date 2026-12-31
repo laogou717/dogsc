@@ -47,6 +47,20 @@ struct EditorShelfSymbol: Shape {
             line(12 + a, 10.25, 16.6, 10.25)
             line(5.4, 13.8, 12 - a, 13.8)
             line(15 - a, 13.8, 16.6, 13.8)
+        case .stickers:
+            // A folded corner lifts with the same press as the rail highlight.
+            let fold = 12.5 - a
+            p.move(to: CGPoint(x: 3.5, y: 8))
+            p.addQuadCurve(to: .init(x: 8, y: 3.5), control: .init(x: 3.5, y: 3.5))
+            line(8, 3.5, 14, 3.5)
+            p.addQuadCurve(to: .init(x: 18.5, y: 8), control: .init(x: 18.5, y: 3.5))
+            p.addLine(to: .init(x: 18.5, y: fold))
+            p.addQuadCurve(to: .init(x: fold, y: 18.5), control: .init(x: 16.5, y: 16.5))
+            p.addLine(to: .init(x: 8, y: 18.5))
+            p.addQuadCurve(to: .init(x: 3.5, y: 14), control: .init(x: 3.5, y: 18.5))
+            p.addLine(to: .init(x: 3.5, y: 8))
+            p.move(to: .init(x: fold, y: 18.5))
+            p.addQuadCurve(to: .init(x: 18.5, y: fold), control: .init(x: fold - 0.5, y: fold - 0.5))
         case .sound:
             let lengths: [CGFloat] = [2 + a, 5 - a, 8 + a, 3.5 + a * 2.5, 1.5 + a]
             for (i, h) in lengths.enumerated() {

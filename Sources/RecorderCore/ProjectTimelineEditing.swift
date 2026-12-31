@@ -255,7 +255,8 @@ public enum ProjectTimelineEditing {
                 media: segments[index].media,
                 sourceID: resolved.sourceID,
                 sceneStyle: resolved.sceneStyle,
-                crop: resolved.crop
+                crop: resolved.crop,
+                mediaRotation: resolved.mediaRotation
             ),
             at: index + 1
         )
@@ -536,7 +537,8 @@ public enum ProjectTimelineEditing {
                 sourceDuration: restoredDuration,
                 sourceID: previous.sourceID,
                 sceneStyle: previous.sceneStyle,
-                crop: previous.crop
+                crop: previous.crop,
+                mediaRotation: previous.mediaRotation
             ),
             at: previousIndex + 1
         )
@@ -576,7 +578,8 @@ public enum ProjectTimelineEditing {
                 sourceDuration: restoredDuration,
                 sourceID: first.sourceID,
                 sceneStyle: first.sceneStyle,
-                crop: first.crop
+                crop: first.crop,
+                mediaRotation: first.mediaRotation
             ),
             at: 0
         )
@@ -620,7 +623,8 @@ public enum ProjectTimelineEditing {
                 sourceDuration: sourceAvailableDuration - last.sourceEnd,
                 sourceID: last.sourceID,
                 sceneStyle: last.sceneStyle,
-                crop: last.crop
+                crop: last.crop,
+                mediaRotation: last.mediaRotation
             )
         )
         var result = timeline
@@ -655,7 +659,8 @@ public enum ProjectTimelineEditing {
             )
         }
         guard previous.sceneStyle == next.sceneStyle,
-              previous.crop == next.crop else {
+              previous.crop == next.crop,
+              previous.mediaRotation == next.mediaRotation else {
             return .cannotMergeDifferentSceneStyles
         }
         guard audio[previous.id, default: PrimarySegmentAudioOverrides()]
@@ -775,7 +780,8 @@ public enum ProjectTimelineEditing {
                     media: segments[index].media,
                     sourceID: resolved.sourceID,
                     sceneStyle: resolved.sceneStyle,
-                    crop: resolved.crop
+                    crop: resolved.crop,
+                    mediaRotation: resolved.mediaRotation
                 ), at: index + 1)
                 overrides[rightID] = overrides[resolved.id]
                 insertIndex = index + 1

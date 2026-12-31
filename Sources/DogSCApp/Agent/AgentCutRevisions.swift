@@ -10,6 +10,7 @@ extension SourceSequence {
             var segment = $0
             segment.sceneStyle = nil
             segment.crop = nil
+            segment.mediaRotation = nil
             return segment
         })
     }

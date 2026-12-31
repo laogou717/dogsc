@@ -185,7 +185,29 @@ enum AgentTimelineAccess {
             if try update(&t.screenMotionClips, id: id, patch: patch) { continue }
             if try update(&t.cameraMotionClips, id: id, patch: patch) { continue }
             if try update(&t.mosaicClips, id: id, patch: patch) { continue }
-            if try update(&t.stickerClips, id: id, patch: patch) {
+            if let index = t.stickerClips.firstIndex(where: { $0.id == id }) {
+                let original = t.stickerClips[index]
+                var change = patch
+                // Match creation and the color picker, while retaining exact
+                // round-trip checks for all other fields in the patch.
+                if original.design != nil, var fields = patch["design"] as? [String: Any],
+                   let ink = fields["ink"] as? String, let color = HexColor(ink) {
+                    fields["ink"] = color.hexString
+                    change["design"] = fields
+                }
+                var candidate = try patched(original, patch: change)
+                if let design = original.design {
+                    guard let updated = candidate.design, updated.symbol == design.symbol,
+                          candidate.relativePath == original.relativePath, candidate.titleCard == nil else {
+                        throw AccessError(message: "The annotation symbol and image path are read-only.")
+                    }
+                    if updated != design || (updated.inkKind != nil && candidate.width != original.width) {
+                        try candidate.setDrawing(updated, explicitWidth: patch["width"] != nil)
+                    }
+                } else if candidate.design != nil {
+                    throw AccessError(message: "Use timeline_add_sticker with stickerID to create a drawn annotation.")
+                }
+                t.stickerClips[index] = candidate
                 visualTimingChanged = visualTimingChanged || patch["timing"] != nil
                 explicitVisualLayer = explicitVisualLayer || patch["layerIndex"] != nil
                 continue
@@ -237,7 +259,7 @@ enum AgentTimelineAccess {
             var segments = map.segments.map {
                 RecordingSegment(id: $0.id, sourceStart: $0.sourceStart, sourceDuration: $0.sourceDuration,
                     playbackRate: $0.playbackRate, media: $0.media, sourceID: $0.sourceID, sceneStyle: $0.sceneStyle,
-                    crop: $0.crop)
+                    crop: $0.crop, mediaRotation: $0.mediaRotation)
             }
             if let value = patch["audio"] {
                 if value is NSNull { t.resetSegmentAudioMix(id) }

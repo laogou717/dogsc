@@ -31,6 +31,9 @@ struct AudioSourceKey: Codable, Hashable, Sendable {
     let file: EditorMediaFileVersion
     let trackID: CMPersistentTrackID
     let boostsLoudness: Bool
+    /// Omitted for existing voice and pass-through entries. System recordings
+    /// use a distinct disk key even when also used as a plain imported clip.
+    var calibration: AudioLoudnessAnalyzer.Calibration?
 
     func validate() throws {
         guard file == EditorMediaFileVersion(url: URL(fileURLWithPath: file.standardizedPath)) else {

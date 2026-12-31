@@ -355,10 +355,22 @@ struct ExportRenderInputs {
             let count = span.firstFrame + span.frameCount - first
             let tick = Double(first) / fps
             guard count > 0, tick < end else { return true }
-            guard let available = coverage[ProjectFiles.resolve(path)],
-                  let run = TimelineMotionQueue.Run(localTime: max(0, tick - start) + offset,
-                      rate: rate, playbackRate: speed, remaining: end - tick, count: count) else { return false }
-            return available.contains(integersIn: run.frames)
+            guard let available = coverage[ProjectFiles.resolve(path)], speed.isFinite, speed > 0 else { return false }
+            if speed == 1 {
+                guard let run = TimelineMotionQueue.Run(localTime: max(0, tick - start) + offset,
+                    rate: rate, playbackRate: speed, remaining: end - tick, count: count) else { return false }
+                return available.contains(integersIn: run.frames)
+            }
+            // Fast clips skip local ticks and slow clips repeat them. Check
+            // only the samples the actual scene will request at the writer rate.
+            for frame in first..<(first + count) {
+                let sample = Double(frame) / fps
+                if sample >= end { break }
+                let local = max(0, sample - start) * speed + offset
+                guard let index = TimelineMotionQueue.Run.tick(local, rate: rate),
+                      available.contains(index) else { return false }
+            }
+            return true
         }
         for clip in request.project.timeline.animationClips where clip.opacity > 0 && HTMLMotion.isHTMLMotion(clip.sourcePath) {
             if !covered(clip.sourcePath, start: clip.timing.startTime, end: clip.timing.endTime,
@@ -416,6 +428,9 @@ struct ExportRenderInputs {
         }
         while !pending.isEmpty {
             try Task.checkCancellation()
+            // Ownership survives endPart(). A handoff can land just as the
+            // previous writer finishes, including a deferred WebKit section.
+            if pacer?.exportOwnsCheckpoint == true { throw ExportPreparationPacer.Yielded() }
             let part: PreparedVideoPlan.Part
             if reviewing, let pacer {
                 guard let index = try await pacer.nextSection(in: pending, canvas: inputs.canvasSize,
@@ -478,6 +493,7 @@ struct ExportRenderInputs {
             await onCoverage?(cache.coverage(total: plan.frameCount))
             if pacer?.checkpointRequested == true { throw ExportPreparationPacer.Yielded() }
         }
+        if pacer?.exportOwnsCheckpoint == true { throw ExportPreparationPacer.Yielded() }
         if !reviewing, frames == plan.frameCount, let movieKey {
             do {
                 try await inputs.prepareMovie(key: movieKey, plan: plan, ready: ready, cache: cache, cursors: cursors, pacer: pacer)

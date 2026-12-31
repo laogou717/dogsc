@@ -786,13 +786,13 @@ private struct AgentComposerView: View {
                     ActivityRing(12)
                 } else {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(EditorTheme.destructiveText)
+                        .fill(EditorTheme.focus)
                         .frame(width: 9, height: 9)
                 }
             }
             .frame(width: 28, height: 30)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(EditorTheme.destructiveText.opacity(0.12)))
+                .fill(EditorTheme.selectionWash))
         }
         .buttonStyle(AIPressStyle())
         .disabled(chat.isStopping)
@@ -1065,10 +1065,10 @@ private struct MessageRow: View, @MainActor Equatable {
                     }
                     if canRevert {
                         Button(appLocalized("撤销本轮")) { showsRevertConflict = !chat.revert(message.id) }
-                            .alert(appLocalized("未能撤销本轮修改"), isPresented: $showsRevertConflict) {
-                                Button(appLocalized("好"), role: .cancel) {}
-                            } message: {
-                                Text(appLocalized("当前编辑已保留。请结束正在进行的操作，或用 ⌘Z 按顺序撤销后续修改。"))
+                            .appDialog(isPresented: $showsRevertConflict) {
+                                AppDialog(title: "未能撤销本轮修改",
+                                    message: "当前编辑已保留。请结束正在进行的操作，或用 ⌘Z 按顺序撤销后续修改。",
+                                    actions: [.init(id: "ok", title: "好", role: .primary)])
                             }
                             .buttonStyle(AISmallButtonStyle(filled: false))
                             .disabled(isRunning)

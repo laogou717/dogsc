@@ -380,6 +380,20 @@ public struct ZoomSample: Equatable, Sendable {
     public var focus: NormalizedPoint
     public var framingProgress: Double
     public var manualViewportTransition: ManualZoomViewportTransition?
+
+    /// Keep stored foci in the unmodified source. Project both endpoints before
+    /// the viewport clamps and interpolates them, including across a cut.
+    func mappingFocus(_ map: (NormalizedPoint) -> NormalizedPoint) -> Self {
+        var result = self
+        result.focus = map(focus)
+        if var transition = manualViewportTransition {
+            transition.fromFocus = map(transition.fromFocus)
+            transition.toFocus = map(transition.toFocus)
+            result.manualViewportTransition = transition
+        }
+        return result
+    }
+
     var trackingScale: Double?
 
     public init(

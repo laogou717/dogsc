@@ -74,7 +74,10 @@ func forward(id: Any, method: String, params: [String: Any], endpoint: AgentBrid
     request.timeoutInterval = 900
     request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.httpBody = try JSONSerialization.data(withJSONObject: ["method": method, "params": params])
+    // This is transport metadata, separate from model-supplied tool arguments.
+    request.httpBody = try JSONSerialization.data(withJSONObject: [
+        "method": method, "params": params, "editorBound": !editorArguments.isEmpty
+    ] as [String: Any])
     let (data, _) = try await bridgeSession.data(for: request)
     try Task.checkCancellation()
     guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {

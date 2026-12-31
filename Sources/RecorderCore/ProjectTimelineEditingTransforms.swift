@@ -1087,6 +1087,7 @@ extension ProjectTimelineEditing {
                   !clip.relativePath.isEmpty,
                   !components.contains(".."),
                   normalized(clip.position),
+                  clip.design?.motion?.isValid != false,
                   clip.width.isFinite,
                   (0.02...1.5).contains(clip.width),
                   clip.rotationDegrees.isFinite,
@@ -1162,7 +1163,8 @@ extension ProjectTimelineEditing {
             media: segment.media,
             sourceID: segment.sourceID == RecordingSource.primaryID ? nil : segment.sourceID,
             sceneStyle: segment.sceneStyle,
-            crop: segment.crop
+            crop: segment.crop,
+            mediaRotation: segment.mediaRotation
         )
     }
 

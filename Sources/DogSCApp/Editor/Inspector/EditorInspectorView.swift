@@ -723,7 +723,7 @@ struct EditorInspectorView: View, Equatable {
         // subtitle” only repeat the title and displace the actual controls.
         switch editorStore.selection {
         case .videoClip: return inspectorHeader.scope
-        case let .primarySegment(id): return editorStore.project.timeline.recordingSegment(id: id)?.media?.name
+        case let .primarySegment(id): return editorStore.project.timeline.recordingSegment(id: id)?.media?.timelineLabel
         default: return nil
         }
     }
@@ -805,6 +805,7 @@ struct EditorInspectorView: View, Equatable {
             return ("屏幕", sceneScopeLabel ?? "全片")
         case let .primarySegment(id):
             guard let clip = primarySegmentContext(id: id) else { return ("片段", nil) }
+            if clip.segment.media?.isDesignedTitle == true { return ("标题", "动态标题") }
             return (String(format: appLocalized("第 %lld 段"), Int64(clip.index + 1)), nil)
         case .zoomTrack:
             return ("运镜", "缩放")
@@ -830,11 +831,13 @@ struct EditorInspectorView: View, Equatable {
             let style = editorStore.previewProject.timeline.mosaicClips.first(where: { $0.id == id })?.style
             return (style.map { $0 == .spotlight ? "突出" : "柔化" } ?? "区域效果", "选中区域")
         case let .sticker(id):
-            if editorStore.previewProject.timeline.stickerClips.first(where: { $0.id == id })?.titleCard != nil {
-                return ("标题", "选中文字")
+            let sticker = editorStore.previewProject.timeline.stickerClips.first(where: { $0.id == id })
+            if sticker?.titleCard != nil { return ("标题", "选中文字") }
+            return ("贴图", sticker?.design == nil ? "选中图片" : "标注")
+        case let .animation(id):
+            if editorStore.previewProject.timeline.animationClips.first(where: { $0.id == id })?.isDesignedTitle == true {
+                return ("标题", "动态标题")
             }
-            return ("贴图", "选中图片")
-        case .animation:
             return ("动效", "选中动效")
         case .audioClip:
             return ("音乐与音效", "选中片段")
@@ -1331,6 +1334,15 @@ struct EditorInspectorView: View, Equatable {
         }
     }
 
+    private var mediaRotationTarget: EditorMediaRotationTarget? {
+        if let id = sceneEditingCandidateID, let segment = editorStore.previewProject.timeline.recordingSegment(id: id) {
+            return segment.media?.motionPath == nil ? .primary(id) : nil
+        }
+        guard case .fullRecording = editorStore.previewProject.timeline.sourceSequence,
+              let segment = inspectorTimelineMap?.segments.first else { return nil }
+        return .primary(segment.id, fullDuration: segment.sourceDuration)
+    }
+
     private func layoutControls(framed: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             sliderRow("水平", value: canvasBinding(\.contentPosition.x, actionName: "移动屏幕素材"),
@@ -1343,6 +1355,9 @@ struct EditorInspectorView: View, Equatable {
                       resetValue: CanvasStyle().contentScale,
                       range: 0.25...4, interactionScope: .canvas, format: .multiplier,
                       showsCanvasValue: true)
+            if let target = mediaRotationTarget {
+                EditorMediaRotationControls(editorStore: editorStore, target: target)
+            }
             if framed {
                 Rectangle().fill(EditorTheme.hairline).frame(height: 1)
                 screenSurfaceSliders
@@ -1589,16 +1604,22 @@ struct EditorInspectorView: View, Equatable {
         // several screens below the fold. Materialize them as they approach.
         LazyVStack(alignment: .leading, spacing: 14) {
             if let context = primarySegmentContext(id: id) {
+                let isTitle = context.segment.media?.isDesignedTitle == true
+                if isTitle, let media = context.segment.media, showsPrimarySegmentDetails {
+                    EditorTitleSceneInspector(store: editorStore, target: .mainTrack(id),
+                                              scene: media.titleScene, properties: media.properties)
+                        .id(id)
+                }
                 primarySegmentSection(context)
                 if showsPrimarySegmentDetails {
                     let project = editorStore.previewProject
-                    if let segment = project.timeline.recordingSegment(id: id) {
-                        appearanceRows(EditorClipCanvasTools(segment: segment, project: project))
-                    }
+                    appearanceRows(project.timeline.recordingSegment(id: id).map {
+                        EditorClipCanvasTools(segment: $0, project: project)
+                    })
                     if context.segment.media == nil {
                         recordingSourceSoundSection(context.segment)
                         primarySegmentCropSection(context)
-                    } else if insertedSegmentHasControllableSound(context.segment) {
+                    } else if !isTitle && insertedSegmentHasControllableSound(context.segment) {
                         EditorInspectorSection("声音", icon: .speaker) {
                             VStack(alignment: .leading, spacing: 4) {
                                 insertedSegmentSoundRows(segmentID: id, segment: context.segment)
@@ -1607,7 +1628,7 @@ struct EditorInspectorView: View, Equatable {
                     }
                 }
 
-                if insertedMotionPath(id) != nil {
+                if !isTitle, insertedMotionPath(id) != nil {
                     EditorMotionElementsSection(editorStore: editorStore, target: .mainTrack(id))
                     EditorInspectorSection("动效内容", icon: .sparkle) {
                         EditorInsertedMotionFields(editorStore: editorStore, segmentID: id)
@@ -1952,20 +1973,20 @@ struct EditorInspectorView: View, Equatable {
                     .font(.appUI(size: 11, weight: .semibold))
                     .foregroundStyle(
                         destructive
-                            ? EditorTheme.destructiveText.opacity(0.86)
+                            ? EditorTheme.focus
                             : EditorTheme.primaryText.opacity(0.68)
                     )
                     .frame(width: 24, height: 24)
                     .background(
                         destructive
-                            ? EditorTheme.destructiveText.opacity(0.10)
+                            ? EditorTheme.selectionWash
                             : EditorTheme.chrome(0.055),
                         in: Circle()
                     )
                 Text(appLocalized(title))
                     .font(.appUI(size: 13, weight: .medium))
                     .foregroundStyle(
-                        destructive ? EditorTheme.destructiveText.opacity(0.92) : EditorTheme.primaryText
+                        destructive ? EditorTheme.focus : EditorTheme.primaryText
                     )
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)

@@ -12,7 +12,12 @@ final class AgentTurnProgress {
     private(set) var lastStepSucceeded = true
     private(set) var publicSummary = ""
     @ObservationIgnored private var lastEventAt: Date?
-    @ObservationIgnored private var calls: [(id: UUID, activity: Activity)] = []
+    struct Operation: Identifiable, Equatable {
+        let id: UUID
+        let startedAt = Date()
+        var activity: Activity
+    }
+    private(set) var calls: [Operation] = []
     @ObservationIgnored private var stopping = false
     @ObservationIgnored private var reviewedFrames = 0
     @ObservationIgnored private var reviewRange: ClosedRange<Double>?
@@ -62,8 +67,14 @@ final class AgentTurnProgress {
         if let index = calls.firstIndex(where: { $0.id == call }) {
             if detail != nil { calls[index].activity.detail = detail }
         } else {
-            calls.append((call, next))
+            calls.append(Operation(id: call, activity: next))
         }
+        showCurrent()
+    }
+
+    func replace(_ call: UUID, method: String, detail: String? = nil) {
+        guard let index = calls.firstIndex(where: { $0.id == call }) else { return }
+        calls[index].activity = Activity(kind: .tool, title: AgentChatModel.toolTitle(method), detail: detail)
         showCurrent()
     }
 

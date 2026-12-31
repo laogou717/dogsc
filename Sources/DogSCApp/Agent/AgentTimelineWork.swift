@@ -17,11 +17,15 @@ struct AgentTimelineWork: Equatable, Sendable {
     /// on the timeline. Previews and committed edits have different meanings.
     enum Action: Sendable {
         case prepare, listen, inspect, preview, cutting, join, captions, checkingCaptions, correction
-        case inspectClips, placement, update, removal
+        case inspectClips, placement, update, removal, marker, pointer, motionPreview
 
         init?(_ method: String, completed: Bool = false) {
             switch method {
-            case "audio.prepare" where !completed: self = .prepare
+            case "audio.prepare" where !completed, "audio.export" where !completed: self = .prepare
+            case "subtitles.get": self = .checkingCaptions
+            case "marker.add": self = .marker
+            case "pointer.events": self = .pointer
+            case "html.preview": self = .motionPreview
             case "audio.transcribe", "audio.analyzeEdits": self = .listen
             case "canvas.review", "canvas.snapshot": self = .inspect
             case "audio.previewCuts": self = .preview
@@ -30,7 +34,7 @@ struct AgentTimelineWork: Equatable, Sendable {
             case "subtitles.alignToSpeech": self = completed ? .correction : .checkingCaptions
             case "subtitles.updateText": self = completed ? .correction : .checkingCaptions
             case "timeline.addAudio", "timeline.addVideo", "timeline.addSticker", "timeline.insertBlack",
-                 "html.create", "sound.create", "zoom.add", "motion3d.add", "highlight.add": self = .placement
+                 "html.create", "title.place", "sound.create", "zoom.add", "motion3d.add", "highlight.add": self = .placement
             case "timeline.inspect": self = .inspectClips
             case "timeline.update", "html.update": self = completed ? .update : .inspectClips
             case "timeline.remove": self = completed ? .removal : .inspectClips
@@ -50,6 +54,8 @@ struct AgentTimelineWork: Equatable, Sendable {
     // Number of original ranges processed, latest first. Zero and nil
     // distinguish an active batch from an ordinary selection.
     var processedCuts: Int?
+    /// One decoded source sample, distinct from the complete review receipt.
+    var reviewedTime: Double?
 
     /// Committed positions use the new output clock. Keep the original
     /// ranges for chat history even when the main track has rippled.
@@ -65,6 +71,7 @@ struct AgentTimelineWork: Equatable, Sendable {
 
     @MainActor
     var detail: String? {
+        let spans = reviewedTime.map { [Span(start: $0, end: $0)] } ?? self.spans
         guard let first = spans.first else { return nil }
         func clock(_ seconds: Double) -> String {
             let hundredths = Int((seconds * 100).rounded())
@@ -83,7 +90,10 @@ struct AgentTimelineWork: Equatable, Sendable {
     /// seek targets after the call.
     @MainActor
     var historyDetail: String? {
-        guard let detail else { return nil }
+        var receipt = self
+        receipt.reviewedTime = nil
+        if receipt.spans.isEmpty, let commit { receipt.spans = commit.spans }
+        guard let detail = receipt.detail else { return nil }
         return method == "timeline.cut" ? String(format: appLocalized("剪辑前 %@"), detail) : detail
     }
 }
@@ -182,6 +192,7 @@ final class AgentTimelineActivity {
             $0.start <= $0.end && $0.end <= duration + 0.001 }) else { return }
         let sorted = spans.sorted { $0.start < $1.start }
         if active[index].phase == .resolved && active[index].spans == sorted { return }
+        active[index].reviewedTime = nil
         active[index].spans = sorted
         if active[index].method == "timeline.cut", sorted.count > 1, feedback?.showsLiveCuts == true {
             active[index].processedCuts = 0
@@ -208,6 +219,52 @@ final class AgentTimelineActivity {
             let deadline = start.advanced(by: .seconds(budget * Double(completed) / Double(total)))
             if deadline > .now { try await Task.sleep(until: deadline, clock: .continuous) }
         }
+    }
+
+    func reviewed(_ outputTime: Double, call: UUID) {
+        guard let index = active.firstIndex(where: { $0.call == call }),
+              active[index].method == "canvas.review", outputTime.isFinite,
+              outputTime >= 0, outputTime < active[index].duration else { return }
+        active[index].spans.append(.init(start: outputTime, end: outputTime))
+        active[index].spans.sort { $0.start < $1.start }
+        active[index].reviewedTime = outputTime
+        active[index].phase = .resolved
+        publish(active[index])
+    }
+
+    /// A preview time belongs to the HTML source. One file can have
+    /// multiple trimmed and retimed instances, or live only in the bin.
+    func previewMotion(at time: Double, placements: [[String: Any]], call: UUID? = AgentOperationLog.callID) {
+        guard let call, let index = active.firstIndex(where: { $0.call == call }),
+              time.isFinite, time >= 0 else { return }
+        var matches: [(Double, EditorSelection)] = []
+        for item in placements {
+            guard let start = item["start"] as? Double, let duration = item["duration"] as? Double else { continue }
+            let speed = item["playbackRate"] as? Double ?? 1
+            let offset = (time - (item["sourceStart"] as? Double ?? 0)) / speed
+            guard speed > 0, offset >= 0, offset < duration, start + offset <= active[index].duration else { continue }
+            if let raw = item["clipId"] as? String, let id = UUID(uuidString: raw) {
+                matches.append((start + offset, .animation(id)))
+            } else if let raw = item["segmentId"] as? String, let id = UUID(uuidString: raw) {
+                matches.append((start + offset, .primarySegment(id)))
+            }
+        }
+        matches.sort { $0.0 < $1.0 }
+        active[index].targets = matches.map { $0.1 }
+        resolve(matches.map { .init(start: $0.0, end: $0.0) }, call: call)
+    }
+
+    /// A marker is stored on the recording, so adding one may leave the
+    /// timeline revision untouched. Use the mapped occurrence on the edited clock.
+    func addedMarker(_ receipt: [String: Any], revision: UInt64, call: UUID? = AgentOperationLog.callID) {
+        guard receipt["added"] as? Bool == true, let marker = receipt["marker"] as? [String: Any],
+              let start = marker["start"] as? Double, let end = marker["end"] as? Double,
+              let call, let index = active.firstIndex(where: { $0.call == call }),
+              start.isFinite, end.isFinite, start >= 0, end >= start,
+              end <= active[index].duration + 0.001 else { return }
+        let spans = [AgentTimelineWork.Span(start: start, end: end)]
+        active[index].spans = spans
+        active[index].commit = .init(revision: revision, duration: active[index].duration, spans: spans)
     }
 
     func committed(revision: UInt64, call: UUID? = AgentOperationLog.callID) {
@@ -302,10 +359,15 @@ final class AgentTimelineActivity {
         guard let index = active.firstIndex(where: { $0.call == call }) else { return }
         var work = active.remove(at: index)
         work.phase = phase
+        work.reviewedTime = nil
         if phase != .succeeded { work.commit = nil }
         remember(work)
         publish(work)
         releaseLayoutIfIdle()
+    }
+
+    func clearIdleOverview() {
+        if active.isEmpty { overview = nil }
     }
 
     func cancelAll(clearFeedback: Bool = true) {

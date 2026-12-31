@@ -20,6 +20,8 @@ final class PreviewLayerRetirementRequest: @unchecked Sendable {
 /// then returns a guarded, one-time teardown notification to the view.
 extension SharedRenderedPreviewNSView {
     static func makePreviewMetalLayer() -> CAMetalLayer {
+        // Keep CAMetalLayer's default three drawables. Reapplying even that
+        // same count to a live layer can raise an exception on resume (#63).
         let result = CAMetalLayer()
         configurePreviewMetalLayer(result)
         return result
@@ -40,7 +42,6 @@ extension SharedRenderedPreviewNSView {
         layer.pixelFormat = .bgra8Unorm
         // Core Image must be allowed to render into the texture.
         layer.framebufferOnly = false
-        layer.maximumDrawableCount = 3
         // The display link schedules the work. Synchronize presentation as
         // well: an unsynchronized drawable can complete on the GPU and be
         // replaced before WindowServer shows it, especially on large layers.

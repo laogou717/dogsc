@@ -181,8 +181,9 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
     private var skipsNextAudioDiagnosticInterval = false
     private var firstReceivedVideoTime: CMTime?
     private var lastReceivedVideoTime: CMTime?
-    private var lastRawVideoTime: CMTime?
     private var lastAudioPresentationTime: CMTime?
+    private var lastAppendedAudioEnd: CMTime?
+    private var resumeAudioFrom: CMTime?
     /// Normalizes incoming SCK system audio samples to the first accepted
     /// PCM contract so mid-recording sample-rate or channel routing changes
     /// (e.g. plugging in headphones / switching Bluetooth profiles) resample
@@ -203,9 +204,7 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
 #if DEBUG
     private var recentFrameIntervals: [TimeInterval] = []
 #endif
-    private var isPaused = false
-    private var isAwaitingResumeVideo = false
-    private var pauseStartRawVideoTime: CMTime?
+    private var pauseClock = ContinuousRecordingClock()
     private var accumulatedPauseDuration: CMTime = .zero
     /// SCK delivers absolute host-time PTS (~9 days of uptime, e.g. 816764s).
     /// AVAssetWriter's fragment writer misbehaves under such huge timestamps
@@ -451,25 +450,7 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
             return
         }
         let deliveredWallTimeCandidate = firstFrameWallTime == nil ? receivedAt : nil
-        let rawPresentationTime = sampleBuffer.presentationTimeStamp
-        lastRawVideoTime = rawPresentationTime
-        guard !isPaused else { return }
-
-        if isAwaitingResumeVideo, let pauseStartRawVideoTime {
-            let expectedNextFrame = CMTime(
-                value: 1,
-                timescale: CMTimeScale(targetFrameRate.rawValue)
-            )
-            let interruption = rawPresentationTime - pauseStartRawVideoTime - expectedNextFrame
-            if interruption.isValid, interruption > .zero {
-                accumulatedPauseDuration = accumulatedPauseDuration + interruption
-            }
-            self.pauseStartRawVideoTime = nil
-            isAwaitingResumeVideo = false
-            publishMarkerTimeOffset()
-        }
-
-        guard !isAwaitingResumeVideo else { return }
+        guard pauseClock.accepts(sampleHostTime: sampleBuffer.presentationTimeStamp.seconds) else { return }
         // 首帧归一化 + 暂停补偿合并为单一偏移：所有帧 PTS 从 0 开始，
         // 避免巨大 host-time PTS 触发 AVAssetWriter fragment 写入 bug。
         let sessionStart = sessionStartRawTime ?? sampleBuffer.presentationTimeStamp
@@ -608,7 +589,7 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
     }
 
     private func appendAudio(_ sampleBuffer: CMSampleBuffer) {
-        guard !isPaused,
+        guard pauseClock.accepts(sampleHostTime: sampleBuffer.presentationTimeStamp.seconds),
               hasStartedSession,
               let audioInput else { return }
         receivedAudioSampleBufferCount += 1
@@ -645,25 +626,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
             return
         }
         audioNormalizer = normalizer
-        if isAwaitingResumeVideo, let pauseStartRawVideoTime {
-            // 视频侧仍停留在暂停前的最后一帧（静止桌面不会产生 complete 帧）。
-            // 用恢复后首个音频样本的 PTS 测量暂停时长，让系统声音在视频帧恢复前
-            // 就能继续写入，而不是被无限期丢弃。pauseStartRawVideoTime 被清 nil 后，
-            // 视频侧首个 complete 帧到达时不会重复累加。
-            let expectedNextFrame = CMTime(
-                value: 1,
-                timescale: CMTimeScale(targetFrameRate.rawValue)
-            )
-            let interruption = sampleBuffer.presentationTimeStamp
-                - pauseStartRawVideoTime
-                - expectedNextFrame
-            if interruption.isValid, interruption > .zero {
-                accumulatedPauseDuration = accumulatedPauseDuration + interruption
-            }
-            self.pauseStartRawVideoTime = nil
-            isAwaitingResumeVideo = false
-            publishMarkerTimeOffset()
-        }
         // 与视频共享同一归一化基准（首帧相对时间，避免巨大 host-time PTS）。
         let rawAudioTime = sampleBuffer.presentationTimeStamp.seconds
         if rawAudioTime.isFinite {
@@ -715,7 +677,6 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
                 return
             }
         }
-        lastAudioPresentationTime = audioTime
         if writer.status == .failed {
             recordTerminalFailure(
                 writer.error ?? ScreenRecorderError.recordingFailed("系统声音编码器已失效"),
@@ -728,7 +689,28 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
             audioWriterBackpressureDrops += 1
             return
         }
-        guard audioInput.append(adjustedBuffer) else {
+        // The embedded AAC encoder can compact a positive timestamp gap.
+        // Keep this boundary pending until a complete packet is accepted.
+        var inputSample = adjustedBuffer
+        if let resumeAudioFrom {
+            guard audioTime >= resumeAudioFrom else {
+                droppedAudioSampleCount += 1
+                audioNonMonotonicTimestampDrops += 1
+                return
+            }
+            do {
+                inputSample = try SampleBufferTimeRetimer.audioResumeSample(
+                    matching: adjustedBuffer, from: resumeAudioFrom, to: audioTime
+                ) ?? adjustedBuffer
+            } catch {
+                Self.logger.error("cannot preserve system audio resume gap; continuing video without system sound")
+                audioDegraded = true
+                droppedAudioSampleCount += 1
+                audioOtherDrops += 1
+                return
+            }
+        }
+        guard audioInput.append(inputSample) else {
             if writer.status == .failed || writer.error != nil {
                 // 记录失败时的音频样本元数据，供 Console.app 定位 -16341 根因。
                 let message = "audio append failed with writer error; "
@@ -753,6 +735,10 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
             }
             return
         }
+        resumeAudioFrom = nil
+        lastAudioPresentationTime = audioTime
+        let duration = normalizedAudioSample.duration
+        lastAppendedAudioEnd = audioTime + (duration.isNumeric && duration > .zero ? duration : .zero)
         appendedAudioSampleBufferCount += 1
     }
 
@@ -782,34 +768,36 @@ final class CaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
         ))
     }
 
-    func setPaused(_ paused: Bool) async {
+    @discardableResult
+    func setPaused(_ paused: Bool, at hostTime: TimeInterval) async -> RecordingResumeTiming? {
         let requestedAt = Date()
-        await withCheckedContinuation { continuation in
+        return await withCheckedContinuation { continuation in
             writerQueue.async { [self] in
-                guard !isFinishing, isPaused != paused else {
-                    continuation.resume()
+                guard !isFinishing, pauseClock.isPaused != paused else {
+                    continuation.resume(returning: nil)
                     return
                 }
                 if paused {
-                    isPaused = true
+                    pauseClock.pause(at: hostTime)
                     markerTimeOffset.withLock { $0 = nil }
-                    // A deliberate pause is not a system-audio delivery stall.
                     skipsNextAudioDiagnosticInterval = true
-                    pauseStartRawVideoTime = lastRawVideoTime
                     pauseStartWallTime = requestedAt
-                } else {
-                    isPaused = false
-                    isAwaitingResumeVideo = pauseStartRawVideoTime != nil
-                    if !isAwaitingResumeVideo { publishMarkerTimeOffset() }
-                    if let pauseStartWallTime {
-                        accumulatedPausedWallDuration += max(
-                            requestedAt.timeIntervalSince(pauseStartWallTime),
-                            0
-                        )
-                        self.pauseStartWallTime = nil
-                    }
+                    continuation.resume(returning: nil)
+                    return
                 }
-                continuation.resume()
+                guard let timing = pauseClock.resume(at: hostTime) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                accumulatedPauseDuration = CMTime(seconds: timing.accumulatedPauseDuration,
+                                                  preferredTimescale: 1_000_000_000)
+                resumeAudioFrom = lastAppendedAudioEnd
+                publishMarkerTimeOffset()
+                if let pauseStartWallTime {
+                    accumulatedPausedWallDuration += max(requestedAt.timeIntervalSince(pauseStartWallTime), 0)
+                    self.pauseStartWallTime = nil
+                }
+                continuation.resume(returning: timing)
             }
         }
     }

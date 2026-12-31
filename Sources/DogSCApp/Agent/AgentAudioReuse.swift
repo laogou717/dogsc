@@ -138,3 +138,35 @@ struct AgentSpeechPages {
         while pages.count > 48 || bytes > budget { bytes -= pages.removeFirst().data.count }
     }
 }
+
+/// Serialize only program mixdowns. After the current writer installs its
+/// result the next caller can reuse it, even if it requested a different file.
+/// Cancelling a queued request must never cancel another caller's render.
+@MainActor
+final class AgentAudioExportQueue {
+    private var busy = false
+    private var waiters: [(UUID, CheckedContinuation<Void, Error>)] = []
+
+    var waitingCount: Int { waiters.count }
+
+    func acquire() async throws {
+        try Task.checkCancellation()
+        guard busy else { busy = true; return }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                waiters.append((id, continuation))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, let index = waiters.firstIndex(where: { $0.0 == id }) else { return }
+                waiters.remove(at: index).1.resume(throwing: CancellationError())
+            }
+        }
+    }
+
+    func release() {
+        if waiters.isEmpty { busy = false }
+        else { waiters.removeFirst().1.resume() }
+    }
+}

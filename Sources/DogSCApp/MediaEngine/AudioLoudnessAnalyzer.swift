@@ -9,6 +9,9 @@ enum AudioLoudnessAnalyzer {
         let integratedLUFS: Double?
         let calibrationGain: Float
         let hasAudibleProgramAudio: Bool
+        /// Retain the original peak budget for the mix underneath narration.
+        /// Limiting an amplified effect must not turn up the entire programme.
+        var originalPeak: Float?
 
         static let unity = Self(
             integratedLUFS: nil,
@@ -20,6 +23,15 @@ enum AudioLoudnessAnalyzer {
     static let targetLUFS: Double = -16
     static let maxBoostDB: Double = 14
     static let minimumLUFS: Double = -42
+
+    /// Digital programme audio can be very quiet without the room noise
+    /// picked up by a microphone. Keep the same duration and transient gates.
+    struct Calibration: Codable, Hashable, Sendable {
+        let floorLUFS: Double
+        let limitDB: Double
+        static let voice = Self(floorLUFS: minimumLUFS, limitDB: maxBoostDB)
+        static let system = Self(floorLUFS: -48, limitDB: 24)
+    }
 
     private static let analysisSampleRate: Double = 48_000
     private static let hopFrames = 4_800 // 100 ms at 48 kHz (4 hops = 400 ms block)
@@ -40,7 +52,7 @@ enum AudioLoudnessAnalyzer {
 
     /// Pure BS.1770-4 gating and calibration policy over 100 ms stereo hop
     /// mean-square energies (after K-weighting). Exposed internal for tests.
-    static func evaluate(hopEnergies: [Double]) -> Profile {
+    static func evaluate(hopEnergies: [Double], calibration: Calibration = .voice) -> Profile {
         guard hopEnergies.count >= 4 else { return .unity }
         var blockEnergies: [Double] = []
         blockEnergies.reserveCapacity(hopEnergies.count - 3)
@@ -57,7 +69,7 @@ enum AudioLoudnessAnalyzer {
         let minimumAudibleBlocks = 8 // Ignore noise and isolated clicks.
 
         let absoluteGateEnergy = pow(10.0, (-70.0 + 0.691) / 10.0)
-        let audibleFloorEnergy = pow(10.0, (minimumLUFS + 0.691) / 10.0)
+        let audibleFloorEnergy = pow(10.0, (calibration.floorLUFS + 0.691) / 10.0)
         let absolutePassed = blockEnergies.filter { $0 > absoluteGateEnergy }
         let audibleBlockCount = blockEnergies.reduce(into: 0) { count, energy in
             if energy > audibleFloorEnergy { count += 1 }
@@ -74,13 +86,13 @@ enum AudioLoudnessAnalyzer {
 
         let gatedMean = gatedBlocks.reduce(0, +) / Double(gatedBlocks.count)
         let integratedLUFS = -0.691 + 10.0 * log10(gatedMean)
-        guard integratedLUFS.isFinite, integratedLUFS >= minimumLUFS else {
+        guard integratedLUFS.isFinite, integratedLUFS >= calibration.floorLUFS else {
             return .unity
         }
 
         // Only lift quiet recordings; never unexpectedly attenuate a source
         // that is already at or above the target level.
-        let boostDB = min(max(targetLUFS - integratedLUFS, 0), maxBoostDB)
+        let boostDB = min(max(targetLUFS - integratedLUFS, 0), calibration.limitDB)
         let gain = Float(pow(10.0, boostDB / 20.0))
         return Profile(
             integratedLUFS: integratedLUFS,
@@ -132,7 +144,11 @@ enum AudioLoudnessAnalyzer {
             }
         }
 
-        var profile: Profile { evaluate(hopEnergies: energies) }
+        var profile: Profile { profile(for: .voice) }
+
+        func profile(for calibration: Calibration) -> Profile {
+            evaluate(hopEnergies: energies, calibration: calibration)
+        }
     }
 
     /// Meter the final, possibly trimmed, mix after every fade and fader.

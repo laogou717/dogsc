@@ -90,8 +90,8 @@ extension CanvasPreview {
         }
         let aspect = max(canvas.width, 1) / max(canvas.height, 1)
         for sticker in scene.stickers {
-            let image = resolvedStickerImages[sticker.relativePath]?.size ?? CGSize(width: 1, height: 1)
-            let width = sticker.width * sticker.scale, height = width * max(image.height, 1) / max(image.width, 1)
+            let size = sticker.editingSize(canvasWidth: 1, image: resolvedStickerImages[sticker.relativePath]?.size)
+            let width = size.width, height = size.height
             let c = abs(cos(sticker.rotationRadians)), s = abs(sin(sticker.rotationRadians))
             include(.sticker(sticker.id), sticker.position,
                 CGSize(width: c * width + s * height, height: (s * width + c * height) * aspect),

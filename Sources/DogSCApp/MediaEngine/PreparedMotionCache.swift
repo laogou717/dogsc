@@ -18,6 +18,7 @@ struct PreparedMotionSource: Hashable, Sendable {
 struct PreparedMotionDocument: Sendable {
     let source: PreparedMotionSource
     let html: String
+    let params: [(name: String, value: MotionParam)]
 
     init?(_ page: TimelineMotionQueue.Page) {
         let url = URL(fileURLWithPath: page.path)
@@ -28,10 +29,12 @@ struct PreparedMotionDocument: Sendable {
               TimelineMotionMap.supportsSeeking(html), MotionPageResources.classify(html) == .embedded else { return nil }
         let images = page.edits.values.compactMap(\.image).sorted().map { EditorMediaFileVersion(url: ProjectFiles.url($0)) }
         guard images.allSatisfy({ $0.modificationDate != nil }) else { return nil }
-        self.html = html
+        let corrected = TitleSceneAssets.correctedPortraitPage(html, at: url)
+        self.html = corrected ?? html
+        params = HTMLMotion.declaredParams(in: html)
         source = PreparedMotionSource(content: .init(path: page.path, properties: page.properties, edits: page.edits,
                                                     size: page.size, modified: modified),
-                                      digest: Data(SHA256.hash(data: data)), images: images)
+                                      digest: Data(SHA256.hash(data: corrected.map { Data($0.utf8) } ?? data)), images: images)
     }
 }
 
@@ -76,12 +79,27 @@ struct PackedMotionFrame: Sendable {
 /// Preserve the complete row, including WebKit's stride and premultiplied alpha.
 private struct PackedMotionBitmap: Sendable {
     private let width, height, count: Int
+    private let bitsPerComponent: Int
+    private let colorSpace: CGColorSpace
+    private let format: CGBitmapInfo
+    private let interpolate: Bool
+    private let intent: CGColorRenderingIntent
     private let planes: Bool
     private let bytes: Data
     var cost: Int { bytes.count }
 
     init?(_ bitmap: CGImage) {
-        guard MotionReplayCache.isBGRA(bitmap), bitmap.colorSpace?.name == CGColorSpace.sRGB else { return nil }
+        // WebKit can return 16-bit components and an unnamed RGB space for
+        // fractional overlay sizes. Keep the original representation intact.
+        guard let space = bitmap.colorSpace, space.model == .rgb, !bitmap.isMask, bitmap.decode == nil,
+              bitmap.bitsPerComponent == 8 || bitmap.bitsPerComponent == 16,
+              bitmap.bitsPerPixel == bitmap.bitsPerComponent * 4,
+              bitmap.bytesPerRow >= bitmap.width * bitmap.bitsPerPixel / 8 else { return nil }
+        bitsPerComponent = bitmap.bitsPerComponent
+        colorSpace = space
+        format = bitmap.bitmapInfo
+        interpolate = bitmap.shouldInterpolate
+        intent = bitmap.renderingIntent
         let size = bitmap.bytesPerRow * bitmap.height
         guard size > 0, size <= 64 << 20, let data = bitmap.dataProvider?.data,
               CFDataGetLength(data) == size, let source = CFDataGetBytePtr(data) else { return nil }
@@ -125,7 +143,10 @@ private struct PackedMotionBitmap: Sendable {
             if planes { DogSCMotionBitPlanes(out, destination, count, true) }
             return true
         }
-        return valid ? MotionReplayCache.bitmap(pixels, width: width, height: height) : nil
+        guard valid, let provider = CGDataProvider(data: pixels as CFData) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: bitsPerComponent,
+            bitsPerPixel: bitsPerComponent * 4, bytesPerRow: count / height, space: colorSpace,
+            bitmapInfo: format, provider: provider, decode: nil, shouldInterpolate: interpolate, intent: intent)
     }
 }
 

@@ -509,10 +509,9 @@ final class NativeScreenFrameMonitor: NSObject, SCStreamOutput, @unchecked Senda
 
 struct NativeSystemAudioCaptureResult: Sendable {
     let outputURL: URL
-    /// Raw ScreenCaptureKit PTS on Core Media's host clock. The native video
-    /// frame monitor observes the same clock so the final mux can preserve the
-    /// audio lead/lag instead of guessing from wall-clock callback dates.
-    let firstRawPresentationTime: TimeInterval
+    /// First audio PTS on the video's pause-free host clock. Even if audio
+    /// first appears after a pause, the mux preserves only actual lead/lag.
+    let startOnVideoClock: TimeInterval
     let diagnostics: AudioCaptureDiagnostics
 
     var droppedSampleCount: Int { diagnostics.totalDroppedSampleBuffers }
@@ -548,7 +547,7 @@ final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked
     private var resumeUsesSharedClock = false
     private var expectedResumeRawTime: CMTime?
     private var accumulatedPauseDuration: CMTime = .zero
-    private var firstRawPresentationTime: CMTime?
+    private var startOnVideoClock: CMTime?
     private var lastRawPresentationTime: CMTime?
     private var lastRawDuration: CMTime = .zero
     private var lastAdjustedPresentationTime: CMTime?
@@ -669,11 +668,13 @@ final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked
             }
         }
 
-        let firstRawTime = firstRawPresentationTime ?? rawTime
-        firstRawPresentationTime = firstRawTime
+        // A tap can deliver its very first packet only after a resume. Place
+        // the track on the adjusted video clock and still start AAC at zero.
+        let origin = startOnVideoClock ?? (rawTime - accumulatedPauseDuration)
+        startOnVideoClock = origin
         guard let adjusted = SampleBufferTimeRetimer.retimed(
             normalizedSampleBuffer,
-            subtracting: firstRawTime + accumulatedPauseDuration
+            subtracting: origin + accumulatedPauseDuration
         ) else {
             otherDrops += 1
             return
@@ -745,6 +746,24 @@ final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked
         appendedSampleBufferCount += 1
     }
 
+    private func expectSharedResume(at boundary: CMTime) {
+        expectedResumeRawTime = boundary
+        resumeUsesSharedClock = true
+        isAwaitingResumeSample = true
+        skipsNextDiagnosticSampleInterval = true
+    }
+
+    /// Device PCM arrives on the pause-free video clock. Queue the boundary
+    /// before the next packet so AAC preserves any remaining arrival delay,
+    /// without subtracting the user pause a second time.
+    func resumeRetimedAudio(at outputTime: TimeInterval) {
+        guard outputTime.isFinite else { return }
+        writerQueue.async { [self] in
+            guard !isFinishing else { return }
+            expectSharedResume(at: CMTime(seconds: outputTime, preferredTimescale: 48_000))
+        }
+    }
+
     func setPaused(_ paused: Bool, resumeTiming: RecordingResumeTiming? = nil) async {
         await withCheckedContinuation { continuation in
             writerQueue.async { [self] in
@@ -765,13 +784,13 @@ final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked
                         accumulatedPauseDuration = SampleBufferTimeRetimer.audioPauseOffset(
                             resumeTiming.accumulatedPauseDuration, format: expectedFormatDescription
                         )
-                        expectedResumeRawTime = CMTime(
+                        expectSharedResume(at: CMTime(
                             seconds: resumeTiming.hostTime,
                             preferredTimescale: 1_000_000_000
-                        )
-                        resumeUsesSharedClock = true
+                        ))
+                    } else {
+                        isAwaitingResumeSample = expectedResumeRawTime != nil
                     }
-                    isAwaitingResumeSample = expectedResumeRawTime != nil
                 }
                 continuation.resume()
             }
@@ -794,7 +813,7 @@ final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked
                     return
                 }
                 guard hasStartedSession,
-                      let firstRawPresentationTime else {
+                      let startOnVideoClock else {
                     writer.cancelWriting()
                     continuation.resume(returning: nil)
                     return
@@ -818,7 +837,7 @@ final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked
                         if writer.status == .completed {
                             resumeOnce.resume(.success(NativeSystemAudioCaptureResult(
                                 outputURL: outputURL,
-                                firstRawPresentationTime: firstRawPresentationTime.seconds,
+                                startOnVideoClock: startOnVideoClock.seconds,
                                 diagnostics: diagnosticsLocked()
                             )))
                         } else {
@@ -1159,7 +1178,7 @@ enum RecordingAudioMuxer {
         ) else {
             throw ScreenRecorderError.recordingFailed("无法建立原生录制音视频封装轨")
         }
-        let rawOffset = audio.firstRawPresentationTime - videoStartedAtHostTime
+        let rawOffset = audio.startOnVideoClock - videoStartedAtHostTime
         guard rawOffset.isFinite else {
             throw ScreenRecorderError.recordingFailed("系统声音与视频的主时钟无效")
         }

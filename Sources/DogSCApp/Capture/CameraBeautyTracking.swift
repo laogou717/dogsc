@@ -200,6 +200,7 @@ struct CameraBeautyContinuity {
 /// One owner per live processor, preview surface or export job. All Vision
 /// state is serialized; source changes and seeks cannot borrow another face.
 final class CameraBeautyTracker: @unchecked Sendable {
+    static let maximumTrackingGap: TimeInterval = 0.3
     private let lock = NSLock()
     private let runsDetectionAsynchronously: Bool
     private let analysisQueue = DispatchQueue(
@@ -299,7 +300,7 @@ final class CameraBeautyTracker: @unchecked Sendable {
             return []
         }
         let isDiscontinuity = identity != frame.identity || extent != source.extent
-            || lastTime.map({ frame.time < $0 || frame.time - $0 > 0.3 }) == true
+            || lastTime.map({ frame.time < $0 || frame.time - $0 > Self.maximumTrackingGap }) == true
         if isDiscontinuity {
             clear()
         }

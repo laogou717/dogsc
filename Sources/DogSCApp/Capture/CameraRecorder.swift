@@ -53,7 +53,6 @@ final class CameraRecorder: NSObject,
         var ownsRecordingOutput = false
         var accumulatedPause: TimeInterval = 0
         var pauseStartedAt: TimeInterval?
-        var resumeUsesSharedClock = false
     }
     private var sampleWriter: AVAssetWriter?
     private var sampleWriterInput: AVAssetWriterInput?
@@ -61,14 +60,13 @@ final class CameraRecorder: NSObject,
     private var invalidFormatSince: TimeInterval?
     private var sampleWriterOutputURL: URL?
     private var sampleWriterFirstHostTime: TimeInterval?
-    private var sampleWriterLastRawHostTime: TimeInterval?
     private var companionClock = CameraCaptureClock()
-    private var sampleWriterResumeUsesSharedClock = false
+    private var sampleWriterResumeBoundary: TimeInterval = 0
     private var sampleWriterLastOutputTime: TimeInterval?
     private var sampleWriterFrameDuration: TimeInterval = 1.0 / 30.0
     private var sampleWriterAccumulatedPause: TimeInterval = 0
     private var sampleWriterPauseStartedAt: TimeInterval?
-    private var sampleWriterIsPaused = false
+    private var sampleWriterIsPaused: Bool { sampleWriterPauseStartedAt != nil }
     private var sampleWriterIsFinishing = false
     private var sourceFraming: CameraSourceFraming?
     private var reportedCaptureSessionFailure = false
@@ -133,8 +131,7 @@ final class CameraRecorder: NSObject,
             guard state.ownsRecordingOutput,
                   let firstHostTime = state.firstFrameHostTime else { return nil }
             var paused = state.accumulatedPause
-            if !state.resumeUsesSharedClock,
-               let pauseStart = state.pauseStartedAt,
+            if let pauseStart = state.pauseStartedAt,
                targetHostTime > pauseStart {
                 paused += targetHostTime - pauseStart
             }
@@ -146,12 +143,10 @@ final class CameraRecorder: NSObject,
         let first = sampleWriterFirstHostTime
         let accumulated = sampleWriterAccumulatedPause
         let pauseStart = sampleWriterPauseStartedAt
-        let sharedClock = sampleWriterResumeUsesSharedClock
         fastStateLock.withLock {
             $0.firstFrameHostTime = first
             $0.accumulatedPause = accumulated
             $0.pauseStartedAt = pauseStart
-            $0.resumeUsesSharedClock = sharedClock
         }
     }
 
@@ -370,25 +365,26 @@ final class CameraRecorder: NSObject,
     }
 
     func pause() {
+        let now = CMClockGetTime(CMClockGetHostTimeClock()).seconds
         sessionQueue.async { [self] in
-            guard case .recording = activity else { return }
-            sampleWriterIsPaused = true
-            sampleWriterResumeUsesSharedClock = false
-            sampleWriterPauseStartedAt = sampleWriterLastRawHostTime
+            guard case .recording = activity, !sampleWriterIsPaused else { return }
+            sampleWriterPauseStartedAt = now
             syncTimingFastStateLocked()
         }
     }
 
-    func resume(at timing: RecordingResumeTiming? = nil) {
+    func resume(at timing: RecordingResumeTiming) {
         sessionQueue.async { [self] in
-            guard case .recording = activity else { return }
-            if let timing {
-                sampleWriterAccumulatedPause = timing.accumulatedPauseDuration
-                sampleWriterPauseStartedAt = timing.hostTime
-                sampleWriterResumeUsesSharedClock = true
-                syncTimingFastStateLocked()
+            guard case .recording = activity, sampleWriterIsPaused else { return }
+            sampleWriterAccumulatedPause = timing.accumulatedPauseDuration
+            sampleWriterResumeBoundary = timing.hostTime
+            if let deviceAudioWriter, let first = sampleWriterFirstHostTime {
+                deviceAudioWriter.resumeRetimedAudio(at: timing.hostTime - first - timing.accumulatedPauseDuration)
             }
-            sampleWriterIsPaused = false
+            sampleWriterPauseStartedAt = nil
+            syncTimingFastStateLocked()
+            invalidFormatSince = nil
+            cameraDiagnostics.beginNewIntervalRun()
         }
     }
 
@@ -491,26 +487,7 @@ final class CameraRecorder: NSObject,
         guard !sampleWriterIsFinishing,
               !reportedCaptureSessionFailure,
               activity.ownsRecordingOutput else { return }
-        if sampleWriterIsPaused {
-            if sampleWriterPauseStartedAt == nil {
-                sampleWriterPauseStartedAt = rawTime
-                syncTimingFastStateLocked()
-            }
-            sampleWriterLastRawHostTime = rawTime
-            return
-        }
-        if let pauseStart = sampleWriterPauseStartedAt {
-            if sampleWriterResumeUsesSharedClock {
-                guard rawTime >= pauseStart else { return }
-                sampleWriterResumeUsesSharedClock = false
-            } else {
-                sampleWriterAccumulatedPause += max(rawTime - pauseStart, 0)
-            }
-            sampleWriterPauseStartedAt = nil
-            invalidFormatSince = nil
-            syncTimingFastStateLocked()
-            cameraDiagnostics.beginNewIntervalRun()
-        }
+        guard !sampleWriterIsPaused, rawTime >= sampleWriterResumeBoundary else { return }
         cameraDiagnostics.recordReceived(hostTime: rawTime, layout: layout)
 
         if role == .iosDevice {
@@ -595,7 +572,6 @@ final class CameraRecorder: NSObject,
                 sampleWriterFirstHostTime = rawTime
                 fastStateLock.withLock { $0.firstFrameHostTime = rawTime }
             }
-            sampleWriterLastRawHostTime = rawTime
             sampleWriterLastOutputTime = pts.seconds
             cameraDiagnostics.recordAppendedFrame()
             cameraDiagnostics.logIfDue(hostTime: rawTime)
@@ -626,11 +602,11 @@ final class CameraRecorder: NSObject,
         dispatchPrecondition(condition: .onQueue(sessionQueue))
         guard role == .iosDevice, activity.isRecording,
               !sampleWriterIsPaused, !sampleWriterIsFinishing,
-              sampleWriterPauseStartedAt == nil,
               let audioWriter = deviceAudioWriter,
               let firstVideoTime = sampleWriterFirstHostTime,
               sampleBuffer.isValid, CMSampleBufferDataIsReady(sampleBuffer),
-              let hostTime = captureSampleHostTime(sampleBuffer, session: session) else { return }
+              let hostTime = captureSampleHostTime(sampleBuffer, session: session),
+              hostTime >= sampleWriterResumeBoundary else { return }
         // Both tracks use the video's pause-free clock. Late device sound may
         // begin at any point without changing the video writer's track format.
         let outputTime = hostTime - firstVideoTime - sampleWriterAccumulatedPause
@@ -1103,15 +1079,13 @@ final class CameraRecorder: NSObject,
         sampleWriterFrameNormalizer.reset()
         sampleWriterOutputURL = nil
         sampleWriterFirstHostTime = nil
-        sampleWriterLastRawHostTime = nil
         companionClock = CameraCaptureClock()
         sampleWriterLastOutputTime = nil
         sampleWriterFrameDuration = 1.0 / 30.0
         sampleWriterAccumulatedPause = 0
-        sampleWriterResumeUsesSharedClock = false
+        sampleWriterResumeBoundary = 0
         sampleWriterPauseStartedAt = nil
         syncTimingFastStateLocked()
-        sampleWriterIsPaused = false
         sampleWriterIsFinishing = false
         reportedCaptureSessionFailure = false
     }

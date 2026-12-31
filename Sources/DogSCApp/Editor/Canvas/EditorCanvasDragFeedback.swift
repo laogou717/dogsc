@@ -45,7 +45,7 @@ struct CanvasManipulationReadout {
 extension CanvasPreview {
     var directCanvasManipulationSelection: EditorSelection? {
         if let canvasPinchSelection { return canvasPinchSelection }
-        if let zoomFocusDragOrigin { return .zoom(zoomFocusDragOrigin.id) }
+        if let activeAnchorDrag { return activeAnchorDrag.selection }
         if let screenTiltOrigin { return .screenMotion(screenTiltOrigin.id) }
         if let screenRotationOrigin { return .screenMotion(screenRotationOrigin.id) }
         if screenScaleOrigin != nil { return screenScaleScope?.selection }
@@ -66,30 +66,22 @@ extension CanvasPreview {
     }
 
     @ViewBuilder
-    func canvasManipulationFeedback(canvasSize: CGSize) -> some View {
+    func canvasManipulationFeedback(canvasSize: CGSize, screen: FrameScreenScene) -> some View {
+        let mosaic = mosaicDragOrigin != nil || mosaicResizeOrigin != nil ? CanvasMosaicProjection(screen) : nil
+        let crop = mosaic?.screen.sourceCrop.clamped() ?? .full
+        let point: (Double, Double) -> CGPoint = { x, y in
+            if let p = mosaic?.project(x, y) { return CGPoint(x: p.x, y: p.y) }
+            return CGPoint(x: x * canvasSize.width, y: y * canvasSize.height)
+        }
         ZStack {
             if let (x, y) = gapGuides {
                 CanvasGapMarks(x: x, y: y)
             }
-            if let canvasSnapGuideX {
-                canvasSnapGuide(
-                    from: CGPoint(x: canvasSnapGuideX * canvasSize.width, y: 0),
-                    to: CGPoint(
-                        x: canvasSnapGuideX * canvasSize.width,
-                        y: canvasSize.height
-                    ),
-                    canvasSize: canvasSize
-                )
+            if let x = canvasSnapGuideX {
+                canvasSnapGuide(from: point(x, crop.y), to: point(x, crop.y + crop.height), canvasSize: canvasSize)
             }
-            if let canvasSnapGuideY {
-                canvasSnapGuide(
-                    from: CGPoint(x: 0, y: canvasSnapGuideY * canvasSize.height),
-                    to: CGPoint(
-                        x: canvasSize.width,
-                        y: canvasSnapGuideY * canvasSize.height
-                    ),
-                    canvasSize: canvasSize
-                )
+            if let y = canvasSnapGuideY {
+                canvasSnapGuide(from: point(crop.x, y), to: point(crop.x + crop.width, y), canvasSize: canvasSize)
             }
             if let canvasSnapGuideX, let canvasSnapGuideY {
                 Circle()
@@ -98,10 +90,7 @@ extension CanvasPreview {
                         Circle().stroke(EditorTheme.mediaAccent, lineWidth: 1.25)
                     }
                     .frame(width: 7, height: 7)
-                    .position(
-                        x: canvasSnapGuideX * canvasSize.width,
-                        y: canvasSnapGuideY * canvasSize.height
-                    )
+                    .position(point(canvasSnapGuideX, canvasSnapGuideY))
             }
 
             if let readout = canvasManipulationReadout() {
@@ -134,8 +123,9 @@ extension CanvasPreview {
         switch selection {
         case .screen, .screenMotion:
             let scope = EditorCanvasEditScope(selection: selection)
-            guard let position = scope.position(in: preview),
-                  let scale = scope.scale(in: preview) else { return nil }
+            let scene = preview.sceneProject(forSegmentID: editorStore.interaction?.sceneSegmentID)
+            guard let position = scope.position(in: scene),
+                  let scale = scope.scale(in: scene) else { return nil }
             if let origin = screenRotationOrigin,
                let clip = preview.timeline.screenMotionClips.first(where: { $0.id == origin.id }) {
                 return CanvasManipulationReadout(
@@ -173,7 +163,7 @@ extension CanvasPreview {
 
         case let .zoom(id):
             guard let clip = preview.zoomAnimations.first(where: { $0.id == id }) else { return nil }
-            if zoomFocusDragOrigin?.id == id {
+            if activeAnchorDrag?.selection == selection {
                 return normalizedPositionReadout(
                     systemImage: "scope",
                     title: "缩放焦点",
@@ -307,7 +297,6 @@ extension CanvasPreview {
         screenScaleScope = nil
         canvasPinchSelection = nil
         canvasPinchOriginScale = nil
-        zoomFocusDragOrigin = nil
         screenTiltOrigin = nil
         screenRotationOrigin = nil
         screenResizeAxis = nil

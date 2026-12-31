@@ -119,6 +119,14 @@ extension EditorMediaSession {
         return primarySourceDisplaySize
     }
 
+    func trackingReference(for clip: ScreenMotionClip, at time: TimeInterval,
+                           in project: RecorderProject) -> NormalizedPoint? {
+        project.trackingReference(for: clip, at: time, pointer: mediaPlan?.pointer) { id in
+            let size = sourceDisplaySize(for: id) ?? primarySourceDisplaySize
+            return size.width / max(size.height, 1)
+        }
+    }
+
     func sourceDisplaySize(for sourceID: UUID) -> CGSize? {
         recordings.displaySizes[sourceID]
     }

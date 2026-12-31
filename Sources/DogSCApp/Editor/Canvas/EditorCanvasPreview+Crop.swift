@@ -248,9 +248,11 @@ private struct EditorCropHandles: View {
 
     func cropResizeGesture(handle: CropHandle, sourceSize: CGSize) -> some Gesture {
         dragCrop { origin, value in
-            resizedCrop(origin, handle: handle,
-                        dx: value.translation.width / max(sourceSize.width, 1),
-                        dy: value.translation.height / max(sourceSize.height, 1))
+            EditorCropGeometry.resized(origin, handle: handle,
+                dx: value.translation.width / max(sourceSize.width, 1),
+                dy: value.translation.height / max(sourceSize.height, 1),
+                ratio: editorStore.cropSession.aspect.normalizedRatio(source: sourcePixelSize),
+                source: sourcePixelSize, shift: NSEvent.modifierFlags.contains(.shift))
         }
     }
 
@@ -272,24 +274,5 @@ private struct EditorCropHandles: View {
                 }
                 session.finishStroke(in: editorStore)
             }
-    }
-
-    func resizedCrop(
-        _ origin: NormalizedCrop,
-        handle: CropHandle,
-        dx: Double,
-        dy: Double
-    ) -> NormalizedCrop {
-        let minimumWidth = EditorCropGeometry.minimumFraction(for: sourcePixelSize.width)
-        let minimumHeight = EditorCropGeometry.minimumFraction(for: sourcePixelSize.height)
-        // ⇧ while dragging a corner keeps the current shape; a locked ratio
-        // from the inspector always applies.
-        let lockedRatio = editorStore.cropSession.aspect.normalizedRatio(source: sourcePixelSize)
-            ?? (NSEvent.modifierFlags.contains(.shift) ? origin.width / max(origin.height, 0.0001) : nil)
-        let result = EditorCropGeometry.resized(
-            origin, handle: handle, dx: dx, dy: dy, ratio: lockedRatio,
-            minimumWidth: minimumWidth, minimumHeight: minimumHeight
-        )
-        return lockedRatio == nil ? EditorCropGeometry.aligned(result, source: sourcePixelSize) : result
     }
 }

@@ -218,6 +218,25 @@ public struct TitleCard: Codable, Hashable, Sendable {
     }
 }
 
+/// Editable annotations travel with a transparent PNG. Readers that do not
+/// recognize the design can still display and export the exact same pixels.
+public struct StickerDesign: Codable, Equatable, Hashable, Sendable {
+    public var symbol: String
+    public var ink: HexColor
+    public var text: String?
+    public var mirrored: Bool
+    public var stretch: Double
+    public var motion: StickerInk?
+
+    public init(symbol: String, ink: HexColor, text: String? = nil, mirrored: Bool = false, stretch: Double = 1) {
+        self.symbol = symbol
+        self.ink = ink
+        self.text = text
+        self.mirrored = mirrored
+        self.stretch = stretch
+    }
+}
+
 /// A package-owned still image placed above the composed recording.
 public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
     public var mainTrackStyle: MainTrackVisualStyle? = nil
@@ -227,8 +246,10 @@ public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
     public var timing: OverlayTiming
     public var relativePath: String
     public var titleCard: TitleCard?
+    public var design: StickerDesign?
     public var position: NormalizedPoint
-    /// Width relative to the output canvas. Height follows the image aspect.
+    /// Width relative to the output canvas. Images follow their aspect, while
+    /// a drawn annotation may have an independent height or two endpoints.
     public var width: Double
     public var rotationDegrees: Double
     public var opacity: Double
@@ -316,7 +337,7 @@ public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
         case id
         case timing
         case relativePath
-        case titleCard
+        case titleCard, design
         case position
         case width
         case rotationDegrees
@@ -384,6 +405,7 @@ public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
             layerIndex: try container.decode(Int.self, forKey: .layerIndex)
         )
         titleCard = try container.decodeIfPresent(TitleCard.self, forKey: .titleCard)
+        design = try container.decodeIfPresent(StickerDesign.self, forKey: .design)
         mainTrackStyle = try container.decodeIfPresent(MainTrackVisualStyle.self, forKey: .mainTrackStyle)
         sourceStart = try container.decodeIfPresent(TimeInterval.self, forKey: .sourceStart) ?? 0
         playbackRate = try container.decodeIfPresent(Double.self, forKey: .playbackRate) ?? 1
@@ -396,6 +418,7 @@ public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
         try container.encode(timing, forKey: .timing)
         try container.encode(relativePath, forKey: .relativePath)
         try container.encodeIfPresent(titleCard, forKey: .titleCard)
+        try container.encodeIfPresent(design, forKey: .design)
         if sourceStart != 0 { try container.encode(sourceStart, forKey: .sourceStart) }
         if playbackRate != 1 { try container.encode(playbackRate, forKey: .playbackRate) }
         try container.encode(position, forKey: .position)
@@ -519,6 +542,9 @@ public struct MotionElementEdit: Codable, Equatable, Sendable {
 /// its playback time is the clip-local time, stepped at the project frame
 /// rate so preview and export see identical frames.
 public struct AnimationClip: Codable, Equatable, Identifiable, Sendable {
+    /// Built-in titles use the same portable motion files as other animations.
+    /// Keep the role on the placement so a move or rename cannot lose its title lane.
+    public var titleSceneID: String?
     public var mainTrackStyle: MainTrackVisualStyle? = nil
     public var playbackRate: Double = 1
     public var soundtrack: VisualClipSound? = nil
@@ -543,7 +569,7 @@ public struct AnimationClip: Codable, Equatable, Identifiable, Sendable {
     public var cameraSlot: MotionCameraSlot?
 
     private enum CodingKeys: String, CodingKey {
-        case cameraSlot, id, timing, sourcePath, artboard, stateMachine, position, width, opacity, properties, layerIndex, timeOffset, elementEdits, mainTrackStyle, playbackRate, soundtrack
+        case cameraSlot, id, timing, sourcePath, artboard, stateMachine, position, width, opacity, properties, layerIndex, timeOffset, elementEdits, mainTrackStyle, playbackRate, soundtrack, titleSceneID
     }
 
     public init(from decoder: any Decoder) throws {
@@ -564,6 +590,7 @@ public struct AnimationClip: Codable, Equatable, Identifiable, Sendable {
         mainTrackStyle = try c.decodeIfPresent(MainTrackVisualStyle.self, forKey: .mainTrackStyle)
         playbackRate = try c.decodeIfPresent(Double.self, forKey: .playbackRate) ?? 1
         soundtrack = try c.decodeIfPresent(VisualClipSound.self, forKey: .soundtrack)
+        titleSceneID = try c.decodeIfPresent(String.self, forKey: .titleSceneID)
     }
 
     public init(

@@ -46,6 +46,20 @@ struct ScreenResizeGrip {
         return CGPoint(x: min(max(point.x, 7), max(7, size.width - 7)),
                        y: min(max(point.y, 7), max(7, size.height - 7)))
     }
+
+    /// Convert total mouse travel to a uniform scale change. The material's
+    /// alignment point stays fixed and the projection is frozen at mouse-down.
+    func scaleAxis(in rect: CompositionRect, alignment: NormalizedPoint, scale: Double) -> CGSize {
+        var dx = point.x - (rect.x + rect.width * alignment.x)
+        var dy = point.y - (rect.y + rect.height * alignment.y)
+        // A corner pinned to the alignment point has no lever arm.
+        if hypot(dx, dy) < 0.15 * hypot(rect.width, rect.height) {
+            dx = point.x - rect.midX
+            dy = point.y - rect.midY
+        }
+        let factor = scale / max(1, dx * dx + dy * dy)
+        return CGSize(width: dx * factor, height: dy * factor)
+    }
 }
 
 extension CanvasPreview {

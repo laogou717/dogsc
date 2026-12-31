@@ -117,6 +117,7 @@ extension EditorStore {
     func addMosaic(
         at time: TimeInterval,
         outputDuration: TimeInterval,
+        style: MosaicEffectStyle = .blur,
         actionName: String = "添加柔化"
     ) throws -> UUID {
         let safeStart = min(
@@ -130,13 +131,45 @@ extension EditorStore {
                     min(3, outputDuration - safeStart),
                     min(0.25, max(outputDuration, 0))
                 )
-            )
+            ),
+            style: style
         )
         var timeline = project.timeline
         timeline.mosaicClips.append(clip)
         try replaceTimeline(with: timeline, actionName: actionName)
         selection = .mosaic(clip.id)
         return clip.id
+    }
+
+    static func stickerPosition(in timeline: ProjectTimeline, at safeStart: TimeInterval) -> NormalizedPoint {
+        let activeStickers = timeline.stickerClips.filter {
+            $0.timing.contains(safeStart)
+        }
+        let candidatePositions = [
+            NormalizedPoint(x: 0.5, y: 0.5),
+            NormalizedPoint(x: 0.20, y: 0.22),
+            NormalizedPoint(x: 0.80, y: 0.22),
+            NormalizedPoint(x: 0.20, y: 0.78),
+            NormalizedPoint(x: 0.80, y: 0.78),
+            NormalizedPoint(x: 0.5, y: 0.20),
+            NormalizedPoint(x: 0.5, y: 0.80),
+            NormalizedPoint(x: 0.18, y: 0.5),
+            NormalizedPoint(x: 0.82, y: 0.5),
+        ]
+        return candidatePositions.max { lhs, rhs in
+            func clearance(_ candidate: NormalizedPoint) -> Double {
+                guard !activeStickers.isEmpty else {
+                    return candidate == candidatePositions[0] ? 1 : 0
+                }
+                return activeStickers.map {
+                    hypot(
+                        candidate.x - $0.position.x,
+                        candidate.y - $0.position.y
+                    )
+                }.min() ?? 0
+            }
+            return clearance(lhs) < clearance(rhs)
+        } ?? candidatePositions[0]
     }
 
     @discardableResult
@@ -152,34 +185,8 @@ extension EditorStore {
             max(time, 0),
             max(outputDuration - min(0.25, max(outputDuration, 0)), 0)
         )
-        let activeStickers = project.timeline.stickerClips.filter {
-            $0.timing.contains(safeStart)
-        }
-        let candidatePositions = [
-            NormalizedPoint(x: 0.5, y: 0.5),
-            NormalizedPoint(x: 0.20, y: 0.22),
-            NormalizedPoint(x: 0.80, y: 0.22),
-            NormalizedPoint(x: 0.20, y: 0.78),
-            NormalizedPoint(x: 0.80, y: 0.78),
-            NormalizedPoint(x: 0.5, y: 0.20),
-            NormalizedPoint(x: 0.5, y: 0.80),
-            NormalizedPoint(x: 0.18, y: 0.5),
-            NormalizedPoint(x: 0.82, y: 0.5),
-        ]
-        let position = candidatePositions.max { lhs, rhs in
-            func clearance(_ candidate: NormalizedPoint) -> Double {
-                guard !activeStickers.isEmpty else {
-                    return candidate == candidatePositions[0] ? 1 : 0
-                }
-                return activeStickers.map {
-                    hypot(
-                        candidate.x - $0.position.x,
-                        candidate.y - $0.position.y
-                    )
-                }.min() ?? 0
-            }
-            return clearance(lhs) < clearance(rhs)
-        } ?? candidatePositions[0]
+        let hasStickers = project.timeline.stickerClips.contains { $0.timing.contains(safeStart) }
+        let position = Self.stickerPosition(in: project.timeline, at: safeStart)
         var clip = StickerClip(
             timing: OverlayTiming(
                 startTime: safeStart,
@@ -193,7 +200,7 @@ extension EditorStore {
             ),
             relativePath: relativePath,
             position: position,
-            width: activeStickers.isEmpty ? 0.38 : 0.28,
+            width: hasStickers ? 0.28 : 0.38,
             layerIndex: 0
         )
         clip.layerIndex = project.timeline.visualLayer(for: clip.timing)

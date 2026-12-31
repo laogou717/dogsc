@@ -200,6 +200,17 @@ enum HTMLMotionEditing {
         guard HTMLMotion.isHTMLMotion(url.path), currentMotionPaths(in: before).contains(where: {
             ProjectFiles.url($0).standardizedFileURL == url
         }) else { throw failure("Target must be an HTML motion used by the current project.") }
+        // A designed page is an immutable payload shared by potentially
+        // unrelated occurrences. Replacing its HTML would desynchronize the
+        // editable design and could change every copy in the project.
+        guard !before.animationClips.contains(where: {
+            $0.isDesignedTitle && ProjectFiles.url($0.sourcePath).standardizedFileURL == url
+        }), !segments.contains(where: {
+            guard let media = $0.media, media.isDesignedTitle, let path = media.motionPath else { return false }
+            return ProjectFiles.url(path).standardizedFileURL == url
+        }) else {
+            throw failure("This is a designed title. Use title_read and title_create for a variation, or edit the selected title in DogSC.")
+        }
         let binAsset = before.mediaAssets.first { ProjectFiles.url($0.path).standardizedFileURL == url }
         let entry: AssetLibrary.Entry
         let localURL: URL

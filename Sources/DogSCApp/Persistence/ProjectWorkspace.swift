@@ -70,6 +70,17 @@ final class ProjectWorkspace: ObservableObject {
         if restoringUnsavedChanges { persistence.scheduleAutosave(document.project) }
     }
 
+    /// A move can persist a proposed title before it is safe to publish it.
+    /// Adopting that title must not schedule an identical second save.
+    func applyPersistedTitle(_ title: String) {
+        var updated = document.project
+        updated.title = title
+        let previous = origin
+        origin = .loading
+        defer { origin = previous }
+        document.replace(with: updated)
+    }
+
     @discardableResult
     func flush(_ project: RecorderProject) async throws -> ProjectSaveReceipt? {
         try await persistence.flush(project)

@@ -589,7 +589,8 @@ extension EditorTimelineView {
         .padding(.horizontal, TimelineAxis.inset)
         .onDrop(of: EditorMediaDrag.types, delegate: TimelineMediaDropDelegate(
             inspect: { item, audio in recordingDropPreview.begin(item: item,
-                project: editorStore.project, durations: sourceDurations, isAudio: audio) },
+                project: editorStore.project, durations: sourceDurations, isAudio: audio,
+                stickerLibrary: editorStore.stickerShelf.library, titleLibrary: editorStore.titleLibrary) },
             update: { point, isRecording in
                 updateMediaDrop(at: TimelineAxis.mediaPoint(point), isRecording: isRecording, width: width, duration: duration)
             }, exit: clearMediaDrop,

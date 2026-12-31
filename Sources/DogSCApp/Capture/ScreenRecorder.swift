@@ -22,9 +22,8 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
     /// Pointer recording consumes this value to share the video timeline epoch.
     var firstFrameStartedAtHostTime: TimeInterval? { nativeFirstFrameHostTime }
     var onUnexpectedStop: (@MainActor (RecordingRunID, any Error) -> Void)?
-    var onNativeStreamWillPause: (@MainActor (RecordingRunID) -> Void)?
-    var onNativeStreamDidResume: (@MainActor (RecordingRunID, RecordingResumeTiming) -> Void)?
-    var usesNativePauseSessions: Bool { usesNativeRecordingOutput }
+    var onStreamWillPause: (@MainActor (RecordingRunID) -> Void)?
+    var onStreamDidResume: (@MainActor (RecordingRunID, RecordingResumeTiming) -> Void)?
     private let surfaceVisibilityGate = AsyncOperationGate()
     private let surfaceRefresh = CaptureSurfaceRefresh()
     private let maximumH264CaptureDimensions: CaptureDimensions
@@ -758,8 +757,12 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             return
         }
         guard let captureOutput else { return }
-        await nativeSystemAudioOutput?.setPaused(true)
-        await captureOutput.setPaused(true)
+        let boundary = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+        onStreamWillPause?(runID)
+        let audio = nativeSystemAudioOutput
+        async let pauseAudio: Void = audio?.setPaused(true) ?? ()
+        await captureOutput.setPaused(true, at: boundary)
+        await pauseAudio
         guard runSafety.activeRunID == runID else { return }
         isPaused = true
     }
@@ -788,11 +791,14 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             return nil
         }
         guard let captureOutput else { return nil }
-        await captureOutput.setPaused(false)
-        await nativeSystemAudioOutput?.setPaused(false)
-        guard runSafety.activeRunID == runID else { return nil }
+        let boundary = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+        guard let timing = await captureOutput.setPaused(false, at: boundary),
+              runSafety.activeRunID == runID, isCapturing else { return nil }
+        onStreamDidResume?(runID, timing)
+        await nativeSystemAudioOutput?.setPaused(false, resumeTiming: timing)
+        guard runSafety.activeRunID == runID, isCapturing else { return nil }
         isPaused = false
-        return nil
+        return timing
     }
 
     private func failNativeRecording(_ error: any Error) {
@@ -820,7 +826,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
             throw ScreenRecorderError.runNotActive(token.runID)
         }
         (nativeFrameMonitor as? NativeScreenFrameMonitor)?.setPaused(true)
-        onNativeStreamWillPause?(token.runID)
+        onStreamWillPause?(token.runID)
         await nativeSystemAudioOutput?.setPaused(true)
         runSafety.retirePrimaryStream(for: token)
         try await ScreenCaptureOperation.wait(operation, timeoutMessage: appLocalized("系统录制停止确认超时，已继续保存完成写入的文件")) {
@@ -842,7 +848,7 @@ final class ScreenRecorder: NSObject, ObservableObject, SCStreamDelegate {
         guard runSafety.lifecycle(for: token) == .capturing, isCapturing else { return }
         await nativeSystemAudioOutput?.setPaused(false, resumeTiming: timing)
         guard runSafety.lifecycle(for: token) == .capturing, isCapturing else { return }
-        onNativeStreamDidResume?(token.runID, timing)
+        onStreamDidResume?(token.runID, timing)
     }
 
     @available(macOS 15.0, *)

@@ -130,6 +130,11 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
         configurePage()
     }
 
+    func dismissHomeForRecording() {
+        guard visit == .home, !model.showsRequiredPermissionGate else { return }
+        dismissForProject()
+    }
+
     func reportOpeningError(for url: URL, message: String) -> Bool {
         guard windowController.window?.isVisible == true, !opacity.isLeaving else { return false }
         presentation.showsSteps = false

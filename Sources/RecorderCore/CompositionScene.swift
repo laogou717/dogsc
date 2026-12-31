@@ -182,13 +182,15 @@ public enum CompositionSceneEvaluator {
         cameraMotionBase: CameraMotionSample? = nil,
         zoomMotion: MotionStyle? = nil,
         spatialMotion: MotionStyle? = nil,
-        matchedRegion: NormalizedCrop? = nil
+        matchedRegion: NormalizedCrop? = nil,
+        mediaTransform: MediaRotation.Transform? = nil
     ) -> CompositionSceneEvaluation {
         let width = max(canvasWidth, 2)
         let height = max(canvasHeight, 2)
         let scale = max(styleScale, 0.000_1)
         let crop = project.canvas.crop.clamped()
-        let croppedAspect = max(sourceAspectRatio * crop.width / crop.height, 0.01)
+        let sourceAspect = max(sourceAspectRatio * crop.width / crop.height, 0.01)
+        let croppedAspect = mediaTransform?.swapsAxes == true ? 1 / sourceAspect : sourceAspect
         let maximumPadding = min(width, height) * 0.42
         let padding = min(max(project.canvas.padding * scale, 0), maximumPadding)
         let availableWidth = max(width - padding * 2, 2)
@@ -295,6 +297,15 @@ public enum CompositionSceneEvaluator {
             inheritedAutomaticFocus: inheritedAutomaticZoomFocus,
             reanchorAutomaticEntry: reanchorAutomaticEntry, matchedRegion: matchedRegion
         )
+        func framed(_ sample: ZoomSample, covering rect: CompositionRect?) -> ZoomViewportTransform {
+            guard let mediaTransform else {
+                return .make(from: sample, crop: crop, covering: rect)
+            }
+            let oriented = sample.mappingFocus { point in
+                mediaTransform.forward(.init(x: (point.x - crop.x) / crop.width, y: (point.y - crop.y) / crop.height))
+            }
+            return .make(from: oriented, covering: rect)
+        }
         let viewport: ZoomViewportTransform
         if let junction, blending {
             // Frame the complete outgoing/incoming flat endpoint once. Add
@@ -308,7 +319,7 @@ public enum CompositionSceneEvaluator {
             if zoomMotion.lens.mode == .continuous, clip.usesRecordingLens { full.trackingScale = clip.scale }
             let resting = ScreenMotionTrack.restingSample(baseScreenMotion, viewport: anchorViewport)
             let flatCoverage = coverage(placedRect(resting))
-            let endpoint = ZoomViewportTransform.make(from: full, crop: crop, covering: flatCoverage)
+            let endpoint = framed(full, covering: flatCoverage)
             let travel = fraction * baseScreenMotion.scale / manualScale
             zoom = ZoomSample(scale: 1 + (endpoint.scale - 1) * travel, focus: focus, framingProgress: fraction)
             viewport = ZoomViewportTransform(scale: zoom.scale, translation: .init(
@@ -322,7 +333,7 @@ public enum CompositionSceneEvaluator {
                 zoom.framingProgress = progress
                 zoom.trackingScale = clip.scale
             }
-            viewport = ZoomViewportTransform.make(from: zoom, crop: crop, covering: visibleRect)
+            viewport = framed(zoom, covering: visibleRect)
         }
         // Placement centres the complete card. Keep that same centre while
         // magnifying it: asymmetric chrome (such as a browser toolbar) must

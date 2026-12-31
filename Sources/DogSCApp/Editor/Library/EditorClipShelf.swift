@@ -5,7 +5,10 @@ import SwiftUI
 /// Lists are projections of the committed edit. They don't observe the
 /// playback clock or any in-flight trim and never own duplicate clip data.
 enum EditorShelfCommand {
-    case addSticker, addMask
+    case titleScene(TitleScene, onMain: Bool)
+    case titleTemplate(UUID, String, onMain: Bool? = nil)
+    case sticker(String)
+    case stickerEffect(MosaicEffectStyle)
     case movement(ZoomPaceMode)
     case addTitle(TitleCard)
     case audition(EditorMediaExcerpt, from: Double? = nil)
@@ -14,7 +17,6 @@ enum EditorShelfCommand {
 }
 
 struct EditorClipShelf: View {
-    let page: EditorLibraryPanel.Page
     let store: EditorStore
     let command: (EditorShelfCommand) -> Void
 
@@ -38,49 +40,21 @@ struct EditorClipShelf: View {
 
     private var entries: [Entry] {
         let t = store.project.timeline
-        var clips = [Entry]()
-        switch page {
-        case .titles:
-            let names = EditorClipNames(t.mediaAssets)
-            for clip in t.stickerClips {
-                clips.append(Entry(.sticker(clip.id), clip.titleCard == nil ? .image : .text,
-                                   clip.titleCard?.text ?? names.image(clip.relativePath), clip.timing))
-            }
-            let motions = HTMLMotionEditing.DisplayNames(assets: t.mediaAssets)
-            for clip in t.animationClips {
-                clips.append(Entry(.animation(clip.id), .sparkle, motions.name(for: clip.sourcePath), clip.timing))
-            }
-            for clip in t.mosaicClips {
-                let spot = clip.style == .spotlight
-                clips.append(Entry(.mosaic(clip.id), spot ? .spotlight : .regionBlur, appLocalized(spot ? "突出" : "柔化"), clip.timing))
-            }
-            for clip in t.videoClips {
-                clips.append(Entry(.videoClip(clip.id), .film, names.video(clip, in: store.project), clip.timing))
-            }
-        case .sound:
-            let names = EditorClipNames(t.mediaAssets)
-            for clip in t.audioClips {
-                clips.append(Entry(.audioClip(clip.id), clip.isMuted ? .speakerOff : .waveform,
-                                   names.audio(clip), clip.timing))
-            }
-        default: break
-        }
-        return clips.sorted { $0.start < $1.start }
+        let names = EditorClipNames(t.mediaAssets)
+        return t.audioClips.map { clip in
+            Entry(.audioClip(clip.id), clip.isMuted ? .speakerOff : .waveform, names.audio(clip), clip.timing)
+        }.sorted { $0.start < $1.start }
     }
 
     var body: some View {
         let clips = entries
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 3) {
-                if page == .sound {
-                    EditorSoundShelf(store: store, command: command)
-                } else {
-                    tools.padding(.bottom, 8)
-                }
+                EditorSoundShelf(store: store, command: command)
                 if !clips.isEmpty {
                     Rectangle().fill(EditorTheme.hairline).frame(height: 0.7)
                     HStack {
-                        Text(appLocalized(page == .sound ? "时间线上的音频" : "时间线"))
+                        Text(appLocalized("时间线上的音频"))
                         Spacer()
                         Text("\(clips.count)").monospacedDigit()
                     }
@@ -94,28 +68,6 @@ struct EditorClipShelf: View {
         }
         .scrollIndicators(.never)
         .disabled(store.cropPresentation.isActive)
-    }
-
-    @ViewBuilder private var tools: some View {
-        tool("添加标题", .text, .addTitle(TitleCard(text: appLocalized("输入标题"))))
-        EditorTitleShelf { command(.addTitle($0)) }
-            .padding(.vertical, 5)
-        tool("添加贴图", .photoAdd, .addSticker)
-        tool("柔化或突出", .spotlight, .addMask)
-    }
-
-    private func tool(_ title: String, _ icon: AppLineIcon.Kind, _ action: EditorShelfCommand) -> some View {
-        Button { command(action) } label: {
-            HStack(spacing: 9) {
-                AppLineIcon(kind: icon, size: 16).foregroundStyle(EditorTheme.bodyText)
-                Text(appLocalized(title)).font(EditorTypography.controlLabel).lineLimit(1)
-                Spacer(minLength: 4)
-            }
-            .padding(.horizontal, 10).frame(height: 34)
-            .foregroundStyle(EditorTheme.primaryText)
-            .background(EditorTheme.cardFill, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control))
-            .contentShape(Rectangle())
-        }.buttonStyle(.editorToolbarPress)
     }
 
     private func row(_ entry: Entry) -> some View {
@@ -152,7 +104,22 @@ extension EditorView {
     func performShelfCommand(_ action: EditorShelfCommand) {
         guard !isCropping else { return }
         switch action {
-        case .addSticker: addStickerAtPlayhead()
+        case let .titleScene(scene, onMain): placeTitleScene(scene, onMain: onMain)
+        case let .titleTemplate(id, digest, onMain): placeSavedTitle(id, digest: digest, onMain: onMain)
+        case let .sticker(id): placeShelfSticker(id)
+        case let .stickerEffect(style):
+            guard mediaSession.outputDuration > 0 else {
+                hostActions.reportError(appLocalized("请先在主轨道添加画面，再添加贴图。"))
+                return
+            }
+            do {
+                let start = overlayInsertionTime
+                let id = try editorStore.addMosaic(at: start, outputDuration: mediaSession.outputDuration,
+                                                   style: style, actionName: style == .spotlight ? "添加突出" : "添加柔化")
+                EditorAssetMonitor.shared.returnToProgramme()
+                playbackController.pause(revealingPlayhead: false)
+                performShelfCommand(.inspect(.mosaic(id), at: start))
+            } catch { hostActions.reportError(appErrorDescription(error)) }
         case let .addTitle(title):
             do {
                 let clip = try editorStore.addTitle(title, at: overlayInsertionTime, duration: mediaSession.outputDuration)
@@ -160,7 +127,6 @@ extension EditorView {
                 playbackController.pause(revealingPlayhead: false)
                 performShelfCommand(.inspect(.sticker(clip.id), at: clip.titlePreviewTime))
             } catch { hostActions.reportError(appErrorDescription(error)) }
-        case .addMask: addMosaicAtPlayhead()
         case let .audition(source, point):
             playbackController.pause(revealingPlayhead: false)
             let preview = EditorAssetMonitor.shared.playback

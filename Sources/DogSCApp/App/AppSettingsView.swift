@@ -288,7 +288,7 @@ struct AppSettingsView: View {
                 }
                 .accessibilityLabel(appLocalized("默认分辨率"))
             }
-            SettingsRow("声音响度自适应", detail: "自动提升偏轻的录音并保护混音峰值，剪辑试听与导出一致") {
+            SettingsRow("声音响度自适应", detail: "自动增强偏轻的解说和单独播放的系统声，试听与导出均保护混音峰值") {
                 EditorToggle(isOn: $audioLoudnessNormalizationEnabled)
                     .accessibilityLabel(appLocalized("声音响度自适应"))
             }

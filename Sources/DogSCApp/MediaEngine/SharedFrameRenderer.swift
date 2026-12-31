@@ -226,10 +226,15 @@ enum SharedFrameRenderer {
                         guard let source = resources.timedStickers[sticker.id] ?? resources.stickers[sticker.relativePath],
                               let layer = resources.preparedStickers[sticker.id] ?? SharedFrameOverlayRenderer.stickerLayer(
                                 source: source, scene: sticker, canvasRect: canvasRect) else { continue }
-                        result = layer.composited(over: result).cropped(to: canvasRect)
+                        if sticker.inkDesign?.inkKind == .marker {
+                            result = SharedFrameOverlayRenderer.marker(layer, over: result).cropped(to: canvasRect)
+                        } else {
+                            result = layer.composited(over: result).cropped(to: canvasRect)
+                        }
                     case let .video(video):
-                        guard let source = resources.videos[video.id],
-                              source.extent.width > 0, source.extent.height > 0 else { continue }
+                        guard let raw = resources.videos[video.id],
+                              raw.extent.width > 0, raw.extent.height > 0 else { continue }
+                        let source = orientedMedia(raw, rotation: video.mediaRotation)
                         let size = CGSize(width: canvasRect.width * CGFloat(video.width),
                                           height: canvasRect.width * CGFloat(video.width) * CGFloat(video.aspect))
                         let center = CGPoint(x: canvasRect.minX + canvasRect.width * CGFloat(video.position.x),
@@ -446,18 +451,19 @@ enum SharedFrameRenderer {
         guard baseRect.width > 0, baseRect.height > 0,
               finalRect.width > 0, finalRect.height > 0 else { return base }
 
+        let orientedSize = orientedSize(cropRect.size, swapping: screen.mediaTransform?.swapsAxes == true)
         let fitScale = min(
-            baseRect.width / cropRect.width,
-            baseRect.height / cropRect.height
+            baseRect.width / orientedSize.width,
+            baseRect.height / orientedSize.height
         )
         let zoomScale = finalRect.width / baseRect.width
         let finalScale = fitScale * zoomScale
         guard finalScale.isFinite, finalScale > 0 else { return base }
         let placedCropRect = CGRect(
-            x: finalRect.midX - cropRect.width * finalScale / 2,
-            y: finalRect.midY - cropRect.height * finalScale / 2,
-            width: cropRect.width * finalScale,
-            height: cropRect.height * finalScale
+            x: finalRect.midX - orientedSize.width * finalScale / 2,
+            y: finalRect.midY - orientedSize.height * finalScale / 2,
+            width: orientedSize.width * finalScale,
+            height: orientedSize.height * finalScale
         )
 
         let visibleScreenMask: CIImage = switch screen.decoration {
@@ -503,12 +509,14 @@ enum SharedFrameRenderer {
                 rect: authoredRect,
                 radius: authoredRadius
             )
-            let placedMask = sourceMask
-                .cropped(to: cropRect)
-                .transformed(by: CGAffineTransform(
-                    translationX: -cropRect.minX,
-                    y: -cropRect.minY
-                ))
+            let localMask: CIImage
+            if let transform = screen.mediaTransform {
+                localMask = orientedMedia(sourceMask, crop: cropRect, transform: transform, clampEdges: false)
+            } else {
+                localMask = sourceMask.cropped(to: cropRect).transformed(
+                    by: CGAffineTransform(translationX: -cropRect.minX, y: -cropRect.minY))
+            }
+            let placedMask = localMask
                 .transformed(by: CGAffineTransform(
                     scaleX: finalScale,
                     y: finalScale
@@ -581,6 +589,37 @@ enum SharedFrameRenderer {
             width: rect.width,
             height: rect.height
         )
+    }
+
+    nonisolated static func orientedMedia(_ source: CIImage, rotation: MediaRotation?) -> CIImage {
+        let rect = source.extent
+        guard let rotation = rotation?.nonIdentity, rect.width > 0, rect.height > 0 else { return source }
+        return orientedMedia(source, crop: rect, transform: .init(rotation: rotation,
+            sourceAspect: rect.width / rect.height))
+    }
+
+    private nonisolated static func orientedSize(_ size: CGSize, swapping: Bool) -> CGSize {
+        swapping ? CGSize(width: size.height, height: size.width) : size
+    }
+
+    /// CI uses a bottom-left origin, so positive UI turns use the opposite
+    /// sine. Never sample the portion excluded by a source crop.
+    private nonisolated static func orientedMedia(_ source: CIImage, crop: CGRect,
+                                                  transform: MediaRotation.Transform,
+                                                  clampEdges: Bool = true) -> CIImage {
+        let size = orientedSize(crop.size, swapping: transform.swapsAxes)
+        let rotation = CGAffineTransform(a: transform.cosine, b: -transform.sine,
+            c: transform.sine, d: transform.cosine, tx: size.width / 2, ty: size.height / 2)
+            .translatedBy(x: -crop.midX, y: -crop.midY)
+        let input: CIImage
+        if clampEdges {
+            let interior = CGRect(x: ceil(crop.minX), y: ceil(crop.minY),
+                width: floor(crop.maxX) - ceil(crop.minX), height: floor(crop.maxY) - ceil(crop.minY))
+            input = source.clamped(to: interior.isEmpty ? crop : interior)
+        } else {
+            input = source.cropped(to: crop)
+        }
+        return input.transformed(by: rotation).cropped(to: CGRect(origin: .zero, size: size))
     }
 
     nonisolated static func sourceCropRect(
@@ -722,15 +761,19 @@ enum SharedFrameRenderer {
         canvasRect: CGRect,
         samplingBounds: CGRect
     ) -> CIImage? {
-        let normalizedSource = SharedFrameOverlayRenderer.applyingMosaics(
+        var normalizedSource = SharedFrameOverlayRenderer.applyingMosaics(
             scene.mosaics,
             to: normalized(source)
         )
-        let cropRect = sourceCropRect(
+        var cropRect = sourceCropRect(
             sourceExtent: normalizedSource.extent,
             crop: scene.sourceCrop
         )
         guard cropRect.width > 1, cropRect.height > 1 else { return nil }
+        if let transform = scene.mediaTransform {
+            normalizedSource = orientedMedia(normalizedSource, crop: cropRect, transform: transform)
+            cropRect = normalizedSource.extent
+        }
         let croppedSource = normalizedSource
             .cropped(to: cropRect)
             .transformed(

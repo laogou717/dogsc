@@ -94,6 +94,7 @@ final class NativeTimelineDocument: NSView {
 
     func startProjection(scene: @autoclosure () -> TimelineScaleScene,
                          motion: Motion = .zoom,
+                         lastInput: ContinuousClock.Instant = .now,
                          commit: @escaping (CGFloat, ClosedRange<CGFloat>) -> Void) {
         let continuing = projection != nil
         if !continuing {
@@ -121,13 +122,17 @@ final class NativeTimelineDocument: NSView {
         // At a reversal a wheel or pinch can stop producing deltas for
         // several frames. Keep one scene across that gap, but let a single
         // zoom step settle promptly. A press or pan still commits immediately.
-        settle(after: .milliseconds(continuing ? 190 : 115))
+        settle(after: .milliseconds(continuing ? 190 : 115), since: lastInput)
     }
 
-    private func settle(after quietPeriod: Duration) {
+    private func settle(after quietPeriod: Duration, since input: ContinuousClock.Instant = .now) {
+        // Both waiting for the display tick and laying out its final frame
+        // count towards the time since the user's last input.
+        let deadline = input.advanced(by: quietPeriod)
         settleTask?.cancel()
         settleTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: quietPeriod) } catch { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled else { return }
             self?.endProjection()
         }
     }

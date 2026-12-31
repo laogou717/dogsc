@@ -18,10 +18,16 @@ final class PreparedTimelineAudio {
         bundle.interactionSource?.peak(for: mix, in: range) ?? 0
     }
     private let mixBundle: TimelineCompositionBundle
-    private let peaks: [CMPersistentTrackID: Float]
+    private struct Recording {
+        let system: PreparedAudioSource?
+        let microphone: PreparedAudioSource?
+    }
+    private let recordings: [UUID: Recording]
+    private let microphoneSegments: Set<UUID>
+    private let externalSources: [UUID: PreparedAudioSource]
 
     private init(bundle: TimelineCompositionBundle, composition: AVMutableComposition,
-                 normalized: Bool, sources: [AudioSourceKey: Source], peaks: [CMPersistentTrackID: Float],
+                 normalized: Bool, sources: [AudioSourceKey: Source], externalSources: [UUID: PreparedAudioSource],
                  lanes: [[CMPersistentTrackID]]) {
         let layout = PreviewAudioLayout.compact(composition, bundle: bundle, lanes: lanes)
         self.bundle = bundle
@@ -29,7 +35,20 @@ final class PreparedTimelineAudio {
         self.composition = layout?.composition ?? composition
         self.normalized = normalized
         self.sources = sources
-        self.peaks = peaks
+        self.externalSources = externalSources
+        microphoneSegments = Set(bundle.plan.microphone?.slices.map(\.segmentID) ?? [])
+        // Resolve files once. A live fader change should only touch levels.
+        func source(_ track: LoadedTimelineTrack?, system: Bool) -> PreparedAudioSource? {
+            guard let track else { return nil }
+            let path = track.asset.url.standardizedFileURL.path
+            return sources.first {
+                $0.key.file.standardizedPath == path && $0.key.trackID == track.track.trackID
+                    && $0.key.boostsLoudness && ($0.key.calibration == .system) == system
+            }?.value.owner
+        }
+        recordings = normalized ? bundle.recordingSources.mapValues {
+            Recording(system: source($0.systemAudio, system: true), microphone: source($0.microphone, system: false))
+        } : [:]
     }
 
     static func prepare(_ bundle: TimelineCompositionBundle, normalized: Bool,
@@ -56,7 +75,7 @@ final class PreparedTimelineAudio {
             }
         }
         return PreparedTimelineAudio(bundle: bundle, composition: bundle.primaryComposition,
-            normalized: false, sources: [:], peaks: [:], lanes: [])
+            normalized: false, sources: [:], externalSources: [:], lanes: [])
     }
 
     private static func prepareSources(_ bundle: TimelineCompositionBundle, normalized: Bool,
@@ -70,31 +89,28 @@ final class PreparedTimelineAudio {
         }
         let composition = bundle.primaryComposition.mutableCopy() as! AVMutableComposition
         var sources: [AudioSourceKey: Source] = [:]
-        var peaks: [CMPersistentTrackID: Float] = [:]
+        var externalSources: [UUID: PreparedAudioSource] = [:]
         var versions: [URL: EditorMediaFileVersion] = [:]
         let audioRoles = Dictionary(uniqueKeysWithValues: bundle.recordingAudio.map { ($0.track.trackID, $0.role) })
-        let voiceSourceIDs = Set(bundle.plan.sources.compactMap { id, source in
-            source.manifest?.microphone != nil || source.microphoneRange != nil ? id : nil
-        })
-        let detachedVoiceTracks = Set(bundle.externalAudio.filter { $0.clip.kind == .voiceover || $0.clip.videoOrigin?.normalizesAsVoice == true }.map { $0.track.trackID })
+        let externalByTrack = Dictionary(uniqueKeysWithValues: bundle.externalAudio.map { ($0.track.trackID, $0.clip) })
         var trackKeys: [[AudioSourceKey?]] = []
         var missing: [AudioSourceKey] = []
         var seen = Set<AudioSourceKey>()
         for original in tracks {
             try Task.checkCancellation()
+            let role = audioRoles[original.trackID]
+            let clip = externalByTrack[original.trackID]
+            let origin = clip?.videoOrigin
+            let system = role == .system || (origin?.isRecordingSound == true && origin?.microphone == false)
+            let voice = role == .microphone || clip?.kind == .voiceover || origin?.normalizesAsVoice == true
             var keys: [AudioSourceKey?] = []
             for segment in original.segments {
                 if segment.isEmpty { keys.append(nil); continue }
                 guard let url = segment.sourceURL else { throw VideoExporterError.exportFailed("声音素材地址无效") }
                 let version = versions[url] ?? EditorMediaFileVersion(url: url)
                 versions[url] = version
-                let recordingID = audioRoles[original.trackID] == .system ? bundle.recordingSources.first {
-                    $0.value.systemAudio?.asset.url.standardizedFileURL.path == version.standardizedPath
-                        && $0.value.systemAudio?.track.trackID == segment.sourceTrackID
-                }?.key : nil
-                let boosts = audioRoles[original.trackID] == .microphone || detachedVoiceTracks.contains(original.trackID)
-                    || (audioRoles[original.trackID] == .system && recordingID.map { !voiceSourceIDs.contains($0) } == true)
-                let key = AudioSourceKey(file: version, trackID: segment.sourceTrackID, boostsLoudness: normalized && boosts)
+                let key = AudioSourceKey(file: version, trackID: segment.sourceTrackID,
+                    boostsLoudness: normalized && (system || voice), calibration: normalized && system ? .system : nil)
                 keys.append(key)
                 if seen.insert(key).inserted {
                     if let existing = cachedSources[key] { sources[key] = existing }
@@ -131,7 +147,7 @@ final class PreparedTimelineAudio {
                     track.insertEmptyTimeRange(segment.timeMapping.target)
                     continue
                 }
-                peaks[original.trackID] = max(peaks[original.trackID] ?? 0, source.owner.peak)
+                if let clip = externalByTrack[original.trackID] { externalSources[clip.id] = source.owner }
                 try track.insertTimeRange(segment.timeMapping.source, of: source.loaded.track,
                     at: segment.timeMapping.target.start)
                 if segment.timeMapping.source.duration != segment.timeMapping.target.duration {
@@ -141,7 +157,7 @@ final class PreparedTimelineAudio {
             }
         }
         return PreparedTimelineAudio(bundle: bundle, composition: composition, normalized: normalized,
-            sources: sources, peaks: peaks, lanes: lanes)
+            sources: sources, externalSources: externalSources, lanes: lanes)
     }
 
     func tracks(includeExternalAudio: Bool = true) -> [AVCompositionTrack] {
@@ -149,40 +165,60 @@ final class PreparedTimelineAudio {
             .compactMap { composition.track(withTrackID: $0.trackID) }
     }
 
-    private func source(_ original: LoadedTimelineTrack?, boosts: Bool) -> PreparedAudioSource? {
-        guard let original else { return nil }
-        return sources.first { $0.key.file.standardizedPath == original.asset.url.standardizedFileURL.path
-            && $0.key.trackID == original.track.trackID && $0.key.boostsLoudness == boosts }?.value.owner
+    /// Each recording has just one calibrated system PCM. Undo its lift when
+    /// the microphone is contributing so background sound stays under speech.
+    /// Muting either fader never invalidates a source or changes the edit.
+    private func detachedMicrophones(_ external: [TimelineExternalAudioTrack]) -> [UUID: [OverlayTiming]] {
+        var voices: [UUID: [OverlayTiming]] = [:]
+        for item in external {
+            let clip = item.clip
+            guard let origin = clip.videoOrigin, origin.isRecordingSound, origin.microphone,
+                  !clip.isMuted, clip.volume > 0, externalSources[clip.id]?.hasSignal == true else { continue }
+            voices[origin.group, default: []].append(clip.timing)
+        }
+        return voices
     }
 
     func mix(audio: AudioStyle, overrides: [UUID: PrimarySegmentAudioOverrides],
              externalClips: [AudioClip]? = nil, speech: [OverlayTiming]? = nil,
              includeExternalAudio: Bool = true) -> AVAudioMix? {
-        // A recording with a dedicated microphone keeps system/background
-        // audio at its recorded level. The policy follows source metadata,
-        // including when an export omits a fully muted microphone track.
-        let voiceSourceIDs = Set(bundle.plan.sources.compactMap { id, source in
-            source.manifest?.microphone != nil || source.microphoneRange != nil ? id : nil
-        })
+        var ranges = bundle.primarySegmentAudioMixRanges(audio: audio, overrides: overrides)
+        var external = mixBundle.externalAudioWithSegmentVolumes(overrides, externalClips: externalClips, speech: speech)
         var masterGain: Float = 1
         if normalized {
             var events: [(time: Double, gain: Float)] = []
-            for (segment, range) in zip(bundle.plan.timelineMap.segments,
-                bundle.primarySegmentAudioMixRanges(audio: audio, overrides: overrides)) {
-                guard segment.media == nil else { continue }
-                let tracks = bundle.recordingSources[segment.sourceID]
-                let peak = (source(tracks?.systemAudio, boosts: !voiceSourceIDs.contains(segment.sourceID))?.peak ?? 0) * range.systemTrackVolume
-                    + (source(tracks?.microphone, boosts: true)?.peak ?? 0) * range.microphoneTrackVolume
+            for (index, segment) in bundle.plan.timelineMap.segments.enumerated() {
+                guard segment.media == nil, let source = recordings[segment.sourceID] else { continue }
+                let microphone = microphoneSegments.contains(segment.id) ? source.microphone : nil
+                var systemPeak: Float = 0
+                if let system = source.system {
+                    let underVoice = ranges[index].microphoneTrackVolume > 0 && microphone?.hasSignal == true
+                    systemPeak = system.balance(volume: &ranges[index].systemTrackVolume, underVoice: underVoice)
+                }
+                let range = ranges[index]
+                let peak = systemPeak + (microphone?.peak ?? 0) * range.microphoneTrackVolume
                 events.append((range.range.start.seconds, peak))
                 events.append((range.range.end.seconds, -peak))
             }
-            if includeExternalAudio {
-                for external in bundle.externalAudioWithSegmentVolumes(overrides, externalClips: externalClips, speech: speech) {
-                    let peak = (peaks[external.track.trackID] ?? 0)
-                        * (external.clip.isMuted ? 0 : Float(min(max(external.clip.volume, 0), 1)))
-                    events.append((external.clip.timing.startTime, peak))
-                    events.append((external.clip.timing.endTime, -peak))
+            let voices = detachedMicrophones(external)
+            for index in external.indices {
+                let item = external[index]
+                var clip = item.clip
+                guard !clip.isMuted, clip.volume > 0, let source = externalSources[clip.id],
+                      includeExternalAudio || clip.kind == .voiceover || clip.videoOrigin?.isRecordingSound == true else { continue }
+                var volume = Float(min(clip.volume, 1))
+                var peak = source.peak * volume
+                if let origin = clip.videoOrigin, origin.isRecordingSound, !origin.microphone,
+                   voices[origin.group]?.contains(where: {
+                       $0.startTime < clip.timing.endTime && $0.endTime > clip.timing.startTime
+                   }) == true {
+                    peak = source.balance(volume: &volume, underVoice: true)
+                    clip.volume = Double(volume)
+                    external[index] = TimelineExternalAudioTrack(track: item.track, clip: clip,
+                        sourceEnd: item.sourceEnd, speech: item.speech)
                 }
+                events.append((clip.timing.startTime, peak))
+                events.append((clip.timing.endTime, -peak))
             }
             var sum: Float = 0
             var maximum: Float = 0
@@ -197,9 +233,23 @@ final class PreparedTimelineAudio {
             }
             if maximum > AudioSourceProcessor.ceiling { masterGain = AudioSourceProcessor.ceiling / maximum }
         }
-        return mixBundle.resolvedAudioMix(audio: audio, overrides: overrides, externalClips: externalClips,
-            speech: speech, includeExternalAudio: includeExternalAudio, timePitchAlgorithm: .spectral,
+        return mixBundle.resolvedAudioMix(audio: audio, ranges: ranges, external: external,
+            includeExternalAudio: includeExternalAudio, timePitchAlgorithm: .spectral,
             masterGain: masterGain)
+    }
+}
+
+private extension PreparedAudioSource {
+    // A short spoken take can be below the meter's minimum block count.
+    var hasSignal: Bool { profile.hasAudibleProgramAudio || peak > 0.01 }
+
+    /// Native playback only supports gains up to unity. A calibrated recording
+    /// can serve solo and background cuts from the same source file.
+    func balance(volume: inout Float, underVoice: Bool) -> Float {
+        guard underVoice, profile.calibrationGain > 1 else { return peak * volume }
+        let original = (profile.originalPeak ?? 0) * volume
+        volume /= profile.calibrationGain
+        return max(original, peak * volume)
     }
 }
 

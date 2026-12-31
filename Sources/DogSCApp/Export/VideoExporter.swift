@@ -108,7 +108,14 @@ final class VideoExporter: ObservableObject {
         CursorAssetLibrary.renderSourcesByAssetID.filter { $0.key != .automatic }
     }
 
-    func export(request: EditorExportRequest) {
+    enum Outcome {
+        case delivered(URL)
+        case failed(String)
+        case cancelled
+    }
+
+    func export(request: EditorExportRequest, replacing: Bool = true,
+                completion: (@MainActor (Outcome) -> Void)? = nil) {
         guard !isExporting else { return }
         isExporting = true
         exportProgress = 0
@@ -126,6 +133,8 @@ final class VideoExporter: ObservableObject {
                 self.refreshStatus()
             }
         }
+        let fullVideo = request.outputKind == .video && request.outputRange == nil
+        let handoff = fullVideo ? preparation.takeOpenSectionForExport() : nil
         let cache = preparation.beginExport(package: ProjectFiles.package)
         let cursorSources = Self.cursorSources()
         let progressRelay = ExportProgressRelay { [weak self] progress in
@@ -139,7 +148,6 @@ final class VideoExporter: ObservableObject {
             let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated,
                 reason: "正在导出录屏作品")
             var preparedCoverage: PreparedVideoCoverage?
-            let fullVideo = request.outputKind == .video && request.outputRange == nil
             defer {
                 preparation.endExport(delivered: lastExportURL != nil && fullVideo,
                                       preparedCoverage: preparedCoverage)
@@ -150,10 +158,13 @@ final class VideoExporter: ObservableObject {
             // it only on success, so a pre-existing file at the target URL is
             // never truncated or destroyed by a failed or cancelled export.
             do {
+                await handoff?.finish()
+                try Task.checkCancellation()
                 try await Self.performExport(
                     request: request,
                     cursorSources: cursorSources,
                     cache: cache,
+                    replacing: replacing,
                     progressHandler: { progress in
                         progressRelay.submit(progress)
                     },
@@ -197,9 +208,14 @@ final class VideoExporter: ObservableObject {
             refreshStatus()
             statusTask?.cancel()
             statusTask = nil
+            let outcome: Outcome
+            if let lastExportURL { outcome = .delivered(lastExportURL) }
+            else if let failure { outcome = .failed(failure.message) }
+            else { outcome = .cancelled }
             jobID = nil
             isExporting = false
             exportTask = nil
+            completion?(outcome)
         }
     }
 
@@ -366,6 +382,7 @@ final class VideoExporter: ObservableObject {
         request: EditorExportRequest,
         cursorSources: [CursorAssetID: CursorRenderSource],
         cache: PreparedVideoCache? = nil,
+        replacing: Bool = true,
         progressHandler: (@Sendable (Double) -> Void)?,
         reuseHandler: ExportRenderInputs.Reuse? = nil,
         stageHandler: @escaping @Sendable (ExportStage) -> Void
@@ -407,7 +424,7 @@ final class VideoExporter: ObservableObject {
         do {
             try ExportFileTransaction.promote(
                 temporaryURL: temporaryOutputURL,
-                to: finalOutputURL
+                to: finalOutputURL, replacing: replacing
             )
         } catch {
             throw VideoExporterError.exportFailed(String(format: appLocalized("写入最终文件失败：%@"), error.localizedDescription))

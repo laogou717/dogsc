@@ -173,7 +173,8 @@ struct RecorderEditorShortcut: NSViewRepresentable {
         }
 
         private func place() {
-            guard let label, let owner = window, owner.isVisible, !owner.ignoresMouseEvents, let screen = owner.screen,
+            guard let label, let owner = window, owner.isVisible, owner.isOnActiveSpace,
+                  !owner.ignoresMouseEvents, let screen = owner.screen,
                   let model, model.phase == .setup, !model.captureSetup.isPresentingSelection else {
                 dismiss()
                 return

@@ -395,7 +395,7 @@ struct KeyboardHintClipActions: View {
                 .frame(width: 26, height: 26).contentShape(Rectangle())
         }
         .buttonStyle(.editorToolbarPress)
-        .foregroundStyle(glyph == .trash ? Color.red : EditorTheme.bodyText)
+        .foregroundStyle(glyph == .trash ? EditorTheme.focus : EditorTheme.bodyText)
         .accessibilityLabel(appLocalized(title)).help(appLocalized(title))
     }
 }

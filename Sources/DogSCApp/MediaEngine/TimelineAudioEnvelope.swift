@@ -15,38 +15,28 @@ enum TimelineAudioEnvelope {
         spans: [Span]
     ) -> AVMutableAudioMixInputParameters {
         let input = AVMutableAudioMixInputParameters(track: track)
-        let fallback = min(max(defaultGain.isFinite ? defaultGain : 0, 0), 1)
-        // Keep the composition's rational time. Rebuilding this as nanoseconds
-        // can make AVAudioMix miss the gain restoration at a fractional cut,
-        // leaving all following speech muted until a seek.
-        let valid = spans.filter { $0.range.start.isNumeric && $0.range.end.isNumeric && $0.range.duration > .zero }
-            .sorted { $0.range.start < $1.range.start }
-        var ordered: [Span] = []
-        for span in valid {
-            if let last = ordered.last, last.gain == span.gain, last.range.end == span.range.start {
-                ordered[ordered.count - 1] = Span(range: CMTimeRange(start: last.range.start, end: span.range.end), gain: span.gain)
-            } else { ordered.append(span) }
-        }
-        guard !ordered.isEmpty else {
-            input.setVolume(fallback, at: .zero)
-            return input
-        }
-        var previousEnd = CMTime.zero
-        for span in ordered {
-            let gain = min(max(span.gain.isFinite ? span.gain : 0, 0), 1)
-            let start = span.range.start
-            let end = span.range.end
-            if start > previousEnd {
-                input.setVolumeRamp(fromStartVolume: fallback, toEndVolume: fallback,
-                    timeRange: CMTimeRange(start: previousEnd, end: start))
+        func level(_ gain: Float) -> Float { min(max(gain.isFinite ? gain : 0, 0), 1) }
+        // A change exactly at the cut can bleed into the samples on either
+        // side. The composition reserves an empty interval on this lane for
+        // each change. Use the entire gap, with no ramp on the audio itself.
+        var previous: Span?
+        for span in spans where span.range.start.isNumeric && span.range.end.isNumeric && span.range.duration > .zero {
+            let gain = level(span.gain)
+            if let last = previous {
+                if last.gain != gain {
+                    if last.range.end < span.range.start {
+                        input.setVolumeRamp(fromStartVolume: last.gain, toEndVolume: gain,
+                            timeRange: CMTimeRange(start: last.range.end, end: span.range.start))
+                    } else {
+                        input.setVolume(gain, at: span.range.start)
+                    }
+                }
+            } else {
+                input.setVolume(gain, at: .zero)
             }
-            // Explicit constant ranges prevent AVFoundation from treating
-            // adjacent setVolume events as a ramp through the previous cut.
-            input.setVolumeRamp(fromStartVolume: gain, toEndVolume: gain,
-                timeRange: span.range)
-            previousEnd = end
+            previous = Span(range: span.range, gain: gain)
         }
+        if previous == nil { input.setVolume(level(defaultGain), at: .zero) }
         return input
     }
-
 }

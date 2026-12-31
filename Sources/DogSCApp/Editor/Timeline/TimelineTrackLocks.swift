@@ -59,10 +59,11 @@ enum TimelineTrackLock: Hashable, Sendable {
         case .effects: return a.mosaicClips != b.mosaicClips
         case .titles(let layer):
             return changed(a.stickerClips, b.stickerClips) { $0.layerIndex == layer && $0.titleCard != nil }
+                || changed(a.animationClips, b.animationClips) { $0.layerIndex == layer && $0.titleSceneID != nil }
         case .layer(let layer):
             return changed(a.stickerClips, b.stickerClips) { $0.layerIndex == layer && $0.titleCard == nil }
                 || changed(a.videoClips, b.videoClips) { $0.layerIndex == layer }
-                || changed(a.animationClips, b.animationClips) { $0.layerIndex == layer }
+                || changed(a.animationClips, b.animationClips) { $0.layerIndex == layer && $0.titleSceneID == nil }
         case .audio(let lane):
             return changed(a.audioClips, b.audioClips) { $0.lane == lane }
         }

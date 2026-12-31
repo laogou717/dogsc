@@ -38,6 +38,7 @@ public struct ResolvedRecordingSegment: Equatable, Identifiable, Sendable {
     public let sceneStyle: SegmentSceneStyle?
     /// nil follows the recording source's crop; a value is this occurrence's own.
     public let crop: NormalizedCrop?
+    public let mediaRotation: MediaRotation?
 
     public init(
         id: UUID,
@@ -48,7 +49,8 @@ public struct ResolvedRecordingSegment: Equatable, Identifiable, Sendable {
         media: InsertedMedia? = nil,
         sourceID: UUID = RecordingSource.primaryID,
         sceneStyle: SegmentSceneStyle? = nil,
-        crop: NormalizedCrop? = nil
+        crop: NormalizedCrop? = nil,
+        mediaRotation: MediaRotation? = nil
     ) {
         self.id = id
         self.sourceID = sourceID
@@ -58,6 +60,7 @@ public struct ResolvedRecordingSegment: Equatable, Identifiable, Sendable {
         self.outputStart = outputStart
         self.media = media
         self.sceneStyle = sceneStyle
+        self.mediaRotation = mediaRotation?.nonIdentity
         self.crop = crop
     }
 
@@ -197,7 +200,8 @@ public struct TimelineMap: Equatable, Sendable {
                     media: segment.media,
                     sourceID: segment.resolvedSourceID,
                     sceneStyle: segment.sceneStyle,
-                    crop: segment.crop
+                    crop: segment.crop,
+                    mediaRotation: segment.mediaRotation
                 )
             )
             outputStart += resolvedDuration / segment.playbackRate

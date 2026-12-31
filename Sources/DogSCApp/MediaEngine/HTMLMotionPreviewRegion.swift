@@ -204,6 +204,14 @@ struct HTMLMotionCapture: Sendable {
     var layout: HTMLMotionLayout?
     var reference: HTMLMotionReference?
 
+    /// Independent seeks can all patch the same full, unscaled bitmap.
+    /// A patch never becomes the reference for another patch.
+    func immutableReference(for size: CGSize) -> HTMLMotionReference? {
+        guard let layout, originY == nil, let bitmap,
+              CGFloat(bitmap.width) == size.width, CGFloat(bitmap.height) == size.height else { return nil }
+        return HTMLMotionReference(layout: layout, image: CIImage(cgImage: bitmap), opaque: false)
+    }
+
     func image(raster: CIImage?, size: CGSize) -> CIImage? {
         let bounds = CGRect(origin: .zero, size: size)
         guard let raster else { return reference?.image ?? CIImage(color: .clear).cropped(to: bounds) }

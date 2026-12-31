@@ -139,7 +139,7 @@ extension EditorTimelineView {
                       segmentsCount: Int, sourceOrdinal: Int?) -> (String, Color?) {
         let project = editorStore.project
         let color = segment.media == nil ? RecordingSourcePresentation.color(segment.sourceID, in: project) : nil
-        let title = segment.media?.name ?? (color == nil
+        let title = segment.media?.timelineLabel ?? (color == nil
             ? (segmentsCount == 1 ? appLocalized("屏幕录制") : String(format: appLocalized("第 %lld 段"), Int64(index + 1)))
             : String(format: appLocalized("%@ · 第 %ld 段"),
                      RecordingSourcePresentation.name(segment.sourceID, in: project),

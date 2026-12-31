@@ -41,7 +41,7 @@ struct EditorCropInspector: View {
 
             EditorInspectorSection("比例", icon: .aspect) {
                 EditorSegmentedControl(
-                    options: EditorCropAspect.allCases,
+                    options: session.aspectChoices,
                     title: { $0.title },
                     optionHelp: { $0.help },
                     selection: Binding(

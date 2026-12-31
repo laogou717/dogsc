@@ -233,6 +233,7 @@ public enum AgentToolCatalog {
                 "showsSecondary": .boolean,
             ]
         ),
+        titleList, titleRead, titleCreate, titlePlace,
         AgentToolSpec(
             name: "template_read",
             method: "template.read",
@@ -312,7 +313,7 @@ public enum AgentToolCatalog {
         AgentToolSpec(
             name: "timeline_update",
             method: "timeline.update",
-            description: "Apply partial patches to existing native objects in one undoable edit. changes [{id,patch}] uses the value shape from timeline_inspect; omitted fields stay unchanged. Supports zoom, 3D, camera motion, highlight, sticker, animation, video, audio, subtitle, and main clip source/media/appearance/audio. On a video, patch maskShape (矩形/圆角矩形/圆形), maskCornerRadius (0–0.5 of short edge), cameraMode (pictureInPicture/videoInFront), or layerIndex among visual overlays. Main patch.source {start?,end?,speed?} trims or extends media-source edges and ripples dependent tracks, like manual edge dragging. Optional revision detects intervening edits. Returns actual updated values.",
+            description: "Apply partial patches to existing native objects in one undoable edit. changes [{id,patch}] uses the value shape from timeline_inspect; omitted fields stay unchanged. Supports zoom, 3D, camera motion, highlight, sticker, animation, video, audio, subtitle, and main clip source/media/appearance/audio. For a drawn sticker, patch design.ink (#RRGGBB), design.text or design.mirrored where supported. Animated marks take design.motion fields from sticker_list: duration and delay in local seconds (0-5; duration 0 shows instantly), height in canvas-width units, stroke/radius/head in 1920-wide points, bend (-1 to 1), pointer approachX/Y in canvas widths. Set clip width and rotationDegrees separately. Legacy drawings may support design.stretch. Its symbol and generated image path are read-only. On a video, patch maskShape (矩形/圆角矩形/圆形), maskCornerRadius (0–0.5 of short edge), cameraMode (pictureInPicture/videoInFront), or layerIndex among visual overlays. Main patch.source {start?,end?,speed?} trims or extends media-source edges and ripples dependent tracks, like manual edge dragging. Optional revision detects intervening edits. Returns actual updated values.",
             properties: [
                 "revision": .string,
                 "changes": .array(.object(
@@ -323,11 +324,20 @@ public enum AgentToolCatalog {
             required: ["changes"]
         ),
         AgentToolSpec(
+            name: "sticker_list",
+            method: "sticker.list",
+            description: "List DogSC stickers for timeline_add_sticker by optional category, name, style or keyword in English or Chinese. For animated marks returns each style's supported motion fields and defaults for timeline_update. Excludes personal files.",
+            properties: ["query": .string]
+        ),
+        AgentToolSpec(
             name: "timeline_add_sticker",
             method: "timeline.addSticker",
-            description: "Place an image as a native editable sticker over the program. start/end are output seconds; x/y are canvas centre coordinates (0-1); width is canvas width fraction.",
+            description: "Place an editable sticker. Supply a local image path, or a stickerID only if returned by sticker_list. Never supply both. For drawn annotations optionally set color (#RRGGBB), and text for numbered steps (1-3 space-separated numbers of 1-3 digits each) or bubbles (up to 24 characters). start/end are output seconds, x/y are canvas centre coordinates (0-1) or the click point for a pointer, width is a fraction of canvas width.",
             properties: [
                 "path": .string,
+                "stickerID": .string,
+                "color": .string,
+                "text": .string,
                 "start": .number,
                 "end": .number,
                 "x": .number,
@@ -335,7 +345,7 @@ public enum AgentToolCatalog {
                 "width": .number,
                 "opacity": .number,
             ],
-            required: ["path", "start", "end"]
+            required: ["start", "end"]
         ),
         AgentToolSpec(
             name: "timeline_cut",
@@ -505,6 +515,15 @@ public enum AgentToolCatalog {
             description: "Refine measured silence inside existing subtitle edges without shifting neighboring cues. Regenerate from a fresh transcript for incorrect word alignment. Optional revision from timeline_get protects against intervening edits." + speechInputHelp,
             properties: ["speechInput": speechInput, "revision": .string]
         ),
+        AgentToolSpec(name: "video_export", method: "video.export",
+            description: "Start a video export only when requested by the user. Requires revision from a fresh timeline_get. Uses DogSC's current settings, prepared video and configured export folder. No overwrites. Optional name is a filename without extension. Omit segmentIds for the whole program or pass contiguous main-track IDs. Returns exportId, not proof of delivery. Poll video_export_status before reporting success.",
+            properties: ["revision": .string, "name": .string, "segmentIds": .array(.string)], required: ["revision"]),
+        AgentToolSpec(name: "video_export_status", method: "video.exportStatus",
+            description: "Read the current conversation's video export. Omit exportId to resume the last job for this project after interruption. waitSeconds (0 to 15) waits for a terminal state. Only completed includes a verified output path.",
+            properties: ["exportId": .string, "waitSeconds": .numberRange(minimum: 0, maximum: 15)]),
+        AgentToolSpec(name: "video_export_cancel", method: "video.exportCancel",
+            description: "Cancel a video export started by this assistant on explicit user request. Requires its exportId. Never controls a manual export. Check video_export_status to confirm the result.",
+            properties: ["exportId": .string], required: ["exportId"]),
         AgentToolSpec(
             name: "audio_export",
             method: "audio.export",
@@ -519,8 +538,21 @@ public enum AgentToolCatalog {
         AgentToolSpec(name: "app_status", method: "app.status",
             description: "Check whether this DogSC installation is running and which project is active. Never starts the app or switches documents. An empty project awaits media_import."),
         AgentToolSpec(name: "app_launch", method: "app.launch",
-            description: "Launch or activate this copy of DogSC on user request. Optionally bring up the project library. Does not start recording or switch projects.",
-            properties: ["showLibrary": .boolean]),
+            description: "Launch or activate this copy of DogSC on user request. Optionally show either the project library or the recording bar. Does not start recording or switch projects.",
+            properties: ["showLibrary": .boolean, "showRecorder": .boolean]),
+        AgentToolSpec(name: "recording_status", method: "recording.status",
+            description: "Read the visible DogSC recorder target, enabled tracks and readiness without starting capture or requesting permissions. A ready planId expires in 60 seconds. During automation poll until recording, paused, completed or editorReady. For a specific take supply the recordingId.",
+            properties: ["recordingId": .string]),
+        AgentToolSpec(name: "recording_prepare", method: "recording.prepare",
+            description: "Only for a user-requested recording. Prepare a visible target without recording. For window, pass the known macOS window ID as targetId or omit it for the native picker. Area opens the native framing picker. For display, pass the chosen display ID from recording_status (optional for a single display). Never infer a different target. Recheck recording_status after selection.",
+            properties: ["source": .stringEnum(["window", "area", "display"]), "targetId": .integer], required: ["source"]),
+        AgentToolSpec(name: "recording_start", method: "recording.start",
+            description: "Only when the user explicitly requested recording and the target and enabled tracks match their request. Start the currently visible recording plan from recording_status. Never change sources or permissions. Wait for state recording before any authorized computer actions.",
+            properties: ["planId": .string], required: ["planId"]),
+        AgentToolSpec(name: "recording_control", method: "recording.control",
+            description: "Pause, resume or stop only the automation take with this recordingId. Poll recording_status through transitions. After completed, use edit if the user requested editing. This follows the normal editor handoff. A stopped take cannot be restarted with this command.",
+            properties: ["recordingId": .string, "action": .stringEnum(["pause", "resume", "stop", "edit"])],
+            required: ["recordingId", "action"]),
         AgentToolSpec(name: "project_list", method: "project.list",
             description: "List saved DogSC projects with titles, paths, folder and favorite status. Optional search filters by name. Use paths to disambiguate names for project_open. Does not switch documents.",
             properties: ["search": .string, "offset": .integer, "limit": .integer]),
@@ -546,6 +578,12 @@ public enum AgentToolCatalog {
     public static func mcpToolDictionaries(forCodex: Bool = false, external: Bool = false) -> [[String: Any]] {
         let tools = external ? applicationTools + all : all
         return tools.compactMap { spec in
+            if external && spec.name == "video_export" {
+                var properties = spec.properties
+                properties["projectPath"] = .describedString("Exact projectPath from app_status for the requested editor.")
+                return AgentToolSpec(name: spec.name, method: spec.method, description: spec.description,
+                                     properties: properties, required: spec.required + ["projectPath"]).mcpToolDictionary()
+            }
             if external && spec.name == "media_import" {
                 var properties = spec.properties
                 properties["projectPath"] = .describedString("Optional absolute project path from project_create, project_open or app_status. Refuse to import into any other project.")

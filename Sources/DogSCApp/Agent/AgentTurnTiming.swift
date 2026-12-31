@@ -16,6 +16,7 @@ struct AgentTurnTiming {
     private var peak = 0
     private var inputBytes = 0
     private var reusedSession = false
+    var preparedAnalysisID: String?
     var speechPreparationClaimed = false
 
     init(start: TimeInterval = ProcessInfo.processInfo.systemUptime) {

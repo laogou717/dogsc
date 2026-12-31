@@ -51,7 +51,8 @@ enum HTMLMotion {
         let modified = (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.contentModificationDateKey]))?
             .contentModificationDate ?? .distantPast
         if let hit = ParamsCache.shared.get(path, modified) { return hit }
-        let value = readDeclaredParams(path: path)
+        let html = try? String(contentsOfFile: path, encoding: .utf8)
+        let value = html.map { declaredParams(in: $0) } ?? []
         ParamsCache.shared.set(path, modified, value)
         return value
     }
@@ -81,9 +82,8 @@ enum HTMLMotion {
         }
     }
 
-    private static func readDeclaredParams(path: String) -> [(name: String, value: MotionParam)] {
-        guard let html = try? String(contentsOfFile: path, encoding: .utf8),
-              let json = paramsJSON(in: html),
+    static func declaredParams(in html: String) -> [(name: String, value: MotionParam)] {
+        guard let json = paramsJSON(in: html),
               let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
         // Keep the author's order by reading key positions in the JSON text.
@@ -204,7 +204,21 @@ final class ExportHTMLMotionSession {
     private let cache: PreparedMotionCache?
     private let cachedOnly: Bool
     private var serialPaths = Set<String>()
-    private var prepared: (page: TimelineMotionQueue.Page, document: PreparedMotionDocument)?
+    private final class VerifiedPage {
+        let page: TimelineMotionQueue.Page
+        let layerID: UUID?
+        let document: PreparedMotionDocument
+        var reference: HTMLMotionReference?
+
+        init(_ page: TimelineMotionQueue.Page, layerID: UUID?, document: PreparedMotionDocument) {
+            self.page = page
+            self.layerID = layerID
+            self.document = document
+        }
+    }
+    private var prepared = [VerifiedPage]()
+    private var changingViewport = [UUID?: String]()
+    private var exactRenderer: HTMLMotionRenderer?
     private var closed = false
     let verifyResources: Bool
     nonisolated init(verifyResources: Bool = false, activity: TimelineMotionQueue.Load? = nil,
@@ -267,8 +281,9 @@ final class ExportHTMLMotionSession {
             // A changed page, seek, or eviction must never start a browser
             // while the monitor is playing. Retry the section at idle.
             guard let cache, let run, time == Double(run.frames.lowerBound) / Double(run.rate),
-                  let document = await document(for: page), !closed, !Task.isCancelled,
-                  let hit = cache.lookup(.init(source: document.source, rate: run.rate, frame: run.frames.lowerBound)) else { return nil }
+                  let entry = await verifiedPage(page, layerID: run.layerID), !closed, !Task.isCancelled,
+                  let hit = cache.lookup(.init(source: entry.document.source, rate: run.rate,
+                                                frame: run.frames.lowerBound)) else { return nil }
             return await Task.detached(priority: .utility) { hit.decode() }.value
         }
         if mainTrack, let activity, let frames = previewFrames {
@@ -286,27 +301,10 @@ final class ExportHTMLMotionSession {
             motionQueue?.close()
             motionQueue = nil
             previewFrames = nil
-        } else if activity == nil {
-            if let run, time == Double(run.frames.lowerBound) / Double(run.rate) {
-                let first = run.frames.lowerBound
-                if motionQueue?.accepts(page, frame: first, rate: run.rate) != true {
-                    motionQueue?.close()
-                    motionQueue = nil
-                    if run.frames.count >= 4, let document = await document(for: page), !closed, !Task.isCancelled {
-                        motionQueue = TimelineMotionQueue(page: page, frames: run.frames, rate: run.rate,
-                                                          cache: cache, document: document) { [pacer] in
-                            guard let pacer else { return .idle }
-                            return pacer.budget() == .idle && !pacer.checkpointRequested ? .idle : .interacting
-                        }
-                    }
-                }
-                if let motionQueue {
-                    if let picture = await motionQueue.take() { return picture }
-                    // The normal renderer retries the exact time, retaining the
-                    // original resource policy. Do not restart failed workers.
-                    serialPaths.insert(page.path)
-                }
-            }
+        } else if let run, time == Double(run.frames.lowerBound) / Double(run.rate),
+                  activity == nil || !run.isPrimary {
+            if let picture = await exportFrame(page, time: time, run: run) { return picture }
+        } else if activity == nil, run?.isPrimary != false {
             motionQueue?.close()
             motionQueue = nil
         }
@@ -319,28 +317,89 @@ final class ExportHTMLMotionSession {
                                       allowBands: false, allowNativeCanvas: true)
     }
 
-    private func document(for page: TimelineMotionQueue.Page) async -> PreparedMotionDocument? {
-        guard !serialPaths.contains(page.path) else { return nil }
-        if let prepared {
-            if prepared.page == page { return prepared.document }
-            // A zooming main-track viewport can change on every tick. Avoid
-            // repeatedly starting a pool for a page that cannot stay warm.
-            if prepared.page.path == page.path, prepared.page.size != page.size {
+    private func exportFrame(_ page: TimelineMotionQueue.Page, time: Double,
+                             run: TimelineMotionQueue.Run) async -> HTMLMotionCapture? {
+        let first = run.frames.lowerBound
+        if run.isPrimary, motionQueue?.accepts(page, frame: first, rate: run.rate) != true {
+            motionQueue?.close()
+            motionQueue = nil
+        }
+        guard let entry = await verifiedPage(page, layerID: run.layerID),
+              !closed, !Task.isCancelled else { return nil }
+        if run.isPrimary {
+            if motionQueue == nil, run.frames.count >= 4 {
+                motionQueue = TimelineMotionQueue(page: page, frames: run.frames, rate: run.rate,
+                                                  cache: cache, document: entry.document) { [pacer] in
+                    guard let pacer else { return .idle }
+                    return pacer.budget() == .idle && !pacer.checkpointRequested ? .idle : .interacting
+                }
+            }
+            if let motionQueue {
+                if let picture = await motionQueue.take() { return picture }
+                // Retry on the original renderer without caching unverified pixels.
+                motionQueue.close()
+                self.motionQueue = nil
                 serialPaths.insert(page.path)
                 return nil
             }
+        }
+        // Secondary, short and retimed layers share one bounded renderer.
+        // They never evict another layer's lookahead or open a pool per clip.
+        let key = PreparedMotionCache.Key(source: entry.document.source, rate: run.rate, frame: first)
+        if let hit = cache?.lookup(key),
+           let decoded = await Task.detached(priority: .userInitiated, operation: { hit.decode() }).value {
+            return decoded
+        }
+        guard !closed, !Task.isCancelled else { return nil }
+        let renderer = exactRenderer ?? HTMLMotionRenderer(tracksFileModifications: false, maxCachedPages: 3,
+                                                          orderedWindows: false, verifyResources: true)
+        exactRenderer = renderer
+        guard let picture = await renderer.capture(path: page.path, properties: page.properties, time: time,
+            pixelSize: page.size, edits: page.edits, preview: false, allowBands: true,
+            reference: entry.reference, allowNativeCanvas: true, document: entry.document),
+              !closed, !Task.isCancelled else {
+            serialPaths.insert(page.path)
+            return nil
+        }
+        if !PreparationMemoryPressure.shared.active, entry.reference == nil {
+            entry.reference = picture.immutableReference(for: page.size)
+        }
+        cache?.offer(picture, for: key)
+        return picture
+    }
+
+    private func verifiedPage(_ page: TimelineMotionQueue.Page, layerID: UUID?) async -> VerifiedPage? {
+        guard !serialPaths.contains(page.path), changingViewport[layerID] != page.path else { return nil }
+        if PreparationMemoryPressure.shared.active {
+            for entry in prepared { entry.reference = nil }
+        }
+        if let index = prepared.firstIndex(where: { $0.page == page && $0.layerID == layerID }) {
+            let entry = prepared.remove(at: index)
+            prepared.append(entry)
+            return entry
+        }
+        // Detect a zoom on this placement only. The same file can be used
+        // simultaneously at a different size, with different edits.
+        if prepared.contains(where: { $0.layerID == layerID && $0.page.path == page.path && $0.page.size != page.size }) {
+            changingViewport[layerID] = page.path
+            return nil
         }
         guard let document = await Task.detached(operation: { PreparedMotionDocument(page) }).value else {
             serialPaths.insert(page.path)
             return nil
         }
-        prepared = (page, document)
-        return document
+        guard !closed, !Task.isCancelled else { return nil }
+        let entry = VerifiedPage(page, layerID: layerID, document: document)
+        if prepared.count >= 4 { prepared.removeFirst() }
+        prepared.append(entry)
+        return entry
     }
 
     func close() {
         closed = true
-        prepared = nil
+        prepared.removeAll()
+        exactRenderer?.close()
+        exactRenderer = nil
         previewFrames = nil
         motionQueue?.close()
         motionQueue = nil
@@ -352,6 +411,16 @@ final class ExportHTMLMotionSession {
 /// One off-screen web view per file (kept warm), driven by explicit seeks.
 @MainActor
 final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
+    nonisolated static func isolatedHTML(_ html: String) -> String {
+        let policy = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">"#
+        var document = html
+        let afterDoctype = document.range(of: #"(?i)^\s*<!doctype\s+html[^>]*>"#, options: .regularExpression)?.upperBound
+        let index = afterDoctype ?? document.startIndex
+        if document[index...].hasPrefix(policy) { return html }
+        document.insert(contentsOf: policy, at: index)
+        return document
+    }
+
     static let shared = HTMLMotionRenderer(maxCachedPages: 8, orderedWindows: false)
 
     private final class Page {
@@ -365,6 +434,10 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         var appliedEditsValue: [String: MotionElementEdit]?
         var viewport: CGSize
         var modified: Date
+        // Verified exports pin both the page and its declared defaults to
+        // the same bytes, even when a replacement preserves the file date.
+        var documentDigest: Data?
+        var documentParams: [(name: String, value: MotionParam)]?
         // Reservations cover both navigation and the handoff to acquire().
         // A loaded page may still have clients waiting to resume on MainActor.
         var reservations = 0
@@ -499,7 +572,7 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     func capture(path: String, properties: [String: AnimationPropertyValue], time: Double, pixelSize: CGSize,
                  edits: [String: MotionElementEdit], preview: Bool, allowBands: Bool,
                  reference: HTMLMotionReference? = nil, allowNativeCanvas: Bool = false,
-                 document: String? = nil) async -> HTMLMotionCapture? {
+                 document: PreparedMotionDocument? = nil) async -> HTMLMotionCapture? {
         guard let page = await page(for: path, viewport: Self.viewport(for: pixelSize), document: document) else { return nil }
         // One frame at a time per page: seek and snapshot must not interleave.
         await acquire(page)
@@ -698,7 +771,7 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     private func prepare(_ page: Page, path: String, properties: [String: AnimationPropertyValue],
                          edits: [String: MotionElementEdit]) async {
         var merged: [String: AnimationPropertyValue] = [:]
-        for (name, value) in HTMLMotion.declaredParams(path: path) {
+        for (name, value) in page.documentParams ?? HTMLMotion.declaredParams(path: path) {
             merged[name] = switch value {
             case let .string(s): s.hasPrefix("#") ? HexColor(s).map { .color($0) } ?? .string(s) : .string(s)
             case let .number(n): .number(n)
@@ -1114,7 +1187,7 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         return (web, window)
     }
 
-    private func page(for path: String, viewport: CGSize, document: String? = nil) async -> Page? {
+    private func page(for path: String, viewport: CGSize, document: PreparedMotionDocument? = nil) async -> Page? {
         let revision = generation
         let url = URL(fileURLWithPath: path)
         let modified = tracksFileModifications
@@ -1126,7 +1199,8 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
                 return nil
             }
             if let page = pages[path] {
-                if !tracksFileModifications || page.modified == modified {
+                if page.documentDigest == document?.source.digest,
+                   !tracksFileModifications || page.modified == modified {
                     page.reservations += 1
                     touchPage(path)
                     if !page.loaded { await withCheckedContinuation { page.waiters.append($0) } }
@@ -1149,23 +1223,24 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
             // just the number left over after all the snapshots finish.
             await withCheckedContinuation { waitingForSpace.append($0) }
         }
-        guard let html = document ?? (try? String(contentsOf: url, encoding: .utf8)) else {
+        guard let raw = document?.html ?? (try? String(contentsOf: url, encoding: .utf8)) else {
             notifySpaceAvailable()
             return nil
         }
+        // Prepared documents already fingerprint the corrected page.
+        let html = document == nil ? TitleSceneAssets.correctedPortraitPage(raw, at: url) ?? raw : raw
         let (web, window) = idleSurfaceSource?.takeIdleSurface(viewport: viewport)
             ?? makeSurface(viewport: viewport)
         web.navigationDelegate = self
         let page = Page(web: web, window: window, viewport: viewport, modified: modified)
+        page.documentDigest = document?.source.digest
+        page.documentParams = document?.params
         page.reservations = 1
         pages[path] = page
         touchPage(path)
         if reviewOnly || verifyResources {
             // Both reviews and speculative preparation must be self-contained.
-            let policy = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">"#
-            var document = html
-            let afterDoctype = document.range(of: #"(?i)^\s*<!doctype\s+html[^>]*>"#, options: .regularExpression)?.upperBound
-            document.insert(contentsOf: policy, at: afterDoctype ?? document.startIndex)
+            let document = Self.isolatedHTML(html)
             // With a file base WebKit can silently discard a missing relative
             // image before applying CSP. Resolve it against an inert origin so
             // the policy above rejects and reports it, even in CSS.
@@ -1251,7 +1326,7 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
 }
 
 /// A field a motion file declares (DogSC HTML Motion `dogsc-params`).
-enum MotionParam: Equatable {
+enum MotionParam: Equatable, Sendable {
     case string(String)
     case number(Double)
     case boolean(Bool)

@@ -28,6 +28,7 @@ public struct InsertedMedia: Codable, Equatable, Sendable {
     /// its text and colours stay editable.
     public var cameraSlot: MotionCameraSlot?
     public var motionPath: String?
+    public var titleSceneID: String?
     public var imagePath: String?
     public var properties: [String: AnimationPropertyValue]
     /// The clip's own soundtrack (an HTML motion's sound effects).
@@ -68,7 +69,7 @@ public struct InsertedMedia: Codable, Equatable, Sendable {
         self.soundPath = soundPath
     }
 
-    private enum CodingKeys: String, CodingKey { case stillRole, markerOriginID, cameraSlot, path, fileDuration, name, usesFrameStyle, motionPath, imagePath, properties, soundPath, elementEdits, screenAppearance, sourceAspectRatio, overlayOrigin, transferSound }
+    private enum CodingKeys: String, CodingKey { case stillRole, markerOriginID, cameraSlot, path, fileDuration, name, usesFrameStyle, motionPath, titleSceneID, imagePath, properties, soundPath, elementEdits, screenAppearance, sourceAspectRatio, overlayOrigin, transferSound }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -82,6 +83,7 @@ public struct InsertedMedia: Codable, Equatable, Sendable {
         sourceAspectRatio = try c.decodeIfPresent(Double.self, forKey: .sourceAspectRatio).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         cameraSlot = try c.decodeIfPresent(MotionCameraSlot.self, forKey: .cameraSlot)
         motionPath = try c.decodeIfPresent(String.self, forKey: .motionPath)
+        titleSceneID = try c.decodeIfPresent(String.self, forKey: .titleSceneID)
         imagePath = try c.decodeIfPresent(String.self, forKey: .imagePath)
         properties = try c.decodeIfPresent([String: AnimationPropertyValue].self, forKey: .properties) ?? [:]
         soundPath = try c.decodeIfPresent(String.self, forKey: .soundPath)
@@ -121,6 +123,7 @@ public struct RecordingSegment: Codable, Equatable, Identifiable, Sendable {
     /// and deliberately not part of `sceneStyle`: restyling a clip must not
     /// reframe it, and dropping the style must not restore the old crop.
     public var crop: NormalizedCrop?
+    public var mediaRotation: MediaRotation?
 
     public var resolvedSourceID: UUID {
         media == nil ? (sourceID ?? RecordingSource.primaryID) : RecordingSource.primaryID
@@ -134,7 +137,8 @@ public struct RecordingSegment: Codable, Equatable, Identifiable, Sendable {
         media: InsertedMedia? = nil,
         sourceID: UUID? = nil,
         sceneStyle: SegmentSceneStyle? = nil,
-        crop: NormalizedCrop? = nil
+        crop: NormalizedCrop? = nil,
+        mediaRotation: MediaRotation? = nil
     ) {
         self.id = id
         self.sourceStart = sourceStart
@@ -144,6 +148,7 @@ public struct RecordingSegment: Codable, Equatable, Identifiable, Sendable {
         self.media = media
         self.sourceID = sourceID
         self.sceneStyle = sceneStyle
+        self.mediaRotation = mediaRotation?.nonIdentity
         self.crop = crop?.clamped()
     }
 
@@ -156,7 +161,7 @@ public struct RecordingSegment: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, sourceStart, sourceDuration, playbackRate, media, sourceID, sceneStyle, crop
+        case id, sourceStart, sourceDuration, playbackRate, media, sourceID, sceneStyle, crop, mediaRotation
     }
 
     public init(from decoder: any Decoder) throws {
@@ -171,7 +176,8 @@ public struct RecordingSegment: Codable, Equatable, Identifiable, Sendable {
             sceneStyle: try container.decodeIfPresent(SegmentSceneStyle.self, forKey: .sceneStyle),
             // Absent in every project saved before per-occurrence crops, which
             // is exactly the "follows the recording" default.
-            crop: try container.decodeIfPresent(NormalizedCrop.self, forKey: .crop)
+            crop: try container.decodeIfPresent(NormalizedCrop.self, forKey: .crop),
+            mediaRotation: try container.decodeIfPresent(MediaRotation.self, forKey: .mediaRotation)
         )
     }
 }

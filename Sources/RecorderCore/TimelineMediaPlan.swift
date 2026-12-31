@@ -90,10 +90,11 @@ public struct TimelineMediaPlan: Equatable, Sendable {
         auxiliary placement: MediaTimelinePlacement,
         sourceID: UUID = RecordingSource.primaryID,
         syncAnchors: [MediaSyncAnchor] = [],
+        clockAnchors: [MediaSyncAnchor] = [],
         sourceAvailableRange: MediaTimeRange? = nil
     ) {
         outputDuration = timelineMap.outputDuration
-        guard !syncAnchors.isEmpty else {
+        guard !syncAnchors.isEmpty || !clockAnchors.isEmpty else {
             slices = timelineMap.segments.compactMap { segment in
                 // Camera and audio of the recording are absent in inserts.
                 guard segment.media == nil, segment.sourceID == sourceID else { return nil }
@@ -140,6 +141,13 @@ public struct TimelineMediaPlan: Equatable, Sendable {
         }
 
         let curve = MediaSyncAnchorCurve(syncAnchors)
+        let clock = MediaSyncAnchorCurve(clockAnchors)
+        // Sum independent piecewise-linear curves at every change of slope.
+        // A neutral manual point must not split an otherwise continuous slice.
+        let boundariesToCheck = clockAnchors + syncAnchors
+        func corrected(_ time: TimeInterval, at sourceTime: TimeInterval) -> TimeInterval {
+            time + clock.offset(atSourceTime: sourceTime) + curve.offset(atSourceTime: sourceTime)
+        }
         let availableStart = sourceAvailableRange?.start ?? 0
         let availableEnd = sourceAvailableRange?.end ?? .greatestFiniteMagnitude
         slices = timelineMap.segments.flatMap { segment -> [TimelineMediaSlice] in
@@ -149,7 +157,7 @@ public struct TimelineMediaPlan: Equatable, Sendable {
             guard retainedEnd - retainedStart > 0.000_001 else { return [] }
 
             var boundaries = [retainedStart]
-            boundaries.append(contentsOf: syncAnchors.lazy
+            boundaries.append(contentsOf: boundariesToCheck.lazy
                 .map(\.sourceTime)
                 .filter { $0 > retainedStart + 0.000_001 && $0 < retainedEnd - 0.000_001 })
             boundaries.append(retainedEnd)
@@ -184,11 +192,11 @@ public struct TimelineMediaPlan: Equatable, Sendable {
                 let baseEnd = placement.sourceStart
                     + (primaryEnd - placement.timelineStart) * placement.sourceTimeScale
                 let correctedStart = min(
-                    max(baseStart + curve.offset(atSourceTime: primaryStart), availableStart),
+                    max(corrected(baseStart, at: primaryStart), availableStart),
                     availableEnd
                 )
                 let correctedEnd = min(
-                    max(baseEnd + curve.offset(atSourceTime: primaryEnd), availableStart),
+                    max(corrected(baseEnd, at: primaryEnd), availableStart),
                     availableEnd
                 )
                 let correctedDuration = correctedEnd - correctedStart
@@ -382,17 +390,19 @@ public struct ProjectTimelineMediaPlan: Equatable, Sendable {
         timelineMap: TimelineMap, timelineDuration: TimeInterval, clockTransition: TimeInterval? = nil
     ) -> TimelineMediaPlan? {
         guard let reference, let availableRange else { return nil }
-        var anchors = reference.syncAnchors
+        let relative = reference.syncAnchorsRelativeToClock == true
+        let anchors = reference.syncAnchorsForPlayback
+        var clockAnchors: [MediaSyncAnchor] = []
         var availableDuration = availableRange.duration
         // Anchor against the capture clock, before cuts or rate changes.
         // Placement spans host time; the resulting samples must still be
-        // clamped to real file time. Never stack onto an authored calibration.
+        // clamped to real file time. Legacy absolute calibrations take precedence.
         if let transition = clockTransition, let stop = reference.sourceEndTime,
-           reference.sourceTimeScale == nil, anchors.isEmpty,
+           reference.sourceTimeScale == nil, (anchors.isEmpty || relative),
            transition > max(reference.sourceStartTime, availableRange.start), transition < availableRange.end,
            stop > availableRange.end, stop - availableRange.end <= 10 {
             let origin = reference.startOffset - reference.sourceStartTime
-            anchors = [
+            clockAnchors = [
                 MediaSyncAnchor(sourceTime: transition + origin, offset: 0),
                 MediaSyncAnchor(sourceTime: stop + origin, offset: availableRange.end - stop)
             ]
@@ -402,6 +412,6 @@ public struct ProjectTimelineMediaPlan: Equatable, Sendable {
             sourceAvailableStart: availableRange.start, sourceAvailableDuration: availableDuration,
             timelineDuration: timelineDuration)
         return TimelineMediaPlan(timelineMap: timelineMap, auxiliary: placement, sourceID: sourceID,
-            syncAnchors: anchors, sourceAvailableRange: availableRange)
+            syncAnchors: anchors, clockAnchors: clockAnchors, sourceAvailableRange: availableRange)
     }
 }

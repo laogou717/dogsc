@@ -34,6 +34,7 @@ final class RecordingCompletionCardModel: ObservableObject {
 final class RecordingCompletionWindowController {
     static let windowIdentifier = NSUserInterfaceItemIdentifier("dogsc.recording-completion")
     private var panel: RecordingCompletionPanel?
+    private var desktop: RecorderDesktopAccess?
     private var host: NSHostingView<RecordingCompletionCard>?
     private var sessionID: UUID?
     private weak var model: AppModel?
@@ -54,7 +55,7 @@ final class RecordingCompletionWindowController {
         let maximum = min(visible.width - 40, max(290, (visible.height - 254) * 16 / 9))
         let width = min(RecordingCompletionLayout.width, maximum).rounded(.down)
         let window = RecordingCompletionPanel(contentRect: .zero,
-            styleMask: [.borderless], backing: .buffered, defer: false)
+            styleMask: RecorderPanelPolicy.styleMask, backing: .buffered, defer: false)
         appLocalizeWindowTitle(window, "录制完成")
         window.identifier = Self.windowIdentifier
         window.isOpaque = false
@@ -67,7 +68,8 @@ final class RecordingCompletionWindowController {
         window.isFloatingPanel = true
         window.becomesKeyOnlyIfNeeded = false
         window.level = .floating
-        window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+        window.collectionBehavior = RecorderPanelPolicy.collectionBehavior
+        window.onInteraction = { [weak self] in self?.bringToFront() }
         window.onEscape = { [weak self] in self?.escape() }
         window.onReturn = { [weak self] in self?.edit() }
         window.onUndo = { [weak self] in self?.undoTrash() }
@@ -87,15 +89,21 @@ final class RecordingCompletionWindowController {
         panel = window
         sessionID = model.editorSessionID
         fit(animated: false, anchor: visible)
+        desktop = RecorderDesktopAccess(frame: window.frame)
         FirstUseTourController.controller(for: .recorder).suspend()
         FirstUseTourController.controller(for: .editor).suspend()
         slideIn(window)
     }
 
     func bringToFront() {
-        guard let panel else { return }
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
+        guard let panel, !panel.ignoresMouseEvents else { return }
+        // Key focus lets Review handle Esc, Return and Undo without moving
+        // a full-screen browser back to the desktop on the first click.
+        if !NSRunningApplication.current.ownsMenuBar, desktop?.allowsActivation(at: panel.frame) == true {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        panel.orderFrontRegardless()
+        if !panel.isKeyWindow { panel.makeKey() }
     }
 
     /// The app leaves the completion phase (saved, opened, deleted). A saved
@@ -162,7 +170,7 @@ final class RecordingCompletionWindowController {
         guard let model, card.state == .take, !model.isResolvingCompletedRecording else { return }
         card.playback.unload()
         pendingTrash = true
-        showStrip(.trashed(name: model.project.title), for: nil)
+        showStrip(.trashed(name: model.completedRecordingTitle), for: nil)
         undoTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(RecordingCompletionLayout.undoWindow))
             guard let self, !Task.isCancelled, self.pendingTrash else { return }
@@ -282,6 +290,9 @@ final class RecordingCompletionWindowController {
         pendingTrash = false
         card.playback.unload()
         card.state = .take
+        desktop?.close()
+        desktop = nil
+        panel?.onInteraction = nil
         panel?.onEscape = nil
         panel?.onReturn = nil
         panel?.onUndo = nil
@@ -303,26 +314,54 @@ private final class RecordingCompletionHostingView: NSHostingView<RecordingCompl
 }
 
 private final class RecordingCompletionPanel: NSPanel {
+    var onInteraction: (() -> Void)?
     var onEscape: (() -> Void)?
     var onReturn: (() -> Void)?
     var onUndo: (() -> Void)?
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown {
-            if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
-            if !isKeyWindow { makeKeyAndOrderFront(nil) }
+            onInteraction?()
+            if let field = nameEditor?.delegate as? NSTextField,
+               !field.bounds.contains(field.convert(event.locationInWindow, from: nil)) {
+                makeFirstResponder(nil)
+            }
         }
         super.sendEvent(event)
     }
 
+    private var nameEditor: NSTextView? {
+        guard let view = firstResponder as? NSTextView, view.isFieldEditor else { return nil }
+        return view
+    }
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
-    override func cancelOperation(_ sender: Any?) { onEscape?() }
+    override func cancelOperation(_ sender: Any?) {
+        if let field = nameEditor?.delegate as? NSTextField { field.cancelOperation(sender) }
+        else { onEscape?() }
+    }
     override func performClose(_ sender: Any?) { onEscape?() }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if mods == .command, event.charactersIgnoringModifiers == "z" { onUndo?(); return true }
         if mods == .command, event.charactersIgnoringModifiers == "w" { onEscape?(); return true }
+        if let editor = nameEditor {
+            // The recorder has no Edit menu. Route text commands locally,
+            // and leave Return, Space, Escape and IME composition to AppKit.
+            let key = event.charactersIgnoringModifiers?.lowercased()
+            if mods == [.command, .shift], key == "z" { editor.undoManager?.redo(); return true }
+            guard mods == .command else { return false }
+            switch key {
+            case "a": editor.selectAll(nil)
+            case "c": editor.copy(nil)
+            case "x": editor.cut(nil)
+            case "v": editor.pasteAsPlainText(nil)
+            case "z": editor.undoManager?.undo()
+            default: return super.performKeyEquivalent(with: event)
+            }
+            return true
+        }
+        if mods == .command, event.charactersIgnoringModifiers == "z" { onUndo?(); return true }
         if mods.isEmpty, event.keyCode == 36 || event.keyCode == 76 {
             if !event.isARepeat { onReturn?() }
             return true
@@ -330,6 +369,7 @@ private final class RecordingCompletionPanel: NSPanel {
         return super.performKeyEquivalent(with: event)
     }
     override func keyDown(with event: NSEvent) {
+        guard nameEditor == nil else { return super.keyDown(with: event) }
         if event.keyCode == 53 {
             if !event.isARepeat { onEscape?() }
         } else if event.keyCode == 36 || event.keyCode == 76,
@@ -355,6 +395,7 @@ private struct RecordingCompletionCard: View {
     @State private var duration: TimeInterval?
     @State private var dimensions: CGSize?
     @State private var loadingPreview = true
+    @State private var titleBeforeEditing: String?
 
     var body: some View {
         Group {
@@ -391,11 +432,8 @@ private struct RecordingCompletionCard: View {
                 DogMark(size: 17)
                 Text(appLocalized("回看")).font(.appUI(size: 14, weight: .semibold)).fixedSize()
                 Rectangle().fill(EditorTheme.hairline).frame(width: 1, height: 13)
-                Text(model.project.title)
-                    .font(.appUI(size: 12, weight: .medium)).foregroundStyle(EditorTheme.secondaryText)
-                    .lineLimit(1).truncationMode(.middle)
-                    .help(model.project.title)
-                Spacer(minLength: 4)
+                projectTitle
+                    .disabled(model.isResolvingCompletedRecording)
                 EditorAppearanceToggleButton()
                 Button(action: save) {
                     AppLineIcon(kind: .close, size: 13).frame(width: 27, height: 27)
@@ -432,6 +470,37 @@ private struct RecordingCompletionCard: View {
         }
         .padding(RecordingCompletionLayout.inset)
         .frame(width: width)
+    }
+
+    @ViewBuilder
+    private var projectTitle: some View {
+        if let previous = titleBeforeEditing {
+            EditorInlineNameField(id: model.editorSessionID, name: previous, label: "项目名称",
+                draftChanged: { model.completedRecordingTitleDraft = $0 }) { value in
+                if model.phase == .recordingComplete {
+                    model.completedRecordingTitleDraft = value ?? previous
+                }
+                titleBeforeEditing = nil
+            }
+            .accessibilityIdentifier("recording.completion.name.field")
+        } else {
+            let title = model.completedRecordingTitle
+            Button { titleBeforeEditing = title } label: {
+                HStack(spacing: 5) {
+                    Text(title).font(.appUI(size: 12, weight: .medium))
+                        .lineLimit(1).truncationMode(.middle)
+                    AppLineIcon(kind: .pencil, size: 12).fixedSize()
+                }
+                .foregroundStyle(EditorTheme.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 27).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(appLocalized("点击重命名项目") + "\n" + title)
+            .accessibilityLabel(appLocalized("重命名项目"))
+            .accessibilityValue(title)
+            .accessibilityIdentifier("recording.completion.name")
+        }
     }
 
     /// Omit decorative icons before abbreviating localized button labels.

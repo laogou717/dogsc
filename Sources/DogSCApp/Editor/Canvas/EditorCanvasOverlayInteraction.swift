@@ -20,6 +20,51 @@ private struct MosaicSelectionHitShape: Shape {
     }
 }
 
+/// The mask is stored before the crop, turn and 3D projection. Use the same
+/// map in both directions, including for its handles and alignment guides.
+struct CanvasMosaicProjection {
+    let screen: FrameScreenScene
+    private let mapper: ProjectedScreenPointMapper
+    private let content: CompositionRect
+
+    init?(_ screen: FrameScreenScene) {
+        let rect = screen.sourceContentRect
+        guard rect.width > 0, rect.height > 0,
+              let mapper = screen.projectedQuad.projector(from: screen.projectionRect) else { return nil }
+        self.screen = screen
+        self.mapper = mapper
+        content = rect
+    }
+
+    func project(_ x: Double, _ y: Double) -> CompositionPoint? {
+        let local = screen.contentPoint(forSource: .init(x: x, y: y))
+        return mapper.project(.init(x: content.x + content.width * local.x,
+                                    y: content.y + content.height * local.y))
+    }
+
+    func sourceDelta(from start: CGPoint, to end: CGPoint) -> NormalizedPoint? {
+        func source(_ p: CGPoint) -> NormalizedPoint? {
+            guard let plane = mapper.unproject(.init(x: p.x, y: p.y)) else { return nil }
+            return screen.sourcePoint(forContent: .init(x: (plane.x - content.x) / content.width,
+                                                        y: (plane.y - content.y) / content.height))
+        }
+        guard let a = source(start), let b = source(end) else { return nil }
+        return .init(x: b.x - a.x, y: b.y - a.y)
+    }
+
+    var thresholds: (x: Double, y: Double) {
+        let crop = screen.sourceCrop.clamped()
+        let x = crop.x + crop.width / 2, y = crop.y + crop.height / 2
+        func threshold(_ start: CompositionPoint?, _ end: CompositionPoint?, span: Double) -> Double {
+            guard let start, let end else { return 0 }
+            let travel = hypot(end.x - start.x, end.y - start.y) / span
+            return CanvasSnapMath.normalizedThreshold(along: travel, limits: 0.003...0.04)
+        }
+        return (threshold(project(crop.x, y), project(crop.x + crop.width, y), span: crop.width),
+                threshold(project(x, crop.y), project(x, crop.y + crop.height), span: crop.height))
+    }
+}
+
 private func mosaicCornerPoint(
     _ corner: OverlayResizeCorner,
     in quad: ProjectedScreenQuad
@@ -115,11 +160,11 @@ extension CanvasPreview {
         scene: FrameScene, canvasSize: CGSize, @ViewBuilder cameraInset: () -> CameraInset) -> some View {
         ZStack(alignment: .topLeading) {
             ForEach(scene.stickers, id: \.id) { sticker in
-                let width = canvasSize.width * sticker.width * sticker.scale
-                let sourceSize = resolvedStickerImages[sticker.relativePath]?.size
-                    ?? NSSize(width: 1, height: 1)
-                let height = width * max(sourceSize.height, 1)
-                    / max(sourceSize.width, 1)
+                let size = sticker.editingSize(canvasWidth: canvasSize.width,
+                                                image: resolvedStickerImages[sticker.relativePath]?.size)
+                let width = size.width
+                let height = size.height
+                let ink = InkCanvasGeometry(sticker, canvas: canvasSize)
                 let center = CGPoint(
                     x: canvasSize.width * (sticker.position.x + sticker.offset.x),
                     y: canvasSize.height * (sticker.position.y + sticker.offset.y)
@@ -171,7 +216,17 @@ extension CanvasPreview {
                     .position(center)
                     .zIndex(interactionZIndex)
                 if selected {
-                    ForEach(OverlayResizeCorner.allCases) { corner in
+                    if let ink {
+                        InkCanvasHandles(store: editorStore, id: sticker.id, geometry: ink,
+                                         progress: sticker.inkProgress, onFocus: onCanvasFocused, onError: onError)
+                            .zIndex(interactionZIndex + 1.5)
+                    }
+                    let usesCustomHandles = ink.map { $0.ink.kind.hasBox || $0.ink.kind.hasEndpoints } ?? false
+                    let pivot = ink?.ink.kind == .pointer ? ink?.point(.target) ?? center : center
+                    let corners = OverlayResizeCorner.allCases.filter {
+                        !usesCustomHandles && !(ink?.ink.kind == .pointer && $0 == .topLeft)
+                    }
+                    ForEach(corners) { corner in
                         let isResizing = overlayResizeSelection == selection
                         let point = stickerHandlePoint(
                             corner,
@@ -182,7 +237,7 @@ extension CanvasPreview {
                         EditorCanvasHandle(active: isResizing, size: 9)
                             .highPriorityGesture(stickerResizeGesture(
                                 id: sticker.id,
-                                center: center,
+                                center: pivot,
                                 handle: point
                             ))
                             .position(point)
@@ -202,7 +257,7 @@ extension CanvasPreview {
                     )
                         .highPriorityGesture(stickerRotationGesture(
                             id: sticker.id,
-                            center: center,
+                            center: pivot,
                             handle: rotationGeometry.handle
                         ))
                         .help("拖动旋转贴图")
@@ -380,7 +435,10 @@ extension CanvasPreview {
                     selection: selection,
                     canvasSize: canvasSize,
                     scene: scene,
-                    onClick: { _ in editorStore.selection = selection }
+                    onClick: { point in
+                        editorStore.selection = selection
+                        titleTap(.overlay(animation.id), at: point)
+                    }
                 ))
                 .onHover { updateCanvasHover(selection, hovering: $0) }
                 .accessibilityLabel("动效")
@@ -450,17 +508,15 @@ extension CanvasPreview {
     func stickerIDs(at point: CGPoint, scene: FrameScene, canvasSize: CGSize) -> [UUID] {
         scene.stickers
             .filter { sticker in
-                let width = canvasSize.width * sticker.width * sticker.scale
-                let sourceSize = resolvedStickerImages[sticker.relativePath]?.size
-                    ?? NSSize(width: 1, height: 1)
-                let height = width * max(sourceSize.height, 1) / max(sourceSize.width, 1)
+                let size = sticker.editingSize(canvasWidth: canvasSize.width,
+                                                image: resolvedStickerImages[sticker.relativePath]?.size)
                 let dx = point.x - canvasSize.width * (sticker.position.x + sticker.offset.x)
                 let dy = point.y - canvasSize.height * (sticker.position.y + sticker.offset.y)
                 let cosine = CGFloat(cos(sticker.rotationRadians))
                 let sine = CGFloat(sin(sticker.rotationRadians))
                 let localX = dx * cosine + dy * sine
                 let localY = -dx * sine + dy * cosine
-                return abs(localX) <= width / 2 && abs(localY) <= height / 2
+                return abs(localX) <= size.width / 2 && abs(localY) <= size.height / 2
             }
             .sorted { $0.layerIndex > $1.layerIndex }
             .map(\.id)
@@ -490,26 +546,13 @@ extension CanvasPreview {
         let visibleX1 = min(source.x + source.width, crop.x + crop.width)
         let visibleY1 = min(source.y + source.height, crop.y + crop.height)
         guard visibleX1 > visibleX0, visibleY1 > visibleY0 else { return nil }
-        let localX0 = (visibleX0 - crop.x) / crop.width
-        let localY0 = (visibleY0 - crop.y) / crop.height
-        let localX1 = (visibleX1 - crop.x) / crop.width
-        let localY1 = (visibleY1 - crop.y) / crop.height
-        let content = screen.finalRect
-        let authored = [
-            CompositionPoint(x: content.x + content.width * localX0, y: content.y + content.height * localY0),
-            CompositionPoint(x: content.x + content.width * localX1, y: content.y + content.height * localY0),
-            CompositionPoint(x: content.x + content.width * localX1, y: content.y + content.height * localY1),
-            CompositionPoint(x: content.x + content.width * localX0, y: content.y + content.height * localY1),
-        ]
-        let projectionRect = screen.projectionRect
-        guard let projector = screen.projectedQuad.projector(from: projectionRect) else { return nil }
-        let projected = authored.compactMap { projector.project($0) }
-        guard projected.count == 4 else { return nil }
+        guard let projection = CanvasMosaicProjection(screen),
+              let topLeft = projection.project(visibleX0, visibleY0),
+              let topRight = projection.project(visibleX1, visibleY0),
+              let bottomRight = projection.project(visibleX1, visibleY1),
+              let bottomLeft = projection.project(visibleX0, visibleY1) else { return nil }
         return ProjectedScreenQuad(
-            topLeft: projected[0],
-            topRight: projected[1],
-            bottomRight: projected[2],
-            bottomLeft: projected[3]
+            topLeft: topLeft, topRight: topRight, bottomRight: bottomRight, bottomLeft: bottomLeft
         )
     }
 
@@ -634,10 +677,8 @@ extension CanvasPreview {
                     editorStore.beginInteraction(tool: .select, selection: selection)
                 }
 
-                let delta = mosaicSourceDelta(
-                    translation: value.translation,
-                    screen: screen
-                )
+                guard let projection = CanvasMosaicProjection(screen),
+                      let delta = projection.sourceDelta(from: value.startLocation, to: value.location) else { return }
                 if let corner = mosaicResizeCorner,
                    let origin = mosaicResizeOrigin {
                     var left = origin.x
@@ -662,7 +703,7 @@ extension CanvasPreview {
                             height: bottom - top
                         ),
                         corner: corner,
-                        thresholds: mosaicSnapThresholds(screen: screen)
+                        thresholds: projection.thresholds
                     )
                     updateMosaicDragPreview(clipID: clip.id, snapped: snapped)
                 } else if let origin = mosaicDragOrigin {
@@ -672,7 +713,7 @@ extension CanvasPreview {
                         width: origin.width,
                         height: origin.height
                     ).clamped()
-                    let thresholds = mosaicSnapThresholds(screen: screen)
+                    let thresholds = projection.thresholds
                     let snapped = snappedMosaicRect(
                         proposed,
                         thresholdX: thresholds.x,
@@ -844,30 +885,6 @@ extension CanvasPreview {
             }
     }
 
-    func mosaicSourceDelta(
-        translation: CGSize,
-        screen: FrameScreenScene
-    ) -> NormalizedPoint {
-        let quad = screen.projectedQuad
-        let ux = quad.topRight.x - quad.topLeft.x
-        let uy = quad.topRight.y - quad.topLeft.y
-        let vx = quad.bottomLeft.x - quad.topLeft.x
-        let vy = quad.bottomLeft.y - quad.topLeft.y
-        let determinant = ux * vy - uy * vx
-        guard abs(determinant) > 0.000_1 else {
-            return NormalizedPoint(x: 0, y: 0)
-        }
-        let dx = Double(translation.width)
-        let dy = Double(translation.height)
-        let localX = (dx * vy - dy * vx) / determinant
-        let localY = (dy * ux - dx * uy) / determinant
-        let crop = screen.sourceCrop.clamped()
-        return NormalizedPoint(
-            x: localX * crop.width,
-            y: localY * crop.height
-        )
-    }
-
     func snappedMosaicRect(
         _ proposed: NormalizedOverlayRect,
         thresholdX: Double,
@@ -941,30 +958,6 @@ extension CanvasPreview {
             ).clamped(),
             guideX,
             guideY
-        )
-    }
-
-    func mosaicSnapThresholds(
-        screen: FrameScreenScene
-    ) -> (x: Double, y: Double) {
-        let quad = screen.projectedQuad
-        let horizontalTravel = hypot(
-            quad.topRight.x - quad.topLeft.x,
-            quad.topRight.y - quad.topLeft.y
-        ) / max(screen.sourceCrop.width, 0.001)
-        let verticalTravel = hypot(
-            quad.bottomLeft.x - quad.topLeft.x,
-            quad.bottomLeft.y - quad.topLeft.y
-        ) / max(screen.sourceCrop.height, 0.001)
-        return (
-            CanvasSnapMath.normalizedThreshold(
-                along: horizontalTravel,
-                limits: 0.003...0.04
-            ),
-            CanvasSnapMath.normalizedThreshold(
-                along: verticalTravel,
-                limits: 0.003...0.04
-            )
         )
     }
 

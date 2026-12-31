@@ -319,10 +319,15 @@ public extension RecorderProject {
 public extension SourceSequence {
     var withoutSceneStyles: SourceSequence {
         guard case let .edited(segments) = self else { return self }
-        return .edited(segments.map { var segment = $0; segment.sceneStyle = nil; return segment })
+        return .edited(segments.map {
+            var segment = $0
+            segment.sceneStyle = nil
+            segment.mediaRotation = nil
+            return segment
+        })
     }
 
-    /// Allocation-free structural comparison ignoring per-segment `sceneStyle`.
+    /// Allocation-free structural comparison ignoring presentation-only style and rotation.
     func matchesStructure(of other: SourceSequence) -> Bool {
         switch (self, other) {
         case (.fullRecording, .fullRecording):

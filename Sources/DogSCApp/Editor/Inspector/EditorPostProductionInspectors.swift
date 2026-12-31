@@ -242,12 +242,21 @@ extension EditorStore {
     @discardableResult
     func insertBlackOnMainTrack(at time: TimeInterval, duration: TimeInterval = 2, sourceDurations: [UUID: TimeInterval]) async throws -> UUID? {
         guard let package = ProjectFiles.package else { return nil }
+        let original = project.timeline.sourceSequence
         let file = try await StillVideoMaker.makeSolid(color: CGColor(gray: 0, alpha: 1),
                                                        into: package.appendingPathComponent("Inserted", isDirectory: true),
                                                        duration: StillVideoMaker.fileDuration)
-        return try insertMedia(InsertedMedia(path: ProjectFiles.portable(file.path), fileDuration: StillVideoMaker.fileDuration,
-                                      name: appLocalized("黑场")),
-                        at: time, duration: duration, sourceDurations: sourceDurations, actionName: "插入黑场")
+        do {
+            try Task.checkCancellation()
+            guard package == ProjectFiles.package, interaction == nil,
+                  original.matchesStructure(of: project.timeline.sourceSequence) else { throw RecordingImportError.changed }
+            return try insertMedia(InsertedMedia(path: ProjectFiles.portable(file.path), fileDuration: StillVideoMaker.fileDuration,
+                                                 name: appLocalized("黑场")),
+                                   at: time, duration: duration, sourceDurations: sourceDurations, actionName: "插入黑场")
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
     }
 
     /// EDT-071: an HTML motion on the main track, drawn live from its page in
@@ -257,9 +266,14 @@ extension EditorStore {
     func insertHTMLMotionOnMainTrack(path: String, name: String, at time: TimeInterval, duration: TimeInterval,
                                      usesFrameStyle: Bool, sound: URL?, sourceDurations: [UUID: TimeInterval],
                                      sourceStart: Double = 0, fileDuration: Double? = nil) async throws -> UUID {
+        let original = project.timeline.sourceSequence
         let (media, file) = try await prepareHTMLMedia(path: path, name: name, duration: duration,
             usesFrameStyle: usesFrameStyle, sound: sound, sourceStart: sourceStart, fileDuration: fileDuration)
         do {
+            try Task.checkCancellation()
+            guard interaction == nil, original.matchesStructure(of: project.timeline.sourceSequence) else {
+                throw RecordingImportError.changed
+            }
             return try insertMedia(media, at: time, duration: duration, sourceDurations: sourceDurations,
                                    actionName: "插入开场", sourceStart: sourceStart)
         } catch {
@@ -337,6 +351,7 @@ extension EditorStore {
             let rect = CGRect(origin: .zero, size: size).applying(transform)
             if rect.width > 0 { aspect = abs(rect.height) / abs(rect.width) }
         }
+        try Task.checkCancellation()
         guard project.timeline == original, ProjectFiles.package == package else { throw RecordingImportError.changed }
         return try insertVideoOverlay(sourcePath: sourcePath, at: time, outputDuration: outputDuration,
             sourceRange: sourceRange, fileDuration: fileDuration, aspect: aspect, configure: configure)
@@ -1247,6 +1262,7 @@ struct EditorVideoClipInspector: View {
                         onError: { editorStore.reportError?($0) }
                     )
                     slider("大小", \.width, 0.1...1.5)
+                    EditorMediaRotationControls(editorStore: editorStore, target: .video(clipID, canvasAspect: canvasAspect))
                 }
                 EditorInspectorSection("蒙版", icon: .shape) {
                     EditorSegmentedControl(options: VideoMaskShape.allCases, title: { $0.rawValue },
@@ -1267,8 +1283,8 @@ struct EditorVideoClipInspector: View {
                         EditorMaskFramingPad(
                             editorStore: editorStore,
                             previewImage: nil,
-                            sourceAspectRatio: 1.0 / max(clip.aspect, 0.01),
-                            maskAspectRatio: 1.0 / max(clip.aspect, 0.01),
+                            sourceAspectRatio: 1.0 / max(clip.orientedAspect, 0.01),
+                            maskAspectRatio: 1.0 / max(clip.maskAspect, 0.01),
                             maskCornerFraction: maskCornerFraction,
                             isMirrored: false,
                             position: pointBinding(\.contentPosition),

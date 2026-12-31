@@ -4,11 +4,12 @@ import SwiftUI
 
 /// Groups shared by the paste sheet and the single-group context menu.
 enum PrimaryClipAttribute: CaseIterable, Hashable {
-    case canvas, cursor, camera, motion, mix
+    case canvas, rotation, cursor, camera, motion, mix
 
     var title: String {
         switch self {
         case .canvas: appLocalized("背景、布局与样机")
+        case .rotation: appLocalized("旋转与调平")
         case .cursor: appLocalized("光标样式与运动")
         case .camera: appLocalized("摄像头样式")
         case .motion: appLocalized("运镜样式与镜头效果")
@@ -33,7 +34,7 @@ enum PrimaryClipAttribute: CaseIterable, Hashable {
         case .motion:
             style.motion = source.motion
             style.motion.copyCursorMovement(from: original.motion)
-        case .mix: return
+        case .mix, .rotation: return
         }
         // Leave inherited scenes linked on a no-op. A custom combination
         // should no longer claim to be the target's unmodified preset.
@@ -79,7 +80,7 @@ private enum EditorClipPayload: Codable {
         case .animation: [.placement, .opacity]
         case .audio: [.mix, .fades, .ducking]
         case .subtitle: [.font, .colors, .baseline, .secondary, .transition]
-        case .video: [.placement, .opacity, .mask, .content, .cameraMode, .volume]
+        case .video: [.placement, .rotation, .opacity, .mask, .content, .cameraMode, .volume]
         }
     }
 
@@ -239,7 +240,7 @@ final class EditorClipClipboard {
                 let segments = run.map {
                     RecordingSegment(id: $0.id, sourceStart: $0.sourceStart, sourceDuration: $0.sourceDuration,
                                      playbackRate: $0.playbackRate, media: $0.media, sourceID: $0.sourceID,
-                                     sceneStyle: $0.sceneStyle, crop: $0.crop)
+                                     sceneStyle: $0.sceneStyle, crop: $0.crop, mediaRotation: $0.mediaRotation)
                 }
                 var overrides: [UUID: PrimarySegmentAudioOverrides] = [:]
                 for segment in segments { overrides[segment.id] = timeline.primarySegmentAudioOverrides[segment.id] }
@@ -385,10 +386,13 @@ final class EditorClipClipboard {
                 if chosen == available {
                     segments[index].sceneStyle = style
                 } else {
-                    for group in PrimaryClipAttribute.allCases where group != .mix && chosen.contains(.primary(group)) {
+                    for group in PrimaryClipAttribute.allCases where group != .mix && group != .rotation && chosen.contains(.primary(group)) {
                         guard let style else { throw EditorClipPasteError.changedSelection }
                         group.apply(style, to: &segments[index], in: store.project)
                     }
+                }
+                if chosen.contains(.primary(.rotation)), segments[index].media?.motionPath == nil {
+                    segments[index].mediaRotation = original.mediaRotation
                 }
                 if copiesCanvas, segments[index].media != nil {
                     segments[index].media?.usesFrameStyle = original.media?.usesFrameStyle ?? true
@@ -570,6 +574,7 @@ final class EditorClipClipboard {
                 video.position = source.position
                 video.width = source.width
             }
+            if groups.contains(.rotation) { video.mediaRotation = source.mediaRotation }
             if groups.contains(.opacity) { video.opacity = source.opacity }
             if groups.contains(.mask) {
                 video.maskShape = source.maskShape
@@ -675,6 +680,7 @@ final class EditorClipClipboard {
             pasted += segments.map { .primarySegment($0.id) }
         }
         var imports: [ImportedProjectOverlayAsset] = []
+        var publishedTitles: [ImportedProjectOverlayAsset] = []
         var screenGroups: Set<UUID> = []
         var cameraGroups: Set<UUID> = []
         var movements: Set<UUID> = []
@@ -708,11 +714,38 @@ final class EditorClipClipboard {
             }))
             try finishPlacement(in: &timeline, selections: pasted, includePredecessor: true,
                                 defaultTransition: store.project.motion.defaultZoomTransitionDuration)
+            let destination = context.hostActions.projectPackageURL()
+            let titles = copied.items.compactMap { item -> AnimationClip? in
+                guard case let .animation(clip) = item.payload, clip.isDesignedTitle else { return nil }
+                return clip
+            }
+            if !titles.isEmpty, copied.sessionID != store.sessionID,
+               copied.projectURL == nil || copied.projectURL != destination?.standardizedFileURL {
+                guard let source = copied.projectURL, let destination else {
+                    throw ProjectAssetTransferError.unavailableProject
+                }
+                // Validate every page and its sound before publishing any. Do
+                // not suspend between publication, timeline commit and rollback:
+                // another paste could start using one of the same content hashes.
+                let batch = try await Task.detached(priority: .userInitiated) {
+                    var pages = Set<String>()
+                    return try titles.compactMap { clip -> TitleSceneAssets? in
+                        guard pages.insert(clip.sourcePath + "|" + (clip.soundtrack?.path ?? "")).inserted else { return nil }
+                        return try TitleSceneAssets(copying: clip, from: source)
+                    }
+                }.value
+                try Task.checkCancellation()
+                guard context.hostActions.projectPackageURL() == destination, store.project.timeline == before else {
+                    throw EditorClipPasteError.changedDuringImport
+                }
+                for assets in batch { publishedTitles += try assets.publish(in: destination) }
+            }
             guard store.project.timeline == before else { throw EditorClipPasteError.changedDuringImport }
             try store.replaceTimeline(with: timeline, actionName: mode.label)
             store.selection = pasted.first
             return (pasted, start)
         } catch {
+            for file in publishedTitles { try? FileManager.default.removeItem(at: file.url) }
             for asset in imports { try? await context.projectAssetTransfer.discard(asset) }
             throw error
         }
@@ -1115,7 +1148,10 @@ extension EditorTimelineView {
             case .cameraMotion: motion.insert(.cameraMotion)
             case .screenEffect, .mosaic: lanes.insert(.effects)
             case let .sticker(id): stickers.insert(id)
-            case .animation, .videoClip: lanes.insert(.layers)
+            case let .animation(id):
+                let title = editorStore.project.timeline.animationClips.first { $0.id == id }?.titleSceneID != nil
+                lanes.insert(title ? .titles : .layers)
+            case .videoClip: lanes.insert(.layers)
             case .audioClip: lanes.insert(.audio)
             case .subtitle: lanes.insert(.subtitles)
             default: break
@@ -1161,6 +1197,10 @@ extension EditorTimelineView {
                     Button(attribute.title) { pasteTimelineAttributes(selection, only: attribute) }
                 }
             }
+        }
+        let targets = timelineCopyTargets(clicked: selection)
+        if editorStore.canSaveTitle(targets) {
+            Button(appLocalized("存为标题模板…")) { editorStore.saveTitleSelection(targets) }
         }
         previewMenu(clicked: selection)
     }

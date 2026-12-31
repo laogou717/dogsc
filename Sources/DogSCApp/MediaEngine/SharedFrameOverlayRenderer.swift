@@ -54,6 +54,19 @@ enum SharedFrameOverlayRenderer {
         return result
     }
 
+    /// Most of a highlighter's ink darkens the paper, leaving dark type
+    /// legible. Keep a little normal ink for dark mode and black footage.
+    /// Mix after the layer cache: the pixels below a held pen can still move.
+    nonisolated static func marker(_ layer: CIImage, over background: CIImage) -> CIImage {
+        let multiply = layer.applyingFilter("CIMultiplyBlendMode", parameters: [
+            kCIInputBackgroundImageKey: background
+        ])
+        return multiply.applyingFilter("CIDissolveTransition", parameters: [
+            kCIInputTargetImageKey: layer.composited(over: background),
+            kCIInputTimeKey: 0.16
+        ])
+    }
+
     /// Independent of the footage below it. Export and preview use exactly
     /// the same transform, border, shadow, rotation and opacity graph.
     nonisolated static func stickerLayer(
@@ -62,15 +75,28 @@ enum SharedFrameOverlayRenderer {
         canvasRect: CGRect
     ) -> CIImage? {
         guard scene.opacity > 0.001 else { return nil }
-        let normalizedSource = normalized(source)
-        guard normalizedSource.extent.width > 0,
-              normalizedSource.extent.height > 0 else { return nil }
-        let width = max(canvasRect.width * scene.width * scene.scale, 2)
+        let normalizedSource: CIImage
+        let width: Double
+        var offset = CGPoint.zero
+        if let ink = InkGeometry(scene.inkDesign, width: scene.width) {
+            guard scene.inkProgress > 0 else { return nil }
+            let ratio = canvasRect.width * scene.scale / InkGeometry.reference
+            guard let raster = InkRenderer.raster(ink, progress: scene.inkProgress,
+                                                  pixelsPerPoint: max(1, ratio)) else { return nil }
+            normalizedSource = CIImage(cgImage: raster.image)
+            width = raster.size.width * ratio
+            let delta = ink.paintOffset(scene.inkProgress, rotation: scene.rotationRadians)
+            offset = CGPoint(x: delta.x * ratio, y: -delta.y * ratio)
+        } else {
+            normalizedSource = normalized(source)
+            width = max(canvasRect.width * scene.width * scene.scale, 2)
+        }
+        guard normalizedSource.extent.width > 0, normalizedSource.extent.height > 0 else { return nil }
         let height = width * normalizedSource.extent.height
             / normalizedSource.extent.width
         let center = CGPoint(
-            x: canvasRect.width * (scene.position.x + scene.offset.x),
-            y: canvasRect.height * (1 - scene.position.y - scene.offset.y)
+            x: canvasRect.width * (scene.position.x + scene.offset.x) + offset.x,
+            y: canvasRect.height * (1 - scene.position.y - scene.offset.y) + offset.y
         )
         let target = CGRect(
             x: center.x - width / 2,

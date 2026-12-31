@@ -20,19 +20,27 @@ struct PreparedVideoSpan: Equatable, Sendable {
         return Self(range: range, firstFrame: first, frameCount: count)
     }
 
-    static func split(duration: Double, rate: OutputFrameRate, startingAt start: Int = 0) throws -> [Self] {
+    static func split(duration: Double, rate: OutputFrameRate, startingAt start: Int = 0,
+                      protecting continuous: IndexSet = []) throws -> [Self] {
         let schedule = try OutputFrameSchedule(duration: duration, frameRate: rate)
         guard start >= 0, start <= schedule.frameCount else { throw OutputFrameSchedule.Error.invalidDuration }
         let step = rate.rawValue * 10
         var spans: [Self] = []
         var first = start
-        while first < schedule.frameCount {
-            // Do not start an independent GOP for a one- or two-frame tail.
-            let last = schedule.frameCount - first < step + rate.rawValue ? schedule.frameCount : first + step
-            let end = last == schedule.frameCount ? duration : Double(last) / Double(rate.rawValue)
-            spans.append(try covering(first: first, count: last - first, end: end, rate: rate))
-            first = last
+        func append(until limit: Int, uninterrupted: Bool = false) throws {
+            while first < limit {
+                // Do not start an independent GOP for a one- or two-frame tail.
+                let last = uninterrupted || limit - first < step + rate.rawValue ? limit : first + step
+                let end = last == schedule.frameCount ? duration : Double(last) / Double(rate.rawValue)
+                spans.append(try covering(first: first, count: last - first, end: end, rate: rate))
+                first = last
+            }
         }
+        for interval in continuous.rangeView(of: start..<schedule.frameCount) {
+            try append(until: max(start, interval.lowerBound))
+            try append(until: min(schedule.frameCount, interval.upperBound), uninterrupted: true)
+        }
+        try append(until: schedule.frameCount)
         return spans
     }
 }
@@ -279,6 +287,48 @@ enum MotionPageResources {
     }
 }
 
+/// A face tracker belongs to a single renderer. Keep each continuous use in
+/// one delivery pass, including the outgoing mix on the next camera shot.
+/// The rest of the timeline can still be prepared, interrupted and reused.
+struct PreparedBeautySections {
+    private(set) var frames = IndexSet()
+    private(set) var coversMovie = false
+
+    init(project: RecorderProject, camera: TimelineMediaPlan?) {
+        guard let camera, !camera.slices.isEmpty else { return }
+        let rate = project.exportSettings.frameRate
+        guard let total = try? OutputFrameSchedule(duration: camera.outputDuration, frameRate: rate).frameCount,
+              total > 0 else { return }
+        let fps = Double(rate.rawValue)
+        let styles = project.segmentSceneStyles
+        var tail = 0.0
+        var previous: (id: UUID, sourceStart: Double, sourceEnd: Double, frameEnd: Int)?
+        for slice in camera.slices {
+            let style = styles[slice.segmentID]?.camera ?? project.camera
+            guard !style.isHidden else { tail = 0; continue }
+            if style.beauty.isEnabled { tail = slice.outputEnd + SegmentAppearanceTransition.cameraDuration }
+            let end = min(slice.outputEnd, tail)
+            guard slice.outputStart < end else { continue }
+            var first = max(0, Int((slice.outputStart * fps).rounded(.down)))
+            let last = min(total, Int((end * fps).rounded(.up)))
+            guard first < last else { continue }
+            // The tracker uses source time. A long insert or a retime can
+            // bring two distant output intervals back to adjacent raw frames.
+            // A definite rewind resets the tracker. Allow a frame of slack
+            // for a cut that falls between two output ticks.
+            if let previous, previous.id == slice.sourceID,
+               slice.sourceStart + slice.sourceTimeScale / fps >= previous.sourceStart,
+               slice.sourceStart <= previous.sourceEnd + CameraBeautyTracker.maximumTrackingGap {
+                first = min(first, previous.frameEnd)
+            }
+            frames.insert(integersIn: first..<last)
+            let sourceEnd = slice.sourceStart + (end - slice.outputStart) * slice.sourceTimeScale
+            previous = (slice.sourceID, slice.sourceStart, sourceEnd, last)
+        }
+        coversMovie = frames.count == total
+    }
+}
+
 struct PreparedVideoPlan: Sendable {
     struct Part: Sendable {
         let span: PreparedVideoSpan
@@ -293,21 +343,14 @@ struct PreparedVideoPlan: Sendable {
     let sourceSignature: Data
     let namespace: PreparedVideoNamespace
 
-    /// Vision tracking needs earlier frames only for a visible camera that
-    /// uses beauty. A scene preset can carry those settings on any recording.
     static func requiresContinuousBeauty(project: RecorderProject, camera: TimelineMediaPlan?) -> Bool {
-        guard let camera, !camera.slices.isEmpty else { return false }
-        let styles = project.segmentSceneStyles
-        return camera.slices.contains { slice in
-            let style = styles[slice.segmentID]?.camera ?? project.camera
-            return !style.isHidden && style.beauty.isEnabled
-        }
+        !PreparedBeautySections(project: project, camera: camera).frames.isEmpty
     }
 
     static func canSplit(_ request: EditorExportRequest) -> Bool {
         request.outputKind == .video && request.outputRange == nil
             && (1..<86_400).contains(request.mediaPlan.outputDuration)
-            && !requiresContinuousBeauty(project: request.project, camera: request.mediaPlan.camera)
+            && !PreparedBeautySections(project: request.project, camera: request.mediaPlan.camera).coversMovie
     }
 
     init?(request: EditorExportRequest, dimensions: CGSize, cursors: [CursorAssetID: CursorAssetMetrics],
@@ -316,13 +359,13 @@ struct PreparedVideoPlan: Sendable {
         let project = request.project
         let plan = request.mediaPlan
         let settings = project.exportSettings
-        // A manual preview may cover even a subsecond project. It never
-        // changes eligibility for splitting an automatic or final export.
-        let shortPreview = exactSpans != nil && request.outputRange == nil && request.outputKind == .video
-            && plan.outputDuration > 0 && plan.outputDuration < 1
-            && !Self.requiresContinuousBeauty(project: project, camera: plan.camera)
-        guard Self.canSplit(request) || shortPreview,
-              let spans = exactSpans ?? (try? PreparedVideoSpan.split(duration: plan.outputDuration, rate: settings.frameRate))
+        // Only manual previews may cover subsecond projects.
+        let beauty = PreparedBeautySections(project: project, camera: plan.camera)
+        guard request.outputRange == nil, request.outputKind == .video,
+              plan.outputDuration > 0, plan.outputDuration < 86_400,
+              plan.outputDuration >= 1 || exactSpans != nil, !beauty.coversMovie,
+              let spans = exactSpans ?? (try? PreparedVideoSpan.split(duration: plan.outputDuration,
+                  rate: settings.frameRate, protecting: beauty.frames))
         else { return nil }
         budget = PreparedVideoBudget(request: request, dimensions: dimensions)
         frameCount = spans.reduce(0) { $0 + $1.frameCount }
@@ -337,6 +380,7 @@ struct PreparedVideoPlan: Sendable {
         if let camera = assets.camera { common.insert(camera.version) }
         if let background = assets.wallpaper { common.insert(background.version) }
         var base = project
+        base.media = project.media?.preparedVideoManifest
         base.media?.microphone = nil
         base.title = ""
         base.createdAt = Date(timeIntervalSinceReferenceDate: 0)
@@ -394,6 +438,11 @@ struct PreparedVideoPlan: Sendable {
         func evaluate(_ span: PreparedVideoSpan, changed: Bool,
                       candidates: [PreparedVideoKey.Address] = []) throws -> (part: Part, busy: Bool) {
             try Task.checkCancellation()
+            // Applies to relocated history, manual previews and checkpoint
+            // prefixes as well as the initial preparation grid.
+            if beauty.frames.intersects(integersIn: span.frames) {
+                return (Part(span: span, key: nil, hasMotionPage: false, recentlyChanged: false), false)
+            }
             let range = span.range
             // Include joins and camera hand-offs around the edge. Persistent
             // motion and cut transitions can inherit state from earlier clips.
@@ -510,6 +559,7 @@ struct PreparedVideoPlan: Sendable {
                 var picture = source
                 picture.name = ""
                 picture.colorIndex = nil
+                picture.media = source.media.preparedVideoManifest
                 picture.media.microphone = nil
                 return picture
             }
@@ -577,6 +627,7 @@ struct PreparedVideoPlan: Sendable {
             // so a later export can rediscover them through the normal history.
             let refine = shortSectionsIn?.overlaps(span.range.start..<span.range.end) == true
             if exactSpans == nil, !hit(part), depth < 2, span.frameCount >= 4 * fps,
+               !beauty.frames.intersects(integersIn: span.frames),
                refine || previouslySplit || (depth == 0 && busy) {
                 let count = span.frameCount / 2
                 let middle = span.firstFrame + count

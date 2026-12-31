@@ -54,7 +54,29 @@ public struct ProjectMediaReference: Codable, Equatable, Sendable {
     /// Piecewise camera-clock correction. Times are stored on the original
     /// screen source clock so ripple edits do not move or invalidate them.
     public var syncAnchors: [MediaSyncAnchor] {
-        didSet { syncAnchors = Self.normalizedSyncAnchors(syncAnchors) }
+        didSet {
+            syncAnchors = Self.normalizedSyncAnchors(syncAnchors)
+            if syncAnchors.isEmpty { syncAnchorsRelativeToClock = nil }
+        }
+    }
+    /// Older projects authored absolute corrections. Only a newly started
+    /// calibration measures its offsets relative to the detected camera clock.
+    /// Keep the measurement itself out of project storage and undo history.
+    public private(set) var syncAnchorsRelativeToClock: Bool?
+
+    /// A zero point in a new calibration is only an editing handle. Keep
+    /// absolute legacy points and any zero points shaping a nonzero curve.
+    public var syncAnchorsForPlayback: [MediaSyncAnchor] {
+        syncAnchorsRelativeToClock == true && syncAnchors.allSatisfy { $0.offset == 0 } ? [] : syncAnchors
+    }
+
+    public mutating func setSyncAnchor(_ anchor: MediaSyncAnchor) {
+        if let index = syncAnchors.firstIndex(where: { $0.id == anchor.id }) {
+            syncAnchors[index] = anchor
+        } else {
+            if syncAnchors.isEmpty { syncAnchorsRelativeToClock = true }
+            syncAnchors.append(anchor)
+        }
     }
 
     public init(
@@ -84,6 +106,7 @@ public struct ProjectMediaReference: Codable, Equatable, Sendable {
         case sourceTimeScale
         case sourceEndTime
         case syncAnchors
+        case syncAnchorsRelativeToClock
     }
 
     public init(from decoder: any Decoder) throws {
@@ -111,6 +134,10 @@ public struct ProjectMediaReference: Codable, Equatable, Sendable {
                 forKey: .syncAnchors
             ) ?? []
         )
+        if !syncAnchors.isEmpty,
+           try container.decodeIfPresent(Bool.self, forKey: .syncAnchorsRelativeToClock) == true {
+            syncAnchorsRelativeToClock = true
+        }
     }
 
     private static func normalizedSyncAnchors(

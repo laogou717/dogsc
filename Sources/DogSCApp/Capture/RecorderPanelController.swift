@@ -8,7 +8,8 @@ import SwiftUI
 /// canonical sizes outside AppKit keeps phase transitions deterministic and
 /// prevents title-bar chrome from appearing between phases.
 enum RecorderPanelPolicy {
-    static let styleMask: NSWindow.StyleMask = [.borderless]
+    static let styleMask: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
+    static let collectionBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
     /// Bootstrap sizes only. The localized content reports its intrinsic size;
     /// shadow drawing is owned by AppKit and needs no transparent canvas.
     static let setupSize = NSSize(width: 358, height: 56)
@@ -75,11 +76,34 @@ enum RecorderPanelPolicy {
     }
 }
 
+/// An invisible, regular panel can join a desktop but not another app's
+/// full-screen Space. Check the display of the actual click, even after a drag.
+@MainActor
+final class RecorderDesktopAccess {
+    private let reference: NSPanel
+
+    init(frame: NSRect) {
+        reference = NSPanel(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        reference.isReleasedWhenClosed = false
+        reference.isExcludedFromWindowsMenu = true
+        reference.level = .floating
+        reference.collectionBehavior = RecorderPanelPolicy.collectionBehavior
+    }
+
+    func allowsActivation(at frame: NSRect) -> Bool {
+        if reference.frame != frame { reference.setFrame(frame, display: false) }
+        return reference.isOnActiveSpace
+    }
+
+    func close() { reference.close() }
+}
+
 @MainActor
 final class RecorderPanelController: NSObject, NSWindowDelegate {
     private let model: AppModel
     private let activateApplication: @MainActor () -> Void
-    private var panel: RecorderPanel
+    private let panel: RecorderPanel
+    private let desktop: RecorderDesktopAccess
     private let hostingView: RecorderHostingView<RecorderMainWindowRoot>
     private var hasPositionedPanel = false
     private var currentPhase: AppPhase
@@ -96,7 +120,8 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
     )
 
     init(model: AppModel, activateApplication: @escaping @MainActor () -> Void = {
-        NSApp.activate()
+        // A nonactivating panel can already hold key focus without owning the menu.
+        NSApp.activate(ignoringOtherApps: true)
     }) {
         self.model = model
         self.activateApplication = activateApplication
@@ -108,11 +133,20 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             rootView: RecorderMainWindowRoot(model: model, phase: model.phase)
         )
         hostingView.sizingOptions = []
-        panel = RecorderPanel(frame: NSRect(origin: .zero, size: initialSize), activates: model.phase == .setup)
+        let frame = NSRect(origin: .zero, size: initialSize)
+        panel = RecorderPanel(contentRect: frame, styleMask: RecorderPanelPolicy.styleMask,
+                              backing: .buffered, defer: false)
+        desktop = RecorderDesktopAccess(frame: frame)
+        panel.collectionBehavior = RecorderPanelPolicy.collectionBehavior
         super.init()
         contentPresentationRevision &+= 1
         hostingView.rootView = makeRoot(for: model.phase)
         configurePanel()
+        updateSetupActivation()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(updateSetupActivation),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
+        )
     }
 
     var window: NSPanel { panel }
@@ -127,9 +161,9 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
               !model.showsRequiredPermissionGate, !AppDialogPresenter.isPresenting,
               panel.isVisible, !panel.ignoresMouseEvents, panel.attachedSheet == nil,
               NSApp.modalWindow == nil else { return }
-        // A scroll over the source picker doesn't produce a mouse-down.
-        // Key focus alone doesn't tell us who owns the system menu.
-        if !NSRunningApplication.current.ownsMenuBar { activateApplication() }
+        // A deliberate mode scroll can arrive without a mouse-down.
+        updateSetupActivation()
+        if panel.allowsSetupActivation, !NSRunningApplication.current.ownsMenuBar { activateApplication() }
         if !panel.isKeyWindow { panel.makeKey() }
     }
 
@@ -201,18 +235,12 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             hide()
             return
         }
-        if !hidesSetupForSelection {
-            useActivatingPanel(phase == .setup && !selectionIsActive)
-        }
         let contentSize = phaseChanged ? fallbackSize : measuredSize ?? fallbackSize
 
         panel.level = CaptureWindowLevelPolicy.level(for: .recorderPanel(
             phase: phase,
             selectionActive: selectionIsActive
         ))
-        // CaptureSurfaceFilter excludes this process's helper windows. Keep
-        // the panel readable by other recorders throughout every phase.
-        panel.sharingType = .readOnly
         if !hasPositionedPanel {
             panel.setContentSize(contentSize)
             let savedFrame = UserDefaults.standard.string(
@@ -248,6 +276,9 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             hasPositionedPanel = true
         }
 
+        // Position first: each display can be showing a different Space.
+        updateSetupActivation()
+
         if phaseChanged {
             hostingView.rootView = makeRoot(for: phase)
             if !panel.isVisible { resizeContent(to: fallbackSize) }
@@ -264,7 +295,7 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         if phaseChanged || !panel.isVisible || panel.alphaValue < 1 {
             transition.show(panel, animated: true)
         }
-        if phase == .setup, !selectionIsActive, shouldActivateSetup {
+        if panel.allowsSetupActivation, shouldActivateSetup {
             activateApplication()
             panel.makeKeyAndOrderFront(nil)
         }
@@ -281,6 +312,7 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         }
         selectionIsActive = active
         selectionSource = active ? source : nil
+        updateSetupActivation()
         panel.level = CaptureWindowLevelPolicy.level(for: .recorderPanel(
             phase: currentPhase,
             selectionActive: active
@@ -305,40 +337,37 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
 
     func bringToFront() {
         guard currentPhase != .editor, !hidesSetupForSelection else { return }
+        updateSetupActivation()
         transition.show(panel, animated: !panel.isVisible)
+        if currentPhase == .setup && !panel.allowsSetupActivation {
+            panel.orderFrontRegardless()
+            return
+        }
         activateApplication()
         panel.makeKeyAndOrderFront(nil)
     }
 
     func shutdown() {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         motion.cancel()
         framePersistTask?.cancel()
         RecorderPopoverPresenter.shared.dismiss()
         transition.hide(panel, animated: false)
+        panel.delegate = nil
         panel.contentView = nil
         panel.close()
+        desktop.close()
     }
 
-    // AppKit assigns the nonactivating behavior when a panel is created.
-    // Give idle setup native first-click activation, and keep one passive
-    // window from device selection through countdown, capture and finishing.
-    private func useActivatingPanel(_ activates: Bool) {
-        guard panel.activatesOnClick != activates else { return }
-        motion.settle()
-        let frame = panel.frame
-        let visible = panel.isVisible && !panel.ignoresMouseEvents
-        let wasKey = panel.isKeyWindow
-        transition.hide(panel, animated: false)
-        panel.delegate = nil
-        panel.identifier = nil
-        panel.contentView = nil
-        panel.close()
-        panel = RecorderPanel(frame: frame, activates: activates)
-        configurePanel()
-        if visible {
-            transition.show(panel, animated: false)
-            if wasKey && NSApp.isActive { panel.makeKey() }
-        }
+    func windowDidChangeScreen(_ notification: Notification) {
+        updateSetupActivation()
+    }
+
+    // The bar and shortcut must keep their window numbers through the
+    // entire Space animation. Only the desktop focus policy changes.
+    @objc private func updateSetupActivation() {
+        panel.allowsSetupActivation = currentPhase == .setup && !selectionIsActive
+            && desktop.allowsActivation(at: panel.frame)
     }
 
     private func configurePanel() {
@@ -376,14 +405,8 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             phase: currentPhase,
             selectionActive: selectionIsActive
         ))
-        // A recorder HUD must keep one stable overlay identity while moving
-        // between displays with separate Spaces. This mirrors the camera HUD:
-        // the behavior is fixed at construction and never toggled while held.
-        panel.collectionBehavior = [
-            .canJoinAllSpaces,
-            .fullScreenAuxiliary,
-            .ignoresCycle,
-        ]
+        // CaptureSurfaceFilter excludes our own helper windows.
+        panel.sharingType = .readOnly
         panel.delegate = self
     }
 
@@ -428,12 +451,7 @@ enum RecorderTransportKey {
 }
 
 final class RecorderPanel: NSPanel {
-    convenience init(frame: NSRect, activates: Bool) {
-        let mask = RecorderPanelPolicy.styleMask
-        self.init(contentRect: frame, styleMask: activates ? mask : mask.union(.nonactivatingPanel),
-                  backing: .buffered, defer: false)
-    }
-
+    var allowsSetupActivation = false
     var onUserInteraction: (() -> Void)?
     var onTransportKey: ((UInt16) -> Bool)?
     weak var editorShortcut: RecorderEditorShortcut.Anchor?
@@ -457,6 +475,5 @@ final class RecorderPanel: NSPanel {
     }
 
     override var canBecomeKey: Bool { true }
-    var activatesOnClick: Bool { !styleMask.contains(.nonactivatingPanel) }
-    override var canBecomeMain: Bool { activatesOnClick }
+    override var canBecomeMain: Bool { allowsSetupActivation }
 }

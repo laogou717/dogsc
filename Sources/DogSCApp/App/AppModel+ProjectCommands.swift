@@ -81,16 +81,26 @@ extension AppModel {
         guard phase == .recordingComplete,
               !isResolvingCompletedRecording,
               !AppDialogPresenter.isPresenting,
-              currentSession != nil, recordingURL != nil else { return }
-        if WindowCoordinator.hasRecordingProjectEditor {
-            let sessionURL = currentSession?.packageURL
+              let session = currentSession, recordingURL != nil else { return }
+        let replacingEditor = WindowCoordinator.hasRecordingProjectEditor
+        if replacingEditor || completedRecordingTitle != project.title {
+            let sessionID = editorSessionID
             isResolvingCompletedRecording = true
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 defer { isResolvingCompletedRecording = false }
-                guard await WindowCoordinator.closeRecordingProjectEditorForReplacement(),
-                      phase == .recordingComplete,
-                      currentSession?.packageURL == sessionURL else { return }
+                if replacingEditor {
+                    guard await WindowCoordinator.closeRecordingProjectEditorForReplacement() else { return }
+                }
+                guard phase == .recordingComplete, editorSessionID == sessionID,
+                      currentSession?.packageURL == session.packageURL else { return }
+                do {
+                    _ = try await commitCompletedRecording(session, closing: false)
+                } catch {
+                    appendCompletedRecordingError(String(format: appLocalized("重命名项目包失败：%@"), appErrorDescription(error)))
+                    return
+                }
+                guard phase == .recordingComplete, editorSessionID == sessionID else { return }
                 openTake(at: position, duration: duration)
             }
             return
@@ -321,8 +331,7 @@ extension AppModel {
                   editorSessionID == sessionID else { return }
             let movedURL = moved.session.packageURL
             if movedURL.standardizedFileURL.path != currentURL.standardizedFileURL.path {
-                ProjectStore.recordMovedRecentProject(from: currentURL, to: movedURL)
-                playheadHistory.moved(from: currentURL, to: movedURL)
+                recordProjectMove(from: currentURL, to: movedURL)
                 relocateEditorMedia(for: project, to: moved.session)
                 refreshRecentProjects()
             }

@@ -79,6 +79,7 @@ struct ParallelVideoExport {
         let project = request.project
         let duration = request.mediaPlan.outputDuration
         guard duration >= 60, PreparedVideoPlan.canSplit(request),
+              !PreparedVideoPlan.requiresContinuousBeauty(project: project, camera: request.mediaPlan.camera),
               await EditorExportPreparation.canUseSecondEncoder else { return nil }
         let size = CanvasDimensions(width: Int(dimensions.width), height: Int(dimensions.height))
         let settings = project.exportSettings

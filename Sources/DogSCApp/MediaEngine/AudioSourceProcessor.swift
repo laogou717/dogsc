@@ -7,11 +7,13 @@ final class AudioSourceProcessor {
     static let knee: Float = 0.668_34
     static let ceiling: Float = 0.841_40 // -1.5 dBFS sample ceiling; AAC headroom.
     private let gain: Float
+    private(set) var inputPeak: Float = 0
     private var envelope: Float = 1
     private let attack = Float(exp(-1 / (0.0008 * 48_000)))
     private let release = Float(exp(-1 / (0.065 * 48_000)))
 
-    init(gain: Float) { self.gain = gain.isFinite ? min(max(gain, 0), 8) : 1 }
+    // Allow the 24 dB digital recording ceiling, including its peak limiter.
+    init(gain: Float) { self.gain = gain.isFinite ? min(max(gain, 0), 16) : 1 }
 
     func process(_ buffer: AVAudioPCMBuffer) {
         let samples = buffer.mutableAudioBufferList.pointee.mBuffers.mData!.assumingMemoryBound(to: Float.self)
@@ -19,6 +21,7 @@ final class AudioSourceProcessor {
         let count = Int(buffer.frameLength) * channels
         var peak: Float = 0
         vDSP_maxmgv(samples, 1, &peak, vDSP_Length(count))
+        if peak.isFinite { inputPeak = max(inputPeak, peak) }
         if envelope >= 0.9999, peak.isFinite, peak * gain <= Self.knee {
             var multiplier = gain
             vDSP_vsmul(samples, 1, &multiplier, samples, 1, vDSP_Length(count))

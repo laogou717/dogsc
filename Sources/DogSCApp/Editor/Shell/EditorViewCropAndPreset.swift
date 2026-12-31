@@ -48,10 +48,9 @@ extension EditorView {
             EditorAssetMonitor.shared.returnToProgramme()
             let source = target.media == nil ? target.sourceID : nil
             editorStore.cropSession.begin(
-                target: target, segments: map.segments, in: editorStore.project,
+                target: target, segments: map.segments, in: editorStore,
                 sourceSize: mediaSession.cropDisplaySize(sourceID: source, segmentID: target.id),
                 primarySize: mediaSession.primarySourceDisplaySize)
-            editorStore.beginInteraction(tool: .crop, selection: .crop, commandScope: .project)
         }
 
         if playbackController.cropStill(for: target.id) != nil {

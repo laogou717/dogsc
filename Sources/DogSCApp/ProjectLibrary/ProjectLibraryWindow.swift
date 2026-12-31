@@ -58,6 +58,13 @@ final class ProjectLibraryWindow: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
+    /// Returning to the recorder follows the same route as the close button.
+    /// A library sheet may still contain unsaved text or an import selection.
+    func dismissForRecording() {
+        guard let window, window.attachedSheet == nil else { return }
+        window.close()
+    }
+
     func windowWillClose(_ notification: Notification) {
         window = nil
         WindowCoordinator.libraryVisibilityChanged()
@@ -107,7 +114,7 @@ struct ProjectLibraryView: View {
     private var expanded: String? { navigation.page.expanded }
     private var search: String { navigation.page.search }
     @State private var editing: ProjectFolder?
-    @State private var deleting: ProjectFolder?
+    @State private var folderRemoval: AppDialog?
     @State private var creating: Bool
     @State private var newPackage: URL?
     @State private var displayedRevision: UInt64?
@@ -229,18 +236,30 @@ struct ProjectLibraryView: View {
         .sheet(item: $editing) { folder in
             EditFolderSheet(folder: folder, sample: members(folder).first)
         }
-        .alert(appLocalized("移除文件夹？"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-               presenting: deleting) { folder in
-            Button(appLocalized("取消"), role: .cancel) {}
-            Button(appLocalized("移除"), role: .destructive) {
-                navigation.removed(folder: folder.id)
-                index.remove(folder)
-            }
-        } message: { _ in Text(appLocalized("项目会保留在「全部项目」中，磁盘上的文件不会移动或删除。")) }
+        .appDialog($folderRemoval)
+    }
+
+    private func confirmRemoval(of folder: ProjectFolder) {
+        folderRemoval = Self.removalDialog(for: folder, index: index, navigation: navigation)
+    }
+
+    static func removalDialog(for folder: ProjectFolder, index: ProjectLibraryIndex, navigation: LibraryNavigation) -> AppDialog {
+        AppDialog(
+            title: "移除文件夹？",
+            message: "项目会保留在「全部项目」中，磁盘上的文件不会移动或删除。",
+            itemTitle: folder.name,
+            actions: [
+                .init(id: "cancel", title: "取消", role: .cancel),
+                .init(id: "remove", title: "移除", role: .destructive) { _ in
+                    guard let current = index.folders.first(where: { $0.id == folder.id }) else { return }
+                    navigation.removed(folder: current.id)
+                    index.remove(current)
+                }
+            ])
     }
 
     @ViewBuilder private var gestures: some View {
-        if editing == nil && !creating && deleting == nil {
+        if editing == nil && !creating && folderRemoval == nil {
             EditorInspectorNavigationGestures(
                 motion: motion, canGoBack: navigation.canGoBack && drag.item == nil && !selection.boxing,
                 canGoForward: navigation.canGoForward && drag.item == nil && !selection.boxing, canEscape: drag.item != nil,
@@ -367,7 +386,7 @@ struct ProjectLibraryView: View {
         return LibraryFolderTile(folder: folder, sample: items.first, count: items.count, compact: compact,
                                  selected: scope.folder == folder.id,
                                  open: { navigation.visit(.folder(folder.id)) },
-                                 edit: { editing = folder }, remove: { deleting = folder }, drag: drag)
+                                 edit: { editing = folder }, remove: { confirmRemoval(of: folder) }, drag: drag)
     }
 
     private var rowTools: some View {

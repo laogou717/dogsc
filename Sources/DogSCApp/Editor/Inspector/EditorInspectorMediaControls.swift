@@ -736,7 +736,7 @@ extension EditorInspectorView {
                 10
             )
         } else {
-            camera.syncAnchors.append(MediaSyncAnchor(
+            camera.setSyncAnchor(MediaSyncAnchor(
                 sourceTime: sourceTime,
                 offset: curve.offset(atSourceTime: sourceTime) + delta
             ))

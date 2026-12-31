@@ -56,6 +56,10 @@ final class EditorRecordingDropPreview {
         var duration: TimeInterval?
         var splitsEffects = false
         var isTitle = false
+        var isSticker = false
+        var scene: TitleScene?
+        var template: TitleTemplateLibrary.Header?
+        var overlayOnly: Bool { template.map { !$0.primary } ?? scene?.isOverlay ?? (isTitle || isSticker) }
         var isMovement = false
         var thumbnail: NSImage?
         var waveform: [Double] = []
@@ -73,7 +77,7 @@ final class EditorRecordingDropPreview {
         }
 
         func limited(to remaining: Double) -> Self {
-            guard kind == .audio else { return self }
+            guard kind == .audio || isSticker || scene != nil else { return self }
             var copy = self
             copy.duration = min(duration ?? remaining, remaining)
             return copy
@@ -114,7 +118,7 @@ final class EditorRecordingDropPreview {
     func commitVerticalPosition() { restoreVerticalPosition = nil }
 
     var gap: TimelineInsertionGap? {
-        guard let location, location.lane == nil, let item, item.kind != .audio, !item.isTitle, !item.isMovement,
+        guard let location, location.lane == nil, let item, item.kind != .audio, !item.overlayOnly, !item.isMovement,
               let length = item.duration else { return nil }
         return TimelineInsertionGap(time: location.time, length: length, width: location.width,
                                     duration: location.duration, splitsEffects: item.splitsEffects)
@@ -131,7 +135,8 @@ final class EditorRecordingDropPreview {
     }
 
     func begin(item value: EditorMediaDrag.Item?, project: RecorderProject,
-               durations: [UUID: TimeInterval], isAudio: Bool = false) {
+               durations: [UUID: TimeInterval], isAudio: Bool = false, stickerLibrary: EditorStickerLibrary? = nil,
+               titleLibrary: TitleTemplateLibrary? = nil) {
         end()
         isActive = true
         if isAudio { item = Item(name: appLocalized("音频"), kind: .audio) }
@@ -145,6 +150,22 @@ final class EditorRecordingDropPreview {
         case let .score(cue, _):
             guard let sound = cue.asset else { return }
             asset = sound
+        case let .sticker(key):
+            let library = stickerLibrary ?? .shared
+            guard let sticker = library.item(key) else { return }
+            item = Item(name: sticker.title, kind: .image, duration: 3, isSticker: true,
+                        thumbnail: library.thumbnail(sticker))
+            return
+        case let .titleTemplate(id, digest):
+            guard let entry = try? (titleLibrary ?? .shared).entry(id), entry.digest == digest else { return }
+            item = Item(name: entry.name, kind: .animation, duration: entry.header.duration,
+                        splitsEffects: true, isTitle: entry.header.titleLane, template: entry.header)
+            return
+        case let .titleScene(scene):
+            let spec = scene.definition
+            item = Item(name: appLocalized(spec.name), kind: .animation, duration: spec.duration,
+                        splitsEffects: true, isTitle: true, scene: scene, thumbnail: TitleScenePosters.cached(scene))
+            return
         case let .title(card):
             item = Item(name: card.text, kind: .image, duration: 3, isTitle: true)
             return

@@ -4,7 +4,7 @@ import SwiftUI
 enum ClipAttributeGroup: Hashable {
     case primary(PrimaryClipAttribute)
     case framing, transition, lens, focus, vignette, texture
-    case placement, opacity, mask, content, cameraMode, mosaic, border, backdrop
+    case placement, rotation, opacity, mask, content, cameraMode, mosaic, border, backdrop
     case volume, mix, fades, ducking
     case font, colors, baseline, secondary
 
@@ -18,6 +18,7 @@ enum ClipAttributeGroup: Hashable {
         case .vignette: appLocalized("暗角")
         case .texture: appLocalized("纹理")
         case .placement: appLocalized("位置与大小")
+        case .rotation: PrimaryClipAttribute.rotation.title
         case .opacity: appLocalized("不透明度")
         case .mask: appLocalized("形状与圆角")
         case .content: appLocalized("画面取景")
