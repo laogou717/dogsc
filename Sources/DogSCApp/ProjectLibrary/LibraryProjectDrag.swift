@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Locations stay in the library's content space, including when the list
-/// scrolls. A project never leaves the window as a pasteboard path or URL.
 @MainActor @Observable
 final class LibraryProjectDrag {
     static let space = "project-library-content"

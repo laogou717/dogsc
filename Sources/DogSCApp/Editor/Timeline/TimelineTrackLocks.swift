@@ -2,8 +2,6 @@ import Foundation
 import Observation
 import RecorderCore
 
-/// A lock follows a row in this editing session. Hiding the row does not
-/// remove its protection or affect the mix. It never travels with the movie.
 enum TimelineTrackLock: Hashable, Sendable {
     case primary, zoom, screenMotion, cameraMotion
     case subtitles, screenEffects, effects, titles(Int), layer(Int), audio(Int)
@@ -35,8 +33,6 @@ enum TimelineTrackLock: Hashable, Sendable {
         }
     }
 
-    /// Check the actual effect of a command. A ripple cut may also move
-    /// captions, and a move may touch two different image or sound rows.
     func changes(from before: RecorderProject, to after: RecorderProject) -> Bool {
         let a = before.timeline, b = after.timeline
         switch self {
@@ -44,7 +40,6 @@ enum TimelineTrackLock: Hashable, Sendable {
             if a.sourceSequence != b.sourceSequence ||
                 a.primarySegmentAudioOverrides != b.primarySegmentAudioOverrides ||
                 before.canvas.crop != after.canvas.crop { return true }
-            // Adding an unused source to the bin or changing its name is fine.
             if before.additionalSources != after.additionalSources {
                 return before.additionalSources.contains { old in
                     after.source(old.id).map { $0.crop != old.crop } ?? false
@@ -69,8 +64,6 @@ enum TimelineTrackLock: Hashable, Sendable {
     }
 
     private func changed<C: Equatable>(_ a: [C], _ b: [C], including: @escaping (C) -> Bool) -> Bool {
-        // Equal arrays normally share storage. Scan only a collection that
-        // actually changed, without building per-row arrays on live drags.
         a != b && !a.lazy.filter(including).elementsEqual(b.lazy.filter(including))
     }
 
@@ -86,7 +79,6 @@ struct LockedTimelineEdit: LocalizedError {
 
 @MainActor @Observable
 final class TimelineTrackLocks {
-    // Stable order lets a multi-row conflict identify the same row on retry.
     private(set) var tracks: [TimelineTrackLock] = []
     @ObservationIgnored private var warnedDraft: UUID?
     @ObservationIgnored var showNotice: ((String) -> Void)?

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Antigravity's headless protocol differs from the former Gemini CLI.
-/// Keep catalog and stream parsing independent of the chat view lifecycle.
 enum AntigravityCLI {
     struct Model: Sendable {
         let slug: String
@@ -18,9 +16,6 @@ enum AntigravityCLI {
 
     private static let effortOrder = ["minimal", "low", "medium", "high", "xhigh", "max"]
 
-    /// Collapses flat `(Low)/(Medium)/(High)/(XHigh)` Antigravity model rows
-    /// into one model entry with selectable effort variants, while preserving
-    /// non-effort models (such as `Orchestrator (Neon)`) untouched.
     static func groupedModels(from models: [Model]) -> [GroupedModel] {
         struct Bucket {
             let baseName: String

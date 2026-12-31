@@ -1,7 +1,5 @@
 import Foundation
 
-/// Time-varying presentation of the recorded screen card. Crop, frame chrome,
-/// border and shadow remain base appearance; this state owns spatial motion.
 public struct ScreenMotionState: Codable, Equatable, Sendable {
     public var position: NormalizedPoint
     public var scale: Double
@@ -33,25 +31,13 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var timing: TransitionTiming
     public var target: ScreenMotionState
-    /// 组合布局预设插入的跨轨道配对 ID；拖动/缩放一侧时另一侧跟随。
     public var groupID: UUID?
-    /// `.automatic` tracks the recorded pointer (matching Zoom's auto-follow);
-    /// `.manual` keeps the authored `target.position` anchor.
     public var origin: ZoomKeyframeOrigin
-    /// Stabilized pointer framing when the user last positioned an automatic
-    /// shot. Apply only subsequent pan displacement to the authored pose.
     public private(set) var followReference: NormalizedPoint?
-    /// Optional subtle 3D parallax tilt driven by the live auto-followed focus.
     public var dynamicTilt: Bool
-    /// An entrance belongs to the clip, never to the saved resting pose.
     public var entrance: ScreenEntrance?
-    /// A local edit belongs to this camera move, including its return.
-    /// Older projects inherit the defaults at the start of the shot.
     public var lensOverride: RecordingLens?
     public var textureOverride: LensTextureSettings?
-    /// `.hold` transitions over `leadInDuration` then holds; `.slowPush` glides
-    /// continuously from the inherited start toward `target` across the entire
-    /// clip duration with gentle ease-in-out.
     public var paceMode: MotionPaceMode
 
     public init(
@@ -96,16 +82,11 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
         paceMode == .slowPush ? timing.duration : min(timing.leadInDuration, timing.duration)
     }
 
-    /// Proxy zoom clip over this 3D clip's time range so `ProjectPointerTrack`
-    /// can drive smooth, dead-zone-stabilized pointer following identically to
-    /// automatic zoom clips across both preview and export.
     public func automaticFocusProxyClip() -> ZoomAnimationClip {
         ZoomAnimationClip(
             id: id,
             startTime: timing.startTime,
             endTime: timing.startTime + max(timing.duration, 0.01),
-            // Tracking has its own stable origin. Editing the composition
-            // must never rebuild a different path or feed back into itself.
             scale: max(target.scale, 1),
             focus: NormalizedPoint(x: 0.5, y: 0.5),
             origin: .automatic,
@@ -119,9 +100,6 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
         )
     }
 
-    /// Subtle parallax tilt offset around the authored base posture when
-    /// `origin == .automatic && dynamicTilt`. Kept intentionally restrained
-    /// (`±6°` pitch, `±8°` yaw) so screen text stays crisp and comfortable.
     public static func dynamicTiltDelta(
         for focus: NormalizedPoint
     ) -> (rotationX: Double, rotationY: Double) {
@@ -141,8 +119,6 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
         guard enabled != (origin == .automatic) else { return }
         if enabled {
             origin = .automatic
-            // A new centred shot can pick up the pointer immediately. A
-            // deliberately placed pose stays put when tracking is switched on.
             followReference = target.position == .init(x: 0.5, y: 0.5) ? nil : reference
         } else {
             target.position = resolvedTarget(automaticFocus: reference).position
@@ -154,10 +130,6 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
     public func resolvedTarget(automaticFocus: NormalizedPoint?) -> ScreenMotionState {
         guard origin == .automatic, var focus = automaticFocus else { return target }
         if let reference = followReference {
-            // Preserve the authored bias throughout the quiet region. A large
-            // traverse toward the opposite edge can otherwise pan the pointer
-            // right out of the picture. Ease only the opposing component out,
-            // with zero slope at both ends and no history to undo on seek.
             func positioned(_ value: Double, _ origin: Double, _ placed: Double) -> Double {
                 let bias = placed - origin
                 let delta = value - origin
@@ -184,21 +156,12 @@ public struct ScreenMotionClip: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// 锚点空间：rect 线性过渡需要的画布与适配尺寸。
-/// 提供后，位置/大小按“内容的几分之几对齐画布的几分之几”在 rect 空间线性
-/// 插值（缩放锚点从动画开始就钉在目标区域），而不是分别独立插值
-/// （pos×(W−scaledW) 的双线性路径会先居中放大、后漂移）。
 public struct ScreenAnchorViewport: Equatable, Sendable {
     public var canvasWidth: Double
     public var canvasHeight: Double
     public var fittedWidth: Double
     public var fittedHeight: Double
-    /// Outer border at screen-motion scale 1. The border scales with the card,
-    /// so it participates in the same direct pixel-offset interpolation.
     public var borderWidthAtScaleOne: Double
-    /// Decoration expansion beyond the recorded content at motion scale 1.
-    /// Window/browser chrome currently expands upward, but all four values are
-    /// explicit so positioning never assumes a symmetric card again.
     public var decorationTopAtScaleOne: Double
     public var decorationRightAtScaleOne: Double
     public var decorationBottomAtScaleOne: Double
@@ -227,7 +190,6 @@ public struct ScreenAnchorViewport: Equatable, Sendable {
     }
 }
 
-/// Strength follows the shot, so adjacent poses do not refocus at their seam.
 struct ScreenMotionOptics: Equatable, Sendable {
     var strength = 0.0
     var handingOff = false
@@ -239,16 +201,10 @@ struct ScreenMotionOptics: Equatable, Sendable {
     }
 }
 
-/// Evaluated screen motion plus a non-singular pixel-space translation.
-/// `ScreenMotionState.position` remains the persisted editing representation;
-/// render geometry consumes `manualOffset` when an anchor viewport is known.
 public struct ScreenMotionSample: Equatable, Sendable {
     public var state: ScreenMotionState
     var optics = ScreenMotionOptics()
     public var manualOffset: CompositionPoint?
-    /// The semantic point that must remain fixed while the decorated card is
-    /// tilted or rotated. It interpolates independently from the temporary
-    /// normalized position reconstructed for legacy 2D layout.
     public var projectionAnchor: NormalizedPoint
 
     public init(
@@ -263,19 +219,10 @@ public struct ScreenMotionSample: Equatable, Sendable {
 }
 
 private enum ScreenMotionFraming {
-    /// The project's ordinary screen placement. Edge values keep the complete
-    /// decorated card inside the canvas whenever its size permits.
     case placement
-    /// A 3D target is a point of interest inside the recorded screen. As the
-    /// target grows, that authored point moves into a central safe area while
-    /// remaining the real projection pivot.
     case focus
 }
 
-/// Immutable, pre-sorted screen motion evaluator. A clip starts from the last
-/// completed target and reaches its target exactly at `endTime`. 片段不再与
-/// 后一段相接且带回落时长时，先平滑回到基础状态再继续；相接的片段永远直接
-/// 串联（关键帧效果），过渡全部走非线性缓动。
 public struct ScreenMotionTrack: Equatable, Sendable {
     public let clips: [ScreenMotionClip]
     private let usesIndexedEvaluation: Bool
@@ -326,9 +273,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             : nil
     }
 
-    /// Changing the tilt, roll or look of adjacent 3D shots must not reset
-    /// the quiet-area history. Only the tracking proxy spans the junction.
-    /// The actual shot still owns its timing, bias, optics and orientation.
     func trackingSpan(for clip: ScreenMotionClip, project: RecorderProject) -> ScreenMotionClip {
         guard clip.origin == .automatic, clips.count > 1,
               let index = lastStartedClipIndex(at: clip.timing.startTime),
@@ -371,10 +315,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         ).state
     }
 
-    /// Render-facing sampling keeps translation in pixels. Converting a moving,
-    /// scaled card back into normalized position divides by
-    /// `canvas - scaledCard`; that denominator crosses zero when the card grows
-    /// through canvas size and caused the project-01 one-frame jump.
     public func sampleLayout(
         at time: TimeInterval,
         base: ScreenMotionState,
@@ -425,9 +365,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             return Self.entry(clip, from: inherited, framing: inheritedFraming, to: clipTarget,
                               at: time, motion: motion, viewport: anchorViewport)
         }
-        // A subframe gap still counts as a joined keyframe. Hold the outgoing
-        // plane until the next clip starts; a dormant return must not insert
-        // one frame of the untransformed base between the two targets.
         if touchesNextClip(after: index) {
             return Self.layoutSample(
                 for: clipTarget,
@@ -458,8 +395,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             )
     }
 
-    /// Compatibility path for malformed caller-constructed tracks. Persisted
-    /// projects are validated and always take the indexed path above.
     private func sampleLayoutByScanning(
         at time: TimeInterval,
         base: ScreenMotionState,
@@ -495,8 +430,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             }
             let clipTarget = clip.resolvedTarget(automaticFocus: automaticFocus)
             if time < clip.timing.endTime {
-                // 进入过渡按 leadInDuration 插值，之后到 endTime 保持目标；
-                // 缓缓推进模式按整段 duration 持续过渡到 endTime。
                 return Self.entry(clip, from: inherited, framing: inheritedFraming, to: clipTarget,
                                   at: time, motion: motion, viewport: anchorViewport)
             }
@@ -552,9 +485,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         )
     }
 
-    /// Dependencies of a cached render window. A long entry can still
-    /// depend on the other track after its nominal return has expired.
-    /// A joined 3D pan also inherits the quiet area from the whole run.
     public func shotDependencies(in window: Range<TimeInterval>, zooms: ZoomAnimationTrack,
                                  project: RecorderProject) -> (spatial: [ScreenMotionClip], zoomID: UUID?) {
         var spatial = clips(influencing: window)
@@ -598,8 +528,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
                 <= ZoomInterpolator.adjacencyTolerance
     }
 
-    /// 结尾回落窗口：从片段自身目标平滑回到基础状态，仅在片段没有相接的
-    /// 后继时生效；窗口结束后保持基础状态。
     private func returnFalloff(
         index: Int,
         base: ScreenMotionState,
@@ -649,9 +577,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         )
     }
 
-    /// Two touching tracks describe one camera. The new shot's entrance
-    /// replaces the old return, even if that return was shorter, longer, or
-    /// set to hold. A genuine overlap remains an intentional stacked effect.
     struct Junction {
         let zoom: ZoomAnimationClip
         let spatial: ScreenMotionClip
@@ -685,9 +610,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
               let spatial = lastStartedClip(at: time),
               let zoom = zooms.authoredShots(at: time)?.current else { return nil }
         let tolerance = ZoomInterpolator.adjacencyTolerance
-        // A short incoming clip can end before the outgoing return would
-        // have finished. Find the original receiver even several shots on.
-        // Otherwise a dormant return (or a held 3D pose) comes back to life.
         if spatial.timing.startTime > zoom.startTime {
             guard zoom.paceMode != .pullBack,
                   let receiver = lastStartedClip(at: min(time, zoom.endTime + tolerance)),
@@ -715,7 +637,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         var sample = interpolateLayout(from: base, to: pose, progress: spatialWeight, matchZoom: true,
             anchorViewport: viewport, fromFraming: .placement, toFraming: .focus, projectionAnchor: pose.position)
         if sample.optics.tiltTransition != nil {
-            // The other endpoint is a magnified flat card, not the 1× base.
             let width = sample.state.scale + (1 - spatialWeight) * base.scale * (junction.zoom.scale - 1)
             sample.optics.tiltTransition?.fraction = spatialWeight * pose.scale / max(width, 0.0001)
         }
@@ -723,9 +644,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         return sample
     }
 
-    // A continuous automatic zoom can start during the tail of a settled
-    // 3D shot. Use one transition from that pose to the tracked viewport.
-    // Keep intentional stacked zooms, grouped movements and custom curves.
     func handoff(at time: Double, to zoom: ZoomAnimationTrack, base: ScreenMotionState,
                  viewport: ScreenAnchorViewport, focus: NormalizedPoint?) -> (ScreenMotionSample, Double)? {
         guard let outgoing = activeClip(at: time), outgoing.timing.easing == .spring,
@@ -776,8 +694,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
     ) -> ScreenMotionSample {
         let position: NormalizedPoint
         if let viewport = anchorViewport {
-            // rect 空间线性插值：缩放锚点全程钉在两端 rect 连线上，
-            // 不会先居中放大再漂移。
             let scaledW0 = from.scale * viewport.fittedWidth
             let scaledW1 = to.scale * viewport.fittedWidth
             let scaledW = mix(scaledW0, scaledW1, t)
@@ -796,8 +712,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
             )
             let denomX = viewport.canvasWidth - scaledW
             let denomY = viewport.canvasHeight - scaledH
-            // 中间态 pos 允许超出 0...1（rect 线性路径在放大过渡中需要）；
-            // 只有持久化的目标值要求 0...1，采样插值不受此限。
             position = NormalizedPoint(
                 x: abs(denomX) > 0.001
                     ? ux / denomX
@@ -823,9 +737,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         var optics = ScreenMotionOptics()
         if matchZoom, t > 0, t < 1, state.scale > 0,
            from.rotationX != to.rotationX || from.rotationY != to.rotationY {
-            // Blending degrees before projection makes the far edge brake too
-            // early. Blend the projected axes in pixels. The current rect
-            // already carries S(t), so the target's share is t*S1 / S(t).
             optics.tiltTransition = .init(from: from, to: to, fraction: t * to.scale / state.scale)
         }
         optics.strength = mix(fromFraming == .focus ? 1 : 0, toFraming == .focus ? 1 : 0, t)
@@ -848,11 +759,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         var result = ScreenMotionSample(
             state: state,
             manualOffset: manualOffset,
-            // A first entry from the flat base keeps the authored pivot from
-            // its first frame. A previously tilted target already has a pivot:
-            // carry it into the next transition and move it with the same
-            // eased progress as the plane, rather than jumping to a new pivot
-            // while the old rotation is still fully applied.
             projectionAnchor: inheritedProjectionAnchor.map { inherited in
                 NormalizedPoint(
                     x: mix(inherited.x, projectionAnchor.x, t),
@@ -899,8 +805,6 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         let contentCenterY: Double
         switch framing {
         case .placement:
-            // Solve the content centre from the complete asymmetric card
-            // bounds. Base-screen edge values keep chrome and border inside.
             contentCenterX = state.position.x
                 * (viewport.canvasWidth - decoratedWidth)
                 + contentWidth / 2 + left
@@ -910,19 +814,11 @@ public struct ScreenMotionTrack: Equatable, Sendable {
         case .focus:
             let focusX = min(max(state.position.x, 0), 1)
             let focusY = min(max(state.position.y, 0), 1)
-            // A corner target is a point of interest, not an instruction to
-            // pin the complete card to that canvas corner. At high zoom move
-            // the selected content point into a central composition-safe area
-            // (about 31%/69% at 3x and above), while low zoom retains the
-            // familiar edge placement. The point itself remains the 3D pivot.
             let recenter = min(max((cardScale - 1) / 2, 0), 1) * 0.62
             let boundedX = left
                 + focusX * max(viewport.canvasWidth - left - right, 0)
             let boundedY = top
                 + focusY * max(viewport.canvasHeight - top - bottom, 0)
-            // Recentring refers to the complete card, just like placement.
-            // Keep the content's inset from that centre at every scale so a
-            // centred 3D target does not drift when it has a top toolbar.
             let targetX = mix(boundedX, (viewport.canvasWidth + left - right) / 2, recenter)
             let targetY = mix(boundedY, (viewport.canvasHeight + top - bottom) / 2, recenter)
             contentCenterX = targetX + (0.5 - focusX) * contentWidth

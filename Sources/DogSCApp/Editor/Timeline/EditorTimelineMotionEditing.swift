@@ -75,8 +75,6 @@ extension EditorTimelineView {
                     isSelected: selected,
                     isHovered: hovered
                 )
-                // 片段全部保留圆角；首尾相接处在交界处画一条分割线，
-                // 既能看出是两段，又不会像两个圆角叠在一起那样脏。
                 let touchesPrevious = index > 0
                     && clips[index - 1].timing.endTime
                         >= clip.timing.startTime - ZoomInterpolator.adjacencyTolerance
@@ -144,7 +142,6 @@ extension EditorTimelineView {
                 )
             }
 
-            // 悬浮空白处显示创建起点：拖动形成区间，单击添加默认长度片段。
             EditorTimelineCreateIndicator(
                 hover: laneHover,
                 ownership: gestureOwnership,
@@ -169,8 +166,6 @@ extension EditorTimelineView {
         }
         .frame(width: width, height: motionTimelineHeight, alignment: .leading)
         .contentShape(Rectangle())
-        // 与缩放轨同一单手势分发模型：按下按命中区域（手柄/片段/空白）分发为
-        // 调整、移动或创建。
         .gesture(motionTrackGesture(track: track, width: width, duration: duration))
         .onContinuousHover(coordinateSpace: .local) { phase in
             switch phase {
@@ -182,7 +177,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Motion clips scale with their lane like every other clip.
     var motionClipHeight: CGFloat { motionTimelineHeight - 2 * TimelineRowMetrics.inset(for: motionTimelineHeight) }
 
     private func motionRetainedClipIndices(
@@ -354,9 +348,6 @@ extension EditorTimelineView {
         width: CGFloat,
         duration: TimeInterval
     ) {
-        // Keep the motion lanes on the same complete-session boundary as the
-        // zoom lane. Clearing only gestureOwnership can leave an abandoned
-        // EditorStore preview transaction swallowing this new drag.
         cancelActiveTimelineGesture()
         captureEffectPressSelection()
         let clips = track == .screen ? screenMotionTimelineClips : cameraMotionTimelineClips
@@ -374,7 +365,6 @@ extension EditorTimelineView {
             barHeight: Double(motionClipHeight),
             itemsAreOrdered: true
         )
-        // Alt+单击快捷裁剪：切分运动片段（与主片段同一快捷逻辑），不进入拖拽。
         if timelinePressModifiers.contains(.option) {
             switch zone {
             case let .move(id), let .resize(id, _):
@@ -444,7 +434,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// 悬浮在空白处且该处有空隙时，返回"+"指示的 x 位置（画布内容坐标）。
     func motionCreateIndicatorX(
         location: CGPoint?,
         track: EditorMotionTimelineTrack,
@@ -623,8 +612,6 @@ extension EditorTimelineView {
         guard current != timing else { return }
         let baseline = editorStore.project.timeline
         editorStore.updateTimelineInteraction(updatesTimeline: liftedEffectID == nil) { project in
-            // Always derive the partner and dormant returns from the press,
-            // including when the user drags back to the original position.
             project.timeline.screenMotionClips = baseline.screenMotionClips
             project.timeline.cameraMotionClips = baseline.cameraMotionClips
             switch clip.track {
@@ -633,8 +620,6 @@ extension EditorTimelineView {
                     $0.id == clip.id
                 }) else { return }
                 project.retimeScreenMotion(at: index, to: timing)
-                // 相接关系被这次拖动改变时，同步修复结尾片段的回落时长：
-                // 不再相接（成为结尾）且没有回落时长的片段补上默认回落。
                 for patch in EditorTimelineMath.motionReturnNormalizations(
                     afterEditing: clip.id,
                     among: project.timeline.screenMotionClips,
@@ -680,10 +665,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// 组合预设配对片段跟随：一侧被拖动/缩放时，其他轨道的同组片段按相同的
-    /// 起点/终点位移跟随（先整体平移再修正终点）。每个伙伴都从拖动开始时的
-    /// 快照原点计算（与被拖片段一致），不会在已跟随的位置上重复叠加；
-    /// 受各自轨道邻接边界约束，与被拖片段同属一次交互，提交后一次撤销。
     func syncLinkedMotionPartners(
         sourceClipID: UUID,
         partnerOrigins: [EditorMotionPartnerOrigin],
@@ -728,7 +709,6 @@ extension EditorTimelineView {
         )
         for partner in partnerOrigins where partner.id != sourceClipID {
             if project.timeline.screenMotionClips.contains(where: { $0.id == partner.id }) {
-                // 边界按拖动开始时的持久布局计算（伙伴条目替换回快照原点）
                 guard let bounds = EditorMotionTimelinePresentation.bounds(
                     for: partner.id,
                     items: project.timeline.screenMotionClips,
@@ -799,8 +779,6 @@ extension EditorTimelineView {
         }
         do {
             _ = try editorStore.commitInteraction(actionName: actionName)
-            // Editing time ranges preserves the user's playhead.
-            // Explicit selection remains the only reveal action.
         } catch {
             editorStore.cancelInteraction()
             onError(error.localizedDescription)
@@ -818,8 +796,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Alt+单击切分运动片段：左段保留到切点（目标烘焙为切点处状态），
-    /// 右段从切点继续到原目标，播放效果与原片段一致；一次撤销。
     func splitMotionClip(
         track: EditorMotionTimelineTrack,
         id: UUID,
@@ -844,8 +820,6 @@ extension EditorTimelineView {
                 ),
                 motion: editorStore.sceneEditingProject.motion
             )
-            // A split keeps follow, posture, pace and optical settings. The
-            // original entrance belongs only to the piece containing it.
             var left = clip
             left.timing = pieces.left
             left.target = baked
@@ -883,7 +857,6 @@ extension EditorTimelineView {
             let project = editorStore.project
             let baked = CameraMotionTrack(timeline.cameraMotionClips).sample(
                 at: pieces.splitTime,
-                // 和渲染、新建同一个基准：这一刻的逐片段摄像头姿态。
                 base: project.cameraMotionBase(atOutputTime: pieces.splitTime),
                 cameraAspectRatio: cameraAspect,
                 canvasAspectRatio: canvasAspect,
@@ -914,19 +887,11 @@ extension EditorTimelineView {
         }
     }
 
-    /// 切分时间学：左段 [start, t]（进入过渡按长度截断、无回落——与右段相接），
-    /// 右段 [t, end]（回落保持原值）。右段 leadIn：过渡期切开时保留剩余过渡
-    /// （曲线连续）；保持期切开时给默认过渡时长——此时右段与原状态一致，
-    /// 长 leadIn 无害，而用户一旦改右段目标，就能自然过渡而不是瞬间跳变。
     static func splitMotionTiming(
         of timing: TransitionTiming,
         at time: TimeInterval,
         defaultLeadIn: TimeInterval = 0.7
     ) -> (left: TransitionTiming, right: TransitionTiming, splitTime: TimeInterval)? {
-        // A split is exactly at the playhead. Reject positions that would
-        // leave a shorter-than-supported piece instead of silently moving
-        // the cut away from the position shown to the user. The tolerance
-        // only covers frame-grid floating-point rounding at the limit.
         let minimumPieceDuration: TimeInterval = 0.05
         let tolerance: TimeInterval = 0.000_1
         guard time.isFinite,
@@ -945,8 +910,6 @@ extension EditorTimelineView {
         right.leadInProgressOffset = 0
         right.startTime = t
         right.duration = timing.endTime - t
-        // 过渡期切开：保留剩余过渡（曲线与原片段一致）；保持期切开：给默认
-        // 过渡时长——未改目标是空过渡，改了目标则自然过渡而非瞬间跳变。
         let remainingLeadIn = leadInEnd - t
         right.leadInDuration = min(
             remainingLeadIn > 0.000_1 ? remainingLeadIn : defaultLeadIn,

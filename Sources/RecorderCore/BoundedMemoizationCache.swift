@@ -1,9 +1,5 @@
 import Foundation
 
-/// Small thread-safe LRU used for expensive deterministic render paths whose
-/// parameter keys can change continuously while an inspector slider moves.
-/// Keeping every historical parameter value turns one gesture on a long
-/// recording into unbounded arrays of precomputed samples.
 final class BoundedMemoizationCache<Key: Hashable, Value>: @unchecked Sendable {
     private let capacity: Int
     private let condition = NSCondition()
@@ -21,20 +17,12 @@ final class BoundedMemoizationCache<Key: Hashable, Value>: @unchecked Sendable {
         return finishBuild(created, for: key) ?? created
     }
 
-    /// Builds a value only when the caller can finish the complete work. This
-    /// is used by cancellable background prewarming: a cancelled partial result
-    /// must never occupy the cache and later masquerade as a complete render
-    /// path on the playback thread.
     func valueIfBuilt(for key: Key, build: () -> Value?) -> Value? {
         if let existing = cachedValueOrClaimBuild(for: key) { return existing }
         let created = build()
         return finishBuild(created, for: key)
     }
 
-
-    /// Returns an existing value, or reserves this key for the caller. Other
-    /// threads asking for the same key wait for that one build instead of
-    /// independently allocating another long render path.
     private func cachedValueOrClaimBuild(for key: Key) -> Value? {
         condition.lock()
         while true {

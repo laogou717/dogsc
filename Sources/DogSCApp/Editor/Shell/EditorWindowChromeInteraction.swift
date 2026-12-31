@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Restores native title-bar behavior in the editor's custom, full-size
-/// toolbar. Controls remain above this view and keep their own hit targets;
-/// only otherwise-empty chrome reaches this AppKit surface.
 struct EditorWindowChromeInteraction: NSViewRepresentable {
     func makeNSView(context: Context) -> EditorWindowChromeView {
         EditorWindowChromeView()
@@ -29,15 +26,10 @@ final class EditorWindowChromeView: NSView {
             return
         }
 
-        // The editor extends SwiftUI content through a transparent title bar,
-        // so AppKit cannot infer a drag region from an empty SwiftUI Spacer.
-        // Forward blank-chrome drags to the owning window explicitly.
         window.performDrag(with: event)
     }
 }
 
-/// AppKit drives the actual resize and emits the same live-resize events as
-/// a drag. Retain only the destination and the last user-sized rectangle.
 @MainActor
 enum EditorWindowZoomState {
     private static let restoreFrames = NSMapTable<NSWindow, NSValue>.weakToStrongObjects()
@@ -62,9 +54,6 @@ enum EditorWindowZoomState {
             return
         }
 
-        // setFrame(... animate: true) enters a nested event loop. It can
-        // keep the window moving while starving the editor clock and input
-        // for the entire zoom. Animate the actual frame on the normal loop.
         targets.setObject(NSValue(rect: target), forKey: window)
         NSAnimationContext.runAnimationGroup { animation in
             animation.duration = 0.275
@@ -95,8 +84,6 @@ enum EditorWindowTitlebarDoubleClickAction {
         }
     }
 
-    /// Keep the editor in its current Space. Use an explicit restore rect
-    /// because editors often open already filling the entire work area.
     static func performNativeZoom(on window: NSWindow) {
         guard !window.styleMask.contains(.fullScreen) else { return }
         guard let visible = window.screen?.visibleFrame else {
@@ -116,8 +103,6 @@ enum EditorWindowTitlebarDoubleClickAction {
                 targetFrame = defaultRestoredFrame(in: visible)
             }
         } else {
-            // Manual moves and resizes have normally saved this already.
-            // Avoid invalidating preference observers as zoom starts.
             if EditorWindowZoomState.lastNonFilledFrame(for: window) != referenceFrame {
                 EditorWindowZoomState.rememberNonFilledFrame(referenceFrame, for: window)
                 window.saveFrame(usingName: AppPreferences.editorWindowFrameAutosaveName)
@@ -126,8 +111,6 @@ enum EditorWindowTitlebarDoubleClickAction {
         }
 
         EditorWindowZoomState.resize(window, to: targetFrame)
-        // Animated resizes persist the actual final frame in the window
-        // delegate. Reduced motion takes the direct path without a live resize.
         if EditorWindowZoomState.activeTargetFrame(for: window) == nil {
             let filled = isFrameFilled(window.frame, in: visible)
             if AppPreferences.editorWindowPrefersFilled != filled { AppPreferences.editorWindowPrefersFilled = filled }
@@ -159,10 +142,6 @@ private enum EditorTitlebarDoubleClickPreference {
     case minimize
     case none
 
-    /// macOS currently exposes this choice in Desktop & Dock. Newer systems
-    /// store an action string, while older systems expose only the legacy
-    /// minimize Boolean. Read both so the custom title bar follows the same
-    /// preference across OS versions instead of imposing an app-specific one.
     static var current: Self {
         let defaults = UserDefaults.standard
 
@@ -187,14 +166,10 @@ private enum EditorTitlebarDoubleClickPreference {
                 : .zoom
         }
 
-        // AppKit's long-standing title-bar default is zoom. This fallback is
-        // used only when neither the modern nor legacy preference is present.
         return .zoom
     }
 }
 
-/// Mono's group has an 80 pt slot, independent of the system traffic-light
-/// spacing. All three actions still go through the owning editor window.
 struct EditorWindowButtons: View {
     let window: () -> NSWindow?
     @Environment(\.controlActiveState) private var active
@@ -219,7 +194,6 @@ struct EditorWindowButtons: View {
         .frame(width: 80, height: 32)
     }
 
-    // Mono's window marks use a 20-unit grid, including the two split arrows.
     private enum WindowMark: Shape {
         case close, minimize, zoom
 

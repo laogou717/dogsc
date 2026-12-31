@@ -1,9 +1,5 @@
 import Foundation
 
-/// The canvas stays fixed while a recording card settles to the next source's
-/// own aspect in 240 ms, only between compatible mockups. The source pixels
-/// still use contain fitting. This
-/// value is shared by live preview and export, with no wall-clock animation.
 public struct RecordingAspectTransitions: Equatable, Sendable {
     public static let duration: TimeInterval = 0.240
 
@@ -27,10 +23,6 @@ public struct RecordingAspectTransitions: Equatable, Sendable {
     }
     private var spans: [Span] = []
 
-    /// `crops` is keyed by recording, `segmentCrops` by occurrence: a clip that
-    /// opted out of following its recording is framed by the latter, so the
-    /// aspect this table morphs to has to come from the same authority the
-    /// renderer samples with. Pass `project.segmentCrops`.
     public init(primary: TimelineMediaPlan, sourceAspectRatios: [UUID: Double], crops: [UUID: NormalizedCrop],
                 frameStyles: [UUID: ScreenFrameStyle] = [:],
                 segmentStyles: [UUID: SegmentSceneStyle] = [:],
@@ -53,8 +45,6 @@ public struct RecordingAspectTransitions: Equatable, Sendable {
             if previousSourceID == nil {
                 transition = Transition(start: slice.outputStart, from: croppedAspect, to: croppedAspect)
             } else if previousSourceID != slice.sourceID || previousFrame != frame || previousAspect != croppedAspect {
-                // A short intervening clip can end before its morph finishes.
-                // Start the next morph at that presented value, not its target.
                 let compatible = Self.canTransition(
                     from: previousFrame, to: frame)
                 transition = Transition(start: slice.outputStart,
@@ -78,8 +68,6 @@ public struct RecordingAspectTransitions: Equatable, Sendable {
             || (previous.isBrowserFrame && next.isBrowserFrame)
     }
 
-    /// Returns the uncropped aspect consumed by the scene evaluator. The
-    /// evaluator applies this source's crop once, just as it does at rest.
     public func sourceAspectRatio(atOutputTime time: TimeInterval, sourceID: UUID?) -> Double? {
         guard time.isFinite, let sourceID else { return nil }
         var lower = 0, upper = spans.count

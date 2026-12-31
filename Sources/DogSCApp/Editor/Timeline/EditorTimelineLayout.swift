@@ -35,7 +35,6 @@ struct EditorTimelineControlButtonStyle: ButtonStyle {
     }
 }
 
-/// Keep canvas-element observation local to the two selection commands.
 private struct TimelineSelectionCommands<Content: View>: View {
     @ObservedObject private var elements = MotionElementEditor.shared
     @ViewBuilder let content: () -> Content
@@ -46,13 +45,10 @@ extension EditorTimelineView {
     func timelineLaneSurface(
         isFocused: Bool
     ) -> some View {
-        // A neutral lift: lane colour is an accent, never a full-row wash.
         EditorTheme.chrome(isFocused ? 0.025 : 0)
             .allowsHitTesting(false)
     }
 
-    /// 传输条按用户任务分区：播放 / 剪辑 / 视图状态 / 缩放，
-    /// 不按“一次性按钮还是开关”这种实现形态分组。
     private func timelineCapsule<Content: View>(
         @ViewBuilder _ content: () -> Content
     ) -> some View {
@@ -113,8 +109,6 @@ extension EditorTimelineView {
             controlDivider
 
             EditorViewScope {
-                // Read the resting clock in this small scope, never the playback clock
-                // in the track tree. Recheck at dispatch in case playback has moved.
                 let _ = restingClock.time
                 Button {
                     if canSplitCurrentTimelineSelectionAtPlayhead { splitCurrentTimelineSelectionAtPlayhead() }
@@ -169,8 +163,6 @@ extension EditorTimelineView {
             },
             set: { position in
                 let clampedPosition = min(max(position, 0), 1)
-                // EditorSlider already coalesces drags and flushes on release.
-                // A second display link adds a refresh of latency to each step.
                 zoomTimeline(to: pow(maximumTimelineZoom, clampedPosition), pointerViewportX: nil)
             }
         )
@@ -250,8 +242,6 @@ extension EditorTimelineView {
             TimelineAssistantButton(compact: layout.iconOnlyTimelineControls)
             Spacer(minLength: 8)
                 .overlay {
-                    // Let the controls determine available width. Feedback
-                    // never displaces a button or covers the ruler below.
                     if let notice = attributeNotice {
                         ViewThatFits(in: .horizontal) {
                             Text(notice.text).fixedSize()
@@ -363,8 +353,6 @@ extension EditorTimelineView {
         .accessibilityElement(children: .contain)
     }
 
-    /// 选择 (A) / 切割 (B) / 平移 (H). Cut splits the clip under the click, then the
-    /// tool stays until A or Esc.
     private var timelineToolPicker: some View {
         timelineSegment(
             [
@@ -551,15 +539,12 @@ extension EditorTimelineView {
             timelineMarqueeOverlay().zIndex(25)
             primaryVisualTransferHint().zIndex(50)
 
-            // CUT-003/CUT-004: the action itself lives in the dedicated lane;
-            // only its non-interactive guide enters the primary clip.
             if let cutX {
                 Rectangle()
                     .fill(EditorTheme.accent)
                     .frame(width: 1, height: primaryTimelineHeight)
                     .offset(x: cutX - 0.5, y: primaryLaneTop)
                     .allowsHitTesting(false)
-                    // Keep the edit target above the passive hover guide.
                     .zIndex(30)
             }
 
@@ -602,9 +587,6 @@ extension EditorTimelineView {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("时间线")
         .accessibilityValue(String(format: appLocalized("播放头位于 %@"), timelineTimestamp(playbackTime)))
-        // All time-bound geometry (clips, waveform masks and handles) changes
-        // in one display update. Do not inherit a button/delete/layout spring.
-        // Explicit local ink and display-mode fades remain scoped below this.
         .transaction { $0.animation = nil }
     }
 
@@ -624,7 +606,6 @@ extension EditorTimelineView {
             visibleRange: visibleRange
         )
         return ZStack(alignment: .topLeading) {
-            // Moving a marker should refresh only the ruler buttons.
             EditorViewScope {
                 rulerInput(width: width, duration: duration, visibleRange: visibleTimeRange)
                     .frame(width: TimelineAxis.documentWidth(width), height: timelineScaleHeight)
@@ -635,9 +616,6 @@ extension EditorTimelineView {
                                        pointsPerSecond: width / max(duration, 0.001))
                     .frame(height: timelineScaleHeight)
             }
-            // The ruler is a small, viewport-bounded drawing. Rendering it in
-            // the current display pass avoids the blank asynchronous frame
-            // that used to appear while its size changed during zoom.
             TimelineLaneDrawing(content: EditorRulerTicks(
                 width: width, duration: duration, preparedRange: preparedRange))
             .equatable()
@@ -716,8 +694,6 @@ extension EditorTimelineView {
             documentWidth: width,
             visibleRange: next
         )
-        // The native clip view can move within the existing buffer for free.
-        // Beyond it, defer rebuilding interactive rows until scrolling stops.
         guard currentBucket != nextBucket else { return }
         if let document = scrollView.documentView as? NativeTimelineDocument,
            document.projectPan(from: timelineVisibleDocumentRange, to: visible) { return }
@@ -738,7 +714,6 @@ extension EditorTimelineView {
     ) {
         if event.type == .leftMouseDown {
             let progress = min(max(playbackController.outputTime / max(duration, 0.001), 0), 1)
-            // The drawing range can still be on its initial bucket during attachment.
             let visibleRange = timelineScrollView.flatMap { scroll -> ClosedRange<CGFloat>? in
                 let bounds = scroll.timelineVisibleMediaRect
                 return bounds.width > 1 ? bounds.minX...bounds.maxX : nil
@@ -752,7 +727,6 @@ extension EditorTimelineView {
             return
         }
 
-        // A structural edit, Escape or deactivation can retire this press.
         guard let press = rulerPress else { return }
         let ended = event.type == .leftMouseUp
         defer { if ended { rulerPress = nil } }
@@ -762,8 +736,6 @@ extension EditorTimelineView {
                                 ended: ended, modifiers: event.modifierFlags)
             return
         }
-        // Resolve the modifier state of this exact mouse event. During a
-        // delayed mouse-up the physical keys may already have changed.
         func rulerTime(atX x: CGFloat) -> TimeInterval {
             let time = EditorTimelineMath.clampedTime(atX: Double(x), width: Double(width), duration: duration)
             let target = magneticTime(time, width: width, duration: duration, modifiers: event.modifierFlags)
@@ -783,8 +755,6 @@ extension EditorTimelineView {
             return
         }
 
-        // An acquired gesture owns every subsequent event, including mouse-up
-        // outside the ruler. Never issue a speculative seek to undo it later.
         guard let drag = intent ?? press.initialDrag(to: point, scaleHeight: timelineScaleHeight, ended: ended) else { return }
         if drag == .marquee {
             updateTimelineMarquee(from: press.start, to: point, width: width, duration: duration,
@@ -803,7 +773,6 @@ extension EditorTimelineView {
     }
 }
 
-/// Keep token-by-token changes out of the timeline layout.
 private struct TimelineAssistantButton: View {
     let compact: Bool
     @State private var running = false

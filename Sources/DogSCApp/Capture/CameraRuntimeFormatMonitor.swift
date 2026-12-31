@@ -41,9 +41,6 @@ struct RollingHostTimeWindow {
     }
 }
 
-/// Owns the rolling cadence window used to report the format that a camera is
-/// actually delivering. Keeping this state outside `CameraRecorder` makes the
-/// capture session responsible for orchestration rather than telemetry math.
 final class CameraRuntimeFormatMonitor {
     private static let logger = Logger(
         subsystem: "cn.laogou.dogsc",

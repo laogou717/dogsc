@@ -23,8 +23,6 @@ extension RecorderProject {
     }
 }
 
-/// Root categories and searches look through folders, so "Video" still finds
-/// every video. Inside a folder the same controls narrow just that folder.
 struct MediaFolderView {
     let index: MediaFolderIndex
     let current: MediaFolderIndex.Folder?
@@ -123,8 +121,6 @@ struct FolderNameField: View {
     }
 }
 
-/// Keep the insertion point in the row and select the old name after the
-/// source menu has stopped tracking. Return and blur commit, Escape discards.
 struct EditorInlineNameField: View {
     let id: UUID
     let name: String
@@ -197,8 +193,6 @@ struct EditorInlineNameField: View {
     }
 }
 
-/// Only the existing back control and folder contents react to a pull.
-/// The title, menu and all of the bin's controls keep their hit targets.
 struct MediaFolderBackIndicator: View {
     let motion: InspectorMotion
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

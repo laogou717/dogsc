@@ -10,7 +10,6 @@ struct TimelineWaveformSlot: Identifiable, Equatable {
     let sourceOffset: CGFloat
     var selected = false
 
-    /// Leave the grip and the clip's coloured edge clear of the waveform.
     func mask(height: CGFloat, origin: CGFloat, expanded: Bool = false) -> Path {
         let clearGrip = expanded && selected && width >= TimelineTrimGrip.minimumInsideWidth
         let desired: CGFloat = clearGrip ? 9 : selected ? 3.1 : EditorTimelineClipGeometry.halfGap
@@ -21,8 +20,6 @@ struct TimelineWaveformSlot: Identifiable, Equatable {
     }
 }
 
-/// Both committed and draft waveforms use the same immutable audio placement.
-/// Pixel sampling reads cached PCM peaks; it never reloads the recording.
 struct EditorTimelineMergedWaveform: View {
     let system: [UUID: EditorTimelineWaveformData]
     let microphone: [UUID: EditorTimelineWaveformData]
@@ -30,8 +27,6 @@ struct EditorTimelineMergedWaveform: View {
     let microphonePlan: TimelineMediaPlan?
     let systemGains: [EditorTimelineWaveformGainRange]
     let microphoneGains: [EditorTimelineWaveformGainRange]
-    /// Clips inserted on the main track that carry their own sound (an HTML
-    /// motion's effects, an inserted video), mapped through the primary plan.
     var inserted: [WaveformEnvelopeChannel] = []
     let width: CGFloat
     let height: CGFloat
@@ -69,8 +64,6 @@ struct EditorTimelineMergedWaveform: View {
     }
 }
 
-/// Drawing consumes a prepared envelope only. A compatible cached window is
-/// projected by media time during zoom/scroll while the worker refines it.
 private struct WaveformEnvelopeCanvas: View, @MainActor Animatable, @MainActor Equatable {
     @StateObject private var envelope: WaveformEnvelopeModel
 
@@ -80,8 +73,6 @@ private struct WaveformEnvelopeCanvas: View, @MainActor Animatable, @MainActor E
         self.slots = slots
         self.reordering = reordering
         self.expansion = expansion
-        // The main lane shares its last rendered peaks with live zoom. A
-        // lifted/reordered selection has a different time map and its own model.
         _envelope = StateObject(wrappedValue: timelineEnvelope ?? WaveformEnvelopeModel())
     }
 
@@ -103,8 +94,6 @@ private struct WaveformEnvelopeCanvas: View, @MainActor Animatable, @MainActor E
         let inverted = EditorTheme.onAccentFill
         let expanded = expansion > 0.01
         let prepared = envelope.displayed
-        // Keep the worker and its previous samples alive across a drag. Even
-        // with many visible clips the envelope is built once, not per clip.
         GeometryReader { geometry in
             let size = geometry.size
             let path = outline(prepared, size: size)
@@ -123,7 +112,6 @@ private struct WaveformEnvelopeCanvas: View, @MainActor Animatable, @MainActor E
                 Canvas { context, _ in
                     guard !path.isEmpty else { return }
                     guard let slots else {
-                        // Only the lifted group paints without slots.
                         context.fill(path, with: .color(inverted))
                         return
                     }
@@ -162,12 +150,8 @@ struct WaveformEnvelopeChannel: Equatable, Sendable {
     let data: EditorTimelineWaveformData
     let plan: TimelineMediaPlan
     let gains: [EditorTimelineWaveformGainRange]
-    /// Set for an inserted clip's own sound: only slices playing that file
-    /// read these samples (the plan is the whole primary plan).
     var mediaAudioPath: String?
     var sourceID: UUID?
-    /// A reattached soundtrack may contain several independently trimmed
-    /// parts. Each belongs to one occurrence, even when the file is reused.
     var linked: [UUID: [AudioClip]] = [:]
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -211,9 +195,6 @@ struct WaveformEnvelopeRequest: Equatable, Sendable {
 
     func sample(isCancelled: () -> Bool = { Task.isCancelled }) -> [Double]? {
         guard !channels.isEmpty else { return [] }
-        // Sources in one lane share a media plan. Resolve each drawing time
-        // once per plan instead of copying/searching the full slice placement
-        // separately for every source and every inserted sound.
         var groups: [(plan: TimelineMediaPlan, channels: [WaveformEnvelopeChannel])] = []
         for channel in channels {
             if let index = groups.firstIndex(where: { $0.plan == channel.plan }) {
@@ -226,9 +207,6 @@ struct WaveformEnvelopeRequest: Equatable, Sendable {
         let step = duration / Double(count)
         for index in values.indices {
             if index.isMultiple(of: 128), isCancelled() { return nil }
-            // Take the peak across each drawing cell, not just its midpoint.
-            // Both sources contribute to one envelope; their own timing and
-            // mute/volume settings are respected before the visual merge.
             for fraction in [0.2, 0.5, 0.8] {
                 let time = start + (Double(index) + fraction) * step
                 for group in groups {
@@ -260,8 +238,6 @@ struct WaveformEnvelopeShape: Shape {
         let amplitude = compactAmplitude + (rect.height * 0.30 - compactAmplitude) * progress
         let step = rect.width / CGFloat(samples.count - 1)
         func peakHeight(at index: Int) -> CGFloat {
-            // Boosted audio must stay inside the compact band. The expanded
-            // endpoint keeps its existing envelope and display gain unchanged.
             let compactPeak = min(samples[index], 1)
             let peak = compactPeak + (samples[index] - compactPeak) * Double(progress)
             return CGFloat(peak) * amplitude
@@ -291,9 +267,6 @@ struct WaveformEnvelopeShape: Shape {
             path.addLine(to: CGPoint(x: x, y: center - peakHeight(at: index)))
         }
         if runStart != nil { closeRun(at: samples.count - 1) }
-        // The compact strip has a continuous zero line through rests, even
-        // between decaying peaks. No channels means no path (guard above).
-        // Keep silence empty in the expanded waveform editor.
         if progress < 1 {
             let half = band.height * 0.009 * (1 - progress)
             path.addRect(CGRect(x: 0, y: center - half, width: rect.width, height: 2 * half))
@@ -303,8 +276,6 @@ struct WaveformEnvelopeShape: Shape {
 }
 
 extension WaveformEnvelopeChannel {
-    /// Reuse the playback placement rules with the *displayed* slices, so a
-    /// live trim, reorder or rate change doesn't wait for a new composition.
     static func mainTrack(plan: TimelineMediaPlan, project: RecorderProject,
                           inputs: [String: EditorMediaInput],
                           waveforms: [String: EditorTimelineWaveformData]) -> [Self] {
@@ -335,8 +306,6 @@ extension WaveformEnvelopeChannel {
 }
 
 enum EditorTimelineInsertedWaveformLoader {
-    /// Decodes (or reads from the shared cache) each inserted file's sound.
-    /// Files without an audio track are simply absent.
     static func load(
         inputs: [String: EditorMediaInput],
         cached: [String: EditorTimelineWaveformData],

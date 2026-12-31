@@ -3,8 +3,6 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// One stat, including the inode for atomic replacements with identical size and date.
-/// A resolved absolute path also keeps different project packages independent.
 enum MediaFileRevision {
     static func key(_ url: URL) -> String {
         var info = stat()
@@ -13,9 +11,6 @@ enum MediaFileRevision {
     }
 }
 
-/// Original image pixels shared by preview, snapshots and export. GIF timing
-/// follows the source frame delays and the segment's source clock, including
-/// trims and speed changes. Decoded frames have one bounded cache.
 final class ImageMediaFrameCache: @unchecked Sendable {
     static let shared = ImageMediaFrameCache()
 
@@ -25,14 +20,7 @@ final class ImageMediaFrameCache: @unchecked Sendable {
     }
 
     private final class Sequence: NSObject {
-        /// Identifies the file's content, not this instance. Decoded frames
-        /// outlive the sequence in their own cache: keying them on an instance
-        /// UUID orphaned every frame of a file as soon as the sequence was
-        /// evicted, while they went on holding the frame budget. It also makes
-        /// a replaced file decode again instead of serving stale pixels.
         let fingerprint: String
-        /// Re-stat at most twice a second; `frame(at:time:)` runs per display
-        /// frame for every timed sticker on screen.
         var checkedAt: TimeInterval = .greatestFiniteMagnitude
         let source: CGImageSource
         let information: Information
@@ -80,9 +68,6 @@ final class ImageMediaFrameCache: @unchecked Sendable {
         }
     }
 
-    // Only the lookup/creation of a file slot is shared between URLs.
-    // ImageIO may do disk I/O even while reading metadata. Never perform
-    // that work or decode a GIF while holding the directory lock.
     private final class Slot {
         let lock = NSLock()
         var sequence: Sequence?
@@ -112,8 +97,6 @@ final class ImageMediaFrameCache: @unchecked Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         if let cached = slot.sequence, now - cached.checkedAt <= 0.5,
            revision == nil || revision == cached.fingerprint { return cached }
-        // Check again under the file lock. Another request may have observed
-        // a newer replacement while the thumbnail request was waiting.
         let fingerprint = MediaFileRevision.key(url)
         if let cached = slot.sequence, fingerprint == cached.fingerprint {
             cached.checkedAt = now
@@ -126,8 +109,6 @@ final class ImageMediaFrameCache: @unchecked Sendable {
         return sequence
     }
 
-    /// Drops what was decoded from this file, for a caller that has just
-    /// rewritten it and cannot wait for the next staleness check.
     func invalidate(at url: URL) {
         directoryLock.withLock { sequences.removeObject(forKey: url as NSURL) }
     }
@@ -143,8 +124,6 @@ final class ImageMediaFrameCache: @unchecked Sendable {
         sample(at: url, time: time, revision: revision)?.image
     }
 
-    /// The pixel identity is a file revision and a decoded frame number.
-    /// Identical samples can span many display ticks, including on GIFs.
     func sample(at url: URL, time: TimeInterval, revision: String? = nil) -> (image: CIImage, key: String)? {
         let slot = slot(for: url)
         slot.lock.lock()

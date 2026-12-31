@@ -1,9 +1,6 @@
 import AppKit
 import RecorderCore
 
-/// The mutable edit, undo and selection still belong to the regular document.
-/// Until mouse-up the exact projected timeline is rendered in the viewport.
-/// The ruler, track headers and pointer stay in their original coordinates.
 @MainActor
 final class TimelineReorderProjection: NSObject {
     private let original: TimelineScaleScene
@@ -48,8 +45,6 @@ final class TimelineReorderProjection: NSObject {
             scene.markers = cache.recordingMarkers(store.project.recordingMarkers, map: map)
         }
 
-        // Overlapping audio or captions can temporarily require an extra row.
-        // Fit them into the old lane until release so the grip never jumps.
         for (index, track) in original.layout.tracks.enumerated() {
             guard case let .post(lane) = track.kind else { continue }
             let rows = cache.laneRows(lane, for: store, reordering: timeline)

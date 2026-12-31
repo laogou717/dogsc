@@ -1,9 +1,6 @@
 import SwiftUI
 import RecorderCore
 
-/// Shared material for the independent tools surrounding the video: the
-/// recorder's island. One solid shape, a machined top edge that fades toward
-/// the bottom, and a soft cast shadow. Parameter groups inside stay flat.
 struct EditorFloatingSurface: ViewModifier {
     var cornerRadius: CGFloat = EditorInterfaceRadius.floating
 
@@ -18,9 +15,6 @@ struct EditorFloatingSurface: ViewModifier {
     }
 }
 
-/// The recorder's top-lit rim, shared by every island shape in the editor:
-/// a hairline that defines the silhouette on any backdrop, with a lit bevel
-/// just inside it that fades toward the bottom.
 struct EditorIslandEdge<S: InsettableShape>: View {
     let shape: S
     var body: some View {
@@ -29,34 +23,19 @@ struct EditorIslandEdge<S: InsettableShape>: View {
     }
 }
 
-// MARK: - Page handoff
-
-/// Timing shared by every content swap, including in-place mode changes
-/// that fade one layer out and another in without changing identity.
 enum EditorSwapTiming {
-    // Crossfade, not a relay: the new content starts arriving at the same
-    // moment the old one starts leaving, so there is never an empty frame.
-    /// For a single in-place crossfade (no identity change).
     static var crossfade: Animation { .easeOut(duration: 0.16) }
-    /// Expanding geometry follows the same lively settle as the approved
-    /// incoming pages. Interpolation remains shared across native layers.
     static var layout: Animation? {
         SpringMotion.standard
     }
 }
 
-/// Picks the side a swap drifts from, given an ordered list of options.
 func editorSwapEdge<T: Equatable>(from old: T, to new: T, in order: [T], vertical: Bool = false) -> Edge {
     let forward = (order.firstIndex(of: new) ?? 0) >= (order.firstIndex(of: old) ?? 0)
     return vertical ? (forward ? .bottom : .top) : (forward ? .trailing : .leading)
 }
 
-
 extension AnyTransition {
-    /// The single content-swap transition of the editor. Every place a
-    /// choice replaces content (rail tools, frame sub-pages, background
-    /// sources, film/waveform, disclosure groups) uses this, drifting in
-    /// from the edge of the option that was chosen.
     static func editorSwap(edge: Edge) -> AnyTransition {
         guard !SpringMotion.reducesMotion else { return .identity }
         let shift: CGSize = switch edge {
@@ -75,7 +54,6 @@ extension AnyTransition {
 }
 
 extension InspectorTab {
-    /// Hand-drawn counterpart of `icon`, sharing the recorder's stroke.
     var lineIcon: AppLineIcon.Kind {
         switch self {
         case .frame: .scene
@@ -88,8 +66,6 @@ extension InspectorTab {
     }
 }
 
-/// Chrome and preview use the same ratio, so unused letterboxing never
-/// separates the tools from the visible canvas on a wide display.
 enum EditorWorkspaceGeometry {
     static func aspectRatio(canvas: CanvasStyle, sourceSize: CGSize) -> CGFloat {
         let sourceSize = sourceSize.width > 0 && sourceSize.height > 0 ? sourceSize : CGSize(width: 16, height: 9)
@@ -100,10 +76,6 @@ enum EditorWorkspaceGeometry {
     }
 }
 
-/// What the stage's shape is derived from. A morph runs only between two
-/// inputs that differ in the authored ratio alone; entering or leaving crop
-/// mode and the first measurement of the source snap, because those have
-/// their own transitions (or none).
 struct EditorStageAspectInput: Equatable {
     let ratio: CGFloat
     let isCropping: Bool
@@ -116,10 +88,6 @@ struct EditorStageAspectInput: Equatable {
     }
 }
 
-/// The single, preview-only source of truth for the canvas shape while the
-/// aspect ratio changes. Both the stage frame and the rendered canvas read
-/// `value(at:)` for the same frame, so the picture reflows continuously in
-/// both directions. It never touches the project or the undo history.
 struct EditorCanvasAspectMorph: Equatable {
     let id = UUID()
     let from: CGFloat
@@ -133,17 +101,12 @@ struct EditorCanvasAspectMorph: Equatable {
         return SpringMotion.canvasMorphCurve.value(at: linear)
     }
 
-    /// Interpolates in log space so 16:9 → 9:16 passes through 1:1 at the
-    /// midpoint and widening and narrowing feel the same speed.
     func value(at date: Date) -> CGFloat {
         let t = CGFloat(progress(at: date))
         guard t < 1 else { return to }
         return exp(log(from) + (log(to) - log(from)) * t)
     }
 
-    /// The stage's displayed ratio for one frame. Before `onChange` has
-    /// registered a new target the previous shape is held for that one
-    /// frame, so the canvas never jumps to the new aspect first.
     static func displayed(
         target: EditorStageAspectInput,
         settled: EditorStageAspectInput?,
@@ -156,7 +119,6 @@ struct EditorCanvasAspectMorph: Equatable {
     }
 }
 
-/// Small contextual tools share the same feedback as the monitor controls.
 struct EditorSoftRaisedButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         Surface(configuration: configuration)

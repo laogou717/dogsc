@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-// Small marks have an optically enlarged eye and a single knockout. Use
-// the illustrated version at larger sizes, including the launch handoff.
 struct DogMark: View {
     var size: CGFloat = 24
     @Environment(\.colorScheme) private var colorScheme
@@ -26,8 +24,6 @@ struct DogMark: View {
 extension DogMark {
     @MainActor
     static func menuBarImage(description: String) -> NSImage {
-        // Knock out the portrait. macOS supplies the right contrast on
-        // every wallpaper, including when the menu is selected.
         let side: CGFloat = 17
         let image = NSImage(size: NSSize(width: side, height: side), flipped: true) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
@@ -64,8 +60,6 @@ enum DogLanding {
     }
 }
 
-// Only reacts while a hand is nearby. Both pieces are vector geometry;
-// the dog and its eye never have to be redrawn at the screen refresh rate.
 struct DogPortrait: View {
     @State private var tilt = CGPoint.zero
     @State private var hot = false

@@ -1,13 +1,8 @@
 #include "MotionPixels.h"
 #include <string.h>
 
-// Subtle gradients have a lot of low-bit dither. Grouping the same bit
-// across adjacent pixels lets LZ4 skip long runs of stable high bits.
-// No colour conversion, quantization, alignment or row assumptions.
 typedef uint8_t Bytes __attribute__((ext_vector_type(16)));
 
-// Split 4 interleaved channels or 8 consecutive pixels. Reverse with the
-// inverse shuffle. Both lengths are compile-time constants at the call site.
 static inline void shuffle(Bytes *rows, int count, bool inverse) {
     const int half = count / 2;
     for (int step = 1; step < count; step *= 2) {
@@ -33,8 +28,6 @@ static inline void exchange(Bytes *a, Bytes *b, int shift, uint8_t mask) {
     *a ^= d << shift;
 }
 
-// Transpose sixteen 8 x 8 bit matrices in parallel. Self-inverse. Keep
-// shifts constant so the compiler emits immediate vector instructions.
 static inline void transpose(Bytes v[8]) {
     for (int i = 0; i < 4; i++) exchange(v+i, v+i+4, 4, 0x0f);
     for (int i = 0; i < 8; i += 4) {
@@ -75,8 +68,6 @@ static inline void rearrange(uint8_t *restrict out, const uint8_t *in, size_t co
 }
 
 void DogSCMotionBitPlanes(uint8_t *restrict out, const uint8_t *in, size_t count, bool unpack) {
-    // A little over 1 MiB keeps all 32 streams local and avoids a power-
-    // of-two stride mapping the streams onto the same cache lines.
     const size_t block = (1 << 20) + 512;
     while (count) {
         size_t chunk = count < block ? count : block;

@@ -15,8 +15,6 @@ extension AgentTimelineWork.Action {
     var acknowledgment: TimeInterval { isInspection ? 2.4 : isCommit ? 1.14 : 0.82 }
 }
 
-/// A highlight is a snapshot of a real tool call on one particular edit.
-/// Nothing in this path can move the playhead, select a clip or mutate a project.
 struct AgentTimelineCue: Equatable {
     let call: UUID
     let kind: AgentTimelineWork.Action
@@ -44,8 +42,6 @@ struct AgentTimelineCue: Equatable {
             revision = work.revision
             duration = work.duration
             if kind == .cutting, let processed = work.processedCuts {
-                // The worker removes ranges from right to left. While it
-                // starts, point at the first range about to be processed.
                 batchTotal = work.spans.count
                 completedCuts = processed
                 spans = Array(work.spans.suffix(max(1, processed)))
@@ -56,8 +52,6 @@ struct AgentTimelineCue: Equatable {
         guard duration.isFinite, duration > 0, !spans.isEmpty else { return nil }
     }
 
-    /// A fast burst of reads can all fit in a single glide. Keep the real
-    /// positions, without queuing clicks long after the calls have ended.
     func includingReads(from previous: Self?) -> Self {
         guard let previous, previous.kind == kind, previous.revision == revision,
               previous.duration == duration, previous.call != call,
@@ -68,8 +62,6 @@ struct AgentTimelineCue: Equatable {
     }
 }
 
-/// Coalesce a burst around the latest read. An edit takes priority
-/// immediately, even when the previous read hasn't finished its animation.
 struct AgentTimelineFocus {
     private(set) var current: AgentTimelineCue?
     private var pending: AgentTimelineCue?
@@ -90,8 +82,6 @@ struct AgentTimelineFocus {
             return
         }
         if let current, cue.revision < current.revision { return }
-        // A slow, older read ending must not reclaim the cursor from a
-        // more recent inspection. All reads publish a resolved event first.
         if work.phase == .succeeded && !cue.kind.isCommit && current?.call != cue.call { return }
         if current == cue || (work.phase == .succeeded && !cue.kind.isCommit &&
             current?.kind == cue.kind && current?.call == cue.call) {
@@ -112,7 +102,6 @@ struct AgentTimelineFocus {
         } else if let expires, now >= expires {
             self = Self()
         }
-        // A long background analysis can outlive a short, concurrent look at a frame.
         if current == nil, let activeCue = active.reversed().lazy.compactMap(AgentTimelineCue.init).first {
             show(activeCue, now: now, finished: false)
         }
@@ -121,8 +110,6 @@ struct AgentTimelineFocus {
     private mutating func show(_ cue: AgentTimelineCue, now: TimeInterval, finished: Bool) {
         current = cue
         pending = nil
-        // A selection needs the full approach + press + drag before a read
-        // can take over. A committed edit still interrupts immediately.
         let hold = cue.kind.isSelection ? cue.kind.acknowledgment
             : cue.kind.isCommit ? 0.62 : cue.kind.isInspection ? 0.42 : 0.15
         holdUntil = now + hold
@@ -130,8 +117,6 @@ struct AgentTimelineFocus {
     }
 }
 
-/// All distances are in viewport points, measured downwards from the ruler.
-/// The entire document can be many screens wide at high zoom.
 struct AgentTimelineLayout: Equatable {
     var revision: UInt64
     var duration: Double
@@ -144,8 +129,6 @@ struct AgentTimelineLayout: Equatable {
     var tracks: [Track] = []
     var primarySegments: [ResolvedRecordingSegment] = []
 
-    /// Reference the editor's already packed rows. Looking up a single
-    /// placed clip uses the same ID index as hit testing, even in stacked lanes.
     struct Track: Equatable {
         enum Kind: Equatable { case zoom, screenMotion, cameraMotion, post(TimelineLane) }
         let kind: Kind
@@ -180,8 +163,6 @@ struct AgentTimelineLayout: Equatable {
         var tip: CGPoint
         var dragFrom: CGFloat?
         var edge: Edge?
-        // For a contact sheet, visit a few real, visible sample positions.
-        // Never interpolate fake inspection events or move the playhead.
         var reviewStops: [CGFloat] = []
     }
 
@@ -214,8 +195,6 @@ struct AgentTimelineLayout: Equatable {
             let interval = CGRect(x: left, y: lane.lowerBound, width: max(0, right - left),
                                   height: lane.upperBound - lane.lowerBound)
             if isRange, !primarySegments.isEmpty, right > left {
-                // Preserve an exact partial cut inside a clip. At each seam
-                // intersect with the same face the filmstrip actually draws.
                 let lower = max(span.start, offset / scale)
                 let upper = min(span.end, (offset + width) / scale)
                 guard upper > lower else { continue }
@@ -237,7 +216,6 @@ struct AgentTimelineLayout: Equatable {
                 let clipped = frame.intersection(viewport)
                 if clipped.width > 0 { rects.append(clipped) }
             } else {
-                // A review sample or committed join marks an instant.
                 rects.append(interval)
             }
         }
@@ -255,8 +233,6 @@ struct AgentTimelineLayout: Equatable {
             return Projection(rects: rects, tip: CGPoint(x: latest.midX, y: y))
         }
         if cue.kind == .preview, cue.spans.count >= 3, rects.count >= 3 {
-            // Visit real right edges. A long interval split by the filmstrip
-            // is one gesture, not a series of clicks on the individual faces.
             var stops = [CGFloat]()
             var end = rects[0].maxX
             for rect in rects.dropFirst() {
@@ -275,8 +251,6 @@ struct AgentTimelineLayout: Equatable {
             let stops = middle - first > 32 && last - middle > 32 ? [first, middle, last] : [first, last]
             return Projection(rects: rects, tip: CGPoint(x: last, y: y), reviewStops: stops)
         }
-        // Sweep only through the focused, contiguous group. Other cuts get
-        // static outlines, never a simulated drag across an untouched gap.
         if cue.kind.isSelection, focus.width > 0 {
             var start = focus.minX, end = focus.maxX
             let gap = 2 * EditorTimelineClipGeometry.halfGap + 0.01
@@ -306,11 +280,8 @@ struct AgentTimelineLayout: Equatable {
     private var underRuler: ClosedRange<CGFloat> { (ruler - 3)...ruler }
 
     private func track(for kind: AgentTimelineWork.Action) -> ClosedRange<CGFloat> {
-        // Hidden, deleted and folded clips have no reliable onscreen row.
         if kind.isClip { return underRuler }
         if kind.isCaption {
-            // The subtitle lane can be hidden or just about to appear.
-            // Mark time under the ruler without opening a lane for the user.
             guard let subtitleHeight else { return underRuler }
             let top = tracks.first { $0.kind == .post(.subtitles) }?.top ?? ruler
             let inset = TimelineRowMetrics.inset(for: subtitleHeight)

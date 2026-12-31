@@ -8,9 +8,6 @@ enum CaptureWindowPresentationRole: Equatable {
     case recorderMemo
 }
 
-/// The only owner of capture-window level arithmetic. Selection and recording
-/// guides share one overlay band. Display/window/area selection hides the
-/// setup bar; preparation, recording and device setup keep controls above it.
 enum CaptureWindowLevelPolicy {
     private static let overlayLevel = NSWindow.Level(
         rawValue: NSWindow.Level.floating.rawValue + 1
@@ -19,8 +16,6 @@ enum CaptureWindowLevelPolicy {
         rawValue: NSWindow.Level.floating.rawValue + 2
     )
 
-    /// A settings card can cover idle capture tools, but the countdown and
-    /// recording controls must remain reachable. Ignore unrelated utility panels.
     @MainActor
     static func settingsLevel(among windows: [NSWindow]) -> NSWindow.Level {
         let hasFloatingTool = windows.contains { window in
@@ -59,8 +54,6 @@ enum CaptureOverlayScreenPolicy {
               targetFrame.minX.isFinite, targetFrame.minY.isFinite,
               targetFrame.width.isFinite, targetFrame.height.isFinite else { return nil }
         let intersection = targetFrame.intersection(screenFrame)
-        // Match the mask's minimum visible cutout. A screen without a hole
-        // must never become a solid recording dimmer.
         guard !intersection.isNull, !intersection.isInfinite,
               intersection.width > 1, intersection.height > 1 else { return nil }
         return intersection.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)
@@ -93,10 +86,6 @@ enum CaptureOverlayScreenPolicy {
     }
 }
 
-/// Geometry for the device card that belongs to the recorder bar. The card is
-/// centred on the complete recorder bar and attached above/below it. Anchoring
-/// to the individual source button made Display and Device cards visibly drift
-/// left because those buttons live at the bar's leading edge.
 enum CaptureSelectionCardPlacement {
     static let edgeInset: CGFloat = 16
     static let attachmentGap: CGFloat = 12
@@ -141,8 +130,6 @@ enum CaptureSelectionCardPlacement {
         return CGPoint(x: centerX, y: centerY)
     }
 
-    /// Use only the footprint of the device picker, including when many
-    /// devices are connected or the bar sits halfway down a small display.
     static func deviceFrame(count: Int, anchor: CGRect?, visible: CGRect) -> CGRect {
         let safe = visible.insetBy(dx: edgeInset, dy: edgeInset)
         let room = anchor.map { max($0.minY - safe.minY, safe.maxY - $0.maxY) - attachmentGap } ?? safe.height

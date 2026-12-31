@@ -3,9 +3,6 @@ import Foundation
 import OSLog
 import RecorderCore
 
-/// Quantize absolute cut points once. Independent rounding of start and
-/// duration can put a one-tick hole between otherwise contiguous edits.
-/// Volume automation must use these same boundaries, including at 20x.
 private func compositionBoundary(_ seconds: Double) -> CMTime {
     let scale: CMTimeScale = 60_000
     guard let ticks = Int64(exactly: (seconds * Double(scale)).rounded()) else { return .invalid }
@@ -13,9 +10,6 @@ private func compositionBoundary(_ seconds: Double) -> CMTime {
 }
 
 extension TimelineMediaSlice {
-    /// AVPlayerItemVideoOutput reports a time on the composition clock. At a
-    /// fractional cut the first sample can precede the authored Double by up
-    /// to half a tick. Do not reject it or assign it to the preceding slice.
     func containsCompositionTime(_ time: CMTime) -> Bool {
         time.isNumeric && time >= compositionBoundary(outputStart) && time < compositionBoundary(outputEnd)
     }
@@ -44,8 +38,6 @@ enum TimelineCompositionError: LocalizedError, Equatable {
     }
 }
 
-/// One fader per role. Keep normal speech off the time-pitch processor so
-/// a fast or slow interval cannot delay the normal samples after it.
 struct TimelineRecordingAudio {
     enum Role { case system, microphone }
     let role: Role
@@ -53,8 +45,6 @@ struct TimelineRecordingAudio {
     let track: AVMutableCompositionTrack
 }
 
-/// Immutable AVFoundation media prepared from `ProjectTimelineMediaPlan`.
-/// Both preview and export read these same output-clock compositions.
 struct TimelineCompositionBundle {
     let plan: ProjectTimelineMediaPlan
     let primaryComposition: AVMutableComposition
@@ -64,7 +54,6 @@ struct TimelineCompositionBundle {
     let recordingAudio: [TimelineRecordingAudio]
     let cameraComposition: AVMutableComposition?
     let cameraVideoTrack: AVMutableCompositionTrack?
-    /// EDT-054: music and sound effects mixed into the primary composition.
     var externalAudio: [TimelineExternalAudioTrack] = []
     var interactionSource: InteractionSoundTrack?
     var interactionTracks: [InteractionSoundTrack.Input] = []
@@ -79,15 +68,10 @@ struct TimelineCompositionBundle {
         recordingAudioTracks + externalAudio.filter { $0.clip.kind == .voiceover || $0.clip.videoOrigin?.isRecordingSound == true }.map(\.track)
     }
 
-    /// The reader must receive every mix input. Audio-mix parameters alone
-    /// cannot include music, motion sounds or imported video audio in its output.
     var mixedAudioTracks: [AVMutableCompositionTrack] {
         recordingAudioTracks + externalAudio.map(\.track) + interactionTracks.map(\.track)
     }
 
-    /// Main-track inserts use the same per-segment volume/undo data as a
-    /// recording, and external audio/video overlay clips can also update their
-    /// gain/mute/fades/ducking at mix time without rebuilding compositions.
     func externalAudioWithSegmentVolumes(
         _ overrides: [UUID: PrimarySegmentAudioOverrides],
         externalClips: [AudioClip]? = nil,
@@ -197,8 +181,6 @@ struct TimelineCameraComposition {
 }
 
 extension InsertedMedia {
-    /// Playback and the timeline waveform must choose the same sound after
-    /// moving a video or HTML animation between tracks.
     var ownAudioPath: String? {
         guard hasEmbeddedAudio else { return nil }
         return transferSound?.path ?? soundPath ?? path
@@ -232,8 +214,6 @@ enum TimelineCompositionBuilder {
         func audioTracks(_ plan: TimelineMediaPlan?, sources: [UUID: LoadedTimelineTrack],
                          role: TimelineRecordingAudio.Role) throws -> [TimelineRecordingAudio] {
             guard let plan, !sources.isEmpty else { return [] }
-            // At most two tracks per role, regardless of cut count. Keep the
-            // original output positions so both lanes share live fader edits.
             return try [false, true].compactMap { retimed in
                 let slices = plan.slices.filter {
                     sources[$0.sourceID] != nil && (abs($0.sourceTimeScale - 1) > 0.000_001) == retimed
@@ -269,13 +249,9 @@ enum TimelineCompositionBuilder {
         return bundle
     }
 
-    /// Inserts each music/effect clip as its own audio track at its output
-    /// time. Missing or unreadable files are skipped, never fatal.
-    /// The sound of main-track inserted videos, placed like audio clips.
     static func insertedAudioClips(_ plan: TimelineMediaPlan) -> [AudioClip] {
         plan.slices.compactMap { slice in
             guard let media = slice.media, let path = media.ownAudioPath else { return nil }
-            // A live HTML motion's sound is its own file beside the stand-in.
             var clip = AudioClip(
                 id: slice.segmentID,
                 timing: OverlayTiming(startTime: slice.outputStart, duration: slice.duration),
@@ -288,7 +264,6 @@ enum TimelineCompositionBuilder {
         }
     }
 
-    /// Loads the video track of every file inserted on the main track.
     static func loadInsertedVideo(for plan: TimelineMediaPlan) async -> [String: LoadedTimelineTrack] {
         var result: [String: LoadedTimelineTrack] = [:]
         for path in Set(plan.slices.compactMap { $0.media?.path }) {
@@ -300,7 +275,6 @@ enum TimelineCompositionBuilder {
         return result
     }
 
-    /// Loads the audio track of every external audio/music/effect clip asynchronously.
     static func loadExternalAudio(for clips: [AudioClip]) async -> [String: LoadedTimelineTrack] {
         var result: [String: LoadedTimelineTrack] = [:]
         for path in Set(clips.map(\.sourcePath)) {
@@ -372,8 +346,6 @@ enum TimelineCompositionBuilder {
         timePitchAlgorithm: AVAudioTimePitchAlgorithm = .spectral,
         masterGain: Float = 1
     ) -> AVAudioMix? {
-        // AVAudioMix accepts one parameter object per physical track. Write
-        // each clip's independent envelope in chronological order on shared tracks.
         var parameters: [AVAudioMixInputParameters] = []
         for (interactionTrack, interactionVolume) in interactions {
             let input = AVMutableAudioMixInputParameters(track: interactionTrack)
@@ -386,8 +358,6 @@ enum TimelineCompositionBuilder {
             let input = AVMutableAudioMixInputParameters(track: item.track)
             var previousEnd = 0.0
             for part in clips.sorted(by: { $0.clip.timing.startTime < $1.clip.timing.startTime }) {
-                // Set the next gain during silence so a processing block that
-                // straddles the cut already has the new level at the first sample.
                 let lead = clips.count > 1 ? (previousEnd + part.clip.timing.startTime) / 2 : nil
                 part.applyMix(to: input, lead: lead, masterGain: masterGain, timePitchAlgorithm: timePitchAlgorithm)
                 previousEnd = part.clip.timing.endTime
@@ -423,8 +393,6 @@ enum TimelineCompositionBuilder {
         guard let destination = composition.addMutableTrack(withMediaType: mediaType, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw TimelineCompositionError.cannotCreateTrack(role)
         }
-        // Preserve the legacy one-source transform for native preview clients.
-        // Multi-source consumers orient each decoded frame with its own slice.
         if mediaType == .video, sources.count == 1, inserted.isEmpty {
             destination.preferredTransform = sources.values.first?.preferredTransform ?? .identity
         }
@@ -470,15 +438,11 @@ enum TimelineCompositionBuilder {
                   actualSourceEnd <= loaded.timeRange.end.seconds + epsilon else {
                 throw TimelineCompositionError.sliceOutsideSource(role: role, segmentID: slice.segmentID)
             }
-            // Leave 1x samples at 1x. A one-tick duration rounding difference
-            // should never engage time-pitch processing on a normal cut.
             let sourceLength = slice.sourceTimeScale == 1 && sourceDuration == slice.duration
                 ? target.duration : compositionBoundary(sourceDuration)
             let rawSourceRange = CMTimeRange(start: compositionBoundary(actualSourceStart), duration: sourceLength)
             let sourceRange = rawSourceRange.intersection(loaded.timeRange)
             guard !sourceRange.isEmpty, sourceRange.duration.value > 0 else {
-                // Degenerate sub-tick sliver (< 1/60_000 s) cannot be inserted
-                // into AVMutableComposition; skip rather than failing preview.
                 continue
             }
             do {
@@ -498,8 +462,6 @@ enum TimelineCompositionBuilder {
 
 enum TimelinePreviewMediaError: LocalizedError {
     case missingPrimaryRecording
-    /// An imported recording must name itself: blaming the primary recording
-    /// sends the user to a file that is perfectly healthy.
     case missingImportedRecording(name: String)
     case missingDeclaredMedia(String)
     case missingImportedDeclaredMedia(name: String, role: String)
@@ -523,8 +485,6 @@ enum TimelinePreviewMediaError: LocalizedError {
         }
     }
 
-    /// Re-attributes a failure raised while loading an imported recording,
-    /// which the shared loader can only report as the primary recording.
     func attributed(to name: String) -> TimelinePreviewMediaError {
         switch self {
         case .missingPrimaryRecording:
@@ -538,9 +498,6 @@ enum TimelinePreviewMediaError: LocalizedError {
 }
 
 struct LoadedTimelineTrack {
-    /// Keep the source alive for as long as its track is used. Returning only
-    /// the track from an async loader can make later composition insertion
-    /// fail with AVFoundation -11800 / OSStatus -12780.
     let asset: AVURLAsset
     let track: AVAssetTrack
     let timeRange: CMTimeRange
@@ -548,8 +505,6 @@ struct LoadedTimelineTrack {
     let displaySize: CGSize?
 }
 
-/// Original assets and tracks stay alive across cut-only composition rebuilds.
-/// This cache belongs to the editor payload, never to a global URL-only cache.
 struct TimelineRecordingSourceTracks {
     let screen: LoadedTimelineTrack
     let systemAudio: LoadedTimelineTrack?
@@ -573,8 +528,6 @@ extension TimelineMediaSlice {
 
 struct TimelinePreparedSourceTracks {
     let recordings: [UUID: TimelineRecordingSourceTracks]
-    // The same sources survive trims. Check once off the UI thread, so the
-    // inspector can distinguish a cut from a recording without any markers.
     let recordedKeyboardActivity: Bool
     var inserted: [String: LoadedTimelineTrack] = [:]
     var externalAudio: [String: LoadedTimelineTrack] = [:]
@@ -626,8 +579,6 @@ enum TimelinePreviewCompositionLoader {
                     microphoneURL: input.microphone?.url, manifest: input.manifest,
                     pointerEvents: events, cameraContentCrop: input.cameraContentCrop)
             } catch let error as TimelinePreviewMediaError {
-                // Naming the source costs a small read of the saved project,
-                // so it stays on the failure path.
                 throw error.attributed(to: sourceLabel(id, input))
             }
         }
@@ -653,8 +604,6 @@ enum TimelinePreviewCompositionLoader {
         )
     }
 
-    /// The recording's own name travels with its media inputs; an in-place
-    /// reference can still fall back to the user's own file name.
     private static func sourceLabel(_ id: UUID, _ input: EditorRecordingSourceInput?) -> String {
         if let name = input?.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return name }
         if let path = input?.manifest.screen.relativePath, path.hasPrefix("/") {
@@ -664,8 +613,6 @@ enum TimelinePreviewCompositionLoader {
     }
 
     static func referencedSourceIDs(_ sequence: SourceSequence) -> Set<UUID> {
-        // Geometry queries run while panels, splitters and the stage move.
-        // Avoid copying every large RecordingSegment into filtered arrays.
         var ids: Set<UUID> = [RecordingSource.primaryID]
         if case let .edited(segments) = sequence {
             for index in segments.indices where segments[index].media == nil {
@@ -776,8 +723,6 @@ enum TimelinePreviewCompositionLoader {
         at url: URL?
     ) async -> NormalizedCrop? {
         guard let url else { return nil }
-        // 竖屏模式相机/手机可能输出带黑边的画框：检测内容区，几何与渲染
-        // 统一按裁剪后的尺寸工作，否则 PIP 里几乎全是黑边。
         return await CameraLetterboxAnalysis.normalizedContentCrop(for: url)
     }
 
@@ -853,13 +798,10 @@ enum TimelinePreviewCompositionLoader {
     }
 }
 
-/// One music/effect clip inside the primary composition and its gain shape.
 struct TimelineExternalAudioTrack {
     let track: AVMutableCompositionTrack
     let clip: AudioClip
-    /// Full decode cost includes any leading silence, even for short cuts.
     var sourceEnd: TimeInterval?
-    /// Output ranges where someone speaks; ducking clips dip under them.
     var speech: [OverlayTiming] = []
 
     func applyMix(to input: AVMutableAudioMixInputParameters, lead: Double?,
@@ -870,8 +812,6 @@ struct TimelineExternalAudioTrack {
         let fadeIn = min(max(clip.fadeIn, 0), clip.timing.duration / 2)
         let fadeOut = min(max(clip.fadeOut, 0), clip.timing.duration / 2)
         func t(_ s: TimeInterval) -> CMTime { CMTime(seconds: s, preferredTimescale: 48_000) }
-        // Separate setVolume events can interpolate through the preceding
-        // clip. Explicitly hold the level between fades and ducking ramps.
         if lead == nil { input.setVolume(fadeIn > 0 ? 0 : volume, at: .zero) }
         var plateau = fadeIn > 0 ? t(start) + t(fadeIn) : t(lead ?? start)
         func hold(until limit: CMTime) {
@@ -884,7 +824,6 @@ struct TimelineExternalAudioTrack {
                                 timeRange: CMTimeRange(start: t(start), duration: t(fadeIn)))
         }
         if clip.ducksUnderSpeech, clip.kind != .voiceover {
-            // Merge speech ranges inside the clip, then dip to 30% with short ramps.
             let ramp = 0.25, ducked = volume * 0.3
             var spans: [(Double, Double)] = []
             for range in speech.sorted(by: { $0.startTime < $1.startTime }) {

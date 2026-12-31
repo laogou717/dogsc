@@ -2,7 +2,6 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-/// Floating capture controls use the same EditorTheme and SkyInk as the workspace.
 enum RecorderStyle {
     static let islandRadius: CGFloat = 14
     static let cardRadius: CGFloat = 14
@@ -13,10 +12,7 @@ enum RecorderStyle {
     }
 }
 
-/// Shared timing. Shapes travel on a soft spring; content follows a beat later
-/// so a surface never arrives empty.
 enum RecorderMotion {
-    // AppKit card transitions sample these same springs on their frame clock.
     static let morphSpring = Spring(response: 0.423, dampingRatio: 0.90)
     static let settleSpring = Spring(response: 0.315, dampingRatio: 0.875)
     static var reduces: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
@@ -26,9 +22,6 @@ enum RecorderMotion {
     static var fade: Animation { SpringMotion.fade ?? .linear(duration: 0) }
 }
 
-/// A native floating window supplies its own outline and shadow. Mask
-/// the content and fill together once, so the edge has one alpha ramp.
-/// A card floating inside a larger overlay instead draws its own shadow.
 struct RecorderSurface: ViewModifier {
     let radius: CGFloat
     var castsShadow = false
@@ -54,8 +47,6 @@ extension View {
     }
 }
 
-/// The three weights of action on an island: the take itself, an ordinary
-/// confirmation, and everything quieter.
 struct RecorderPillButtonStyle: ButtonStyle {
     enum Kind { case record, primary, soft, quiet }
     var kind: Kind = .quiet
@@ -105,7 +96,6 @@ struct RecorderPillButtonStyle: ButtonStyle {
     }
 }
 
-/// A small key legend that travels with the action it triggers.
 struct RecorderKeyHint: View {
     let key: String
     var body: some View {
@@ -115,8 +105,6 @@ struct RecorderKeyHint: View {
     }
 }
 
-/// Four open corners of a camera viewfinder, inset from the edges of the
-/// thing being framed. The inset animates, so the frame can close in.
 struct CaptureViewfinder: Shape {
     var inset: CGFloat
     var arm: CGFloat
@@ -146,8 +134,6 @@ struct CaptureViewfinder: Shape {
     }
 }
 
-/// Keep compact configuration actions inside their existing hit bounds while
-/// sharing the toolbar's short pressed settle and reduced-motion behavior.
 struct RecorderPlainPressButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
@@ -158,7 +144,6 @@ struct RecorderPlainPressButtonStyle: ButtonStyle {
     }
 }
 
-/// Press feedback stays inside the hit target; reduced motion keeps only opacity.
 struct RecorderPressFeedback: ViewModifier {
     let isPressed: Bool
     var isEnabled = true
@@ -174,8 +159,6 @@ struct RecorderPressFeedback: ViewModifier {
     }
 }
 
-/// Each action keeps its press state through updates to the recording bar.
-/// The original AppKit control still owns mouse-up actions and accessibility.
 struct RecorderNativeActionButton<Label: View>: View {
     let accessibilityLabel: String
     var accessibilityIdentifier: String? = nil

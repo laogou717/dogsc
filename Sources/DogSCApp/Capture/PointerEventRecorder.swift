@@ -37,8 +37,6 @@ struct PointerCaptureFrameSource {
         }
     }
 
-    // A missed geometry poll at startup must not disable input for the
-    // entire recording. Never roll a moving window back on a later miss.
     func startingFrame() -> CGRect? {
         currentFrame() ?? Self.validFrame(initialFrame)
     }
@@ -60,9 +58,6 @@ struct PointerCaptureFrameSource {
 }
 
 enum PointerCoordinateMapper {
-    /// CGEvent locations use Quartz's top-left global coordinate system while
-    /// the capture frames below use AppKit's bottom-left system. Mixing the two
-    /// silently mirrors Y (and is especially visible for window capture).
     static func appKitPoint(
         fromQuartz point: CGPoint,
         mainDisplayHeight: CGFloat
@@ -186,8 +181,6 @@ final class PointerEventBuffer: @unchecked Sendable {
         guard let startedAtUptime, pausedAtUptime == nil else { return false }
         let time = timestamp - startedAtUptime - accumulatedPausedDuration
         guard time.isFinite, time >= 0 else { return false }
-        // Keyboard markers share the clock and file format only. They never
-        // drive the cursor, so no pointer coordinate needs to be sampled.
         appendRecordLocked(.init(time: time, location: .init(x: 0.5, y: 0.5),
                                  kind: .move, keyboardActivity: activity))
         return true
@@ -239,16 +232,7 @@ final class PointerEventBuffer: @unchecked Sendable {
         pausedAtUptime = nil
         captureFrame = nil
         currentCursorAssetID = nil
-        // Quartz event-tap timestamps are normally delivered in monotonic
-        // order. Sorting and copying ~576k points at the end of a 40-minute
-        // 240 Hz track only delays finalization and briefly doubles memory.
-        // Preserve the old sorted guarantee only for the exceptional path in
-        // which callbacks actually arrived out of order.
         let finalized = ordering.finalized(records)
-        // Transfer the backing storage to the caller. Keeping `records`
-        // alive here would retain the complete previous track until the next
-        // recording starts; assigning an empty array releases that ownership
-        // without copying the monotonic fast path.
         records = []
         ordering.reset()
         return finalized
@@ -322,9 +306,6 @@ final class PointerEventBuffer: @unchecked Sendable {
         case .rightMouseDown:
             kind = .rightClick
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            // Keep at most 240 positions/s. This preserves two physical samples
-            // per 120 Hz output frame without allowing a 1000 Hz gaming mouse
-            // to create a multi-gigabyte JSON track.
             guard time - lastMoveTime >= 1.0 / 240.0 else { return }
             lastMoveTime = time
             kind = .move
@@ -336,8 +317,6 @@ final class PointerEventBuffer: @unchecked Sendable {
             in: captureFrame
         ) else {
             if kind != .move {
-                // The stop button may be outside a captured window. Remember
-                // the click order only, so the final in-window action survives.
                 var marker = PointerEventRecord(time: time, location: .init(x: 0, y: 0), kind: kind)
                 marker.outsideCaptureClick = true
                 appendRecordLocked(marker)
@@ -385,10 +364,6 @@ final class PointerEventBuffer: @unchecked Sendable {
     }
 }
 
-/// Owns the Quartz event tap on a dedicated run loop. Pointer timestamps must
-/// not be delayed by SwiftUI/AppKit work on the main run loop: once those input
-/// samples arrive in a burst, post-production interpolation cannot reconstruct
-/// the user's original velocity or click timing.
 private final class PointerEventTapRunner: @unchecked Sendable {
     private let buffer: PointerEventBuffer
     private let lock = NSLock()
@@ -519,11 +494,6 @@ final class PointerEventRecorder {
     private var lastObservedSystemCursor: NSCursor?
     private var previousMouseCoalescingEnabled: Bool?
 
-    /// Global monitors require the Accessibility permission and only receive
-    /// events from *other* applications — movement over this app's own windows
-    /// (recorder bar, editor) is invisible to them. The local monitor covers
-    /// those windows; both share the same global `NSEvent.mouseLocation`, so
-    /// coordinates stay consistent.
     private static let eventMask: NSEvent.EventTypeMask = [
         .mouseMoved,
         .leftMouseDragged,
@@ -538,10 +508,6 @@ final class PointerEventRecorder {
         _ = stop()
         guard let initialFrame = frameSource.startingFrame() else { return nil }
         self.frameSource = frameSource
-        // REC-002/CUR-001: record the exact pointer epoch in the same Core Media
-        // host-clock domain as ScreenCaptureKit video PTS. Date is retained only
-        // as a fallback for non-SCK sources; wall-clock adjustments can no longer
-        // shift the reconstructed cursor against native screen video.
         let hostTime = CMClockGetTime(CMClockGetHostTimeClock()).seconds
         let wallTime = Date()
         let initialCursor = NSCursor.currentSystem
@@ -658,10 +624,6 @@ final class PointerEventRecorder {
 
     private func installEventTap() async -> Bool {
         let runner = PointerEventTapRunner(buffer: buffer)
-        // `runner.start()` waits on a semaphore until its dedicated run-loop
-        // thread has installed the Quartz tap (up to one second). Never block
-        // MainActor here: permission trouble or system load would otherwise
-        // freeze the recording bar and delay every other startup completion.
         let installed = await Task.detached(priority: .userInitiated) {
             runner.start()
         }.value

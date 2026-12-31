@@ -1,7 +1,6 @@
 import AppKit
 import os
 
-/// One nonblocking presentation path for all file and directory panels.
 @MainActor
 enum AppFilePanel {
     private static var activePanel: NSSavePanel?
@@ -13,8 +12,6 @@ enum AppFilePanel {
         && ProcessInfo.processInfo.environment["DOGSC_FILE_PANEL_TIMING"] == "1"
     private static var requestCount = 0
 
-    /// Construct the remote open panel once after launch, without showing it.
-    /// AppKit permits reuse after completion; keep at most one panel of each kind.
     static func prepareOpenPanel() {
         RunLoop.main.perform(inModes: [.default]) {
             MainActor.assumeIsolated {
@@ -39,7 +36,6 @@ enum AppFilePanel {
     }
 
     private static func reset(_ panel: NSSavePanel) {
-        // Never carry a previous caller's filters, labels or directory-only mode.
         panel.title = ""
         panel.prompt = nil
         panel.message = ""
@@ -55,12 +51,9 @@ enum AppFilePanel {
     }
 
     private static func presentationOwner(_ preferred: NSWindow?) -> NSWindow? {
-        // A nonactivating recorder can temporarily leave the app without a
-        // key window. The visible Settings card still owns its folder picker.
         var owner = preferred ?? NSApp.keyWindow ?? NSApp.windows.first {
             $0.identifier == AppSettingsWindowController.windowIdentifier && $0.isVisible
         } ?? NSApp.mainWindow
-        // Stop at Settings even when it is attached to the editor.
         while owner?.identifier != AppSettingsWindowController.windowIdentifier,
               let parent = owner?.parent { owner = parent }
         if owner is NSSavePanel || owner?.isVisible != true { owner = NSApp.mainWindow }
@@ -100,7 +93,6 @@ enum AppFilePanel {
         completion: @escaping @MainActor (Panel?, NSApplication.ModalResponse) -> Void
     ) {
         let timing = recordsTiming ? Timing() : nil
-        // Reserve before constructing the remote panel, including pending requests.
         guard activePanel == nil, !isPreparing else {
             if activePanel?.isVisible == true { activePanel?.makeKeyAndOrderFront(nil) }
             timing?.mark("duplicate.ignored")
@@ -109,7 +101,6 @@ enum AppFilePanel {
         }
         isPreparing = true
         let owner = presentationOwner(RecorderPopoverPresenter.shared.dismissForFilePanel())
-        // The only scheduling boundary: leave the triggering menu/event loop.
         RunLoop.main.perform(inModes: [.default]) {
             MainActor.assumeIsolated {
                 timing?.mark("scheduled")
@@ -135,7 +126,6 @@ enum AppFilePanel {
                 if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
                 timing?.mark("activation.ready")
                 var owner = owner
-                // Settings/export may already be a sheet; use the active sheet.
                 while let sheet = owner?.attachedSheet { owner = sheet }
                 let needsCreation = Panel.self == NSOpenPanel.self ? openPanel == nil : savePanel == nil
                 timing?.mark(needsCreation ? "acquire.begin.cold" : "acquire.begin.reused")
@@ -149,7 +139,6 @@ enum AppFilePanel {
                 timing?.observeVisibility(of: panel)
                 let finished: @MainActor (NSApplication.ModalResponse) -> Void = { response in
                     guard activePanel === panel else { return }
-                    // AppKit may call completion before removing the panel.
                     panel.orderOut(nil)
                     activePanel = nil
                     timing?.finish(response)
@@ -174,7 +163,6 @@ enum AppFilePanel {
                     panel.beginSheetModal(for: owner, completionHandler: finished)
                 } else {
                     timing?.mark("present.window")
-                    // Keep a standalone picker above the floating recorder strip.
                     panel.level = NSWindow.Level(rawValue: max(NSWindow.Level.modalPanel.rawValue,
                         (owner?.level.rawValue ?? NSWindow.Level.normal.rawValue) + 1))
                     panel.animationBehavior = .utilityWindow
@@ -186,8 +174,6 @@ enum AppFilePanel {
         }
     }
 
-    /// Opt-in developer diagnostics in the system log; no paths or project data.
-    /// Visibility is AppKit's isVisible state, not a measurement of first paint.
     @MainActor private final class Timing {
         private let id: Int
         private let started = DispatchTime.now().uptimeNanoseconds

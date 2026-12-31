@@ -22,8 +22,6 @@ extension CanvasPreview {
         size: CGSize,
         sourceAspect: CGFloat
     ) -> FrameScene {
-        // The frame being cropped is the one under the playhead, so the
-        // scene is evaluated there too (never the opening at 0 s).
         var scene = FrameSceneEvaluator.scene(
             project: cropProject,
             time: playbackController.latestOutputTime,
@@ -69,8 +67,6 @@ extension CanvasPreview {
     }
 }
 
-/// Transform the existing raw monitor (including the decoder's exact still),
-/// so previewing a crop never creates a new player or changes the inspector.
 struct EditorCropViewport {
     let scale: CGFloat
     let translation: CGSize
@@ -93,8 +89,6 @@ struct EditorCropViewport {
     }
 }
 
-/// Only this layer observes the pointer. The frame, decoder and viewport
-/// above it are independent of the rectangle until the stroke ends.
 private struct EditorCropHandles: View {
     let editorStore: EditorStore
     let canvasSize: CGSize
@@ -120,8 +114,6 @@ private struct EditorCropHandles: View {
         return ZStack(alignment: .topLeading) {
             cropDimming(sourceOrigin: sourceOrigin, sourceSize: sourceSize, selection: selectionRect)
 
-            // The source, including the dimmed area outside the selection,
-            // stays in one coordinate space even as the selection moves.
             Color.clear
                 .frame(width: sourceSize.width, height: sourceSize.height)
                 .contentShape(Rectangle())
@@ -161,10 +153,6 @@ private struct EditorCropHandles: View {
                 .position(x: selectionRect.midX, y: selectionRect.midY)
                 .gesture(cropMoveGesture(sourceSize: sourceSize))
                 .editorCursor(.openHand)
-                // Canvas dragging remains the direct-manipulation path. The
-                // margin fields in the inspector are the precise
-                // keyboard/VoiceOver path, so this mouse-only layer must not
-                // become an inert accessibility stop.
                 .accessibilityHidden(true)
 
             ForEach(CropHandle.allCases, id: \.self) { handle in
@@ -262,8 +250,6 @@ private struct EditorCropHandles: View {
             .onChanged { value in
                 session.startStroke(in: editorStore)
                 guard let stroke = session.stroke, !stroke.cancelled else { return }
-                // Only a local rectangle changes. Supply the newest position
-                // to this display pass, including a reversal in direction.
                 session.update(resolve(stroke.origin, value), in: editorStore)
             }
             .onEnded { value in
@@ -282,8 +268,6 @@ private struct EditorCropHandles: View {
     ) -> NormalizedCrop {
         let minimumWidth = EditorCropGeometry.minimumFraction(for: sourcePixelSize.width)
         let minimumHeight = EditorCropGeometry.minimumFraction(for: sourcePixelSize.height)
-        // ⇧ while dragging a corner keeps the current shape; a locked ratio
-        // from the inspector always applies.
         let lockedRatio = editorStore.cropSession.aspect.normalizedRatio(source: sourcePixelSize)
             ?? (NSEvent.modifierFlags.contains(.shift) ? origin.width / max(origin.height, 0.0001) : nil)
         let result = EditorCropGeometry.resized(

@@ -1,8 +1,6 @@
 import Observation
 import SwiftUI
 
-/// Context menus retain their actions while the grid is rebuilt. All actions
-/// read the same live selection instead of a card's earlier value snapshot.
 @MainActor
 @Observable
 final class EditorMediaSelection {
@@ -36,7 +34,6 @@ final class EditorMediaSelection {
     func targets(for id: UUID) -> Set<UUID> { ids.contains(id) ? ids : [id] }
 }
 
-/// The caller supplies display order, including any filtering or sorting.
 enum EditorRangeSelection {
     static func span<ID: Hashable>(from start: ID, through end: ID, in order: [ID]) -> Set<ID>? {
         guard let a = order.firstIndex(of: start), let b = order.firstIndex(of: end) else { return nil }
@@ -56,7 +53,6 @@ struct EditorMediaContentTop: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = min(value, nextValue()) }
 }
 
-/// Only the box observes pointer movement; media tiles update on selection changes.
 @MainActor
 @Observable
 final class EditorMediaMarquee {

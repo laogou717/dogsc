@@ -1,8 +1,5 @@
 import Foundation
 
-/// The same recording can be used more than once. Each occurrence owns just
-/// the part of an adjusted hint that falls in its source interval. The UUID
-/// survives a razor cut in the *video*, whereas splitting a hint creates two.
 struct KeyboardPart: Codable, Equatable, Sendable {
     let id: UUID
     let group: UUID
@@ -89,8 +86,6 @@ public struct KeyboardHintClip: Identifiable, Equatable, Sendable {
 }
 
 extension ProjectTimeline {
-    /// A popover can outlive its clip snapshot. Muting a hint after hiding
-    /// it must preserve the current visibility, including after a trim.
     public func keyboardEdit(for clip: KeyboardHintClip) -> KeyboardHintEdit? {
         switch clip.id {
         case .recorded(let marker):
@@ -122,8 +117,6 @@ extension ProjectTimeline {
         keyboardEdits = edits.isEmpty ? nil : edits
     }
 
-    /// A timing edit is non-destructive. The original timestamps remain
-    /// available for extending the range, audio and undo.
     @discardableResult
     public mutating func adjustKeyboardClip(_ clip: KeyboardHintClip, start: Double, end: Double,
                                             splitAt cut: Double? = nil) -> KeyboardHintClip.ID? {
@@ -166,8 +159,6 @@ extension ProjectTimeline {
     }
 }
 
-/// Only a visible change breaks the animation. A cut for a later deletion
-/// or a sound-only edit must not flash the plate or reset its typing phase.
 public struct KeyboardHintWindow: Equatable, Sendable {
     public let activity: KeyboardActivity
     public let startTime: Double
@@ -198,8 +189,6 @@ final class KeyboardHintIndex: @unchecked Sendable {
         clocks = runs
     }
 
-    /// One immutable index per pointer track and edit snapshot. Neither
-    /// preview frames nor export spans rescan the recording's keystrokes.
     func resolve(_ markers: [KeyboardMarker], _ edits: KeyboardHintEdits?)
         -> (clips: [KeyboardHintClip], windows: [KeyboardHintWindow]) {
         lock.lock()
@@ -243,8 +232,6 @@ final class KeyboardHintIndex: @unchecked Sendable {
                         clips[j].endTime = item.endTime
                         continue
                     }
-                    // Retiming the recording can move an automatic tail
-                    // up against the beginning of an authored hint.
                     clips[j].endTime = min(clips[j].endTime, item.startTime)
                 }
                 clips.append(item)
@@ -270,8 +257,6 @@ final class KeyboardHintIndex: @unchecked Sendable {
 }
 
 extension ProjectPointerTrack {
-    /// After a primary trim the only retained picture can be the authored
-    /// tail of a hint whose original stroke is outside the recording cut.
     public func hasKeyboardActivity(edits: KeyboardHintEdits?) -> Bool {
         hasKeyboardActivity || (edits?.parts != nil && !keyboardClips(edits: edits).isEmpty)
     }

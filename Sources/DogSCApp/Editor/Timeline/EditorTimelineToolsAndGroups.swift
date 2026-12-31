@@ -2,10 +2,7 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-// MARK: - Tools: 选择 (A) / 切割 (B) / 平移 (H)
-
 extension EditorTimelineView {
-    /// Finish even a queued pan before dispatching a new key or press.
     func settleTimelineForInput() {
         timelineZoomInputCoalescer.flush()
         timelineViewportUpdate.flush()
@@ -22,14 +19,9 @@ extension EditorTimelineView {
         if tool == .hand { clearTimelineHoverLocation() }
         isOptionHeld = false
         hoveredTimelineCutPoint = nil
-        // A mouse-down can already be queued behind the shortcut. The
-        // outer SwiftUI host owns the tool layer in the scroll document.
         timelineScrollView?.window?.contentView?.layoutSubtreeIfNeeded()
     }
 
-    /// Cut: "点哪切哪". Splits whatever clip lies under the click at that
-    /// time. The blade stays in hand for the next cut until A or Esc.
-    /// Returns false when nothing was cut.
     @discardableResult
     func cutTimeline(atDocumentPoint point: CGPoint, width: CGFloat, duration: TimeInterval) -> Bool {
         guard width > 0, duration > 0 else { return false }
@@ -48,7 +40,6 @@ extension EditorTimelineView {
             return true
         }
 
-        // Main track.
         if y >= primaryLaneTop, y < primaryLaneTop + primaryTimelineHeight {
             guard let segment = primaryDisplaySegments.first(where: {
                 time > $0.outputStart && time < $0.outputEnd
@@ -60,7 +51,6 @@ extension EditorTimelineView {
             return true
         }
 
-        // Added-material lanes.
         for lane in upperLanes + lowerLanes where lane.holdsClips {
             let top = laneTop(lane)
             guard y >= top, y < top + laneHeight(lane) else { continue }
@@ -72,7 +62,6 @@ extension EditorTimelineView {
             return splitOverlayClip(clip, at: time)
         }
 
-        // Lens lanes below the recording.
         var top = primaryLaneTop + primaryTimelineHeight + (showsCameraSyncTimeline ? cameraSyncTimelineHeight : 0)
         if showsZoomTimeline {
             if y >= top, y < top + zoomTimelineHeight {
@@ -118,9 +107,6 @@ extension EditorTimelineView {
         return true
     }
 
-    /// A transparent layer over every lane while the Cut tool is active: it
-    /// owns the click (so nothing is moved by accident), shows scissors and
-    /// a hairline at the cut position.
     @ViewBuilder
     func timelineToolOverlay(width: CGFloat, duration: TimeInterval) -> some View {
         if timelineTool == .hand {
@@ -129,8 +115,6 @@ extension EditorTimelineView {
                 .offset(y: timelineScaleHeight)
                 .zIndex(35)
         } else if timelineTool == .cut {
-            // The ruler owns its own clicks and playhead drags in both tools.
-            // Keep even the blade's hover and cursor region below it.
             EditorTimelineCutToolLayer { point in
                 cutTimeline(atDocumentPoint: point, width: width, duration: duration)
             }
@@ -141,16 +125,12 @@ extension EditorTimelineView {
     }
 }
 
-/// The drag belongs to the viewport, not the document being moved. Use
-/// window locations so that scrolling never feeds back into the distance.
 private struct EditorTimelinePanLayer: NSViewRepresentable {
     func makeNSView(context: Context) -> PanView { PanView() }
     func updateNSView(_ nsView: PanView, context: Context) {}
 
     final class PanView: NSView {
         private var start: (pointer: NSPoint, x: CGFloat, y: CGFloat)?
-        // Track labels and content share the outer vertical scroll view.
-        // The inner AppKit scroll view owns the horizontal media axis.
         private weak var vertical: NSScrollView?
 
         override func resetCursorRects() {
@@ -225,10 +205,7 @@ private struct EditorTimelineCutToolLayer: View {
     }
 }
 
-// MARK: - Lane groups (画面叠加 / 柔化与突出)
-
 extension EditorTimelineView {
-    /// Group header in the label column: chevron, name and count.
     func laneGroupLabel(_ group: TimelinePostLane) -> some View {
         let hue = EditorTimelineHue.forLane(.groupHeader(group))
         return EditorTimelineLaneLabel(title: group.title, symbol: group == .layers ? .stack : hue.glyph,
@@ -252,7 +229,6 @@ extension EditorTimelineView {
                               duration: duration, key: group.rawValue)
     }
 
-    /// Label column side of the "还有 N 层 · 展开" row (left empty).
     func moreLayersLabel(_ lane: TimelineLane) -> some View {
         Color.clear.frame(height: laneHeight(lane))
     }
@@ -285,11 +261,7 @@ private struct EditorTimelineMoreLayersLabel: View {
     }
 }
 
-// MARK: - Cut seams on the main track
-
 extension EditorTimelineView {
-    /// Seams are paint only. A full-height merge hit target used to cover
-    /// both trim edges; raising a handle inside its clip cannot outrank it.
     @ViewBuilder
     func primarySeams(width: CGFloat, duration: TimeInterval, overview: TimelinePictureOverview) -> some View {
         if gestureOwnership.primaryEdgeID == nil, primaryReorderDraft == nil, draggedPrimarySegmentID == nil {
@@ -302,8 +274,6 @@ extension EditorTimelineView {
             let origin = CGFloat(visible.lowerBound) * pointsPerSecond - 1
             let span = CGFloat(visible.upperBound - visible.lowerBound) * pointsPerSecond + 2
             let junctions = primarySegmentJunctions
-            // A single bounded vector path keeps hundreds of cuts out of
-            // SwiftUI layout. The interaction layer still owns each seam.
             Path { path in
                 for junction in junctions where visible.contains(junction.outputTime)
                     && !overview.compact.contains(junction.nextSegmentID) {
@@ -322,11 +292,7 @@ extension EditorTimelineView {
 
 }
 
-// MARK: - Added-material rows and quiet hairlines
-
 extension EditorTimelineView {
-    /// One row above or below the recording: a clip lane, a group header or
-    /// the "还有 N 层" row.
     @ViewBuilder
     func addedLaneTimeline(_ lane: TimelineLane, width: CGFloat, duration: TimeInterval) -> some View {
         switch lane {
@@ -344,15 +310,11 @@ extension EditorTimelineView {
     }
 }
 
-// MARK: - Folded tracks
-
 extension EditorTimelineView {
     static let motionGroupKey = "lens"
 
     var hasEffectsLane: Bool { showsOverlayTimeline && postLaneClipCount(.effects) > 0 }
 
-    /// A single zoom row in a simple edit should never disappear because
-    /// another project had several motion tracks folded together.
     var firstFoldableMotionTrack: EditorTimelineTrackVisibility? {
         let tracks: [EditorTimelineTrackVisibility] = [.zoom, .screenMotion, .cameraMotion]
         let enabled = tracks.filter { visibleTracks.contains($0) }
@@ -393,7 +355,6 @@ extension EditorTimelineView {
                               duration: duration, key: Self.motionGroupKey)
     }
 
-    /// Bound the drawing surface to the viewport even at extreme magnification.
     private func foldedTimeline(_ markers: [EditorOverviewMarker], width: CGFloat, height: CGFloat,
                                 duration: Double, key: String) -> some View {
         let range = clampedTimelineVisibleDocumentRange(width: width)

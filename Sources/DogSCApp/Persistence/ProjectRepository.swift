@@ -1,9 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// A process-local identity for one open project session. The package URL is
-/// deliberately not the identity because saving a project can move that
-/// package while delayed autosaves are still waiting to run.
 final class ProjectSessionEpoch: NSObject, Sendable {}
 
 struct ProjectSaveReceipt: Equatable, Sendable {
@@ -18,11 +15,7 @@ struct ProjectMoveReceipt: Sendable {
 struct ProjectLoadResult: Sendable {
     let project: RecorderProject
     let session: RecordingSession
-    /// True only when `project.json` could not be read/decoded/validated and
-    /// the last known-good rolling snapshot was used instead.
     let recoveredFromPreviousRevision: Bool
-    /// Main-track segments dropped because their recording is gone from the
-    /// project. Loading repairs them so the editor can still open.
     var droppedSourceSegments: Int = 0
     var upgradedSchema = false
 }
@@ -44,9 +37,6 @@ enum ProjectRepositoryError: LocalizedError, Equatable, Sendable {
     }
 }
 
-/// The staging write is deliberately outside ProjectRepository. This gate
-/// gives the tiny project.json write a finite terminal state without waiting
-/// for a misbehaving filesystem operation to observe Swift task cancellation.
 private final class ProjectStageContinuationGate: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<URL, any Error>?
@@ -73,12 +63,6 @@ private final class ProjectStageContinuationGate: @unchecked Sendable {
     }
 }
 
-/// The only ordered writer used by AppModel for project.json.
-///
-/// Every mutation carries both a monotonically increasing revision and a
-/// session epoch. The actor is also the move/delete barrier: once a final flush
-/// or invalidation returns, an older autosave can no longer publish bytes for
-/// that epoch.
 actor ProjectRepository {
     private struct EpochState: Sendable {
         var packagePath: String
@@ -88,7 +72,6 @@ actor ProjectRepository {
     }
 
     private var epochs: [ProjectSessionEpoch: EpochState] = [:]
-    // Keep a closed token recognizable as long as any delayed writer holds it.
     private let invalidatedEpochs = NSHashTable<ProjectSessionEpoch>.weakObjects()
 
     func save(
@@ -105,7 +88,6 @@ actor ProjectRepository {
         )
     }
 
-    /// An explicit actor barrier used before closing or moving a project.
     func flush(
         project: RecorderProject,
         session: RecordingSession,
@@ -120,8 +102,6 @@ actor ProjectRepository {
         )
     }
 
-    /// Flushes the final snapshot and moves the package in one actor turn, so
-    /// no autosave can target the old package path between those operations.
     func flushAndMove(
         project: RecorderProject,
         session: RecordingSession,
@@ -145,8 +125,6 @@ actor ProjectRepository {
         let activeSession = RecordingSession(
             packageURL: URL(fileURLWithPath: state.packagePath, isDirectory: true)
         )
-        // Staging yields the actor. A newer rename may have finished in the
-        // meantime. A newer ordinary edit, however, still needs this move.
         guard revision > state.highestMovedRevision else {
             return ProjectMoveReceipt(session: activeSession, save: receipt)
         }
@@ -188,13 +166,6 @@ actor ProjectRepository {
             packageURL: URL(fileURLWithPath: activePackagePath, isDirectory: true)
         )
 
-        // SAV-001: validation/encoding and the temporary-file write must not
-        // occupy the repository actor. A filesystem or encoder stall in one
-        // debounced autosave previously blocked the final flush behind it,
-        // leaving both the toolbar and “正在安全写入” phase running forever.
-        // Each revision writes a private staging file while the actor remains
-        // re-entrant; only the newest still-valid revision may atomically
-        // publish that file as project.json.
         epochs[epoch] = state
         let stagedURL: URL
         do {
@@ -208,7 +179,6 @@ actor ProjectRepository {
                 return ProjectSaveReceipt(committedRevision: current.highestCommittedRevision)
             }
             if current.packagePath != activePackagePath {
-                // The move may have removed the staging directory mid-write.
                 return try await persist(project: project, session: session, epoch: epoch, revision: revision)
             }
             throw error
@@ -219,9 +189,6 @@ actor ProjectRepository {
             ProjectStore.discardStagedProject(at: stagedURL)
             return nil
         }
-        // A package move carries an already-written private staging file with
-        // it. Publish or discard it at the current location, even if the old
-        // path now belongs to another open project.
         let currentSession = RecordingSession(packageURL: URL(fileURLWithPath: currentState.packagePath, isDirectory: true))
         let stagedRevision = currentSession.packageURL.appendingPathComponent(stagedURL.lastPathComponent)
         defer { ProjectStore.discardStagedProject(at: stagedRevision) }

@@ -20,8 +20,6 @@ final class PermissionOnboardingPresentation: ObservableObject {
     }
 }
 
-/// Only the film covers the display. Its last frame matches DogPortrait in
-/// the ordinary, movable welcome window. No Space or screen capture involved.
 @MainActor
 final class FirstLaunchIntroduction {
     static let seenKey = "permissions.soft-light-introduction-seen"
@@ -82,8 +80,6 @@ private final class StageWindow: NSPanel {
     }
 }
 
-/// One finite sequence. Vector shapes and the wordmark are prepared once,
-/// then Core Animation composites everything, including the flight to the card.
 @MainActor private final class FirstLight {
     private var panel: StageWindow?
     private var playback: Task<Void, Never>?
@@ -202,7 +198,6 @@ private struct SequenceArt {
         return l
     }
 
-    // All key times are on one clock, even if initial layout takes more than one frame.
     func move(_ target: CALayer, _ key: String, _ samples: [(Double, Any)],
               _ curves: [CAMediaTimingFunction] = []) {
         let a = CAKeyframeAnimation(keyPath: key)
@@ -222,7 +217,6 @@ private struct SequenceArt {
         let hero = min(420, max(238, min(bounds.width, bounds.height) * 0.34))
         let center = CGPoint(x: bounds.midX, y: bounds.midY - hero * 0.12)
         let base = layer(canvas, box: bounds)
-        // A single, soft field falls away to reveal the live window underneath.
         let sky = CAGradientLayer()
         sky.frame = bounds
         sky.colors = (theme.dark ? [DogLight.Pigment.depth, .midnight, .dusk] : [.snow, .frost, .air])
@@ -253,8 +247,6 @@ private struct SequenceArt {
                                     .init(controlPoints: 0.65, 0, 0.78, 0.54), .init(controlPoints: 0.16, 0.42, 0.24, 1)])
         move(assembly, "transform.scale", [(0, 1), (2.41, 1), (3.4, side / hero)], [straight, coast])
 
-        // The record dot is the eye. Its local coordinates stay fixed as
-        // the paper leaves fan out, lock together and land on the next page.
         for i in 0..<2 {
             let trace = CAShapeLayer()
             let r = hero * (i == 0 ? 0.45 : 0.51)

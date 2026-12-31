@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Native buttons own nearly all of the compact bar. Reserve an explicit
-/// SwiftUI target for the root's WindowDragGesture instead of requiring the
-/// user to find a few pixels between buttons. The shadow remains click-through.
 struct RecorderDragGrip: View {
     @State private var gripping = false
     var height: CGFloat = 40
@@ -25,9 +22,6 @@ struct RecorderDragGrip: View {
     }
 }
 
-/// Background SwiftUI regions must accept the first press just like the
-/// recorder's native buttons. Otherwise an inactive panel consumes that press
-/// to focus and its WindowDragGesture cannot start until the next attempt.
 final class RecorderHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }

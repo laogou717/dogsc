@@ -2,15 +2,10 @@ import Foundation
 import RecorderCore
 
 extension AgentTimelineAccess {
-    /// A mark owns a source anchor, but AI edits use the same output seconds
-    /// and the same segment occurrences as the ruler. Never expose trimmed
-    /// marks as actionable notes, or use a recording's time as program time.
     static func markerRows(_ project: RecorderProject, map: TimelineMap?) -> [[String: Any]] {
         guard let map else { return [] }
         return EditorRecordingMarker.mapped(project.recordingMarkers, in: map).map { item in
             var row = markerRow(item)
-            // A previous pass may have placed an overlay at this occurrence.
-            // Matching bounds are evidence to inspect, never proof of completion.
             if hasNote(item.marker), item.outputEnd > item.outputTime {
                 let tolerance = 1.0 / 120_000
                 let ids = project.timeline.animationClips.compactMap { clip -> String? in
@@ -24,8 +19,6 @@ extension AgentTimelineAccess {
         }
     }
 
-    // Keep the localized display label for older clients. It may be generated
-    // by the ruler and must not be mistaken for a note written by the editor.
     private static func hasNote(_ marker: RecordingMarker) -> Bool {
         marker.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
@@ -86,8 +79,6 @@ extension AgentTimelineAccess {
         }
         var marker = target.newMarker(in: project, duration: end.map { $0 - start }, name: name)
         if let id = target.current, let existing = marks.first(where: { $0.marker.id == id && $0.segmentID == segment.id }) {
-            // An exact retry may arrive after a client timeout. Never use
-            // toggle here: a second add must not delete or replace a note.
             guard existing.marker.name == marker.name, (existing.marker.duration == nil) == (end == nil),
                   abs(existing.outputEnd - (end ?? start)) < 0.000_001 else {
                 throw AccessError(message: "A different marker already occupies this frame. Read timeline_get. No marker was changed.")

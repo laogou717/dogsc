@@ -1,17 +1,11 @@
 import Foundation
 import RecorderCore
 
-/// Immutable result of the CPU-heavy pointer work performed after all capture
-/// tracks have stopped. Keeping this outside AppModel makes it safe to execute
-/// on a detached user-initiated task without publishing half-finished editor
-/// state through MainActor.
 struct RecordingPointerFinalizationResult: Equatable, Sendable {
     let events: [PointerEventRecord]
     let automaticZoomAnimations: [ZoomAnimationClip]
 
     func applyKeyboardVisibility(to project: inout RecorderProject) {
-        // Only newly recorded takes have opted in. Opening an existing
-        // project (including one with hidden hints) never changes it.
         let recorded = events.contains { $0.keyboardActivity != nil }
         project.timeline.showsKeyboardHints = recorded ? (project.timeline.showsKeyboardHints ?? true) : nil
     }

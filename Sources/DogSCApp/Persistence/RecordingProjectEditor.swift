@@ -1,9 +1,6 @@
 import Combine
 import Foundation
 
-/// Owns the one saved-project workspace that can coexist with a live take.
-/// The recorder retains its own document, run and device leases; the existing
-/// single editor window presents this model without starting any live inputs.
 @MainActor
 final class RecordingProjectEditor {
     private(set) var model: AppModel?
@@ -17,8 +14,6 @@ final class RecordingProjectEditor {
         return model
     }
 
-    /// The editor was opened first. Retain it in place instead of saving
-    /// and loading a second instance of the same package.
     func adopt(_ editor: AppModel) -> Bool {
         guard model == nil, !isCrossingSaveBarrier, editor.detachRecorderForEditing() else { return false }
         observe(editor)
@@ -56,8 +51,6 @@ final class RecordingProjectEditor {
             }
     }
 
-    /// Explicitly editing the newly completed take replaces the old editor
-    /// only after its final snapshot is durable. Failure keeps both projects.
     func closeForReplacement() async -> Bool {
         guard let editor = model else { return true }
         await editor.projectRenameTask?.value
@@ -81,8 +74,6 @@ final class RecordingProjectEditor {
         }
     }
 
-    /// Quit may still be cancelled by the pending take's completion decision.
-    /// Flush without detaching this workspace so cancellation restores it.
     func flushForTermination() async -> Bool {
         guard let editor = model else { return true }
         await editor.finishingTask?.value

@@ -2,9 +2,6 @@ import AVFoundation
 import CoreImage
 import Foundation
 
-/// Serial, forward-only decoder used by the export video queue. The wallpaper
-/// loops against output time and is intentionally silent; project audio remains
-/// exclusively owned by the recorded system/microphone tracks.
 final class ExportLoopingWallpaperVideoReader: @unchecked Sendable {
     private let source: LoadedVideoAsset
     private let role: ExportAssetRole

@@ -129,10 +129,6 @@ struct RecordingTrackFinalizerOperations {
     }
 }
 
-/// Owns only the multi-track stop boundary. Project persistence and App phase
-/// routing remain outside this type. Its unstructured task is deliberately
-/// shared by every same-run/same-intent caller and is never replaced or
-/// cancelled by a duplicate request.
 @MainActor
 final class RecordingTrackFinalizer {
     private struct ActiveFinalization {
@@ -190,8 +186,6 @@ final class RecordingTrackFinalizer {
             )
         }
 
-        // This is the capture boundary: remove the global event monitor and
-        // freeze pointer records before creating a task or reaching any await.
         let frozenPointerEvents = request.startedTracks.contains(.pointer)
             ? operations.freezePointer(request.runID)
             : []

@@ -2,10 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// Live mask-framing crop pad for camera bubbles and masked overlay videos.
-/// Renders the actual frame behind a translucent aperture matching the active
-/// mask shape: drag to pan 1:1 with the subject (respecting horizontal mirror),
-/// two-finger pinch to zoom inside the mask, double-click to reset.
 struct EditorMaskFramingPad: View {
     let editorStore: EditorStore
     let previewImage: NSImage?
@@ -102,13 +98,10 @@ struct EditorMaskFramingPad: View {
             ZStack {
                 EditorTheme.chrome(0.05)
 
-                // Dimmed full frame peeking outside the mask so the user can see
-                // remaining pan room in every direction.
                 framingImage(layout: layout, maskRect: maskRect)
                     .opacity(0.28)
                     .allowsHitTesting(false)
 
-                // Crisp aperture showing the exact pixels visible inside the mask.
                 framingImage(layout: layout, maskRect: maskRect)
                     .mask {
                         maskShape
@@ -118,7 +111,6 @@ struct EditorMaskFramingPad: View {
                     .allowsHitTesting(false)
 
                 if dragOrigin != nil {
-                    // Subtle rule-of-thirds & center guides while dragging.
                     Path { path in
                         let thirdW = maskRect.width / 3
                         let thirdH = maskRect.height / 3
@@ -155,7 +147,6 @@ struct EditorMaskFramingPad: View {
                     }
                 }
 
-                // Crisp mask aperture outline.
                 maskShape
                     .strokeBorder(
                         isActive ? EditorTheme.accent : Color.white.opacity(0.88),
@@ -263,7 +254,6 @@ struct EditorMaskFramingPad: View {
             }
         }
         .position(x: layout.center.x, y: layout.center.y)
-        // Mirror around mask aperture center, matching CameraContentFillLayout.mirrorAxisX.
         .scaleEffect(x: isMirrored ? -1 : 1, y: 1, anchor: UnitPoint(
             x: maskRect.midX / max(layout.containerSize.width, 1),
             y: maskRect.midY / max(layout.containerSize.height, 1)

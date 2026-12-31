@@ -1,24 +1,17 @@
 import Foundation
 
-/// A media-input identity namespace. Roles are part of identity so that a
-/// similarly named camera, microphone or iOS endpoint can never satisfy a
-/// request for another kind of input.
 enum CaptureInputDeviceRole: String, CaseIterable, Hashable, Sendable {
     case camera
     case microphone
     case iosDevice
 }
 
-/// The immutable, testable projection of an AVCaptureDevice used at capture
-/// boundaries. The unique ID, rather than the localized name, is authoritative.
 struct CaptureInputDeviceDescriptor: Equatable, Sendable {
     let role: CaptureInputDeviceRole
     let uniqueID: String
 }
 
 enum CaptureInputDeviceRequest: Equatable, Sendable {
-    /// Automatic/default selection is deliberately representable only as an
-    /// explicit request state. It is never inferred from a failed exact lookup.
     case automatic(role: CaptureInputDeviceRole)
     case exact(role: CaptureInputDeviceRole, uniqueID: String)
 
@@ -79,9 +72,6 @@ enum CaptureInputDeviceResolutionError: LocalizedError, Equatable, Sendable {
 }
 
 enum CaptureInputDeviceResolutionPolicy {
-    /// Resolves only within the requested role and identity. A default ID is
-    /// consulted exclusively for an `.automatic` camera/microphone request.
-    /// iOS capture endpoints always require an exact unique ID.
     static func resolve(
         _ request: CaptureInputDeviceRequest,
         candidates: [CaptureInputDeviceDescriptor],

@@ -1,7 +1,5 @@
 import AppKit
 
-/// Snapshot in AppKit screen coordinates, front to back. Include unavailable
-/// ordinary windows here: a click must never select a surface behind one.
 struct CaptureWindowSurface: Equatable {
     let id: UInt32
     let frame: CGRect
@@ -26,8 +24,6 @@ struct CaptureWindowSurface: Equatable {
         }
     }
 
-    /// Limit keyboard navigation to windows with a visible piece of content.
-    /// Checking the exposed area is important when two windows share a frame.
     static func navigable(_ stack: [Self], catalog: [CaptureWindowInfo],
                           screens: [CGRect]) -> [UInt32] {
         let allowed = Set(catalog.map(\.id))

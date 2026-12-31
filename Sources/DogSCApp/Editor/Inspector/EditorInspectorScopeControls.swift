@@ -89,9 +89,6 @@ extension EditorInspectorView {
         }
     }
 
-    /// Canvas, cursor, camera and motion edits are routed to one occurrence
-    /// while the page still reads as whole-video. Name the clip the controls
-    /// are editing and offer the way back, exactly as per-clip sound does.
     @ViewBuilder
     func sceneScopeContext(_ segmentID: UUID, label: String? = nil) -> some View {
         if let resolved = sceneScopeSegment(segmentID) {
@@ -142,9 +139,6 @@ extension EditorInspectorView {
         }
     }
 
-    /// Crop is its own override, independent of the appearance style: a clip
-    /// framed on its own has to say so wherever the user is editing it, and
-    /// offer the way back to the recording's one rectangle.
     @ViewBuilder
     func segmentCropScope(_ segmentID: UUID) -> some View {
         if editorStore.previewProject.timeline.recordingSegment(id: segmentID)?.crop != nil {
@@ -160,8 +154,6 @@ extension EditorInspectorView {
                     }
                 }
                 .buttonStyle(.editorGhost)
-                // Crop is its own authority, so pushing it outwards is its own
-                // action: the appearance spread above must never reframe clips.
                 Button("把此段裁切用于整份录制") {
                     performEditorCommand {
                         try editorStore.spreadSegmentCropToRecording(
@@ -173,10 +165,6 @@ extension EditorInspectorView {
         }
     }
 
-    /// Per-clip appearance is a dead end without a way back out: a recording
-    /// cut into eight clips has to be restylable as a whole from any one of
-    /// them. Counts are on the buttons so neither action can be mistaken for
-    /// the other, and neither carries crop or sound along.
     private func appearanceActions(_ id: UUID, isInserted: Bool, overridden: Bool) -> [RecorderMenuItem] {
         let (recordingCount, programmeCount) = spreadCounts(for: id)
         var items = [RecorderMenuItem.info("调整仅作用于这一段")]
@@ -207,8 +195,6 @@ extension EditorInspectorView {
         return items
     }
 
-    /// The same note for a clip that carries only a crop: it has no appearance
-    /// override, so the scope block that usually hosts this is absent.
     @ViewBuilder
     func segmentCropScopeNote(_ segmentID: UUID) -> some View {
         VStack(alignment: .leading, spacing: 9) { segmentCropScope(segmentID) }

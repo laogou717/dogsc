@@ -2,8 +2,6 @@ import CryptoKit
 import Darwin
 import Foundation
 
-/// Versioned, bounded application cache. It contains derived audio only;
-/// originals and project packages are never modified.
 struct AudioSourceDiskCache: Sendable {
     let root: URL
     static let formatVersion = 1
@@ -35,14 +33,11 @@ struct AudioSourceDiskCache: Sendable {
         }
         do { return try source.publish(key, to: destination) }
         catch {
-            // Another process may have published the same immutable source.
             if let existing = restore(key) { return existing }
             throw error
         }
     }
 
-    /// A shared file lock follows every playing/exported lease, including
-    /// artifacts evicted from the in-memory LRU and opened by another process.
     static func sharedLease(at directory: URL) throws -> Int32 {
         let fd = open(directory.appendingPathComponent("lease").path, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR)
         guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }

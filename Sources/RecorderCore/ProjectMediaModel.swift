@@ -16,24 +16,14 @@ public struct MediaSyncAnchor: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// A package-relative project asset placed on the main recording timeline.
 public struct ProjectMediaReference: Codable, Equatable, Sendable {
     public var relativePath: String
     public var startOffset: TimeInterval {
         didSet { startOffset = startOffset.isFinite ? max(startOffset, 0) : 0 }
     }
-    /// Leading time to skip inside the source file. Auxiliary capture is
-    /// intentionally started before the screen writer, so timeline alignment
-    /// needs both a non-negative placement offset and a non-negative source
-    /// trim instead of silently discarding a negative offset.
     public var sourceStartTime: TimeInterval {
         didSet { sourceStartTime = sourceStartTime.isFinite ? max(sourceStartTime, 0) : 0 }
     }
-    /// Source-clock seconds consumed by one second on the primary recording
-    /// clock. Independent capture devices can drift even when their first
-    /// frames are aligned; preserving this rate aligns both the beginning and
-    /// the end instead of accumulating lip-sync error over a long recording.
-    /// `nil` lets legacy projects infer the rate from their finalized media.
     public var sourceTimeScale: Double? {
         didSet {
             guard let sourceTimeScale else { return }
@@ -41,9 +31,6 @@ public struct ProjectMediaReference: Codable, Equatable, Sendable {
                 ? sourceTimeScale : nil
         }
     }
-    /// Optional source-clock end captured at the shared stop host time. An
-    /// auxiliary writer may physically finish later, but post-roll after this
-    /// boundary is never part of the project timeline.
     public var sourceEndTime: TimeInterval? {
         didSet {
             guard let sourceEndTime else { return }
@@ -51,8 +38,6 @@ public struct ProjectMediaReference: Codable, Equatable, Sendable {
                 ? sourceEndTime : nil
         }
     }
-    /// Piecewise camera-clock correction. Times are stored on the original
-    /// screen source clock so ripple edits do not move or invalidate them.
     public var syncAnchors: [MediaSyncAnchor] {
         didSet { syncAnchors = Self.normalizedSyncAnchors(syncAnchors) }
     }
@@ -125,11 +110,6 @@ public struct ProjectMediaReference: Codable, Equatable, Sendable {
     }
 }
 
-/// Complete media inventory for a recorded project.
-///
-/// `screen` is structurally required once a manifest exists. A fresh project
-/// that has not recorded anything uses `RecorderProject.media == nil`; this
-/// avoids partial manifests containing only orphan camera or audio files.
 public struct ProjectMediaManifest: Codable, Equatable, Sendable {
     public var screen: ProjectMediaReference
     public var camera: ProjectMediaReference?
@@ -162,14 +142,11 @@ public struct RecorderProject: Codable, Equatable, Sendable {
     public var cursorStyle: CursorStyle
     public var exportSettings: ExportSettings
     public var timeline: ProjectTimeline
-    /// An intentionally empty editing document should never mask a broken recording.
     public var awaitingFirstImport = false
     public var media: ProjectMediaManifest?
     public var additionalSources: [RecordingSource]
     public var recordingMarkers: [RecordingMarker]
 
-    /// Source-compatibility bridge while app call sites migrate to
-    /// `timeline.zoomClips`. This is not a second persisted field.
     public var zoomAnimations: [ZoomAnimationClip] {
         get { timeline.zoomClips }
         set { timeline.zoomClips = newValue }
@@ -272,12 +249,6 @@ public struct RecorderProject: Codable, Equatable, Sendable {
         timeline = try container.decode(ProjectTimeline.self, forKey: .timeline)
         media = try container.decodeIfPresent(ProjectMediaManifest.self, forKey: .media)
         awaitingFirstImport = try container.decodeIfPresent(Bool.self, forKey: .awaitingFirstImport) == true && media == nil
-        // Only a project saved before per-source screen decoration needs the
-        // shared look frozen onto its sources. Running this on every decode
-        // made encode/decode non-idempotent, and running it on every
-        // construction rewrote sources a caller had deliberately left
-        // inheriting. An appearance edit freezes the others itself, in
-        // `setScreenAppearance`.
         if decodedVersion < 28 { preserveLegacyScreenAppearances() }
     }
 
@@ -298,7 +269,6 @@ public struct RecorderProject: Codable, Equatable, Sendable {
         try container.encode(timeline, forKey: .timeline)
         try container.encodeIfPresent(media, forKey: .media)
         if awaitingFirstImport && media == nil { try container.encode(true, forKey: .awaitingFirstImport) }
-        // Keep legacy single-recording payloads unchanged apart from the schema.
         if !additionalSources.isEmpty {
             try container.encode(additionalSources, forKey: .additionalSources)
         }

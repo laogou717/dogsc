@@ -8,12 +8,9 @@ extension PreparedVideoSpan {
 }
 
 enum TimelinePreviewRange {
-    // The monitor has its own cadence, independent of the delivery preference.
     static let rate = OutputFrameRate.fps60
     static let fps = rate.rawValue
 
-    /// Keep the monitor independent of delivery settings. Never upscale
-    /// smaller recordings or promote a reduced preview to a larger export.
     static func snapshot(_ original: RecorderProject, primary: CGSize, native: CGSize) -> (RecorderProject, CGSize) {
         var project = original
         project.exportSettings = ExportSettings(frameRate: rate, resolution: .source)
@@ -83,8 +80,6 @@ enum TimelinePreviewError: LocalizedError {
     }
 }
 
-/// A manual render uses the same full-timeline evaluator, picture fingerprints,
-/// leases and eviction budget as export. Only the monitor coverage is separate.
 struct TimelinePreviewJob: Sendable {
     let vault: PreparedVideoVault
     let package: URL
@@ -112,8 +107,6 @@ struct TimelinePreviewJob: Sendable {
         let duration = request.mediaPlan.outputDuration
         let total = try OutputFrameSchedule(duration: duration, frameRate: TimelinePreviewRange.rate).frameCount
         let directory = try PreparedVideoDirectory()
-        // Looking up an edit never needs to build another composition or load
-        // video decoders when the editor already knows the output dimensions.
         let inputs: ExportRenderInputs?
         let dimensions: CGSize
         let rendering: Bool
@@ -128,8 +121,6 @@ struct TimelinePreviewJob: Sendable {
         }
         let movable = records.filter { $0.value.layout.monitor?.localFirst != nil }
         let exact = records.filter { $0.value.layout.monitor?.localFirst == nil }
-        // A clean insert never contains the recorded pointer. Reopening a
-        // cached title should not rasterize the entire cursor library.
         let cursors = rendering || !exact.isEmpty ? VideoExporter.cursorSources() : [:]
         let metrics = cursors.mapValues(\.metrics)
         func span(_ frames: Range<Int>) throws -> PreparedVideoSpan {
@@ -150,8 +141,6 @@ struct TimelinePreviewJob: Sendable {
         let motion = try TimelineMotionMap(request: request, dimensions: dimensions,
             namespace: PreparedVideoNamespace(owner: owner, origin: inventory.fingerprintOrigin), ranges: candidates)
 
-        // Ordinary composites (including old versions retained for undo)
-        // still require an exact match against the whole visual edit.
         var pieces: [TimelinePreviewPiece] = []
         if !exact.isEmpty {
             let frames = Set(exact.values.filter { $0.layout.first + $0.layout.count <= total }
@@ -163,7 +152,6 @@ struct TimelinePreviewJob: Sendable {
                 if exact[preview.id]?.layout == preview.layout { return preview }
                 return exact[key.id]?.layout == key.layout ? key : nil
             }
-            // After a partial clear two files may start at the same frame.
             for group in Dictionary(grouping: keys, by: { $0.span.frameCount }).values {
                 let files = try vault.matches(group, directory: directory)
                 for key in group {
@@ -202,8 +190,6 @@ struct TimelinePreviewJob: Sendable {
             let missing = TimelinePreviewRange.subtract(pieces.flatMap(\.ranges),
                 from: ranges.map { $0.clamped(to: 0..<total) })
             if missing.isEmpty { return pieces }
-            // Keep edits and cancellation local to one short piece, aligning
-            // cuts to the output frame grid, never to source media time.
             let segments = request.mediaPlan.timelineMap.segments
             let step = TimelinePreviewRange.fps
             let cuts = segments.map { Int(ceil($0.outputStart * Double(step) - 1e-7)) }
@@ -225,8 +211,6 @@ struct TimelinePreviewJob: Sendable {
                     start = end
                 }
             }
-            // Build the fingerprint and classify inline page resources once
-            // for all the short sections instead of once per writer.
             let initial = try plan(spans)
             let session = ExportHTMLMotionSession(verifyResources: true, activity: activity)
             defer { Task { @MainActor in session.close() } }
@@ -262,7 +246,6 @@ struct TimelinePreviewJob: Sendable {
                                 progress?(frames.lowerBound..<(frames.lowerBound + count))
                             })
                     } onCancel: {
-                        // An independent WebKit seek may outlive the writer.
                         Task { @MainActor in session.close() }
                     }
                 }

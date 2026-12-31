@@ -2,8 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// Both presentation choices are temporary. Escape from a focused screening
-/// goes back to exactly the viewing width the user chose before entering.
 struct EditorMonitorViewMode: Equatable {
     var expanded = false
     var focused = false
@@ -43,8 +41,6 @@ extension EditorView {
         presentMonitor(mode)
     }
 
-    /// Leave the native title bar usable for dragging, zoom and close. The
-    /// programme stays on the same display and keeps its original player.
     var screeningTitle: some View {
         ZStack {
             EditorWindowChromeInteraction().accessibilityHidden(true)
@@ -131,7 +127,6 @@ extension EditorView {
 }
 
 enum EditorCutNavigation {
-    /// A cut can lie between frame-grid samples. Seek to the true boundary.
     static func target(_ map: TimelineMap, from time: TimeInterval, forward: Bool) -> TimeInterval {
         let tolerance = 1.0 / 60_000
         if forward {
@@ -142,8 +137,6 @@ enum EditorCutNavigation {
 }
 
 extension View {
-    /// Keep controls at their full layout width while the panel is leaving.
-    /// This preserves searches, scroll positions and pending field edits.
     func monitorPane(hidden: Bool, width: CGFloat) -> some View {
         frame(width: hidden ? 0 : width)
             .clipped()
@@ -154,9 +147,6 @@ extension View {
     }
 }
 
-
-/// Recording marks belong to source footage. An edit can remove a mark or
-/// repeat it, so resolve against the same time map as the timeline ruler.
 struct EditorMonitorMarkers: View {
     let store: EditorStore
     let media: EditorMediaSession
@@ -177,8 +167,6 @@ struct EditorMonitorMarkers: View {
     }
 }
 
-/// A single vector path keeps marker positions relative to the scrubber as
-/// its width changes without redrawing a wide bitmap for a handful of ticks.
 private struct EditorMonitorMarkTicks: Shape {
     let marks: [EditorRecordingMarker]
     let duration: TimeInterval

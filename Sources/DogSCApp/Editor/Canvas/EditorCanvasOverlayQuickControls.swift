@@ -7,11 +7,6 @@ private struct CanvasQuickEditorPlacement {
     let transitionAnchor: UnitPoint
 }
 
-// MARK: - Shared float bar (画面 · 浮条)
-
-/// One float-bar look for everything selected on the canvas (柔化与突出,
-/// 贴图, 动效里的元素, 屏幕 3D): a raised white plate, 10 corners, a hairline
-/// edge and a light cast shadow, 3 pt around 28-high buttons.
 enum EditorFloatBarMetrics {
     static let buttonHeight: CGFloat = 28
     static let inset: CGFloat = 3
@@ -44,8 +39,6 @@ struct EditorFloatBarSeparator: View {
     }
 }
 
-/// `.bb`: transparent, 28 high, 12.5-pt label; hover a light wash, the
-/// current choice a deeper wash (or, inside a segment, a raised thumb).
 struct EditorFloatBarButtonSurface<Content: View>: View {
     enum OnStyle { case wash, thumb }
     var isOn = false
@@ -103,7 +96,6 @@ struct EditorFloatBarButton: View {
     }
 }
 
-/// `.mini`: a short label and a 72-wide track inside the bar.
 struct EditorFloatBarSlider: View {
     let title: String
     @Binding var value: Double
@@ -127,10 +119,6 @@ struct EditorFloatBarSlider: View {
 }
 
 extension CanvasPreview {
-    /// The float bar of whatever is selected, positioned in the workspace
-    /// layer above the picture: never under the spotlight's dimming, never
-    /// clipped by the monitor, always clickable. Placed above the object,
-    /// below it when there is no room; hidden while dragging.
     @ViewBuilder
     func overlayQuickEditor(
         scene: FrameScene,
@@ -208,7 +196,6 @@ extension CanvasPreview {
                 estimatedWidth: 190
             )
         case .animation, .primarySegment:
-            // 动效里的元素: one element picked inside the motion.
             guard !motionElementEditor.adjustingParameter, let target = motionElementEditor.target,
                   target.selection == editorStore.selection,
                   motionElementEditor.selected.count == 1,
@@ -219,7 +206,6 @@ extension CanvasPreview {
             let rect = placement.canvasRect(element, measured: motionElementEditor.measuredEdits)
             return FloatBarTarget(
                 key: "element", kind: .element(target, element, placement.edits[id] ?? MotionElementEdit()),
-                // Clear the element's name tag above the selection box.
                 bounds: rect.insetBy(dx: -6, dy: -4).offsetBy(dx: 0, dy: -12).union(rect),
                 estimatedWidth: element.text == nil ? 110 : 170
             )
@@ -249,12 +235,9 @@ extension CanvasPreview {
     static let mosaicQuickEditorKey = "mosaic"
     static let stickerQuickEditorKey = "sticker"
 
-    // MARK: 柔化与突出
-
     func mosaicQuickEditor(_ clip: MosaicClip) -> some View {
         let editsSpotlight = clip.style == .spotlight
         return EditorFloatBar {
-            // The two modes are one choice: a pair in a single groove.
             HStack(spacing: 0) {
                 EditorFloatBarButton(title: "柔化", icon: .drop, help: "柔化",
                                      isOn: clip.style == .blur, onStyle: .thumb) {
@@ -311,11 +294,6 @@ extension CanvasPreview {
         do { try editorStore.removeSelectedOverlay() } catch { onError(error.localizedDescription) }
     }
 
-    // MARK: 贴图
-
-    /// The two things reached for most on a pasted picture: how it comes
-    /// in, and whether the recording steps aside. Everything else lives in
-    /// the inspector.
     func stickerQuickEditor(_ clip: StickerClip) -> some View {
         let motion = StickerMotionStyle(clip.animation)
         return EditorFloatBar {
@@ -350,8 +328,6 @@ extension CanvasPreview {
             EditorFloatBarButton(icon: .trash, help: "删除") { removeSelectedFloatBarOverlay() }
         }
     }
-
-    // MARK: 动效里的元素
 
     func elementQuickEditor(target: MotionElementTarget, element: MotionElement, edit: MotionElementEdit) -> some View {
         EditorFloatBar {
@@ -398,8 +374,6 @@ extension CanvasPreview {
             edits[id] = edit
         }
     }
-
-    // MARK: 屏幕 3D
 
     func screenMotionQuickEditor(_ clip: ScreenMotionClip) -> some View {
         let current = EditorScreenTiltPreset.matching(rotationX: clip.target.rotationX, rotationY: clip.target.rotationY)
@@ -449,7 +423,6 @@ extension CanvasPreview {
         ).insetBy(dx: edgeMargin, dy: edgeMargin)
         let half = width / 2
         let halfHeight = editorHeight / 2
-        // The mockup aligns the bar to the object's leading edge.
         let x = min(
             max(targetBounds.minX + half, availableBounds.minX + half),
             availableBounds.maxX - half
@@ -462,7 +435,6 @@ extension CanvasPreview {
         if belowY + halfHeight <= availableBounds.maxY {
             return CanvasQuickEditorPlacement(point: CGPoint(x: x, y: belowY), transitionAnchor: .top)
         }
-        // No room either side: inside the object's top edge.
         let insideY = min(max(targetBounds.minY + objectGap + halfHeight, availableBounds.minY + halfHeight),
                           availableBounds.maxY - halfHeight)
         return CanvasQuickEditorPlacement(point: CGPoint(x: x, y: insideY), transitionAnchor: .top)
@@ -559,8 +531,6 @@ extension CanvasPreview {
 
 }
 
-/// The float bar's "编辑文字" button: opens a small field for the element's
-/// text; Return or clicking away commits.
 private struct EditorFloatBarTextButton: View {
     let text: String
     @Binding var isPresented: Bool

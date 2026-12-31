@@ -4,27 +4,12 @@ import RecorderCore
 import UniformTypeIdentifiers
 import WebKit
 
-/// EDT-069 (trial): DogSC HTML Motion — a web page the AI writes, rendered
-/// frame by frame. Frames are a pure function of time: every CSS/Web
-/// animation is paused and set to the clip time before each snapshot, and
-/// pages that animate in script implement `window.dogsc.seek(t)`.
-///
-/// Editable fields are declared in the page itself:
-///
-///     <script type="application/json" id="dogsc-params">
-///       { "标题": "Kimi K3.1", "主色": "#C4633F" }
-///     </script>
-///
-/// and used through CSS variables `--标题`/`--主色` (each param becomes
-/// `--name` on :root) or `data-param="标题"` on an element (its text). The
-/// DogSC inspector shows them; edits re-render immediately.
 enum HTMLMotion {
     static func isHTMLMotion(_ path: String) -> Bool {
         let lower = path.lowercased()
         return lower.hasSuffix(".dmhtml") || lower.hasSuffix(".html")
     }
 
-    /// Keep a placement's soundtrack portable alongside its HTML asset.
     static func placementSound(at path: String, override: URL?) throws -> VisualClipSound? {
         if let override {
             let portable = ProjectFiles.portable(override.path)
@@ -43,9 +28,6 @@ enum HTMLMotion {
         return try VisualClipSound(path: ProjectFiles.portable(score.file(in: package).path), volume: MotionSoundScore.defaultVolume)
     }
 
-    /// Fields the page declares, in declaration order where possible.
-    /// Read once per file version: every frame and every inspector redraw
-    /// asks, and reading the page from disk each time cost playback frames.
     static func declaredParams(path: String) -> [(name: String, value: MotionParam)] {
         if let fresh = ParamsCache.shared.getRecent(path, maxAge: 0.5) { return fresh }
         let modified = (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.contentModificationDateKey]))?
@@ -86,7 +68,6 @@ enum HTMLMotion {
               let json = paramsJSON(in: html),
               let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
-        // Keep the author's order by reading key positions in the JSON text.
         let keys = object.keys.sorted { (json.range(of: "\"\($0)\"")?.lowerBound ?? json.endIndex)
             < (json.range(of: "\"\($1)\"")?.lowerBound ?? json.endIndex) }
         return keys.compactMap { key in
@@ -106,7 +87,6 @@ enum HTMLMotion {
         return String(html[open.upperBound..<close.lowerBound])
     }
 
-    /// Duration declared as `<meta name="dogsc-duration" content="3">`.
     static func declaredDuration(path: String) -> Double? {
         guard let html = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
         return declaredDuration(in: html)
@@ -124,7 +104,6 @@ enum HTMLMotion {
         try? declaredCameraSlot(in: html)
     }
 
-    /// Keep old files readable, but reject an unusable declaration when authoring.
     static func declaredCameraSlot(in html: String) throws -> MotionCameraSlot? {
         guard let range = try MotionSoundScore.jsonRange(id: "dogsc-camera-slot", in: html) else { return nil }
         guard let slot = try? JSONDecoder().decode(MotionCameraSlot.self, from: Data(html[range].utf8)),
@@ -140,8 +119,6 @@ enum HTMLMotion {
         return cameraSlot(in: html)
     }
 
-    /// EDT-071: the pixel size a main-track motion is drawn at — the screen
-    /// frame it fills (the whole canvas when full screen).
     nonisolated static func insertedPixelSize(_ scene: FrameScene) -> CGSize {
         let rect = scene.screen.finalRect
         let w = rect.width > 2 ? rect.width : scene.canvasSize.width
@@ -149,7 +126,6 @@ enum HTMLMotion {
         return CGSize(width: max(w.rounded(), 2), height: max(h.rounded(), 2))
     }
 
-    /// A main-track motion frame, on the frame grid like overlay motions.
     @MainActor
     static func insertedImage(_ scene: FrameScene, frameRate: Int, pixelSize: CGSize? = nil) async -> CIImage? {
         guard let motion = scene.insertedMotion else { return nil }
@@ -165,7 +141,6 @@ enum HTMLMotion {
         await HTMLMotionRenderer.shared.frame(path: path, properties: properties, time: time, pixelSize: pixelSize, edits: edits)
     }
 
-    /// EDT-073: the page's editable elements at `time`, in viewport CSS px.
     @MainActor
     static func elements(path: String, properties: [String: AnimationPropertyValue], time: Double, canvas: CGSize,
                          edits: [String: MotionElementEdit]) async -> [MotionElement] {
@@ -173,27 +148,19 @@ enum HTMLMotion {
     }
 }
 
-/// EDT-073: one element of an HTML motion the user can pick on the canvas.
 struct MotionElement: Identifiable, Equatable {
-    /// Stable key: the element's id, its data-param, or its position in the page.
     let id: String
-    /// What the user sees in the list: data-name, data-param, id or its text.
     let name: String
     let text: String?
-    /// text, image, shape or box — which controls the inspector offers.
     var kind: String = "box"
-    /// Current text colour and fill as #RRGGBB, when it has one.
     var color: String? = nil
     var fill: String? = nil
     var fontFamily: String? = nil
     var fontWeight: Int? = nil
-    /// The element's box at this moment, including any edit, in viewport px.
     let frame: CGRect
-    /// The page's CSS viewport (frames are relative to it).
     let viewport: CGSize
 }
 
-/// One export owns its pages; preview and inspector work never shares them.
 @MainActor
 final class ExportHTMLMotionSession {
     private var renderer: HTMLMotionRenderer?
@@ -216,8 +183,6 @@ final class ExportHTMLMotionSession {
         self.cachedOnly = cachedOnly
     }
 
-    /// The job passes a contiguous interval in the page's local 60 Hz clock.
-    /// A new cut, hole in the selection or unavailable page ends speculation.
     func preparePreview(_ frames: Range<Int>, page: TimelineMotionQueue.Page?) {
         guard !closed, !Task.isCancelled else { return }
         motionQueue?.close()
@@ -250,8 +215,6 @@ final class ExportHTMLMotionSession {
             guard let image = picture.image(raster: nil, size: pixelSize) else { return nil }
             return (image, checkOpacity && picture.reference?.opaque == true, picture.reference?.upload?.buffer)
         }
-        // Upload the immutable bitmap outside WebKit and the submission queue.
-        // Reuse that same read for the full alpha check, including the edges.
         let upload = await Task.detached(priority: .userInitiated) { [surfaces] in
             surfaces.upload(bitmap, checkOpacity: checkOpacity && picture.originY == nil)
         }.value
@@ -264,8 +227,6 @@ final class ExportHTMLMotionSession {
                          run: TimelineMotionQueue.Run? = nil) async -> HTMLMotionCapture? {
         guard !closed, !Task.isCancelled else { return nil }
         if cachedOnly {
-            // A changed page, seek, or eviction must never start a browser
-            // while the monitor is playing. Retry the section at idle.
             guard let cache, let run, time == Double(run.frames.lowerBound) / Double(run.rate),
                   let document = await document(for: page), !closed, !Task.isCancelled,
                   let hit = cache.lookup(.init(source: document.source, rate: run.rate, frame: run.frames.lowerBound)) else { return nil }
@@ -281,8 +242,6 @@ final class ExportHTMLMotionSession {
                 return picture
             }
             guard !closed, !Task.isCancelled else { return nil }
-            // A worker can be retired by WebKit under load. Retry this exact
-            // request on a single verified page, as for a changed viewport.
             motionQueue?.close()
             motionQueue = nil
             previewFrames = nil
@@ -302,8 +261,6 @@ final class ExportHTMLMotionSession {
                 }
                 if let motionQueue {
                     if let picture = await motionQueue.take() { return picture }
-                    // The normal renderer retries the exact time, retaining the
-                    // original resource policy. Do not restart failed workers.
                     serialPaths.insert(page.path)
                 }
             }
@@ -323,8 +280,6 @@ final class ExportHTMLMotionSession {
         guard !serialPaths.contains(page.path) else { return nil }
         if let prepared {
             if prepared.page == page { return prepared.document }
-            // A zooming main-track viewport can change on every tick. Avoid
-            // repeatedly starting a pool for a page that cannot stay warm.
             if prepared.page.path == page.path, prepared.page.size != page.size {
                 serialPaths.insert(page.path)
                 return nil
@@ -349,7 +304,6 @@ final class ExportHTMLMotionSession {
     }
 }
 
-/// One off-screen web view per file (kept warm), driven by explicit seeks.
 @MainActor
 final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     static let shared = HTMLMotionRenderer(maxCachedPages: 8, orderedWindows: false)
@@ -365,8 +319,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         var appliedEditsValue: [String: MotionElementEdit]?
         var viewport: CGSize
         var modified: Date
-        // Reservations cover both navigation and the handoff to acquire().
-        // A loaded page may still have clients waiting to resume on MainActor.
         var reservations = 0
         var busy = false
         var splitApplied = false
@@ -420,8 +372,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
             page.busy = false
             if page.reservations == 0 { notifySpaceAvailable() }
         } else {
-            // Transfer ownership directly. Clearing busy before the resumed
-            // waiter runs lets a newcomer interleave seek and snapshot.
             page.queue.removeFirst().resume()
         }
     }
@@ -459,10 +409,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         retired.forEach(retire)
     }
 
-    /// Pages are laid out in CSS pixels on a viewport with the canvas's own
-    /// aspect, 1080 CSS px on the short side (1920×1080 for 16:9, 1080×1920
-    /// for 9:16), and rasterised at the real output size — so 4K and 5K
-    /// renders are drawn sharp, not scaled up.
     nonisolated static func viewport(for canvas: CGSize) -> CGSize {
         let w = max(canvas.width, 2), h = max(canvas.height, 2)
         let scale = 1080 / min(w, h)
@@ -482,8 +428,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
                       edits: edits, preview: preview, allowBands: false, allowNativeCanvas: allowNativeCanvas)?.bitmap
     }
 
-    // Check every seek, including transparent, unchanged and partial frames.
-    // Keep the page reserved until the check has finished.
     private func resourcesAreEmbedded(_ page: Page) async -> Bool {
         guard !page.retired, !page.blockedNavigation,
               let valid = try? await page.web.callAsyncJavaScript("""
@@ -501,13 +445,10 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
                  reference: HTMLMotionReference? = nil, allowNativeCanvas: Bool = false,
                  document: String? = nil) async -> HTMLMotionCapture? {
         guard let page = await page(for: path, viewport: Self.viewport(for: pixelSize), document: document) else { return nil }
-        // One frame at a time per page: seek and snapshot must not interleave.
         await acquire(page)
         defer { release(page) }
         guard !Task.isCancelled, !page.retired else { return nil }
         configureViewport(page, size: Self.viewport(for: pixelSize))
-        // Every declared field is written each time (the page's own value
-        // when the user has not set one), so clearing a field restores it.
         await prepare(page, path: path, properties: properties, edits: edits)
         let picture = await capturePrepared(page, time: time, pixelSize: pixelSize, preview: preview,
                                             allowBands: allowBands, reference: reference, allowNativeCanvas: allowNativeCanvas)
@@ -524,8 +465,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         let bandEligible = allowBands && pixelSize.width * pixelSize.height >= 1_920 * 1_080
             && pixelSize.width.rounded() == pixelSize.width && pixelSize.height.rounded() == pixelSize.height
             && pixelSize.width * page.viewport.height == pixelSize.height * page.viewport.width
-        // Only bypass WebKit upscaling for a 1:1 raster filling the exact viewport.
-        // Measuring a dirty region never opts export into preview resolution.
         let canUseCanvas = allowNativeCanvas && pixelSize.width > page.viewport.width
             && pixelSize.width * page.viewport.height == pixelSize.height * page.viewport.width
         let viewport = CGRect(origin: .zero, size: page.viewport)
@@ -605,22 +544,13 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         } catch { return nil }
         let config = WKSnapshotConfiguration()
         config.rect = region
-        // snapshotWidth is in points; WebKit renders at the screen's scale,
-        // so ask for exactly the pixels needed (vector text stays sharp).
         let backing = page.window.backingScaleFactor
-        // Upscaling a 1920px canvas to a 3K/5K NSImage would add a large
-        // per-frame WebKit readback with no extra source detail. Keep its
-        // original pixels; the existing CI transform maps them into the
-        // exact requested rectangle. Mixed and vector pages stay at output resolution.
         let width = nativeWidth >= 2 ? min(nativeWidth, pixelSize.width) : pixelSize.width
         config.snapshotWidth = NSNumber(value: Double(max(width, 2) / max(backing, 1)))
         config.afterScreenUpdates = true
         if pictures.isEmpty {
             page.lastPicturePaint = -.infinity
         } else if CACurrentMediaTime() - page.lastPicturePaint > 0.3 {
-            // Prime only the first paint after a reveal or inactivity. A
-            // translucent reflection can hide a missing photograph from a
-            // flat-colour check. Never display this small intermediate image.
             let warm = WKSnapshotConfiguration()
             warm.rect = viewport
             warm.snapshotWidth = NSNumber(value: Double(min(width, 256) / max(backing, 1)))
@@ -636,7 +566,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
                 return HTMLMotionCapture(bitmap: bitmap, originY: Int((pixelSize.height - pixels.maxY).rounded()),
                                          originX: Int(pixels.minX.rounded()), layout: layout, reference: base)
             }
-            // A scale change while painting must not shift the replacement.
             config.rect = viewport
             config.snapshotWidth = NSNumber(value: Double(width / max(backing, 1)))
         }
@@ -645,7 +574,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
                bitmap.width == Int(viewport.width), bitmap.height == Int(viewport.height) {
                 return HTMLMotionCapture(bitmap: bitmap)
             }
-            // Backing scale changed or WebKit rounded one axis. Retry at full resolution.
             guard !Task.isCancelled else { return nil }
             config.snapshotWidth = NSNumber(value: Double(pixelSize.width / max(page.window.backingScaleFactor, 1)))
         }
@@ -655,9 +583,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     }
 
     private func readPixels(_ page: Page, _ config: WKSnapshotConfiguration, pictures: [CGRect] = []) async -> CGImage? {
-        // WebKit can report a decoded image but paint just its backdrop on
-        // the first snapshot. Retry only a suspicious paint, at the same
-        // time, without another seek or DOM change. Solid artwork is valid.
         var first: CGImage?
         for _ in 0..<2 {
             guard !Task.isCancelled else { return nil }
@@ -683,8 +608,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     }
 
     nonisolated static func fitted(_ ci: CIImage, to pixelSize: CGSize) -> CIImage? {
-        // WebKit rounds the viewport and snapshot to whole pixels independently.
-        // Map that raster to the requested rectangle, including its last row.
         let target = CGRect(origin: .zero, size: pixelSize)
         guard ci.extent != target else { return ci }
         guard ci.extent.width > 0, ci.extent.height > 0 else { return nil }
@@ -693,7 +616,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
             .transformed(by: CGAffineTransform(scaleX: target.width / ci.extent.width, y: target.height / ci.extent.height))
             .cropped(to: target)
     }
-
 
     private func prepare(_ page: Page, path: String, properties: [String: AnimationPropertyValue],
                          edits: [String: MotionElementEdit]) async {
@@ -709,7 +631,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         await prepare(page, merged: merged, edits: edits)
     }
 
-    /// Writes fields, then element edits, only when they changed.
     private func prepare(_ page: Page, merged: [String: AnimationPropertyValue], edits: [String: MotionElementEdit]) async {
         if !page.splitApplied || page.appliedPropertiesValue != merged {
             let props = Self.propertiesScript(merged)
@@ -733,7 +654,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         }
     }
 
-    /// Seeking through an entire scene must never touch a preview or export page.
     func review(path: String, viewport: CGSize, properties: [String: AnimationPropertyValue],
                 edits: [String: MotionElementEdit], script: String, arguments: [String: Double]) async -> [String: Any]? {
         guard reviewOnly, let page = await page(for: path, viewport: viewport) else { return nil }
@@ -769,8 +689,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         }
     }
 
-    /// Applies the user's element edits on top of the page's own animation:
-    /// the CSS `translate` property composes with any animated `transform`.
     private static func editsScript(_ edits: [String: MotionElementEdit]) -> String {
         var object: [String: Any] = [:]
         for (key, edit) in edits where !edit.isEmpty {
@@ -786,7 +704,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
             if edit.rotation != 0 { entry["rotation"] = edit.rotation }
             if edit.opacity != 1 { entry["opacity"] = edit.opacity }
             if let image = edit.image, let data = try? Data(contentsOf: ProjectFiles.url(image)) {
-                // Inlined: the page is loaded from a string and has no file access.
                 let type = UTType(filenameExtension: URL(fileURLWithPath: image).pathExtension)?.preferredMIMEType ?? "image/png"
                 entry["image"] = "data:\(type);base64," + data.base64EncodedString()
             }
@@ -948,10 +865,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
             """
     }
 
-    /// Which elements are pickable and their stable keys. An element with
-    /// an id, a data-param or a data-name is one; so is any element that
-    /// holds text or is a leaf drawing (svg, img, canvas) directly under the
-    /// page's layout. Units of split text are never picked on their own.
     private static let elementKeyScript = """
         function dogscKey(el) {
           if (el.id) return '#' + el.id;
@@ -1008,7 +921,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         }
         """
 
-    // Editing, preview and exact export must all see the same sought DOM.
     private static let seekScript = """
         const ms = t * 1000;
         if (window.dogsc && typeof window.dogsc.seek === 'function') { await window.dogsc.seek(t); }
@@ -1069,9 +981,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         if !waitingForSpace.isEmpty { waitingForSpace.removeFirst().resume() }
     }
 
-    /// Starting a WebKit content process registers installed fonts on the
-    /// main thread. Transfer an idle thumbnail surface to the preview instead.
-    /// Never transfer a live frame, navigation, waiter or editor state.
     private func takeIdleSurface(viewport: CGSize) -> (WKWebView, NSWindow)? {
         guard waitingForSpace.isEmpty, let key = pageAccessOrder.first(where: { key in
             guard let page = pages[key] else { return false }
@@ -1099,8 +1008,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         config.suppressesIncrementalRendering = true
         let web = WKWebView(frame: CGRect(origin: .zero, size: viewport), configuration: config)
         web.setValue(false, forKey: "drawsBackground")
-        // Attach each web view to a window so WebKit uses the right backing
-        // scale. A preview snapshot does not require an on-screen surface.
         let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -10_000, y: -10_000), size: viewport),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isOpaque = false
@@ -1108,8 +1015,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         window.ignoresMouseEvents = true
         window.isReleasedWhenClosed = false
         window.contentView = web
-        // A preview is explicitly sought and captured, never displayed by
-        // AppKit. Keep the Retina backing window but leave it unordered.
         if orderedWindows { window.orderBack(nil) }
         return (web, window)
     }
@@ -1145,8 +1050,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
                 retire(removed)
                 break
             }
-            // Many thumbnails can enter together. Bound *open windows*, not
-            // just the number left over after all the snapshots finish.
             await withCheckedContinuation { waitingForSpace.append($0) }
         }
         guard let html = document ?? (try? String(contentsOf: url, encoding: .utf8)) else {
@@ -1161,19 +1064,14 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         pages[path] = page
         touchPage(path)
         if reviewOnly || verifyResources {
-            // Both reviews and speculative preparation must be self-contained.
             let policy = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">"#
             var document = html
             let afterDoctype = document.range(of: #"(?i)^\s*<!doctype\s+html[^>]*>"#, options: .regularExpression)?.upperBound
             document.insert(contentsOf: policy, at: afterDoctype ?? document.startIndex)
-            // With a file base WebKit can silently discard a missing relative
-            // image before applying CSP. Resolve it against an inert origin so
-            // the policy above rejects and reports it, even in CSS.
             web.loadHTMLString(document, baseURL: verifyResources ? URL(string: "https://motion.invalid/") : nil)
         } else {
             web.loadHTMLString(html, baseURL: url.deletingLastPathComponent())
         }
-        // Never wait forever: a page that fails or stalls renders nothing.
         Task { @MainActor [weak self, weak page] in
             try? await Task.sleep(for: .seconds(8))
             guard let page, !page.retired, !page.loaded else { return }
@@ -1184,7 +1082,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        // The resource policy does not cover page-level redirects.
         if reviewOnly && action.request.url?.absoluteString != "about:blank" { return .cancel }
         if verifyResources {
             guard let page = pages.values.first(where: { $0.web === webView }) else { return .cancel }
@@ -1199,7 +1096,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
 
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
-            // Fonts must be ready before the first frame is taken.
             _ = try? await webView.callAsyncJavaScript("await document.fonts.ready; return 1;", contentWorld: .page)
             self.markLoaded(webView)
         }
@@ -1214,8 +1110,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
     }
 
     private func navigationFailed(_ webView: WKWebView) {
-        // A failed replacement navigation must never snapshot the previous
-        // document. Non-preview sessions keep their existing timeout policy.
         guard idleSurfaceSource != nil || reviewOnly || verifyResources else { markLoaded(webView); return }
         guard let (path, page) = pages.first(where: { $0.value.web === webView }), !page.loaded else { return }
         pages.removeValue(forKey: path)
@@ -1232,7 +1126,6 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         waiting.forEach { $0.resume() }
     }
 
-    /// Writes each param as a CSS variable and into `[data-param]` elements.
     private static func propertiesScript(_ properties: [String: AnimationPropertyValue]) -> String {
         var pairs: [String: String] = [:]
         for (key, value) in properties {
@@ -1247,25 +1140,19 @@ final class HTMLMotionRenderer: NSObject, WKNavigationDelegate {
         return "window.__dogscElementEdits?.restore();\nconst p = \(json);\n" + HTMLMotionPage.applyPropertiesScript
     }
 
-
 }
 
-/// A field a motion file declares (DogSC HTML Motion `dogsc-params`).
 enum MotionParam: Equatable {
     case string(String)
     case number(Double)
     case boolean(Bool)
 }
 
-/// No view or window is used here. Each instance exclusively owns one returned
-/// snapshot and is read by one worker only, as required for NSImage threading.
 private final class HTMLMotionSnapshotPixels: @unchecked Sendable {
     private let snapshot: NSImage
 
     init(image: NSImage) { snapshot = image }
 
-    /// Probe a few interior pixels of visible image boxes, ignoring edges,
-    /// padding and byte order. Sampling runs off the main actor.
     static func isFlat(_ bitmap: CGImage, in pictures: [CGRect]) -> Bool {
         guard !pictures.isEmpty, bitmap.bitsPerPixel == 32, bitmap.width > 0, bitmap.height > 0,
               bitmap.bytesPerRow >= bitmap.width * 4, let data = bitmap.dataProvider?.data,
@@ -1293,8 +1180,6 @@ private final class HTMLMotionSnapshotPixels: @unchecked Sendable {
 
     func image() -> CGImage? {
         autoreleasepool {
-            // A bitmap representation already has a CGImage. Avoid asking
-            // NSImage to redraw it into an ambient window/HDR context.
             let representations = snapshot.representations
             if representations.count == 1,
                let bitmap = representations.first as? NSBitmapImageRep,
@@ -1307,26 +1192,21 @@ private final class HTMLMotionSnapshotPixels: @unchecked Sendable {
     }
 }
 
-/// Every caller renders and inspects motion graphics through here.
 enum AnimationFrames {
     struct DeclaredProperty: Identifiable, Equatable {
         enum Kind { case string, number, boolean, color }
         let name: String
         let kind: Kind
-        /// The file's own value, shown until the user changes it.
         var defaultValue: AnimationPropertyValue? = nil
         var id: String { name }
     }
 
-    /// Resolves a clip path against the project package for relative paths.
     static func fileURL(for sourcePath: String, projectURL: URL?) -> URL {
         if sourcePath.hasPrefix("/") { return URL(fileURLWithPath: sourcePath) }
         if let projectURL { return projectURL.appendingPathComponent(sourcePath) }
         return ProjectFiles.url(sourcePath)
     }
 
-    /// One frame on the project frame grid. Files of retired formats (Rive,
-    /// DogSC Motion JSON) draw nothing.
     @MainActor
     static func image(for scene: FrameAnimationScene, frameRate: Int, pixelSize: CGSize, projectURL: URL?) async -> CIImage? {
         guard HTMLMotion.isHTMLMotion(scene.sourcePath) else { return nil }

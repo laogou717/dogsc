@@ -2,9 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// Scrolling a bucket only invalidates the lanes that consume it. Keeping
-/// these properties in @State at the workspace root caused every scale
-/// commit to lay out the entire toolbar, label column and editing surface.
 @MainActor @Observable
 final class TimelineSettledViewport {
     var zoom: Double
@@ -14,8 +11,6 @@ final class TimelineSettledViewport {
     init(_ zoom: Double) { self.zoom = zoom }
 }
 
-/// The live thumb and readout track native viewport changes. The editing
-/// document and controls observe settledZoom when the gesture finishes.
 @MainActor
 final class TimelineScaleControl {
     let slider: EditorSliderPosition
@@ -66,8 +61,6 @@ extension EditorTimelineView {
     }
 }
 
-/// A read-only description of the current edit. No AVAsset inspection,
-/// decoding, document mutation or media requests on the scale gesture path.
 @MainActor
 struct TimelineScaleScene {
     var layout: AgentTimelineLayout
@@ -90,8 +83,6 @@ struct TimelineScaleScene {
     let length: (Double) -> String
 }
 
-/// Reference the editor's existing inserted-clip thumbnails without creating
-/// another image cache or holding onto a project once its views are closed.
 @MainActor
 final class TimelineInsertedPictures {
     static let shared = TimelineInsertedPictures()
@@ -113,8 +104,6 @@ final class TimelineInsertedPictures {
         entries.append(.init(version: version, media: media, time: time, image: image))
     }
 
-    // New views for the hovered or selected cut can reuse an already visible
-    // tile even while playback suspends background frame requests.
     func cached(version: EditorMediaFileVersion, media: InsertedMedia, time: Double) -> NSImage? {
         let tick = Int(time * 10)
         for entry in entries.reversed() where entry.version == version

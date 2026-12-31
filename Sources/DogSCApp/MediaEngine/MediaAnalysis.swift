@@ -49,17 +49,6 @@ struct TimestampedWaveformAccumulator: Equatable, Sendable {
         peaks = Array(repeating: 0, count: max(sampleCount, 1))
     }
 
-
-    /// Records one interleaved PCM buffer by contiguous waveform buckets.
-    ///
-    /// The previous implementation converted every decoded frame back into a
-    /// presentation timestamp and then divided by the full track duration to
-    /// rediscover its bucket. A several-minute 48 kHz recording performs tens
-    /// of millions of those identical mappings. Bucket boundaries are linear,
-    /// so derive the frame interval for each touched bucket once and scan the
-    /// underlying Int16 samples directly. The maximum over every channel and
-    /// frame is mathematically identical to taking a per-frame channel maximum
-    /// and then a bucket maximum.
     mutating func record(
         interleavedPCM pcm: UnsafeBufferPointer<Int16>,
         channels: Int,
@@ -87,8 +76,6 @@ struct TimestampedWaveformAccumulator: Equatable, Sendable {
             Int(floor((clippedStart - timeRange.start) / bucketDuration)),
             0
         ), bucketCount - 1)
-        // Use half a source frame to keep the end-exclusive boundary inside
-        // the final touched bucket without relying on a fixed time epsilon.
         let finalIncludedTime = max(
             clippedStart,
             clippedEnd - 0.5 / sampleRate
@@ -138,16 +125,11 @@ struct TimestampedWaveformAccumulator: Equatable, Sendable {
         sampleRate: Double,
         frameCount: Int
     ) -> Int {
-        // Subtract a tiny scale-relative tolerance so an exact PCM boundary
-        // represented as 4799.999999999 or 4800.000000001 maps identically.
         let rawFrame = (time - presentationTime) * sampleRate
         let tolerance = max(abs(rawFrame), 1) * Double.ulpOfOne * 16
         return min(max(Int(ceil(rawFrame - tolerance)), 0), frameCount)
     }
 
-    // Close-miked speech and soft USB input can sit below the noise gate
-    // used for programme sound. The live and saved voiceover share one
-    // fixed, perceptual display scale. This never affects the audio gain.
     static func narrationAmplitude(_ peak: Double) -> Double {
         min(1, sqrt(max(0, peak)) * 1.35)
     }
@@ -163,25 +145,16 @@ struct TimestampedWaveformAccumulator: Equatable, Sendable {
     }
 }
 
-/// Read-only media inspection used by the editor. Timeline availability is
-/// derived from the files that actually exist, never from the recorder setup
-/// toggles that happened to be active when the project was created.
 enum MediaAnalyzer {
-    /// Immutable metadata handed to one decoder worker. No reader is shared
-    /// with the task that loaded the track.
     private struct WaveformSource: @unchecked Sendable {
         let asset: AVAsset
         let track: AVAssetTrack
     }
 
-    /// Produces normalized peak samples from the actual PCM stream. Silence is
-    /// represented as zero; the UI must not manufacture a minimum green bar.
     static func waveform(_ url: URL?, sampleCount: Int = 160) async throws -> [Double] {
         try await waveformWithRange(url, sampleCount: sampleCount).samples
     }
 
-    /// Keep the peaks and their clock together. A video's audio track may
-    /// cover only part of the enclosing asset.
     static func waveformWithRange(_ url: URL?, sampleCount: Int, narration: Bool = false) async throws
         -> (samples: [Double], range: MediaTimeRange) {
         let count = max(sampleCount, 1)

@@ -3,9 +3,6 @@ import RecorderCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Output-lane geometry for one primary segment. A segment's source duration
-/// is media time; every pointer and pixel decision on the edited timeline must
-/// instead use its rate-adjusted output duration.
 enum EditorPrimarySegmentGeometry {
     static func outputTime(
         in segment: ResolvedRecordingSegment,
@@ -280,8 +277,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Keep one sampling window and one cache across stationary and moving
-    /// states. Only the positions of its visible clip slices need to animate.
     func clipAudioWaveformOverlay(width: CGFloat, duration: TimeInterval, ripple: PrimaryRipple?) -> some View {
         let visible = clampedTimelineVisibleDocumentRange(width: width)
         let window = EditorTimelineWaveformPresentation.visibleWindow(
@@ -290,9 +285,6 @@ extension EditorTimelineView {
         )
         let flying = primaryReorderDraft?.segmentIDs ?? Set([draggedPrimarySegmentID].compactMap { $0 })
         let scale = width / max(duration, 0.001)
-        // Reuse the original audio samples when neighbours slide. If their
-        // source pixels would be outside the buffered window, request the
-        // exact new sequence instead (also used for disjoint group moves).
         let reuse: PrimarySegmentReorderDraft? = {
             guard let draft = primaryReorderDraft, primaryPickedUp, !RecorderMotion.reduces,
                   draft.segmentIDs.count == 1 else { return nil }
@@ -321,8 +313,6 @@ extension EditorTimelineView {
                           outputDuration: window.outputDuration, slots: slots, sourceSegments: reuse?.originalSegments)
                 .offset(x: window.documentOriginX)
         }
-        // Both masks read the same cached envelope. Only its transform changes
-        // while dragging, never its audio plan or sample positions.
         return ZStack(alignment: .leading) {
             wave(fixed)
             if !sliding.isEmpty {
@@ -333,8 +323,6 @@ extension EditorTimelineView {
         .accessibilityHidden(true)
     }
 
-    /// Render one compact waveform for the entire moving block. Its sound
-    /// follows the same grabbed point as the picture even across a reorder.
     @ViewBuilder
     func floatingPrimaryWaveform(width: CGFloat, duration: TimeInterval) -> some View {
         if let id = draggedPrimarySegmentID,
@@ -387,10 +375,6 @@ extension EditorTimelineView {
     }
 
     private func waveformMediaPlan(for segments: [ResolvedRecordingSegment]) -> ProjectTimelineMediaPlan? {
-        // A committed edit updates clip geometry immediately, while the media
-        // session intentionally retains its previous plan until AVFoundation
-        // is ready. Always map cached PCM through the displayed sequence,
-        // including the first frame after the gesture draft is cleared.
         guard !mediaSession.recordings.ranges.isEmpty else { return nil }
         return derivedPresentationCache.waveformPlan(
             for: editorStore,
@@ -405,8 +389,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Inserted clips' own sound, drawn like the recording's: the same
-    /// primary plan maps output time to file time (as preview/export do).
     func insertedClipWaveforms(plan: TimelineMediaPlan?) -> [WaveformEnvelopeChannel] {
         guard let plan, let inputs = timelineFiles?.insertedAudio else { return [] }
         return WaveformEnvelopeChannel.mainTrack(plan: plan, project: editorStore.previewProject,
@@ -501,8 +483,6 @@ extension EditorTimelineView {
 
     var primaryDisplaySegments: [ResolvedRecordingSegment] {
         if let primaryReorderDraft { return primaryReorderDraft.segments }
-        // Ripple is a drawing transform only. Keep the original clock and
-        // hit regions stable until one undoable edit commits on mouse-up.
         return timelineMap?.segments ?? []
     }
 
@@ -522,9 +502,6 @@ extension EditorTimelineView {
         return (segment, leading ? .left : .right)
     }
 
-    /// Both sides of the visible seam extend/shorten the preceding clip.
-    /// Only an explicit grip inside the next face trims its head. Query the
-    /// committed timeline, including while preview media is still rebuilding.
     private func trailingOwner(at x: CGFloat, width: CGFloat, map: TimelineMap) -> ResolvedRecordingSegment? {
         guard width > 0, map.outputDuration > 0, map.segments.count > 1 else { return nil }
         let scale = width / map.outputDuration
@@ -534,8 +511,6 @@ extension EditorTimelineView {
             let mid = (lo + hi) / 2
             if map.segments[mid].outputEnd * scale < x - radius { lo = mid + 1 } else { hi = mid }
         }
-        // Constrain the hit band for tiny slices. Never steal the body or
-        // the opposite handle, even if several cuts share a screen pixel.
         while lo + 1 < map.segments.count {
             let left = map.segments[lo], right = map.segments[lo + 1]
             let dx = left.outputEnd * scale - x
@@ -548,22 +523,16 @@ extension EditorTimelineView {
     }
 
     func primaryTrimEdge(at localX: CGFloat, segmentWidth: CGFloat) -> RecordingSegmentTrimEdge? {
-        // Leave a usable body on short clips; only actual endpoints resize.
         let edgeWidth = min(12, segmentWidth / 3)
         if localX <= edgeWidth { return .left }
         if localX >= segmentWidth - edgeWidth { return .right }
         return nil
     }
 
-    // A clip's controls can outlive many zoom ticks. Use the displayed width
-    // at mouse-down, then keep that scale fixed for this particular press.
     var primaryInteractionWidth: CGFloat {
         max((timelineScrollView?.documentView as? NativeTimelineDocument)?.mediaWidth ?? timelineContentWidth, 1)
     }
 
-    /// The monitor has saved the real modifiers for the pointer session.
-    /// Deliver an ordinary primary press on the speed handle so AppKit won't
-    /// consume Control-click for its contextual menu before a drag can start.
     func primaryRetimeMouseDown(_ event: NSEvent) -> NSEvent {
         guard event.modifierFlags.contains(.control), !event.modifierFlags.contains(.option),
               !editorStore.cropPresentation.isActive, !editorStore.monitorMode.focused,
@@ -687,9 +656,6 @@ extension EditorTimelineView {
         } else {
             guard beginTimelineGesture(.primaryMove(press.segment.id)) else { return }
             if draggedPrimarySegmentID == nil && interactionMotion.pickup == nil {
-                // The grabbed card is already highlighted. Only a range or
-                // additive selection changes which clips travel together.
-                // Avoid switching the inspector under the pointer mid-move.
                 if !selectedPrimarySegmentIDs.contains(press.segment.id),
                    !press.modifiers.intersection([.command, .shift]).isEmpty {
                     selectPrimarySegment(press.segment.id, extendingWith: press.modifiers)
@@ -829,8 +795,6 @@ extension EditorTimelineView {
         return segment
     }
 
-    /// A context menu owns its segment even if a different lane has the
-    /// keyboard focus. Revalidate the playhead when the menu action runs.
     func rippleTrimPrimarySegment(_ edge: RecordingSegmentTrimEdge, id: UUID? = nil) {
         guard let segment = primaryRippleCandidate(edge), id == nil || segment.id == id else { return }
         let time = effectiveTimelineEditTime
@@ -853,8 +817,6 @@ extension EditorTimelineView {
         if !multiSelection.isEmpty { multiSelection = [] }
         if selectedPrimarySegmentIDs != [id] { selectedPrimarySegmentIDs = [id] }
         editorStore.selection = .primarySegment(id)
-        // A direct pick has an unambiguous scene. Resolve it before the
-        // inspector is laid out, avoiding a second pass for the prior scene.
         if editorStore.interaction == nil, editorStore.sceneEditingSegmentID != id,
            editorStore.project.timeline.recordingSegment(id: id) != nil {
             editorStore.sceneEditingSegmentID = id
@@ -901,8 +863,6 @@ extension EditorTimelineView {
     }
 
     func prepareEmptyTimelineClick() {
-        // The first click on a creation lane only deselects. A deliberate
-        // drag can still draw a range, or a second click can insert a clip.
         emptyClickClearsSelection = editorStore.hasSelectedClips || editorStore.timelineMarkerSelection != nil
             || pressHadMediaSelection
             || !editorStore.mediaSelection.ids.isEmpty
@@ -927,15 +887,10 @@ extension EditorTimelineView {
         performPrimarySplit(at: primarySplitTime)
     }
 
-    /// The Cut tool's entry: the caller has already validated the time.
     func splitPrimarySegment(atCutTime time: TimeInterval) {
         performPrimarySplit(at: time)
     }
 
-    /// A cut changes ownership, not the position of the retained pictures.
-    /// Commit both pieces and the right-hand selection atomically, preventing
-    /// lane membership/selection animations from shrinking and sliding them.
-    /// Both retained pieces remain visible at their original hit areas.
     private func performPrimarySplit(at splitTime: TimeInterval) {
         let rightID = UUID()
         var transaction = Transaction(animation: nil)
@@ -958,8 +913,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Option+单击快捷切分：按点击位置的比例换算输出时间，与剪刀按钮同一条
-    /// 领域路径（不可分割的位置——太靠近端点——直接忽略，不打扰正常点选）。
     func splitPrimarySegmentAtClick(
         segment: ResolvedRecordingSegment,
         location: CGPoint,
@@ -1006,11 +959,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// EDT-016: reordering stays inside the timeline's own gesture lifecycle.
-    /// SwiftUI/AppKit drag-and-drop can outlive its source view when the window
-    /// deactivates, leaving the source segment permanently dimmed. A direct
-    /// drag has a deterministic end/cancel path and never creates an external
-    /// pasteboard session.
     func updatePrimarySegmentDrag(
         segmentID: UUID,
         translation: CGFloat,
@@ -1043,8 +991,6 @@ extension EditorTimelineView {
             caption: "#\(draft.destination + 1)   \(timelineTimestamp(draft.insertionTime))",
             cursor: (primaryPointerSession?.startX ?? 0) + translation,
             shadeOrigin: primaryReorderDraft == nil && interactionMotion.reordering == nil) == true
-        // Keep the pointer responsive while the new slot is being resolved.
-        // Publish the lane order and its dependent tracks in one layout pass.
         if changed { interactionMotion.pickup = draft }
         if !pickedUp {
             primarySegmentDragTranslation = delta * scale
@@ -1079,8 +1025,6 @@ extension EditorTimelineView {
         }
     }
 
-    // A cross-track transfer also moves vertically. Horizontal travel uses
-    // a local binding below the viewport, shared by the picture and sound.
     func primaryLiftOffset(for id: UUID) -> CGFloat {
         !primaryPickedUp && primaryVisualTransferTarget != nil && draggedPrimarySegmentID == id
             ? primarySegmentDragTranslation : 0
@@ -1097,8 +1041,6 @@ extension EditorTimelineView {
         } else if editorStore.selection != .primarySegment(segmentID) {
             editorStore.selection = .primarySegment(segmentID)
         }
-        // The latest pointer result is authoritative even if the projection
-        // worker has not returned. Never re-hit-test moving neighbours.
         guard draft.segments.map(\.id) != draft.originalSegments.map(\.id) else { return }
         do {
             let timeline = try interactionMotion.resolveReorder(draft, timeline: editorStore.project.timeline,
@@ -1122,8 +1064,6 @@ extension EditorTimelineView {
                 actionName: "删除主片段"
             )
         } catch {
-            // The final primary segment remains the only intentional removal
-            // restriction. Timed effects are reauthored by the ripple model.
             onError(error.localizedDescription)
             return
         }
@@ -1154,8 +1094,6 @@ extension EditorTimelineView {
     private func settlePrimaryTrim(_ press: PrimarySegmentPointerSession, edge: RecordingSegmentTrimEdge) {
         guard let surface = interactionMotion.surface else { return }
         let scale = press.laneWidth / max(press.duration, 0.001)
-        // Right trims and retimes have already arrived. Only a leading
-        // trim needs to restore the row's temporary origin to document zero.
         guard edge == .left, let trim = primaryTrimDraft else {
             surface.cancel()
             return
@@ -1183,15 +1121,10 @@ extension EditorTimelineView {
                 actionName: "裁切主片段"
             )
         } catch {
-            // Timed effects follow the same ripple edit. Only genuinely invalid
-            // segment bounds should now reach this error path.
             onError(error.localizedDescription)
             return
         }
         selectPrimarySegment(draft.segmentID)
-        // The drag sampled the old composition clock. Re-anchor once at the
-        // resulting edit point so the replacement generation preserves the
-        // intended frame instead of an unrelated pre-ripple position.
         seekTimeline(to: finalPlayheadTime)
     }
 

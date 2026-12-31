@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// One action at the workspace edge; the three-way System preference stays
-/// in Settings. Resolve System through the effective scheme on first click.
 struct EditorAppearanceToggleButton: View {
     var iconSize: CGFloat = 18
     @AppStorage(AppPreferences.appearancePreferenceKey)
@@ -69,8 +67,6 @@ struct SkyDaylight: View, Animatable {
     }
 }
 
-/// The upper-right quadrant folds into the crescent. A single contour
-/// keeps the tips round without cutting or compositing a second circle.
 enum DaylightFace {
     nonisolated static func path(phase t: CGFloat) -> Path {
         func point(_ x: CGFloat, _ y: CGFloat, _ nightX: CGFloat, _ nightY: CGFloat) -> CGPoint {

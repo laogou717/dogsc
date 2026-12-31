@@ -2,9 +2,6 @@ import Foundation
 import RecorderCore
 
 extension EditorStore {
-    /// Existing inspector and canvas gestures edit a resolved scene. Put its
-    /// static styles back on that occurrence, creating its first override when
-    /// needed, without leaking them to neighbours.
     static func storingSceneEdit(_ presented: RecorderProject, in baseline: RecorderProject,
                                  segmentID: UUID) -> RecorderProject {
         var result = presented
@@ -17,7 +14,6 @@ extension EditorStore {
         result.cursorStyle = baseline.cursorStyle
         result.motion = baseline.motion
         result.setSceneStyle(style, forSegmentID: segmentID)
-        // Moving/resizing a flat insert must not enable recording frame chrome.
         if let media = baseline.timeline.recordingSegment(id: segmentID)?.media,
            case var .edited(segments) = result.timeline.sourceSequence,
            let index = segments.firstIndex(where: { $0.id == segmentID }) {
@@ -27,8 +23,6 @@ extension EditorStore {
         return result
     }
 
-    /// An occurrence style is an override, so there has to be a way back: the
-    /// segment follows the programme's appearance again once it is dropped.
     func clearSceneStyle(forSegmentID id: UUID, actionName: String) throws {
         guard case var .edited(segments) = project.timeline.sourceSequence,
               let index = segments.firstIndex(where: { $0.id == id }),
@@ -63,20 +57,12 @@ extension CanvasPreview {
     }
 }
 
-/// How far one occurrence's appearance is pushed. Crop never travels with it:
-/// it has its own authority (the recording, or a clip framed on its own).
 enum EditorSceneStyleSpread: Equatable {
-    /// Every occurrence of the same recording wears this clip's appearance.
     case recording
-    /// The appearance becomes the programme's, and the other recordings'
-    /// occurrences drop their overrides so the whole video really is uniform.
     case programme
 }
 
 extension EditorStore {
-    /// A clip edited on its own is a dead end once a recording is cut into
-    /// eight of them: there was no way to say "the rest look like this one".
-    /// Both spreads are one undo step, and neither touches crop or sound.
     func spreadSceneStyle(ofSegmentID id: UUID, to spread: EditorSceneStyleSpread,
                           actionName: String) throws {
         guard case var .edited(segments) = project.timeline.sourceSequence,
@@ -85,9 +71,6 @@ extension EditorStore {
         var result = project
         switch spread {
         case .recording:
-            // Copying the override verbatim keeps "inherits" honest: a clip
-            // that follows the programme hands its neighbours that, not a
-            // frozen snapshot of the same values.
             let style = segments[index].sceneStyle
             let sourceID = segments[index].resolvedSourceID
             for other in segments.indices
@@ -97,7 +80,6 @@ extension EditorStore {
         case .programme:
             let resolved = project.sceneProject(forSegmentID: id)
             result.canvas = resolved.canvas
-            // Output ratio and crop are not part of an occurrence's look.
             result.canvas.aspectRatio = project.canvas.aspectRatio
             result.canvas.customAspectRatio = project.canvas.customAspectRatio
             result.canvas.crop = project.canvas.crop
@@ -107,8 +89,6 @@ extension EditorStore {
             for other in segments.indices where segments[other].media == nil {
                 segments[other].sceneStyle = nil
             }
-            // A recording keeping its own screen decoration would break the
-            // uniformity the user just asked for; the programme now owns it.
             for source in result.additionalSources.indices {
                 result.additionalSources[source].screenAppearance = nil
             }
@@ -117,8 +97,6 @@ extension EditorStore {
         try replaceProject(with: result, actionName: actionName)
     }
 
-    /// Crop's own "apply to all": this clip's rectangle becomes the
-    /// recording's, and every occurrence of it follows that one again.
     func spreadSegmentCropToRecording(segmentID: UUID, actionName: String) throws {
         guard case var .edited(segments) = project.timeline.sourceSequence,
               let index = segments.firstIndex(where: { $0.id == segmentID }),

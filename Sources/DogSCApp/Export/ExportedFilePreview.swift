@@ -1,8 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// A background export can finish after more edits. Play the published file
-/// with its own clock, independent of the project and of the asset monitor.
 struct ExportedFilePreview: View {
     let url: URL
     @ObservedObject var monitor: EditorAssetMonitor

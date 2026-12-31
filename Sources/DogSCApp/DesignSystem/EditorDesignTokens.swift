@@ -1,17 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// The same adaptive sRGB inks drive native windows, layer-backed controls
-/// and SwiftUI. Keep footage, authored colours and the identity artwork out
-/// of the interface palette. Resolve to CGColor in the owning view's appearance.
 enum SkyInk {
     static let page      = pair(0xF2F2F2, 0x0A0A0A)
     private static let lightSheet = rgb(0xFCFCFC), darkSheet = rgb(0x141414)
     private static let lightRaised = rgb(0xFFFFFF)
     private static let lightTitle = rgb(0x181C24), darkTitle = rgb(0xF4F6F9)
     static let sheet     = adaptive(lightSheet, darkSheet)
-    // Permanent tools keep their white backing in light mode. In dark mode
-    // they sit flush with the panels, leaving the lighter ink for cards.
     static let tools     = adaptive(lightRaised, darkSheet)
     static let raised    = adaptive(lightRaised, rgb(0x222222))
     static let inset     = pair(0xEBEBEB, 0x090909)
@@ -39,8 +34,6 @@ enum SkyInk {
         adaptive(rgb(light), rgb(dark))
     }
 
-    /// Opaque tones stay constant across row separators and overlapping
-    /// clips. Mix just once per tone, including the higher night contrast.
     static func sheetTone(_ amount: CGFloat) -> Color {
         let day = lightSheet.blended(withFraction: amount, of: lightTitle) ?? lightSheet
         let night = darkSheet.blended(withFraction: amount * 1.3, of: darkTitle) ?? darkSheet
@@ -75,7 +68,6 @@ public enum EditorTheme {
     public static let selectionWash = accent.opacity(0.10)
     public static let hairline = chrome(0.10)
     public static let controlWell = chrome(0.058)
-    // Recesses need an absolute tone in both appearances, including on floating panels.
     static let inset = Color(nsColor: SkyInk.inset)
     public static let segmentThumb = panelRaised
     static let groupSurface = chrome(0.035)
@@ -98,10 +90,7 @@ enum EditorStateWash {
     static let pressed: Double = 0.12
 }
 
-/// Editor text uses five sizes: 10 micro (badges, axes), 11 caption,
-/// 12 label, 13 body, and headings from 14 up. Values use monospaced digits.
 enum EditorTypography {
-    /// Inspector page titles: the largest type in the panels.
     static var display: Font { .appUI(size: 20, weight: .semibold) }
     static var pageTitle: Font { .appUI(size: 15, weight: .semibold) }
     static var sectionTitle: Font { .appUI(size: 13, weight: .semibold) }
@@ -109,7 +98,6 @@ enum EditorTypography {
     static var controlValue: Font { .appUI(size: 12, weight: .medium).monospacedDigit() }
     static var helper: Font { .appUI(size: 11) }
     static var caption: Font { .appUI(size: 11, weight: .medium) }
-    /// Small section captions: quiet, never competing with values.
     static var eyebrow: Font { .appUI(size: 11, weight: .medium) }
 }
 
@@ -117,12 +105,9 @@ enum EditorInterfaceSpacing {
     static let inspectorInset: CGFloat = 16
     static let sectionGap: CGFloat = 16
     static let controlGap: CGFloat = 8
-    /// Content inset inside a settings-style tile.
     static let tileInset: CGFloat = 12
 }
 
-/// Radii describe nesting roles rather than individual screens. Small controls
-/// sit inside groups; only detached workspace surfaces carry the largest curve.
 enum EditorInterfaceRadius {
     static let mark: CGFloat = 4
     static let compact: CGFloat = 6
@@ -131,7 +116,6 @@ enum EditorInterfaceRadius {
     static let row: CGFloat = 9
     static let card: CGFloat = 12
     static let floating: CGFloat = 20
-    /// Settings-style tiles holding a group of controls.
     static let tile: CGFloat = 12
 }
 
@@ -142,10 +126,6 @@ enum EditorInterfaceHeight {
     static let toolbar: CGFloat = 32
 }
 
-// MARK: - Product Motion
-
-/// Shared defaults for editor feedback. Direct manipulation tracks input
-/// without waiting for a presentation animation to settle.
 public enum SpringMotion {
     static var reducesMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -165,13 +145,11 @@ public enum SpringMotion {
     }
     static var progress: Animation? { reducesMotion ? nil : .linear(duration: 0.16) }
     public static var panel: Animation? { standard }
-    /// The workspace samples this curve directly when changing aspect ratio.
     static let canvasMorphDuration: TimeInterval = 0.22
     static let canvasMorphCurve = UnitCurve.bezier(
         startControlPoint: UnitPoint(x: 0.2, y: 0),
         endControlPoint: UnitPoint(x: 0, y: 1)
     )
-    /// Content and notices fading in.
     public static var fade: Animation? {
         reducesMotion ? nil : .timingCurve(0.22, 0.75, 0.24, 1, duration: 0.146)
     }
@@ -182,9 +160,6 @@ public enum SpringMotion {
     public static var lift: Animation? { standard }
 }
 
-// MARK: - Shared finishes
-
-/// The current choice rises just above the common recessed track.
 struct EditorRaisedThumb<S: InsettableShape>: View {
     let shape: S
     var fill: Color = EditorTheme.segmentThumb
@@ -199,7 +174,6 @@ struct EditorRaisedThumb<S: InsettableShape>: View {
     }
 }
 
-/// A short fading rule: strong in the middle, gone at both ends.
 struct EditorFadingHairline: View {
     var axis: Axis = .horizontal
     var opacity: Double = 0.08

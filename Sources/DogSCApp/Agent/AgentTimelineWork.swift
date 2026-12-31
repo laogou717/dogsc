@@ -2,8 +2,6 @@ import Foundation
 import Observation
 import RecorderCore
 
-/// Ephemeral bridge events in output seconds. Spans belong to the input
-/// timeline of this call. A completed ripple edit invalidates those positions.
 struct AgentTimelineWork: Equatable, Sendable {
     struct Span: Equatable, Sendable {
         let start: Double
@@ -13,8 +11,6 @@ struct AgentTimelineWork: Equatable, Sendable {
         case started, resolved, succeeded, failed, cancelled
     }
 
-    /// Only tools with a trustworthy position on the program clock appear
-    /// on the timeline. Previews and committed edits have different meanings.
     enum Action: Sendable {
         case prepare, listen, inspect, preview, cutting, join, captions, checkingCaptions, correction
         case inspectClips, placement, update, removal
@@ -45,14 +41,9 @@ struct AgentTimelineWork: Equatable, Sendable {
     var phase: Phase
     var spans: [Span]
     var revision: UInt64 = 0
-    /// One target per span in output order. Removed clips have no visible target.
     var targets: [EditorSelection] = []
-    // Number of original ranges processed, latest first. Zero and nil
-    // distinguish an active batch from an ordinary selection.
     var processedCuts: Int?
 
-    /// Committed positions use the new output clock. Keep the original
-    /// ranges for chat history even when the main track has rippled.
     struct Commit: Equatable, Sendable {
         let revision: UInt64
         let duration: Double
@@ -78,9 +69,6 @@ struct AgentTimelineWork: Equatable, Sendable {
                       clock(first.start), clock(spans.map(\.end).max() ?? first.end))
     }
 
-    /// Historical ranges describe the program when the call began. In
-    /// particular, a ripple cut changes their meaning, so never use these as
-    /// seek targets after the call.
     @MainActor
     var historyDetail: String? {
         guard let detail else { return nil }
@@ -100,12 +88,8 @@ extension AgentTimelineFeedback {
     var showsLiveCuts: Bool { false }
 }
 
-/// Keep independent calls separate even when CLI tool requests overlap.
-/// Only the bridge supplies positions. No operation in here seeks the player.
 @MainActor @Observable
 final class AgentTimelineActivity {
-    /// The overview is independent of the transient pointer. Recent *successful*
-    /// reads stay visible while the assistant waits, including off-screen reads.
     struct Overview: Equatable {
         let revision: UInt64
         let duration: Double
@@ -147,8 +131,6 @@ final class AgentTimelineActivity {
         overview = next
     }
 
-    // Only the isolated overlay needs a layout snapshot, and only while
-    // there is something to show. Tool chatter never invalidates the tracks.
     private(set) var needsLayout = false
     @ObservationIgnored private(set) var active: [AgentTimelineWork] = []
     @ObservationIgnored var onEvent: ((AgentTimelineWork) -> Void)?
@@ -160,8 +142,6 @@ final class AgentTimelineActivity {
 
     private func publish(_ work: AgentTimelineWork) {
         onEvent?(work)
-        // A listener can cancel the turn synchronously. The cancellation
-        // must be the last thing the overlay sees for this call.
         if work.isActive, !active.contains(where: { $0.call == work.call }) { return }
         feedback?.receive(work)
     }
@@ -190,9 +170,6 @@ final class AgentTimelineActivity {
         publish(active[index])
     }
 
-    /// Consume cumulative worker receipts. Only the visible editor paces a
-    /// very fast batch. Slow calculations, hidden windows and reduced motion
-    /// don't wait for an animation. No receipt commits a partial timeline.
     func streamCuts(_ receipts: AsyncStream<Int>, call: UUID, total: Int,
                     progress: AgentTurnProgress?) async throws {
         let start = ContinuousClock.now
@@ -217,9 +194,6 @@ final class AgentTimelineActivity {
         active[index].commit = .init(revision: revision, duration: work.duration, spans: work.spans)
     }
 
-    /// Look up the actual objects after validation. Reads must still be on
-    /// their original revision, writes must have changed it. For a deletion
-    /// use the previous clips, then move their times past any ripple.
     func locateClips(_ ids: Set<UUID>, in store: EditorStore, durations: [UUID: TimeInterval],
                      inspecting: Bool = false, removedFrom previous: ProjectTimeline? = nil,
                      call: UUID? = AgentOperationLog.callID) {
@@ -269,8 +243,6 @@ final class AgentTimelineActivity {
         }
         guard spans.count == ids.count, duration.isFinite, duration > 0,
               spans.allSatisfy({ $0.start >= 0 && $0.end >= $0.start && $0.end <= duration + 0.001 }) else { return }
-        // Traversal is by kind, not by time. Keep each ID attached to its
-        // interval when interleaving tracks or repeated asset placements.
         let order = spans.indices.sorted { spans[$0].start < spans[$1].start }
         let ordered = order.map { spans[$0] }
         active[index].targets = targets.isEmpty ? [] : order.map { targets[$0] }
@@ -281,8 +253,6 @@ final class AgentTimelineActivity {
         }
     }
 
-    /// Use the actual removed segments. A requested range may have been
-    /// rounded to a split boundary, merged with another or not cut at all.
     func committedCuts(_ removed: [(Double, Double)], duration: Double, revision: UInt64,
                        call: UUID? = AgentOperationLog.callID) {
         guard let call, let index = active.firstIndex(where: { $0.call == call }),

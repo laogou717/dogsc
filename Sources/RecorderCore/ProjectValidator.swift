@@ -1,10 +1,5 @@
 import Foundation
 
-/// Stable domain errors produced by ``ProjectValidator``.
-///
-/// The editor maps these errors to command-specific failures, while project
-/// loading, persistence and future import paths can use the same validation
-/// rules without depending on the app target.
 public enum ProjectValidationError: Error, Equatable, Sendable {
     case invalidCanvas(reason: String)
     case invalidCamera(reason: String)
@@ -45,11 +40,6 @@ extension ProjectValidationError: LocalizedError {
     }
 }
 
-/// The single validation boundary for persisted project-domain values.
-///
-/// This type deliberately owns validation only. It never repairs or clamps a
-/// project, so callers cannot accidentally persist a value different from the
-/// value the user authored.
 public enum ProjectValidator {
     public static func validate(_ style: CanvasStyle) throws {
         guard finite(style.padding, in: 0...1_000),
@@ -145,9 +135,6 @@ public enum ProjectValidator {
 
     public static func validate(_ clip: ZoomAnimationClip) throws {
         do {
-            // ProjectTimelineEditing is the canonical owner of typed timeline
-            // invariants, including custom bezier-curve validity. Wrapping one
-            // clip keeps this entry point and whole-timeline validation exact.
             try ProjectTimelineEditing.validate(ProjectTimeline(zoomClips: [clip]))
         } catch {
             throw ProjectValidationError.invalidZoom(
@@ -183,7 +170,6 @@ public enum ProjectValidator {
         }
     }
 
-    /// Validates every persisted editing domain of a complete project.
     public static func validate(_ project: RecorderProject) throws {
         try validate(project.canvas)
         try validate(project.camera)
@@ -206,9 +192,6 @@ public enum ProjectValidator {
                 reason: "时长、间隔或元素顺序无效。"
             )
         }
-        // A segment pointing at a removed recording stays renderable-looking
-        // in the model while every preview and export fails on load. Reject it
-        // here so no edit or save can introduce a dangling reference.
         if case let .edited(segments) = project.timeline.sourceSequence {
             let available = Set(project.additionalSources.map(\.id))
                 .union([RecordingSource.primaryID])

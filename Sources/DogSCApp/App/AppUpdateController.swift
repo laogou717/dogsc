@@ -2,11 +2,6 @@ import AppKit
 import Combine
 import Sparkle
 
-/// Owns the single Sparkle session for the installed application bundle.
-///
-/// Local development deliberately uses a different bundle identifier. It may
-/// render the update controls for visual review, but it must never replace
-/// `DogSC Dev.app` with a formal `DogSC.app` release.
 @MainActor
 final class AppUpdateController: ObservableObject {
     static let shared = AppUpdateController()
@@ -69,8 +64,6 @@ final class AppUpdateController: ObservableObject {
 
     static func startUpdateCycle(_ updater: SPUUpdater) throws {
         try updater.start()
-        // Sparkle schedules its first timer on the next run loop. Start the
-        // launch check here so it shares that cycle, even after a recent check.
         if updater.automaticallyChecksForUpdates {
             updater.checkForUpdatesInBackground()
         }
@@ -109,8 +102,6 @@ final class AppUpdateController: ObservableObject {
         }
     }
 
-    // Dev drives the same presentation callbacks as Sparkle, with no
-    // updater, network request, file replacement or application relaunch.
     private var previewTask: Task<Void, Never>?
     private var previewVersion: String {
         "\(AppIdentity.displayName) · \(shortVersion) · \(appLocalized("演示，不会安装或重启"))"
@@ -176,7 +167,7 @@ final class AppUpdateController: ObservableObject {
                     if choice == .install { self.previewInstall() }
                     else { self.endPreview() }
                 }
-            } catch { /* Download cancelled. */ }
+            } catch {  }
         }
     }
 
@@ -192,7 +183,7 @@ final class AppUpdateController: ObservableObject {
                     primary: .init("完成") { [weak self] in self?.endPreview() }, canAcknowledgeOnClose: true, stage: .complete))
                 try await Task.sleep(for: .seconds(2))
                 endPreview()
-            } catch { /* Dismissed early. */ }
+            } catch {  }
         }
     }
 

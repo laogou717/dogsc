@@ -2,8 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// Take one measurement in window coordinates. The inspector may change
-/// height, scroll or finish loading a thumbnail between mouse events.
 struct ZoomFocusDrag {
     private let bounds: CGRect
     private let grabOffset: CGSize
@@ -12,8 +10,6 @@ struct ZoomFocusDrag {
         self.bounds = bounds
         let dx = start.x - (bounds.minX + focus.x * bounds.width)
         let dy = start.y - (bounds.minY + focus.y * bounds.height)
-        // Grabbing the edge of the 22 pt puck should not recenter it.
-        // Pressing anywhere else on the thumbnail still aims directly there.
         grabOffset = hypot(dx, dy) <= 11 ? CGSize(width: dx, height: dy) : .zero
     }
 
@@ -37,8 +33,6 @@ struct ZoomFocusMap: View {
     var onEditingChanged: (Bool) -> Void = { _ in }
     var onEditingCancelled: () -> Void = { }
     var onTextPreviewValidityChanged: (Bool) -> Void = { _ in }
-    /// The angle controls use this same decoded still. A drag must never
-    /// turn into a second request for the screen frame.
     var onReferenceFrame: ((NSImage?) -> Void)?
 
     @State private var thumbnail: NSImage?
@@ -172,7 +166,6 @@ struct ZoomFocusMap: View {
                 }
 
                 if allowsEditing {
-                // The editor's one position puck: paper disc, ink pip.
                 ZStack {
                     Circle()
                         .fill(.white)

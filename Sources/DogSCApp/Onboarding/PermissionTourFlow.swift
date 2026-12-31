@@ -1,5 +1,3 @@
-/// Presentation state only. TCC remains owned by AppModel; this value never
-/// grants permissions, changes application phase, or activates another app.
 struct PermissionTourFlow: Equatable {
     struct Access: Equatable, Sendable {
         var screen: Bool
@@ -31,8 +29,6 @@ struct PermissionTourFlow: Equatable {
 
     mutating func update(_ access: Access) {
         self.access = access
-        // While the OS owns focus, retain the source step even if polling has
-        // observed success. A fresh check on return decides the next prompt.
         if settingsStep == nil, !isReview { step = access.firstRequiredStep }
         if step == .ready, !access.allGranted { step = access.firstRequiredStep }
     }

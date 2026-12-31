@@ -2,21 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// EDT-073: hands-on editing of the elements inside an HTML motion — pick,
-/// move (alone, with ⇧, or by marquee), hide, retext, restore. The edits live
-/// on the clip (overlay or main-track segment); the design file is untouched.
-enum MotionElementTarget: Equatable, Hashable, Sendable {
-    case overlay(UUID)
-    case mainTrack(UUID)
-
-    var selection: EditorSelection {
-        switch self {
-        case let .overlay(id): .animation(id)
-        case let .mainTrack(id): .primarySegment(id)
-        }
-    }
-}
-
 extension ProjectTimeline {
     func motionElementEdits(_ target: MotionElementTarget) -> [String: MotionElementEdit] {
         switch target {
@@ -44,7 +29,6 @@ extension ProjectTimeline {
 }
 
 extension EditorStore {
-    /// One undo step for any change to a clip's element edits.
     func changeMotionElementEdits(_ target: MotionElementTarget, actionName: String,
                                   _ change: (inout [String: MotionElementEdit]) -> Void) {
         var edits = project.timeline.motionElementEdits(target)
@@ -54,8 +38,6 @@ extension EditorStore {
     }
 }
 
-/// The element-editing state of the canvas: which clip, which elements are
-/// selected, and the live boxes of the page's elements.
 @MainActor
 final class MotionElementEditor: ObservableObject {
     static let shared = MotionElementEditor()
@@ -68,8 +50,6 @@ final class MotionElementEditor: ObservableObject {
         }
     }
     @Published var textEditingElementID: String?
-    /// A value snapshot is copied into the render queue. No live document,
-    /// undo stack or UI state is shared with that queue.
     struct LiveDrag: Equatable, Sendable {
         let target: MotionElementTarget
         let ids: Set<String>
@@ -135,15 +115,12 @@ final class MotionElementEditor: ObservableObject {
     }
 
     @Published private(set) var elements: [MotionElement] = []
-    /// The edits the element boxes were measured with.
     private(set) var measuredEdits: [String: MotionElementEdit] = [:]
     private var refreshKey = ""
     private var refreshTask: Task<Void, Never>?
 
     var isActive: Bool { target != nil }
 
-    /// The element inspector can stay mounted while a different timeline
-    /// item has focus. Only an exact match can intercept a clip command.
     func selectedTarget(in store: EditorStore) -> MotionElementTarget? {
         guard let target, !selected.isEmpty, target.selection == store.selection,
               store.timelineMarkerSelection == nil, store.cameraSyncSelection == nil,
@@ -158,8 +135,6 @@ final class MotionElementEditor: ObservableObject {
         let chord = EditorKeyChord(event)
         if event.keyCode == 53 { return chord.modifiers.isEmpty }
         guard chord.modifiers.subtracting(.shift).isEmpty else { return false }
-        // Preserve an explicit remap, but let the canvas nudge the selected
-        // elements instead of also stepping frames or jumping to a cut.
         return store.shortcuts.action(for: chord).map { $0.standard == chord } ?? true
     }
 
@@ -192,7 +167,6 @@ final class MotionElementEditor: ObservableObject {
         refreshTask?.cancel()
     }
 
-    /// Reads the page's element boxes at `time` (after the current edits).
     func refresh(path: String, properties: [String: AnimationPropertyValue], time: Double, canvas: CGSize,
                  edits: [String: MotionElementEdit]) {
         let key = "\(path)|\((time * 30).rounded())|\(Int(canvas.width))x\(Int(canvas.height))|"
@@ -211,25 +185,18 @@ final class MotionElementEditor: ObservableObject {
     }
 }
 
-/// Where a motion clip's page sits on the canvas, in canvas points, and the
-/// page's own CSS viewport — to map element boxes and drags between them.
 struct MotionElementPlacement: Equatable {
     let target: MotionElementTarget
     let path: String
     let properties: [String: AnimationPropertyValue]
     let edits: [String: MotionElementEdit]
     let localTime: Double
-    /// The page's rectangle on the canvas.
     let rect: CGRect
-    /// The pixel size the page is drawn at (sets its CSS viewport).
     let drawSize: CGSize
 
     var viewport: CGSize { HTMLMotionRenderer.viewport(for: drawSize) }
-    /// Canvas points per CSS px.
     var scale: CGFloat { rect.width / max(viewport.width, 1) }
 
-    /// The element's box now: as measured, shifted by any change to its
-    /// offset since (a drag in progress moves boxes without a re-measure).
     func canvasRect(_ element: MotionElement, measured: [String: MotionElementEdit] = [:]) -> CGRect {
         let now = edits[element.id] ?? MotionElementEdit(), then = measured[element.id] ?? MotionElementEdit()
         return CGRect(x: rect.minX + (element.frame.minX + now.dx - then.dx) * scale,
@@ -237,7 +204,6 @@ struct MotionElementPlacement: Equatable {
                       width: element.frame.width * scale, height: element.frame.height * scale)
     }
 
-    /// The clip being edited, read from the scene shown on the canvas.
     static func resolve(_ target: MotionElementTarget, scene: FrameScene, canvasSize: CGSize) -> MotionElementPlacement? {
         let sx = canvasSize.width / max(scene.canvasSize.width, 1)
         let sy = canvasSize.height / max(scene.canvasSize.height, 1)
@@ -268,13 +234,6 @@ struct MotionElementPlacement: Equatable {
     }
 }
 
-/// The canvas layer for a motion's elements. One hit surface decides what
-/// is under the pointer from the current element boxes (the smallest box
-/// containing the point wins, so a title is never shadowed by a larger
-/// neighbour); outlines are drawn separately and never take clicks.
-/// Click / ⇧-click select, drag moves the selection (snapping to the page's
-/// centre lines), drag from empty space on a full-screen motion is a
-/// marquee, arrows nudge, Delete hides, Esc clears.
 struct MotionElementEditingLayer: View {
     let editorStore: EditorStore
     @ObservedObject var editor: MotionElementEditor
@@ -283,7 +242,6 @@ struct MotionElementEditingLayer: View {
     let accent: Color
 
     @State private var hovered: String?
-    /// The current drag, in canvas points, while one is in progress.
     @State private var drag: CGSize?
     @State private var dragID: UUID?
     @State private var cancelled = false
@@ -298,8 +256,6 @@ struct MotionElementEditingLayer: View {
 
     private static let space = "editor.canvas.motion-elements"
 
-    /// Hidden elements are not on the canvas to pick (the inspector list
-    /// shows them again).
     private var elements: [MotionElement] {
         editor.adjustingParameter ? [] : editor.elements.filter { $0.kind != "background" && placement.edits[$0.id]?.hidden != true }
     }
@@ -314,11 +270,9 @@ struct MotionElementEditingLayer: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(selected ? accent : Color.white.opacity(hovering ? 0.92 : 0),
                                   style: StrokeStyle(lineWidth: selected ? 1.5 : 1, dash: selected ? [] : [5, 3]))
-                    // A faint shadow keeps the hover outline readable on light pages.
                     .shadow(color: .black.opacity(hovering && !selected ? 0.25 : 0), radius: 1)
                     .frame(width: max(rect.width, 8), height: max(rect.height, 8))
                     .overlay(alignment: .topLeading) {
-                        // The name tag of what is selected, like the mockup.
                         if selected, editor.selected.count == 1 {
                             Text(element.name)
                                 .font(.appUI(size: 11, weight: .semibold))
@@ -357,8 +311,6 @@ struct MotionElementEditingLayer: View {
         .frame(width: canvasSize.width, height: canvasSize.height)
         .coordinateSpace(.named(Self.space))
         .onAppear(perform: refresh)
-        // Re-measure only between gestures: a measure during a drag would
-        // queue behind (and slow) the page's own redraws.
         .onChange(of: placement) { _, _ in if drag == nil { refresh() } }
         .onAppear(perform: installKeys)
         .onChange(of: placement.target) { _, _ in
@@ -371,9 +323,6 @@ struct MotionElementEditingLayer: View {
         .onDisappear(perform: removeKeys)
     }
 
-    /// The whole motion on the main track (empty space starts a marquee);
-    /// only the element boxes on an overlay, so its empty space still moves
-    /// the clip underneath.
     private var hitSurface: some View {
         let shape: Path = {
             if case .mainTrack = placement.target { return Path(placement.rect) }
@@ -393,7 +342,6 @@ struct MotionElementEditingLayer: View {
             .gesture(pointerGesture)
     }
 
-    /// The element under `point`: the smallest box that contains it.
     private func hit(_ point: CGPoint) -> String? {
         elements
             .map { ($0.id, box($0).insetBy(dx: -3, dy: -3)) }
@@ -403,8 +351,6 @@ struct MotionElementEditingLayer: View {
 
     private func box(_ element: MotionElement) -> CGRect {
         var rect = placement.canvasRect(element, measured: editor.measuredEdits)
-        // A drag moves the outline with the pointer at once; the page's own
-        // picture follows as its frames land.
         if let drag, editor.selected.contains(element.id) {
             let committed = dragBase[element.id] ?? MotionElementEdit()
             let now = placement.edits[element.id] ?? MotionElementEdit()
@@ -431,7 +377,6 @@ struct MotionElementEditingLayer: View {
                 }
                 let moved = hypot(value.translation.width, value.translation.height) >= 2
                 if pressed == nil {
-                    // Empty space: a marquee on the main track.
                     guard moved, case .mainTrack = placement.target else { return }
                     let a = value.startLocation, b = value.location
                     marquee = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
@@ -474,7 +419,6 @@ struct MotionElementEditingLayer: View {
                     return
                 }
                 guard let id = pressed else {
-                    // A click on empty space: the clip itself, no element.
                     if NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty { editor.selected = [] }
                     return
                 }
@@ -484,7 +428,6 @@ struct MotionElementEditingLayer: View {
                         editor.textEditingElementID = id
                         return
                     }
-                    // ⇧/⌘-click on an element that was already selected takes it out.
                     if !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty, pressedSelected, editor.selected.count > 1 {
                         editor.selected.remove(id)
                     }
@@ -529,9 +472,7 @@ struct MotionElementEditingLayer: View {
         }
     }
 
-    /// Snaps the selection's centre to the page's centre lines.
     private func snapped(_ translation: CGSize) -> CGSize {
-        // Boxes as they were when the drag began.
         let boxes = elements.filter { editor.selected.contains($0.id) }.map {
             placement.canvasRect($0, measured: editor.measuredEdits).offsetBy(
                 dx: -((placement.edits[$0.id]?.dx ?? 0) - (dragBase[$0.id]?.dx ?? 0)) * placement.scale,
@@ -594,18 +535,17 @@ struct MotionElementEditingLayer: View {
             guard editor.ownsAdjustmentKey(event, in: editorStore) else { return event }
             let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
             switch event.keyCode {
-            case 53: // Esc
+            case 53:
                 guard !editor.selected.isEmpty else { return event }
                 editor.selected = []
                 return nil
-            case 123, 124, 125, 126: // ← → ↓ ↑
+            case 123, 124, 125, 126:
                 let delta: CGSize = switch event.keyCode {
                 case 123: CGSize(width: -step, height: 0)
                 case 124: CGSize(width: step, height: 0)
                 case 125: CGSize(width: 0, height: step)
                 default: CGSize(width: 0, height: -step)
                 }
-                // Arrow steps are page pixels, not canvas points.
                 commitMove(by: CGSize(width: delta.width * placement.scale, height: delta.height * placement.scale),
                            actionName: "移动动效元素")
                 return nil
@@ -622,9 +562,6 @@ struct MotionElementEditingLayer: View {
     }
 }
 
-/// Inspector section while editing a motion's elements: the elements by
-/// name (click selects, a hidden one can be shown again), the text of the
-/// selected element, and restore.
 struct MotionElementInspector: View {
     let editorStore: EditorStore
     @ObservedObject var editor: MotionElementEditor
@@ -645,8 +582,6 @@ struct MotionElementInspector: View {
             } else if editor.selected.count > 1 {
                 MotionElementGroupSize(editorStore: editorStore, target: target, ids: editor.selected)
             }
-            // EDT-079: the selected element's properties come first; the
-            // layer list sits below them.
             VStack(alignment: .leading, spacing: 4) {
                 Text(appLocalized("图层"))
                     .font(.appUI(size: 12, weight: .medium))
@@ -677,8 +612,6 @@ struct MotionElementInspector: View {
 
     private struct Row { let id: String; let name: String; let hidden: Bool; var kind = "box" }
 
-    /// Visible elements in page order, then hidden ones (which the page no
-    /// longer reports) by key.
     private var rows: [Row] {
         var result = editor.elements.map { Row(id: $0.id, name: $0.name, hidden: edits[$0.id]?.hidden == true, kind: $0.kind) }
         let listed = Set(result.map(\.id))
@@ -746,8 +679,6 @@ struct MotionElementInspector: View {
             .animation(SpringMotion.contact, value: rowHovered)
         }
         .buttonStyle(.plain)
-        // Like a library well: drop an image on an image (or the background)
-        // row to put it there.
         .onDrop(of: [.fileURL], isTargeted: Binding(
             get: { dropRow == row.id },
             set: { inside in dropRow = inside && (row.kind == "image" || row.kind == "background") ? row.id : (dropRow == row.id ? nil : dropRow) }
@@ -797,8 +728,6 @@ enum MotionElementImages {
     }
 }
 
-/// Everything about one element: its text and text colour, its fill, its
-/// picture (drop a file or choose one) and its size.
 private struct MotionElementDetail: View {
     let editorStore: EditorStore
     let target: MotionElementTarget
@@ -860,7 +789,6 @@ private struct MotionElementDetail: View {
                             parameter: parameter, value: value)
     }
 
-    /// The picture: click to choose, or drop an image here.
     private var imageWell: some View {
         Button(action: choose) {
             HStack(spacing: 10) {
@@ -923,7 +851,6 @@ private struct MotionElementDetail: View {
     }
 }
 
-/// Several elements selected: one size for all of them.
 private struct MotionElementGroupSize: View {
     let editorStore: EditorStore
     let target: MotionElementTarget

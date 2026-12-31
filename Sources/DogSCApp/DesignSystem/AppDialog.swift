@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// App-owned decisions and notices. File pickers and macOS permission prompts
-/// retain their system UI; they are not application confirmation dialogs.
 struct AppDialog {
     enum Layout {
         case standard, projectDecision, projectDeletion, cacheReduction
@@ -46,7 +44,6 @@ struct AppDialog {
             ?? (actions.count == 1 && actions[0].role != .destructive ? actions[0].id : nil)
     }
 
-    // Return never silently selects a destructive action.
     var defaultActionID: String? {
         actions.first(where: { $0.role == .primary })?.id ?? cancelActionID
     }
@@ -62,9 +59,6 @@ final class AppDialogInput: ObservableObject {
     init(_ text: String) { self.text = text }
 }
 
-/// A compact, left-aligned card shared by project decisions, recorder notices
-/// and preset naming. One contour owns its fill, clipping and border.
-/// Keep the project identity beside the decision and out of the action row.
 struct AppDialogCard: View {
     let dialog: AppDialog
     @ObservedObject var input: AppDialogInput
@@ -102,8 +96,6 @@ struct AppDialogCard: View {
                     .allowsHitTesting(false)
             }
         }
-        // Native window shadow extends beyond the hit frame. Presentation is
-        // owned by the presenter, after fitting/layout and orderFront finish.
         .accessibilityElement(children: .contain)
         .accessibilityLabel(appLocalized(dialog.title))
         .accessibilityIdentifier("app.dialog.card")
@@ -181,8 +173,6 @@ struct AppDialogCard: View {
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
                     ForEach(dialog.actions) { action in
-                        // Use the editor's blue confirmation treatment. The
-                        // semantic role stays destructive so Return cancels.
                         Button { choose(action.id) } label: {
                             HStack(spacing: 6) {
                                 if dialog.layout == .projectDeletion, action.role == .destructive {
@@ -229,8 +219,6 @@ struct AppDialogCard: View {
         .help(appLocalized(label))
     }
 
-    /// Top to bottom: the answer that moves forward, then the alternatives,
-    /// then backing out.
     private var stackedActions: [AppDialog.Action] {
         func rank(_ role: AppDialog.Action.Role) -> Int {
             switch role { case .primary: 0; case .destructive: 1; case .secondary: 2; case .cancel: 3 }
@@ -321,8 +309,6 @@ private struct AppDialogButtonStyle: ButtonStyle {
     }
 }
 
-/// Retains the existing application-modal decision boundary used by close and
-/// delete. Actions run only AFTER the card is removed and focus is restored.
 @MainActor
 enum AppDialogPresenter {
     private static var activeID: UUID?
@@ -333,10 +319,6 @@ enum AppDialogPresenter {
         if activeID == id { dismissActive?() }
     }
 
-    /// Leave both the triggering SwiftUI action and the Dispatch main queue
-    /// before entering AppKit's modal loop. A main-queue work item cannot be
-    /// reentered, so runModal inside one starves SwiftUI's button work until
-    /// an AppKit-only action (such as Escape) unwinds it.
     static func present(_ dialog: AppDialog, relativeTo suppliedOwner: NSWindow? = nil,
                         id: UUID = UUID(),
                         completion: @escaping @MainActor (AppDialog.Response) -> Void = { _ in }) {
@@ -395,8 +377,6 @@ enum AppDialogPresenter {
         panel.appearance = nil
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        // The WindowServer draws beyond the content bounds without requiring
-        // a large transparent, click-blocking rectangle around the card.
         panel.hasShadow = true
         panel.animationBehavior = .none
         panel.isReleasedWhenClosed = false
@@ -408,8 +388,6 @@ enum AppDialogPresenter {
         appLocalizeWindowTitle(panel, dialog.title)
         host.view.layoutSubtreeIfNeeded()
         let size = host.view.fittingSize
-        // A decision appears over the thing it is about: centred on the
-        // window that asked, wherever that window is, kept on screen.
         let anchor = owner.flatMap { $0.isVisible ? $0.frame : nil } ?? visible
         let proposedY = anchor.midY - size.height / 2
         panel.setFrame(NSRect(x: min(max(anchor.midX - size.width / 2, visible.minX + 16), visible.maxX - size.width - 16),
@@ -424,8 +402,6 @@ enum AppDialogPresenter {
                 MainActor.assumeIsolated { cancel(id: id) }
             }
         }
-        // Fitting a hosting view can already run SwiftUI.onAppear offscreen.
-        // Begin the actual entrance here so measurement cannot consume it.
         let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
@@ -439,7 +415,6 @@ enum AppDialogPresenter {
         NSApp.runModal(for: panel)
         panel.onCancel = nil
         panel.onReturn = nil
-        // The answer is already in hand; the card only needs a moment to leave.
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             panel.orderOut(nil)
             panel.contentViewController = nil
@@ -519,8 +494,6 @@ private struct AppDialogAnchor: NSViewRepresentable {
             guard requestID == nil else { return }
             let id = UUID()
             requestID = id
-            // Leave SwiftUI's update pass and the triggering mouse-up before
-            // entering AppKit's modal loop or giving an input field focus.
             DispatchQueue.main.async { [weak self, weak view] in
                 self?.present(id: id, view: view, binding: binding, makeDialog: makeDialog)
             }
@@ -528,8 +501,6 @@ private struct AppDialogAnchor: NSViewRepresentable {
         private func present(id: UUID, view: NSView?, binding: Binding<Bool>, makeDialog: @escaping @MainActor () -> AppDialog) {
             guard requestID == id else { return }
             guard binding.wrappedValue, let view else { cancel(); return }
-            // An error can arrive while a confirmation or file picker is open.
-            // Keep it pending, rather than nesting modals or losing the notice.
             if view.window == nil || AppDialogPresenter.isPresenting || NSApp.modalWindow != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self, weak view] in
                     self?.present(id: id, view: view, binding: binding, makeDialog: makeDialog)

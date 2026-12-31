@@ -1,8 +1,6 @@
 import AppKit
 import QuartzCore
 
-/// A short, interruptible presentation transition. Capture geometry is owned
-/// by the selector; this clock only moves its visible frame and toolbar.
 @MainActor
 final class CaptureAreaSelectionMotion: NSObject {
     private var displayLink: CADisplayLink?
@@ -32,7 +30,6 @@ final class CaptureAreaSelectionMotion: NSObject {
 
     @objc private func tick(_ link: CADisplayLink) {
         let time = min(max((CACurrentMediaTime() - startedAt) / duration, 0), 1)
-        // Ease out without overshoot: selection edges must stay on screen.
         let progress = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             ? 1 : 1 - pow(1 - time, 3)
         let update = update

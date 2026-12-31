@@ -1,7 +1,5 @@
 import Foundation
 
-/// Organization lives in the catalog. A file and all its timeline references
-/// keep their original path, even when it belongs to a different favorites group.
 public struct MediaFolderIndex: Codable, Equatable, Sendable {
     public struct Folder: Identifiable, Codable, Equatable, Sendable {
         public let id: UUID
@@ -25,8 +23,6 @@ public struct MediaFolderIndex: Codable, Equatable, Sendable {
         membership.values.reduce(into: [:]) { $0[$1, default: 0] += 1 }
     }
 
-    /// A renamed generation folder keeps receiving that kind. Never claim a
-    /// user's folder with the same title, or reshuffle previously filed media.
     @discardableResult
     public mutating func create(_ name: String, items: Set<UUID> = [], generatedKind: MediaAssetKind? = nil,
                                 atStart: Bool = false) -> UUID? {

@@ -1,8 +1,6 @@
 import AppKit
 import QuartzCore
 
-/// One native window, including during a size change. Each new request
-/// starts at the actual intermediate frame, not at the previous destination.
 @MainActor
 final class RecorderPanelMotion: NSObject {
     private weak var panel: RecorderPanel?

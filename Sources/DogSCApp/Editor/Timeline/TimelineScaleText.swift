@@ -1,10 +1,6 @@
 import AppKit
 import CoreText
 
-/// A label keeps its natural size during a scale gesture. Reusing the same
-/// text image across layers avoids laying out and rasterizing an entire row of
-/// captions for every fractional change to a clip's width. The cache is scoped
-/// to the timeline document and renewed on appearance or display scale changes.
 @MainActor
 final class TimelineScaleText {
     private struct Key: Hashable {
@@ -42,8 +38,6 @@ final class TimelineScaleText {
         let key = key(text, font, color)
         let line = line(for: key, font, color)
         let available = min(width, 2048)
-        // Quantize only truncated strings. A few points between changes in
-        // available space almost never fit another complete character.
         let w = line.width <= available ? line.width : floor(available / 4) * 4
         let bounds = CGRect(x: (x * scale).rounded() / scale,
                             y: ((mid - line.height * 0.5) * scale).rounded() / scale,
@@ -79,8 +73,6 @@ final class TimelineScaleText {
         layer.frame = bounds
         layer.contents = image
         if let image {
-            // A long uninterrupted pan across a project can visit thousands
-            // of different captions. Bound retained pixels independently of count.
             if cost >= 12 * 1024 * 1024 {
                 images.removeAll(keepingCapacity: true)
                 cost = 0
@@ -91,7 +83,6 @@ final class TimelineScaleText {
     }
 
     private func key(_ text: String, _ font: NSFont, _ color: CGColor) -> Key {
-        // Ink owns the fonts and resolved colours for the lifetime of the cache.
         Key(text: text, font: ObjectIdentifier(font), color: ObjectIdentifier(color))
     }
 

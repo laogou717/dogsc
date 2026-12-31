@@ -1,9 +1,5 @@
 import RecorderCore
 
-/// Authored timeline arrays are kept in deterministic start-time order. Drag
-/// constraints prevent a clip from crossing either neighbour, so the common
-/// pointer-move path only needs a linear inversion check. A real legacy or
-/// malformed inversion still receives the former stable sort repair.
 enum EditorTimelineAuthoredOrder {
     @discardableResult
     static func normalize(_ clips: inout [ZoomAnimationClip]) -> Bool {

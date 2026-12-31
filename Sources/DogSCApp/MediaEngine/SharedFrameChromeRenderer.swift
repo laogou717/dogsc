@@ -23,10 +23,6 @@ private final class ScreenChromeRasterCache: @unchecked Sendable {
     }
 }
 
-/// Original vector mockup chrome drawn with Core Image and Core Graphics only.
-/// `background` sits under the recorded pixels; `foreground` (the phone's
-/// island and the desktop window's hairline edge) sits above them. Both are
-/// clipped to the outer card and travel through the screen's projection.
 enum SharedFrameChromeRenderer {
     private static let rasterCache = ScreenChromeRasterCache()
 
@@ -77,8 +73,6 @@ enum SharedFrameChromeRenderer {
         return masked(layer, roundedMask(geometry.outer, geometry.outerRadius), extent: geometry.extent)
     }
 
-    // MARK: - Geometry
-
     private nonisolated static func geometry(
         _ chrome: FrameScreenChromeScene,
         canvasRect: CGRect,
@@ -100,8 +94,6 @@ enum SharedFrameChromeRenderer {
             contentRadius: chrome.contentCornerRadius * radiusScale
         )
     }
-
-    // MARK: - Apple devices
 
     private nonisolated static func deviceBody(
         _ chrome: FrameScreenChromeScene,
@@ -222,8 +214,6 @@ enum SharedFrameChromeRenderer {
                         extent: geometry.extent).composited(over: layer)
         return layer
     }
-
-    // MARK: - Desktop window and browser
 
     private nonisolated static func isDark(_ chrome: FrameScreenChromeScene) -> Bool {
         let value = chrome.toolbarColor.components
@@ -441,8 +431,6 @@ enum SharedFrameChromeRenderer {
         return layer
     }
 
-    // MARK: - Glyphs and text
-
     private nonisolated static func glyphImage(
         _ glyph: Glyph,
         size: CGFloat,
@@ -558,7 +546,6 @@ enum SharedFrameChromeRenderer {
                          Double(fontSize), components.red, components.green, components.blue,
                          Double(weight.rawValue)) as NSString
         return rasterCache.image(for: key) {
-            // CoreText system font creation is thread-safe off MainActor (renderQueue / export videoQueue).
             let uiType: CTFontUIFontType = weight.rawValue >= NSFont.Weight.medium.rawValue ? .emphasizedSystem : .system
             let baseFont = CTFontCreateUIFontForLanguage(uiType, fontSize, nil)
                 ?? CTFontCreateWithName("HelveticaNeue" as CFString, fontSize, nil)
@@ -589,8 +576,6 @@ enum SharedFrameChromeRenderer {
             return CIImage(cgImage: image)
         }
     }
-
-    // MARK: - Core Image helpers
 
     private nonisolated static func ciColor(_ color: HexColor, alpha: CGFloat = 1) -> CIColor {
         let components = color.components

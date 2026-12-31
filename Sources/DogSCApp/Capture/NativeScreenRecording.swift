@@ -5,15 +5,6 @@ import RecorderCore
 import ScreenCaptureKit
 
 enum NativeScreenRecordingBackendPolicy {
-    /// REC-002/REC-003: Apple defines `.nominal` as one logical point to one
-    /// captured pixel. A cropped area and an independent window both request
-    /// `contentRect * pointPixelScale` output pixels; using `.nominal` there can
-    /// first rasterize at point resolution and then enlarge that softer image
-    /// into the requested Retina-sized surface. Keep those focused sources at
-    /// `.best`. Full-display recording deliberately remains `.nominal`: its
-    /// 5K HEVC path is already the dominant WindowServer workload and uses
-    /// Apple's direct writer, while the user has not reported full-display
-    /// softness.
     static func captureResolution(for source: CaptureSource) -> SCCaptureResolutionType {
         switch source {
         case .window, .area:
@@ -23,16 +14,6 @@ enum NativeScreenRecordingBackendPolicy {
         }
     }
 
-    /// REC-001/REC-004/NAT-001: full-display HEVC is the expensive path where
-    /// moving every 5K IOSurface through our own callback, timestamp rewrite
-    /// and AVAssetWriter queue was measurably starving ScreenCaptureKit. On
-    /// macOS 15+, let `SCRecordingOutput` hand those frames directly to Apple's
-    /// HEVC writer. A metadata-only monitor still observes the real SCK PTS for
-    /// diagnostics and the shared audio/pointer epoch.
-    ///
-    /// Keep independent-window HEVC on our controllable writer: that path is
-    /// already close to 60 fps and depends on `.best` Retina capture semantics.
-    /// The proven native H.264 compatibility path remains limited to <=30 fps.
     static func canUseNativeWriter(
         source: CaptureSource,
         codec: CaptureCodec,
@@ -62,14 +43,6 @@ enum NativeScreenRecordingBackendPolicy {
         return SCRecordingOutputConfiguration().availableVideoCodecTypes.contains(codecType)
     }
 
-    /// REC-001/REC-003: compatibility H.264 stays inside the hardware
-    /// encoder's proven 4K operating envelope. HEVC and explicit ProRes keep
-    /// the source's native Retina dimensions.
-    /// A real 5120x2880/60 recording on the target Studio Display produced only
-    /// 1,029 frames in 44.975 seconds (22.88 fps). Preserving unencoded 5K
-    /// pixels is not useful when the recording has already lost most frames.
-    /// HEVC is the default full-resolution hardware path; ProRes remains the
-    /// higher-bandwidth near-lossless option.
     static func captureDimensions(
         sourceWidth: Int,
         sourceHeight: Int,
@@ -92,12 +65,6 @@ enum NativeScreenRecordingBackendPolicy {
         )
     }
 
-    /// REC-003: ScreenCaptureKit must deliver the native Retina surface even
-    /// when the final H.264 file stays inside the hardware encoder's 4K
-    /// envelope. Asking SCK for the encoded size performs an early desktop
-    /// downsample; a later 1.6x/2x edit then enlarges pixels that have already
-    /// lost small-text and one-pixel-edge detail. The writer owns the single
-    /// native-to-encoded resize instead.
     static func streamSurfaceDimensions(
         sourceWidth: Int,
         sourceHeight: Int
@@ -137,7 +104,6 @@ final class NativeScreenRecordingSegment: NSObject,
     private var startWaiters: [UUID: CheckedContinuation<Date, any Error>] = [:]
     private var finishWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private let onFailure: @Sendable (any Error) -> Void
-
 
     init(
         outputURL: URL,
@@ -193,8 +159,6 @@ final class NativeScreenRecordingSegment: NSObject,
     }
 
     private func awaitStart() async throws -> Date {
-        // A task-group timeout also waits for its losing child. Removing that
-        // child's waiter is what makes the timeout an actual bounded wait.
         let waiterID = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -282,12 +246,6 @@ struct NativeScreenFirstFrame: Sendable {
     let hostTime: TimeInterval
 }
 
-/// A metadata-only companion to `SCRecordingOutput`.
-///
-/// It never retains an IOSurface and never submits a frame to another encoder.
-/// Its only job is to preserve the exact first ScreenCaptureKit PTS used by
-/// pointer/system-audio alignment and to keep the existing live FPS diagnosis
-/// useful after the heavy custom writer has been removed from display HEVC.
 @available(macOS 15.0, *)
 final class NativeScreenFrameMonitor: NSObject, SCStreamOutput, @unchecked Sendable {
     private let lock = NSLock()
@@ -432,8 +390,6 @@ final class NativeScreenFrameMonitor: NSObject, SCStreamOutput, @unchecked Senda
         )
     }
 
-    /// Hands accumulated frame intervals to the next monitor after a pause or
-    /// stream rebuild so stop diagnostics cover every recorded segment.
     func takeFrameIntervals() -> [TimeInterval] {
         lock.lock()
         defer { lock.unlock() }
@@ -442,9 +398,6 @@ final class NativeScreenFrameMonitor: NSObject, SCStreamOutput, @unchecked Senda
         return taken
     }
 
-    /// Consumes the live frame-interval buffer on stop so finalization gets
-    /// full `FrameIntervalDiagnostics` in memory without reopening and scanning
-    /// every sample of a multi-GB recording file on disk.
     func finalMeasurement() -> FrameRateMeasurement? {
         lock.lock()
         guard let firstHostTime,
@@ -509,21 +462,12 @@ final class NativeScreenFrameMonitor: NSObject, SCStreamOutput, @unchecked Senda
 
 struct NativeSystemAudioCaptureResult: Sendable {
     let outputURL: URL
-    /// Raw ScreenCaptureKit PTS on Core Media's host clock. The native video
-    /// frame monitor observes the same clock so the final mux can preserve the
-    /// audio lead/lag instead of guessing from wall-clock callback dates.
     let firstRawPresentationTime: TimeInterval
     let diagnostics: AudioCaptureDiagnostics
 
     var droppedSampleCount: Int { diagnostics.totalDroppedSampleBuffers }
 }
 
-/// Audio-only companion for `SCRecordingOutput`.
-///
-/// REC-001/REC-002/REC-004: system audio must not force desktop frames back
-/// through a second 4K encoder. Keeping this writer audio-only makes its load
-/// negligible, while raw host-clock PTS and pause compensation preserve A/V
-/// alignment when the AAC track is later muxed into the native video file.
 final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked Sendable {
     fileprivate static let logger = Logger(
         subsystem: "cn.laogou.dogsc",
@@ -591,9 +535,6 @@ final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked
         append(sampleBuffer: sampleBuffer)
     }
 
-    /// Accepts either a ScreenCaptureKit audio sample or a PCM sample copied
-    /// from a Core Audio process tap. The writer and pause/mux clock stay shared
-    /// so switching the capture source does not create a second timing model.
     func append(sampleBuffer: CMSampleBuffer) {
         guard sampleBuffer.isValid,
               CMSampleBufferDataIsReady(sampleBuffer) else {
@@ -653,8 +594,6 @@ final class NativeSystemAudioCaptureOutput: NSObject, SCStreamOutput, @unchecked
         var padsResumeGap = false
         if isAwaitingResumeSample, let expectedResumeRawTime {
             if resumeUsesSharedClock {
-                // A late callback may still carry a pre-resume sample. Keep
-                // the shared video boundary instead of folding that delay out.
                 guard rawTime >= expectedResumeRawTime else { return }
                 padsResumeGap = true
             } else {
@@ -926,7 +865,6 @@ private final class NativeAudioPendingSampleGate: @unchecked Sendable {
         return dropped
     }
 
-
     var invalidCount: Int {
         lock.lock()
         defer { lock.unlock() }
@@ -986,8 +924,6 @@ enum NativeScreenRecordingFinalizer {
             throw ScreenRecorderError.noFrames
         }
         let reader = try AVAssetReader(asset: asset)
-        // Frame diagnostics need the encoded samples' timing, not their data.
-        // Reference buffers avoid another read of a multi-GB recording.
         let output = AVAssetReaderSampleReferenceOutput(track: track)
         guard reader.canAdd(output) else {
             throw ScreenRecorderError.recordingFailed("无法读取苹果原生录制帧")
@@ -1019,12 +955,6 @@ enum NativeScreenRecordingFinalizer {
         guard reader.status == .completed else {
             throw reader.error ?? ScreenRecorderError.recordingFailed("无法分析苹果原生录制")
         }
-        // Compressed H.264 samples can arrive from AVAssetReader in decode
-        // order. Sort presentation timestamps before deriving frame gaps or B
-        // frames turn into false 100ms stalls and halve the measured cadence.
-        // Sort and uniquify the no-longer-needed storage in place: a long
-        // native recording must not allocate a Set plus another full array at
-        // the exact moment the user is waiting for finalization.
         sortAndRemoveDuplicatePresentationTimes(&orderedTimes)
         guard orderedTimes.count > 1,
               let firstPTS = orderedTimes.first,
@@ -1048,9 +978,6 @@ enum NativeScreenRecordingFinalizer {
         )
     }
 
-    /// Concatenates multiple native recording segments and optionally muxes
-    /// independently captured system audio in one single passthrough export pass,
-    /// avoiding writing multi-GB temporary files twice on stop.
     static func concatenate(
         _ segmentURLs: [URL],
         muxingSystemAudio audio: NativeSystemAudioCaptureResult? = nil,
@@ -1137,9 +1064,6 @@ enum NativeScreenRecordingFinalizer {
 }
 
 enum RecordingAudioMuxer {
-    /// Inserts the independently captured AAC track into `composition` aligned
-    /// against `videoStartedAtHostTime`, shared by single-pass multi-segment
-    /// finalization and standalone post-muxing.
     static func insertAlignedSystemAudio(
         _ audio: NativeSystemAudioCaptureResult,
         videoStartedAtHostTime: TimeInterval,
@@ -1189,10 +1113,6 @@ enum RecordingAudioMuxer {
         NativeSystemAudioCaptureOutput.logger.notice("\(message, privacy: .public)")
     }
 
-    /// Adds the independently captured AAC track without touching the native
-    /// H.264 samples. Both timestamps come from Core Media's host clock, so a
-    /// stream that starts just before/after the first native frame is trimmed or
-    /// offset by the measured amount instead of being snapped to zero.
     static func muxSystemAudio(
         _ audio: NativeSystemAudioCaptureResult,
         videoStartedAtHostTime: TimeInterval,

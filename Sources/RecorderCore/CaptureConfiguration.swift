@@ -3,23 +3,15 @@ import Foundation
 public enum OutputFrameRate: Int, CaseIterable, Codable, Identifiable, Sendable {
     case fps30 = 30
     case fps60 = 60
-    // Decode-only compatibility for projects created before the product was
-    // narrowed back to a stable 60 FPS recording/export contract.
     case fps90 = 90
     case fps120 = 120
 
     public var id: Int { rawValue }
     public var label: String { "\(rawValue) FPS" }
-    /// REC-002/EXP-002: capture preserves the timestamps of every frame that
-    /// ScreenCaptureKit actually delivers. These are CFR output choices only;
-    /// they must never be reused as a callback-side capture limiter.
     public static let exportProductChoices: [OutputFrameRate] = [.fps30, .fps60]
     public static let captureEncodingQualityTarget: OutputFrameRate = .fps60
 }
 
-/// A concrete camera resolution advertised by an AVCaptureDevice format. Frame
-/// rate intentionally isn't a user setting: AVFoundation negotiates the live
-/// device cadence and the recorder preserves every sample's real PTS.
 public struct CameraCaptureResolution: Codable, Equatable, Hashable, Identifiable, Sendable {
     public let width: Int
     public let height: Int
@@ -31,7 +23,6 @@ public struct CameraCaptureResolution: Codable, Equatable, Hashable, Identifiabl
 
     public var id: String { "\(width)x\(height)" }
 
-    /// A capture-quality choice shared by both orientations. Actual frame dimensions stay ordered.
     public var qualitySize: Self { Self(width: max(width, height), height: min(width, height)) }
 
     public var resolutionLabel: String {
@@ -96,9 +87,6 @@ public struct NormalizedRect: Codable, Equatable, Sendable {
         self.height = height
     }
 
-    /// Clamp to the display without including more than the chosen area.
-    /// A fixed minimum fraction can expand a narrow crop on a large display.
-    /// Minimum capture size is measured in pixels at the selection boundary.
     public func constrained() -> NormalizedRect {
         let safeX = min(max(x, 0), 1)
         let safeY = min(max(y, 0), 1)
@@ -158,7 +146,6 @@ public enum CaptureResolutionLimit: String, CaseIterable, Codable, Identifiable,
     case fullHD = "最高 1080p"
     public var id: String { rawValue }
 
-    /// Downscale within a landscape or portrait envelope; never enlarge a source.
     public func applying(to size: CaptureDimensions) -> CaptureDimensions {
         guard self != .native else { return size }
         let longEdge = self == .uhd ? 3840 : 1920
@@ -181,9 +168,6 @@ public struct CaptureConfiguration: Codable, Equatable, Sendable {
     public var deviceID: String?
     public var deviceName: String?
     public var captureFrameRate: OutputFrameRate
-    /// Recording-time master codec. HEVC is the native-resolution Apple
-    /// hardware default, H.264 is the <=4K compatibility path, and ProRes 422
-    /// is the large near-lossless option. Export remains an independent choice.
     public var captureResolutionLimit: CaptureResolutionLimit
     public var captureCodec: CaptureCodec
     public var hidesDesktopFiles: Bool
@@ -196,7 +180,6 @@ public struct CaptureConfiguration: Codable, Equatable, Sendable {
     public var recordsCamera: Bool
     public var cameraDeviceID: String?
     public var cameraDeviceName: String?
-    /// nil lets AVFoundation negotiate both format and native cadence.
     public var cameraCaptureResolution: CameraCaptureResolution?
 
     public init(
@@ -350,9 +333,6 @@ public struct CaptureConfiguration: Codable, Equatable, Sendable {
     }
 }
 
-/// Ordered frame-gap evidence for diagnosing visible capture stutter. Average
-/// FPS hides isolated and repeated long gaps, so recordings keep percentiles,
-/// threshold counts and the longest consecutive run as separate facts.
 public struct FrameIntervalDiagnostics: Codable, Equatable, Sendable {
     public let sampleCount: Int
     public let p50: TimeInterval
@@ -372,10 +352,6 @@ public struct FrameIntervalDiagnostics: Codable, Equatable, Sendable {
         self.init(consuming: &mutableIntervals)
     }
 
-    /// Consumes and sorts the caller's storage in place. Recording finalizers
-    /// no longer need the chronological interval array after diagnostics are
-    /// produced, so this avoids creating both a filtered and a sorted copy at
-    /// the memory-sensitive end of a long capture.
     public init(consuming intervals: inout [TimeInterval]) {
         intervals.removeAll { !$0.isFinite || $0 <= 0 }
         sampleCount = intervals.count
@@ -422,10 +398,6 @@ public struct FrameRateMeasurement: Equatable, Sendable {
     public let receivedFrames: Int
     public let deliveredFrames: Int
     public let writerDroppedFrames: Int
-    /// ScreenCaptureKit samples that carried no encodable image data (idle /
-    /// transition frames). A high share means the captured content is
-    /// stationary — the low delivered rate is expected, not a performance
-    /// problem.
     public let idleFrames: Int
     public let elapsed: TimeInterval
     public let maxFrameInterval: TimeInterval

@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Page structure
-
-/// The page lead can wrap independently of control alignment below.
 struct SettingsPageLead: View {
     let text: String
 
@@ -17,8 +14,6 @@ struct SettingsPageLead: View {
     }
 }
 
-/// Detail pages share the overview surface and its 23-point margins.
-/// Separate groups, not every setting, so labels and controls line up.
 struct SettingsGroup<Content: View>: View {
     var header: String?
     var icon: AppLineIcon.Kind?
@@ -55,9 +50,6 @@ struct SettingsGroup<Content: View>: View {
     }
 }
 
-/// Measure the actual controls, including any device name or translated
-/// actions. When the text column would collapse, place the controls below
-/// without rebuilding the buttons or losing keyboard focus.
 struct SettingsLineLayout: Layout {
     private struct Line {
         let width: CGFloat
@@ -105,8 +97,6 @@ extension View {
     }
 }
 
-/// One setting: its name (and a quiet second line) on the left, the control
-/// on the right, stacked once the control would crowd its label.
 struct SettingsRow<Control: View>: View {
     let title: String
     var detail: String? = nil
@@ -141,10 +131,6 @@ struct SettingsRow<Control: View>: View {
     }
 }
 
-// MARK: - Controls
-
-/// The flat buttons of Settings and the export sheet: a filled well, a
-/// transparent ghost, or the window's one accent action.
 struct AppSheetButtonStyle: ButtonStyle {
     enum Kind { case normal, ghost, primary }
     var kind: Kind = .normal
@@ -209,16 +195,12 @@ extension ButtonStyle where Self == AppSheetButtonStyle {
     }
 }
 
-/// A segmented choice: a 2-point track, a raised thumb, optional quiet
-/// second words beside each title ("60 更流畅").
 struct AppSegmentedChoice<Option: Hashable>: View {
     let options: [Option]
     @Binding var selection: Option
     let label: (Option) -> String
     var icon: ((Option) -> AppLineIcon.Kind)? = nil
     var note: ((Option) -> String?)? = nil
-    /// Settings rows give each option the same minimum width; the export
-    /// sheet stretches the track across its column.
     var optionMinWidth: CGFloat? = 60
     var fillsWidth = false
     var compact = false
@@ -264,7 +246,6 @@ struct AppSegmentedChoice<Option: Hashable>: View {
     }
 }
 
-/// A pull-down showing the current value with a small chevron.
 struct SettingsMenu<Items: View>: View {
     let title: String
     @ViewBuilder let items: () -> Items
@@ -314,8 +295,6 @@ private struct SettingsMenuLabel: View {
     }
 }
 
-/// The path and folder glyph are one Finder target. The full path remains
-/// available on hover and to VoiceOver even when the middle is abbreviated.
 struct SettingsPathControl: View {
     let url: URL
     let action: () -> Void
@@ -387,7 +366,6 @@ struct SettingsStatusPill: View {
     }
 }
 
-/// One key cap: monospaced, a soft well, no outline.
 struct SettingsKeyCap: View {
     let key: String
 
@@ -421,8 +399,6 @@ struct SettingsLanguageMenu: View {
     }
 }
 
-// MARK: - Permissions
-
 enum SettingsPermissionStatus: Equatable {
     case granted
     case askLater
@@ -439,7 +415,6 @@ struct SettingsPermissionItem: Identifiable {
     var id: String { pane }
 }
 
-/// Permissions are grouped by requirement rather than repeating a badge on every row.
 struct SettingsPermissionRow: View {
     let item: SettingsPermissionItem
     var last = false

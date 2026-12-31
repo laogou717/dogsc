@@ -2,16 +2,12 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-/// Ephemeral geometry for one immutable capture-window identity. This is never
-/// persisted into the project; it exists only while selecting or recording.
 struct CaptureWindowGeometry: Equatable, Sendable {
     let windowID: UInt32
     let frame: CGRect
 }
 
 enum CaptureWindowSelectionPolicy {
-    /// The picker, recording guide and last check before starting the stream
-    /// must agree, including when a previously chosen window ID is reused.
     @MainActor
     static func permitsCapture(id: CGWindowID, ownerPID: pid_t, bundleIdentifier: String?) -> Bool {
         !SkydiveOverlay.ownsSurface(bundleIdentifier)
@@ -46,9 +42,6 @@ enum CaptureWindowGeometryLookup {
         )
     }
 
-    /// CGWindowListCopyWindowInfo is a synchronous WindowServer round trip.
-    /// Recording polls must not execute it on MainActor, where a slow response
-    /// blocks the recorder toolbar and every AppKit event in the process.
     static func background(windowID: UInt32) async -> CaptureWindowGeometry? {
         await withCheckedContinuation { continuation in
             queue.async {
@@ -84,8 +77,6 @@ enum CaptureWindowGeometryLookup {
     }
 }
 
-/// Owns only live geometry. The immutable window ID still belongs to the
-/// RecordingPlan/CaptureSelectionTarget boundary.
 @MainActor
 final class CaptureWindowGeometryRuntime {
     typealias PollingLookup = @Sendable (UInt32) async -> CaptureWindowGeometry?
@@ -119,8 +110,6 @@ final class CaptureWindowGeometryRuntime {
         pollingTask?.cancel()
         self.windowID = windowID
         publish(CaptureWindowGeometry(windowID: windowID, frame: initialFrame))
-        // 录制高亮不需要悬停级的跟手精度：13Hz 的窗口服务器同步查询在录制
-        // 期间与 SwiftUI 录制面板争抢主线程，降到 250ms 视觉无感知差异。
         let interval = overrideInterval ?? pollInterval
         guard let interval else { return }
         pollingTask = Task { [weak self] in

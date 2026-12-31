@@ -3,7 +3,6 @@ import Darwin
 import Foundation
 import RecorderCore
 
-/// Favorites, reusable files and project-owned media have separate catalogs.
 @MainActor
 final class AssetLibrary: ObservableObject {
     static let shared = AssetLibrary()
@@ -21,22 +20,13 @@ final class AssetLibrary: ObservableObject {
 
     struct Entry: Codable, Identifiable, Equatable, Sendable {
         var id = UUID()
-        /// Absolute path (library files and user files alike).
         var path: String
         var kind: MediaAssetKind
         var name: String
         var favorite: Bool
-        /// Created or downloaded by the AI into the library folder.
         var generated: Bool
-        /// Where this favourite was taken from, when favouriting copied the
-        /// file in. Lets the original tile still read as favourited.
         var origin: String?
-        /// The file or folder the library owns because favouriting copied it
-        /// in, and may therefore take away again. Optional so an index
-        /// written before this existed still decodes.
         var copiedRoot: String?
-        /// Immutable source versions of one logical motion, oldest first.
-        /// Every version belongs to this single library entry.
         var revisionPaths: [String]?
         var remoteSource: RemoteSource?
         var addedAt = Date()
@@ -47,7 +37,6 @@ final class AssetLibrary: ObservableObject {
         }
 
         var exists: Bool { FileManager.default.fileExists(atPath: path) }
-        /// Files owned by this entry, including its immutable source versions.
         var ownedFiles: [URL] {
             let versions = revisionPaths ?? []
             var files = copiedRoot.map { [URL(fileURLWithPath: $0)] } ?? []
@@ -59,10 +48,8 @@ final class AssetLibrary: ObservableObject {
         }
     }
 
-    /// Everything one removal has to put back, including files it trashed.
     struct Removal: Equatable {
         var entries: [Entry]
-        /// Where each trashed item now sits, by the path it came from.
         var trashed: [String: URL]
     }
 
@@ -139,21 +126,17 @@ final class AssetLibrary: ObservableObject {
         }
     }
 
-    /// Where the AI saves a new file of this kind.
     func folder(for kind: MediaAssetKind) -> URL {
         let url = folder.appendingPathComponent(Self.subfolderName(for: kind), isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
 
-    // Favorites keep their grouping beside the existing array index, so
-    // legacy readers and the independent catalog scan keep the same format.
     @Published private(set) var mediaFolders = MediaFolderIndex() {
         didSet { cachedFavoriteFolders = nil }
     }
     private var cachedFavoriteFolders: MediaFolderIndex?
 
-    /// Ignore removed favorites in the UI without erasing their membership on undo.
     var favoriteFolders: MediaFolderIndex {
         if let cachedFavoriteFolders { return cachedFavoriteFolders }
         var index = mediaFolders
@@ -199,8 +182,6 @@ final class AssetLibrary: ObservableObject {
         if result.needsSave { save() }
     }
 
-    /// Scans the catalog folder off the main thread for UI lifecycle hooks
-    /// (e.g. panel appear) so disk enumeration never stalls editor launch.
     func reloadInBackground() {
         reloadGeneration &+= 1
         let generation = reloadGeneration
@@ -256,8 +237,6 @@ final class AssetLibrary: ObservableObject {
             }
             loaded.removeAll { !$0.exists }
         }
-        // AI files that were deleted in Finder leave the library; favourites
-        // stay visible as missing so they can be relinked or removed.
         loaded.removeAll { $0.generated && !$0.favorite && !$0.exists }
         let needsSave = loaded != previous || (purpose != .project && !FileManager.default.fileExists(atPath: indexURL.path))
         return (loaded, needsSave)
@@ -313,8 +292,6 @@ final class AssetLibrary: ObservableObject {
         return entries[index]
     }
 
-    /// Publish metadata only after its file is ready, without dangling entries
-    /// when writing the index fails.
     func publish(_ entry: Entry) throws {
         var next = entries
         if let index = next.firstIndex(where: { $0.id == entry.id }) { next[index] = entry }
@@ -323,8 +300,6 @@ final class AssetLibrary: ObservableObject {
         entries = next
     }
 
-    /// A file that was copied in still answers for the path it came from, so
-    /// its tile in a project keeps showing a filled star.
     func isFavorite(_ path: String) -> Bool {
         guard !path.isEmpty else { return false }
         let path = favoriteLookupPath(path)
@@ -347,8 +322,6 @@ final class AssetLibrary: ObservableObject {
         return origin
     }
 
-    /// A favorite lives independently of the originating project. Other
-    /// projects can reference a video in this catalog directly.
     func toggleFavorite(path: String, kind: MediaAssetKind, name: String) throws {
         let path = favoriteLookupPath(path)
         if let index = entries.firstIndex(where: { $0.references(path) || $0.origin == path }) {
@@ -369,7 +342,6 @@ final class AssetLibrary: ObservableObject {
         save()
     }
 
-    /// Explicit project copies also collect relative HTML dependencies.
     func keepCopy(of source: URL, kind: MediaAssetKind, name: String, remote: RemoteSource? = nil) throws -> Entry {
         let path = source.standardizedFileURL.path
         if let remote, let existing = entries.first(where: {
@@ -392,11 +364,6 @@ final class AssetLibrary: ObservableObject {
         return entry
     }
 
-    /// Clones the file into the library — free on one APFS volume. An HTML
-    /// motion resolves its neighbours against its own folder, so the page and
-    /// everything it references are mirrored under the smallest directory
-    /// that contains them all; every relative URL then still resolves and the
-    /// page itself is never rewritten.
     func copyIntoLibrary(path: String, kind: MediaAssetKind,
                          name: String, entryExtension: String? = nil) throws -> (file: URL, owned: URL) {
         let source = URL(fileURLWithPath: path).standardizedFileURL
@@ -446,14 +413,12 @@ final class AssetLibrary: ObservableObject {
         }
     }
 
-    /// A name that is safe as one path component, and never empty.
     static func sanitized(_ name: String) -> String {
         let cleaned = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return cleaned.isEmpty ? appLocalized("素材") : cleaned
     }
 
-    /// Never overwrites a file that is already there: " 2", " 3" and so on.
     private static func unused(in folder: URL, base: String, extension suffix: String) -> URL {
         func url(_ name: String) -> URL {
             let url = folder.appendingPathComponent(name)
@@ -483,8 +448,6 @@ final class AssetLibrary: ObservableObject {
         return URL(fileURLWithPath: "/" + components.dropFirst().joined(separator: "/"), isDirectory: true)
     }
 
-    /// Local files an HTML motion references, followed through nested pages,
-    /// stylesheets and scripts — the same shapes the project importer moves.
     private static func htmlDependencies(of url: URL, visited: Set<String> = [], found: Set<String> = []) -> [URL] {
         guard found.count < 200,
               ["dmhtml", "html", "htm", "css", "js", "mjs"].contains(url.pathExtension.lowercased()),
@@ -525,8 +488,6 @@ final class AssetLibrary: ObservableObject {
 
     func remove(_ id: UUID) { remove([id]) }
 
-    /// Other projects can link to favorite videos even while closed. Keep
-    /// those files and their origin mappings so starring again reuses them.
     func remove(_ ids: Set<UUID>) {
         let removed = entries.filter { ids.contains($0.id) }
         guard !removed.isEmpty else { return }
@@ -550,8 +511,6 @@ final class AssetLibrary: ObservableObject {
         save()
     }
 
-    /// Puts the last removal back, files included, so a mistaken Delete costs
-    /// one click rather than a trip to the Trash.
     func undoLastRemoval() {
         guard let removal = lastRemoval else { return }
         lastRemoval = nil

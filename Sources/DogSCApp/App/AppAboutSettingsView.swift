@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Icon, version, updates, feedback, source, support and the first-use guide.
 struct AppAboutSettingsView: View {
     @ObservedObject private var updateController = AppUpdateController.shared
     @ObservedObject private var updateDialog = AppUpdateController.shared.updateDialog

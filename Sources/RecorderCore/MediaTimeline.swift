@@ -1,8 +1,5 @@
 import Foundation
 
-/// One canonical mapping between a source track and the project timeline.
-/// `ProjectMediaReference` describes user/capture placement while the
-/// available source range comes from AVFoundation's actual track inventory.
 public struct MediaTimelinePlacement: Equatable, Sendable {
     public let timelineStart: TimeInterval
     public let sourceStart: TimeInterval
@@ -50,17 +47,11 @@ public struct MediaTimelinePlacement: Equatable, Sendable {
         return sourceStart + (timelineTime - timelineStart) * sourceTimeScale
     }
 
-
-
     private static func nonnegative(_ value: TimeInterval) -> TimeInterval {
         value.isFinite ? max(value, 0) : 0
     }
 }
 
-/// Evaluates piecewise-linear camera clock corrections against the original
-/// screen source clock. Before the first authored point the curve grows from
-/// an implicit zero correction at source time zero; after the final point it
-/// holds the last correction.
 public struct MediaSyncAnchorCurve: Equatable, Sendable {
     public let anchors: [MediaSyncAnchor]
 
@@ -76,18 +67,12 @@ public struct MediaSyncAnchorCurve: Equatable, Sendable {
         let safeTime = max(sourceTime, 0)
         guard let first = anchors.first else { return 0 }
 
-        // Preserve the implicit zero-correction origin without copying the
-        // complete anchor array and allocating a temporary UUID on every
-        // sample. This path is hit repeatedly by editor curve drawing and by
-        // auxiliary media-plan construction.
         if first.sourceTime > 0.000_001, safeTime <= first.sourceTime {
             let progress = min(max(safeTime / first.sourceTime, 0), 1)
             return first.offset * progress
         }
         if safeTime <= first.sourceTime { return first.offset }
 
-        // Anchors are sorted at initialization. Find the first right-hand
-        // point instead of walking the complete curve for every evaluation.
         var lower = 1
         var upper = anchors.count
         while lower < upper {

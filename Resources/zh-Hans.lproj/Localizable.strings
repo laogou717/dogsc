@@ -1,10 +1,3 @@
-/*
- Chinese (Simplified) is the source language of DogSC.
- `AppLocalization.localizedString(_:)` passes `value: key` to `Bundle.localizedString`,
- so identity mappings (`"A" = "A";`) are redundant and omitted here.
- Only keep disambiguated keys whose display text intentionally differs from the key.
-*/
-
 "时间线显示 · 画面" = "画面";
 "开关状态 · 开启" = "开启";
 "开关状态 · 关闭" = "关闭";
@@ -19,7 +12,6 @@
 "系统未允许本次屏幕采集。请检查屏幕录制设置，若已开启，请重新打开 DogSC。" = "系统未允许本次屏幕采集。请检查屏幕录制设置，若已开启，请重新打开 DogSC。";
 "无法打开新版。请保存项目，退出旧版后重新打开 DogSC。" = "无法打开新版。请保存项目，退出旧版后重新打开 DogSC。";
 
-/* Camera & opening */
 "自动运镜" = "自动运镜";
 "连续" = "连续";
 "经典" = "经典";
@@ -182,7 +174,6 @@
 "添加选段到播放头" = "添加选段到播放头";
 "点击波形试听，拖动两端选段，拖到时间线添加。" = "点击波形试听，拖动两端选段，拖到时间线添加。";
 
-/* Key hints and saved scenes */
 "按键" = "按键";
 "下次录制时记录按键" = "下次录制时记录按键";
 "下次记录" = "下次记录";

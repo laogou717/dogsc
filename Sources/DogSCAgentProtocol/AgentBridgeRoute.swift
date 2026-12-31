@@ -1,7 +1,5 @@
 import Foundation
 
-/// Every external call follows the DogSC installation containing the MCP
-/// executable. An in-app call can only follow its original editor session.
 public enum AgentBridgeRoute: Sendable {
     case connected(AgentBridgeEndpoint)
     case stopped
@@ -41,7 +39,6 @@ public enum AgentBridgeRoute: Sendable {
             if let editor = AgentBridgeEndpoint.resolve(pid: pid, scope: .editor, in: directory) {
                 return .connected(editor)
             }
-            // Only these operations are meaningful on the empty import stage.
             guard ["media.import", "media.list", "project.summary", "timeline.get"].contains(method) else {
                 throw Unavailable("当前没有就绪的编辑器。请先用 app_status 确认项目，空项目需先调用 media_import。")
             }

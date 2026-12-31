@@ -2,11 +2,6 @@ import CoreMedia
 import AudioToolbox
 import Foundation
 
-/// Re-bases Core Media samples onto the recording timeline while keeping the
-/// overwhelmingly common one-timing-entry path on the stack. Screen frames
-/// and normal PCM/AAC buffers expose one timing entry even when an audio
-/// buffer contains many samples; allocating a Swift array for every callback
-/// is therefore unnecessary.
 enum SampleBufferTimeRetimer {
     static func audioPauseOffset(
         _ seconds: TimeInterval,
@@ -22,9 +17,6 @@ enum SampleBufferTimeRetimer {
         )
     }
 
-    /// AAC encoders can compact a hole between PCM appends even when their
-    /// timestamps describe it. Fill a shared resume boundary once, preserving
-    /// actual sample positions instead of moving all later sound forward.
     static func audioResumeSample(
         matching sampleBuffer: CMSampleBuffer,
         from start: CMTime,
@@ -66,8 +58,6 @@ enum SampleBufferTimeRetimer {
             with: 0, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes
         )
         guard result == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(result)) }
-        // Keep padding and the real sample in one append. If the writer is
-        // back-pressured, a retry cannot accidentally append the padding twice.
         var listSize = 0
         _ = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
             sampleBuffer, bufferListSizeNeededOut: &listSize, bufferListOut: nil,
@@ -122,8 +112,6 @@ enum SampleBufferTimeRetimer {
         return shiftedCopy(sampleBuffer, subtracting: offset)
     }
 
-    /// Convert samples from an AVCaptureSession master clock to the fixed
-    /// presentation clock used by a separate video writer.
     static func retimed(_ sampleBuffer: CMSampleBuffer, to presentationTime: CMTime) -> CMSampleBuffer? {
         let sourceTime = sampleBuffer.presentationTimeStamp
         guard sourceTime.isNumeric, presentationTime.isNumeric else { return nil }

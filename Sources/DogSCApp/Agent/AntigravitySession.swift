@@ -1,8 +1,6 @@
 import Darwin
 import Foundation
 
-/// Official continuous headless protocol: one user event in, one result out.
-/// Keep stdout NDJSON separate from stderr and keep the native conversation warm.
 @MainActor
 final class AntigravitySession {
     let key: String
@@ -25,7 +23,6 @@ final class AntigravitySession {
          waitNotice: Duration = .seconds(90), inactivityLimit: Duration = .seconds(960)) throws {
         self.key = key
         self.waitNotice = waitNotice
-        // Leave room for a full 900-second DogSC tool call and CLI stream retries.
         self.inactivityLimit = inactivityLimit
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -136,10 +133,8 @@ final class AntigravitySession {
         let completion = completionHandler
         completionHandler = nil
         updateHandler = nil
-        // Close write handle on the same serial queue that writes to it.
         let handle = input.fileHandleForWriting
         writes.async { try? handle.close() }
-        // A result, rather than process teardown, normally finishes the turn.
         completion?(exitError ?? "Antigravity CLI exited before its result (\(status)).", detail)
     }
 
@@ -166,8 +161,6 @@ final class AntigravitySession {
             lock.withLock { diagnostics = String((diagnostics + text + "\n").suffix(16_000)) }
         }
 
-        /// Buffers stderr bytes until `\n` so multi-byte UTF-8 sequences and
-        /// error lines are never torn across pipe read chunks.
         func appendErrorBytes(_ bytes: Data) {
             lock.withLock {
                 errorPending.append(bytes)
@@ -194,7 +187,6 @@ final class AntigravitySession {
             }
         }
 
-        // Only the command's serial output queue owns pending bytes and parser.
         private let stdoutLines = AgentCLICommand.LineBuffer()
         private var decoder = AntigravityCLI.StreamDecoder()
 

@@ -18,8 +18,6 @@ struct CameraBeautyFrame: Sendable {
     }
 }
 
-/// Geometry and strength only: never blend successive image recipes, which
-/// would retain a growing chain of camera buffers and blur moving faces.
 struct CameraBeautyContinuity {
     struct Track {
         let id: UUID
@@ -65,15 +63,12 @@ struct CameraBeautyContinuity {
                 tracks[index].lastDetection = time
             } else {
                 var next = region
-                // A fresh paused/seek frame must show the requested strength
-                // immediately; only a later reacquisition needs a fade-in.
                 next.opacity = firstFrame ? 1 : 0
                 tracks.append(Track(id: UUID(), region: next, target: region, lastDetection: time))
             }
         }
         for index in tracks.indices {
             tracks[index].region = Self.stabilize(tracks[index].region, toward: tracks[index].target, dt: dt)
-            // Brief occlusion keeps the effect; prolonged loss fades it away.
             let age = time - tracks[index].lastDetection
             let target = min(max(1 - (age - 0.4) / 0.3, 0), 1)
             let current = tracks[index].region.opacity
@@ -89,8 +84,6 @@ struct CameraBeautyContinuity {
         let a = old.bounds, b = target.bounds
         let size = max(a.width, a.height, 0.001)
         let movement = hypot(a.midX - b.midX, a.midY - b.midY)
-        // Lock tightly to head motion (~22ms base, snapping faster on rapid turns)
-        // while keeping a small stationary deadband so still faces never pump.
         let positionAlpha = 1 - exp(-dt / (0.022 / (1 + movement / size * 45)))
         let sizeAlpha = 1 - exp(-dt / 0.055)
         let rollAlpha = 1 - exp(-dt / 0.030)
@@ -105,9 +98,6 @@ struct CameraBeautyContinuity {
         var result = remap(old, to: bounds)
         result.roll = approach(old.roll, target.roll, alpha: rollAlpha, tolerance: 0.008)
         let previousMapped = result.protectedRegions
-        // Landmark slots are stable (left eye, right eye, brows, lips). Smooth
-        // in face-local coordinates with fast convergence so eyes/lips never lag
-        // behind the face during turns or nods.
         let featureAlpha = 1 - exp(-dt / 0.025)
         func localPoint(_ pt: CGPoint, in face: CGRect) -> CGPoint {
             CGPoint(x: (pt.x - face.minX) / max(face.width, 0.0001),
@@ -197,8 +187,6 @@ struct CameraBeautyContinuity {
     }
 }
 
-/// One owner per live processor, preview surface or export job. All Vision
-/// state is serialized; source changes and seeks cannot borrow another face.
 final class CameraBeautyTracker: @unchecked Sendable {
     private let lock = NSLock()
     private let runsDetectionAsynchronously: Bool
@@ -265,9 +253,6 @@ final class CameraBeautyTracker: @unchecked Sendable {
         cachedMask = nil
     }
 
-    /// Returns a cached blurred face mask when the tracked face geometry has
-    /// not changed (e.g. paused slider drags or a steady face), avoiding per-frame
-    /// CPU `CGContext` mask rasterization.
     func faceMask(for source: CIImage, frame: CameraBeautyFrame) -> CIImage? {
         let resolved = regions(for: source, frame: frame)
         guard !resolved.isEmpty else { return nil }
@@ -311,11 +296,6 @@ final class CameraBeautyTracker: @unchecked Sendable {
             lock.unlock()
             return regions
         }
-        // During continuous live preview playback, keep renderQueue free of
-        // 15-35ms Vision calls: interpolate smoothly on-frame while at most one
-        // background analysis job updates landmarks/tracking asynchronously.
-        // When no face is currently visible, back off detection from 25 Hz to
-        // 4 Hz so an empty webcam view does not burn CPU/ANE continuously.
         if runsDetectionAsynchronously, !isDiscontinuity {
             let faces = continuity.update(at: frame.time, detected: nil, tracked: [:])
             lastSource = source

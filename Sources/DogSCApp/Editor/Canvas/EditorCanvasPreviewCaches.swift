@@ -1,10 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// The expensive inputs are immutable, copy-on-write snapshots. A seek,
-/// selection change or overlay edit must not rebuild every scene span. Keep
-/// the prepared primary plan separate from the current draft sequence because
-/// media preparation can finish after an edit.
 @MainActor
 final class EditorCanvasAspectCache {
     private struct Key: Equatable {
@@ -49,13 +45,6 @@ final class EditorCanvasAspectCache {
     }
 }
 
-/// Keeps the indexed playback tracks coherent with one exact project
-/// snapshot without publishing another SwiftUI state change. The previous
-/// `onChange` chain rendered once with the new project plus stale tracks, then
-/// rebuilt each changed track and rendered a second time. Timeline gestures
-/// therefore paid two layout/render passes and could briefly evaluate a mixed
-/// frame. This cache updates synchronously inside the existing body pass and
-/// reuses the indexes for unrelated overlay/hover changes.
 struct EditorCanvasPlaybackTracks {
     let zoom: ZoomAnimationTrack
     let screenMotion: ScreenMotionTrack
@@ -117,8 +106,6 @@ final class EditorCanvasPlaybackTrackCache {
     }
 }
 
-/// Cache only a few semantic plans, never decoded frames or full-size pixels.
-/// Hover/focus updates reuse these inputs; editing an effect invalidates them.
 @MainActor
 final class EditorCanvasEffectPrewarmPlanCache {
     private struct Input: Equatable {
@@ -141,10 +128,6 @@ final class EditorCanvasEffectPrewarmPlanCache {
     }
 }
 
-/// Crop handles mutate only the draft rectangle, not the flat source image
-/// displayed underneath them. Cache that one normalized source frame across
-/// draft changes so a drag updates SwiftUI geometry without reevaluating the
-/// RecorderCore scene graph.
 @MainActor
 final class EditorCanvasCropSourceFrameCache {
     private struct Input: Equatable {
@@ -180,14 +163,6 @@ final class EditorCanvasCropSourceFrameCache {
     }
 }
 
-/// A bounded, cancellable cache for the exact scene plans needed by the next
-/// authored animation interval. It deliberately caches no decoded media and no
-/// full-canvas pixel buffers: a handful of 5K BGRA frames would consume
-/// hundreds of megabytes, while a second AVAssetImageGenerator over the long
-/// audio-bearing composition has already proven capable of stalling project
-/// preparation. Playback still decodes through AVPlayer and renders through
-/// the same SharedFrameCompositor as export; this cache removes the burst of
-/// project/track/motion evaluation from the display-link budget.
 @MainActor
 final class EditorCanvasPlaybackPlanCache {
     struct Handle: Equatable, Sendable {
@@ -210,9 +185,6 @@ final class EditorCanvasPlaybackPlanCache {
     private var preparationTask: Task<Void, Never>?
     private var generation: UInt64 = 0
 
-    /// Prepare only while the editor is stationary. Starting playback keeps
-    /// already completed entries but immediately stops background work, so the
-    /// cache can never compete with a frame that has to be shown now.
     func prepare(
         around outputTime: TimeInterval,
         using evaluation: CanvasPlaybackEvaluationContext,
@@ -237,9 +209,6 @@ final class EditorCanvasPlaybackPlanCache {
         let nextInput = Input(evaluation: evaluation, frameRange: nextRange)
 
         if isPlaying || isInteracting {
-            // Advancing the playhead changes the prospective cache range,
-            // not the validity of already-prepared entries. Keep the handle
-            // while its evaluation context matches; out-of-range reads miss.
             guard input?.evaluation == evaluation, !frames.isEmpty else { return nil }
             return Handle(
                 generation: generation,
@@ -279,9 +248,6 @@ final class EditorCanvasPlaybackPlanCache {
 
         preparationTask = Task.detached(priority: .utility) { [weak self] in
             do {
-                // Do not react to every tiny inspector tick. A short idle gate
-                // lets the user finish a gesture or press Play immediately;
-                // either action cancels this task before it consumes CPU.
                 try await Task.sleep(for: .milliseconds(180))
             } catch {
                 return
@@ -368,9 +334,6 @@ final class EditorCanvasPlaybackPlanCache {
         let frameRate = PreviewAnimationCadence.framesPerSecond
         let frameDuration = 1 / Double(frameRate)
         let start = max(now, interval.start - 0.20)
-        // Most authored enters/returns complete within a second. A 2.5-second
-        // hard cap covers the expensive transition and nearby overlap without
-        // turning this lightweight plan cache into an unbounded timeline copy.
         let end = min(
             duration,
             min(max(interval.end + 0.20, start + 0.50), start + 2.50)

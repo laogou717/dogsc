@@ -10,9 +10,6 @@ extension RecordingSegmentBoundary {
         start >= time || TimelineMediaPlan.isSameBoundary(start, time)
     }
 
-    /// Only an authored move across the cut shares a coordinate system.
-    /// Test at the cut, not at the playhead: even a short move must not
-    /// switch the base framing policy halfway through the settling window.
     func carriesFraming(zooms: ZoomAnimationTrack, spatial: ScreenMotionTrack) -> Bool {
         if let zoom = zooms.activeClip(at: start), !isAtOrAfter(zoom.endTime),
            zoom.startTime < start || zooms.adjacentPreviousClip(to: zoom) != nil { return true }
@@ -23,8 +20,6 @@ extension RecordingSegmentBoundary {
 }
 
 public extension RecorderProject {
-    /// The media loader and the scene evaluator use the same eligibility
-    /// rules. Changing a target scale or focus does not require decoding again.
     var recordingMatchCuts: Set<UUID> {
         guard !additionalSources.isEmpty, zoomAnimations.count >= 2,
               case .edited = timeline.sourceSequence else { return [] }
@@ -43,8 +38,6 @@ public extension RecorderProject {
     }
 }
 
-/// Only an explicitly connected pair of recording zooms can bridge two
-/// different screens. The cursor itself is always the new take's real input.
 struct RecordingHandoff {
     let measurementID: UUID?
     let region: NormalizedCrop?
@@ -65,24 +58,18 @@ struct RecordingHandoff {
               project.source(current.resolvedSourceID)?.capture.source != .cameraOnly,
               project.source(prior.resolvedSourceID)?.capture.source != .cameraOnly else { return nil }
 
-        // Don't start a correction and then drop it midway through an
-        // independently animated 3D pose (or pick it up after the pose).
         if let pose = spatial.lastStartedClip(at: (clip.startTime + entry).nextDown),
            pose.timing.startTime >= boundary.start || pose.timing.effectEndTime > boundary.start ||
            pose.timing.returnDuration == 0 { return nil }
         self.edge = boundary
         self.prior = prior
         duration = min(0.36, current.outputDuration, entry)
-        // A crop or an intervening cut changes the coordinate system. Never
-        // leave a registration transform half applied when that clip ends.
         let canMeasure = current.outputDuration + 1e-6 >= entry &&
             project.resolvedCrop(for: prior) == .full && project.resolvedCrop(for: current) == .full
         measurementID = canMeasure ? current.id : nil
         region = canMeasure ? matches[current.id].flatMap { $0.canFrameRecording(at: previous.scale) ? $0 : nil } : nil
     }
 
-    /// A new pointer stream changes the target, not the instantaneous focal
-    /// plane. Sample the retained side of the cut even on a random seek.
     func focus(at time: Double, target: CompositionPoint, screen: FrameScreenScene,
                project: RecorderProject, pointer: ProjectPointerTrack?) -> CompositionPoint {
         guard let pointer, let p = SegmentAppearanceTransition.progress(at: max(time, edge.start),
@@ -115,9 +102,6 @@ extension ZoomAnimationClip {
     }
 }
 
-/// A cut in the *exit* of a zoom changes the rest position, not its clock.
-/// Work in canvas pixels. A viewport scale of 1.6 on a window does not mean
-/// 1.6 on the new display, which can already have a large authored scale.
 struct RecordingZoomReturn {
     struct Cut {
         let start: Double
@@ -125,7 +109,6 @@ struct RecordingZoomReturn {
     }
 
     let first: Cut
-    /// Collected backwards from the playhead, usually empty.
     let laterCuts: [Cut]
     var previous: RecordingSegment { first.previous }
 
@@ -144,7 +127,6 @@ struct RecordingZoomReturn {
                 guard clip.origin == .automatic else { return nil }
                 return pointer?.automaticCameraFocus(at: probe, clip: clip, motion: motion, crop: prior.canvas.crop)
             }
-            // Only evaluate geometry. No outgoing video frame is requested.
             return CompositionSceneEvaluator.evaluate(
                 project: prior, time: start, canvasWidth: size.width, canvasHeight: size.height,
                 sourceAspectRatio: aspect, layoutAspectRatio: layoutAspect, styleScale: styleScale,
@@ -153,8 +135,6 @@ struct RecordingZoomReturn {
         }
 
         var outgoing = endpoint(first)
-        // Another short shot can finish before the original return does.
-        // Carry its actual pose across that edit, without resetting the clock.
         for cut in laterCuts.reversed() {
             var next = endpoint(cut)
             interpolate(from: outgoing, to: &next)
@@ -167,8 +147,6 @@ struct RecordingZoomReturn {
         let weight = screen.zoom.framingProgress
         let atCut = outgoing.zoom.framingProgress
         guard atCut > 1e-9 else { return }
-        // A frame-aligned zoom can end just before a fractional edit. Keep
-        // only the remaining part of the authored curve, including split exits.
         let remaining = min(weight / atCut, 1)
         func interpolate(_ old: Double, _ rest: Double) -> Double {
             rest + (old - rest) * remaining

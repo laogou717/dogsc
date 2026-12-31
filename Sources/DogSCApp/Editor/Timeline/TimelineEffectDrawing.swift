@@ -2,8 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// Resting motion/zoom marks share one drawing and one hover region. Selected
-/// clips, live edits and insertion previews retain their individual controls.
 struct TimelineEffectDrawing: TimelineLaneContent {
     enum Mark: Equatable, Sendable {
         case zoom(TimelineZoomSegment, TimelineZoomProfile?)

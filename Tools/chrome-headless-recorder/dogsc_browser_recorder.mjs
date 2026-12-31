@@ -15,7 +15,6 @@ function loadPlaywright() {
     try {
       return require(mod);
     } catch {
-      // Try next candidate
     }
   }
   throw new Error(
@@ -33,14 +32,6 @@ function easeOutCubic(t) {
   return 1 - Math.pow(1 - t, 3);
 }
 
-/**
- * Non-disruptive headless Chrome recorder that outputs:
- *  1) 1080p H.264 VideoToolbox .mov
- *  2) DogSC native PointerEventRecord JSONL (60 Hz cursor glide + exact clicks)
- *
- * Runs completely in the background without stealing macOS focus or moving the
- * user's physical mouse.
- */
 export class DogSCBrowserRecorder {
   constructor(options = {}) {
     this.width = options.width ?? 1920;
@@ -116,7 +107,6 @@ export class DogSCBrowserRecorder {
       this.page = await this.context.newPage();
     }
 
-    // Mark t=0 right when the recorded page is alive.
     this.startedAtMs = performance.now();
     this.recordEvent('move', this.cursorX, this.cursorY, 'system.arrow');
     return this.page;
@@ -201,7 +191,6 @@ export class DogSCBrowserRecorder {
   }
 
   async finish({ fps = 30 } = {}) {
-    // End cursor anchor so DogSC keeps cursor visible through the final frame.
     this.recordEvent('move', this.cursorX, this.cursorY, 'system.arrow');
     const video = this.page.video();
     await this.context.close();
@@ -211,7 +200,6 @@ export class DogSCBrowserRecorder {
     const movPath = path.join(this.workDir, 'chrome_capture.mov');
     const pointersPath = path.join(this.workDir, 'pointer.jsonl');
 
-    // Transcode WebM to CFR H.264 VideoToolbox MOV for zero-drift AVFoundation ingestion.
     execFileSync(
       'ffmpeg',
       [
@@ -233,7 +221,6 @@ export class DogSCBrowserRecorder {
       { stdio: 'pipe' }
     );
 
-    // Ensure monotonically sorted timestamps and write native JSONL.
     this.events.sort((a, b) => a.time - b.time);
     const jsonl = this.events.map((e) => JSON.stringify(e)).join('\n') + '\n';
     fs.writeFileSync(pointersPath, jsonl, 'utf8');

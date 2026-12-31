@@ -10,8 +10,6 @@ enum RecordingRecoveryError: LocalizedError {
     }
 }
 
-/// A fully resolved project payload. Loading happens before AppModel publishes
-/// any of these values, so the editor cannot observe mixed project/media state.
 struct ProjectOpenSnapshot: Sendable {
     static func failureDescription(_ error: any Error) -> String {
         if let fileError = error as? CocoaError {
@@ -35,7 +33,6 @@ struct ProjectOpenSnapshot: Sendable {
     let pointerEvents: [PointerEventRecord]
     let verifiedRecovery: EditorMediaFileVersion?
     var wasInterrupted: Bool { verifiedRecovery != nil }
-    /// Only repairs, recovery and migration make an open a pending edit.
     let needsInitialSave: Bool
     let warnings: [String]
 
@@ -43,8 +40,6 @@ struct ProjectOpenSnapshot: Sendable {
         !ProjectStore.isWorkingProject(normalizedURL)
     }
 
-    /// A checkpoint proves that bytes were written, not that the container
-    /// has a playable video sample. Only probe interrupted takes, off MainActor.
     private static func verifyRecovery(_ url: URL?) async throws -> EditorMediaFileVersion {
         guard let url else { throw RecordingRecoveryError.unreadableRecording }
         let version = EditorMediaFileVersion(url: url)
@@ -161,10 +156,6 @@ struct ProjectOpenSnapshot: Sendable {
             session: loaded.session
         )
         let verifiedRecovery = wasInterrupted ? try await verifyRecovery(recordingURL) : nil
-        // The automatically generated timestamp proxy did not restore real
-        // lip sync and must not silently remain the project's source. Migrate
-        // projects that autosaved that temporary path back to the untouched
-        // camera recording before exposing the manual alignment workflow.
         if var camera = project.media?.camera,
            camera.relativePath.hasSuffix("-timestamp-repaired.mov") {
             let originalRelativePath = String(
@@ -219,8 +210,6 @@ struct ProjectOpenSnapshot: Sendable {
             warnings.append(String(format: appLocalized("已丢弃 %ld 段主轨片段，它们引用的录制已不在项目中。"),
                                    loaded.droppedSourceSegments))
         }
-        // An imported recording keeps its own media. Reporting it as the main
-        // recording used to send the user hunting through a healthy file.
         for source in project.additionalSources {
             let name = source.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = name.isEmpty ? appLocalized("未命名录制") : name
@@ -269,9 +258,6 @@ struct ProjectOpenSnapshot: Sendable {
         }
 
         try Task.checkCancellation()
-        // Legacy repair can compare a complete automatic zoom track against
-        // hundreds of thousands of pointer events. It belongs to the immutable
-        // background snapshot, not the AppKit main-actor publication step.
         let originalMotion = project.motion
         let originalAutomaticTrack = project.zoomAnimations
         let regroupedAutomaticTrack = project.additionalSources.isEmpty ? AutoZoomPlanner.repairingLegacyAutomaticAnimations(
@@ -300,8 +286,6 @@ struct ProjectOpenSnapshot: Sendable {
             defaultTransitionDuration: project.motion.defaultZoomTransitionDuration
         )
         try Task.checkCancellation()
-        // Recovery already lost one revision; its older snapshot may not name
-        // every directory the lost one still used, so nothing is collected.
         if !loaded.recoveredFromPreviousRevision {
             let collected = ProjectStore.collectUnusedImportedSources(
                 project: project,

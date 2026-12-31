@@ -1,8 +1,5 @@
 import Foundation
 
-/// Local screen velocity over a centred 1/60 s exposure. The infinitesimal
-/// motion of a projected plane is quadratic in canvas coordinates. Fit it at
-/// six locations so a stationary pivot stays sharp even during a fast roll.
 public struct ScreenExposure: Sendable, Equatable {
     public let center, horizontal, vertical, xx, yy, xy: SIMD2<Double>
 

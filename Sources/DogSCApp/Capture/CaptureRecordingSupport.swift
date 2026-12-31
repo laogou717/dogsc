@@ -54,8 +54,6 @@ enum MicrophoneRecorderError: LocalizedError, Sendable {
     }
 }
 
-/// Recovery follows the canonical error presentation in the current language.
-/// Legacy Chinese prefixes remain compatible with earlier message producers.
 enum RecorderSetupErrorRecovery: Equatable, Sendable {
     case replacedBuild
     case screenRecording
@@ -130,10 +128,6 @@ enum CaptureActivity {
     }
 }
 
-/// Convert a capture-session sample timestamp onto the one host clock shared
-/// with ScreenCaptureKit and the other recorder sessions. Comparing raw sample
-/// seconds from different session master clocks is not a valid synchronization
-/// operation even when their numeric values happen to look similar.
 func captureSampleHostTime(
     _ sampleBuffer: CMSampleBuffer,
     session: AVCaptureSession
@@ -154,6 +148,3 @@ func captureSampleHostTime(
     return hostTime.seconds
 }
 
-/// AVFoundation invokes file-output delegates on an internal queue. The unchecked
-/// conformance is the narrow bridge into `sessionQueue`; every mutable property and
-/// every AVCaptureSession/Input/Output operation is confined there.

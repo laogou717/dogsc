@@ -52,9 +52,6 @@ struct RecordingQualityWarningMonitor: Equatable, Sendable {
     private var consecutiveDropWindows = 0
     private var healthyWindowsAfterWarning = 0
 
-    /// A single isolated dropped frame remains in the project diagnostics but
-    /// does not interrupt the user. A visible warning requires either a real
-    /// burst or explicit drops in two consecutive measurement windows.
     private static let immediateBurstFrameCount = 3
     private static let immediateBurstRatio = 0.05
     private static let healthyWindowsToClear = 5
@@ -285,8 +282,6 @@ struct RecordingBar: View {
     }
 
     @ViewBuilder private func liveTools(_ expansion: CGFloat) -> some View {
-        // Reveal a tool only once there is room for its symbol. The clock,
-        // stop button and drag target stay interactive throughout.
         if expansion < 0.34 {
             pauseButton(side: 30)
                 .opacity(min(1, (0.34 - expansion) * 4))
@@ -437,7 +432,6 @@ struct RecordingBar: View {
 
     private func elapsedText(at date: Date) -> String {
         let seconds = max(Int(model.elapsedRecordingTime(at: date)), 0)
-        // Past an hour, "75:03" stops reading as a duration.
         if seconds >= 3600 {
             return String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
         }
@@ -471,8 +465,6 @@ enum RecordingTakeAction {
     }
 }
 
-/// The open curve echoes the right edge of the DogSC mark. The live stop
-/// key is deliberately symmetric and uses a square to distinguish the action.
 struct RecorderTakePlate: Shape {
     let ready: Bool
     func path(in rect: CGRect) -> Path {
@@ -542,8 +534,6 @@ struct RecorderTakeIndicator: View {
     }
 }
 
-/// One beat on start and resume. Once landed there is no live animation
-/// competing with the recorder or the input meter.
 private struct RecorderStartPulse: View {
     let tint: Color
     @State private var landed = false
@@ -568,9 +558,6 @@ enum InspectorTab: String, CaseIterable, Identifiable {
 
 }
 
-/// The frame inspector contains several different authoring tasks. Keeping
-/// them as a second, horizontal level prevents a long wallpaper browser from
-/// burying high-frequency layout and appearance controls.
 enum FrameInspectorTab: String, CaseIterable, Identifiable {
     case background = "背景"
     case layout = "布局"

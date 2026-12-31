@@ -1,47 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// Both the hover indicator and the edit use the same trimmed programme
-/// interval. Overlapping sounds need separate rows to stay selectable.
-enum AudioDropPlacement {
-    struct UnavailableRange: LocalizedError {
-        var errorDescription: String? { appLocalized("音频选段超出了文件时长，请重新选取。") }
-    }
-
-    /// The player and the decoder can disagree by a few samples at EOF.
-    /// Keep the requested start, even for a very short tail. An obsolete
-    /// selection must never silently turn into the entire file.
-    static func sourceSpan(_ marks: ClosedRange<Double>?, duration: Double) throws -> ClosedRange<Double> {
-        guard duration.isFinite, duration > 0 else { throw UnavailableRange() }
-        guard let marks else { return 0...duration }
-        let start = max(0, marks.lowerBound), end = min(duration, marks.upperBound)
-        guard marks.lowerBound.isFinite, marks.upperBound.isFinite, start < end else { throw UnavailableRange() }
-        return start...end
-    }
-
-    static func timing(at time: Double, length: Double?, duration: Double) -> OverlayTiming {
-        let start = min(max(time, 0), max(0, duration - min(0.25, length ?? 0.25)))
-        return OverlayTiming(startTime: start, duration: min(length ?? duration, duration - start))
-    }
-
-    static func newLane(after lanes: [Int], locks: [TimelineTrackLock]) -> Int {
-        var next = (lanes.max() ?? -1) + 1
-        while locks.contains(.audio(next)) { next += 1 }
-        return next
-    }
-
-    static func lane(for timing: OverlayTiming, preferred: Int?, clips: [AudioClip],
-                     locks: [TimelineTrackLock]) -> Int {
-        let occupied = Set(clips.compactMap { clip -> Int? in
-            clip.timing.startTime < timing.endTime && timing.startTime < clip.timing.endTime ? clip.lane : nil
-        })
-        func free(_ n: Int) -> Bool { !occupied.contains(n) && !locks.contains(.audio(n)) }
-        if let preferred, free(preferred) { return preferred }
-        let lanes = clips.map(\.lane)
-        return lanes.filter(free).min() ?? newLane(after: lanes, locks: locks)
-    }
-}
-
 extension EditorTimelineView {
     enum MediaDropTarget {
         case main
@@ -69,8 +28,6 @@ extension EditorTimelineView {
                 clips: editorStore.project.timeline.audioClips, locks: editorStore.trackLocks.tracks)
             return .overlay(.audio(index))
         }
-        // A movement describes the programme at a time, so it can also
-        // land on a hidden/folded zoom lane or on the primary filmstrip.
         if recordingDropPreview.item?.isMovement == true { return .main }
         if point.y >= primaryLaneTop && point.y < primaryLaneTop + primaryTimelineHeight { return .main }
         for lane in upperLanes + lowerLanes where point.y >= laneTop(lane) && point.y < laneTop(lane) + laneHeight(lane) {
@@ -110,8 +67,6 @@ extension EditorTimelineView {
         return true
     }
 
-    /// The time axis scrolls horizontally inside a separate vertical scroll
-    /// view shared with the labels. Reveal the real landing row in both.
     func revealLowerLane(_ lane: TimelineLane, preview: Bool) {
         guard lowerLanes.contains(lane),
               let scroll = timelineScrollView?.superview?.enclosingScrollView,
@@ -201,8 +156,6 @@ extension EditorTimelineView {
                 } catch { onError(appErrorDescription(error)) }
                 return
             }
-            // A file dragged out of the monitor brings its in and out marks:
-            // the drop lands the marked span at the point it was dropped on.
             if case let .recording(id, selection) = item {
                 guard let lane = target.recordingLane else { return }
                 let range = selection ?? editorStore.project.source(id)
@@ -245,7 +198,6 @@ extension EditorTimelineView {
     }
 }
 
-/// Finder's provider order is the edit order, including files already in the bin.
 struct TimelineMediaDrop {
     var projects: [URL] = []
     var motions: [URL] = []
@@ -268,8 +220,6 @@ struct TimelineMediaDrop {
 }
 
 extension EditorStore {
-    /// Commit the bin and the complete cut once. Never hold an undo group open
-    /// while generating main-track clock movies.
     func placeHTMLDrop(_ drop: TimelineMediaDrop, at time: TimeInterval, lane: EditorDropLane,
                        outputDuration: TimeInterval, sourceDurations: [UUID: TimeInterval]) async throws -> TimeInterval {
         let original = project.timeline

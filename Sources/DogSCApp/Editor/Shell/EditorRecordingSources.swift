@@ -38,7 +38,6 @@ struct RecordingSourceLibraryCard: View {
     let color: Color?
     var knownDuration: TimeInterval? = nil
     var selected = false
-    /// Mirrors the bin's focus so an unfocused selection stops wearing the accent.
     var isFocused = true
     var select: () -> Void = {}
     var favorite = false
@@ -51,7 +50,6 @@ struct RecordingSourceLibraryCard: View {
     @State private var duration = 0.0
     @State private var isHovered = false
     private var url: URL? { RecordingSourcePresentation.url(source) }
-    /// The same set every media card shows: place it, keep it.
     private var actions: [EditorMediaCardActions.Item] {
         var items: [EditorMediaCardActions.Item] = []
         if showsList && isHovered { items.append(.init(id: "insert", symbol: .plus, help: "插入到主轨", action: insert)) }
@@ -186,7 +184,6 @@ extension EditorStore {
                       .init(id: "remove", title: "仅从素材箱移除", role: .primary)])
     }
 
-    /// One bin selection produces one confirmation and one undoable edit.
     func removeProjectMedia(assets: Set<UUID> = [], recordings: Set<UUID>, completion: @escaping () -> Void = {}) {
         let ids = recordings.subtracting([RecordingSource.primaryID])
         guard !isRemovingProjectMedia, !ids.isEmpty || !assets.isEmpty else { return }
@@ -222,8 +219,6 @@ extension EditorStore {
 }
 
 extension EditorView {
-    /// `sourceRange` is the span of the recording to insert, as marked in the
-    /// monitor; nil inserts the whole recording.
     func insertRecordingSource(_ sourceID: UUID, at requestedTime: TimeInterval?,
                                sourceRange: ClosedRange<TimeInterval>? = nil) {
         playbackController.pause()

@@ -2,8 +2,6 @@ import AVFoundation
 import CoreImage
 import RecorderCore
 
-/// Beauty never runs on the capture/writer queue. One pending sample replaces
-/// older work; both live surfaces receive the same processed image.
 final class CameraBeautyPreviewProcessor: @unchecked Sendable {
     private let sinks: [ImmediateCameraPreviewFrameSink]
     private let lock = NSLock()
@@ -12,7 +10,6 @@ final class CameraBeautyPreviewProcessor: @unchecked Sendable {
     private var revision: UInt64 = 0
     private var pending: CMSampleBuffer?
     private var scheduled = false
-    // Accessed only on queue. Reuse colour context and output buffers.
     private lazy var profile = try? CoreImageFrameColorProfile(contract: .sdrDesktop)
     private lazy var context = profile?.makeContext(cacheIntermediates: false)
     private var pool: CVPixelBufferPool?
@@ -31,9 +28,6 @@ final class CameraBeautyPreviewProcessor: @unchecked Sendable {
         lock.lock()
         let togglesProcessing = settings.isEnabled != value.isEnabled
         settings = value
-        // Strength sliders can update faster than one processed frame. Keep
-        // presenting while dragging; only an on/off transition invalidates
-        // in-flight output (so an old beauty frame cannot replace raw video).
         if togglesProcessing {
             revision &+= 1
             pending = nil
@@ -119,8 +113,6 @@ final class CameraBeautyPreviewProcessor: @unchecked Sendable {
         var buffer: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, poolAuxAttributes, &buffer) == kCVReturnSuccess,
               let buffer else { return nil }
-        // Preserve pixel aspect ratio; only forward clean aperture at 1:1 scale
-        // so downscaled preview buffers never inherit unscaled source crop bounds.
         let cleanAperture = downscale >= 0.999
             ? CVBufferCopyAttachment(source, kCVImageBufferCleanApertureKey, nil)
             : nil

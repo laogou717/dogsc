@@ -1,14 +1,11 @@
 import SwiftUI
 import ImageIO
 
-// Shared DogMD sticker atlas coordinates and folder silhouette. Only bundled
-// artwork is shared. User photos belong to this application's library.
 @MainActor
 enum FolderArtwork {
     static let base: URL = {
         let bundled = (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent("Support/FolderArt")
         #if DEBUG
-        // SwiftPM tests have no application bundle.
         if !FileManager.default.fileExists(atPath: bundled.path) {
             return URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
                 .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/Support/FolderArt")

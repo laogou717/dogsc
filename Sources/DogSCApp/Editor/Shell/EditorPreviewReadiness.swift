@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Loading and error feedback has its own observation boundary. Neither
-/// opening files nor an updated audio mix should invalidate the monitor.
 struct EditorPreviewReadiness: View, Equatable {
     let mediaSession: EditorMediaSession
     let playbackController: EditorPlaybackController

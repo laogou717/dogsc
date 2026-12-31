@@ -1,7 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// A small quiet glyph button in the ruler row's label cell.
 private struct TimelineHeaderIconLabel: View {
     let kind: TimelineGlyph.Kind
     var isPresented = false
@@ -22,8 +21,6 @@ private struct TimelineHeaderIconLabel: View {
     }
 }
 
-/// One row of the track menu (mockup `.mi`): lane glyph in its hue, the
-/// name, a grey count and a check. Hover fills the row with the accent.
 private struct TimelineTrackMenuRow: View {
     let title: String
     let symbol: TimelineGlyph.Kind
@@ -80,8 +77,6 @@ private struct TimelineTrackMenuRow: View {
 
 extension EditorTimelineView {
 
-    /// The ruler row's label cell: one quiet layers glyph that opens the
-    /// track menu, and a tiny collapse glyph at the far edge.
     var timelineTrackManager: some View {
         HStack(spacing: 0) {
             if timelineLabelsCollapsed {
@@ -108,7 +103,6 @@ extension EditorTimelineView {
                 .accessibilityLabel(appLocalized("收起轨道名称"))
             }
         }
-        // Centre the 22 pt glyph button on the lane icon column below.
         .padding(.leading, EditorTimelineLabelMetrics.inset - (22 - EditorTimelineLabelMetrics.icon) / 2)
         .padding(.trailing, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -152,12 +146,10 @@ extension EditorTimelineView {
         return count
     }
 
-    // A temporarily offline camera must not strand existing motion clips.
     private var cameraTrackAvailable: Bool {
         !editorStore.previewProject.timeline.cameraMotionClips.isEmpty || mediaSession.hasCameraVideo
     }
 
-    /// True when some available lane is hidden, so "全部显示" has work to do.
     private var hasHiddenAvailableTrack: Bool {
         if keyboardRowAvailable && !showsKeyboardRow { return true }
         if motionGroupFolded || upperLanes.contains(.groupHeader(.layers))
@@ -188,8 +180,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// The track menu in the editor's menu grammar (mockup `.menu`/`.mi`):
-    /// a short title, 30 pt rows, a check for each shown lane.
     private var timelineTrackVisibilityPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("显示轨道")
@@ -266,7 +256,6 @@ extension EditorTimelineView {
         isEnabled: Bool = true,
         disabledDetail: String? = nil
     ) -> some View {
-        // An unavailable row reads as off, never as a switched-on placeholder.
         let isVisible = isEnabled && (track == .overlays
             ? !visibleTracks.intersection(.overlays).isEmpty
             : visibleTracks.contains(track))
@@ -284,8 +273,6 @@ extension EditorTimelineView {
         )
     }
 
-    /// Same row grammar for the added-material lanes; a lane with nothing on
-    /// it never takes space, whatever its check says.
     func postLaneVisibilityRow(_ lane: TimelinePostLane) -> some View {
         let count = postLaneClipCount(lane)
         let available = count > 0
@@ -303,8 +290,6 @@ extension EditorTimelineView {
         )
     }
 
-    /// Audio and layer rows have their own commands. Keep the same two
-    /// trailing columns for every lock and visibility / sound control.
     @ViewBuilder
     func postLaneLabel(_ lane: TimelineLane) -> some View {
         switch lane {
@@ -363,8 +348,6 @@ extension EditorTimelineView {
         case let .audio(index):
             let muted = laneSummary.contents[lane] != nil && !laneSummary.audibleLanes.contains(index)
             TimelineLaneMenu(symbol: muted ? .mute : .sound, hint: "音轨声音与显示") {
-                // Batch changes are explicit. Opening or hiding a lane must
-                // never modify the user's mix.
                 Button(appLocalized(muted ? "取消本轨所有片段的静音" : "将本轨所有片段静音")) {
                     do { try editorStore.setTimelineAudioLane(index, muted: !muted) }
                     catch { onError(error.localizedDescription) }
@@ -378,8 +361,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Right-click a track name to remove everything on that track at once —
-    /// one undo step, so a batch of unwanted clips is never deleted one by one.
     @ViewBuilder
     func clearLaneMenu(_ lane: TimelineLane) -> some View {
         let count = overlayTimelineClips.filter(lane.contains).count
@@ -490,7 +471,6 @@ extension EditorTimelineView {
         visible: Bool
     ) {
         cancelActiveTimelineGesture()
-        // Labels and lanes open and close together on one spring.
         withAnimation(SpringMotion.settle) {
             if visible {
                 collapsedTimelineGroupsRaw = collapsedLaneGroups.subtracting([Self.motionGroupKey]).sorted().joined(separator: ",")

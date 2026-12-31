@@ -1,8 +1,5 @@
 import Foundation
 
-/// One recording's independent media clocks and source geometry. The primary
-/// recording remains in the legacy project fields; imported recordings live
-/// in `additionalSources`. Neither is an inserted, flattened video.
 public struct RecordingSource: Codable, Equatable, Identifiable, Sendable {
     public static let primaryID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
 
@@ -12,7 +9,6 @@ public struct RecordingSource: Codable, Equatable, Identifiable, Sendable {
     public var capture: CaptureConfiguration
     public var cameraContentCrop: NormalizedCrop?
     public var crop: NormalizedCrop
-    /// Stable import-order palette slot; nil preserves projects saved before source colours.
     public var colorIndex: Int?
     public var cameraAppearance: CameraStyle?
     public var screenAppearance: ScreenCardAppearance?
@@ -60,24 +56,17 @@ public struct RecordingSource: Codable, Equatable, Identifiable, Sendable {
 }
 
 public extension RecorderProject {
-    /// The recording the programme opens on. The opening sequence animates
-    /// that recording's camera bubble in, so a camera belonging to some later
-    /// recording must not add a slot to its roster. Read this before any code
-    /// rebinds `media` to the frame's own source.
     var openingRecordingSourceID: UUID {
         guard case let .edited(segments) = timeline.sourceSequence else { return RecordingSource.primaryID }
         return segments.first?.resolvedSourceID ?? RecordingSource.primaryID
     }
 
-    /// Whether the opening's own recording brings a camera, from the manifest
-    /// rather than from whatever happens to be decoded right now.
     var openingDeclaresCamera: Bool {
         source(openingRecordingSourceID)?.media.camera != nil
     }
 }
 
 public extension RecorderProject {
-    /// A view over the original fields, never a second persisted primary source.
     var sources: [RecordingSource] {
         let primary = media.map {
             RecordingSource(id: RecordingSource.primaryID, name: title, media: $0,
@@ -86,7 +75,6 @@ public extension RecorderProject {
         return primary.map { [$0] + additionalSources } ?? additionalSources
     }
 
-    /// An unknown source must never fall back to the primary recording's media.
     func source(_ id: UUID) -> RecordingSource? {
         if id == RecordingSource.primaryID {
             return media.map {
@@ -98,8 +86,6 @@ public extension RecorderProject {
 }
 
 public extension RecorderProject {
-    /// Mutations name their recording explicitly. Unknown IDs never edit the
-    /// primary recording, and its legacy storage stays backwards compatible.
     @discardableResult
     mutating func setMedia(_ manifest: ProjectMediaManifest, for sourceID: UUID) -> Bool {
         if sourceID == RecordingSource.primaryID {
@@ -112,8 +98,6 @@ public extension RecorderProject {
         return true
     }
 
-    /// Frame stepping and frame read-outs follow the recording that is
-    /// actually on screen; an imported 30 fps source keeps its own grid.
     func captureFrameRate(for sourceID: UUID?) -> OutputFrameRate {
         sourceID.flatMap { source($0)?.capture.captureFrameRate } ?? capture.captureFrameRate
     }
@@ -129,16 +113,11 @@ public extension RecorderProject {
         return true
     }
 
-    /// Narrows the crop to one occurrence of a recording, or, with nil, puts
-    /// that occurrence back on its recording's own rectangle. An inserted clip
-    /// has no recording to deviate from, so it is refused.
     @discardableResult
     mutating func setSegmentCrop(_ crop: NormalizedCrop?, forSegmentID id: UUID) -> Bool {
         timeline.setSegmentCrop(crop, forSegmentID: id)
     }
 
-    /// How many times one recording appears on the main track. A per-clip crop
-    /// is only a meaningful choice when there is more than one.
     func segmentCount(forSourceID sourceID: UUID) -> Int {
         guard case let .edited(segments) = timeline.sourceSequence else { return 1 }
         return segments.count { $0.media == nil && $0.resolvedSourceID == sourceID }

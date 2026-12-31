@@ -3,18 +3,11 @@ import Accelerate
 import Foundation
 import Speech
 
-/// EDT-054/057: speech-to-text with the recognizer that ships with macOS
-/// (SpeechAnalyzer, macOS 26+). No model is bundled with DogSC; the system
-/// downloads its own language assets on first use.
-///
-/// Timing comes from the recognizer per word (not per phrase), so subtitle
-/// lines are timed from the words they contain instead of being estimated.
 enum SystemTranscriber {
     struct Word: Sendable {
         let start: Double
         let end: Double
         let text: String
-        /// Original spacing for captions. Speech analysis uses the trimmed token.
         var displayText: String? = nil
     }
 
@@ -22,7 +15,6 @@ enum SystemTranscriber {
         let start: Double
         let end: Double
         let text: String
-        /// Index range into the transcript's word list.
         let firstWord: Int
         let lastWord: Int
     }
@@ -37,7 +29,6 @@ enum SystemTranscriber {
         var errorDescription: String? { message }
     }
 
-    /// A speculative shortcut must never trigger a language asset download.
     static func canPrepareLocally(_ identifier: String) async -> Bool {
         guard #available(macOS 26, *),
               let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: identifier))
@@ -75,7 +66,6 @@ enum SystemTranscriber {
             for try await result in transcriber.results where result.isFinal {
                 let first = words.count
                 var separator = first == 0 ? "" : " "
-                // Each attributed run carries the audio time of its token.
                 for run in result.text.runs {
                     let literal = String(result.text[run.range].characters)
                     let text = literal.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,15 +108,7 @@ enum SystemTranscriber {
     }
 }
 
-/// EDT-057: where speech actually starts and stops in the audio, measured
-/// from its loudness (10 ms frames against the recording's own noise floor).
-/// Used to put subtitle edges on real speech onsets/offsets.
-///
-/// The raw recognizer ranges stay available for editing. Automatic captions
-/// can move inward when the measured voice supports a tighter boundary.
 struct SpeechActivity: Sendable {
-    /// Loudness per 10 ms frame (dBFS) and the speech threshold, for
-    /// finding the exact moment a line's voice begins.
     var levels: [Float] = []
     var threshold: Float = -50
     var frameDuration: Double = 0.01
@@ -163,7 +145,6 @@ struct SpeechActivity: Sendable {
         let sorted = levels.sorted()
         let floor = sorted[Int(Double(sorted.count - 1) * 0.15)]
         let loud = sorted[Int(Double(sorted.count - 1) * 0.9)]
-        // Well above room noise and breaths, well below the voice.
         let threshold = max(floor + 12, floor + (loud - floor) * 0.3, -50)
         return SpeechActivity(levels: all, threshold: threshold,
                               frameDuration: Double(hop) / reader.processingFormat.sampleRate,

@@ -44,9 +44,6 @@ extension TitleCard.Face {
     }
 }
 
-/// Save one transparent image per distinct title, only at the commit boundary.
-/// A copied or split title never mutates its sibling's pixels. The same asset
-/// travels through preview, undo, export, recovery and older DogSC releases.
 enum EditorTitleArtwork {
     static func normalized(_ value: TitleCard) throws -> TitleCard {
         var card = value
@@ -83,8 +80,6 @@ enum EditorTitleArtwork {
             .foregroundColor: NSColor(srgbRed: ink.red, green: ink.green, blue: ink.blue, alpha: 1)
         ])
         let line = CTLineCreateWithAttributedString(attributed)
-        // Use actual glyph extents, including fallback CJK faces, emoji and
-        // overhanging accents. Keep short single-glyph titles from filling the canvas.
         let shape = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
         guard shape.width > 0, shape.height > 0, shape.width.isFinite, shape.height.isFinite else {
             throw TitleIssue.length

@@ -1,4 +1,3 @@
-/* DogSC main workflow */
 "时间对齐" = "Timing";
 "光标偏移" = "Cursor Offset";
 "提前 100 ms" = "Advance 100 ms";
@@ -310,7 +309,6 @@
 "保留素材细节" = "Preserves source detail";
 "清晰预览更流畅，完整分辨率保留细节；导出画质不受影响。" = "Clear Preview favors smooth playback; Full Resolution preserves detail. Export quality stays the same.";
 
-/* Inspector navigation and background navigation values are passed as String. */
 "画面" = "Canvas";
 "开场" = "Opening";
 "运镜" = "Motion";
@@ -452,7 +450,6 @@
 "禁止" = "Not Allowed";
 "触控圆点" = "Touch Dot";
 
-/* Scene presets and inspector clarity — 2026-09-06 */
 "场景" = "Scene";
 "保存场景" = "Save Scene";
 "场景预设" = "Scene Preset";
@@ -539,7 +536,6 @@
 "片段长度" = "Clip Length";
 "开始 %@ · 范围 %@" = "Start %@ · Range %@";
 
-/* Inspector layout */
 "背景素材" = "Background source";
 "画面留白" = "Canvas spacing";
 "位置与大小" = "Position & size";
@@ -607,7 +603,6 @@
 
 "在监视器上拖动中心、旋转柄和范围柄" = "Drag the center, rotation and range handles in the preview";
 
-
 "调整线性虚化" = "Adjust linear focus";
 
 "模糊程度" = "Blur amount";
@@ -644,7 +639,6 @@
 
 "拖动清晰区域移动位置" = "Drag the clear region to move it";
 
-/* First-use guide — soft light */
 "完成以下授权，开始录制" = "Allow the following permissions to start recording";
 "返回后自动检查" = "Checked automatically when you return";
 "摄像头和麦克风在启用时再授权" = "Camera and microphone permissions are requested when enabled";
@@ -661,7 +655,6 @@
 
 "重看启动动画与授权流程" = "Replay the introduction and permission setup";
 
-/* First-use teaching and silver introduction. */
 "先允许录制屏幕" = "Allow screen recording first";
 "打开系统设置，允许 DogSC 录制屏幕。返回后会自动检查。" = "Open System Settings and allow DogSC to record your screen. Permissions are checked automatically when you return.";
 "让鼠标动作被记录" = "Capture pointer movement";
@@ -698,7 +691,6 @@
 
 "选择样机；内容圆角、描边与阴影在“布局”中调整。" = "Choose a mockup. Adjust content corners, border, and shadow in Layout.";
 
-/* App-owned confirmation and notice cards */
 "保留这次录制吗？" = "Keep this recording?";
 "录制已安全保存，还没有进行编辑。保留项目，或将这次录制移到废纸篓。" = "The recording is safely saved and has not been edited. Keep the project or move it to the Trash.";
 "保留项目" = "Keep Project";
@@ -719,7 +711,6 @@
 "录制、剪辑，让画面自然出彩。" = "Record, edit, and bring your screen to life.";
 "版本" = "Version";
 
-// Recording completion
 "录制完成" = "Recording complete";
 "关闭录制结果" = "Close recording result";
 "录制画面预览" = "Recorded frame preview";
@@ -728,10 +719,8 @@
 "保存项目以便稍后编辑，或将这次录制移到废纸篓。" = "Save the project to edit later, or move this recording to the Trash.";
 "无法删除项目：项目仍在写入，请稍后重试。" = "Cannot delete the project while it is being saved. Try again shortly.";
 
-/* Cursor visibility */
 "始终隐藏" = "Always Hide";
 
-/* Recording memo */
 "备忘录" = "Memo";
 "仅自己可见" = "Only visible to you";
 "打开备忘录" = "Open Memo";
@@ -751,7 +740,6 @@
 "吸附已关" = "Snap off";
 "吸附已关闭，点击开启片段边界吸附" = "Snapping is off. Click to align clips to timeline boundaries.";
 
-/* Recording markers, effect transfer and export status. */
 "正在准备素材" = "Preparing media";
 "正在处理音频" = "Processing audio";
 "正在合成与编码" = "Compositing and encoding";
@@ -797,14 +785,12 @@
 "修改窗口标题" = "Edit window title";
 "修改浏览器地址" = "Edit browser address";
 
-/* Inspector parameter actions and audio track context */
 "系统声音音量" = "System audio volume";
 "麦克风音量" = "Microphone volume";
 "输入%@" = "Enter %@";
 "编辑%@" = "Edit %@";
 "点击输入%@" = "Click to enter %@";
 
-/* Spatial parameter context and automatic focus guidance */
 "%@ X 坐标" = "%@ X coordinate";
 "%@ Y 坐标" = "%@ Y coordinate";
 "3D 倾斜 X 角度" = "3D tilt X angle";
@@ -819,11 +805,9 @@
 "摄像头位置" = "Camera position";
 "取景位置" = "Framing position";
 
-/* Hidden Zoom track guidance */
 "运镜轨道已隐藏" = "The Motion track is hidden";
 "显示运镜轨道" = "Show Motion Track";
 
-/* Editor controls and track localization — 2026-10-04 */
 "自动跟随" = "Auto Follow";
 "手动定位" = "Manual Position";
 "自动" = "Auto";
@@ -917,7 +901,6 @@
 "片段 %d" = "Clip %d";
 "屏幕片段" = "Screen Clip";
 
-/* Adjacent overlay and cursor labels — verified in the native editor */
 "宽度" = "Width";
 "高度" = "Height";
 "效果预览" = "Effect Preview";
@@ -928,7 +911,6 @@
 "突出暗度" = "Spotlight Dimming";
 "柔化强度" = "Blur Intensity";
 
-/* Inspector summaries and product-owned overlay labels */
 "系统声音" = "System Audio";
 "声音与镜头" = "Audio & Camera";
 "录制选项" = "Recording Options";
@@ -1035,18 +1017,15 @@
 "这个项目没有可编辑的摄像头素材。" = "This project has no editable camera footage.";
 "这个项目中没有可编辑的系统声音或麦克风素材。" = "This project has no editable system audio or microphone track.";
 
-/* Native QA follow-up: unnamed switches and adjacent actions */
 "贴图期间隐藏录屏画面" = "Hide Recording During Sticker";
 "贴图期间隐藏摄像头" = "Hide Camera During Sticker";
 "删除贴图" = "Delete Sticker";
 "删除片段" = "Delete Clip";
 "删除柔化" = "Delete Blur";
 
-/* Canvas selection names */
 "柔化区域" = "Blur Region";
 "突出区域" = "Spotlight Region";
 
-// Export options and scene preset product text.
 "导出作品" = "Export Project";
 "找不到图片「%@」。请在素材面板中重新关联后重试。" = "Couldn’t find “%@”. Relink the image in the Media panel and try again.";
 "导出遇到问题" = "Export problem";
@@ -1104,7 +1083,6 @@
 "右" = "Right";
 "选择" = "Select";
 
-/* Primary cut restoration: action-specific menu labels and help. */
 "还原开头剪辑（已剪 %@）" = "Restore Start Trim (Removed %@)";
 "还原前侧剪切缺口（已剪 %@）" = "Restore Previous Cut Gap (Removed %@)";
 "还原后侧剪切缺口（已剪 %@）" = "Restore Following Cut Gap (Removed %@)";
@@ -1115,10 +1093,8 @@
 "合并相邻主片段" = "Merge Adjacent Clips";
 "未删除素材" = "No Footage Removed";
 
-/* Project title input. */
 "项目名称" = "Project Name";
 
-/* Settings: cards, dynamic status, privacy and storage actions. */
 "提示与声音" = "Sound and Alerts";
 "存储位置" = "Storage Locations";
 "软件更新" = "Software Updates";
@@ -1178,7 +1154,6 @@
 "社区与开源" = "Community & Open Source";
 "丝滑、优雅的高性能屏幕录制工具" = "Silky, elegant, high-performance screen recording";
 
-/* Product UI labels and dynamic color/preview descriptions. */
 "正在保存项目…" = "Saving Project…";
 "已选为录制来源" = "Selected for Recording";
 "已连接" = "Connected";
@@ -1310,7 +1285,6 @@
 "平板竖屏" = "Tablet Portrait";
 "平板横屏" = "Tablet Landscape";
 
-/* Keyboard and gesture reference; key symbols stay unchanged. */
 "播放与浏览" = "Playback and Navigation";
 "空格" = "Space";
 "播放 / 暂停" = "Play / Pause";
@@ -1347,7 +1321,6 @@
 "显示 / 隐藏检查器" = "Show / Hide Inspector";
 "取消裁切 / 中止时间线拖动" = "Cancel crop / timeline drag";
 
-/* Interpolated editor labels and accessible animation handles. */
 "共 %lld 段" = "Total: %lld";
 "过渡 %lld" = "Transition %lld";
 "主片段 %lld · %@ · ⇧ 连选 · ⌘ 增减选择 · ⌥ 单击切分" = "Clip %lld · %@ · ⇧ Extend Selection · ⌘ Toggle Selection · ⌥ Click to Split";
@@ -1363,7 +1336,6 @@
 "摄像运动 %d" = "Camera Motion %d";
 "打开%@设置" = "Open %@ Settings";
 
-/* System wallpaper display descriptors */
 "天蓝" = "Sky Blue";
 "深空灰" = "Space Gray";
 "深空灰 Pro" = "Space Gray Pro";
@@ -1400,7 +1372,6 @@
 "打开" = "Open";
 "选择要继续编辑的项目" = "Choose a project to continue editing";
 
-/* Project operations and editor notices */
 "未知错误" = "Unknown error";
 "无法解析默认项目保存位置。" = "The default project folder could not be determined.";
 "项目保存或关闭屏障尚未完成。" = "Wait for the project to finish saving or closing, then try again.";
@@ -1424,7 +1395,6 @@
 "打开新项目前无法安全保存当前项目：%@" = "Could not save the current project before opening another: %@";
 "自动保存失败：%@" = "Autosave failed: %@";
 
-// Product error reasons, recovery routing and project-open warnings.
 "%@ 没有可用的%@轨。" = "%@ has no usable %@ track.";
 "%@失败：%@" = "Could not %@: %@";
 "%@录制失败：%@" = "%@ recording failed: %@";
@@ -1594,7 +1564,6 @@
 "贴图轨道中的片段发生重叠。" = "Clips in the Sticker track overlap.";
 "贴图轨道中的片段已发生变化，请重新选择后再试。" = "The clip in the Sticker track has changed. Select it again before continuing.";
 
-/* Shared numeric and motion controls */
 "减少%@" = "Decrease %@";
 "增加%@" = "Increase %@";
 "左侧裁切" = "Left Crop";
@@ -1613,7 +1582,6 @@
 "水平 %ld%%，垂直 %ld%%" = "Horizontal %ld%%, vertical %ld%%";
 "水平 %ld%%，垂直 %ld%%，大小 %ld%%" = "Horizontal %ld%%, vertical %ld%%, size %ld%%";
 
-// Editing history action names.
 "选择自定义壁纸" = "Choose Custom Wallpaper";
 "选择纹理网格" = "Choose Texture Grid";
 "选择动态背景" = "Choose Animated Background";
@@ -1749,14 +1717,12 @@
 "调整项目" = "Adjust Project";
 "批量调整" = "Batch Adjustment";
 
-/* Inline export file name and folder selection. */
 "更改文件名" = "Edit File Name";
 "选择导出文件夹" = "Choose Export Folder";
 "请输入文件名。" = "Enter a file name.";
 "文件名不能是 . 或 ..。" = "Please enter a valid file name.";
 "文件名不能包含 /、: 或换行。" = "File names can't contain /, :, or line breaks.";
 
-// About and voluntary support
 "关于" = "About";
 "请我喝杯咖啡" = "Buy me a coffee";
 "请杯咖啡" = "Buy a coffee";
@@ -1776,7 +1742,6 @@
 
 "取消关闭项目" = "Cancel closing project";
 
-/* Recorder and settings localization after the UI rebuild. */
 "原始分辨率" = "Original Resolution";
 "最高 4K" = "Up to 4K";
 "最高 1080p" = "Up to 1080p";
@@ -1852,7 +1817,6 @@
 "重新打开后生效" = "Reopen to apply";
 "语言已保存，重开后生效" = "Saved · reopen to apply";
 
-// Live language selection and native menu roles
 "立即生效" = "Applies immediately";
 "切换后立即生效，无需重新打开 DogSC" = "Changes apply immediately. No restart needed.";
 "关于%@" = "About %@";
@@ -1923,7 +1887,6 @@
 
 "拖动录制条" = "Drag Recording Bar";
 
-/* Concise inspector labels and input hints. */
 "旋转或滚动 · Shift 精调" = "Rotate or scroll · Shift: fine";
 "启用开场" = "Enable Opening";
 "方式" = "Style";
@@ -1943,7 +1906,6 @@
 "启用线性虚化" = "Enable Linear Blur";
 "拖动调节 · 双击输入" = "Drag to adjust · Double-click to type";
 
-/* Editor persistence status. */
 "已保存" = "Saved";
 "编辑中" = "Editing";
 "项目已自动保存" = "Project Saved";
@@ -2216,7 +2178,6 @@
 "恢复默认思考程度" = "Reset reasoning to default";
 "拖动调整时间线高度，双击恢复自动" = "Drag to resize the timeline; double-click for automatic";
 
-/* Editor redesign (RDS-001) */
 "原画" = "Original";
 "降低预览分辨率，播放更流畅" = "Lower preview resolution for smoother playback";
 "按素材原分辨率预览" = "Preview at the source resolution";
@@ -2710,7 +2671,6 @@
 "剪掉 %@ 秒 · 点击合并" = "%@ s cut · Click to merge";
 "点击合并" = "Click to merge";
 
-/* Localization coverage: errors, undo names and composed labels — 2026-11-03 */
 "保存 %@ 项目" = "Save %@ Project";
 "摄像头尚未就绪，已暂停重新录制。画面恢复后可再次开始。" = "The camera isn't ready, so re-recording is paused. You can start again once the picture is back.";
 "项目已打开，但%@" = "Project opened, but %@";
@@ -2945,7 +2905,6 @@
 "素材不是本地文件。" = "The media is not a local file.";
 "素材路径指向文件夹。" = "The media path points to a folder.";
 
-/* Localization coverage: errors, undo names and composed labels — 2026-11-03 */
 "AI 剪辑" = "AI Edit";
 "AI 删除片段" = "AI Delete Clips";
 "AI 调整全片设置" = "AI Adjust Project Settings";
@@ -3078,7 +3037,6 @@
 
 "在素材中显示" = "Show in Media";
 
-
 "裁切 · %@" = "Crop · %@";
 
 "不同录制尺寸不同时，各自适应卡片" = "Each recording fits the card at its own aspect ratio.";
@@ -3095,7 +3053,6 @@
 
 "只归零这份录制的偏移，保留它的分段同步点" = "Reset only this recording’s offset, keeping its sync points.";
 
-
 "重命名录制…" = "Rename Recording…";
 
 "重命名录制" = "Rename Recording";
@@ -3108,7 +3065,6 @@
 
 "无法读取拖入的素材，请重新拖入。" = "Unable to read the dragged media. Please drag it again.";
 
-/* Scene preset application scope */
 "关闭应用范围" = "Close Application Scope";
 "应用范围" = "Apply To";
 "全部片段" = "All Clips";
@@ -3222,7 +3178,6 @@
 
 "此片段不支持在主轨道与画面叠加之间移动。" = "This clip cannot move between the main track and overlays.";
 
-/* Export codec selection */
 "编码" = "Codec";
 "更省空间" = "Smaller files";
 "兼容好" = "Compatible";
@@ -3240,17 +3195,14 @@
 "导出尺寸已适配" = "Export dimensions adjusted";
 "当前 H.264 编码器的长边上限为 4096 像素，导出已从 %@ 等比调整为 %@。选择 HEVC 可使用所选分辨率。" = "The current H.264 encoder supports a longest edge of 4096 pixels. Export dimensions have been scaled proportionally from %@ to %@. Choose HEVC to use the selected resolution.";
 
-/* Antigravity CLI */
 "CLI 默认" = "CLI default";
 "没有找到 Antigravity CLI，请先安装 agy。" = "Antigravity CLI was not found. Install agy first.";
 
 "在其他工具中使用（如 Claude Code 或 Codex 等）" = "Use in other tools (such as Claude Code or Codex)";
 
-/* Inspector section headings */
 "操作" = "Actions";
 "来源" = "Source";
 
-/* Multi-recording source integrity */
 "主轨片段引用的录制已不在项目中。" = "A main-track segment references a recording that is no longer in the project.";
 "已丢弃 %ld 段主轨片段，它们引用的录制已不在项目中。" = "Dropped %ld main-track segment(s) whose recording is no longer in the project.";
 "项目引用的录制「%@」的%@素材不存在或路径无效。" = "Recording “%@” is missing its %@ media, or the path is invalid.";
@@ -3271,7 +3223,6 @@
 "裁切此片段" = "Crop Clip";
 "恢复片段裁切继承" = "Restore Recording Crop for Clip";
 
-/* Recording import: bin only */
 "导入到素材箱，之后拖到时间线上使用" = "Imported into the media bin; drag it onto the timeline when you need it";
 "显示旧录制附带的素材（%ld）" = "Show media from removed recordings (%ld)";
 "只导入录制和标记，来源项目的剪辑、字幕和其他素材保持独立。" = "Import recordings and markers only. Edits, subtitles and other media stay in the original project.";
@@ -3282,17 +3233,14 @@
 "同时导入来源项目中的其他 %ld 段录制" = "Also import the other recordings from these projects (%ld)";
 "与本项目不在同一磁盘，导入会复制约 %@ 素材。" = "Not on the same disk as this project, so the import copies about %@ of media.";
 
-/* Asset library: copy on favourite, undoable removal */
 "无法把「%@」复制进素材库：%@" = "Could not copy “%@” into the library: %@";
 "已从素材库移除 %ld 项" = "Removed %ld item(s) from the library";
 "已从素材库移除 %ld 项，文件已移到废纸篓" = "Removed %ld item(s) from the library; the files moved to the Trash";
 
-/* Previewing one asset in the monitor */
 "正在预览：%@" = "Previewing: %@";
 "返回成片" = "Back to the edit";
 "无法预览这个素材" = "This file cannot be previewed";
 
-/* Clip appearance: pushing one clip's look out to its recording or the whole video */
 "播放头停在这一段，调整只作用于它" = "The playhead is in this clip, so changes apply to it alone";
 "把这一段的外观应用到" = "Apply this clip’s appearance to";
 "这份录制 · %lld 段" = "This recording · %lld clips";
@@ -3305,7 +3253,6 @@
 "应用此段外观到全片" = "Apply Clip Appearance to Whole Video";
 "把片段裁切应用到整份录制" = "Apply Clip Crop to Recording";
 
-/* Clip page: appearance entries, crop scope, trimmed info and actions */
 "这一段的外观" = "This clip’s appearance";
 "裁切画面…" = "Crop the picture…";
 "这份录制在主轨上出现多次，裁切时可以选择只裁这一段，或整份录制。" = "This recording appears more than once on the main track, so a crop can cover this clip alone or the whole recording.";
@@ -3313,7 +3260,6 @@
 "时间与速度" = "Time and speed";
 "更多剪辑操作" = "More editing actions";
 
-/* Monitor preview transport and the clip page */
 "片段 · 第 %lld 段" = "Clip · %lld";
 "返回这一段（⌘[）" = "Back to this clip (⌘[)";
 "详情" = "Details";
@@ -3529,7 +3475,6 @@
 "等待系统空闲" = "Waiting for system resources";
 "预览优先" = "Playback takes priority";
 
-/* Timeline */
 "保留主轨片段，在相同时间创建静音副本" = "Keep the original in place and add a muted copy at the same time";
 "全览" = "Overview";
 "复制到画面叠加" = "Copy to Overlay";
@@ -3540,7 +3485,6 @@
 "运镜与效果" = "Motion & Effects";
 "重做（⇧⌘Z）" = "Redo (⇧⌘Z)";
 
-/* Shared workspace, real recording, first-use lessons and delivery */
 "本地 CLI 与版本" = "Local CLI & Version";
 "连接剪辑助手" = "Connect Assistant";
 "助手会直接编辑当前项目。你可以预览结果，再决定是否撤销。" = "The assistant edits the current project. Preview the changes and undo them if needed.";
@@ -3697,7 +3641,6 @@
 "移到主轨片段上添加标记" = "Move to a main track clip to add a marker.";
 "预览倍速，不影响成片" = "Playback speed for preview only";
 
-/* Scene gallery and recording imports */
 "正在导入录制…" = "Importing recordings…";
 "鼠标" = "Pointer";
 "原生" = "Native";
@@ -3990,7 +3933,6 @@
 "系统未允许本次屏幕采集。请检查屏幕录制设置，若已开启，请重新打开 DogSC。" = "macOS did not allow this capture. Check Screen Recording in System Settings. If it’s already enabled, reopen DogSC.";
 "无法打开新版。请保存项目，退出旧版后重新打开 DogSC。" = "Could not open the updated app. Save your work, quit the old version, then reopen DogSC.";
 
-/* Camera & opening */
 "自动运镜" = "Auto camera";
 "连续" = "Continuous";
 "经典" = "Classic";
@@ -4141,7 +4083,6 @@
 "添加选段到播放头" = "Add Selection at Playhead";
 "点击波形试听，拖动两端选段，拖到时间线添加。" = "Click to preview, drag the ends to select a range, or drag to the timeline to add it.";
 
-/* Key hints and saved scenes */
 "按键" = "Keys";
 "下次录制时记录按键" = "Record keystrokes next time";
 "下次记录" = "Next recording";
@@ -4203,7 +4144,6 @@
 "当前剪辑没有点击记录，可试听音色或存为场景预设。" = "No clicks were recorded in this edit. You can still preview sounds or save a preset.";
 "当前剪辑没有打字记录，可试听音色或存为场景预设。" = "No keystrokes were recorded in this edit. You can still preview sounds or save a preset.";
 
-/* Screen effects, available independently from camera motion */
 "画面效果" = "Screen Effects";
 "画面效果范围" = "Screen Effect Scope";
 "本段" = "This Clip";
@@ -4238,7 +4178,6 @@
 "还没有运镜。选「%@」或「选区」就能看到效果。" = "No camera moves yet. Choose %@ or Selection to see the effects.";
 "悬停试听，点按名称或波形选用。" = "Hover to preview. Click the name or waveform to select.";
 
-/* Timeline selection, markers and remappable editor shortcuts */
 "主轨声音" = "Main Track Audio";
 "人声出现时降低音量" = "Duck under speech";
 "按下反馈" = "Press feedback";
@@ -4402,7 +4341,6 @@
 "剪切会影响刚修改的片段，已保留你的编辑" = "The cuts would affect a recently changed clip. Your edits were kept.";
 "时间线正在编辑，已暂停本次操作" = "This action paused while the timeline is being edited.";
 
-/* Project library */
 "项目库" = "Project Library";
 "后退" = "Back";
 "前进" = "Forward";

@@ -16,8 +16,6 @@ public enum LensTexture: String, Codable, CaseIterable, Sendable {
     public var animates: Bool { self == .crt || self == .vhs || self == .film }
 }
 
-/// A nil override follows the scene. An explicit .none keeps this shot
-/// unstyled even when the scene has a texture.
 public struct LensTextureSettings: Codable, Equatable, Sendable {
     public var style: LensTexture
     public var strength: Double
@@ -33,8 +31,6 @@ public struct LensTextureSettings: Codable, Equatable, Sendable {
         (0...1).contains(strength) && (0...1).contains(scanlineStrength)
     }
 
-    /// A 3D pose and a zoom share one screen. Identical looks remain
-    /// continuous, different looks pass through the clean frame.
     static func resolve(zoom: Self, spatial: Self, zoomWeight: Double, spatialWeight: Double,
                         envelope: Double, zoomOnTop: Bool) -> Self {
         var result = zoom
@@ -68,20 +64,15 @@ public struct LensTextureSettings: Codable, Equatable, Sendable {
 }
 
 public struct RecordingLens: Codable, Equatable, Sendable {
-    /// Absent in older documents. Those looks were always gated by a shot.
     public var effectScope: ScreenEffectScope?
-    /// Nil on a scene or an older, fully authored shot. New local adjustments
-    /// own only the groups the user actually touched.
     public var overrides: LensComponents?
     public var mode: RecordingLensMode = .classic
-    /// Half width of the quiet area, in fractions of the visible frame.
     public var threshold = 0.22
     public var motionBlurEnabled = false
     public var motionBlurStrength = 0.4
     public var usesDiagonalFocus = false
     public var depth = 0.55
     public var focusDirection: LensFocusDirection = .automatic
-    /// Clockwise degrees in the output canvas when direction is manual.
     public var focusAngle = -18.0
     public var texture: LensTexture = .none
     public var textureStrength = 0.55
@@ -110,8 +101,6 @@ public struct RecordingLens: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         effectScope = try values.decodeIfPresent(ScreenEffectScope.self, forKey: .effectScope)
         overrides = try values.decodeIfPresent(LensComponents.self, forKey: .overrides)
-        // Old cinematic shots keep their tracking and optical effects. Only an
-        // explicit screen-motion clip can supply a spatial pose now.
         let cinematic = try values.decodeIfPresent(String.self, forKey: .mode) == "电影"
         mode = cinematic ? .continuous : try values.decodeIfPresent(RecordingLensMode.self, forKey: .mode) ?? mode
         threshold = try values.decodeIfPresent(Double.self, forKey: .threshold) ?? threshold
@@ -136,7 +125,6 @@ public struct RecordingLens: Codable, Equatable, Sendable {
         try values.encode(mode, forKey: .mode)
         try values.encode(threshold, forKey: .threshold)
         try values.encode(depth, forKey: .depth)
-        // Preserve fingerprints for shots with no optical effects.
         if motionBlurEnabled { try values.encode(true, forKey: .motionBlurEnabled) }
         if motionBlurStrength != defaults.motionBlurStrength { try values.encode(motionBlurStrength, forKey: .motionBlurStrength) }
         if usesDiagonalFocus { try values.encode(true, forKey: .diagonalFocus) }
@@ -168,8 +156,6 @@ extension MotionStyle {
 }
 
 public extension RecorderProject {
-    /// Tracking and motion blur belong to the shot. A scoped screen look
-    /// follows the picture at the playhead, unless the shot overrides it.
     func recordingLens(for clip: ZoomAnimationClip, currentScene: RecordingLens? = nil) -> RecordingLens {
         recordingLens(at: clip.startTime, override: clip.lensOverride, texture: clip.textureOverride,
                       currentScene: currentScene)
@@ -180,9 +166,6 @@ public extension RecorderProject {
                       currentScene: currentScene)
     }
 
-    /// A legacy shot initially inherits the look at its first frame. Moving
-    /// that frame to another scene must not restyle an existing shot. Only
-    /// materialize an override if crossing the cut would change the result.
     func carriedLens(from start: Double, to newStart: Double, override: RecordingLens?,
                      texture: LensTextureSettings?) -> RecordingLens? {
         guard start != newStart else { return override }
@@ -200,8 +183,6 @@ public extension RecorderProject {
     private func recordingLens(at start: TimeInterval, override: RecordingLens?,
                                texture: LensTextureSettings?, currentScene: RecordingLens? = nil) -> RecordingLens {
         var scene = timeline.recordingSegment(atOutputTime: start)?.sceneStyle?.motion.lens ?? motion.lens
-        // Legacy projects resolve all optical parameters at the shot start.
-        // Keep that behaviour until a scene explicitly opts into coverage.
         if var current = currentScene, current != scene,
            current.effectScope != nil || scene.effectScope != nil {
             current.overrides = .appearance
@@ -209,7 +190,6 @@ public extension RecorderProject {
             scene.effectScope = current.effectScope
         }
         var lens = override?.resolved(over: scene) ?? scene
-        // Existing texture edits (including “apply to all”) remain independent.
         if let texture { lens.textureSettings = texture }
         return lens
     }
@@ -227,8 +207,6 @@ extension ZoomAnimationClip {
         origin == .automatic && target == .recording && paceMode == .hold && movementGroupID == nil
     }
 
-    /// The default continuous move has the same timing with or without a
-    /// pointer track. Resolve it before comparing clips as well as at playback.
     var withContinuousEasing: Self {
         guard easing == .spring, usesRecordingLens else { return self }
         var resolved = self
@@ -251,8 +229,6 @@ struct LensPose {
     var velocity = SIMD2<Double>.zero
 }
 
-/// Scoped to a single immutable pointer map. Seeking and out-of-order export
-/// see the same framing, independently of display cadence and playback history.
 final class RecordingLensCache: @unchecked Sendable {
     private let lock = NSLock()
     private var pinned: Set<Double>?
@@ -260,9 +236,6 @@ final class RecordingLensCache: @unchecked Sendable {
                        sequence: SourceSequence?, lens: RecordingLens?, result: ZoomAnimationTrack)?
     fileprivate let paths = BoundedMemoizationCache<FramingKey, [LensPose]>(capacity: 4)
 
-    /// Before bounds were checked at capture, a pointer on another display
-    /// could pin to exactly 0 or 1 for minutes. A single edge click is valid.
-    /// Only suppress sustained runs with travel along the same clipped edge.
     private static func legacyEdgeClicks(_ pointer: ProjectPointerTrack) -> Set<Double> {
         var skipped = Set<Double>()
         for segment in pointer.segments {
@@ -306,7 +279,6 @@ final class RecordingLensCache: @unchecked Sendable {
             let excluded = pinned ?? []
             var clips: [ZoomAnimationClip] = []
             func canJoin(_ a: ZoomAnimationClip, _ b: ZoomAnimationClip) -> Bool {
-                // Never fill a short gap that belongs to an authored 3D shot.
                 if let shot = spatial?.lastStartedClip(at: b.startTime.nextDown),
                    shot.timing.startTime >= a.endTime - ZoomInterpolator.adjacencyTolerance,
                    shot.timing.endTime > a.endTime { return false }
@@ -326,9 +298,6 @@ final class RecordingLensCache: @unchecked Sendable {
                     let clicks = events.filter { $0.kind != .move }
                     let valid = clicks.filter { crop.includes($0.location) && !excluded.contains($0.time) }
                     if !clicks.isEmpty && valid.isEmpty { continue }
-                    // A brief click on one edge followed by an immediate jump
-                    // is navigation. Keep both points visible until the pointer
-                    // crosses, then arrive on the destination operation.
                     if valid.count > 1, next.enterProgressOffset == 0, next.enterDuration > 0,
                        valid[0].time - next.startTime < 0.75,
                        valid[1].time - valid[0].time < 1.05,
@@ -346,7 +315,6 @@ final class RecordingLensCache: @unchecked Sendable {
                    let index = pointer.segmentIndex(at: prior.endTime.nextDown),
                    pointer.segmentIndex(at: next.startTime) == index {
                     let gap = next.startTime - prior.endTime
-                    // The previous clip may have panned far from its initial click.
                     let end = ProjectPointerTrack.interpolatedRawPosition(
                         at: prior.endTime.nextDown, in: pointer.segments[index].track.events) ?? prior.focus
                     let near = hypot(next.focus.x - end.x, next.focus.y - end.y) < 0.28
@@ -394,15 +362,10 @@ extension ProjectPointerTrack {
             x: clip.focus.x, y: clip.focus.y, scale: m, threshold: limit, crop: crop, projected: projected)
         let rate = 60.0
         let path = lensCache.paths.value(for: key) {
-            // Flat zooms crop a viewport and must not overscroll. The 3D
-            // target is a pivot on the entire card. Clamping it to the flat
-            // viewport strands controls near the edge outside the canvas.
             let half = projected ? 0 : 0.5 / m
             func local(_ p: NormalizedPoint) -> NormalizedPoint {
                 NormalizedPoint(x: (p.x - crop.x) / crop.width, y: (p.y - crop.y) / crop.height)
             }
-            // Only use events from the retained span. In particular no future
-            // mouse motion may leak through the filter into a pullback.
             let start = clip.startTime, end = clip.endTime.nextDown
             let count = Int(ceil((end - start) * rate)) + 1
             var focus = local(clip.focus).constrained(to: half)
@@ -419,9 +382,6 @@ extension ProjectPointerTrack {
             goal.reserveCapacity(count)
             var positions = [SIMD2<Double>]()
             var p = focus
-            // Preserve the same quiet region in the interior. Near an
-            // edge, soften the margin before filtering the path. Low-power
-            // tilted cards have less room to keep an edge control in view.
             let edgeLimit = min(limit, 0.035 + min(0.12, max(0, m - 1.25) * 0.08))
             func radius(_ coordinate: Double) -> Double {
                 guard projected else { return limit / m }
@@ -437,8 +397,6 @@ extension ProjectPointerTrack {
                     p = local(raw)
                 }
                 if t >= follow {
-                    // Move just the excess. Recentring on every boundary crossing
-                    // makes the lens hunt between neighbouring controls.
                     let rx = radius(p.x), ry = radius(p.y)
                     focus.x = min(max(focus.x, p.x - rx), p.x + rx)
                     focus.y = min(max(focus.y, p.y - ry), p.y + ry)
@@ -447,11 +405,8 @@ extension ProjectPointerTrack {
                 goal.append(SIMD2(focus.x, focus.y))
                 positions.append(SIMD2(p.x, p.y))
             }
-            // Smooth the point of attention independently from framing. A
-            // clicked edge button stays sharp even when it cannot be centred.
             func smooth<V: SIMD>(_ values: inout [V]) where V.Scalar == Double {
                 let r = 9
-                // Extend the endpoints, never wrap across a cut.
                 for _ in 0..<3 {
                     var sum = values[0] * Double(r)
                     for i in 0...r { sum += values[min(i, count - 1)] }
@@ -479,8 +434,6 @@ extension ProjectPointerTrack {
         let sample = min(Double(path.count - 1), max(0, (time - clip.startTime + lead) * rate))
         let i = Int(sample), k = sample - Double(i)
         let a = path[i], b = path[min(i + 1, path.count - 1)]
-        // Follow only pans. The zoom envelope exclusively owns magnification,
-        // so a rapid crossing cannot pump the scale just before a return.
         let u = a.opticalFocus ?? a.focus, v = b.opticalFocus ?? b.focus
         return LensPose(focus: NormalizedPoint(
             x: a.focus.x + (b.focus.x - a.focus.x) * k,

@@ -2,8 +2,6 @@ import AVFoundation
 import Observation
 import RecorderCore
 
-/// The candidate in an open chooser is never written to the project. In
-/// particular, previewing a different sound must not enable its channel.
 enum InteractionSoundChoice: Hashable, Sendable {
     case motion(InteractionSoundMix.Motion)
     case click(InteractionSoundMix.Click)
@@ -28,8 +26,6 @@ enum InteractionSoundChoice: Hashable, Sendable {
     }
 }
 
-/// Deliberate short examples, kept off the project's clock. The same one-shot
-/// renderer, accent strengths and faders also feed playback and export.
 extension InteractionSoundChannel {
     var choices: [InteractionSoundChoice] {
         switch self {
@@ -77,8 +73,6 @@ struct InteractionAuditionSample: Sendable {
     init(_ choice: InteractionSoundChoice) throws {
         self.choice = choice
         let pcm = try choice.channel.auditionPCM(choice.applying(to: .init()))
-        // A whoosh can have several hundred ms of quiet lead before its
-        // accent. Trim only the audition, keeping 35 ms before the attack.
         let rate = Int(MotionSoundScore.rate)
         let window = rate / 100 * 2
         var energy: [Double] = []
@@ -109,7 +103,6 @@ struct InteractionAuditionSample: Sendable {
     }
 }
 
-/// Nine short clips at most. Generation never runs during SwiftUI layout.
 actor InteractionAuditionLibrary {
     static let shared = InteractionAuditionLibrary()
     private var cache: [InteractionSoundChoice: InteractionAuditionSample] = [:]
@@ -146,8 +139,6 @@ final class InteractionSoundAudition: NSObject, AVAudioPlayerDelegate {
         super.init()
     }
 
-    /// The delayed start belongs to the same player as the active sound so
-    /// starting transport, recording or dismissing the menu cancels both.
     func request(_ next: InteractionSoundChoice, mix: InteractionSoundMix, monitor: EditorPlaybackController,
                  owner id: UUID, hover: Bool, onError: @escaping (String) -> Void) {
         guard !monitor.voiceover.isActive, next.channel.volume(in: mix) > 0 else { return }
@@ -188,7 +179,6 @@ final class InteractionSoundAudition: NSObject, AVAudioPlayerDelegate {
 
     func dismiss(owner id: UUID, leaving row: InteractionSoundChoice? = nil) {
         guard owner == id else { return }
-        // SwiftUI can deliver a neighbour's enter before this row's exit.
         if let row, !isHover || requested != row { return }
         stop(fading: true)
     }

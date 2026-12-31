@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// 时间线片段只使用一套视觉强调层级。它不参与命中、时间换算或手势分发，
-/// 只负责让默认、悬停、选中和正在编辑四种状态清楚且互不叠加。
 enum EditorTimelineClipEmphasis: Equatable {
     case idle
     case hovered
@@ -26,8 +24,6 @@ enum EditorTimelineClipEmphasis: Equatable {
 
 }
 
-/// A momentary seam marks the committed edit, independently of the hit
-/// targets. Reducing motion keeps the seam still for the same short beat.
 struct TimelineSeamCue: Identifiable {
     enum Kind { case split, ripple }
     let id = UUID()
@@ -62,8 +58,6 @@ struct TimelineSeamFlash: View {
 }
 
 extension View {
-    /// Only neighbours displaced by a reorder ease into position. The grabbed
-    /// clip, target seam, trim edges and time-to-pixel mapping stay synchronous.
     func timelineSlotOffset(x: CGFloat, y: CGFloat = 0, reordering: Bool) -> some View {
         animation(reordering && !RecorderMotion.reduces
                   ? TimelineReflow.animation : nil) { layer in

@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// Drive both properties from the same sample, including when a click reverses
-/// an unfinished transition. Ease through the panel colour so two text-heavy
-/// pages are never both at half strength.
 struct AppPageMotion: ViewModifier, Animatable {
     static let animation = Animation.timingCurve(0.25, 0.18, 0.2, 1, duration: 0.175)
     var visibility: Double
@@ -16,11 +13,7 @@ struct AppPageMotion: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
-        // Replaced pages often have headings at exactly the same coordinates.
-        // Limit their overlap to the centre 12% of travel without a blank frame.
         let opacity = fadesThroughBackground ? max(0, (visibility - 0.44) / 0.56) : visibility * visibility
-        // These are already interpolated. A second implicit opacity animation
-        // would keep chasing the previous frame after the slide has finished.
         content.animation(nil) { layer in
             layer.offset(x: vertical ? 0 : shift, y: vertical ? shift : 0)
                 .opacity(opacity)
@@ -28,7 +21,6 @@ struct AppPageMotion: ViewModifier, Animatable {
     }
 }
 
-// One persistent highlight follows the selected button's actual localized bounds.
 private struct AppSelectionBounds: PreferenceKey {
     static var defaultValue: Anchor<CGRect>? { nil }
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
@@ -36,7 +28,6 @@ private struct AppSelectionBounds: PreferenceKey {
     }
 }
 
-/// In-place changes keep the same native fields, list IDs and scroll targets.
 private struct AppContentReveal<Trigger: Equatable & Sendable>: ViewModifier {
     let trigger: Trigger
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -67,8 +58,6 @@ extension View {
         modifier(AppSelectionIndicator(selection: selection, animation: animation, indicator: indicator()))
     }
 
-    /// Animate just the shared thumb, including changes from shortcuts or
-    /// bindings. No animation transaction is needed around the document edit.
     func appSegmentedThumb(_ selection: some Equatable, cornerRadius: CGFloat = 7) -> some View {
         appSelectionIndicator(selection, animation: SpringMotion.snappy) {
             EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -99,8 +88,6 @@ private struct AppSelectionIndicator<Value: Equatable, Indicator: View>: ViewMod
     }
 }
 
-/// A single mounted destination for pages that own tasks or native controls.
-/// Only the arriving page moves. The retiring page loses focus and fades in place.
 struct AppPageSwap<ID: Hashable, Page: View>: View {
     let id: ID
     let from: Edge
@@ -133,8 +120,6 @@ private struct AppPageTransition: Transition {
     }
 }
 
-/// Match the Mono shelf's small, staggered replacement. Apply only to
-/// changing labels/pages, never to individual tokens in a live reply.
 extension AnyTransition {
     static var monoReplacement: AnyTransition {
         if SpringMotion.reducesMotion { return .identity }

@@ -1,8 +1,5 @@
 import Foundation
 
-/// Detect a stalled media pipeline independently of its potentially blocked
-/// reader queues. Reads as well as writes count: decoding a long accelerated
-/// source interval must not be mistaken for a stuck output frame.
 final class ExportActivityWatchdog: @unchecked Sendable {
     private let lock = NSLock()
     private let timer: DispatchSourceTimer

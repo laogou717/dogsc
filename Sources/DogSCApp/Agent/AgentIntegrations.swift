@@ -1,13 +1,6 @@
 import AppKit
 import Foundation
 
-/// Lets external AIs (Claude Code, Codex, Antigravity CLI, OpenCode) edit the
-/// open DogSC project: one click registers the "dogsc" MCP server in that
-/// tool's user config and installs the dogsc-editor skill files.
-///
-/// Everything points at stable paths under Application Support, refreshed on
-/// every launch, so moving or updating DogSC never breaks a connection and
-/// installed skills never go stale.
 @MainActor
 final class AgentIntegrations: ObservableObject {
     static let shared = AgentIntegrations()
@@ -34,8 +27,6 @@ final class AgentIntegrations: ObservableObject {
             }
         }
 
-        /// Where this tool reads user skills; nil when it has none (the MCP
-        /// server's own instructions still carry the guide).
         var skillFolder: URL? {
             let home = FileManager.default.homeDirectoryForCurrentUser
             switch self {
@@ -55,18 +46,13 @@ final class AgentIntegrations: ObservableObject {
 
     @Published private(set) var states: [Target: State] = [:]
 
-    // MARK: Stable files
-
     nonisolated static var supportFolder: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("DogSC", isDirectory: true)
     }
 
-    /// A launcher that always runs the dogsc-mcp of the DogSC opened last.
     nonisolated static var mcpLauncher: URL { supportFolder.appendingPathComponent("bin/dogsc-mcp") }
 
-    /// Stable skill directory under Application Support, referenced by copyable
-    /// instructions so external AIs never point inside a transient `.app` path.
     nonisolated static var stableSkillFolder: URL {
         supportFolder.appendingPathComponent("skills/dogsc-editor", isDirectory: true)
     }
@@ -91,7 +77,6 @@ final class AgentIntegrations: ObservableObject {
         Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/dogsc-mcp").path
     }
 
-    /// Bundled skill files mapped to their destination filename inside a skill folder.
     nonisolated static var bundledSkillFiles: [(source: URL, destinationName: String)] {
         let names: [(resource: String, dest: String)] = [
             ("DogSC-Skill", "SKILL.md"),
@@ -107,10 +92,6 @@ final class AgentIntegrations: ObservableObject {
         }
     }
 
-    /// Call once at launch: refresh the launcher (only when this bundle ships
-    /// `dogsc-mcp`), refresh the stable skill folder, and update every already-
-    /// installed external CLI skill folder. All filesystem and config I/O runs
-    /// off the main actor so cold launch never stalls waiting on disk/TOML/JSON.
     func refreshStableFiles() {
         let bundledMCP = Self.bundledMCP
         let files = Self.bundledSkillFiles
@@ -161,8 +142,6 @@ final class AgentIntegrations: ObservableObject {
         }
     }
 
-    // MARK: State
-
     func refresh() {
         for target in Target.allCases where states[target] != .working {
             states[target] = Self.evaluateState(target)
@@ -189,7 +168,6 @@ final class AgentIntegrations: ObservableObject {
         }
     }
 
-    /// The command the tool will start for "dogsc", read from its config.
     nonisolated private static func registeredCommand(_ target: Target) -> String? {
         let home = FileManager.default.homeDirectoryForCurrentUser
         if let loc = Self.jsonConfigLocation(for: target) {
@@ -214,8 +192,6 @@ final class AgentIntegrations: ObservableObject {
         }
         return ""
     }
-
-    // MARK: Connect / disconnect
 
     func connect(_ target: Target) {
         guard states[target] != .working else { return }
@@ -249,7 +225,6 @@ final class AgentIntegrations: ObservableObject {
         syncSkillFiles(files, to: folder)
     }
 
-    /// Returns an error message, or nil on success.
     nonisolated private static func register(_ target: Target, command: String) -> String? {
         switch target {
         case .claude:
@@ -258,7 +233,6 @@ final class AgentIntegrations: ObservableObject {
         case .codex:
             _ = runCLI("codex", ["mcp", "remove", "dogsc"])
             if let error = runCLI("codex", ["mcp", "add", "dogsc", "--", command]) { return error }
-            // Rendering a motion or transcribing can outlast Codex's 60 s default.
             let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/config.toml")
             if var text = try? String(contentsOf: config, encoding: .utf8),
                let header = text.range(of: "[mcp_servers.dogsc]\n") {
@@ -299,8 +273,6 @@ final class AgentIntegrations: ObservableObject {
         }
     }
 
-    // MARK: Helpers
-
     nonisolated private static func editJSON(_ relativePath: String, _ change: (inout [String: Any]) -> Void) -> String? {
         let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(relativePath)
         var root: [String: Any] = [:]
@@ -321,7 +293,6 @@ final class AgentIntegrations: ObservableObject {
         }
     }
 
-    /// Runs a tool's own `mcp` command; returns its message on failure.
     nonisolated private static func runCLI(_ name: String, _ arguments: [String]) -> String? {
         guard let path = AgentCLI.path(for: name) else {
             return String(format: appLocalized("没有找到 %@。"), name)

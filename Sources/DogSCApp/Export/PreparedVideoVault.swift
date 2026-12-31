@@ -7,8 +7,6 @@ extension Notification.Name {
     static let preparedVideoCacheSizeChanged = Self("DogSC.preparedVideoCacheSizeChanged")
 }
 
-/// A path alone cannot identify a project. Recreating a package at the same
-/// path must not let a late writer publish pictures from the deleted package.
 struct PreparedVideoOwner: Codable, Hashable, Sendable {
     let path: String
     private let volume: UInt64
@@ -32,15 +30,10 @@ struct PreparedVideoOwner: Codable, Hashable, Sendable {
         volume == other.volume && inode == other.inode
     }
 
-    // Index keys only. A project path is always absolute, so these two
-    // namespaces cannot collide. The old primary key remains readable.
     fileprivate var undoSlot: String { "undo:" + path }
     fileprivate var movieSlots: [String] { [path, undoSlot] }
 }
 
-/// All file access is performed on the preparation actor or a utility task.
-/// Only finished, immutable video is published here. Temporary hard links in
-/// the export workspace let deletion/eviction proceed even during delivery.
 struct PreparedVideoVault: Sendable {
     static let limitKey = "DogSC.exportCacheGB"
     static let defaultGB = 0
@@ -72,8 +65,6 @@ struct PreparedVideoVault: Sendable {
         self.capacity = capacity
     }
 
-    // A ceiling on actual retained files, not a reservation. Switching to a
-    // smaller delivery profile never shrinks another project's allowance.
     static let automaticCeiling = 32 * PreparedVideoBudget.gb
     static func limitBytes(_ value: Int) -> UInt64 {
         let gb = normalizedLimit(value)
@@ -105,30 +96,21 @@ struct PreparedVideoVault: Sendable {
         var owner: PreparedVideoOwner
         let layout: PreparedVideoLayout
         let version: EditorMediaFileVersion
-        // Only explicitly requested ranges go to the monitor. Old entries
-        // decode without this field and still work for normal exports.
         var monitor: [Range<Int>]?
         var used: Date
         var size: UInt64 { version.fileSize ?? 0 }
     }
-    // A current movie and, when there is space, its last visual revision.
-    // The undo slot never reserves capacity against an active project.
-    // A validated sample table lets this file double as editable fragments.
     private struct Movie: Codable, Equatable {
         var owner: PreparedVideoOwner
         let id: String
         let version: EditorMediaFileVersion
         let sections: [String: PreparedVideoLayout]?
-        // Fine-grained movie sections have different keys from their source
-        // pieces. Remember which standalone copies are safe to drop together.
         var coveredPieceIDs: [String]?
         var used: Date
         var size: UInt64 { version.fileSize ?? 0 }
     }
     private struct Index: Codable, Equatable {
         var generation = UUID()
-        // Clearing other projects must revoke their late writers without
-        // invalidating an open export or monitor render for the kept owner.
         struct KeptWriter: Codable, Equatable {
             let owner: PreparedVideoOwner
             let generation: UUID
@@ -144,8 +126,6 @@ struct PreparedVideoVault: Sendable {
         }
         var entries: [String: Record] = [:]
         var movies: [String: Movie] = [:]
-        // Preserve the namespace used to hash existing pictures and mixes
-        // across renames. This path is never opened or used for validation.
         var origins: [String: PreparedVideoOwner] = [:]
         var pictureSize: UInt64 { entries.values.reduce(0) { $0 &+ $1.size } }
         var size: UInt64 { movies.values.reduce(pictureSize) { $0 &+ $1.size } }
@@ -156,10 +136,7 @@ struct PreparedVideoVault: Sendable {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             generation = try c.decode(UUID.self, forKey: .generation)
             keptWriter = try c.decodeIfPresent(KeptWriter.self, forKey: .keptWriter)
-            // Older indices also contain the last project's "expansion".
-            // Ignore it without invalidating the generation or its files.
             entries = try c.decode([String: Record].self, forKey: .entries)
-            // Versions before final-movie preparation stored only fragments.
             movies = try c.decodeIfPresent([String: Movie].self, forKey: .movies) ?? [:]
             origins = try c.decodeIfPresent([String: PreparedVideoOwner].self, forKey: .origins) ?? [:]
         }
@@ -175,9 +152,6 @@ struct PreparedVideoVault: Sendable {
         id.utf8.count == 64 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
-    /// Lock only the small index and directory operations, never a render,
-    /// playback or project serialization. Only digest-named files under our
-    /// private directory can be unlinked, even if the index is damaged.
     private func transaction<T>(_ body: (inout Index) throws -> T) throws -> T {
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true,
@@ -191,7 +165,6 @@ struct PreparedVideoVault: Sendable {
         let decoded = try? PropertyListDecoder().decode(Index.self, from: Data(contentsOf: url))
         var index = decoded ?? Index()
         if decoded == nil {
-            // A removed or unreadable index cannot be used to recover a hit.
             try sweep(keeping: [])
         }
         for (id, record) in index.entries {
@@ -234,7 +207,6 @@ struct PreparedVideoVault: Sendable {
     }
 
     private func unlinkFile(_ id: String) throws {
-        // A locked or read-only file must not disappear from accounting.
         if validID(id), unlink(file(id).path) != 0, errno != ENOENT {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
@@ -251,16 +223,11 @@ struct PreparedVideoVault: Sendable {
         index.movies.removeValue(forKey: path)
     }
 
-    /// Do not evict a piece of the current export to make room for another
-    /// piece of the very same export. Large projects can be partially ready.
     private func trim(_ index: inout Index, reserving bytes: UInt64 = 0, protecting ids: Set<String> = [],
                       ceiling: UInt64 = .max, preferring owner: PreparedVideoOwner? = nil) throws -> Bool {
         let quota = byteLimit
         let limit = min(quota, ceiling)
         guard bytes <= limit else { return false }
-        // A smaller manual cap can make the whole MP4
-        // ineligible. Keep the reusable fragments instead of evicting
-        // them first and then discovering the MP4 still cannot fit.
         if ids.isEmpty {
             for (slot, movie) in index.movies where movie.size > quota {
                 try discardMovie(slot, from: &index)
@@ -272,8 +239,6 @@ struct PreparedVideoVault: Sendable {
         var count = index.entries.count + index.movies.count
         if size <= target, count <= countLimit { return true }
 
-        // Reclaim optional undo versions first, unless one of their
-        // sections is the only copy being read for this export.
         let previous = index.movies.filter { $0.key == $0.value.owner.undoSlot }
         for (slot, movie) in previous.sorted(by: { $0.value.used < $1.value.used }) {
             if movie.sections?.keys.contains(where: { ids.contains($0) && index.entries[$0] == nil }) == true { continue }
@@ -283,9 +248,6 @@ struct PreparedVideoVault: Sendable {
             if size <= target, count <= countLimit { return true }
         }
 
-        // Compact duplicated runs before touching another project's cache.
-        // A standalone piece may still be the only requested layout during
-        // an active render. Leave its protection to the normal LRU below.
         for movie in index.movies.values.sorted(by: { $0.used < $1.used }) where movie.size <= target {
             for id in movie.coveredPieceIDs ?? [] where !ids.contains(id) {
                 guard let entry = index.entries[id], entry.owner == movie.owner else { continue }
@@ -296,9 +258,6 @@ struct PreparedVideoVault: Sendable {
             if size <= target, count <= countLimit { return true }
         }
 
-        // A compacted movie can be the ONLY remaining copy of many
-        // requested pictures. Evict redundant copies first, then use LRU
-        // across both kinds of files without dropping a protected interval.
         struct Victim {
             let key: String
             let owner: PreparedVideoOwner
@@ -308,8 +267,6 @@ struct PreparedVideoVault: Sendable {
             let redundant: Bool
         }
         var victims: [Victim] = []
-        // Use actual reads/writes, including protected pieces, to rank the
-        // whole project. A read-only settings preview never touches 'used'.
         var lastUse: [PreparedVideoOwner: Date] = [:]
         var backedByProtectedMovie = Set<String>()
         for (path, movie) in index.movies {
@@ -351,8 +308,6 @@ struct PreparedVideoVault: Sendable {
         return true
     }
 
-    /// Reading the atomically replaced index is sufficient for a provisional
-    /// count. A settings preview must not reserve, promote or evict any files.
     func previewInventory(for owner: PreparedVideoOwner) throws -> Inventory {
         let url = root.appendingPathComponent("index.plist")
         guard FileManager.default.fileExists(atPath: url.path) else {
@@ -394,9 +349,6 @@ struct PreparedVideoVault: Sendable {
         }
     }
 
-    /// Reclaim expendable files only when a pending write needs it. A
-    /// lease or clone may still own the blocks, so never credit the amount
-    /// unlinked against the next write without measuring again.
     func makeSpace(for required: UInt64, protecting ids: Set<String>, generation: UUID,
                    owner: PreparedVideoOwner? = nil) throws -> Bool {
         guard let free = freeBytes() else { return false }
@@ -406,8 +358,6 @@ struct PreparedVideoVault: Sendable {
             if available >= required { return true }
             let deficit = required - available
             let size = index.size
-            // Don't evict every other project for a job that couldn't
-            // start even on an empty cache.
             guard deficit <= size else { return false }
             _ = try trim(&index, protecting: ids, ceiling: size - deficit, preferring: owner)
             return (freeBytes() ?? 0) >= required
@@ -561,16 +511,12 @@ struct PreparedVideoVault: Sendable {
             try FileManager.default.linkItem(at: movie.url, to: destination)
             var committed = false
             defer { if !committed { try? unlinkFile(key.id) } }
-            // Move metadata, never copy another movie or raise the quota.
-            // A remix of identical pictures does not displace the undo cut.
             if let current = index.movies[key.owner.path], current.sections != nil, current.sections != table.sections {
                 try discardMovie(key.owner.undoSlot, from: &index)
                 index.movies[key.owner.undoSlot] = index.movies.removeValue(forKey: key.owner.path)
             } else {
                 try discardMovie(key.owner.path, from: &index)
             }
-            // The estimate only controls duplicate pictures for this project.
-            // Never discard an unrelated movie just because this estimate fell.
             let projectBytes = index.entries.values.reduce(bytes) { total, entry in
                 entry.owner == key.owner ? total + entry.size : total
             }
@@ -611,9 +557,6 @@ struct PreparedVideoVault: Sendable {
         }
     }
 
-    /// A same-directory rename is a single filesystem operation. Keep it
-    /// under the index lock so maintenance cannot see the old movie as
-    /// orphaned between the rename and publication of its new owner.
     func renamePackage(_ source: PreparedVideoOwner, to destination: URL, move: () throws -> Void) throws {
         guard FileManager.default.fileExists(atPath: root.path) else { return try move() }
         var attempted = false
@@ -639,8 +582,6 @@ struct PreparedVideoVault: Sendable {
                 }
             }
         } catch {
-            // A cache failure must never block a rename, duplicate it, or
-            // report a failed save after the package has actually moved.
             if !attempted { return try move() }
             if !moved { throw error }
         }
@@ -666,8 +607,6 @@ struct PreparedVideoVault: Sendable {
         var other: UInt64 { total - current }
     }
 
-    // Settings refreshes as new sections arrive. Do not run eviction or
-    // touch timestamps for a read-only breakdown.
     func usage(for owner: PreparedVideoOwner?) throws -> Usage {
         let url = root.appendingPathComponent("index.plist")
         guard FileManager.default.fileExists(atPath: url.path) else {

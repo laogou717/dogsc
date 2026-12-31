@@ -1,8 +1,5 @@
 import Foundation
 
-/// Recording may only begin after every enabled live input has produced real
-/// media. Merely selecting a camera is not readiness: permissions, USB device
-/// negotiation, and the first delivered sample can all still be pending.
 enum RecorderCameraReadiness: Equatable, Sendable {
     case disabled
     case preparing

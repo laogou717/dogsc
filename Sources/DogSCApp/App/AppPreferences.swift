@@ -3,15 +3,10 @@ import Foundation
 import RecorderCore
 import SwiftUI
 
-/// Localizes labels that are assembled as `String` values rather than passed
-/// to SwiftUI as localization keys. Keeping this at the app boundary also
-/// avoids coupling RecorderCore's persisted raw values to the UI language.
 func appLocalized(_ key: String) -> String {
     AppLocalization.shared.localizedString(key)
 }
 
-/// Core errors retain their stable domain values. Translate their presentation
-/// here, preserving associated versions, diagnostics and user-authored names.
 func appErrorDescription(_ error: any Error) -> String {
     if let schema = error as? ProjectSchemaError {
         switch schema {
@@ -114,8 +109,6 @@ enum AppLanguagePreference: String, CaseIterable, Identifiable {
     }
 }
 
-/// The native application-domain override remains the single saved preference.
-/// App-owned UI observes a live bundle/locale without rebuilding its sessions.
 @MainActor
 final class AppLanguageSettings: ObservableObject {
     static let shared = AppLanguageSettings()
@@ -142,8 +135,6 @@ final class AppLanguageSettings: ObservableObject {
 
     func refreshFromPreferences() {
         let preference = AppLanguagePreference(preferredLanguages: AppPreferences.applicationLanguageOverride)
-        // Language is a content update, never a page transition or a session
-        // replacement. Publish native labels in the same nonanimated change.
         withTransaction(Transaction(animation: nil)) {
             let changed = AppLocalization.shared.apply(preference)
             if selection != preference { selection = preference }
@@ -167,7 +158,6 @@ enum AppAppearancePreference: String, CaseIterable, Identifiable {
         case .dark: appLocalized("深色")
         }
     }
-
 
     var appKitAppearance: NSAppearance? {
         switch self {
@@ -194,14 +184,9 @@ enum RecordingCameraPreviewShape: String, CaseIterable, Identifiable {
     }
 }
 
-/// App-level creation preferences for newly pasted/imported stickers. These
-/// are deliberately limited to authoring intent that is useful across assets;
-/// geometry, timing and layer order remain unique to every new sticker.
 private struct RememberedStickerCreationDefaults: Codable, Equatable {
     var version = 1
     var animation: StickerAnimationPreset
-    /// Optional only for decoding creation defaults written before the shared
-    /// motion model existed. New snapshots always store an explicit value.
     var animationCurve: ElementMotionCurve?
     var exitAnimation: StickerAnimationPreset?
     var enterDuration: TimeInterval
@@ -279,9 +264,6 @@ private struct RememberedStickerCreationDefaults: Codable, Equatable {
     }
 }
 
-/// Timeline rows are editor presentation, not authored video state. Keeping
-/// this bit set outside `RecorderProject` lets a user hide a busy row without
-/// deleting its clips or changing preview/export output.
 struct EditorTimelineTrackVisibility: OptionSet, Equatable, Sendable {
     let rawValue: Int
 
@@ -293,9 +275,6 @@ struct EditorTimelineTrackVisibility: OptionSet, Equatable, Sendable {
     static let overlays = Self(rawValue: mosaic.rawValue | sticker.rawValue)
 
     static func initial(for _: RecorderProject) -> Self {
-        // Keep the first timeline view focused on cutting plus the default
-        // zoom lane. Existing animations still play; their rows appear only
-        // after the editor explicitly asks for them from the track menu.
         [.zoom]
     }
 }
@@ -331,10 +310,6 @@ enum AppPreferences {
         "cn.laogou.dogsc.editor-window-frame"
     static let editorWindowFullScreenKey =
         "cn.laogou.dogsc.editor-window-full-screen"
-    /// Remembers whether the editor was filled to its screen's visible work
-    /// area (non-fullscreen maximized). Defaults to true so fresh opens and
-    /// cross-display moves fill the active monitor instead of shrinking to a
-    /// smaller display's saved pixel dimensions.
     static let editorWindowFilledKey =
         "cn.laogou.dogsc.editor-window-filled"
 
@@ -356,9 +331,7 @@ enum AppPreferences {
     private static let zoomCreationScaleKey =
         "editor.zoom.last-used-creation-scale.v1"
     private static let cursorThemeKey = "recording.last-picked-cursor-theme.v1"
-    /// Same key the timeline's magnet toggle stores (default off).
     static let editorTimelineSnappingEnabledKey = "editorTimelineSnappingEnabled"
-    /// Defaults for newly created recordings. Existing media keeps its authored timing.
     static let exportDefaultResolutionKey = "export.defaultResolution"
     static let exportDefaultFrameRateKey = "export.defaultFrameRate"
     static let exportDefaultCodecKey = "export.defaultCodec"
@@ -372,8 +345,6 @@ enum AppPreferences {
 
     static var applicationLanguageOverride: [String]? {
         guard let identifier = Bundle.main.bundleIdentifier else { return nil }
-        // Reading only this domain distinguishes Follow System from the
-        // global preferred-language list inherited by UserDefaults.standard.
         return UserDefaults.standard.persistentDomain(forName: identifier)?[
             applicationLanguagesKey
         ] as? [String]
@@ -404,8 +375,6 @@ enum AppPreferences {
     @MainActor
     static func applyAppearancePreferenceToOpenWindows() {
         let appearance = appearancePreference.appKitAppearance
-        // A single preference governs existing and future windows. Inherit
-        // NSApp for System so macOS changes continue to propagate naturally.
         let windows = NSApplication.shared.windows
         for window in windows where window.identifier?.rawValue == "cn.laogou.dogsc.editor-window" {
             WindowAppearanceTransition.apply(appearance, to: window)
@@ -430,7 +399,6 @@ enum AppPreferences {
         return defaults.bool(forKey: audioLoudnessNormalizationEnabledKey)
     }
 
-
     static func timelineTrackVisibility(
         for project: RecorderProject
     ) -> EditorTimelineTrackVisibility {
@@ -442,10 +410,6 @@ enum AppPreferences {
             )
         }
 
-        // The original key used in-memory millisecond precision, but
-        // JSONEncoder's ISO-8601 project date is restored at whole-second
-        // precision. Migrate all legacy keys in a single pass once so opening
-        // projects never copies the full UserDefaults dictionary again.
         migrateLegacyTimelineTrackVisibilitiesIfNeeded(in: defaults)
         if defaults.object(forKey: stableKey) != nil {
             return EditorTimelineTrackVisibility(
@@ -481,10 +445,6 @@ enum AppPreferences {
         )
     }
 
-    /// Newly drawn zoom clips inherit the last scale the user deliberately
-    /// committed on an existing clip. Timing and focus remain unique to the
-    /// new range, so reusing a scale never moves an older composition choice
-    /// into an unrelated part of the recording.
     static var rememberedZoomCreationScale: Double {
         let defaults = UserDefaults.standard
         guard defaults.object(forKey: zoomCreationScaleKey) != nil else {
@@ -495,8 +455,6 @@ enum AppPreferences {
         return min(max(stored, 1), 6)
     }
 
-    /// Only an explicit choice in the cursor picker sets this value. Recorded
-    /// roles, visibility changes and opening a project never choose a theme.
     static func rememberedCursorTheme(in defaults: UserDefaults = .standard) -> CursorAssetID? {
         guard let raw = defaults.string(forKey: cursorThemeKey) else { return nil }
         let id = CursorAssetID(rawValue: raw)
@@ -528,9 +486,6 @@ enum AppPreferences {
         )
     }
 
-    /// `createdAt` survives package renames and keeps editor chrome outside
-    /// project.json. Use the precision that actually survives the project's
-    /// ISO-8601 round trip; in-memory sub-second precision is not a stable ID.
     static func projectPresentationIdentity(for project: RecorderProject) -> String {
         String(Int64(floor(project.createdAt.timeIntervalSinceReferenceDate)))
     }
@@ -564,7 +519,6 @@ enum AppPreferences {
         defaults.set(true, forKey: editorTimelineTrackVisibilityMigratedKey)
     }
 
-
     static var recordingCameraPreviewShape: RecordingCameraPreviewShape {
         let rawValue = UserDefaults.standard.string(
             forKey: recordingCameraPreviewShapeKey
@@ -585,7 +539,6 @@ enum AppPreferences {
         let rawValue = UserDefaults.standard.string(
             forKey: CaptureDevicePreferenceKey.systemAudioScope
         )
-        // Older English builds persisted the visible label instead of the enum key.
         if rawValue == "Selected Window App" { return .selectedApplication }
         return rawValue.flatMap(SystemAudioScope.init(rawValue:)) ?? .all
     }
@@ -630,9 +583,6 @@ enum AppPreferences {
         defaults.apply(to: &sticker)
     }
 
-    /// Save only after an existing sticker's inheritable fields actually
-    /// changed. Merely selecting, moving, resizing or rotating an old sticker
-    /// must never replace the user's next-sticker creation preference.
     static func rememberStickerCreationDefaultsIfChanged(
         before: StickerClip,
         after: StickerClip
@@ -681,8 +631,6 @@ enum AppPreferences {
     }
 }
 
-/// Read defaults at the boundary of a new take. Loaded projects keep their
-/// exact export contract, including resolutions chosen in the editor.
 struct RecordingDefaults {
     let hidesDesktopFiles: Bool
     let hidesDock: Bool
@@ -715,7 +663,6 @@ struct RecordingDefaults {
         return next
     }
 
-    /// A project-only adjustment must not become the baseline for the next take.
     var exportSettings: ExportSettings { applying(to: ExportSettings()) }
 
     static func rememberExport(_ settings: ExportSettings, in defaults: UserDefaults = .standard) {

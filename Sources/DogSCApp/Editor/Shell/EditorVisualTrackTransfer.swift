@@ -10,17 +10,12 @@ extension EditorTimelineView {
         return true
     }
 
-    /// Cross-track intent only belongs to a clip body. Endpoints keep their
-    /// original trim/retime session, regardless of vertical pointer movement.
     func updatePrimaryVisualTransfer(_ press: PrimarySegmentPointerSession, location: CGPoint,
                                      translation: CGSize) -> Bool {
         let alreadyLifting = primaryVisualTransferTarget != nil && draggedPrimarySegmentID == press.segment.id
         let wantsLift: Bool = if alreadyLifting {
             location.y < primaryLaneTop
         } else {
-            // Require a deliberate upward pull out of the primary lane so a
-            // fast horizontal reorder with a slight upward drift never hijacks
-            // into vertical layer transfer.
             location.y < primaryLaneTop - 6
                 && (translation.height < -24
                     || (translation.height < -14 && abs(translation.height) > abs(translation.width) * 0.75))
@@ -49,8 +44,6 @@ extension EditorTimelineView {
         let latestStart = max(press.duration - press.segment.outputDuration * 2, 0)
         let time = min(max(wanted, 0), latestStart)
         if primaryVisualTransferTime != time { primaryVisualTransferTime = time }
-        // Keep the same pickup while leaving and re-entering the main row.
-        // Recapturing the source after it moved would pick up its neighbour.
         let scale = press.laneWidth / max(press.duration, 0.001)
         let card = interactionMotion.surface?.move(
             id: press.segment.id, frame: primaryFrame(press.segment, scale: scale), hue: .primary,

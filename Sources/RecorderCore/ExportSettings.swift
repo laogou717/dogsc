@@ -34,15 +34,9 @@ public enum ExportQuality: String, Codable, CaseIterable, Hashable, Sendable {
     }
 }
 
-/// Persisted output choices for one project.
-///
-/// Capture configuration and canvas styling intentionally do not own these
-/// values: changing an export preset must not rewrite how footage was captured
-/// or introduce a second output-resolution authority in the visual model.
 public struct ExportSettings: Codable, Equatable, Sendable {
     public var frameRate: OutputFrameRate
     public var resolution: CanvasResolution
-    /// Optional for compatibility with projects saved before codec selection.
     public var videoCodec: ExportVideoCodec?
     public var quality: ExportQuality
 
@@ -72,8 +66,6 @@ public struct ExportSettings: Codable, Equatable, Sendable {
         videoCodec ?? .h264
     }
 
-    /// Adapt the rendered output, never the canvas or the recorded sources.
-    /// Switching back to HEVC therefore restores the requested native pixels.
     public func outputDimensions(for requested: CanvasDimensions) -> CanvasDimensions {
         guard resolvedVideoCodec(for: requested) == .h264,
               max(requested.width, requested.height) > 4_096 else { return requested }

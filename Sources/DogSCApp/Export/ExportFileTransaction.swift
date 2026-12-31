@@ -1,9 +1,6 @@
 import Darwin
 import Foundation
 
-/// File-system boundary shared by export request validation and final output
-/// publication. Keeping this independent from AVFoundation makes stale-temp
-/// and path-alias behavior deterministic and directly testable.
 enum ExportFileTransaction {
     static func collides(outputURL: URL, inputURLs: [URL]) -> Bool {
         let outputPath = canonicalPath(outputURL)
@@ -25,8 +22,6 @@ enum ExportFileTransaction {
         )
     }
 
-    /// Never hard-link a user's output to the cache. On APFS a clone has
-    /// independent metadata and shares only the unchanged data blocks.
     static func stageMovie(_ movie: PreparedVideoFile, at temporaryURL: URL,
                            progress: (@Sendable (Double) -> Void)?) throws {
         try Task.checkCancellation()
@@ -38,8 +33,6 @@ enum ExportFileTransaction {
             try? FileManager.default.setAttributes([.creationDate: now, .modificationDate: now],
                                                    ofItemAtPath: temporaryURL.path)
         } else {
-            // Another volume or a filesystem without cloning. A bounded copy
-            // can still be interrupted without publishing a partial movie.
             let source = try FileHandle(forReadingFrom: movie.url)
             defer { try? source.close() }
             let fd = open(temporaryURL.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)

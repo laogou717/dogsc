@@ -2,10 +2,8 @@ import AVFoundation
 import Foundation
 import RecorderCore
 
-/// Only the foreground HTML clip (or the first approaching cut) may run
-/// ahead. Times here are on the page's clock, including trims and speed.
 struct PreviewMotionRun: Equatable, Sendable {
-    let endFrame: Int  // exclusive
+    let endFrame: Int
     let playing: Bool
     let rate: Double
 
@@ -19,9 +17,6 @@ struct PreviewMotionRun: Equatable, Sendable {
     }
 }
 
-/// Page load and replay decoding are not representative of painting cost.
-/// Estimate the number of concurrent snapshots needed to supply one frame
-/// per tick, leaving time for uneven paint costs and the Metal handoff.
 struct PreviewMotionPace {
     static let workerLimit = max(2, min(8, ProcessInfo.processInfo.activeProcessorCount * 2 / 3,
                                         Int(ProcessInfo.processInfo.physicalMemory / (1_536 * 1_024 * 1_024))))
@@ -37,8 +32,6 @@ struct PreviewMotionPace {
         sampled += 1
         averageMS += (value - averageMS) / Double(min(sampled, 8))
         let tickMS = 1_000 / Double(PreviewAnimationCadence.framesPerSecond)
-        // When even all pages together fall behind, spend the replay
-        // prefix on lookahead. Use separate thresholds to avoid oscillation.
         if sampled >= 6 {
             let limit = Double(Self.workerLimit) * tickMS
             overBudget = averageMS > limit * (overBudget ? 1 : 1.25)
@@ -46,14 +39,10 @@ struct PreviewMotionPace {
         if (sampled >= 3 && averageMS > 2 * tickMS) || (sampled >= 2 && averageMS > 3 * tickMS) {
             capacity = PreviewAnimationCadence.framesPerSecond
         } else if sampled >= 4, averageMS > tickMS * 1.25 {
-            // A moderately costly opening can get through the first few
-            // frames on two pages, then stall when the idle cache runs out.
             capacity = max(capacity, PreviewAnimationCadence.framesPerSecond / 2)
         }
     }
 
-    /// Keep the same CSS layout and clip clock when a full-viewport page
-    /// outruns the available WebKit workers. Only the moving raster shrinks.
     static func playbackSize(for size: CGSize) -> CGSize {
         let viewport = HTMLMotionRenderer.viewport(for: size)
         let pixels = viewport.width * viewport.height
@@ -70,9 +59,6 @@ struct PreviewMotionPace {
         return min(Self.workerLimit, max(2, Int(ceil(averageMS / perWorkerMS))))
     }
 
-    /// When playback has overtaken WebKit, aim for the first sample that
-    /// can still make its deadline. Allow for uneven work across the pages,
-    /// but always leave half of the window available for parallel requests.
     func deliveryOffset(rate: Double, window: Int) -> Int {
         guard needsExtendedBuffer, window > 1 else { return 0 }
         let fps = Double(PreviewAnimationCadence.framesPerSecond)
@@ -91,8 +77,6 @@ struct PreviewMotionInput: Sendable {
     var playbackRate: Double = 1
     var sharedOverlays: [UUID] = []
 
-    /// Duplicated layers can differ in position, width and opacity. Those
-    /// belong to composition, not WebKit. Only share identical page samples.
     private struct SampleKey: Hashable {
         let input: PreviewMotionInput
 
@@ -141,9 +125,6 @@ struct PreviewMotionInput: Sendable {
     }
 }
 
-/// Reserve visible pixels first, followed by one forward frame per playing
-/// layer. Upcoming clips may warm only their first frame. The allowance
-/// controls lookahead, never resolution or the minimum live composite.
 enum PreviewMotionBudget {
     struct Demand {
         let target: MotionElementTarget
@@ -157,8 +138,6 @@ enum PreviewMotionBudget {
     }
     static let allowance = 128 * 1_024 * 1_024
 
-    /// Always leave room for an exact paused frame. The other slots may
-    /// be much cheaper, particularly on displays using wide-color stills.
     static func mixedFrameCount(budget: Int, originalBytes: Int, originals: Int, playbackBytes: Int) -> Int {
         let slots = max(1, budget / originalBytes)
         guard originals <= slots else { return min(12, slots) }
@@ -166,18 +145,12 @@ enum PreviewMotionBudget {
         return min(12, retained + max(0, budget - retained * originalBytes) / playbackBytes)
     }
 
-    // Extra pages and idle work depend on power and temperature.
-    // A visible frame always gets its normal resolution and playback budget.
     static func canPrefetch(thermalState: ProcessInfo.ThermalState, lowPower: Bool) -> Bool {
         thermalState == .nominal && !lowPower
     }
 
     static func allocate(live: [Demand], upcoming: [Demand], pointerPreview: Bool = false) -> [MotionElementTarget: Int] {
         var result: [MotionElementTarget: Int] = [:]
-        // A 5K canvas can host 1080p bitmap pages alongside native 5K
-        // text. Reuse the space reserved for the visible bitmaps once
-        // measured. Never raise the reservation beyond the original live
-        // minimum, and cap extra lookahead at 16 MiB above the normal pool.
         let reserved = live.reduce(0) { $0 + $1.bytes }
         var remaining = max(allowance, min(reserved, allowance + 16 * 1_024 * 1_024))
         for item in live where result[item.target] == nil {
@@ -210,8 +183,6 @@ enum PreviewMotionBudget {
 struct PreviewMotionLookup: Sendable {
     let surfaceWidth: CGFloat
 
-    /// Match the compositor's source crop, aspect and pixel rounding. A
-    /// 16:9 canvas can contain a taller HTML page, cropped at both edges.
     static func openingSize(project: RecorderProject, at time: TimeInterval,
                             primary: CGSize?, source: URL?, canvasSource: CGSize?) async -> CGSize {
         var original = primary
@@ -237,8 +208,6 @@ struct PreviewMotionLookup: Sendable {
         var inputs: [PreviewMotionInput] = []
         if let motion = scene.insertedMotion, let segmentID {
             let full = HTMLMotion.insertedPixelSize(scene)
-            // Round only the capture width. Preserve the export aspect
-            // through both preview sizes so CSS breakpoints cannot move.
             let width = max((full.width * scale).rounded(), 2)
             let size = CGSize(width: width, height: max(width * full.height / full.width, 2))
             inputs.append(.init(target: .mainTrack(segmentID), path: motion.sourcePath, properties: motion.properties,
@@ -247,8 +216,6 @@ struct PreviewMotionLookup: Sendable {
         }
         for animation in scene.animations {
             let width = max((canvasWidth * CGFloat(animation.width) * scale).rounded(), 2)
-            // Keep the canvas aspect until WebKit rounds the CSS viewport.
-            // Rounding twice changes the layout by a pixel between scales.
             let size = CGSize(width: width, height: max(width * CGFloat(scene.canvasSize.height) / canvasWidth, 2))
             inputs.append(.init(target: .overlay(animation.id), path: animation.sourcePath, properties: animation.properties,
                                 edits: animation.elementEdits, time: animation.localTime, size: size,
@@ -257,8 +224,6 @@ struct PreviewMotionLookup: Sendable {
         return inputs
     }
 
-    /// The list is sorted when the playback plan changes. Seek directly to
-    /// the first future cut, then evaluate each distinct start at most once.
     static func nextStarts(_ motionStarts: [PreviewMotionStart], at time: TimeInterval) -> ArraySlice<PreviewMotionStart> {
         var low = 0, high = motionStarts.count
         while low < high {

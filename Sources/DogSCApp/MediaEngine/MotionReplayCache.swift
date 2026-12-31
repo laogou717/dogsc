@@ -4,9 +4,6 @@ import MotionPixels
 import os
 import RecorderCore
 
-/// A preview session owns a single bounded store, shared by all its layers.
-/// Each second has an independent reference bitmap. Deltas reference only
-/// that bitmap, so a random seek never needs to decode a chain of frames.
 final class MotionReplayCache: Sendable {
     struct Content: Hashable, Sendable {
         let path: String
@@ -16,7 +13,6 @@ final class MotionReplayCache: Sendable {
         let modified: Date
 
         func hash(into hasher: inout Hasher) {
-            // Synthesized equality also checks every property and edit.
             hasher.combine(path)
             hasher.combine(modified)
             hasher.combine(size.width)
@@ -65,7 +61,6 @@ final class MotionReplayCache: Sendable {
     private struct Group {
         let reference: Reference
         var deltas: [Int: Data] = [:]
-        // Two frames can share pixels even when the band has moved.
         var bandOrigins: [Int: Int] = [:]
         var bytes: Int
         var visit: UInt64
@@ -103,9 +98,6 @@ final class MotionReplayCache: Sendable {
         self.limit = max(0, limit)
     }
 
-    // A single expensive layer can borrow part of the replay allowance for
-    // ready-to-present pixels. Keep the rest for lossless seeks and edits.
-    // Count the reservation against the same limit even for pending writes.
     func reserveStream(_ owner: ObjectIdentifier, frames: Int, frameBytes: Int) -> Int {
         let allowance = min(limit - min(limit / 4, 64 * 1_024 * 1_024),
                             Int(ProcessInfo.processInfo.physicalMemory / 96))
@@ -154,8 +146,6 @@ final class MotionReplayCache: Sendable {
         }
     }
 
-    /// A saturated encoder skips work. The playback thread never waits for
-    /// compression and a slow cache cannot retain an unbounded image queue.
     func offer(_ bitmap: CGImage, content: Content, frame: Int, originY: Int? = nil) {
         guard Self.isBGRA(bitmap), bitmap.colorSpace?.name == CGColorSpace.sRGB,
               bitmap.bytesPerRow * bitmap.height <= maximumFrameBytes else { return }
@@ -177,8 +167,6 @@ final class MotionReplayCache: Sendable {
             if let ref {
                 guard ref.width == bitmap.width, ref.height == bitmap.height,
                       ref.bytes.count == bytes.count else { return }
-                // Many subtitle ticks have identical pixels. An empty delta
-                // references the base directly, without copying or inflating it.
                 if bytes == ref.bytes {
                     encoded = Data()
                 } else {
@@ -240,16 +228,12 @@ final class MotionReplayCache: Sendable {
     static func opaqueRows(_ start: UnsafePointer<UInt8>, width: Int, height: Int, stride: Int) -> Bool {
         let row = 4 * width
         if stride == row { return DogSCMotionOpaque(start, stride * height) }
-        // WebKit aligns wide snapshots to a GPU stride. Padding belongs to
-        // storage only; never read it as visible alpha.
         for y in 0..<height {
             if !DogSCMotionOpaque(start.advanced(by: y * stride), row) { return false }
         }
         return true
     }
 
-    // XOR is its own inverse. A stable background (even textured paper)
-    // becomes runs of zeroes that can be compressed and restored losslessly.
     private static func difference(_ input: Data, _ reference: Data) -> Data {
         precondition(input.count == reference.count)
         var output = Data(count: input.count)

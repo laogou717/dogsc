@@ -1,21 +1,6 @@
 import AVFoundation
 import SwiftUI
 
-/// A local override survives toolbar replacement during a take. It must
-/// never change the device chosen for the next screen recording.
-enum VoiceoverMicrophone: Hashable {
-    case recorder, system, device(String)
-
-    func resolved(in inputs: [CaptureDeviceInfo], recorderID: String?) -> CaptureDeviceInfo? {
-        switch self {
-        case .system: return nil
-        case .recorder: return inputs.first { $0.id == recorderID }
-        case let .device(id):
-            return inputs.first { $0.id == id } ?? inputs.first { $0.id == recorderID }
-        }
-    }
-}
-
 struct EditorVoiceoverButton: View {
     let player: EditorPlaybackController
     let store: EditorStore

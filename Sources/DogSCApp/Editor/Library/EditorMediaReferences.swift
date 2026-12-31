@@ -18,8 +18,6 @@ extension AudioClipKind {
     }
 }
 
-/// The bin, clip list and timeline should refer to the same take by the same
-/// name. Build the index once for a batch, never while drawing individual cells.
 @MainActor
 struct EditorClipNames {
     private let names: [String: String]
@@ -52,9 +50,6 @@ struct EditorClipNames {
 }
 
 extension RecorderProject {
-    /// Earlier recording imports cloned the source bin alongside the recording.
-    /// Only set aside old, unfiled copies whose import no longer has a recording.
-    /// This is a presentation decision; the project and files stay intact.
     var legacyRecordingAssetIDs: Set<UUID> {
         func importRoot(_ path: String) -> UUID? {
             guard path.hasPrefix("Sources/") else { return nil }
@@ -99,8 +94,6 @@ extension EditorStore {
     }
 }
 
-/// A bin entry can be the picture, the clock movie, or the audio of a clip.
-/// Never replace a still's clock movie with the original image.
 extension ProjectTimeline {
     var usedMediaPaths: Set<String> {
         var paths = Set<String>()
@@ -130,7 +123,6 @@ extension ProjectTimeline {
         return paths
     }
 
-    /// Resolve old absolute paths and current package-relative paths alike.
     func usedBinAssetIDs(including otherPaths: Set<String> = []) -> Set<UUID> {
         let used = usedMediaPaths.union(otherPaths)
         guard !used.isEmpty else { return [] }
@@ -140,8 +132,6 @@ extension ProjectTimeline {
         }.map(\.id))
     }
 
-    /// Prepare the entire replacement before creating one undo command. A
-    /// short source must not silently roll subsequent clips or lose edits.
     func relinking(_ asset: MediaAsset, to path: String, fileEnd: Double?, aspect: Double? = nil) throws -> Self {
         let old = asset.path
         guard let index = mediaAssets.firstIndex(where: { $0.id == asset.id && $0.path == old }) else { return self }

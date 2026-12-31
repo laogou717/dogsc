@@ -221,8 +221,6 @@ struct AppSettingsView: View {
         .help(appLocalized(label))
     }
 
-    // MARK: - Pages
-
     @ViewBuilder
     private func pageContent(for section: AppSettingsSection) -> some View {
         switch section {
@@ -425,7 +423,6 @@ struct AppSettingsView: View {
         ]
     }
 
-    /// Remembers the chosen microphone and turns it on for new recordings.
     private func chooseMicrophone(_ device: CaptureDeviceInfo) {
         let defaults = UserDefaults.standard
         defaults.set(device.id, forKey: CaptureDevicePreferenceKey.microphoneID)
@@ -445,8 +442,6 @@ struct AppSettingsView: View {
         case .denied, .restricted: .missing
         }
     }
-
-    // MARK: - 操作方法
 
     private func playSampleSound() {
         isPlayingSoundPreview = true
@@ -515,8 +510,6 @@ struct AppSettingsView: View {
     }
 }
 
-/// Miniature working surfaces use the editor inks. The split sample belongs
-/// to Follow System and stays distinct regardless of the current scheme.
 private struct AppearanceChoices: View {
     @Binding var preference: AppAppearancePreference
 

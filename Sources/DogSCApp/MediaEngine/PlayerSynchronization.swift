@@ -1,8 +1,6 @@
 import AVFoundation
 
 extension AVPlayer {
-    // A seek or a duration lookup may finish before a local movie can start.
-    // setRate(time:atHostTime:) throws an ObjC exception in that interval.
     nonisolated var readyForHostClock: Bool {
         status == .readyToPlay && currentItem?.status == .readyToPlay
             && !automaticallyWaitsToMinimizeStalling

@@ -2,8 +2,6 @@ import AVFoundation
 import RecorderCore
 import SwiftUI
 
-/// A recent project can be opened for editing, or supply its original
-/// recording to the current bin. Previewing never changes the active session.
 struct EditorRecentProjects: View {
     let destination: URL?
     let store: EditorStore

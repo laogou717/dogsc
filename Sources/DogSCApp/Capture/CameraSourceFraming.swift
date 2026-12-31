@@ -1,8 +1,6 @@
 import AVFoundation
 import os
 
-/// Used only on the recorder's serial sample queue. Some UVC cameras advertise both
-/// orientations, but embed the actual picture in a black frame when they disagree.
 final class CameraSourceFraming {
     private static let logger = Logger(subsystem: "cn.laogou.dogsc", category: "camera-recorder")
     private let requestNativeSize: (Int, Int) -> Bool
@@ -35,8 +33,6 @@ final class CameraSourceFraming {
         guard min(width, height) >= 32, Double(max(width, height)) > Double(min(width, height)) * 1.2 else { return sample }
         let short = min(width, height)
         let inner = 2 * Int((Double(short * short) / Double(max(width, height)) / 2).rounded())
-        // UVC startup can contain a stale or dark frame. Don't make that frame
-        // determine the dimensions of the recording for the entire take.
         let confirming = settling && now - firstFrame < 1.5 && nativeSamples < 3
         if now >= nextProbe {
             switch Self.evidence(in: image, format: sample.formatDescription, inner: inner) {
@@ -69,8 +65,6 @@ final class CameraSourceFraming {
         }
         guard paddedSamples == 3 else { return sample }
         if settling, now < settleUntil { return nil }
-        // No reciprocal native mode, or the device continued delivering padded buffers.
-        // Keep the centre's real pixel resolution and the original sample timestamp.
         let cropWidth = width > height ? inner : width
         let cropHeight = width > height ? height : inner
         return cropped(sample, image: image, width: cropWidth, height: cropHeight) ?? sample
@@ -114,8 +108,6 @@ final class CameraSourceFraming {
             }
             return false
         }
-        // Require neutral black on both sides up to the predicted picture boundary,
-        // and visible picture just inside both edges. A dark frame gives no direction.
         for offset in [edge / 8, edge / 2, edge - 3] {
             if containsPicture(offset) || containsPicture(long - 1 - offset) { return .native }
         }

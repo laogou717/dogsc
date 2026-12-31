@@ -2,8 +2,6 @@ import AppKit
 import Darwin
 import Security
 
-/// Launch Services continues to report the original bundle URL even when
-/// the executable mapped by a running process has been unlinked.
 @MainActor
 final class RunningAppBuild {
     static let current = RunningAppBuild(executableURL: Bundle.main.executableURL)
@@ -36,8 +34,6 @@ final class RunningAppBuild {
         original = path.flatMap(ExecutableIdentity.init)
     }
 
-    /// File pickers use the cached flag. A new screen capture checks again
-    /// synchronously so a missed or delayed directory event cannot start a take.
     @discardableResult
     func checkForReplacement() -> Bool {
         guard !wasReplaced, let path, let original else { return wasReplaced }
@@ -66,8 +62,6 @@ final class RunningAppBuild {
         checkForReplacement()
     }
 
-    /// Two development processes can have identical bundle IDs and URLs.
-    /// Resolve the *running* code before choosing a process to activate.
     private static func runningBundleURL(pid: pid_t) -> URL? {
         var guest: SecCode?
         var code: SecStaticCode?
@@ -79,8 +73,6 @@ final class RunningAppBuild {
         return path as URL?
     }
 
-    /// Only invoked by an explicit recovery button. A second old process
-    /// must not receive an activation intended for the installed build.
     func openReplacement() async throws {
         guard checkForReplacement(), let id = Bundle.main.bundleIdentifier,
               let path, ExecutableIdentity(path) != nil else { throw CocoaError(.fileNoSuchFile) }

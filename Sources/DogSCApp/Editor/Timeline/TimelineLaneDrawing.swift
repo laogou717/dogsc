@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Only the visible document interval plus the usual scroll buffer is backed
-/// by a layer. The row still owns the full document coordinate space.
 struct TimelineLaneWindow: Equatable {
     let scale: CGFloat
     let origin: CGFloat
@@ -82,8 +80,6 @@ struct TimelineLaneDrawing<Content: TimelineLaneContent>: NSViewRepresentable, E
                     }
                 }
             }
-            // Coalesce new contents and AppKit's following bounds change.
-            // During a zoom commit the old bounds still belong to the old row.
             renderedSize = .zero
             needsLayout = true
         }
@@ -111,8 +107,6 @@ struct TimelineLaneDrawing<Content: TimelineLaneContent>: NSViewRepresentable, E
     }
 }
 
-/// In a dense row the non-interactive artwork is inexpensive to reuse when
-/// zooming stops. Keep the full controls for active edits and image loaders.
 struct TimelineOverlayDrawing: TimelineLaneContent {
     let window: TimelineLaneWindow
     let clips: [TimelineOverlayClip]

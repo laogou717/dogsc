@@ -3,8 +3,6 @@ import CoreImage
 import Foundation
 import RecorderCore
 
-/// One immutable request with its own decoders and HTML pages. It never seeks
-/// the editor's AVPlayer or reads the live preview's last rendered image.
 final class AgentCanvasSnapshot: @unchecked Sendable {
     struct Result: @unchecked Sendable {
         let scene: FrameScene

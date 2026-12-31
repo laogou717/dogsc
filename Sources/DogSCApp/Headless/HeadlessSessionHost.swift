@@ -5,11 +5,6 @@ import Foundation
 import RecorderCore
 import DogSCAgentProtocol
 
-/// Pseudo-headless execution host for automated browser-capture & MCP workflows.
-///
-/// Activated ONLY when one of `--headless-import`, `--headless-export`, or
-/// `--headless-daemon` is passed on the command line. Normal launches without
-/// these flags bypass this type completely and run the standard DogSC desktop GUI.
 @MainActor
 final class HeadlessSessionHost {
     private static let supportedFlags: Set<String> = [
@@ -24,7 +19,6 @@ final class HeadlessSessionHost {
     }
 
     static func run(arguments: [String]) -> Never {
-        // Never activate a Dock icon, menu bar take-over, or steal foreground focus.
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
 
@@ -45,7 +39,6 @@ final class HeadlessSessionHost {
     private var sigintSource: DispatchSourceSignal?
     private var sigtermSource: DispatchSourceSignal?
 
-    // Retained while `--headless-daemon` is active.
     private var activeSession: RecordingSession?
     private var activeDocument: ProjectDocument?
     private var activeStore: EditorStore?
@@ -82,8 +75,6 @@ final class HeadlessSessionHost {
             }
         }
     }
-
-    // MARK: - CLI Parsing
 
     private static func value(for flag: String, in args: [String]) -> String? {
         guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
@@ -128,8 +119,6 @@ final class HeadlessSessionHost {
         }
         FileHandle.standardOutput.write(Data((line + "\n").utf8))
     }
-
-    // MARK: - Option Mappers
 
     private static func parseFrameStyle(_ raw: String?) -> ScreenFrameStyle {
         switch raw?.lowercased() {
@@ -206,8 +195,6 @@ final class HeadlessSessionHost {
         var errorDescription: String? { message }
     }
 
-    // MARK: - 1. Headless Import (--headless-import)
-
     private func runImport(args: [String]) async throws -> [String: Any] {
         guard let videoPath = Self.value(for: "--video", in: args) else {
             throw HeadlessError(message: "Missing required --video <path>")
@@ -239,13 +226,11 @@ final class HeadlessSessionHost {
 
         let session = RecordingSession(packageURL: packageURL)
 
-        // Copy screen recording into package media folder using its native extension.
         let ext = sourceVideoURL.pathExtension.isEmpty ? "mov" : sourceVideoURL.pathExtension.lowercased()
         let destVideoRelPath = "media/device-0001.\(ext)"
         let destVideoURL = packageURL.appendingPathComponent(destVideoRelPath)
         try fm.copyItem(at: sourceVideoURL, to: destVideoURL)
 
-        // Probe video track geometry and duration to check playability & audio track presence.
         let asset = AVURLAsset(url: destVideoURL)
         let durationSeconds = (try await asset.load(.duration)).seconds
         guard durationSeconds.isFinite, durationSeconds > 0 else {
@@ -253,7 +238,6 @@ final class HeadlessSessionHost {
         }
         let hasEmbeddedAudio = !(try await asset.loadTracks(withMediaType: .audio)).isEmpty
 
-        // Optional voiceover/narration audio file.
         var micRef: ProjectMediaReference? = nil
         var recordsMic = false
         if let audioPath = Self.value(for: "--audio", in: args) {
@@ -269,7 +253,6 @@ final class HeadlessSessionHost {
             recordsMic = true
         }
 
-        // Optional pointer events JSONL (from headless Chrome/Playwright recorder).
         var pointerRef: ProjectMediaReference? = nil
         var decodedPointers: [PointerEventRecord] = []
         if let pointersPath = Self.value(for: "--pointers", in: args) {
@@ -282,7 +265,6 @@ final class HeadlessSessionHost {
             pointerRef = ProjectMediaReference(relativePath: "events/pointer.jsonl")
         }
 
-        // Build styling and export defaults.
         let title = Self.value(for: "--title", in: args)
             ?? packageURL.deletingPathExtension().lastPathComponent
         let browserAddress = Self.value(for: "--url", in: args) ?? ""
@@ -334,8 +316,6 @@ final class HeadlessSessionHost {
 
         var zoomClips: [ZoomAnimationClip] = []
         if Self.hasFlag("--auto-zoom", in: args), !decodedPointers.isEmpty {
-            // Synthetic browser recordings have no physical "stop recording" click,
-            // so pass discardLastClick: false to preserve every authored click.
             zoomClips = AutoZoomPlanner.makeAnimations(
                 for: decodedPointers,
                 zoomScale: zoomScale,
@@ -343,7 +323,6 @@ final class HeadlessSessionHost {
                 transitionDuration: zoomDuration,
                 discardLastClick: false
             )
-            // Clamp zoom clips strictly within the recorded duration.
             zoomClips = zoomClips.compactMap { clip in
                 var c = clip
                 c.startTime = max(0, min(c.startTime, max(durationSeconds - 0.1, 0)))
@@ -393,8 +372,6 @@ final class HeadlessSessionHost {
             "hasAudio": hasEmbeddedAudio || recordsMic,
         ]
     }
-
-    // MARK: - 2. Shared Project Loader for Export & Daemon
 
     private struct LoadedHeadlessContext {
         let snapshot: ProjectOpenSnapshot
@@ -538,7 +515,6 @@ final class HeadlessSessionHost {
             try loaded.store.replaceProject(with: project, actionName: "导出配置")
         }
 
-        // Ensure mediaSession matches the latest project timeline before export.
         let latestReq = loaded.context.mediaRequest(for: loaded.store.project)
         await loaded.mediaSession.prepare(latestReq)
         guard let prepared = loaded.mediaSession.prepared else {
@@ -593,8 +569,6 @@ final class HeadlessSessionHost {
         ]
     }
 
-    // MARK: - 3. Headless Export (--headless-export)
-
     private func runExport(args: [String]) async throws -> [String: Any] {
         guard let projectPath = Self.value(for: "--project", in: args) else {
             throw HeadlessError(message: "Missing required --project <path.dogscproject>")
@@ -627,7 +601,6 @@ final class HeadlessSessionHost {
             zoomDuration: zoomDuration
         )
 
-        // Persist updated project if auto-zoom or settings were adjusted.
         if let staged = try? ProjectStore.stageProject(loaded.store.project, session: loaded.snapshot.session) {
             try? ProjectStore.commitStagedProject(at: staged, session: loaded.snapshot.session)
         }
@@ -637,8 +610,6 @@ final class HeadlessSessionHost {
         HTMLMotionRenderer.shared.close()
         return result
     }
-
-    // MARK: - 4. Headless Daemon (--headless-daemon)
 
     private func runDaemon(args: [String]) async throws {
         guard let projectPath = Self.value(for: "--project", in: args) else {
@@ -654,7 +625,6 @@ final class HeadlessSessionHost {
         activeMediaSession = loaded.mediaSession
         activePlayback = loaded.playback
 
-        // Keep mediaSession + playback + project.json synced whenever MCP tools mutate the project.
         let session = loaded.snapshot.session
         persistenceCancellable = loaded.document.didCommit.sink { [weak loadedDocument = loaded.document] _ in
             guard let project = loadedDocument?.project else { return }

@@ -2,9 +2,6 @@ import AudioToolbox
 import CoreAudio
 import Foundation
 
-/// AVPlayer.preroll prepares the media but leaves an idle output device
-/// asleep. Give local hardware a short head start without starting the
-/// movie, reading samples, touching the input node, or moving either clock.
 @MainActor
 final class PreviewOutputWarmup {
     private var worker: Task<Void, Never>?
@@ -16,7 +13,6 @@ final class PreviewOutputWarmup {
     private(set) var wantsInteractionWake = false
 
     func noteEditorInput() {
-        // Sampled only by the USB worker. No device queries on UI events.
         if pending { lastEditorInput = .now }
     }
 
@@ -27,8 +23,6 @@ final class PreviewOutputWarmup {
         generation &+= 1
         let token = generation
         worker = Task.detached(priority: .utility) { [weak self] in
-            // Most quick pauses end before the system releases the player’s
-            // audio device. Avoid opening a second client on those restarts.
             if afterPlayback {
                 try? await Task.sleep(for: .milliseconds(700))
             }
@@ -56,12 +50,8 @@ final class PreviewOutputWarmup {
     deinit { worker?.cancel() }
 
     nonisolated static func eligible(transport: UInt32, running: UInt32, afterPlayback: Bool = false) -> Bool {
-        // Only bridge our own pause on the slow USB route. Built-in hardware
-        // and other apps' active devices need no extra client on pause.
         if afterPlayback { return transport == kAudioDeviceTransportTypeUSB }
         guard running == 0 else { return false }
-        // Never wake remote speakers, switch wireless headphones or start a virtual
-        // routing device merely because a project opened.
         switch transport {
         case kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeUSB,
              kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort,
@@ -99,8 +89,6 @@ final class PreviewOutputWarmup {
         guard !Task.isCancelled, let device = output,
               let transport = property(device, kAudioDevicePropertyTransportType),
               !afterPlayback || !conservingPower else { return }
-        // An earlier player can still own the USB device during open or
-        // reactivation. Wait for it to go idle instead of adding a client.
         while !Task.isCancelled {
             guard let running = property(device, kAudioDevicePropertyDeviceIsRunningSomewhere) else { return }
             if eligible(transport: transport, running: running, afterPlayback: afterPlayback) { break }
@@ -110,9 +98,6 @@ final class PreviewOutputWarmup {
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
         }
         guard !Task.isCancelled, output == device else { return }
-        // Pin an output-only Audio Unit to this device. A default-output
-        // change must never carry this warmup over to a new route. The audio
-        // callback does no allocation, locking, media reads or actor hops.
         var description = AudioComponentDescription(componentType: kAudioUnitType_Output,
             componentSubType: kAudioUnitSubType_HALOutput, componentManufacturer: kAudioUnitManufacturer_Apple,
             componentFlags: 0, componentFlagsMask: 0)
@@ -138,9 +123,6 @@ final class PreviewOutputWarmup {
         defer { AudioUnitUninitialize(unit) }
         guard !Task.isCancelled, output == device, AudioOutputUnitStart(unit) == noErr else { return }
         defer { AudioOutputUnitStop(unit) }
-        // Editing a folder, typing or working in the inspector should keep
-        // a slow USB route ready too. Leave the shorter power-saving and
-        // non-USB windows tied to transport actions only.
         while !Task.isCancelled, output == device {
             let saving = conservingPower
             if afterPlayback && saving { return }

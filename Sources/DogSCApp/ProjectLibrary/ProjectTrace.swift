@@ -2,8 +2,6 @@ import AVFoundation
 import RecorderCore
 import SwiftUI
 
-/// Read only. Opening the project through the editor here would move its recent
-/// entry, repair media and replace the running editor's package-relative root.
 struct ProjectTrace: Sendable {
     struct Piece: Sendable {
         var start: Double
@@ -47,7 +45,6 @@ struct ProjectTrace: Sendable {
                     lengths[RecordingSource.primaryID] = try await track.load(.timeRange).duration.seconds
                 }
             case .edited(let segments):
-                // An edited project already records all retained source bounds.
                 for s in segments where s.media == nil {
                     lengths[s.resolvedSourceID] = max(lengths[s.resolvedSourceID] ?? 0, s.sourceEnd)
                 }
@@ -102,8 +99,6 @@ struct ProjectTrace: Sendable {
         return try? await generator.image(at: CMTime(seconds: instant, preferredTimescale: 600)).image
     }
 
-    /// Decode audio only on expansion. Project through each cut's source clock
-    /// instead of stretching the unedited recording across the new runtime.
     func peaks(count: Int) async -> [Double] {
         var output = Array(repeating: 0.0, count: count)
         guard duration > 0 else { return [] }

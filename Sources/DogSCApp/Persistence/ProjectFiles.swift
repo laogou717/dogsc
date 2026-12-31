@@ -1,8 +1,5 @@
 import Foundation
 
-/// EDT-054: files inside the project package (the AI workspace) are stored as
-/// package-relative paths so renaming or moving a project never breaks them;
-/// files elsewhere stay absolute (media is referenced, not copied).
 enum ProjectFiles {
     private final class State: @unchecked Sendable {
         let lock = NSLock()
@@ -19,7 +16,6 @@ enum ProjectFiles {
         return state.package
     }
 
-    /// Absolute path for reading.
     static func resolve(_ path: String) -> String {
         guard !path.hasPrefix("/"), let package else { return path }
         return package.appendingPathComponent(path).path
@@ -29,7 +25,6 @@ enum ProjectFiles {
 
     static func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: resolve(path)) }
 
-    /// Path to store in the project: relative when inside the package.
     static func portable(_ path: String) -> String {
         guard let package else { return path }
         let root = package.path.hasSuffix("/") ? package.path : package.path + "/"

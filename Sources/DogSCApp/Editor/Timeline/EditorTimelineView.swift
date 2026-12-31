@@ -5,13 +5,8 @@ import SwiftUI
 
 let editorTimelineDocumentCoordinateSpace = "editor.timeline.document"
 
-/// Pure timing constraints for motion bars. A gesture can change only its own
-/// typed clip and cannot cross a neighbour, reorder targets, or escape the
-/// final output clock. 与缩放轨同一语义：可以拖到与邻段相接（回落休眠），
-/// 落在回落窗口"洞口"时磁吸到最近的合法位置，间隙放不下则拒绝。
 enum EditorMotionTimelinePresentation {
     static let minimumDuration: TimeInterval = 0.08
-
 
     static func bounds<Element>(
         for targetID: UUID,
@@ -106,7 +101,6 @@ enum EditorMotionTimelinePresentation {
         case .move:
             let lower = previousEnd
             let upper = nextStart - original.duration
-            // 间隙连片段区间本身都放不下（贴住两侧也不够长）：拒绝移动。
             guard upper >= previousEnd - 0.000_1 else { return original }
             let proposed = original.startTime + delta
             let candidates = [previousEnd, previousClear, upper, upper - ownReturn]
@@ -167,10 +161,6 @@ enum EditorTimelineScrollWheelIntent: Equatable {
 
 enum EditorTimelineScrollWheelPolicy {
     static func intent(deltaX: CGFloat, deltaY: CGFloat) -> EditorTimelineScrollWheelIntent {
-        // Precision trackpads often report a small Y component during a
-        // deliberate horizontal swipe. Let NSScrollView consume that gesture;
-        // treating the noise as zoom changes the whole document width and is
-        // perceived as a hard hitch in the middle of scrolling.
         abs(deltaX) > abs(deltaY) ? .horizontalScroll : .zoom
     }
 }
@@ -194,8 +184,6 @@ struct EditorTimelineRulerScaleLayer: Equatable {
     let opacity: Double
 }
 
-/// Fixed nine marks leave a highly zoomed viewport with no readable time
-/// context. Choose pleasant intervals from the actual document width instead.
 enum EditorTimelineRulerPresentation {
     static func majorStep(
         duration: TimeInterval,
@@ -214,11 +202,6 @@ enum EditorTimelineRulerPresentation {
         return nice * magnitude
     }
 
-    /// A ruler needs readable 1/2/5 time divisions, but replacing the complete
-    /// tick set at each division boundary makes an otherwise continuous zoom
-    /// look like it jumped. Blend the adjacent levels across the whole scale
-    /// interval so the finer ticks arrive progressively and the coarser ticks
-    /// leave at the same rate.
     static func scaleLayers(
         duration: TimeInterval,
         width: CGFloat,
@@ -257,9 +240,6 @@ enum EditorTimelineRulerPresentation {
         ]
     }
 
-    /// Build only the ticks inside the buffered viewport. This removes the old
-    /// full-document array replacement at a ruler level boundary and keeps the
-    /// synchronous Canvas cheap even for a multi-hour project at 120×.
     static func visibleTicks(
         majorStep: TimeInterval,
         duration: TimeInterval,
@@ -301,14 +281,7 @@ enum EditorTimelineRulerPresentation {
     }
 }
 
-/// Keeps interactive timeline views bounded to the portion of the document
-/// that can actually become visible. The native scroll view still owns the
-/// complete document and all hit testing continues to use the complete model;
-/// this only limits SwiftUI view creation to a buffered viewport window.
 enum EditorTimelineViewportPresentation {
-    /// Bounds notifications are coalesced for scrolling performance. A
-    /// structural edit can render before that notification is delivered, so
-    /// culling must read the live native viewport whenever it is available.
     static func visibleDocumentRange(
         documentWidth: CGFloat,
         nativeVisibleRect: CGRect?,
@@ -319,10 +292,6 @@ enum EditorTimelineViewportPresentation {
         let range: ClosedRange<CGFloat>
         if let rect = nativeVisibleRect,
            rect.minX.isFinite, rect.maxX.isFinite, rect.width > 1, rect.height > 0 {
-            // SwiftUI lays out the new document before NSClipView has its
-            // new frame. A stale width can cut the last label in half even
-            // though both sizes share the same waveform cache window.
-            // Keep the live scroll position, but size it to this layout.
             if let layoutZoom, layoutZoom >= 1, layoutZoom.isFinite {
                 let span = TimelineAxis.documentWidth(width / CGFloat(layoutZoom))
                 let left = min(max(rect.minX, -TimelineAxis.inset), width + TimelineAxis.inset - span)
@@ -347,13 +316,6 @@ enum EditorTimelineViewportPresentation {
         let lower = min(max(visibleRange.lowerBound, 0), safeWidth)
         let upper = min(max(visibleRange.upperBound, lower), safeWidth)
         let measuredViewportWidth = upper - lower
-        // Before the native scroll view resolves, 0...1 is only a sentinel.
-        // Prepare a realistic first viewport instead of briefly materializing
-        // either the complete document or a one-point strip.
-        // Subtracting two fractional scroll positions makes a constant width
-        // drift by a few ulps. That can push opposite edges across waveform
-        // sample boundaries on alternate ticks, rebuilding the entire lane.
-        // Stabilize only the bucket stride. Hit testing still uses native bounds.
         let viewportWidth = measuredViewportWidth > 1
             ? (measuredViewportWidth * 64).rounded() / 64
             : min(safeWidth, 1_200)
@@ -382,10 +344,6 @@ enum EditorTimelineViewportPresentation {
         return lower...upper
     }
 
-    /// Intervals are ordered and non-overlapping, so both viewport boundaries
-    /// can be found without rescanning a long project on every scroll bucket.
-    /// A small number of explicitly retained indices keeps an active offscreen
-    /// selection or drag alive without turning that lookup back into O(n).
     static func visibleIntervalIndices<Element>(
         in elements: [Element],
         timeRange: ClosedRange<TimeInterval>,
@@ -425,8 +383,6 @@ enum EditorTimelineViewportPresentation {
         return result
     }
 
-    /// Point markers are ordered by output time. Binary search prevents a
-    /// long pointer-event recording from being scanned on every scroll bucket.
     static func visiblePointIndices<Element>(
         in elements: [Element],
         timeRange: ClosedRange<TimeInterval>,
@@ -484,12 +440,6 @@ struct EditorTimelineWaveformPresentation {
         return snappedOrigin...max(snappedEnd, snappedOrigin + 1)
     }
 
-    /// A highly zoomed timeline can be tens of thousands of points wide, but
-    /// only about one viewport contributes visible waveform pixels. Keep one
-    /// extra half-viewport on either side and move the window in half-viewport
-    /// buckets. Small horizontal scrolls then reuse the exact same equatable
-    /// Canvas instead of resampling both audio lanes on every native bounds
-    /// notification.
     static func visibleWindow(
         documentWidth: CGFloat,
         outputDuration: TimeInterval,
@@ -499,11 +449,6 @@ struct EditorTimelineWaveformPresentation {
     ) -> VisibleWindow {
         let safeWidth = max(documentWidth.isFinite ? documentWidth : 0, 1)
         let safeDuration = max(outputDuration.isFinite ? outputDuration : 0, 0.001)
-        // Before the NSScrollView bridge resolves, the range is 0...1. The
-        // helper substitutes a realistic viewport instead of briefly drawing
-        // the whole zoomed document or showing only one point of waveform.
-        // Its snapped boundaries also keep the two-pixel sampling phase stable
-        // when the buffered window moves.
         let bufferedRange = bufferedVisibleRange(
             documentWidth: safeWidth,
             visibleRange: visibleRange,
@@ -521,7 +466,6 @@ struct EditorTimelineWaveformPresentation {
         )
     }
 
-    /// Use the slice already resolved through the shared preview/export plan.
     static func peak(
         samples: [Double],
         sourceRange: MediaTimeRange,
@@ -532,8 +476,6 @@ struct EditorTimelineWaveformPresentation {
         guard !samples.isEmpty,
               sourceID == nil || slice.sourceID == sourceID,
               let sourceTime = slice.sourceTime(atOutputTime: outputTime) else { return 0 }
-        // Recording slices use asset timestamps. Inserted audio is placed at
-        // available.start + sourceStart, so its slice is already track-relative.
         let position = slice.media == nil ? sourceTime - sourceRange.start : sourceTime
         return peak(samples: samples, duration: sourceRange.duration, atTrackTime: position)
     }
@@ -545,8 +487,6 @@ struct EditorTimelineWaveformPresentation {
         return samples[index]
     }
 
-    /// Normalize typical audible peaks instead of a single transient outlier.
-    /// This affects only display; mute and authored segment gains still apply afterwards.
     static func displayAmplitudeGain(samples: [Double]) -> Double {
         var histogram = [Int](repeating: 0, count: 256)
         var audibleCount = 0
@@ -609,8 +549,6 @@ enum EditorTimelineWaveformLane: Equatable {
     case system
     case microphone
 
-
-
 }
 
 struct EditorTimelineWaveformGainRange: Equatable, Sendable {
@@ -638,7 +576,6 @@ enum EditorTimelineWaveformLoader {
            cached.sourceRange == sourceRange {
             return cached
         }
-        // 高密度采样支持超高缩放（120x）下每帧拥有 4~8 个采样点，细节更丰富。
         let sampleCount = min(max(Int(sourceRange.duration * 240), 1024), 36_000)
         if let samples = await cache.samples(
             for: input,
@@ -655,8 +592,6 @@ enum EditorTimelineWaveformLoader {
             input.url,
             sampleCount: sampleCount
         ) else { return nil }
-        // A relink or atomic file replacement can race a long PCM decode.
-        // Never save the replacement's peaks under the previous identity.
         guard !Task.isCancelled, EditorMediaFileVersion(url: input.url) == input.version else { return nil }
         await cache.store(
             samples,
@@ -672,20 +607,14 @@ enum EditorTimelineWaveformLoader {
     }
 }
 
-/// Owns timeline-only presentation and gesture state. The editor remains the
-/// source of truth for editing and error display. Media inventory comes from
-/// EditorMediaSession; transport and the output clock come from the sole
-/// EditorPlaybackController.
 @MainActor
 @Observable
 final class EditorTimelineLaneHover {
     var zoom: CGPoint?
     var motion: [EditorMotionTimelineTrack: CGPoint] = [:]
-    /// Subtitle and effect lanes, which also create on click.
     var post: [TimelineLane: CGPoint] = [:]
 }
 
-/// Draws a lane's "+" create hint from the observed hover position.
 struct EditorTimelineCreateIndicator: View {
     let hover: EditorTimelineLaneHover
     let ownership: EditorTimelineGestureOwnership
@@ -696,8 +625,6 @@ struct EditorTimelineCreateIndicator: View {
     var size: CGFloat = 16
 
     var body: some View {
-        // A drag can leave the pressed lane and cross an empty lane. Read
-        // the shared owner here, even when AppKit keeps sending hover events.
         if !suspended, ownership.activeIntent == nil, let indicatorX = x(hover) {
             AppLineIcon(kind: .plus, size: size * 0.6)
                 .foregroundStyle(ink)
@@ -717,11 +644,8 @@ struct EditorTimelineView: View {
     @ObservedObject private var timelinePreviewChannel: EditorPreviewChannel
     let mediaSession: EditorMediaSession
     let playbackController: EditorPlaybackController
-    /// Keeps playhead-dependent toolbar state (split enabled) current.
     let restingClock: EditorPlaybackRestingClock
     let isCameraSyncEditing: Bool
-    /// Parent-window key-loss epoch. It changes even when the app itself stays
-    /// active, for example when a system notification covers the editor.
     let windowDeactivationRevision: UInt64
     let panelHeight: CGFloat
     let layout: EditorWorkspaceLayout
@@ -762,10 +686,8 @@ struct EditorTimelineView: View {
     @State var timelineBoundsObservation: NSObjectProtocol?
     @State var timelineViewportUpdate = EditorMainAction()
     @State var isTimelineTrackManagerPresented = false
-    /// The track-name column can fold to icons for more timeline width.
     @AppStorage("editor.timeline.labelsCollapsed") var timelineLabelsCollapsed = false
     @State var timelineHoverLocation = EditorTimelineHoverLocation()
-    // Only an explicit Option-cut target needs to update the ruler's controls.
     @State var hoveredTimelineCutPoint: CGPoint?
     @State var timelineZoomInputCoalescer = EditorTimelineZoomInputCoalescer()
     @State var isOptionHeld = false
@@ -790,16 +712,12 @@ struct EditorTimelineView: View {
     @State var visualTransferTask: Task<Void, Never>?
     @State var primaryReorderDraft: PrimarySegmentReorderDraft?
     @State var primaryReorderPreviewTimeline: ProjectTimeline?
-    // Monitor tokens are lifetime management, never timeline presentation.
-    // Publishing them invalidates every lane on button down and again on up.
     final class DragMonitors {
         var local: Any?
         var global: Any?
         var pressID: UInt64 = 0
         var modifiers: NSEvent.ModifierFlags?
     }
-    /// The mouse event owns selection, even when the user releases a key
-    /// before SwiftUI delivers the gesture. Live snapping still reads live keys.
     var timelinePressModifiers: NSEvent.ModifierFlags {
         dragMonitors.modifiers ?? NSEvent.modifierFlags
     }
@@ -818,23 +736,16 @@ struct EditorTimelineView: View {
         get { interactionMotion.retime }
         nonmutating set { interactionMotion.retime = newValue }
     }
-    /// 选择 (A) / 切割 (B).
     @State var timelineTool: EditorTimelineTool = .select
-    /// Folded lane groups (画面叠加 / 柔化与突出), comma separated.
     @AppStorage("editor.timeline.collapsedGroups") var collapsedTimelineGroupsRaw = "effects"
-    /// "还有 N 层 · 展开" was clicked: show every picture layer.
     @State var showsAllOverlayLayers = false
-    /// A mergeable cut or a restorable source interval under the pointer.
     @State var hoveredCut: TimelineCutAction?
     @State var usesWaveformClips: Bool
-    /// 时间轴悬浮预览轴开关（Skimming）：默认关闭，主动开启后按悬浮位置预览。
     @AppStorage(AppPreferences.editorTimelineHoverPreviewEnabledKey)
     var isHoverPreviewEnabled = false
     @AppStorage("editorTimelineSnappingEnabled") var isSnappingEnabled = false
     @State var manualZoomDragStart: TimeInterval?
     @State var manualZoomDragEnd: TimeInterval?
-    /// Pointer over the zoom/motion lanes. Held in @State without observing
-    /// it, so moving the mouse redraws only the small "+" indicator.
     @State var laneHover = EditorTimelineLaneHover()
     @State var hoveredZoomID: UUID?
     @State var zoomGestureOrigin: ZoomAnimationClip?
@@ -864,22 +775,17 @@ struct EditorTimelineView: View {
     @State var overlayCreateStart: TimeInterval?
     @State var overlayCreateRange: ClosedRange<TimeInterval>?
     @State var subtitleCreateRange: ClosedRange<TimeInterval>?
-    /// Vertical follow and target track while a clip is dragged across tracks.
     @State var overlayDragOffsetY: CGFloat = 0
     var overlayDragOriginY: CGFloat? {
         get { interactionMotion.overlayOriginY }
         nonmutating set { interactionMotion.overlayOriginY = newValue }
     }
     @State var overlayDragTarget: EditorDropLane?
-    /// Track under a media item dragged in from the library.
     @State var primaryVisualDropLane: TimelineLane?
     var mediaDropLane: TimelineLane? { recordingDropPreview.lane ?? primaryVisualDropLane }
     var timelineMediaDragActive: Bool { recordingDropPreview.isActive }
-    /// Insertion point while a library item hovers over the main track.
     @State var mainTrackDropX: CGFloat?
     @State var recordingDropPreview = EditorRecordingDropPreview()
-    /// EDT-055: clips selected together (besides primary segments, which keep
-    /// their own set). The inspector receives the full group on release.
     var multiSelection: Set<EditorSelection> {
         get { editorStore.timelineGroupDraft }
         nonmutating set {
@@ -891,11 +797,8 @@ struct EditorTimelineView: View {
     @State var effectPressSelection: (items: Set<EditorSelection>, primary: Set<UUID>, modifiers: NSEvent.ModifierFlags)?
     @State var marqueeModel = TimelineMarqueeModel()
     @State var rulerPress: EditorTimelineRulerPress?
-    /// Start timings of the other selected clips while a group is dragged.
     @State var overlayGroupOriginals: [EditorSelection: OverlayTiming] = [:]
-    /// Lanes the user hid from the track menu (presentation only).
     @AppStorage("editor.timeline.hiddenPostLanes") var hiddenPostLanesRaw = ""
-    // The ownership check is consumed by event handlers, never drawn.
     var timelineInteractionID: UUID? {
         get { interactionMotion.interactionID }
         nonmutating set { interactionMotion.interactionID = newValue }
@@ -929,7 +832,6 @@ struct EditorTimelineView: View {
               !Task.isCancelled, request == mediaRequest, files != resolvedFiles else { return }
         resolvedFiles = files
     }
-    /// Inserted or reattached sound on the main track, keyed by authored path.
     @State var insertedWaveforms: [String: EditorTimelineWaveformData] = [:]
     var selectedCameraSyncAnchorID: UUID? {
         get { editorStore.cameraSyncSelection }
@@ -979,18 +881,11 @@ struct EditorTimelineView: View {
 
     var playbackTime: TimeInterval { playbackController.outputTime }
 
-
-
     var sourceDurations: [UUID: TimeInterval] {
         mediaSession.sourceDurations
     }
 
     var timelineMap: TimelineMap? {
-        // Structural edits are committed to the project before AVFoundation
-        // finishes rebuilding preview media. Derive lane geometry and the
-        // displayed total immediately from that committed sequence; otherwise
-        // clips move first while the clock keeps the previous duration and
-        // then visibly snaps into place when preparation completes.
         if !sourceDurations.isEmpty,
            let current = derivedPresentationCache.timelineMap(
                sourceSequence: editorStore.project.timeline.sourceSequence,
@@ -1030,9 +925,6 @@ struct EditorTimelineView: View {
         return max(effectEnd, 1)
     }
 
-    /// Convert the stable viewport hover to document coordinates only when a
-    /// timeline operation actually needs it. NSScrollView moves its cached
-    /// document layers without publishing a SwiftUI state change per pixel.
     var hoveredTimelineViewportY: CGFloat? { timelineHoverLocation.viewportPoint?.y }
 
     var selectedZoomID: UUID? {
@@ -1058,20 +950,15 @@ struct EditorTimelineView: View {
         editorStore.timelineFocus.cameraMotionID
     }
 
-    /// One activation path for mouse, keyboard and accessibility. Timed clips
-    /// reveal themselves only when the playhead is outside their authored
-    /// interval, so an intentional frame inside the clip is never disturbed.
     func activateTimelineSelection(_ selection: EditorSelection,
                                    extendingWith flags: NSEvent.ModifierFlags? = nil) {
         let modifiers = flags ?? timelinePressModifiers
-        // A pending mouse-up can outlive the clip hit on mouse-down.
         guard EditorTimelineSelectionPresentation.reconcilingSelection(
             selection, in: editorStore.project.timeline
         ) == selection else { return }
         editorStore.claimTimelineKeyboardFocus()
         primaryTrimDraft = nil
         primaryRetimeDraft = nil
-        // Use the modifiers from the press, before any selection/drag edit.
         if modifiers.contains(.shift) || modifiers.contains(.command), Self.isGroupSelectable(selection) {
             toggleInMultiSelection(selection, modifiers: modifiers)
             return
@@ -1125,9 +1012,6 @@ struct EditorTimelineView: View {
         return camera.sourceStartTime - (cameraSyncMedia?.microphone?.sourceStartTime ?? 0)
     }
 
-    /// A lip-sync correction smaller than one captured camera frame is hard to
-    /// judge by eye. Keep 40 ms as the useful minimum even for higher-FPS
-    /// sources, while slower cameras still advance by one native frame.
     var cameraSyncAdjustmentStep: TimeInterval {
         let frameRate = max(cameraSyncSourceID.map { mediaSession.inventories(for: $0).camera.videoFrameRate ?? 25 } ?? 25, 1)
         return max(1 / frameRate, 0.040)
@@ -1141,8 +1025,6 @@ struct EditorTimelineView: View {
         if selectedCameraSyncAnchorID != nil {
             dismissCameraSyncSelection()
         }
-        // Selecting something outside the group (e.g. on the canvas)
-        // ends the group selection.
         let modifiers = timelinePressModifiers
         if !multiSelection.isEmpty, !marqueeModel.isActive,
            !modifiers.contains(.shift), !modifiers.contains(.command) {
@@ -1166,14 +1048,8 @@ struct EditorTimelineView: View {
         isLayoutTransitioning || (timelineScrollView?.documentView as? NativeTimelineDocument)?.isZoomingWindow == true
     }
 
-    /// Resolve the timeline's media width only inside consumers that lay out
-    /// clips. Keeping this inside the document avoids invalidating unrelated
-    /// track labels or the surrounding vertical scroll layout on zoom.
     private func mediaWidth(for viewportWidth: CGFloat, canvas: Bool = false) -> CGFloat {
         if holdsTimelineLayout && timelineContentWidth > 1 { return timelineContentWidth }
-        // The AppKit scroll view already tracks live zoom. Rebuilding it
-        // on release would force a second, window-wide layout. Its hosted
-        // content observes only the committed zoom for hit-testing.
         return TimelineAxis.mediaWidth(viewportWidth) * CGFloat(canvas ? settledZoom : timelineZoom)
     }
 
@@ -1187,7 +1063,6 @@ struct EditorTimelineView: View {
         let duration = max(timelineDuration, 0.001)
         return EditorTimelineColumnLayout(labelWidth: timelineLabelWidth) { presentedLabelWidth in
         VStack(spacing: 0) {
-            // Split/delete use selection, unlike the scroll document below.
             EditorViewScope { timelineControls() }
             EditorFadingHairline(opacity: 0.08)
                 .frame(height: timelineDividerHeight, alignment: .center)
@@ -1252,7 +1127,6 @@ struct EditorTimelineView: View {
                         .accessibilityHidden(true)
                 }
                 .overlay(alignment: .topLeading) {
-                    // Keep the button above the independently composited playhead.
                     EditorViewScope {
                         if hoveredCut != nil {
                             primaryCutTip(width: primaryInteractionWidth, duration: duration)
@@ -1285,7 +1159,6 @@ struct EditorTimelineView: View {
                 }
                 .task(id: recordingDropPreview.lane) {
                     guard let lane = recordingDropPreview.lane, draggingSound else { return }
-                    // The temporary audio row must have reached AppKit layout.
                     await Task.yield()
                     guard !Task.isCancelled, recordingDropPreview.lane == lane else { return }
                     revealLowerLane(lane, preview: true)
@@ -1351,25 +1224,13 @@ struct EditorTimelineView: View {
         .transaction(value: timelineLabelsCollapsed) { $0.animation = nil }
         .frame(height: timelineHeight)
         .onChange(of: preferredPanelHeight, initial: true) { _, height in
-            // Live window resizing must follow the pointer, without repeatedly
-            // starting the track-expansion animation or disabling gestures.
-            // A temporary drop row must not invoke the parent's animated
-            // workspace reflow, which disables timeline hit testing for 320 ms.
             let animate = lastHeightReportLayout == layout && !timelineMediaDragActive
             lastHeightReportLayout = layout
             onPreferredHeightChange(height, animate)
         }
-        // The floating island beneath supplies the lit material.
-        // The parent freezes the preview raster during workspace reflow; the
-        // timeline may animate its layout without issuing intermediate renders.
         .onChange(of: editorStore.timelineRevision) { _, _ in
             (timelineScrollView?.documentView as? NativeTimelineDocument)?.endProjection()
-            // A ripple edit can remove the SwiftUI view that owned the current
-            // mouse sequence before `onEnded` arrives. End every local gesture
-            // together with the structural timeline change; otherwise a dead
-            // zoom/motion ID can continue intercepting the next drag.
             recoverAbandonedTimelineGesture()
-            // 媒体重建会置换传输层与输出端点，悬浮预览的所指时刻随之失效。
             playbackController.endHoverPreview()
             let reconciledSelection = EditorTimelineSelectionPresentation.reconcilingSelection(
                 editorStore.selection, in: editorStore.project.timeline
@@ -1420,9 +1281,6 @@ struct EditorTimelineView: View {
         .background {
             EditorSelectionObserver(store: editorStore) { _, selection in handleTimelineSelection(selection) }
         }
-        // The inspector's multi-select page ("3 个柔化") reads the group.
-        // Defer publishing onto `editorStore.groupSelection` until marquee ends
-        // so sweeping across 50 clips does not rebuild the whole EditorView per clip.
         .background {
             EditorViewScope {
                 Color.clear.onChange(of: inspectorGroup, initial: true) { _, group in
@@ -1473,9 +1331,6 @@ struct EditorTimelineView: View {
             NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
         ) { _ in
             persistTimelineZoomImmediately()
-            // A drag released over another app may not produce a SwiftUI drop
-            // callback. Losing application focus is nevertheless a terminal
-            // drag outcome and must clear the transient source state.
             endPrimarySegmentDrag()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
@@ -1483,10 +1338,6 @@ struct EditorTimelineView: View {
         }
         .onChange(of: windowDeactivationRevision) { _, _ in
             (timelineScrollView?.documentView as? NativeTimelineDocument)?.setSliderEditing(false)
-            // EDT-015/016: store-owned drafts were already cancelled at this
-            // boundary, but the timeline's own drag and sync states were not.
-            // End them together so no marker remains focused and no segment
-            // stays dimmed after a notification or sibling panel takes key.
             cancelActiveTimelineGesture()
             dismissCameraSyncSelection()
             playbackController.endHoverPreview()
@@ -1501,7 +1352,6 @@ struct EditorTimelineView: View {
             await loadInsertedWaveforms()
         }
         .task(id: usesWaveformClips) {
-            // Persist only the settled preference; rapid reversals stay local to the timeline.
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             UserDefaults.standard.set(usesWaveformClips, forKey: "cn.laogou.dogsc.editor.waveform-clips")
         }

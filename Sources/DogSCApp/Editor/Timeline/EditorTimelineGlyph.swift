@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// The timeline icons share a 24-point grid. Store each path once so densely
-/// populated rows don't parse or rebuild the drawing on every mouse move.
 struct TimelineGlyph: View {
     enum Kind: CaseIterable {
         case pointer, cut, hand, undo, redo, trash, minus, plus, split
@@ -47,7 +45,6 @@ struct TimelineGlyph: View {
                 p.addCurve(to: CGPoint(x: 10, y: 17.5), control1: CGPoint(x: 8.433, y: 14), control2: CGPoint(x: 10, y: 15.567))
                 p.closeSubpath()
             case .hand:
-                // Same open palm as the picker, on the timeline's 24pt grid.
                 func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * 1.2, y: y * 1.2) }
                 func line(_ x: CGFloat, _ y: CGFloat) { p.addLine(to: point(x, y)) }
                 func curve(_ x: CGFloat, _ y: CGFloat, _ a: CGFloat, _ b: CGFloat) {

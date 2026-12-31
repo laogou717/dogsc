@@ -1,11 +1,5 @@
-// From the repository root:
-// swiftc Sources/DogSCApp/DesignSystem/{AppTypography,EditorDesignTokens,AppLineIcon}.swift Tools/InstallerLayout.swift -o /tmp/dogsc-layout
-// /tmp/dogsc-layout Resources/DMGBackground.png
-// Pass --preview after a different output path to check the Finder icon positions.
 import SwiftUI
 
-/// The volume is a native Finder window. Only the instruction layer is baked
-/// into the image. Leave both real icons, selection rings and labels to Finder.
 private struct Installation: View {
     let preview: Bool
 

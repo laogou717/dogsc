@@ -13,8 +13,6 @@ enum InteractionSoundChannel: CaseIterable, Sendable {
     }
 }
 
-/// Only the voice and timing belong to the prepared media. Project faders
-/// are applied later, so a live volume drag never has to rebuild any samples.
 enum InteractionVoice: Codable, Equatable, Sendable {
     case push(InteractionSoundMix.Motion)
     case release(InteractionSoundMix.Motion)
@@ -49,7 +47,6 @@ enum InteractionVoice: Codable, Equatable, Sendable {
         case .typing(.laptop): takes = Self.laptop
         case .typing(.typewriter): takes = Self.typewriter
         }
-        // Stable across playback, export and muting a neighbouring event.
         guard !takes.isEmpty, time.isFinite, time >= 0 else { return nil }
         let phase = (time * 1_000).rounded() * 0.61803398875
         guard phase.isFinite else { return nil }
@@ -65,16 +62,12 @@ enum InteractionVoice: Codable, Equatable, Sendable {
 
     static let felt = bank("FeltKeys", frames: 4392, count: 8, mono: true)
 
-    // Approved Sound takes. Each bank is a series of equal-length stereo
-    // 24 kHz Int16LE one-shots, matched by K-weighted energy within its family.
     private static let walnut = bank("Walnut", frames: 4800, count: 4)
     private static let laptop = bank("Laptop", frames: 3816, count: 3)
     private static let typewriter = bank("Typewriter", frames: 4728, count: 3)
     private static let quiet = bank("QuietSwitch", frames: 3192, count: 2)
     private static let crisp = bank("CrispSwitch", frames: 2736, count: 2)
     private static let trackpad = bank("Trackpad", frames: 3600, count: 2)
-    // Align the strongest 41 ms of air to the movement centre, rather
-    // than the loudest individual waveform sample.
     private static let bassPush = bank("BassPush", frames: 21502, count: 1, centre: 12363)
     private static let bassReturn = bank("BassReturn", frames: 15684, count: 1, centre: 6688)
 

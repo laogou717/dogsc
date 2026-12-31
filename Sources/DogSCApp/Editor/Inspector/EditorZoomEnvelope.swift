@@ -1,11 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// The shape of one zoom, drawn the way a synthesiser draws an envelope:
-/// time runs right, magnification rises (on a log scale, so 2× and 4× feel
-/// equally far apart). Drag the first node to set how long the push-in
-/// takes and how far it goes, the middle node to set how far, and the last
-/// node to set how long the pull-out takes. The dot follows the playhead.
 struct EditorZoomEnvelope: View {
     let editorStore: EditorStore
     let animation: ZoomAnimationClip
@@ -28,7 +23,6 @@ struct EditorZoomEnvelope: View {
     private let maxScale = 6.0
     private let minimumPeak = 1.05
 
-    /// The zoom clip's own amber, the same hue as its lane on the timeline.
     private var accent: Color { EditorTheme.focus }
 
     private var total: Double {
@@ -57,10 +51,6 @@ struct EditorZoomEnvelope: View {
     var body: some View {
         GeometryReader { proxy in
             let plot = plotRect(in: proxy.size)
-            // The curve is drawn by an Equatable view from plain values, so
-            // an unrelated editor update (a timeline drag elsewhere) does not
-            // redraw it, and the axis text is laid out once as ordinary Text
-            // instead of being resolved again inside every Canvas pass.
             EnvelopeCanvas(drawing: drawing(plot: plot))
                 .equatable()
                 .overlay(alignment: .topLeading) { axisLabels(plot: plot) }
@@ -123,8 +113,6 @@ struct EditorZoomEnvelope: View {
             EditorSliderValueFormat.seconds.text(for: animation.exitDuration)
         ))
     }
-
-    // MARK: Geometry
 
     private func plotRect(in size: CGSize) -> CGRect {
         CGRect(
@@ -199,11 +187,7 @@ struct EditorZoomEnvelope: View {
         }
     }
 
-    // MARK: Curve
-
     private func magnificationAt(_ t: Double) -> Double {
-        // Sample the evaluated track, including adjacent hand-offs and saved
-        // phase offsets. Authoring knobs still retain the requested durations.
         track.sample(
             at: animation.startTime + min(max(t, 0), curveDuration),
             motion: editorStore.previewProject.motion
@@ -277,8 +261,6 @@ struct EditorZoomEnvelope: View {
     }
 }
 
-/// The last sampled curve, reused while the clip, its neighbours and the
-/// plot are unchanged (sampling the resolved track is the costly part).
 private final class EnvelopeCurveCache {
     struct Key: Equatable {
         let track: ZoomAnimationTrack
@@ -331,7 +313,6 @@ private struct EnvelopeCanvas: View, Equatable {
             area.addLine(to: CGPoint(x: plot.maxX, y: plot.maxY))
             area.addLine(to: CGPoint(x: plot.minX, y: plot.maxY))
             area.closeSubpath()
-            // A flat wash under the curve, no gradient.
             context.fill(area, with: .color(stroke.opacity(0.12)))
             context.stroke(curve, with: .color(stroke), style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
             if let dot = drawing.playhead {

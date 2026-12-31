@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Related parameters stacked as rows.
 struct EditorParameterGroup<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
@@ -11,10 +10,6 @@ struct EditorParameterGroup<Content: View>: View {
     }
 }
 
-// MARK: - Volume row
-
-/// One audio channel: icon and name, a volume rail with an editable value,
-/// and a mute toggle. Same row grammar as every other parameter.
 struct EditorMixerStrip: View {
     let editorStore: EditorStore
     let title: String
@@ -29,8 +24,6 @@ struct EditorMixerStrip: View {
 
     var body: some View {
         let muted = isMuted.wrappedValue
-        // EDT-079 (声音): name, slider and value in one row, the mute button
-        // after them; everything centred on the 30 pt row.
         HStack(alignment: .center, spacing: 6) {
             EditorTransactionalSliderRow(
                 editorStore: editorStore,
@@ -66,7 +59,6 @@ struct EditorMixerStrip: View {
     }
 }
 
-/// A channel the recording did not capture.
 struct EditorMixerGhostStrip: View {
     let title: String
     let icon: AppLineIcon.Kind

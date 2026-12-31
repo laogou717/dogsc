@@ -3,8 +3,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum AgentFileLinks {
-    /// Markdown parses </Users/…> as a URL without a scheme. Decode URL paths
-    /// once, and keep the cache of parsed replies independent of the open chat.
     static func fileURL(_ link: URL, relativeTo base: URL?) -> URL? {
         let host = link.host() ?? ""
         guard link.scheme == nil || link.isFileURL,
@@ -17,8 +15,6 @@ enum AgentFileLinks {
         return URL(filePath: path, relativeTo: base).absoluteURL
     }
 
-    /// Return nil for normal prose, so the streaming and selection behavior of
-    /// ordinary SwiftUI Text stays intact. No filesystem work during layout.
     static func resolving(_ original: AttributedString, relativeTo base: URL?) -> AttributedString? {
         var result = original
         var found = false
@@ -27,7 +23,6 @@ enum AgentFileLinks {
             if let link = run.link ?? run.imageURL {
                 target = fileURL(link, relativeTo: base)
             } else if run.inlinePresentationIntent?.contains(.code) == true {
-                // A path in backticks is literal, including any # or % in its name.
                 let path = String(original[run.range].characters)
                 guard (path.hasPrefix("/") && !path.hasPrefix("//")) || path.hasPrefix("~/"),
                       !path.contains("\n"), !path.contains("\0") else { continue }
@@ -69,8 +64,6 @@ enum AgentFileAction: Int, CaseIterable {
         }
         let workspace = NSWorkspace.shared
         if self == .open {
-            // Generated links can also name programs or scripts. Show those
-            // in Finder instead of launching them from an assistant reply.
             let type = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.contentTypeKey]).contentType
             if type?.conforms(to: .application) != true, type?.conforms(to: .executable) != true,
                type?.conforms(to: .script) != true, workspace.open(url) { return }
@@ -91,8 +84,6 @@ extension View {
     }
 }
 
-/// A paragraph may contain several files and web links. Use TextKit's actual
-/// glyph positions for the contextual menu, including on wrapped link labels.
 struct AgentLinkedText: NSViewRepresentable {
     let text: AttributedString
     let size: CGFloat

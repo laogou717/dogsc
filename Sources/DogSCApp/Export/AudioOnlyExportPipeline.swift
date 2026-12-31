@@ -2,8 +2,6 @@ import AVFoundation
 import Foundation
 import RecorderCore
 
-/// Exports the same cut, retimed and per-segment mixed audio heard in the
-/// editor without starting the video renderer or encoding a placeholder frame.
 final class AudioOnlyExportPipeline: @unchecked Sendable {
     private var session: AVAssetExportSession!
     private let media: TimelineCompositionBundle

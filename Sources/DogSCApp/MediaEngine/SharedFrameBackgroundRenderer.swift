@@ -4,9 +4,6 @@ import CoreImage.CIFilterBuiltins
 import Foundation
 import RecorderCore
 
-/// Pattern tiles are immutable Core Image recipes shared by preview and export.
-/// Only the affine phase changes during playback, so recreating a CGContext and
-/// CGImage for every display tick would waste the preview frame budget.
 private final class BackgroundPatternTileCache: @unchecked Sendable {
     private let storage: NSCache<NSString, CIImage> = {
         let cache = NSCache<NSString, CIImage>()
@@ -41,10 +38,6 @@ extension SharedFrameRenderer {
         )
     }
 
-    /// A pattern's authored size is relative to the canvas short edge. At 1x
-    /// the pattern intentionally matches the former 0.5x density, leaving a
-    /// useful smaller range below the default without changing preview/export
-    /// density.
     private nonisolated static func patternTileSize(
         preset: BackgroundPatternPreset,
         canvasRect: CGRect,
@@ -86,10 +79,6 @@ extension SharedFrameRenderer {
         }) else {
             return background
         }
-        // Only the transparent line/dot overlay is tiled. Tiling an opaque
-        // white tile lets Core Image sample the tile boundary during scaling,
-        // which creates false grid seams in dot-only presets and leaves those
-        // seams visible even when pattern opacity is reduced.
         let overlay = tile.applyingFilter(
             "CIAffineTile",
             parameters: [

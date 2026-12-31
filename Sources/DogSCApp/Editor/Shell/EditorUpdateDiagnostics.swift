@@ -2,9 +2,6 @@ import Foundation
 import QuartzCore
 import os
 
-/// Enable alongside Metal diagnostics with DOGSC_PREVIEW_DIAGNOSTICS=1.
-/// Measure UI callback spacing separately from CPU work. No idle timer and
-/// no per-frame log, document data, or image capture.
 @MainActor
 final class EditorUpdateDiagnostics {
     enum Metric: String, Sendable {

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Optical parameters sampled at a camera cut. Disabled effects contribute
-/// zero instead of switching a Boolean halfway through the transition.
 struct ShotOptics {
     var texture: LensTextureSettings
     var blur: Double
@@ -19,7 +17,6 @@ struct ShotOptics {
         manual = lens.focusDirection == .manual ? 1 : 0
     }
 
-    // A focus band is a line. Its period is 180°, not one revolution.
     private static func interpolateAngle(_ a: Double, _ b: Double, _ t: Double) -> Double {
         a + (b - a).remainder(dividingBy: .pi) * t
     }
@@ -38,8 +35,6 @@ struct ShotOptics {
         result.blur = mix(blur, other.blur)
         result.depth = mix(depth, other.depth)
         result.vignette = mix(vignette, other.vignette)
-        // An inactive band has no direction. Do not turn the visible band
-        // toward a stored but disabled angle while it fades.
         if depth == 0 {
             result.angle = other.angle
             result.manual = other.manual
@@ -61,13 +56,9 @@ struct ShotOptics {
         if fields.contains(.texture) { texture = other.texture }
     }
 
-    /// Resolve intensity once, after zoom and spatial shots have handed off.
-    /// A shared 20% look and a 60% shot therefore go 20 → 60 → 20. Motion
-    /// blur stays tied to actual camera velocity, even under a timed look.
     func screenLook(scene: RecordingLens, shotWeight: Double, clips: [ScreenEffectClip],
                     at time: Double, duration: Double, bypass: Bool = false) -> Self {
         if bypass {
-            // Keep camera geometry and velocity blur in the monitor comparison.
             var clean = Self(RecordingLens())
             clean.blur = shotWeight > 0 ? blur : 0
             return clean
@@ -84,8 +75,6 @@ struct ShotOptics {
                 continue
             }
             var start = look
-            // Touching ranges hand each shared effect directly to its next
-            // value. Changing the right vignette must not pulse the texture.
             let entering = time < clip.timing.startTime + clip.timing.duration / 2
             let edge = entering ? clip.timing.startTime : clip.timing.endTime
             if let neighbor = clips.last(where: {
@@ -107,8 +96,6 @@ struct ShotOptics {
         let next = Self(motion.lens)
         guard let previous, previous.paceMode != .pullBack else { return next }
         let together = abs(previous.endTime - shot.startTime) <= ZoomInterpolator.adjacencyTolerance
-        // A continuous camera can also bridge the gap between two nearby
-        // operations. Keep the preceding look through the gap, then dissolve.
         let joined = camera.map { $0.startTime < shot.startTime && $0.endTime >= shot.endTime } ?? false
         guard together || joined else { return next }
         let duration = together ? shot.handoffDuration(motion: motion) : min(shot.duration, 0.18)

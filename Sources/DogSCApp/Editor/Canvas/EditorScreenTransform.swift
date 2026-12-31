@@ -1,8 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// Keep the reference angle fixed from mouse-down, even when the projected
-/// surface or its handles move during a drag.
 struct CanvasRotationOrigin {
     let id: UUID
     let rotationDegrees: Double
@@ -85,8 +83,6 @@ extension CanvasPreview {
         let y = (quad.topRight.y + quad.topLeft.y) / 2 - 23 * dx / length
         var handle = CGPoint(x: min(max(x, 18), max(size.width - 18, 18)),
                              y: min(max(y, 18), max(size.height - 18, 18)))
-        // Large shots can push the entire top edge offscreen. Leave room for
-        // both the focus puck and the quick controls along the upper left.
         if handle.y < 54 && handle.x < 282 { handle.y = min(size.height / 2, 68) }
         if hypot(handle.x - pivot.x, handle.y - pivot.y) < 45 {
             handle.x = handle.x < size.width / 2 ? min(handle.x + 80, size.width - 18) : max(handle.x - 80, 18)

@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Keep playback at the physical centre, allowing only the minimum shift
-/// needed to fit a wider side group. The caller handles very narrow widths.
 struct EditorMonitorBarLayout: Layout {
     let width: CGFloat
     var height: CGFloat = EditorCanvasBarMetrics.height
@@ -27,9 +25,6 @@ struct EditorMonitorBarLayout: Layout {
     }
 }
 
-
-/// Size only the control rows from the proposed width. A single set of
-/// controls follows the window without a second layout or preference pass.
 struct EditorMonitorFooterLayout: Layout {
     let focused: Bool
 
@@ -44,9 +39,6 @@ struct EditorMonitorFooterLayout: Layout {
     }
 }
 
-/// Keep the five groups mounted across the one-row / two-row breakpoint.
-/// In particular, a zoom must not detach the clock, preview quality switch
-/// or volume slider halfway through a resize.
 struct EditorProgrammeBarLayout: Layout {
     private enum Slot: Int {
         case clock, playback, level, framing, review, leftRule, rightRule

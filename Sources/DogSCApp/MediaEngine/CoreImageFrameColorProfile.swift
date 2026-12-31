@@ -18,9 +18,6 @@ enum FrameColorProfileError: LocalizedError {
     }
 }
 
-/// One executable lowering of RecorderCore's color contract. Preview and
-/// export must construct their Core Image contexts through this value instead
-/// of falling back to a display-dependent RGB space.
 struct CoreImageFrameColorProfile: @unchecked Sendable {
     let workingColorSpace: CGColorSpace
     let outputColorSpace: CGColorSpace
@@ -45,9 +42,6 @@ struct CoreImageFrameColorProfile: @unchecked Sendable {
         ])
     }
 
-    /// PRE-001...PRE-006: the editor presents through a CAMetalLayer. Building
-    /// the context against that exact device lets Core Image encode directly
-    /// into the drawable instead of creating a CPU-backed CGImage every tick.
     func makeMetalContext(
         commandQueue: MTLCommandQueue,
         cacheIntermediates: Bool

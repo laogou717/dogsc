@@ -3,8 +3,6 @@ import Foundation
 import Metal
 import RecorderCore
 
-/// Samples only public, low-cost counters once per recovery heartbeat. It does
-/// no process enumeration and never runs on a media callback queue.
 final class RecordingPerformanceMonitor: @unchecked Sendable {
     private struct CPUCounters {
         let processNanoseconds: UInt64
@@ -113,9 +111,6 @@ final class RecordingPerformanceMonitor: @unchecked Sendable {
         if let available = values?.volumeAvailableCapacity {
             return Int64(available)
         }
-        // Some mounted or virtual volumes do not expose URL capacity resource
-        // keys even though the public filesystem attributes are available.
-        // Keep recording diagnostics useful on those volumes as well.
         let attributes = try? FileManager.default.attributesOfFileSystem(
             forPath: url.path
         )

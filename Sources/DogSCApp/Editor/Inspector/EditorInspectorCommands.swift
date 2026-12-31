@@ -67,8 +67,6 @@ extension EditorInspectorView {
         }
     }
 
-    /// 布局预设按钮：在播放头处以一次缓动过渡（≈淡入淡出）切到指定布局；
-    /// 播放头已落在某段布局动画内时改为直接更新该段的目标。
     func cameraLayoutPresetButton(
         _ title: String,
         icon: String,
@@ -77,9 +75,6 @@ extension EditorInspectorView {
         EditorCameraLayoutPresetButton(title: title, icon: icon, action: action)
     }
 
-    /// 插入（或更新播放头所在的）布局动画。`screenTarget` 非空时同时插入/更新
-    /// 同时间窗的屏幕动画并配对 groupID（拖动一侧另一侧跟随），两条轨道一次
-    /// replaceTimeline 提交，撤销也是一次。
     func insertCameraLayoutPreset(
         layout: CameraLayoutMode,
         position: NormalizedPoint,
@@ -96,7 +91,6 @@ extension EditorInspectorView {
             opacity: 1
         )
 
-        // 配对 ID：两侧已有配对则沿用，否则新建
         let activeCamera = timeline.cameraMotionClips.first(where: {
             playbackTime >= $0.timing.startTime && playbackTime < $0.timing.endTime
         })
@@ -117,9 +111,6 @@ extension EditorInspectorView {
                 timeline.cameraMotionClips[index].groupID = pairID
             }
         } else {
-            // 与时间线上手动点击创建完全一致：贴合相邻片段、带默认回落时长，
-            // 片段结束后自动回到基础状态（布局想“变回来”不需要再手动加动画）。
-            // 组合预设的两侧时间窗取两条轨道的并集贴合，保证成对一致。
             let among = timeline.cameraMotionClips.map(\.timing)
                 + (screenTarget == nil ? [] : timeline.screenMotionClips.map(\.timing))
             guard let fitted = EditorTimelineMath.fitMotionTiming(
@@ -171,8 +162,6 @@ extension EditorInspectorView {
             onError(error.localizedDescription)
         }
     }
-
-    // MARK: - 自定义布局预设
 
     static let savedLayoutPresetsKey = "layout-presets"
 
@@ -283,9 +272,6 @@ extension EditorInspectorView {
         )
     }
 
-    /// The automatic map previews the recorded pointer at the playhead. Its
-    /// first edit goes through the same binding as manual focus and changes
-    /// the clip's origin within that single continuous undo transaction.
     func displayedZoomFocusBinding(_ index: Int) -> Binding<NormalizedPoint> {
         let authoredFocus = zoomAnimationFocusBinding(index)
         let id = editorStore.previewProject.zoomAnimations.indices.contains(index)
@@ -505,9 +491,6 @@ extension EditorInspectorView {
                 onCommit: commitZoomTimeEditing,
                 onCancel: { _ in cancelZoomTimeEditing() }
             ),
-            // Exact entry is the fast path for large changes. Keeping these two
-            // buttons discrete prevents press-and-hold from producing a long
-            // chain of separate document undo commands.
             repeatsSteps: false
         )
     }
@@ -573,10 +556,6 @@ extension EditorInspectorView {
         editorStore.cancelInteraction()
     }
 
-    /// Inspector timing edits use the same draft repair as timeline dragging.
-    /// In particular, breaking or creating adjacency may change the effective
-    /// return window of the edited clip and its predecessor; publishing only
-    /// the selected clip would make the two editing surfaces disagree.
     func updateZoomTimeAnimation(_ animation: ZoomAnimationClip) {
         let ownsInteraction = editorStore.interaction?.commandScope == .selection
             && editorStore.interaction?.selection == .zoom(animation.id)
@@ -626,10 +605,6 @@ extension EditorInspectorView {
         }
     }
 
-    /// Reuse the selected clip's authored magnification without flattening
-    /// every clip's timing or focal point. Applying those spatial/timing
-    /// values globally would move automatic cursor-follow zooms to one spot
-    /// and could create overlapping return transitions.
     func applySelectedZoomScaleToAll(_ scale: Double) {
         let resolvedScale = min(max(scale.isFinite ? scale : 1.6, 1), 6)
         var timeline = editorStore.project.timeline
@@ -650,7 +625,6 @@ extension EditorInspectorView {
     }
 }
 
-/// 用户保存的摄像头+录屏组合布局预设（存 UserDefaults，按名称去重）。
 struct SavedLayoutPreset: Codable, Equatable {
     var name: String
     var layout: CameraLayoutMode

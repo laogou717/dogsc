@@ -1,8 +1,6 @@
 import AppKit
 import RecorderCore
 
-/// The tip and the artwork live in the same 112 pt, top-left coordinate
-/// system. The picker, paused frame, live surface and export use this image.
 enum CursorIllustrations: String, CaseIterable {
     case orbit, glove, puppy, rabbit, lantern, fir, pencil, arcade
 
@@ -52,7 +50,6 @@ enum CursorIllustrations: String, CaseIterable {
             CGColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
                     blue: CGFloat(rgb & 255) / 255, alpha: 1)
         }
-        // Two coordinates give a line, four a quadratic control and endpoint.
         func shape(_ fill: UInt32?, _ stroke: UInt32?, _ width: CGFloat, _ nodes: [[CGFloat]]) {
             c.beginPath()
             for (index, p) in nodes.enumerated() {
@@ -150,8 +147,6 @@ enum CursorIllustrations: String, CaseIterable {
 }
 
 extension CursorIllustrations {
-    /// Roles share a small optical grid. The fingertip (or the insertion
-    /// point) is the hotspot, independently of the theme's arrow silhouette.
     static func contextualAssets() -> [ResolvedCursorAsset] {
         let themes = [CursorAssetID.roundedArrow, .roundedArrowWhite] + allCases.map(\.id)
         return themes.flatMap { id in
@@ -228,8 +223,6 @@ extension CursorIllustrations {
             let open = role == .systemOpenHand
             let cuff: CGFloat = open || pointing ? 82 : 78
             let edge = darkHand ? white : dark
-            // A single silhouette keeps the outside contour continuous into
-            // the cuff. Only the interior lines use a centred stroke.
             move(41, cuff)
             turn(33, cuff - 6, 18, 59)
             turn(14, 53, 19, 49); turn(23, 46, 29, 51); line(35, 56)

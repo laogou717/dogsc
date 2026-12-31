@@ -3,10 +3,6 @@ import Foundation
 import os
 import QuartzCore
 
-/// Explicit, bounded diagnostics. Release does nothing unless launched with
-/// DOGSC_PREVIEW_DIAGNOSTICS=1; no per-second production logs or frame images.
-/// All shared state is lock-protected, and CI waits run on a utility collector,
-/// never the main actor or the serial composition/presentation queue.
 final class PreviewFrameDiagnostics: @unchecked Sendable {
     struct Frame: Sendable {
         let owner: PreviewFrameDiagnostics
@@ -89,8 +85,6 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
             let id = captureCount
             guard let startedAt = captures[id]?.startedAt, now - startedAt < 10,
                   let count = captures[id]?.measurements.count, count < 900 else { return nil }
-            // Mutate in place; copying Capture here would copy its entire
-            // measurement array on every append and distort the CPU timings.
             let collectInfo = now - (captures[id]?.lastInfoSampleAt ?? now) >= 0.25
                 && pendingRenderInfo < 4
             if collectInfo { captures[id]?.lastInfoSampleAt = now }
@@ -146,7 +140,6 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
             return true
         }
         guard reserved else { return }
-        // CIRenderTask is an immutable handle to already-enqueued CI work.
         let handle = RenderTaskHandle(task)
         collector.async { [self] in
             defer { lock.withLock { pendingRenderInfo -= 1 } }
@@ -190,8 +183,6 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
             "deadlineDelayMS": stats(samples.compactMap { s in s.presentedAt.map { max($0 - s.target, 0) * 1_000 } }),
             "sceneEvaluationMS": stats(samples.map(\.evaluationMS))
         ]
-        // Unified logging can truncate a single long JSON interpolation.
-        // Keep the display counts and their denominator in one short record.
         let pipeline: [String: Any] = [
             "capture": id, "epoch": capture.epoch,
             "renderQueueWaitMS": stats(samples.compactMap(\.queueMS)),
@@ -206,8 +197,6 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
             "ciPasses": stats(samples.compactMap(\.passes).map(Double.init)),
             "ciPixelsProcessed": stats(samples.compactMap(\.pixels).map(Double.init)),
         ]
-        // Render-task timings are sampled. Only positive presentation times
-        // count as visible base frames; the cursor is on a separate layer.
         func log(_ name: String, _ payload: [String: Any]) {
             guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
                   let text = String(data: data, encoding: .utf8) else { return }
@@ -216,8 +205,6 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
         log("measurement", report)
         log("pipeline", pipeline)
         log("kernels", kernels)
-        // Keep an outlier tied to its media time. Averages conceal cold
-        // compilation, which can be missed by the periodic kernel samples.
         if let spike = samples.max(by: { ($0.encodeMS ?? 0) < ($1.encodeMS ?? 0) }),
            let cost = spike.encodeMS, cost >= 40 {
             log("slow", ["capture": id, "output": spike.outputTime, "encodeMS": cost,
@@ -227,8 +214,6 @@ final class PreviewFrameDiagnostics: @unchecked Sendable {
         let visible = samples.filter { $0.presentedAt != nil }.sorted { $0.presentedAt! < $1.presentedAt! }
         log("source", ["capture": id, "videoFrameChanges": Set(visible.compactMap(\.screenRevision)).count,
                        "clockErrorMS": stats(visible.compactMap(\.clockErrorMS))])
-        // Count the HTML time samples on actual drawables. Metal can present
-        // a new composite while the web layer still shows an older sample.
         let targets = Set(samples.flatMap { $0.motions.map(\.target) })
         for (slot, target) in targets.enumerated() {
             let samplesForTarget = samples.filter { $0.motions.contains { $0.target == target } }

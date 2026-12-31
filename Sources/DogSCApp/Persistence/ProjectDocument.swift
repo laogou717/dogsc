@@ -1,10 +1,6 @@
 import Combine
 import RecorderCore
 
-/// The single mutable owner of the project currently open in the application.
-///
-/// ProjectWorkspace owns the document lifetime. EditorStore owns editor commands and
-/// transient gestures, but it never keeps a second persisted project snapshot.
 @MainActor
 final class ProjectDocument: ObservableObject {
     @Published private(set) var project: RecorderProject
@@ -14,9 +10,6 @@ final class ProjectDocument: ObservableObject {
         let titleOnly: Bool
     }
 
-    // Both objectWillChange and $project fire before the new value can be
-    // read through document.project. Revision-based readers need the opposite
-    // ordering so that a synchronous layout cannot cache old data as new.
     private let commits = PassthroughSubject<Commit, Never>()
     var didCommit: AnyPublisher<Commit, Never> { commits.eraseToAnyPublisher() }
 
@@ -24,8 +17,6 @@ final class ProjectDocument: ObservableObject {
         self.project = project
     }
 
-    /// Publishes one immutable project snapshot. Returning `false` lets command
-    /// callers distinguish a real commit from a no-op without a second diff.
     @discardableResult
     func replace(with replacement: RecorderProject) -> Bool {
         guard replacement != project else { return false }

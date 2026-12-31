@@ -2,13 +2,10 @@ import Foundation
 import RecorderCore
 import os
 
-/// Short original foley for the motion source clock. Only the requested voices
-/// are synthesised. Their PCM is shared by the offline player and the mixer.
 enum MotionSoundPalette {
     enum Gesture: String, CaseIterable {
         case glyph, press, slide, push, dock, erase, reveal, bridge
 
-        /// Seconds from sample onset to the visual accent at normal speed.
         var lead: Double {
             switch self {
             case .glyph: 0.004
@@ -44,8 +41,6 @@ enum MotionSoundPalette {
         return rendered
     }
 
-    /// A decaying resonant mode, or a short band of friction noise. Attack,
-    /// colour, decay, pitch travel and stereo position are independent.
     private struct Take {
         static let hz = Double(MotionSoundScore.rate)
         var left: [Double]
@@ -72,7 +67,6 @@ enum MotionSoundPalette {
                 if noise > 0 {
                     seed = seed &* 1_664_525 &+ 1_013_904_223
                     let white = Double(seed) / Double(UInt32.max) * 2 - 1
-                    // Topology-preserving state variable bandpass, stable during a sweep.
                     let g = tan(.pi * freq / rate)
                     let v = (band + g * (white - low)) / (1 + g * (g + noise))
                     band = 2 * v - band
@@ -89,8 +83,6 @@ enum MotionSoundPalette {
             }
         }
 
-        /// Trim DC and roll off the very end of the room response. A single
-        /// gain preserves the balance between the transient and the tail.
         func master(peak: Double) -> [Int16] {
             var mix = [Double]()
             mix.reserveCapacity(left.count * 2)
@@ -114,7 +106,6 @@ enum MotionSoundPalette {
         let hit = gesture.lead
         switch gesture {
         case .glyph:
-            // A padded type strike. The key release is quieter than the contact.
             var s = Take(0.120)
             s.layer(0, hit, 0.011, 2640*p, 910*p, e, noise: 0.87, pan: -0.09)
             s.layer(0.001, 0.003, 0.016, 710*p, 440*p, b)
@@ -158,7 +149,6 @@ enum MotionSoundPalette {
             s.layer(hit+0.014, 0.002, 0.009, 2420*p, 1020*p, 0.40*e, noise: 1.1)
             return s.master(peak: 0.25)
         case .reveal:
-            // A single damped resonant object, no multi-note notification.
             var s = Take(0.515)
             s.layer(0, hit, 0.061, 880*p, 2040*p, 0.52*e, noise: 0.83, pan: 0.16)
             s.layer(hit-0.019, 0.021, 0.052, 385*p, 344*p, 0.80*b)

@@ -4,7 +4,6 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// An authoring-time import. The renderer only reads the resulting project file.
 enum RemoteImageDownload {
     struct Image: Sendable {
         let bytes: Data
@@ -87,8 +86,6 @@ enum RemoteImageDownload {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Rasterize self-contained vector artwork using the native image loader. A
-    /// fixed pixel buffer also gives small favicon viewBoxes a usable editing size.
     @MainActor
     private static func rasterizedSVG(_ data: Data) throws -> Data {
         let invalid = RemoteSoundDownloader.Failure(message: "Use a self-contained SVG logo or its PNG version.")

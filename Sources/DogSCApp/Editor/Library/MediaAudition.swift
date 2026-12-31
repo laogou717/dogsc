@@ -2,8 +2,6 @@ import AVFoundation
 import Observation
 import RecorderCore
 
-/// Per-window, per-file state. Neither listening nor setting in/out points
-/// edits the project. Only the range, never the listening position, is placed.
 @MainActor @Observable
 final class EditorMediaExcerpt {
     let path: String
@@ -62,8 +60,6 @@ final class EditorMediaExcerpt {
         position = bounds.lowerBound
     }
 
-    /// Listen beyond an edit to check the cut without losing the selected
-    /// passage. Play/pause resumes that audition; adding still uses range.
     func start(at point: Double?) -> Double {
         if let point {
             wholeFilePreview = range != nil && (point < bounds.lowerBound || point >= bounds.upperBound)
@@ -77,9 +73,6 @@ final class EditorMediaExcerpt {
     }
 }
 
-/// AVPlayer can still report the previous position while seeking. Arm a
-/// selection's end only after arriving at its start. Otherwise jumping back
-/// into a selection from a later time can end the new preview immediately.
 @MainActor
 final class EditorAudioSeek {
     private var generation = 0
@@ -114,8 +107,6 @@ final class EditorAudioSeek {
     }
 }
 
-/// A single sound channel for imported files and bundled music. Progress
-/// changes only the active excerpt, never the whole grid or document.
 @MainActor
 final class MediaAudition {
     static let shared = MediaAudition()

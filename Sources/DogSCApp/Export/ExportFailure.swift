@@ -1,8 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// Display the local error as received, but build shareable diagnostics only
-/// from known fields. Framework descriptions and userInfo can contain paths.
 struct ExportFailure: Equatable {
     let message: String
     let diagnostics: String?

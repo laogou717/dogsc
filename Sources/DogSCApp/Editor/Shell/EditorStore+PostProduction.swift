@@ -7,8 +7,6 @@ import ImageIO
 import RecorderCore
 import UniformTypeIdentifiers
 
-/// Use the same settings for insertion and slider reset. A short
-/// excerpt reserves part of its duration at full level between the two fades.
 struct EditorAudioClipDefaults {
     let volume: Double
     let fadeIn: TimeInterval
@@ -33,7 +31,6 @@ struct EditorAudioClipDefaults {
 }
 
 extension EditorStore {
-    /// EDT-054: music or effect at the playhead, as long as the file allows.
     func addAudioClip(sourcePath: String, kind: AudioClipKind, at time: TimeInterval, outputDuration: TimeInterval,
                       sourceRange: ClosedRange<TimeInterval>? = nil, lane: Int? = nil) throws -> UUID {
         let fileDuration = Self.mediaFileDurationSeconds(at: ProjectFiles.url(sourcePath))
@@ -50,8 +47,6 @@ extension EditorStore {
             kind: kind
         )
         var timeline = project.timeline
-        // Prefer the previewed row. Recheck overlap now that the file's
-        // exact duration is known. The store validates track locks on commit.
         clip.lane = AudioDropPlacement.lane(for: clip.timing, preferred: lane ?? clip.lane,
             clips: timeline.audioClips, locks: lane == nil ? [] : trackLocks.tracks)
         timeline.audioClips.append(clip)
@@ -87,7 +82,6 @@ extension EditorStore {
         return asset
     }
 
-    /// Ordinary imports and favorite videos reference the existing file.
     @discardableResult
     func importMediaAssets(_ urls: [URL], library: AssetLibrary? = nil, keepingInProject: Bool = false,
                            into folderID: UUID? = nil) -> [MediaAsset] {
@@ -101,8 +95,6 @@ extension EditorStore {
         return result
     }
 
-    /// Reuse bin entries in input order. A timeline drop can commit its new
-    /// references and clips together instead of publishing a partial import.
     func stageMediaAssets(_ urls: [URL], in timeline: inout ProjectTimeline, library: AssetLibrary? = nil,
                           keepingInProject: Bool = false) -> [MediaAsset] {
         var result: [MediaAsset] = []
@@ -115,8 +107,6 @@ extension EditorStore {
             let favorite = library == nil && external ? AssetLibrary.shared.entries.first {
                 $0.favorite && $0.references(input.path)
             } : nil
-            // An explicit "keep in project" request and editable HTML packages
-            // still need local ownership. Dragging an existing video does not.
             let copyFavorite = favorite != nil && kind != .video
             if external && (keepingInProject || isShared || copyFavorite || MotionTemplateLibrary.contains(input)) {
                 guard let local else { continue }
@@ -153,12 +143,6 @@ extension EditorStore {
         return result
     }
 
-    /// EDT-054: inserts a video (or a still image, as a generated still
-    /// video) into the main track at an output time; the programme grows and
-    /// everything after it moves later.
-    /// `sourceRange` is the span of the file to insert; nil inserts all of it.
-    /// A still has no span, and a main-track HTML motion plays from its own
-    /// start, so there the marks only say how long the card runs.
     func insertOnMainTrack(_ asset: MediaAsset, at time: TimeInterval, sourceDurations: [UUID: TimeInterval],
                            sourceRange: ClosedRange<TimeInterval>? = nil) async throws {
         let path: String
@@ -216,15 +200,12 @@ extension EditorStore {
             duration: length,
             newSegmentID: id,
             sourceDurations: sourceDurations,
-            // A still stands in for itself, so only a real file has an in point.
             sourceStart: imagePath == nil ? max(sourceRange?.lowerBound ?? 0, 0) : 0
         )
         try replaceTimeline(with: timeline, actionName: "插入到主轨")
         selection = .primarySegment(id)
     }
 
-    /// EDT-067: a black (or solid colour) card on the main track. Everything
-    /// after it — subtitles, music, overlays, camera moves — moves later.
     @discardableResult
     func insertBlackOnMainTrack(at time: TimeInterval, duration: TimeInterval = 2, sourceDurations: [UUID: TimeInterval]) async throws -> UUID? {
         guard let package = ProjectFiles.package else { return nil }
@@ -236,10 +217,6 @@ extension EditorStore {
                         at: time, duration: duration, sourceDurations: sourceDurations, actionName: "插入黑场")
     }
 
-    /// EDT-071: an HTML motion on the main track, drawn live from its page in
-    /// preview and export (no video is rendered), so its fields stay
-    /// editable. A black stand-in gives the span its video track; the sound,
-    /// if any, is the clip's own file and moves with it.
     func insertHTMLMotionOnMainTrack(path: String, name: String, at time: TimeInterval, duration: TimeInterval,
                                      usesFrameStyle: Bool, sound: URL?, sourceDurations: [UUID: TimeInterval],
                                      sourceStart: Double = 0, fileDuration: Double? = nil) async throws -> UUID {
@@ -276,8 +253,6 @@ extension EditorStore {
         return (media, standIn)
     }
 
-    /// EDT-071: one field of a main-track HTML motion (nil restores the
-    /// page's own value).
     func setInsertedMotionProperty(_ id: UUID, name: String, value: AnimationPropertyValue?) {
         commitTimelineEdit(self, action: "调整动效参数") { timeline in
             guard case var .edited(segments) = timeline.sourceSequence,
@@ -299,8 +274,6 @@ extension EditorStore {
         return id
     }
 
-    /// EDT-067: whether a main-track insert fills the canvas or sits inside
-    /// the recording's frame styling.
     func setInsertedSegmentUsesFrameStyle(_ id: UUID, _ value: Bool) {
         guard case var .edited(segments) = project.timeline.sourceSequence,
               let index = segments.firstIndex(where: { $0.id == id }), segments[index].media != nil else { return }
@@ -310,7 +283,6 @@ extension EditorStore {
         try? replaceTimeline(with: timeline, actionName: value ? "应用画面样式" : "全屏显示")
     }
 
-    /// EDT-054: an overlay video at the playhead, sized to its own aspect.
     func addVideoClip(sourcePath: String, at time: TimeInterval, outputDuration: TimeInterval,
                       sourceRange: ClosedRange<TimeInterval>? = nil, configure: (inout VideoClip) -> Void = { _ in }) async throws -> UUID {
         let original = project.timeline
@@ -358,7 +330,6 @@ extension EditorStore {
         let length = min(sourceEnd - sourceStart, outputDuration - start)
         guard length > 0 else { throw VideoSourceError.invalidRange(name: URL(fileURLWithPath: sourcePath).lastPathComponent) }
         let canvasAspect = PreviewCanvasMetrics.latestSize.map { Double($0.height / max($0.width, 1)) } ?? (9.0 / 16.0)
-        // Full width when it fits the frame, otherwise full height.
         let width = aspect <= canvasAspect ? 1 : canvasAspect / aspect
         let timing = OverlayTiming(startTime: start, duration: length)
         var clip = VideoClip(
@@ -400,7 +371,6 @@ extension EditorStore {
         AppPreferences.rememberVideoCameraAbove(above, in: defaults)
     }
 
-    /// Replaces every subtitle at once (AI generation, SRT import).
     func replaceSubtitles(_ cues: [SubtitleCue], actionName: String = "更新字幕") throws {
         var timeline = project.timeline
         if timeline.subtitleCues.isEmpty, !cues.isEmpty, timeline.subtitleStyle == .legacyDefault {
@@ -412,11 +382,7 @@ extension EditorStore {
     }
 }
 
-
 extension ProjectTimeline {
-    /// Nil denotes the explicit "all subtitles" control. Updating that
-    /// control changes the requested property even on styled cues, leaving
-    /// their other differences alone. An empty selection never means "all".
     mutating func updateSubtitleStyle(ids: Set<UUID>?, _ update: (inout SubtitleStyle) -> Void) {
         if ids == nil { update(&subtitleStyle) }
         for index in subtitleCues.indices {
@@ -429,14 +395,9 @@ extension ProjectTimeline {
     }
 }
 
-
-/// Turns a still image into a short constant video so it can sit on the main
-/// track like any other clip (and be trimmed up to `fileDuration`).
 enum StillVideoMaker {
     static let fileDuration: TimeInterval = 60
 
-    /// Only supplies a video clock. Original image/GIF pixels are composited
-    /// directly, so dropping an image does not encode 60 seconds of pictures.
     static func makeImageStandIn(into folder: URL, duration: TimeInterval = fileDuration) async throws -> URL {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let output = folder.appendingPathComponent("image-clock-" + UUID().uuidString.prefix(8) + ".mov")
@@ -452,7 +413,6 @@ enum StillVideoMaker {
         }
     }
 
-    /// A solid colour clip (black by default), small and cheap to decode.
     static func makeSolid(color: CGColor, into folder: URL, duration: TimeInterval) async throws -> URL {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let output = folder.appendingPathComponent("black-" + UUID().uuidString.prefix(6) + ".mov")
@@ -468,8 +428,6 @@ enum StillVideoMaker {
         }
     }
 
-    /// Writes a constant-frame H.264 file by rendering a single pooled pixel
-    /// buffer once and reusing it read-only for every timestamp.
     private static func writeConstantFrame(
         to output: URL,
         width: Int,
@@ -526,7 +484,6 @@ enum StillVideoMaker {
         guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
     }
 
-    /// One H.264 file, drawing each frame with `draw` (time in seconds).
     static func write(to output: URL, width: Int, height: Int, fps: Int32, duration: TimeInterval,
                       codec: AVVideoCodecType = .h264, draw: (CGContext, Double) -> Void) async throws {
         let writer = try AVAssetWriter(outputURL: output, fileType: .mov)

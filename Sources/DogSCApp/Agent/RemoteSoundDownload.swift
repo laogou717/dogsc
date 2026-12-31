@@ -2,8 +2,6 @@ import AVFoundation
 import CryptoKit
 import Foundation
 
-/// Network work stays outside the editor actor. Files become library assets
-/// only after a complete, decodable download; playback never streams them.
 struct RemoteSoundDownloader: Sendable {
     static let shared = RemoteSoundDownloader()
     let fetch: @Sendable (URLRequest) async throws -> (URL, URLResponse)

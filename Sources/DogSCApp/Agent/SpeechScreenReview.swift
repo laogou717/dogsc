@@ -2,8 +2,6 @@ import AVFoundation
 import Foundation
 import RecorderCore
 
-/// Sparse, read-only screen evidence for the longest pauses on one page.
-/// A quiet microphone does not mean the viewer has nothing to watch.
 struct SpeechScreenReview: Sendable {
     struct Sample: Equatable, Sendable {
         let url: URL
@@ -13,9 +11,6 @@ struct SpeechScreenReview: Sendable {
         let sourceBounds: Range<Double>
 
         func accepts(_ actual: Double) -> Bool {
-            // AVFoundation reports when the displayed sample began. A held
-            // frame (e.g. a 1 fps still) may predate the requested instant by
-            // more than the seek tolerance. Never use one outside this slice.
             sourceBounds.contains(actual) && actual <= time + tolerance + 1.0 / 60_000
         }
     }
@@ -43,8 +38,6 @@ struct SpeechScreenReview: Sendable {
         }
     }
 
-    /// Both pause evidence and the contact sheet use the primary slice's
-    /// actual output-to-source map. Never compare an image/video placeholder.
     static func sample(at time: Double, media: TimelineCompositionBundle) -> Sample? {
         guard let slice = media.plan.primary.slice(atOutputTime: time),
               let local = slice.sourceTime(atOutputTime: time) else { return nil }
@@ -87,8 +80,6 @@ struct SpeechScreenReview: Sendable {
         }
     }
 
-    /// Ignore cursor-size changes and compression noise. Do not compare
-    /// across cuts or infer stillness from an incomplete set of samples.
     static func measure(_ jobs: [Job]) async throws -> [Result] {
         var readers: [URL: AVAssetImageGenerator] = [:]
         var results: [Result] = []

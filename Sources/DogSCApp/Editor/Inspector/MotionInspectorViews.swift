@@ -2,8 +2,6 @@ import Foundation
 import RecorderCore
 import SwiftUI
 
-// MARK: - Inspector scope
-
 struct MotionInspectorScopeHeader: View {
     @Environment(\.isEnabled) private var isEnabled
     let title: String
@@ -56,8 +54,6 @@ struct MotionInspectorScopeHeader: View {
         .background(EditorTheme.cardFill, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.card, style: .continuous))
     }
 }
-
-// MARK: - Screen motion
 
 struct ScreenMotionTargetInspector: View {
     @State private var referenceFrame: NSImage?
@@ -408,8 +404,6 @@ struct ScreenMotionTargetInspector: View {
     }
 }
 
-// MARK: - Camera motion
-
 struct CameraMotionTargetInspector: View {
     let editorStore: EditorStore
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
@@ -659,8 +653,6 @@ struct CameraMotionTargetInspector: View {
     }
 }
 
-// MARK: - Shared motion controls
-
 enum CameraTargetLayoutChoice: String, CaseIterable, Hashable {
     case shape
     case fullscreen
@@ -884,11 +876,7 @@ private func motionFooter(
     }
 }
 
-// MARK: - Pure interaction math
-
 enum MotionInspectorLogic {
-    /// Both insertion paths and the inspector illustration start from the
-    /// same shot. A saved user pose always takes precedence.
     static func screenClip(timing: TransitionTiming, style: ScreenMotionCreationStyle?, canvas: CanvasStyle) -> ScreenMotionClip {
         if let style { return style.clip(timing: timing) }
         let target = ScreenMotionState(position: .init(x: 0.5, y: 0.5),
@@ -896,9 +884,6 @@ enum MotionInspectorLogic {
         return ScreenMotionClip(timing: timing, target: target)
     }
 
-    /// 在播放头新建摄像运动时的起始目标：画面上此刻的姿态。基准取这一刻的
-    /// 逐片段摄像头（和渲染同一个函数），否则落在带独立摄像头的片段上新建，
-    /// 片段一开始就会跳回全片姿态。
     static func cameraTarget(at time: TimeInterval, in project: RecorderProject) -> CameraMotionState {
         let safeTime = max(time.isFinite ? time : 0, 0)
         let base = project.cameraMotionBase(atOutputTime: safeTime)
@@ -983,7 +968,6 @@ enum MotionInspectorLogic {
     }
 }
 
-/// 摄像头形状图标选择器：圆就是圆、方就是方，直接点图标，不用下拉菜单。
 struct CameraShapeIconPicker: View {
     let selection: CameraShape
     let onSelect: (CameraShape) -> Void

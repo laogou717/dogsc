@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Settings → AI: which local CLI the editor talks to (Codex, Claude Code,
-/// Antigravity CLI), its model and effort, one-click CLI install / version
-/// updates, and external MCP integrations.
 struct AppSettingsAIPage: View {
     @ObservedObject private var chat = AgentChatModel.shared
     @ObservedObject private var integrations = AgentIntegrations.shared
@@ -118,8 +115,6 @@ struct AppSettingsAIPage: View {
         }
     }
 
-    // MARK: Model
-
     private var modelMenu: some View {
         SettingsMenu(chat.selectedCLIModel.map { model in
             chat.effortLabel.isEmpty ? model.name : "\(model.name) · \(chat.effortLabel)"
@@ -150,8 +145,6 @@ struct AppSettingsAIPage: View {
         let effort = chat.cliEffort
         return efforts.contains(effort) ? effort : (chat.selectedCLIModel?.defaultEffort ?? "")
     }
-
-    // MARK: Connections
 
     private func connectionRow(_ candidate: AgentChatModel.Provider) -> some View {
         let executable = candidate.executable
@@ -276,8 +269,6 @@ struct AppSettingsAIPage: View {
         }
         return parts.joined(separator: " · ")
     }
-
-    // MARK: Other AIs
 
     private func integrationRow(_ target: AgentIntegrations.Target) -> some View {
         let state = integrations.state(target)

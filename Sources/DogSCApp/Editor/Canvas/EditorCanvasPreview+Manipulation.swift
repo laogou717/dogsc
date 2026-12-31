@@ -27,7 +27,6 @@ extension CanvasPreview {
 
         return ZStack(alignment: .topLeading) {
             if let screenDragPreviewImage {
-                // 拖动期间由覆盖层直接绘制屏幕内容：与命中形状同一坐标系，零滞后。
                 Image(nsImage: screenDragPreviewImage)
                     .resizable()
                     .frame(width: CGFloat(bounds.width), height: CGFloat(bounds.height))
@@ -93,8 +92,6 @@ extension CanvasPreview {
                                         canvasSize: canvasSize
                                     )
                                     screenCompositorSuppressed = screenDragPreviewImage != nil
-                                    // 摄像头也改由覆盖层绘制（位于屏幕预览之上），
-                                    // 否则屏幕预览会盖住合成帧里的摄像头，层级错乱。
                                     if screenCompositorSuppressed {
                                         cameraDragPreviewImage = pausedCameraDragImage(
                                             canvasSize: canvasSize
@@ -104,10 +101,6 @@ extension CanvasPreview {
                                 }
                                 guard let origin = screenDragOrigin,
                                       let interactionScope = screenDragScope else { return }
-                                // 与 CompositionScene 统一语义（内容的几分之几对齐画布
-                                // 的几分之几）配套：像素位移按 offset 对 pos 的导数
-                                // （画布尺寸 − 内容尺寸）换算；放大时为负值——抓取内容
-                                // 右拖等于可见区域左移，始终跟手。
                                 let xTravel = abs(canvasSize.width - CGFloat(scene.baseRect.width)) < 1
                                     ? 1
                                     : canvasSize.width - CGFloat(scene.baseRect.width)
@@ -118,7 +111,6 @@ extension CanvasPreview {
                                     x: min(max(origin.x + Double(value.translation.width / xTravel), 0), 1),
                                     y: min(max(origin.y + Double(value.translation.height / yTravel), 0), 1)
                                 )
-                                // 屏幕素材吸附画布中心
                                 let snapped = CanvasSnapMath.snapped(
                                     proposed,
                                     anchorsX: [0.5],
@@ -243,8 +235,6 @@ extension CanvasPreview {
             }
     }
 
-    /// The puck sets composition. The tracking switch owns pointer follow,
-    /// and dragging elsewhere on the card controls its orientation.
     func screenAnchorGizmo(
         clip: ScreenMotionClip,
         scene: FrameScreenScene,
@@ -298,9 +288,6 @@ extension CanvasPreview {
             .animation(SpringMotion.micro, value: active)
             .onHover { isScreenTiltGizmoHovered = $0 }
             .editorCursor(isDraggingAnchor ? .closedHand : .pointingHand)
-            // Keep the drag & tap gestures strictly on the 38×38 circle BEFORE
-            // `.position(...)`: `.position` expands its frame to the entire
-            // canvas, so attaching a gesture after it would hijack body drags.
             .highPriorityGesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
@@ -372,10 +359,6 @@ extension CanvasPreview {
         }
     }
 
-    /// Projected zoom focus puck on the monitor canvas when a recording zoom
-    /// clip is selected. Matches the 3D anchor puck's visual language and drag
-    /// feel: drag to reposition focus (auto-switching `.automatic` → `.manual`),
-    /// double-click to center.
     func zoomFocusGizmo(
         clip: ZoomAnimationClip,
         scene: FrameScreenScene,
@@ -549,8 +532,6 @@ extension CanvasPreview {
             .frame(width: cameraOuterSize.width, height: cameraOuterSize.height)
             .overlay {
                 if let dragPreviewImage, !isMaskFraming {
-                    // 拖动期间由覆盖层直接绘制摄像头内容：与选择框同一坐标系，
-                    // 零滞后；合成帧此时不含摄像头层（suppressCameraContent）。
                     Image(nsImage: dragPreviewImage)
                         .resizable()
                         .scaledToFill()
@@ -574,7 +555,6 @@ extension CanvasPreview {
                         .allowsHitTesting(false)
                 }
                 if isMaskFraming {
-                    // Direct mask-framing border + rule-of-thirds overlay.
                     RoundedRectangle(cornerRadius: cameraOuterRadius, style: .continuous)
                         .stroke(EditorTheme.accent, style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
                         .allowsHitTesting(false)
@@ -598,11 +578,8 @@ extension CanvasPreview {
             .contentShape(RoundedRectangle(cornerRadius: cameraOuterRadius, style: .continuous))
             .editorCursor(isMaskFraming ? (cameraFramingDragOrigin != nil ? .closedHand : .openHand) : .pointingHand)
             .gesture(
-                // 必须用全局坐标系：覆盖层本身会跟随拖动移动，局部坐标系会随视图
-                // 一起动，translation 被自身移动污染形成正反馈振荡（拖得越远越抖）。
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { value in
-                        // 点按只选中。进入拖动后才分离摄像头预览，避免按下瞬间露出背景。
                         guard cameraDragOrigin != nil || cameraFramingDragOrigin != nil
                             || Self.isCameraDrag(value.translation) else { return }
                         EditorDragFrameCoalescer.shared.submit {
@@ -655,7 +632,6 @@ extension CanvasPreview {
                                     1
                                 )
                             )
-                            // 摄像头吸附画布中心与四边停靠位
                             let snapped = CanvasSnapMath.snapped(
                                 proposed,
                                 anchorsX: [0, 0.5, 1],
@@ -713,7 +689,6 @@ extension CanvasPreview {
                         }
                         cameraDragOrigin = nil
                         cameraDragScope = nil
-                        // 立刻让合成帧带摄像头重渲染；覆盖图保留到落地回调或超时兜底
                         cameraCompositorSuppressed = false
                         scheduleCameraDragPreviewClear()
                         canvasSnapGuideX = nil
@@ -774,7 +749,6 @@ extension CanvasPreview {
                 )
                     .offset(x: 15, y: 15)
                     .gesture(
-                        // 同摄像头拖动：把手随视图移动，必须全局坐标系避免振荡。
                         DragGesture(minimumDistance: 0, coordinateSpace: .global)
                             .onChanged { value in
                 EditorDragFrameCoalescer.shared.submit {
@@ -825,7 +799,6 @@ extension CanvasPreview {
         .position(x: evaluation.rect.midX, y: evaluation.rect.midY)
         .frame(width: size.width, height: size.height)
         .opacity(isAvailable ? evaluation.opacity : 0)
-        // 摄像头不可用/隐藏的时间段：透明 overlay 不得继续拦截画布拖拽与点选。
         .allowsHitTesting(isAvailable)
     }
 
@@ -1044,9 +1017,6 @@ enum EditorCanvasPinchEvent {
     case cancelled
 }
 
-/// Passive AppKit monitor that delivers trackpad two-finger pinch (`NSEvent.magnify`)
-/// gestures strictly when the pointer is over the monitor canvas, leaving timeline
-/// pinch-to-zoom completely unaffected.
 struct EditorCanvasPinchBridge: NSViewRepresentable {
     let isEnabled: Bool
     let onMagnify: (EditorCanvasPinchEvent) -> Bool

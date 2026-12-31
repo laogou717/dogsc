@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// The wallpapers as a row of slim slices. The one under the pointer opens
-/// wide to show itself; with the pointer away, the chosen one stays open.
 struct EditorWallpaperAccordion: View {
     let groups: [SystemWallpaperGroup]
     let selectedGroupID: String?

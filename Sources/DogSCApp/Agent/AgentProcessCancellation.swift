@@ -10,8 +10,6 @@ enum AgentProcessCancellation {
     }
     private static let logger = Logger(subsystem: "cn.laogou.dogsc", category: "agent-cancellation")
 
-    /// Process enumeration and shutdown never wait on the UI thread. Allow
-    /// the CLI to flush its conversation before escalating a stuck shutdown.
     static func request(_ process: Process) {
         DispatchQueue.global(qos: .userInitiated).async {
             guard process.isRunning else { return }
@@ -35,8 +33,6 @@ enum AgentProcessCancellation {
                 }
                 var signalled = Set<Int32>()
                 for entry in remaining.reversed() {
-                    // A former child may now be orphaned. Match its birth as
-                    // well as PID so a reused PID cannot target another task.
                     guard entry.pid > 0,
                           current[entry.pid]?.started == entry.started,
                           signalled.insert(entry.pid).inserted else { continue }

@@ -123,7 +123,6 @@ func editorShotTextureBinding(store: EditorStore, selection: EditorSelection,
 }
 
 extension EditorStore {
-    /// A one-off copy to the existing screen shots. Later edits stay local.
     func applyTextureToAllShots(_ value: LensTextureSettings) throws {
         var timeline = project.timeline
         for i in timeline.zoomClips.indices where timeline.zoomClips[i].target == .recording {
@@ -214,8 +213,6 @@ struct EditorLensTexturePicker: View {
             }
         }
         .task(id: time) {
-            // One small decode for the entire gallery. Never move the playhead
-            // or write the hovered look into the project's undo history.
             try? await Task.sleep(for: .milliseconds(90))
             guard !Task.isCancelled else { return }
             let frame = await mediaSession.thumbnail(atOutputTime: time, maximumSize: CGSize(width: 420, height: 256))

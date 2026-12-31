@@ -6,9 +6,6 @@ import Observation
 import OSLog
 import RecorderCore
 
-/// Stable file identity plus the version fields that can change while a URL
-/// remains the same. Editor media preparation keys use this value instead of
-/// a path alone so replacing a recording in place cannot reuse stale assets.
 struct EditorMediaFileVersion: Codable, Equatable, Hashable, Sendable {
     private(set) var standardizedPath: String
     let fileSystemNumber: UInt64?
@@ -28,8 +25,6 @@ struct EditorMediaFileVersion: Codable, Equatable, Hashable, Sendable {
         modificationDate = attributes?[.modificationDate] as? Date
     }
 
-    /// Compare a moved package without re-reading a now unrelated old path.
-    /// Preserve volume, file number, byte length and modification time.
     func rebased(from package: String, to destination: String) -> Self {
         guard standardizedPath.hasPrefix(package + "/") else { return self }
         var result = self
@@ -49,12 +44,8 @@ struct EditorMediaInput: Equatable, Sendable {
     }
 }
 
-/// Immutable file identities for an imported recording. Pointer JSONL is read
-/// by the background loader, never on the editor's main thread.
 struct EditorRecordingSourceInput: Equatable, Sendable {
     var manifest: ProjectMediaManifest
-    /// Carried so a failure can name the recording it belongs to. Renaming a
-    /// recording must not re-prepare its media, so `==` ignores it.
     var name: String = ""
     let screen: EditorMediaInput?
     let camera: EditorMediaInput?
@@ -69,9 +60,6 @@ struct EditorRecordingSourceInput: Equatable, Sendable {
 
 }
 
-/// An exclusively leased generator. The actor reuses idle decoders so a filmstrip
-/// does not reopen a hardware decode session for every picture. A cancelled
-/// lease is discarded; its generator is never shared with another request.
 private final class EditorMediaThumbnailRequest: @unchecked Sendable {
     private let generator: AVAssetImageGenerator
 
@@ -94,8 +82,6 @@ private final class EditorMediaThumbnailRequest: @unchecked Sendable {
         }
         defer {
             watchdog?.cancel()
-            // Synchronize with a firing deadline before this generator can
-            // return to the idle pool and be leased by another request.
             deadline.finish()
         }
         return try await withTaskCancellationHandler {
@@ -112,8 +98,6 @@ private final class EditorMediaThumbnailRequest: @unchecked Sendable {
     }
 }
 
-/// The deadline belongs to one lease, not the reusable generator. A timer
-/// that fires after a successful return must never cancel the next lease.
 private final class EditorMediaThumbnailDeadline: @unchecked Sendable {
     private let lock = NSLock()
     private let generator: AVAssetImageGenerator
@@ -185,8 +169,6 @@ private actor EditorMediaThumbnailDecoder {
             toleranceValue: Int64(floor(max(tolerance, 0) * 600))
         )
 
-        // Actor reentrancy can deliver an old source request after a newer
-        // one. It must not cancel the new source or reset its cache backwards.
         if let sourceGeneration, generation < sourceGeneration { throw CancellationError() }
         if sourceGeneration != generation {
             cancelInFlightRequests()
@@ -209,8 +191,6 @@ private actor EditorMediaThumbnailDecoder {
         }) {
             request = idleDecoders.remove(at: index).request
         } else {
-            // Replace an idle configuration instead of retaining two unused
-            // decoders alongside the two permitted active requests.
             if !idleDecoders.isEmpty { idleDecoders.removeFirst() }
             request = EditorMediaThumbnailRequest(source: source, maximumSize: safeSize,
                 tolerance: Double(cacheKey.toleranceValue) / 600)
@@ -255,9 +235,6 @@ private actor EditorMediaThumbnailDecoder {
     }
 }
 
-/// The complete identity of work that may change decoded media or its output
-/// clock. Visual styling and audio gain deliberately do not appear here: they
-/// are evaluated downstream and must not reopen assets or rebuild players.
 struct EditorMediaRequest: Equatable, Sendable {
     let editorSessionID: EditorSessionID
     var packageURL: URL?
@@ -266,20 +243,13 @@ struct EditorMediaRequest: Equatable, Sendable {
     let microphone: EditorMediaInput?
     let sourceSequence: SourceSequence
     var mediaManifest: ProjectMediaManifest?
-    /// Optional immutable identity stamp when sourced from `EditorSessionMediaInputs`,
-    /// enabling O(1) equality checks during SwiftUI body passes instead of scanning
-    /// 100k+ pointer records element-by-element.
     let pointerEventsID: UUID?
     let pointerEvents: [PointerEventRecord]
-    /// EDT-054: music/effects are part of the prepared composition.
     var audioClips: [AudioClip] = []
     var interactionSound = InteractionSoundPlan()
     var matchCuts = Set<UUID>()
-    /// Speech ranges (subtitle cues) that ducking music dips under; only
-    /// relevant when a music clip ducks.
     var speech: [OverlayTiming] = []
     var additionalSources: [UUID: EditorRecordingSourceInput] = [:]
-
 
     init(
         editorSessionID: EditorSessionID,
@@ -306,10 +276,6 @@ struct EditorMediaRequest: Equatable, Sendable {
         return pointerEvents == other.pointerEvents
     }
 
-    /// Camera clock corrections are intentionally not part of the expensive
-    /// media-preparation identity. They do not change a file, primary cut,
-    /// waveform or audio mix; treating every 40 ms nudge as a new request used
-    /// to reopen all three long assets and rebuild every AVComposition.
     static func == (lhs: EditorMediaRequest, rhs: EditorMediaRequest) -> Bool {
         return lhs.editorSessionID == rhs.editorSessionID
             && lhs.packageURL == rhs.packageURL
@@ -329,8 +295,6 @@ struct EditorMediaRequest: Equatable, Sendable {
         audioClips.count == clips.count && zip(audioClips, clips).allSatisfy { $0.matchesCompositionStructure(of: $1) }
     }
 
-    /// A title edit replaces the immutable context. Keep the live player
-    /// only if every input is still the very same file at its new location.
     func onlyMovesPackage(from old: Self) -> Bool {
         guard let before = old.packageURL, let after = packageURL, before != after,
               editorSessionID == old.editorSessionID, source != nil,
@@ -368,8 +332,6 @@ struct EditorMediaRequest: Equatable, Sendable {
         Self.mediaManifestMatchesForPreparation(mediaManifest, manifest)
     }
 
-    /// A cut changes placement, not source-file metadata. Reuse only within
-    /// the same editor and file versions, with the same declared audio/video.
     func canReuseSourceTracks(from other: EditorMediaRequest) -> Bool {
         editorSessionID == other.editorSessionID
             && matchesPointerEvents(other)
@@ -391,8 +353,6 @@ struct EditorMediaRequest: Equatable, Sendable {
             && ([source, camera, microphone] + additionalSources.values.flatMap {
                 [$0.screen, $0.camera, $0.microphone, $0.pointer]
             }).compactMap { $0 }.allSatisfy {
-                // Session inputs are pinned; an external in-place replacement
-                // must still invalidate reuse before another timeline edit.
                 $0.version == EditorMediaFileVersion(url: $0.url)
             }
     }
@@ -405,9 +365,6 @@ struct EditorMediaRequest: Equatable, Sendable {
         case (nil, nil):
             return true
         case let (lhs?, rhs?):
-            // Camera file identity is already carried by `camera`; only the
-            // relative declaration/presence is structural here. All timing
-            // fields are consumed by the camera-only update path below.
             return lhs.screen == rhs.screen
                 && lhs.microphone == rhs.microphone
                 && lhs.pointerEvents == rhs.pointerEvents
@@ -437,11 +394,8 @@ struct EditorMediaInventories: Equatable, Sendable {
     )
 }
 
-/// Result produced by the asset loader before the session attaches its own
-/// monotonically increasing generation.
 struct EditorPreparedMediaPayload {
     let composition: TimelineCompositionBundle
-    /// Retain all original tracks for re-edits and camera-only retiming.
     let sourceTracks: TimelinePreparedSourceTracks
     let inventoriesBySource: [UUID: EditorMediaInventories]
 }
@@ -474,9 +428,6 @@ enum EditorMediaSessionLifecycle: Equatable {
     case failed(UInt64)
 }
 
-/// Owns one editor generation's asset inspection, media plan and immutable
-/// preview compositions. AVPlayer transport stays outside this type until the
-/// dedicated playback-controller migration.
 @MainActor
 @Observable
 final class EditorMediaSession {
@@ -490,13 +441,6 @@ final class EditorMediaSession {
     private(set) var state: EditorMediaSessionState = .empty
     private(set) var cameraTimingRevision: UInt64 = 0
     private(set) var cameraTimingErrorMessage: String?
-    /// The most recent ready media, kept across `.preparing` so an in-flight
-    /// re-preparation (any timeline edit) does not blank the preview or
-    /// silence the audio until the replacement generation is actually ready.
-    /// `install` already early-returns when the generation matches, so keeping
-    /// this value is enough to avoid tearing down the playing transport.
-    // Consumers of the last usable frame only need the replacement. Reading
-    // the progress state here made the entire workspace lay out twice.
     private(set) var prepared: EditorPreparedMedia? {
         didSet {
             let catalog = EditorRecordingCatalog(prepared)
@@ -512,9 +456,6 @@ final class EditorMediaSession {
     private(set) var recordingRevision: UInt64 = 0
     private(set) var outputDuration: TimeInterval = 0
 
-    // The same timeline is queried by canvas layout, inspector previews and
-    // export sizing. Only keep the source membership. Crops and dimensions
-    // are resolved afresh even when the underlying sequence is unchanged.
     @ObservationIgnored private var canvasSources: (sequence: SourceSequence, ids: Set<UUID>)?
 
     func canvasRecordingIDs(for sequence: SourceSequence) -> Set<UUID> {
@@ -539,8 +480,6 @@ final class EditorMediaSession {
     }
     @ObservationIgnored private var filmstripCaches: [UUID: FilmstripCache] = [:]
     @ObservationIgnored private var currentRequest: EditorMediaRequest?
-    /// The recorded pointer events of the open project, in source time (the
-    /// AI reads clicks from here).
     var pointerEventsBySource: [UUID: [PointerEventRecord]] {
         mediaPlan?.sources.mapValues {
             PointerTimelineAlignment.align($0.pointerEvents,
@@ -585,15 +524,11 @@ final class EditorMediaSession {
 
     @ObservationIgnored private var pendingDuration: (generation: UInt64, sequence: SourceSequence, seconds: TimeInterval)?
 
-    /// Use the same edit as the ruler while AVFoundation is still serving the
-    /// previous composition. Keep the prepared duration for actual decoding.
     func displayDuration(for sequence: SourceSequence) -> TimeInterval {
         guard let prepared else { return 0 }
         guard !prepared.request.sourceSequence.matchesStructure(of: sequence) else {
             return prepared.outputDuration
         }
-        // During a seek, the transport, time label and scrubber can ask
-        // for the pending edit repeatedly before its player is ready.
         if let pendingDuration, pendingDuration.generation == prepared.generation,
            pendingDuration.sequence.matchesStructure(of: sequence) {
             return pendingDuration.seconds
@@ -666,8 +601,6 @@ final class EditorMediaSession {
         } catch { return nil }
     }
 
-    /// Reuse the timeline's low-resolution frames in the export overview.
-    /// Never substitute a source recording for an inserted piece of media.
     func cachedFilmstripImage(atOutputTime time: TimeInterval, tolerance: TimeInterval,
                               timeline: ProjectTimeline? = nil) -> CGImage? {
         guard let prepared, let slice = prepared.plan.primary.slice(atOutputTime: time),
@@ -702,8 +635,6 @@ final class EditorMediaSession {
     func overviewThumbnail(atOutputTime time: TimeInterval, timeline: ProjectTimeline? = nil) async -> CGImage? {
         guard let slice = prepared?.plan.primary.slice(atOutputTime: time),
               let position = slice.sourceTime(atOutputTime: time) else { return nil }
-        // Stills and motion pages use a black movie only as a clock. Sample
-        // the same visual, trim and edited fields as the timeline instead.
         if let media = timeline?.insertedMedia(atOutputTime: time) ?? slice.media,
            let path = media.motionPath ?? media.imagePath {
             let version = EditorMediaFileVersion(url: ProjectFiles.url(path))
@@ -716,7 +647,6 @@ final class EditorMediaSession {
         if slice.media != nil {
             return await thumbnail(atOutputTime: time, maximumSize: CGSize(width: 160, height: 100))
         }
-        // The timeline can reuse this thumbnail when scrolled to the same cut.
         let margin = min(time - slice.outputStart, slice.outputEnd - time) * slice.sourceTimeScale
         return await filmstripThumbnail(sourceID: slice.sourceID, atSourceTime: position,
                                         tolerance: min(0.25, max(0, margin - 1.0 / 30)))
@@ -819,8 +749,6 @@ final class EditorMediaSession {
         }
     }
 
-    /// Rebuilds only the camera's timestamp composition. The primary player,
-    /// screen audio, microphone mix, waveforms and file analysis remain alive.
     func updateCameraTiming(_ request: EditorCameraTimingRequest) async {
         latestCameraTimingRequest = request
         guard let ready = prepared,

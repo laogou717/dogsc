@@ -1,8 +1,6 @@
 import Foundation
 import os
 
-/// Coalesces UI notifications without making their producer wait for AppKit.
-/// A blocked main thread retains a single latest value, not a queue of ticks.
 final class EditorMainDelivery<Value: Sendable>: @unchecked Sendable {
     private struct State: Sendable { var value: Value?; var scheduled = false }
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -26,8 +24,6 @@ final class EditorMainDelivery<Value: Sendable>: @unchecked Sendable {
     }
 }
 
-/// UI-owned work such as following a streaming reply. Replaces an outstanding
-/// action rather than appending scroll/layout operations for every update.
 @MainActor
 final class EditorMainAction {
     private var pending: (@MainActor () -> Void)?

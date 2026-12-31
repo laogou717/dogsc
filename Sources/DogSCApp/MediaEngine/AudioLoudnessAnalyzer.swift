@@ -2,8 +2,6 @@ import Accelerate
 import AVFoundation
 import Foundation
 
-/// Measures a stable loudness baseline on each original recording. Cutting
-/// the timeline never changes that baseline or requires another measurement.
 enum AudioLoudnessAnalyzer {
     struct Profile: Codable, Equatable, Sendable {
         let integratedLUFS: Double?
@@ -22,24 +20,18 @@ enum AudioLoudnessAnalyzer {
     static let minimumLUFS: Double = -42
 
     private static let analysisSampleRate: Double = 48_000
-    private static let hopFrames = 4_800 // 100 ms at 48 kHz (4 hops = 400 ms block)
-    // ITU-R BS.1770-4 Table 1 & Table 2 K-weighting biquad coefficients at 48 kHz:
-    // Stage 1 (spherical head high-shelf) followed by Stage 2 (RLB high-pass).
+    private static let hopFrames = 4_800
     private static let kWeightingCoefficients48k: [Double] = [
         1.53512485958697, -2.69169618940638, 1.19839281085285,
         -1.69065929318241, 0.73248077421585,
         1.0, -2.0, 1.0,
         -1.99004745483398, 0.99007225036621,
     ]
-    // biquadm lays out coefficients by section, then channel. Both channels
-    // use the same K-weighting, with independent filter history in the setup.
     private static let stereoCoefficients = stride(from: 0, to: 10, by: 5).flatMap { start in
         let section = Array(kWeightingCoefficients48k[start..<(start + 5)])
         return section + section
     }
 
-    /// Pure BS.1770-4 gating and calibration policy over 100 ms stereo hop
-    /// mean-square energies (after K-weighting). Exposed internal for tests.
     static func evaluate(hopEnergies: [Double]) -> Profile {
         guard hopEnergies.count >= 4 else { return .unity }
         var blockEnergies: [Double] = []
@@ -54,7 +46,7 @@ enum AudioLoudnessAnalyzer {
             blockEnergies.append(blockMeanSquare)
         }
 
-        let minimumAudibleBlocks = 8 // Ignore noise and isolated clicks.
+        let minimumAudibleBlocks = 8
 
         let absoluteGateEnergy = pow(10.0, (-70.0 + 0.691) / 10.0)
         let audibleFloorEnergy = pow(10.0, (minimumLUFS + 0.691) / 10.0)
@@ -78,8 +70,6 @@ enum AudioLoudnessAnalyzer {
             return .unity
         }
 
-        // Only lift quiet recordings; never unexpectedly attenuate a source
-        // that is already at or above the target level.
         let boostDB = min(max(targetLUFS - integratedLUFS, 0), maxBoostDB)
         let gain = Float(pow(10.0, boostDB / 20.0))
         return Profile(
@@ -89,9 +79,6 @@ enum AudioLoudnessAnalyzer {
         )
     }
 
-    /// Streaming meter shared by source decoding and the numerical tests.
-    /// K-weighting and gating run during the existing PCM pass, not another
-    /// full AVAssetReader traversal of the original recording.
     final class Meter {
         private let setup = vDSP_biquadm_CreateSetup(AudioLoudnessAnalyzer.stereoCoefficients, 2, 2)
         private var filteredL = [Float](repeating: 0, count: hopFrames)
@@ -135,8 +122,6 @@ enum AudioLoudnessAnalyzer {
         var profile: Profile { evaluate(hopEnergies: energies) }
     }
 
-    /// Meter the final, possibly trimmed, mix after every fade and fader.
-    /// One linear correction preserves the balance between voice and music.
     final class ProgrammeMeter {
         private let meter = Meter()
         private(set) var peak: Float = 0
@@ -153,7 +138,6 @@ enum AudioLoudnessAnalyzer {
         var gain: Float {
             guard peak > 0, peak.isFinite else { return 1 }
             let allowed = AudioSourceProcessor.ceiling / peak
-            // Do not lift a silent passage or a handful of isolated clicks.
             guard let measured = meter.profile.integratedLUFS else { return min(1, allowed) }
             let correction = min(targetLUFS - measured, maxBoostDB)
             return min(allowed, Float(pow(10, correction / 20)))

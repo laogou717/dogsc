@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// A guided step has a single, continuous outline, including control groups.
-/// Maintaining one contour lets Core Animation move the focus between steps.
 struct FirstUseTourHighlight: Equatable {
     let radius: CGFloat
 

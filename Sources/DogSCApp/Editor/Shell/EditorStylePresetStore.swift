@@ -1,9 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// A reusable scene configuration. Media, cuts, timed animations and recording
-/// clock corrections stay with the project; all static presentation defaults
-/// travel together, including crop and camera visibility.
 struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
     var id: UUID
     var name: String
@@ -12,8 +9,6 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
     var motion: MotionStyle
     var cursor: CursorStyle
     var includesBackground: Bool
-    // Optional additions distinguish old, deliberately partial presets from
-    // complete snapshots. Missing fields must not overwrite the target.
     var formatVersion: Int?
     var sourceDimensions: CanvasDimensions?
     var audio: AudioStyle?
@@ -50,8 +45,6 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
-    /// `backgroundOverride` is a project-owned copy made before committing the
-    /// command. Callers surface unavailable resources; no broken path is applied.
     func applying(
         to baseline: RecorderProject,
         backgroundOverride: BackgroundSource? = nil
@@ -79,13 +72,9 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
         return result
     }
 
-    /// One output canvas for the programme. Per-occurrence styling cannot
-    /// change its ratio, even when the programme has only a single clip.
     func applying(to baseline: RecorderProject, segments: [ResolvedRecordingSegment],
                   selected ids: Set<UUID>, backgroundOverride: BackgroundSource? = nil) -> RecorderProject {
         guard !ids.isEmpty else { return baseline }
-        // Use authored values, including implicit source IDs and unrounded
-        // edit boundaries. The map is only needed to materialize an uncut take.
         let clips: [RecordingSegment]
         switch baseline.timeline.sourceSequence {
         case let .edited(authored):
@@ -111,8 +100,6 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
             clip.sceneStyle = SegmentSceneStyle(project: applied, presetID: id, presetName: name)
             clip.media?.usesFrameStyle = true
             guard usesCrop, clip.media?.imagePath == nil, clip.media?.motionPath == nil else { return clip }
-            // Shared recording crops must not change unselected siblings.
-            // Inserted videos and individually framed clips own their crop.
             if clip.media != nil || unselectedSources.contains(clip.resolvedSourceID) {
                 if local.canvas.crop != crop || clip.crop != nil { clip.crop = crop }
             } else {
@@ -124,9 +111,6 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
             return clip
         }
         result.timeline.sourceSequence = .edited(authored)
-        // Interaction sounds and key visibility belong to the programme.
-        // A partial look must not change other clips or the live mix. Even
-        // a full application keeps recorded events and their individual edits.
         if ids.count == clips.count {
             applyKeyboardSettings(to: &result.timeline)
             if let audio, (formatVersion ?? 1) >= 3 {
@@ -170,7 +154,6 @@ struct EditorStylePreset: Codable, Equatable, Identifiable, Sendable {
 
 @MainActor
 enum EditorStylePresetStore {
-    // Keep the existing key so the user's presets survive the coverage upgrade.
     private static let key = "editor-style-presets-v1"
     private static let defaultIDKey = "editor-scene-preset.default-id"
     private static let cropIDKey = "editor-scene-preset.use-crop-id"
@@ -209,7 +192,6 @@ enum EditorStylePresetStore {
         defaultPresetID.flatMap { id in load().first { $0.id == id } }
     }
 
-    /// The only cursor property carried across recordings is an explicit theme choice.
     static func newRecording(capture: CaptureConfiguration) -> RecorderProject {
         let selected = selectedPreset
         return newRecording(capture: capture, preset: selected, useCrop: usesDefaultCrop,
@@ -231,8 +213,6 @@ enum EditorStylePresetStore {
 }
 
 extension RecorderProject {
-    /// Only the initial desktop take uses these defaults. Explicitly applying
-    /// a preset in the editor and reopening a document use their authored sizes.
     mutating func prepareRecordingCursor(theme: CursorAssetID?, visible: Bool? = nil) {
         guard capture.source.capturesDesktop else { return }
         let show = visible ?? cursorStyle.isVisible

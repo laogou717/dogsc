@@ -1,9 +1,6 @@
 import AppKit
 import AVFoundation
 
-/// 暂停精确帧双路解码（PRE-014/PRE-018），从
-/// `EditorPlaybackController.swift` 拆出以满足架构行数预算。主声明里放宽到
-/// 模块内访问的暂停帧任务/令牌/请求数组只允许这里的代码写入。
 extension EditorPlaybackController {
     func cropStill(for segmentID: UUID?) -> NSImage? {
         guard !isPlaying, hoverPreviewTime == nil, let segmentID, pausedScreenSegmentID == segmentID,
@@ -21,8 +18,6 @@ extension EditorPlaybackController {
         let gridTime = floor(target * Double(pausedFrameRate)) / Double(pausedFrameRate)
         let targetFrame = preparedMedia.composition.frameMetadata(at: target)
         let gridFrame = preparedMedia.composition.frameMetadata(at: gridTime)
-        // A fractional cut can be later than the containing grid frame. Seek
-        // in the target slice before converting its asset time to CMTime.
         let sameSlices = targetFrame.screenSlice?.id == gridFrame.screenSlice?.id
             && targetFrame.cameraSlice?.id == gridFrame.cameraSlice?.id
         let requestedTime = sameSlices ? gridTime : target
@@ -43,11 +38,6 @@ extension EditorPlaybackController {
             }
         }
         pausedFrameTask = Task { [weak self] in
-            // The screen and camera compositions have independent generators.
-            // Waiting for them serially made every pause/cut/scrub on a camera
-            // project pay both exact-seek latencies before either frame could
-            // be published. Structured children keep cancellation ownership
-            // while reducing the refresh to the slower of the two branches.
             async let screenImageTask: CGImage? = {
                 if let (url, localTime) = imageInput {
                     return ImageMediaFrameCache.shared.cgImage(at: url, time: localTime)
@@ -75,8 +65,6 @@ extension EditorPlaybackController {
                     self.pausedScreenImage = NSImage(cgImage: screenImage,
                         size: NSSize(width: screenImage.width, height: screenImage.height))
                 }
-                // A lip-sync correction replaces only the camera output.
-                // Its generation and the screen decoder may still be current.
                 if self.endpoints?.cameraOutput === requestedCameraOutput {
                     if let cameraImage {
                         self.pausedCameraSourceID = targetFrame.cameraSlice?.sourceID

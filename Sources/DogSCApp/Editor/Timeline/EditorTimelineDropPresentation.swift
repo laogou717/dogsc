@@ -1,9 +1,6 @@
 import SwiftUI
 import RecorderCore
 
-/// Live drag feedback is scoped to these strips. The expensive members of
-/// the lane (filmstrips and envelopes) keep their own identities and scale.
-/// Only an insertion with room for a trailing piece needs a second strip.
 struct TimelineInsertionStrip<Content: View>: View {
     let preview: EditorRecordingDropPreview
     let width: CGFloat
@@ -20,7 +17,6 @@ struct TimelineInsertionStrip<Content: View>: View {
                 ZStack(alignment: .topLeading) {
                     if let gap, let item = preview.item {
                         let right = min(viewport.upperBound, width)
-                        // Project a split, never stretch a thumbnail or its waveform.
                         if gap.trailing < right {
                             content()
                                 .offset(x: -gap.seam)
@@ -87,8 +83,6 @@ private struct TimelineIncomingClip: View {
     let width: CGFloat
     let height: CGFloat
     let fullWidth: CGFloat
-    // A long recording may expose only a few of the cached peaks. Fill
-    // between them so a zoomed-in drag still reads as an audio waveform.
     private static func envelope(_ samples: ArraySlice<Double>, width: CGFloat) -> [Double] {
         let values = Array(samples)
         let columns = Int(min(2048, max(1, width / 4)))
@@ -137,7 +131,6 @@ private struct TimelineIncomingClip: View {
         .frame(width: width, height: height)
         .overlay(alignment: .bottom) { Rectangle().fill(EditorTheme.accent).frame(height: 2) }
         .clipShape(RoundedRectangle(cornerRadius: min(height / 4, 8), style: .continuous))
-        // Animate only pickup. Time, width and cursor position stay exact.
         .offset(y: entered || reduceMotion ? 0 : -4)
         .opacity(entered || reduceMotion ? 1 : 0.52)
         .onAppear {
@@ -185,8 +178,6 @@ struct TimelineProjectedClip: Equatable {
         advance = split == nil ? 0 : gap?.advance ?? 0
     }
 
-    /// Only clips cut by a viewport edge need a new label position. A
-    /// split preview already crops its own two halves at full native size.
     func labelWindow(in viewport: ClosedRange<CGFloat>) -> ClosedRange<CGFloat>? {
         guard split == nil else { return nil }
         let window = EditorTimelineClipGeometry.interactionRange(segmentOriginX: x,
@@ -198,8 +189,6 @@ struct TimelineProjectedClip: Equatable {
 }
 
 extension View {
-    /// Clip only the crossing view into two native-scale pieces. Other
-    /// cells, including every cell outside a drag, stay on the fast path.
     @ViewBuilder
     func projectingSplit(_ placement: TimelineProjectedClip) -> some View {
         if let cut = placement.split, cut > 0, cut < placement.width {

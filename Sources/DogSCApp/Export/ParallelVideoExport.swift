@@ -4,8 +4,6 @@ import os
 import RecorderCore
 import VideoToolbox
 
-/// Only for a long, uncached interval of an explicit export. The background
-/// worker stays single-file and yields to editing and playback as before.
 struct ParallelVideoExport {
     let spans: [PreparedVideoSpan]
     private let minimumFrames: Int
@@ -21,8 +19,6 @@ struct ParallelVideoExport {
         let fps = Double(rate.rawValue)
         let start = Double(firstFrame) / fps
         let middle = total / 2
-        // Prefer an existing edit within 2% of the midpoint so that a new
-        // independent keyframe falls on a shot change whenever possible.
         func eligible(_ frame: Int) -> Bool {
             let seconds = Double(frame) / fps
             return frame >= minimumFrames && total - frame >= minimumFrames
@@ -49,9 +45,6 @@ struct ParallelVideoExport {
         minimumSeconds = limits.minimumSeconds
     }
 
-    /// Delivery already cuts at reusable GOP boundaries. Balance the two
-    /// queues of existing files, rather than introducing another split in
-    /// each ten-second file. Skip isolated holes and incomplete pairs.
     func checkpointPairs(_ pending: [PreparedVideoSpan]) -> [Int: Self] {
         var batches = [Int: Self]()
         var frames = [0, 0]
@@ -73,8 +66,6 @@ struct ParallelVideoExport {
         return batches
     }
 
-    /// Consult the encoder chosen for the actual output, not the machine
-    /// name or the number of CPU cores. Unsupported recommendations opt out.
     static func supported(request: EditorExportRequest, dimensions: CGSize, assemblyWorkspace: UInt64? = nil) async -> Self? {
         let project = request.project
         let duration = request.mediaPlan.outputDuration
@@ -84,8 +75,6 @@ struct ParallelVideoExport {
         let settings = project.exportSettings
         let codec = settings.resolvedVideoCodec(for: size)
         if let assemblyWorkspace {
-            // Paired writers produce exactly the same staged files as the
-            // single writer. Recheck their actual budget, including hits.
             guard let free = PreparedVideoDirectory.availableBytes(at: FileManager.default.temporaryDirectory),
                   free >= assemblyWorkspace else { return nil }
         } else {
@@ -140,8 +129,6 @@ extension ExportRenderInputs {
         let completed = OSAllocatedUnfairLock(initialState: spans.map { _ in 0.0 })
         var urls: [URL] = []
         var writers: [DirectExportPipeline] = []
-        // Construct readers serially from the immutable graph. Only the two
-        // fully isolated pipelines cross task boundaries.
         for (index, span) in spans.enumerated() {
             let url = directory.url.appendingPathComponent("\(index).mp4")
             urls.append(url)
@@ -175,7 +162,6 @@ extension ExportRenderInputs {
                     return (index, file)
                 }
             }
-            // Observe errors immediately so a failed encoder cancels its peer.
             var result: [(Int, PreparedVideoFile)] = []
             for try await pair in group { result.append(pair) }
             return result.sorted { $0.0 < $1.0 }.map(\.1)

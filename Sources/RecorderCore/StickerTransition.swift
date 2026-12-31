@@ -1,8 +1,5 @@
 import Foundation
 
-/// Background treatment is independent of the two images' animation opacity.
-/// Joined hidden-screen stickers must keep suppression at one throughout the
-/// handoff, even while both images are translucent or travelling off-canvas.
 public struct FrameStickerBackdropScene: Equatable, Sendable {
     public var screenSuppression: Double = 0
     public var cameraSuppression: Double = 0
@@ -49,10 +46,6 @@ public struct FrameStickerBackdropScene: Equatable, Sendable {
     }
 }
 
-/// Prepared once per sticker edit, then shared by paused preview, playback and
-/// export. Only numerical endpoint noise counts as adjacency, never a frame-
-/// sized gap. Crossing stickers keep their individual motion, but bridge any
-/// backdrop treatment both request. Authored timings and layers stay unchanged.
 public struct StickerTransitionTrack: Equatable, Sendable {
     private static let endpointTolerance = 0.000_000_1
 
@@ -156,14 +149,10 @@ public struct StickerTransitionTrack: Equatable, Sendable {
                 cursor += 1
             } while cursor < endpoints.count
                 && endpoints[cursor].time - boundary <= Self.endpointTolerance
-            // A very short sticker must not connect its own start and end.
             let shared = Set(outgoing).intersection(incoming)
             outgoing.removeAll { shared.contains($0) }
             incoming.removeAll { shared.contains($0) }
             guard !outgoing.isEmpty, !incoming.isEmpty else { continue }
-            // Each side stays inside every participant's allocated transition
-            // budget. This also prevents adjacent handoffs from overlapping on
-            // a short middle sticker or a group of simultaneous layers.
             let before = outgoing.map { entries[$0].joinExitDuration }.min() ?? 0
             let after = incoming.map { entries[$0].joinEnterDuration }.min() ?? 0
             var outgoingBackdrop = FrameStickerBackdropScene()
@@ -185,11 +174,6 @@ public struct StickerTransitionTrack: Equatable, Sendable {
             for index in outgoing { entries[index].exitJoin = joinIndex }
             for index in incoming { entries[index].entryJoin = joinIndex }
         }
-        // A short overlap can leave both stickers inside their independent
-        // fades, so max(visibility) alone briefly reveals the recording. Keep
-        // only their shared treatment at full strength from the outgoing
-        // exit's start until the incoming entry settles. Unlike adjacency,
-        // this must not retime either image or change its stacking order.
         let ordered = entries.indices.sorted {
             let lhs = entries[$0].clip.timing, rhs = entries[$1].clip.timing
             return lhs.startTime == rhs.startTime
@@ -201,7 +185,6 @@ public struct StickerTransitionTrack: Equatable, Sendable {
                 let incoming = entries[incomingIndex]
                 guard incoming.clip.timing.startTime
                         < outgoing.clip.timing.endTime - Self.endpointTolerance else { break }
-                // A contained sticker does not replace its enclosing sticker.
                 guard incoming.clip.timing.endTime > outgoing.clip.timing.endTime else { continue }
                 let start = outgoing.clip.timing.endTime - outgoing.joinExitDuration
                 let end = incoming.clip.timing.startTime + incoming.joinEnterDuration
@@ -220,8 +203,6 @@ public struct StickerTransitionTrack: Equatable, Sendable {
         }
 
         self.entries = entries
-        // Either participant can draw across a cut. Index the entire handoff,
-        // retaining the exact visibility test in sample for endpoint tolerance.
         let handoffs = joins
         imageTimes = .init(entries, start: { entry in
             let start = entry.clip.timing.startTime
@@ -234,8 +215,6 @@ public struct StickerTransitionTrack: Equatable, Sendable {
         bridgeTimes = .init(backdropBridges, start: { $0.start }, end: { $0.end })
     }
 
-    /// Indices into the same authored snapshot, not the sorted drawing order.
-    /// A joined entrance already shows both images at the cut.
     public func initialFrameIndices(at time: TimeInterval, frameDuration: TimeInterval) -> [Int] {
         imageTimes.indices(from: time, through: time).compactMap { index in
             let entry = entries[index], timing = entry.clip.timing
@@ -245,8 +224,6 @@ public struct StickerTransitionTrack: Equatable, Sendable {
         }
     }
 
-    /// A handoff can draw either image beyond its own clip. Match the
-    /// half-open visibility windows used by sample(at:suppressesInitialEntry:).
     public func imagePaths(overlapping range: MediaTimeRange) -> Set<String> {
         func overlaps(_ start: TimeInterval, _ end: TimeInterval) -> Bool {
             max(start, range.start) < min(end, range.end)

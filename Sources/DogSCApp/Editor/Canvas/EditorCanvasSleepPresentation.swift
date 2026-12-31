@@ -1,8 +1,6 @@
 import Observation
 import SwiftUI
 
-/// Owns only the sleep cover animation. Playback and Metal retirement stay
-/// with their native owners; the completion releases a frozen drawable.
 @MainActor
 @Observable
 final class EditorCanvasSleepPresentation {
@@ -17,8 +15,6 @@ final class EditorCanvasSleepPresentation {
         pendingCompletion = completion
         let target = covered ? 1.0 : 0.0
         guard target != opacity else {
-            // A second loss of focus during the same fade replaces the native
-            // completion, but must still wait for that fade to finish.
             if !isAnimating { finishPendingCompletion() }
             return
         }

@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The selection is scoped to the visible results, not the entire catalog.
-/// Membership is keyed by the package even when the grid changes layout.
 @MainActor @Observable
 final class LibrarySelection {
     static let space = "library-projects"
@@ -20,8 +18,6 @@ final class LibrarySelection {
     @ObservationIgnored var frames = [String: CGRect]() {
         didSet {
             guard let rect else { return }
-            // Lazy grids recycle cells beyond the viewport. Keep the boxes
-            // visited during this drag in document coordinates.
             visited.merge(frames, uniquingKeysWith: { _, latest in latest })
             update(rect)
         }
@@ -115,8 +111,6 @@ struct LibrarySelectionBox: View {
     }
 }
 
-/// The scroll view owns its empty space and can clip or recycle the original
-/// cell. Track a blank press against the grid's document space for its lifetime.
 struct LibrarySelectionInput: NSViewRepresentable {
     let selection: LibrarySelection
     let drag: LibraryProjectDrag
@@ -198,8 +192,6 @@ struct LibrarySelectionInput: NSViewRepresentable {
             let point = convert(event.locationInWindow, from: nil)
             if event.type == .leftMouseDown {
                 cancel()
-                // A refresh can remove the dragged cell before SwiftUI gets
-                // its gesture end. A fresh press always starts a new gesture.
                 if config.drag.isDragging { config.drag.reset() }
                 selection.clickCount = event.clickCount
                 selection.modifiers = event.modifierFlags
@@ -218,8 +210,6 @@ struct LibrarySelectionInput: NSViewRepresentable {
             let dx = point.x - start.x, dy = point.y - start.y
             if selection.boxing || hypot(dx, dy) >= 4 {
                 let box = box(from: start, to: point)
-                // A horizontal sweep entirely in empty space can still go
-                // back/forward. Once it touches a project, lock to selection.
                 if !selection.boxing && !additive && abs(dy) <= 8 &&
                     !selection.frames.values.contains(where: { box.intersects($0) }) &&
                     (dx > 0 ? config.navigation.canGoBack : config.navigation.canGoForward) {

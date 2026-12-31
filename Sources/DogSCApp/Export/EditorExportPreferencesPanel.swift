@@ -1,8 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// Compact rows for the export preferences popover. Both layouts keep
-/// existing projects’ high frame rates selectable.
 struct ExportVideoChoices: View {
     @Binding var resolution: CanvasResolution
     @Binding var rate: OutputFrameRate
@@ -10,8 +8,6 @@ struct ExportVideoChoices: View {
     @Binding var quality: ExportQuality
     let savedRate: OutputFrameRate
 
-    /// Preserve the original rate in a draft. Only show legacy choices for
-    /// documents already using them, never add them to a new project.
     static func rates(including saved: OutputFrameRate) -> [OutputFrameRate] {
         let choices = OutputFrameRate.exportProductChoices
         return choices.contains(saved) ? choices : choices + [saved]
@@ -229,7 +225,6 @@ private struct ExportPreferenceProgress: View {
             preview = nil
             guard let lookup else { return }
             do {
-                // Coalesce rapid changes and stay out of the thumb animation.
                 try await Task.sleep(for: .milliseconds(190))
                 let result = try await preparation.lookup(context: context, store: store, media: media,
                                                           settings: lookup.settings)
@@ -276,8 +271,6 @@ private struct ExportPreferenceFilmstrip: View {
         }
         .frame(height: 40)
         .overlay {
-            // Only tint the unprepared spans. Sampling from left to right
-            // would falsely mark a freshly edited hole as ready.
             Canvas { graphics, size in
                 let bounds = CGRect(origin: .zero, size: size)
                 var shade = Path(bounds)
@@ -295,8 +288,6 @@ private struct ExportPreferenceFilmstrip: View {
                         shade.addRect(rect)
                         graphics.fill(bar(rect), with: .color(EditorTheme.accent))
                     }
-                    // Uncommitted frames are visible, but never in the saved
-                    // ranges used by cache lookup, resume or delivery.
                     if let rendering {
                         let rect = boundsOf(rendering)
                         shade.addRect(rect)

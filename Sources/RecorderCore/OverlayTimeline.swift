@@ -1,6 +1,5 @@
 import Foundation
 
-/// A normalized, top-left-origin rectangle authored directly on the preview.
 public struct NormalizedOverlayRect: Codable, Equatable, Sendable {
     public var x: Double
     public var y: Double
@@ -55,9 +54,6 @@ public enum MosaicEffectStyle: String, CaseIterable, Sendable {
 
     public init(from decoder: any Decoder) throws {
         let value = try decoder.singleValueContainer().decode(String.self)
-        // Version 9 briefly exposed a pixel-block preset. It is intentionally
-        // migrated to ordinary softening instead of keeping a hidden renderer
-        // branch and a third product meaning forever.
         self = value == Self.spotlight.rawValue ? .spotlight : .blur
     }
 
@@ -75,17 +71,13 @@ public enum MosaicTransitionStyle: String, CaseIterable, Codable, Sendable {
     case smooth
 }
 
-/// A timed redaction attached to the recorded screen's normalized source area.
 public struct MosaicClip: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var timing: OverlayTiming
     public var sourceRect: NormalizedOverlayRect
-    /// Normalized against the shorter side of the redaction rectangle.
     public var cornerRadius: Double
     public var style: MosaicEffectStyle
-    /// Product-facing 0...1 strength; renderers lower it to pixels.
     public var intensity: Double
-    /// Black overlay outside a spotlight focus. Ignored by ordinary blur.
     public var spotlightDimming: Double
     public var transitionStyle: MosaicTransitionStyle
     public var transitionInDuration: TimeInterval
@@ -200,8 +192,6 @@ public enum StickerAnimationPreset: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// A title keeps an editable description alongside its baked, transparent image.
-/// A reader without title support can still display the exact artwork.
 public struct TitleCard: Codable, Hashable, Sendable {
     public enum Face: String, Codable, CaseIterable, Sendable {
         case bold, spaced, chapter, serif
@@ -218,7 +208,6 @@ public struct TitleCard: Codable, Hashable, Sendable {
     }
 }
 
-/// A package-owned still image placed above the composed recording.
 public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
     public var mainTrackStyle: MainTrackVisualStyle? = nil
     public var sourceStart: TimeInterval = 0
@@ -228,7 +217,6 @@ public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
     public var relativePath: String
     public var titleCard: TitleCard?
     public var position: NormalizedPoint
-    /// Width relative to the output canvas. Height follows the image aspect.
     public var width: Double
     public var rotationDegrees: Double
     public var opacity: Double
@@ -240,21 +228,13 @@ public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
     public var shadowOffsetX: Double
     public var shadowOffsetY: Double
     public var animation: StickerAnimationPreset
-    /// Shared non-linear timing used by both entry and exit. The visual path
-    /// remains independently selectable through `animation`/`exitAnimation`.
     public var animationCurve: ElementMotionCurve
-    /// `nil` follows the complementary direction of `animation`.
     public var exitAnimation: StickerAnimationPreset?
     public var enterDuration: TimeInterval
     public var exitDuration: TimeInterval
     public var backdropBlur: Double
-    /// Whether the sticker's backdrop blur also softens the independent
-    /// camera layer. The recorded screen/background remain the default target.
     public var backdropBlurIncludesCamera: Bool
-    /// Temporarily reveal only the authored canvas background behind this
-    /// sticker. The transition follows the sticker's own entrance/exit curve.
     public var hidesScreen: Bool
-    /// Temporarily suppress the camera while this sticker is visible.
     public var hidesCamera: Bool
     public var layerIndex: Int
 
@@ -425,8 +405,6 @@ public struct StickerClip: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// A value for one property a Rive file exposes through its view model.
-/// Unknown/unset properties keep the file's own default.
 public enum AnimationPropertyValue: Codable, Equatable, Sendable {
     case string(String)
     case number(Double)
@@ -434,33 +412,21 @@ public enum AnimationPropertyValue: Codable, Equatable, Sendable {
     case color(HexColor)
 }
 
-/// EDT-073: the user's hands-on change to one element of an HTML motion —
-/// moved (in the page's CSS px), hidden, or retexted. Kept on the clip, so
-/// the design file and other uses of it are untouched.
 public struct MotionElementEdit: Codable, Equatable, Sendable {
     public var dx: Double
     public var dy: Double
     public var hidden: Bool
     public var text: String?
-    /// EDT-077: 1 = the page's own size.
     public var scale: Double
-    /// Text colour, as #RRGGBB.
     public var color: String?
-    /// nil preserves the font authored by the motion page.
     public var fontFamily: String?
     public var fontWeight: Int?
-    /// Fill (background colour) of a box or shape, as #RRGGBB.
     public var fill: String?
-    /// A picture the user put in place of an image element (absolute path).
     public var image: String?
-    /// EDT-079: corner radius in page pixels; nil keeps the page's own.
     public var radius: Double?
-    /// Outline width in page pixels and its colour.
     public var strokeWidth: Double?
     public var strokeColor: String?
-    /// Degrees, clockwise.
     public var rotation: Double
-    /// 0–1; 1 = the page's own.
     public var opacity: Double
 
     public init(dx: Double = 0, dy: Double = 0, hidden: Bool = false, text: String? = nil,
@@ -514,30 +480,21 @@ public struct MotionElementEdit: Codable, Equatable, Sendable {
     }
 }
 
-/// An HTML motion graphic placed over the picture for a span of time. The
-/// file is referenced where it lives (AI-generated files live in the project);
-/// its playback time is the clip-local time, stepped at the project frame
-/// rate so preview and export see identical frames.
 public struct AnimationClip: Codable, Equatable, Identifiable, Sendable {
     public var mainTrackStyle: MainTrackVisualStyle? = nil
     public var playbackRate: Double = 1
     public var soundtrack: VisualClipSound? = nil
     public var id: UUID
     public var timing: OverlayTiming
-    /// Absolute path, or a path relative to the project package.
     public var sourcePath: String
     public var artboard: String?
     public var stateMachine: String?
     public var position: NormalizedPoint
-    /// Width relative to the output canvas. Height follows the artboard aspect.
     public var width: Double
     public var opacity: Double
     public var properties: [String: AnimationPropertyValue]
     public var layerIndex: Int
-    /// Where in the animation this clip starts; a split's second half
-    /// continues instead of restarting.
     public var timeOffset: TimeInterval
-    /// Per-element edits by element key (EDT-073).
     public var elementEdits: [String: MotionElementEdit]
 
     public var cameraSlot: MotionCameraSlot?

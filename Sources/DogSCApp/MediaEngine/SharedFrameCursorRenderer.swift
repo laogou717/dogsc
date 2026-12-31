@@ -2,10 +2,7 @@ import CoreImage
 import Foundation
 import RecorderCore
 
-/// Owns cursor sprite placement, velocity rotation, and click-effect lowering.
 enum SharedFrameCursorRenderer {
-    /// Project the contact point, never the bitmap. Layout sizes, press scale
-    /// and click rings are already in output pixels, even for a tilted screen.
     nonisolated static func projected(_ cursor: FrameCursorScene, on screen: FrameScreenScene) -> FrameCursorScene {
         let point = cursor.layout.pointer
         guard let mapper = screen.projectedQuad.projector(from: screen.projectionRect),
@@ -14,8 +11,6 @@ enum SharedFrameCursorRenderer {
         result.layout.pointer = target
         result.layout.origin.x += target.x - point.x
         result.layout.origin.y += target.y - point.y
-        // The shutter follows the local tangent of the projected path.
-        // Core Image expresses the angle with its vertical axis pointing up.
         if cursor.blurRadius > 0.35,
            let next = mapper.project(.init(x: point.x + cos(cursor.blurAngle),
                                            y: point.y - sin(cursor.blurAngle))) {
@@ -35,8 +30,6 @@ enum SharedFrameCursorRenderer {
         guard normalizedSource.extent.width > 0,
               normalizedSource.extent.height > 0 else { return background }
         let layout = scene.layout
-        // Mouse-down press: scale the bitmap around the hotspot so the tip
-        // stays on the recorded point. Click effects keep `layout` as is.
         let press = scene.pressScale
         let spriteWidth = layout.size.width * press
         let spriteHeight = layout.size.height * press
@@ -72,8 +65,6 @@ enum SharedFrameCursorRenderer {
         }
 
         if scene.blurRadius > 0.35 {
-            // A short exposure, restricted to the rotated sprite. Preserve a
-            // crisp core and let the motion fall off into transparent pixels.
             let pad = ceil(scene.blurRadius) + 2
             let bounds = visualCursor.extent.insetBy(dx: -pad, dy: -pad)
             let exposed = visualCursor.applyingFilter("CIMotionBlur", parameters: [
@@ -116,7 +107,6 @@ enum SharedFrameCursorRenderer {
                         footprint = footprint.union(outerRect)
                     }
                 } else {
-                    // Render secondary shape first (spark dot, inner ring, or bounce bubble)
                     if clickGeom.secondaryDiameter > 0 && clickGeom.secondaryOpacity > 0.001 {
                         let secDiameter = CGFloat(clickGeom.secondaryDiameter)
                         let secOuterRect = CGRect(
@@ -151,7 +141,6 @@ enum SharedFrameCursorRenderer {
                         footprint = footprint.union(secOuterRect)
                     }
 
-                    // Render accent burst dots (for burst style)
                     if clickGeom.accentSize > 0 && clickGeom.accentOpacity > 0.001 && clickGeom.accentOffset > 0 {
                         let sz = CGFloat(clickGeom.accentSize)
                         let offset = CGFloat(clickGeom.accentOffset)
@@ -173,7 +162,6 @@ enum SharedFrameCursorRenderer {
                         }
                     }
 
-                    // Render primary shape (outer ring, main pulse ring, etc.)
                     if clickGeom.primaryDiameter > 0 && clickGeom.primaryOpacity > 0.001 {
                         let diameter = CGFloat(clickGeom.primaryDiameter)
                         let outerRect = CGRect(

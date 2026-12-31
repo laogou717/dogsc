@@ -20,14 +20,10 @@ public struct CursorAssetSize: Codable, Equatable, Sendable {
     }
 }
 
-/// Rendering metadata shared by the editor preview and export compositor.
-/// Hotspots use normalized image coordinates with a top-left origin.
 public struct CursorAssetMetrics: Equatable, Sendable {
     public var hotspot: CursorAssetPoint
     public var intrinsicSize: CursorAssetSize
     public var clickColor: HexColor
-    /// Image-space height that maps to the user's canonical cursor size.
-    /// The asset's transparent margins do not determine its visible size.
     public var scaleReferenceHeight: Double
 
     public init(
@@ -44,21 +40,18 @@ public struct CursorAssetMetrics: Equatable, Sendable {
 }
 
 public struct CursorClickGeometryFrame: Equatable, Sendable {
-    // Primary outer ring / main shape
     public var primaryDiameter: Double
     public var primaryLineWidth: Double
     public var primaryOpacity: Double
     public var primaryIsFilled: Bool
     public var primaryGlowRadius: Double
 
-    // Secondary inner element (spark dot, inner ring, or glow core)
     public var secondaryDiameter: Double
     public var secondaryLineWidth: Double
     public var secondaryOpacity: Double
     public var secondaryIsFilled: Bool
     public var secondaryGlowRadius: Double
 
-    // Accent rays / burst
     public var accentOffset: Double
     public var accentSize: Double
     public var accentOpacity: Double
@@ -95,13 +88,11 @@ public struct CursorClickGeometryFrame: Equatable, Sendable {
 }
 
 public struct CursorRenderLayout: Equatable, Sendable {
-    /// Top-left image origin in the same coordinate space as the pointer.
     public var origin: CompositionPoint
     public var size: CursorAssetSize
     public var pointer: CompositionPoint
     public var clickDiameter: Double
     public var clickLineWidth: Double
-    /// Click feedback keeps the user's chosen size when the cursor shape changes.
     public var clickEffectHeight: Double
 
     public init(
@@ -121,15 +112,9 @@ public struct CursorRenderLayout: Equatable, Sendable {
     }
 }
 
-/// Canonical cursor sizing and hotspot placement. Both preview and export feed
-/// this evaluator top-left-origin coordinates, then only the export renderer
-/// performs Core Image's final Y-axis conversion.
 public enum CursorRenderGeometry {
     public static let canonicalHeight: Double = 44
 
-    /// Mouse-down press: ease in to 0.82x over 80 ms, then spring back over
-    /// 180 ms with a barely visible overshoot. Renderers scale the cursor
-    /// bitmap around its hotspot, so the tip never moves.
     public static let pressInDuration: Double = 0.08
     public static let pressReleaseDuration: Double = 0.18
     public static let pressDuration: Double = pressInDuration + pressReleaseDuration
@@ -143,7 +128,6 @@ public enum CursorRenderGeometry {
             let eased = 1 - (1 - p) * (1 - p)
             return 1 - depth * eased
         }
-        // easeOutBack: 0 -> 1 with a small overshoot (about 3% of depth).
         let p = (elapsed - pressInDuration) / pressReleaseDuration
         let overshoot = 1.2
         let q = p - 1

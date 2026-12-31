@@ -2,8 +2,6 @@ import AppKit
 import Foundation
 import os
 
-/// A serial writer coalesces snapshots per conversation, including deletion.
-/// Encoding and filesystem work never run in a streaming UI update.
 final class AgentConversationPersistence: @unchecked Sendable {
     private struct State: Sendable {
         var pending: [URL: [AgentChatModel.Message]?] = [:]
@@ -33,8 +31,6 @@ final class AgentConversationPersistence: @unchecked Sendable {
 
     private func enqueue(_ messages: [AgentChatModel.Message]?, at url: URL) {
         let schedule = state.withLock { s in
-            // updateValue stores a tombstone; dictionary subscript assignment
-            // with nil would remove the pending deletion instead.
             s.pending.updateValue(messages, forKey: url)
             if s.scheduled { return false }
             s.scheduled = true; return true
@@ -42,7 +38,6 @@ final class AgentConversationPersistence: @unchecked Sendable {
         if schedule { queue.asyncAfter(deadline: .now() + 0.25) { [self] in drain() } }
     }
 
-    /// Used at explicit thread switches and application termination, never per token.
     func flush() { queue.sync { drain() } }
 
     func summaries(in workspace: URL, receive: @escaping @Sendable ([AgentChatModel.ThreadSummary]) -> Void) {
@@ -62,8 +57,6 @@ final class AgentConversationPersistence: @unchecked Sendable {
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey]
         let contents = (try? FileManager.default.contentsOfDirectory(at: folder,
             includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)) ?? []
-        // Directory enumeration may return a different spelling of the same
-        // path (e.g. /private/var). All writes and deletions use workspace URLs.
         var urls = contents.map { folder.appendingPathComponent($0.lastPathComponent) }
         urls.append(workspace.appendingPathComponent("conversation.json"))
         return urls.compactMap { url -> (url: URL, date: Date)? in
@@ -78,8 +71,6 @@ final class AgentConversationPersistence: @unchecked Sendable {
         return try? JSONDecoder().decode([AgentChatModel.Message].self, from: data)
     }
 
-    /// Resolve the first conversation before a new request can be sent. Only
-    /// the chosen transcript normally needs decoding on the opening path.
     func latest(in workspace: URL) -> (url: URL, messages: [AgentChatModel.Message]) {
         flush()
         for (url, _) in historyFiles(in: workspace) {

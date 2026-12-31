@@ -4,8 +4,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 import os
 
-/// Internal drags carry data, not text/URLs inferred from a string prefix.
-/// Both timeline destinations and the canvas read this same representation.
 enum EditorMediaDrag {
     static let mediaType = UTType(exportedAs: "cn.laogou.dogsc.media-drag", conformingTo: .data)
     static let recordingType = UTType(exportedAs: "cn.laogou.dogsc.recording-drag", conformingTo: .data)
@@ -15,8 +13,6 @@ enum EditorMediaDrag {
     @MainActor private static var localType: UTType?
     @MainActor private static var localItem: Item?
 
-    /// A preview can move from the shelf to the monitor. Both must place
-    /// the same type of source and pick up the marks at the start of a drag.
     enum AudioOrigin: Equatable {
         case project
         case library
@@ -40,8 +36,6 @@ enum EditorMediaDrag {
         case recording(UUID, ClosedRange<Double>? = nil)
         case file(URL)
 
-        // Freeze the in/out points at lift. Dropping may register a library
-        // copy under a new path or dismiss the monitor before decoding.
         var sourceRange: ClosedRange<Double>? {
             switch self {
             case let .asset(_, range), let .library(_, range), let .score(_, range), let .recording(_, range): return range
@@ -74,8 +68,6 @@ enum EditorMediaDrag {
         return provider
     }
 
-    /// Hover may inspect our own in-memory drag, never the system payload.
-    /// DropInfo.itemProviders is only valid inside performDrop.
     @MainActor static func previewItem(for info: DropInfo) -> Item? {
         guard let type = localType, let item = localItem else { return nil }
         return info.hasItemsConforming(to: [type]) ? item : nil
@@ -94,8 +86,6 @@ enum EditorMediaDrag {
         }
     }
 
-    /// Start every load synchronously in the drop callback. Completion order
-    /// must not turn a multi-file gesture into separate import dialogs.
     @discardableResult
     static func readAll(_ providers: [NSItemProvider], onFailure: @escaping @MainActor () -> Void = {},
                         receive: @escaping @MainActor ([Item]) -> Void) -> Bool {
@@ -184,8 +174,6 @@ struct EditorAudioDragLabel: View {
     }
 }
 
-/// A single destination covers the whole timeline document. Child clip hit
-/// regions and empty rows cannot swallow drops intended for another track.
 struct TimelineMediaDropDelegate: DropDelegate {
     private static let logger = Logger(subsystem: "cn.laogou.dogsc", category: "media-drag")
     let inspect: (EditorMediaDrag.Item?, Bool) -> Void
@@ -197,8 +185,6 @@ struct TimelineMediaDropDelegate: DropDelegate {
     func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: EditorMediaDrag.types) }
     func dropEntered(info: DropInfo) {
         Self.logger.notice("media drag entered timeline")
-        // AppKit may copy a provider during lift. The type survives even
-        // if the source provider holding the optional metadata has gone.
         inspect(EditorMediaDrag.previewItem(for: info),
                 info.hasItemsConforming(to: [EditorMediaDrag.audioType, .audio]))
         _ = update(info.location, info.hasItemsConforming(to: [EditorMediaDrag.recordingType]))
@@ -208,7 +194,6 @@ struct TimelineMediaDropDelegate: DropDelegate {
     }
     func dropExited(info: DropInfo) { exit() }
     func performDrop(info: DropInfo) -> Bool {
-        // Resolve the row before dismissing temporary drop lanes.
         let action = prepare(info.location, info.hasItemsConforming(to: [EditorMediaDrag.recordingType]))
         Self.logger.notice("timeline media drop destination=\(action == nil ? "unavailable" : "accepted", privacy: .public)")
         defer { exit(); EditorMediaDrag.endLocalDrag() }

@@ -2,9 +2,6 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-/// The pointer says what a drag will do: resize arrows over edges and
-/// bars, an open hand over things that move. Pushed on entry, popped on
-/// exit or when the view goes away, so the stack never leaks.
 private struct EditorCursorModifier: ViewModifier {
     let cursor: NSCursor
     @State private var pushed = false
@@ -35,8 +32,6 @@ extension View {
     }
 }
 
-/// The one handle every canvas object uses: a white square with the
-/// selection accent as its rim. The hit area and centre never move.
 struct EditorCanvasHandle: View {
     private let color = EditorTheme.selectionTint
     var active = false
@@ -59,11 +54,7 @@ struct EditorCanvasHandle: View {
     }
 }
 
-// MARK: - Clip motion on the timeline
-
 extension View {
-    /// Draw depth on a separate shape. Filtering a filmstrip or waveform
-    /// would allocate an offscreen surface as wide as the zoomed clip.
     func editorClipDragFeedback(_ dragged: Bool, radius: CGFloat = 6) -> some View {
         background {
             if dragged {
@@ -78,9 +69,6 @@ extension View {
         }
     }
 
-    /// Add, split, delete and undo update at the authored positions. Do not
-    /// inherit an ancestor's layout animation into clip bounds or offsets;
-    /// local ink/hover and film/waveform animations can still run separately.
     func editorTimelineEdits() -> some View {
         transaction { transaction in
             transaction.animation = nil
@@ -88,11 +76,6 @@ extension View {
     }
 }
 
-// MARK: - Drag updates at the display rate
-
-/// Asking AppKit for a window's screen may synchronously contact WindowServer.
-/// The window and display configuration change much less often than pointer
-/// samples. Share the answer across the drag and wheel paths for this window.
 @MainActor
 final class EditorInputDisplayCache: NSObject {
     static let shared = EditorInputDisplayCache()
@@ -109,8 +92,6 @@ final class EditorInputDisplayCache: NSObject {
     }
 
     func resolve(for window: NSWindow?) -> Target? {
-        // Floating panels can receive events without an AppKit key window.
-        // Reuse the main display then, too, until the screen configuration changes.
         if self.window === window, let target { return target }
         guard let screen = window?.screen ?? NSScreen.main else { return nil }
         let next = (screen, max(screen.maximumFramesPerSecond, 1))
@@ -125,13 +106,6 @@ final class EditorInputDisplayCache: NSObject {
     }
 }
 
-/// Pointer drags can deliver 120–1000 events a second, and each one used to
-/// rebuild the editor's view graph (measured: ~65% of the main thread while
-/// dragging a clip). This leading-edge coalescer executes the first event in
-/// each display frame synchronously before Core Animation commits the current
-/// frame (0 frames of added latency), while coalescing bursts from high-polling
-/// mice (250–1000 Hz) onto the next display refresh. `onEnded` flushes first,
-/// so the final position is always applied before the gesture finishes.
 @MainActor
 final class EditorDragFrameCoalescer: NSObject {
     static let shared = EditorDragFrameCoalescer()
@@ -170,8 +144,6 @@ final class EditorDragFrameCoalescer: NSObject {
     }
 }
 
-/// Keep timing independent of display discovery. A mouse burst has one
-/// pending value per gesture, in the order the gestures became active.
 @MainActor
 final class EditorDragFrameQueue {
     private struct Site: Hashable {
@@ -182,7 +154,6 @@ final class EditorDragFrameQueue {
     private var order: [Site] = []
     private var lastFlushTime: CFTimeInterval = -.infinity
 
-    /// Returns true if a display callback is required.
     func enqueue(file: String, line: Int, now: CFTimeInterval, rate: Double, _ work: @escaping () -> Void) -> Bool {
         if pending.isEmpty && now - lastFlushTime >= 0.80 / rate {
             lastFlushTime = now

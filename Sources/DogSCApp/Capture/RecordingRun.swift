@@ -48,14 +48,9 @@ enum RecordingPlanError: LocalizedError, Equatable {
     }
 }
 
-/// A recording job is planned exactly once at the setup -> preparing boundary.
-/// Target identity and every track decision remain value snapshots for the
-/// complete async lifetime of that run.
 struct RecordingPlan: Equatable, Sendable {
     let target: CaptureSelectionTarget?
     let configuration: CaptureConfiguration
-    /// Fixed capture frame for display/area targets and a bootstrap frame for
-    /// windows. Live window geometry belongs to CaptureWindowGeometryRuntime.
     let pointerCaptureFrame: CGRect
 
     init(
@@ -184,8 +179,6 @@ struct RecordingRun: Equatable, Sendable {
     }
 }
 
-/// Value-semantic generation state. Replacing an active run makes every late
-/// completion carrying its previous ID unable to mutate the new run.
 struct RecordingRunState: Sendable {
     private(set) var active: RecordingRun?
 
@@ -248,13 +241,8 @@ func pointerCaptureFrame(
               availableWindows.contains(where: { $0.id == windowID }),
               let geometry = CaptureWindowGeometryLookup.live(windowID: windowID),
               geometry.windowID == windowID else {
-            // 窗口在 plan 冻结与录制开始之间已关闭：静默退化为整屏会让指针
-            // 事件按整屏归一化而视频轨按窗口裁切，光标位置全部错位。必须显式失败。
             throw RecordingPlanError.windowUnavailable
         }
-        // The selected catalog entry preserves identity and app metadata. Its
-        // frame may be minutes old after a take, so freeze current geometry
-        // again for every new run, including an immediate re-record.
         return geometry.frame
     case .device, .cameraOnly:
         return .zero

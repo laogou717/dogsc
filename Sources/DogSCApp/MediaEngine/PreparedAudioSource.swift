@@ -3,7 +3,6 @@ import AVFoundation
 import Darwin
 import Foundation
 
-/// Immutable, processed original audio. Its clock and lease survive every cut.
 final class PreparedAudioSource: @unchecked Sendable {
     let url: URL
     let originalRange: CMTimeRange
@@ -92,9 +91,6 @@ final class PreparedAudioSource: @unchecked Sendable {
             do {
                 let profile: AudioLoudnessAnalyzer.Profile
                 if key.boostsLoudness {
-                    // Measure loudness directly in memory (zero disk writes) so
-                    // normalized sources write the uncompressed .caf file ONCE
-                    // instead of writing, rereading, and rewriting gigabytes.
                     profile = try measureLoudness(asset: asset, track: track, range: range, cancellation: cancellation)
                 } else {
                     profile = .unity
@@ -204,8 +200,6 @@ final class PreparedAudioSource: @unchecked Sendable {
         var written: Int64 = 0
         var peak: Float = 0
         var buffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: 65_536)!
-        // A 44.1 kHz source end can fall between 48 kHz frames. Cover that
-        // fractional final frame so original source ranges remain insertable.
         let total = Int64((range.end.seconds * 48_000).rounded(.up))
         func pad(to target: Int64) throws {
             while written < target {
@@ -213,8 +207,6 @@ final class PreparedAudioSource: @unchecked Sendable {
                 try Task.checkCancellation()
                 let chunk = min(target - written, silenceCapacity)
                 silence.frameLength = AVAudioFrameCount(chunk)
-                // If the limiter envelope is mid-release from a preceding loud
-                // transient, advance it across padded silence for exact parity.
                 if let processor {
                     memset(silence.mutableAudioBufferList.pointee.mBuffers.mData!, 0, Int(chunk) * 8)
                     processor.process(silence)

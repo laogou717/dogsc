@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Kept by the owner of a set of tasks. Native scrolling updates this memory
-/// without invalidating the SwiftUI inspector on every wheel event.
 @MainActor
 final class AppScrollPositionMemory<Context: Hashable> {
     private var positions: [Context: AppScrollPosition] = [:]
@@ -20,8 +18,6 @@ final class AppScrollPosition {
     fileprivate var topOffset: CGFloat = 0
 }
 
-/// Reveal keyboard focus with the smallest scroll needed. Pointer interaction
-/// and controls outside this scroll view keep their existing behavior.
 struct AppKeyboardFocusScrollView<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focus = AppKeyboardScrollFocus()
@@ -58,10 +54,6 @@ struct AppKeyboardFocusScrollView<Content: View>: View {
                                 guard let target = request.target,
                                       request.viewportSize.width > 0,
                                       request.viewportSize.height > 0 else { return }
-                                // Focus can stay on the same control when the
-                                // viewport shrinks. Observe its size, not its
-                                // scroll offset, so manual scrolling stays put.
-                                // Let layout finish registering the target first.
                                 await Task.yield()
                                 guard !Task.isCancelled else { return }
                                 withAnimation(reduceMotion ? nil : SpringMotion.fade) {
@@ -81,8 +73,6 @@ private struct AppKeyboardFocusScrollRequest: Equatable {
     let viewportSize: CGSize
 }
 
-/// macOS 14's ID-based scroll API cannot restore an arbitrary position between
-/// controls. This passive view observes only its enclosing native scroll view.
 private struct AppScrollPositionBridge: NSViewRepresentable {
     let position: AppScrollPosition
 
@@ -177,8 +167,6 @@ private struct AppScrollPositionBridge: NSViewRepresentable {
         private func scheduleRestore() {
             guard needsRestore, !restoreIsScheduled else { return }
             restoreIsScheduled = true
-            // SwiftUI first installs and lays out the new task's document.
-            // Restore before displaying it, without a second scrolling animation.
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.restoreIsScheduled = false
@@ -210,9 +198,6 @@ extension View {
     }
 }
 
-/// Only the control gaining or losing keyboard focus needs to report it.
-/// A preference aggregated over the entire inspector also ran for layout,
-/// selection and pointer-only updates. Ignore late blur from the old target.
 @MainActor @Observable
 final class AppKeyboardScrollFocus {
     private(set) var target: UUID?
@@ -234,8 +219,6 @@ private extension EnvironmentValues {
     }
 }
 
-/// Reveal a newly opened group inside the existing scroll owner, then
-/// release the request so manual scrolling and focus changes stay independent.
 extension View {
     func appRevealWhenExpanded(_ expanded: Bool) -> some View {
         modifier(AppKeyboardFocusScrollTarget(isFocused: expanded, requiresKeyboard: false))

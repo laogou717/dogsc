@@ -30,7 +30,6 @@ struct StudioPrompter: View {
         GeometryReader { proxy in
             let size = proxy.size
             let width = min(max(size.width * 0.52, 290), 544, max(1, size.width - 16))
-            // Leave room for the handle, margins and a recognition notice even at the minimum window size.
             let font = min(store.fontSize, max(12, floor((size.height - 72) / (CGFloat(store.lineCount) * 1.32))))
             let layout = presented && !editing
                 ? Layout(text: store.text, width: floor(width - 36), font: font) : nil
@@ -65,7 +64,6 @@ struct StudioPrompter: View {
             .onDisappear { store.save() }
             .task(id: layout) {
                 guard let layout else { return }
-                // Coalesce live window resizing before laying out a long manuscript.
                 if !script.lines.isEmpty { try? await Task.sleep(for: .milliseconds(80)) }
                 guard !Task.isCancelled else { return }
                 let work = Task.detached(priority: .userInitiated) {

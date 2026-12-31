@@ -5,9 +5,6 @@ extension InsertedMedia {
     var timelinePicturePath: String { motionPath ?? imagePath ?? path }
 }
 
-/// Resolve relative paths against the editor that requested them, before
-/// starting any thumbnail or waveform work. File metadata is read once per
-/// distinct source on a committed change or activation, never per drag tick.
 struct EditorTimelineMediaFiles: Equatable, Sendable {
     struct Scope: Equatable, Sendable {
         let session: EditorSessionID
@@ -21,7 +18,6 @@ struct EditorTimelineMediaFiles: Equatable, Sendable {
 
     let scope: Scope
     let inputs: [String: EditorMediaInput]
-    /// Inserted media and edited audio reattached to a primary segment.
     let insertedAudio: [String: EditorMediaInput]
 
     nonisolated static func resolve(_ timeline: ProjectTimeline, in scope: Scope) async -> Self? {

@@ -13,10 +13,6 @@ struct CaptureDeviceOperationToken: Equatable, Sendable {
     let generation: UInt64
 }
 
-/// A small, pure state machine used to reject completions from superseded
-/// device work. Device IDs are not sufficient here: a disconnected USB camera
-/// can reconnect with the same ID while its previous release/preview task is
-/// still suspended in AVFoundation.
 struct CaptureDeviceGenerationState: Sendable {
     private var generations: [CaptureDeviceOperationDomain: UInt64] = [:]
 
@@ -32,9 +28,6 @@ struct CaptureDeviceGenerationState: Sendable {
     }
 }
 
-/// NotificationCenter returns opaque, non-Sendable observer tokens. This
-/// ordinary owner removes them without asking an actor-isolated deinitializer
-/// to read or transfer those tokens.
 private final class CaptureDeviceObservationBag {
     private let center: NotificationCenter
     private let tokens: [NSObjectProtocol]
@@ -62,9 +55,6 @@ private final class CaptureDeviceObservationBag {
     }
 }
 
-/// Owns the complete connection-observation and refresh-burst lifecycle while
-/// AppModel remains responsible for applying a refreshed catalog to published
-/// configuration and preview state.
 @MainActor
 final class CaptureDeviceLifecycle {
     typealias RefreshCatalog = @MainActor () -> Void
@@ -124,9 +114,6 @@ final class CaptureDeviceLifecycle {
     }
 
     private func handleConnectionChange(for sessionID: UUID) {
-        // Notification delivery can already be queued when stop() removes the
-        // observer. Reject that work, including work from an earlier start()
-        // that arrives after a fast stop/start cycle.
         guard observationSessionID == sessionID else { return }
         scheduleCatalogRefresh()
     }
@@ -144,9 +131,6 @@ final class CaptureDeviceLifecycle {
         let operation = generations.begin(.catalogRefresh)
         let delays = refreshDelays
         refreshTask = Task { @MainActor [weak self] in
-            // USB cameras and iOS screen-capture endpoints can announce their
-            // underlying AV device before every media endpoint is queryable.
-            // The cumulative delays intentionally preserve the existing burst.
             for delay in delays {
                 if delay > .zero {
                     try? await Task.sleep(for: delay)

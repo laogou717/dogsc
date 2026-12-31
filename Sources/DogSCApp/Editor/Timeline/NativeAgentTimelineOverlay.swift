@@ -14,8 +14,6 @@ struct AgentTimelineSurface: View {
     }
 }
 
-/// Lives in the playhead viewport. Draw last so the hairline never crosses
-/// the label. Selection and the playback clock never observe these frames.
 struct NativeAgentTimelineOverlay: NSViewRepresentable {
     let activity: AgentTimelineActivity
     let scrollView: NSScrollView?
@@ -96,8 +94,6 @@ final class AgentTimelineOverlayView: NSView, AgentTimelineFeedback {
         self.suspended = suspended
         self.reduceMotion = reduceMotion
         geometry = layout
-        // Manual gestures own this surface. Only resume operations that
-        // are still active, never replay an old click after mouse-up.
         if suspended { leaveSurface() }
         else if rebind || resumed { advance() }
         else { displayFocus(geometryChanged: true) }
@@ -136,9 +132,6 @@ final class AgentTimelineOverlayView: NSView, AgentTimelineFeedback {
             return
         }
         guard geometryChanged || cue != painted?.cue else { return }
-        // The new layout and the bridge's commit can arrive in either order.
-        // Retire old time marks immediately. Keep the pointer for the handoff
-        // only during an edit, never after a manual undo or a cancelled tool.
         guard let projection = geometry.project(cue, width: bounds.width, offset: scroll?.timelineVisibleMediaRect.minX ?? 0) else {
             let waitingForCommit = activity?.active.contains {
                 AgentTimelineWork.Action($0.method, completed: true)?.isCommit == true
@@ -161,8 +154,6 @@ final class AgentTimelineOverlayView: NSView, AgentTimelineFeedback {
         let next = Paint(cue: cue, projection: projection, bounds: bounds, scale: window?.backingScaleFactor ?? 2,
                          dark: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua,
                          reduceMotion: reduceMotion)
-        // One edit can trigger several layout notifications. Reapplying the
-        // same target without animation would cut the glide short.
         guard next != painted else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
             ink?.present(cue, projection: projection, bounds: bounds, scale: next.scale,
@@ -206,8 +197,6 @@ final class AgentTimelineOverlayView: NSView, AgentTimelineFeedback {
     }
 
     private func leaveSurface() {
-        // Cancelling the fade also cancels its scheduled release. Defer the
-        // replacement release until SwiftUI has finished updating this view.
         if isHighlighting {
             Task { @MainActor [weak activity] in activity?.releaseLayoutIfIdle() }
         }

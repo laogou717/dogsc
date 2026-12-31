@@ -2,9 +2,6 @@ import Darwin
 import Foundation
 import os
 
-/// One serial reader owns the pipe, including its final drain. A child's exit
-/// can arrive before the last readability notification, or before a descendant
-/// closes its copy of stdout. Neither event should lose or delay the reply.
 enum AgentCLICommand {
     private final class Reader: @unchecked Sendable {
         let pipe = Pipe()
@@ -24,7 +21,6 @@ enum AgentCLICommand {
             source.activate()
         }
 
-        // Only the serial output queue reads or closes this descriptor.
         func drain() {
             guard !source.isCancelled else { return }
             let fd = pipe.fileHandleForReading.fileDescriptor
@@ -83,7 +79,6 @@ enum AgentCLICommand {
         }
     }
 
-    /// For model discovery, account checks and integration setup on a worker.
     static func run(_ executable: String, _ arguments: [String], timeout: TimeInterval?,
                     mergesStandardError: Bool = false) -> (status: Int32, output: String) {
         let task = Process()
@@ -109,8 +104,6 @@ enum AgentCLICommand {
         }
     }
 
-    /// Serial-reader owned. Tool results (especially images) can span many
-    /// reads. Only search new bytes, and hold split UTF-8 until a complete line.
     final class LineBuffer: @unchecked Sendable {
         private(set) var pending = Data()
 
@@ -138,10 +131,6 @@ enum AgentCLICommand {
         }
     }
 
-    /// All callbacks run on the same reader queue, in stream order. The final
-    /// line is also delivered when stdout ends without a trailing newline.
-    /// Stderr is kept separate from stdout so diagnostic warnings never corrupt
-    /// NDJSON streams.
     static func startLines(_ process: Process,
                            standardInputData: Data? = nil,
                            consume: @escaping @Sendable ([Data], Data) -> Void,

@@ -103,11 +103,6 @@ struct ProjectRepositoryClient: ProjectSessionPersisting {
     }
 }
 
-/// Owns the persistence identity and ordered save lifecycle of one open project.
-///
-/// AppModel supplies immutable project snapshots and remains responsible for UI,
-/// recording state, media URL presentation, and recovery heartbeat behavior.
-/// Session epochs and revisions never escape this boundary.
 @MainActor
 final class ProjectSessionPersistenceController {
     private struct SaveRequest: Sendable {
@@ -217,8 +212,6 @@ final class ProjectSessionPersistenceController {
         try await move(project, to: destination, replacingExisting: replacingExisting, invalidatingAfterMove: true)
     }
 
-    /// Flushes the final snapshot, invalidates the epoch as an actor barrier,
-    /// and detaches the session only after both awaits still belong to it.
     @discardableResult
     func flushAndInvalidate(_ project: RecorderProject) async throws -> RecordingSession? {
         cancelAutosavePipeline()
@@ -252,8 +245,6 @@ final class ProjectSessionPersistenceController {
         }
     }
 
-    /// Invalidates pending and in-flight writes before handing the package to a
-    /// destructive caller. The returned session is already detached.
     @discardableResult
     func invalidateCurrentSession() async -> RecordingSession? {
         cancelAutosavePipeline()
@@ -333,11 +324,6 @@ final class ProjectSessionPersistenceController {
         )
     }
 
-    /// Debounce only the pending snapshot. Once a filesystem write has begun,
-    /// newer edits replace `pendingAutosaveRequest` instead of cancelling the
-    /// task and launching another uninterruptible staging write beside it.
-    /// This bounds autosave to one active write plus one latest snapshot; an
-    /// explicit flush may still bypass that one writer as the safety barrier.
     private func scheduleAutosaveDebounceIfNeeded() {
         guard autosaveWriteTask == nil,
               pendingAutosaveRequest != nil else { return }
@@ -386,12 +372,6 @@ final class ProjectSessionPersistenceController {
                 guard let self,
                       self.autosaveGeneration == generation,
                       self.isCurrent(request) else { return }
-                // Session changes deliberately cancel the task and increment
-                // `autosaveGeneration`; that path has already cleared the
-                // pipeline. A cancellation from the repository itself is an
-                // unexpected terminal result and must release the active slot,
-                // otherwise status remains `.saving` and no later debounce can
-                // ever start another write.
                 self.autosaveWriteTask = nil
                 self.report(ProjectPersistenceControllerError.autosaveInterrupted)
                 self.scheduleAutosaveDebounceIfNeeded()

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Suspends excess thumbnail work without timers. Cancellation removes queued
-/// work immediately so toggling display mode never waits for a batch to drain.
 actor EditorThumbnailPermits {
     private let limit: Int
     private var active = 0

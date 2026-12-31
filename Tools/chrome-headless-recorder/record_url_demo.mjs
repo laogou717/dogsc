@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-/**
- * End-to-end non-disruptive Chrome capture -> DogSC pseudo-headless import & 3D zoom export.
- *
- * Example:
- *   node Tools/chrome-headless-recorder/record_url_demo.mjs \
- *     --url http://127.0.0.1:5175/discovery \
- *     --actions '[{"type":"wait","ms":1000},{"type":"clickText","text":"段永平"},{"type":"wait","ms":1200}]' \
- *     --out-project /tmp/demo.dogscproject \
- *     --out-mp4 /tmp/demo.mp4
- */
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';

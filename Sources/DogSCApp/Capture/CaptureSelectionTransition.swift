@@ -2,8 +2,6 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-/// Owns windows until their presentation or retirement finishes. Retired
-/// windows never reach back into a selector's current window collection.
 @MainActor
 final class CaptureSelectionTransition {
     private struct Transition {
@@ -91,8 +89,6 @@ final class CaptureSelectionTransition {
         }
     }
 }
-/// Placement follows the chosen target immediately. Only opacity is animated;
-/// a fresh card can never travel from an old or uncommitted layer frame.
 @MainActor
 final class CaptureSelectionCardTransition {
     private weak var animatedView: NSView?
@@ -105,8 +101,6 @@ final class CaptureSelectionCardTransition {
         let entering = !isPresented
         isPresented = true
         targetFrame = target
-        // Set geometry before revealing the card, outside every animation
-        // context. Pointer tracking never waits for a layout transition.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         NSAnimationContext.runAnimationGroup { context in

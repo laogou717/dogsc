@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Shared 20-unit glyphs. Rounded ink strokes, a soft inset face and solid
-/// accents for small, high-contrast shapes such as the transport and moon.
 struct AppLineIcon: View {
     enum Kind: Equatable {
         case settings, sliders, mirror, record, shield, info, appearance, sun, moon, globe
@@ -11,19 +9,16 @@ struct AppLineIcon: View {
         case bell, speaker, box, download, sparkle, display, window, microphone
         case cursor, camera, folder, check, checkCircle, warning, refresh, replay
         case code, feedback, cup, external, chevron, person, close, arrowLeft
-        // Editor tools and toolbar actions.
         case scene, opening, zoom, cursorMotion, undo, redo, plus, trash, pencil
         case share, chevronDown, layers, projects
         case libraryHome, projectCards, projectFolder, importCard, cardGrid, editTrace, plusCircle
         case play, pause, stop, previousFrame, nextFrame, scissors, minus
         case waveform, eye, eyeOff, fit, grid, crop, layout, film
-        // Editor glyphs that used to fall back to system symbols.
         case magnet, clock, cube, link, repeatPlayback, photoAdd, paste, expand, converge, aspect, target, move
         case contract, wideMonitor, narrowMonitor
         case pin, speed, drop, halfCircle, bookmark, swap, speakerOff, cameraOff
         case search, noSymbol, chevronLeft, chevronUp, noFrame, portrait, arrowRight
         case arrowUpLeft, arrowUpRight, arrowDownRight, deleteLeft, deleteRight, list, presets
-        // EDT-078 additions.
         case ellipsis, sidebar, sidebarRight, star, starFilled, export, wand, clear, text, image
         case shape, line, subtitle, select, spotlight, duplicate, radius, rotate, note, stack, eyedropper, keyboard, editorLayout, lens, overlayStack, regionBlur, freezeFrame
     }
@@ -31,8 +26,6 @@ struct AppLineIcon: View {
     let kind: Kind
     var size: CGFloat = 18
 
-    /// 1.5 at 20 pt, never thinner than 1.25 nor heavier than 1.6; large
-    /// display icons keep their proportion.
     static func strokeWidth(for size: CGFloat) -> CGFloat {
         size >= 28 ? size * 1.5 / 20 : min(max(size * 1.5 / 20, 1.25), 1.6)
     }
@@ -61,9 +54,6 @@ struct AppLineIcon: View {
         }
     }
 
-    /// EDT-080: two-tone. A soft face (16 % ink) gives each glyph a body,
-    /// the outline draws it, and small solid accents (magnet poles, a pupil,
-    /// a sun) give it a focal point.
     var body: some View {
         ZStack {
             if isSolid {
@@ -112,7 +102,6 @@ struct AppLineIcon: View {
             }
 
             switch kind {
-            // MARK: Transport (solid where weight matters)
             case .play, .previousFrame, .nextFrame:
                 let skip = kind != .play
                 let half: CGFloat = skip ? 6 : 7.85
@@ -139,7 +128,6 @@ struct AppLineIcon: View {
             case .record:
                 circle(10, 10, 7.98)
 
-            // MARK: Basic actions
             case .plus:
                 line([(10, 4), (10, 16)]); line([(4, 10), (16, 10)])
             case .plusCircle:
@@ -187,7 +175,6 @@ struct AppLineIcon: View {
                 p.move(to: pt(9.5, 6)); p.addLine(to: pt(11, 4.5)); p.addArc(center: pt(13, 7), radius: 3.2, startAngle: .degrees(-130), endAngle: .degrees(40), clockwise: false); p.addLine(to: pt(14, 10.5))
                 p.move(to: pt(10.5, 14)); p.addLine(to: pt(9, 15.5)); p.addArc(center: pt(7, 13), radius: 3.2, startAngle: .degrees(50), endAngle: .degrees(220), clockwise: false); p.addLine(to: pt(6, 9.5))
             case .magnet:
-                // A horseshoe band: outer U, inner U, square pole ends.
                 p.move(to: pt(3.5, 4.5)); p.addQuadCurve(to: pt(4.5, 3.5), control: pt(3.5, 3.5))
                 p.addLine(to: pt(7.5, 3.5)); p.addQuadCurve(to: pt(8.5, 4.5), control: pt(8.5, 3.5))
                 p.addLine(to: pt(8.5, 10.5)); p.addArc(center: pt(10, 10.5), radius: 1.5, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: true)
@@ -250,7 +237,6 @@ struct AppLineIcon: View {
                 line([(8, 5.5), (10, 3.5), (12, 5.5)]); line([(8, 14.5), (10, 16.5), (12, 14.5)])
                 line([(5.5, 8), (3.5, 10), (5.5, 12)]); line([(14.5, 8), (16.5, 10), (14.5, 12)])
 
-            // MARK: Navigation
             case .chevron: line([(8, 5), (13, 10), (8, 15)])
             case .chevronLeft: line([(12, 5), (7, 10), (12, 15)])
             case .chevronDown: line([(5, 8), (10, 13), (15, 8)])
@@ -273,7 +259,6 @@ struct AppLineIcon: View {
                 q.move(to: pt(9.5, 7.5)); q.addLine(to: pt(13.5, 12.5)); q.move(to: pt(13.5, 7.5)); q.addLine(to: pt(9.5, 12.5))
                 p.addPath(kind == .deleteRight ? q.applying(CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 20, ty: 0)) : q)
 
-            // MARK: App and settings
             case .settings, .sliders:
                 for (x, y) in Self.knobs {
                     line([(1.65, y), (x - Self.knobRadius, y)])
@@ -344,11 +329,9 @@ struct AppLineIcon: View {
                 }
                 closed(points)
             case .overlayStack:
-                // 两张叠放: the back sheet shows only its edge.
                 p.move(to: pt(6.5, 4)); p.addLine(to: pt(14.5, 4)); p.addQuadCurve(to: pt(16.5, 6), control: pt(16.5, 4)); p.addLine(to: pt(16.5, 12.5))
                 box(3.5, 7, 10.5, 9)
             case .regionBlur:
-                // 半边虚化: a clear left half, the right half dissolving.
                 p.move(to: pt(10, 3.5)); p.addArc(center: pt(10, 10), radius: 6.5, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: true)
             case .keyboard:
                 box(2.5, 5, 15, 10); for x in [CGFloat(6), 9, 12, 15] { dot(x, 8.5) }; line([(6.5, 11.5), (13.5, 11.5)])
@@ -379,7 +362,6 @@ struct AppLineIcon: View {
                     line([(10, 9), (10, 14)])
                 }
 
-            // MARK: Capture and devices
             case .display:
                 box(2.5, 4, 15, 10); line([(10, 14), (10, 16.5)]); line([(7, 16.5), (13, 16.5)])
             case .window:
@@ -432,7 +414,6 @@ struct AppLineIcon: View {
                 p.addLine(to: pt(15.05, 12))
                 line([(15.05, 15.1), (15.05, 18.7)])
 
-            // MARK: Editor objects
             case .film:
                 box(2.5, 5, 11, 10); closed([(13.5, 9), (17.5, 6.5), (17.5, 13.5), (13.5, 11)])
             case .scene, .image, .photoAdd:
@@ -463,8 +444,6 @@ struct AppLineIcon: View {
                 line([(2.8, 11), (5, 4.5), (15, 4.5), (17.2, 11)])
                 dot(14, 12.8)
             case .lightning, .lightningOff:
-                // A solid silhouette keeps the narrow waist legible inside
-                // the 18 pt ring. Round the shoulders and both ends by hand.
                 p.move(to: pt(11.6, 1.65))
                 p.addCurve(to: pt(13, 2.5), control1: pt(12.25, 0.8), control2: pt(13.35, 1.32))
                 p.addLine(to: pt(11.3, 8.35))
@@ -516,7 +495,6 @@ struct AppLineIcon: View {
                 p.addLine(to: pt(15.75, 7.85))
                 line([(8, 13.25), (12, 13.25)])
             case .projectFolder:
-                // A movie in the same staggered folder as the library shelf.
                 line([(10.2, 4.1), (15.3, 4.1)])
                 p.move(to: pt(2.15, 6.6))
                 p.addQuadCurve(to: pt(4.1, 4.65), control: pt(2.15, 4.65))
@@ -585,7 +563,6 @@ struct AppLineIcon: View {
             case .radius:
                 p.move(to: pt(4, 16)); p.addLine(to: pt(4, 9)); p.addArc(center: pt(9, 9), radius: 5, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false); p.addLine(to: pt(16, 4))
             case .freezeFrame:
-                // Video frame pinned at the playhead with crisp hold bars.
                 box(3, 4.5, 14, 11, 2)
                 line([(10, 2.3), (10, 4.5)])
                 line([(10, 15.5), (10, 17.7)])
@@ -594,8 +571,6 @@ struct AppLineIcon: View {
                 .concatenating(CGAffineTransform(translationX: rect.minX, y: rect.minY)))
         }
 
-        /// Faces (soft fills) and accents (solid marks) per glyph, on the
-        /// same 20-unit grid as the outlines.
         static func addDetail(kind: Kind, layer: Layer, to p: inout Path) {
             func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
             func poly(_ points: [(CGFloat, CGFloat)]) {

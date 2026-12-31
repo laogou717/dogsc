@@ -128,8 +128,6 @@ extension EditorTimelineView {
                     .zIndex(emphasis == .editing ? 4 : isSelected ? 3 : isHovered ? 1 : 0)
             }
 
-            // 悬浮空白处显示创建起点：拖动形成区间，单击添加 3 秒片段
-            // （单击前已有选中项时只清空选择）。
             EditorTimelineCreateIndicator(
                 hover: laneHover,
                 ownership: gestureOwnership,
@@ -154,9 +152,6 @@ extension EditorTimelineView {
         }
         .frame(width: width, height: zoomTimelineHeight, alignment: .leading)
         .contentShape(Rectangle())
-        // 整条轨道只挂这一个手势：按下时按命中区域（手柄/片段/空白）分发为
-        // 调整、移动或创建。此前背景创建手势与片段手势作为兄弟手势相互竞争，
-        // 按下永远先落在创建手势上，导致片段选不中、拖不动、手柄失效。
         .gesture(zoomTrackGesture(width: width, duration: duration))
         .onContinuousHover(coordinateSpace: .local) { phase in
             switch phase {
@@ -168,7 +163,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// 悬浮在空白处且该处有空隙时，返回"+"指示的 x 位置（画布内容坐标）。
     func zoomCreateIndicatorX(location: CGPoint?, width: CGFloat, duration: TimeInterval) -> CGFloat? {
         guard let location,
               manualZoomDragStart == nil else { return nil }
@@ -360,16 +354,7 @@ extension EditorTimelineView {
             }
     }
 
-    /// 按下手只发生一次：根据起点命中区域决定这次拖动是创建、移动还是调整。
-    /// 任何上一次按下遗留的状态都在这里被判定为过期（新的按下证明旧的按下
-    /// 已经结束，即使它的 onEnded 因手势取消而丢失）。
     func beginZoomTrackDrag(at point: CGPoint, width: CGFloat, duration: TimeInterval) {
-        // EDT-020: the semantic owner is only one part of a drag session.
-        // A removed SwiftUI clip can also leave its Store preview transaction
-        // and another lane's local draft alive.  Starting from that partial
-        // state makes the new clip look selected while updateInteraction is
-        // still targeting the previous edit.  A new physical press is a safe
-        // boundary, so retire the complete previous session before hit testing.
         cancelActiveTimelineGesture()
         captureEffectPressSelection()
         let zone = EditorTimelineMath.zoomHitZone(
@@ -455,8 +440,6 @@ extension EditorTimelineView {
                 return
             }
             project.zoomAnimations[index] = animation
-            // 相接关系被这次拖动改变时，同步修复结尾片段的退出时长：
-            // 不再相接（成为结尾）且没有退出时长的片段补上默认过渡。
             for patch in EditorTimelineMath.exitNormalizations(
                 afterEditing: animation.id,
                 among: project.zoomAnimations,
@@ -509,8 +492,6 @@ extension EditorTimelineView {
             guard event.window?.identifier == recorderEditorWindowIdentifier, NSApp.modalWindow == nil,
                   pendingAttributePaste == nil else { return event }
 
-            // The crop monitor owns navigation until it commits or cancels.
-            // This AppKit monitor outlives SwiftUI's disabled timeline.
             guard !editorStore.cropPresentation.isActive, !editorStore.monitorMode.focused else { return event }
 
             settleTimelineForInput()
@@ -520,23 +501,17 @@ extension EditorTimelineView {
 
             if event.type == .leftMouseDown {
                 if isTimelinePress(event) {
-                    // Clicking inside an inline name editor moves its caret.
                     if let field = TimelineMarkerNameField.editing(in: event.window),
                        field.bounds.contains(field.convert(event.locationInWindow, from: nil)) { return event }
-                    // Clicking a clip ends text/bin editing before shortcuts run.
                     if event.modifierFlags.contains(.control) {
                         clipboardContextTime = clipboardTime(at: event.locationInWindow, in: event.window)
                     }
                     pressHadMediaSelection = !editorStore.mediaSelection.ids.isEmpty
-                    // Selecting the same motion again does not change its ID.
-                    // A timeline press still gives control back to the clip.
                     if MotionElementEditor.shared.selectedTarget(in: editorStore) != nil {
                         MotionElementEditor.shared.selected = []
                     }
                     event.window?.makeFirstResponder(nil)
                     editorStore.claimTimelineKeyboardFocus()
-                    // Any click on the timeline means the viewer is back to
-                    // the programme, not to the asset they were inspecting.
                     EditorAssetMonitor.shared.returnToProgramme()
                 }
                 return event
@@ -550,8 +525,6 @@ extension EditorTimelineView {
 
             let clipboardModifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
             if let textView = event.window?.firstResponder as? NSTextView, textView.isEditable {
-                // Esc normally belongs to the field editor's completion UI.
-                // Leave marked text to the input method before cancelling a rename.
                 if event.keyCode == 53, clipboardModifiers.isEmpty, !textView.hasMarkedText(),
                    let field = TimelineMarkerNameField.editing(in: event.window) {
                     field.finish(save: false)
@@ -559,7 +532,6 @@ extension EditorTimelineView {
                 }
                 return event
             }
-            // Selectable SwiftUI text can own the selection while a timeline clip remains selected.
             if clipboardModifiers == [.command] || clipboardModifiers == [.control],
                event.charactersIgnoringModifiers?.lowercased() == "c",
                let view = event.window?.firstResponder as? NSView,
@@ -623,8 +595,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Resolve the visible selection once for buttons, keyboard commands
-    /// and clipboard eligibility. A child never falls back to its parent.
     private enum CommandTarget {
         case marker(UUID)
         case cameraSync(UUID)
@@ -718,13 +688,10 @@ extension EditorTimelineView {
         return true
     }
 
-    /// Current playhead time for split (S) and ripple trim (Q/W).
     var effectiveTimelineEditTime: TimeInterval {
         snappedTimelineTime(playbackTime)
     }
 
-    /// Split the selected authored effect when one is selected. Otherwise `S`
-    /// retains its established behaviour on the primary recording lane.
     var canSplitCurrentTimelineSelectionAtPlayhead: Bool {
         if case .keyboard = editorStore.selection { return selectedKeyboardClip?.canSplit(at: effectiveTimelineEditTime) == true }
         let time = effectiveTimelineEditTime
@@ -850,8 +817,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Splits an animation, audio or subtitle clip at the playhead. The
-    /// right half of an audio clip keeps playing the same part of its file.
     func splitPostProductionClip(_ target: EditorTimelineSplitTarget, at time: TimeInterval) {
         func halves(_ timing: OverlayTiming) -> (OverlayTiming, OverlayTiming)? {
             guard timing.canSplitOverlay(at: time) else { return nil }
@@ -913,8 +878,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Q/W on an animation, audio or subtitle clip: drop the part before
-    /// (keepsEnd) or after the playhead. Audio keeps its place in the file.
     func trimPostProductionClip(_ target: EditorTimelineSplitTarget, keepsEnd: Bool, at time: TimeInterval) {
         func trimmed(_ timing: OverlayTiming) -> OverlayTiming? {
             guard timing.canSplitOverlay(at: time) else { return nil }
@@ -993,9 +956,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Q: remove the current segment material before the edit point and ripple
-    /// everything after it left. When a timed effect (zoom or motion) is selected,
-    /// trim its leading edge to the edit point instead of affecting the primary clip.
     func rippleDeleteBeforePlayhead() {
         if case .keyboard = editorStore.selection {
             editSelectedKeyboardTiming(.trimStart)
@@ -1028,9 +988,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// W: remove material from the edit point to the current segment's next edit
-    /// and ripple the following segment to the same frame boundary. When a timed
-    /// effect is selected, trim its trailing edge to the edit point instead.
     func rippleDeleteAfterPlayhead() {
         if case .keyboard = editorStore.selection {
             editSelectedKeyboardTiming(.trimEnd)
@@ -1095,8 +1052,6 @@ extension EditorTimelineView {
         self.deleteKeyMonitor = nil
     }
 
-    /// The native viewport routes wheel and pinch to the current layout.
-    /// Both use the same scale scene as the slider and overview grips.
     func handleTimelineZoomEvent(_ event: NSEvent, in scroll: NSScrollView) -> NSEvent? {
         guard !editorStore.monitorMode.focused, scroll === timelineScrollView else { return event }
         let point = scroll.convert(event.locationInWindow, from: nil)
@@ -1105,7 +1060,6 @@ extension EditorTimelineView {
         let delta: CGFloat
         switch event.type {
         case .scrollWheel:
-            // Preserve ordinary vertical scrolling in tall multi-track projects.
             if timelineCanvasHeight > timelineViewportHeight,
                !event.modifierFlags.contains(.command) { return event }
             delta = event.deltaY
@@ -1124,11 +1078,6 @@ extension EditorTimelineView {
         return nil
     }
 
-    /// 悬浮定位与预览轴驱动。AppKit 的 mouse-moved 只投递给指针下最上层
-    /// 的 tracking area：片段、缩切段、运镜段各自带悬浮高亮的 `.onHover`
-    /// 之后，ScrollView 容器上的 `onContinuousHover` 在元素上方完全收不到
-    /// 移动事件，预览轴因此只在标尺等空白区域跟手。改为窗口级监视器按滚
-    /// 动视图坐标系换算，任何子视图都不再吞掉悬浮位置；事件照常透传。
     func installHoverTrackingMonitor() {
         guard hoverTrackingMonitor == nil else { return }
         hoverPreviewGate.isEnabled = isHoverPreviewEnabled
@@ -1154,8 +1103,6 @@ extension EditorTimelineView {
         with event: NSEvent,
         isPreviewEnabled: Bool
     ) {
-        // Hand mode clears the hover state once on entry. Avoid issuing
-        // preview cancellations on every subsequent mouse move.
         guard timelineTool != .hand, !editorStore.monitorMode.focused else { return }
         guard !editorStore.cropPresentation.isActive else {
             clearTimelineHoverLocation()
@@ -1173,14 +1120,11 @@ extension EditorTimelineView {
             clearTimelineHoverLocation()
             return
         }
-        // 与 SwiftUI `.local` 坐标系对齐：原点左上、y 向下。
         let viewportX = point.x - bounds.origin.x
         let viewportY = scrollView.isFlipped
             ? point.y - bounds.origin.y
             : bounds.maxY - point.y
         setTimelineHoverLocation(CGPoint(x: viewportX, y: viewportY))
-        // 播放中画布由播放时钟独占，悬浮只移动参考线；暂停且开启预览时才让画布
-        // 实时预览所指帧（EDT-030）。
         guard isPreviewEnabled else {
             playbackController.endHoverPreview()
             return
@@ -1202,8 +1146,6 @@ extension EditorTimelineView {
 
     func setTimelineHoverLocation(_ point: CGPoint?) {
         timelineHoverLocation.update(to: point)
-        // A sheet or another window may consume the Option key-up event.
-        // Reconcile with the live flags instead of retaining a stale blade.
         isOptionHeld = point != nil && NSEvent.modifierFlags.contains(.option) && timelineTool == .select
         let cutPoint = isOptionHeld ? point : nil
         if hoveredTimelineCutPoint != cutPoint { hoveredTimelineCutPoint = cutPoint }
@@ -1235,9 +1177,6 @@ extension EditorTimelineView {
         return scroll.bounds.intersection(scroll.visibleRect).contains(point)
     }
 
-    /// EDT-016/020: SwiftUI may omit `onEnded` when a view disappears during a
-    /// ripple edit or loses its window. Tie every timeline gesture to AppKit's
-    /// real mouse lifecycle so a stale move/resize cannot own the next click.
     func installPrimarySegmentDragCompletionMonitors() {
         guard dragMonitors.local == nil else { return }
         removePrimarySegmentDragGlobalCompletionMonitor()
@@ -1251,12 +1190,7 @@ extension EditorTimelineView {
             case .leftMouseDown:
                 dragMonitors.pressID &+= 1
                 dragMonitors.modifiers = nil
-                // A new physical press proves any still-active semantic drag
-                // belongs to an older session. Clear it before SwiftUI routes
-                // this same event to the newly pressed clip.
                 recoverAbandonedTimelineGesture()
-                // Only a press in the tracks can start a timeline gesture.
-                // Preserve outside-window release recovery for that press.
                 if isTimelinePress(event) {
                     dragMonitors.modifiers = event.modifierFlags
                     interactionMotion.surface?.cancel()
@@ -1268,7 +1202,7 @@ extension EditorTimelineView {
             case .rightMouseDown:
                 recoverAbandonedTimelineGesture()
                 removePrimarySegmentDragGlobalCompletionMonitor()
-            case .keyDown where event.keyCode == 53: // Escape
+            case .keyDown where event.keyCode == 53:
                 interactionMotion.surface?.cancel()
                 recoverAbandonedTimelineGesture()
                 removePrimarySegmentDragGlobalCompletionMonitor()
@@ -1289,8 +1223,6 @@ extension EditorTimelineView {
     }
 
     private func scheduleTimelineReleaseCleanup() {
-        // Let the control handle mouseUp first. Under load a second press
-        // can arrive before this block runs, and owns its own drag and monitor.
         let pressID = dragMonitors.pressID
         DispatchQueue.main.async {
             guard dragMonitors.pressID == pressID else { return }
@@ -1371,8 +1303,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// TLZ-001/PRE-005: update scale and offset simultaneously. A frame at
-    /// the new width with the old origin moves the frame beneath the pointer.
     func zoomTimeline(to requestedZoom: Double, pointerViewportX: CGFloat?, leadingFraction: CGFloat? = nil) {
         let newZoom = EditorTimelineZoomPolicy.clamped(requestedZoom)
         guard newZoom != timelineZoom else { return }
@@ -1384,7 +1314,6 @@ extension EditorTimelineView {
         let viewportWidth = TimelineAxis.mediaWidth(scrollView.contentView.bounds.width)
         let currentWidth = max((scrollView.documentView as? NativeTimelineDocument)?.mediaWidth
                                ?? timelineContentWidth, viewportWidth)
-        // The same media span drives fit, zoom, ruler, playhead and overview.
         let targetContentWidth = viewportWidth * CGFloat(newZoom)
         let currentOffset = scrollView.timelineDocumentRect.minX
         let resolvedViewportX = pointerViewportX.map { min(max($0 - TimelineAxis.inset, 0), viewportWidth) }
@@ -1406,12 +1335,8 @@ extension EditorTimelineView {
             targetOffset + viewportWidth + TimelineAxis.inset, targetContentWidth
         )
 
-        // During a continuous gesture the native document remains the source
-        // of truth for pointer, playhead and overview geometry. The editing
-        // tree only needs a new layout when the gesture comes to rest.
         let document = scrollView.documentView as? NativeTimelineDocument
         let shouldProject = document != nil && canProjectTimeline
-        // Commit the overview, slider, content and cursor in a single frame.
         if shouldProject {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -1443,8 +1368,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// Window zoom shares the continuous scale renderer with the zoom
-    /// control. Its lifetime follows AppKit, not a gesture timeout.
     func beginWindowZoom(_ document: NativeTimelineDocument) {
         guard canProjectTimeline else { return }
         document.endProjection()
@@ -1463,8 +1386,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// A defaults notification invalidates all of the editor's preference
-    /// readers. Checkpoint on departure or deactivation, off the scrub path.
     func persistTimelineZoomImmediately() {
         let project = editorStore.project
         guard timelineZoom != AppPreferences.timelineZoom(for: project) else { return }
@@ -1524,7 +1445,6 @@ extension EditorTimelineView {
         }
     }
 
-    /// A clip's length as people say it: "4.7s", "12s", "1:05".
     func timelineClipLength(_ duration: TimeInterval) -> String {
         TimelineFilmBadge.duration(duration)
     }
@@ -1539,12 +1459,8 @@ extension EditorTimelineView {
 }
 
 extension EditorStore {
-    /// Drawing on the track and inserting from the library share the same
-    /// neighbour constraints, pointer seed and single undo operation.
     func createZoom(in mediaSession: EditorMediaSession, start: TimeInterval,
                     end: TimeInterval, duration: TimeInterval, pace: ZoomPaceMode = .hold) throws -> UUID? {
-        // 空白处创建：范围拟合进两段之间的空隙（小间隙也能放下、洞口吸到相接），
-        // 只有完全没有空隙时才不创建。
         guard var animation = EditorTimelineMath.fitZoomAnimation(
             start: start,
             end: end,
@@ -1554,10 +1470,6 @@ extension EditorStore {
             easing: project.motion.defaultZoomEasing,
             transitionDuration: project.motion.defaultZoomTransitionDuration
         ) else { return nil }
-        // CAM-002/CAM-008: a range drawn by hand chooses its timing, not a
-        // permanently fixed camera point. Seed the automatic composition from
-        // the recorded pointer at the fitted start; the inspector still lets
-        // the user opt into manual positioning for this exact clip.
         if animation.origin == .automatic,
            let pointer = mediaSession.mediaPlan?.pointer.evaluation(
                at: animation.startTime,

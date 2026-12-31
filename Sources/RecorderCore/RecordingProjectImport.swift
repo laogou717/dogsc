@@ -1,8 +1,6 @@
 import Foundation
 
 public struct RecordingProjectImportOptions: Equatable, Sendable {
-    /// The primary recording is always selected. Additional takes may
-    /// themselves come from other projects and must be explicitly requested.
     public var includesOtherRecordings = false
     public var includesMotion = true
     public var includesSubtitles = true
@@ -12,11 +10,7 @@ public struct RecordingProjectImportOptions: Equatable, Sendable {
     public init() {}
 }
 
-/// A pure edit decision. File preparation happens before this transaction;
-/// replacing its result is one undo command, including all source identities.
 public enum RecordingProjectImport {
-    /// Add recordings and their source markers. The destination keeps its
-    /// own media bin, folder structure and timeline.
     public static func adding(
         _ imported: RecorderProject, into current: RecorderProject,
         currentDurations: [UUID: TimeInterval], importedDurations: [UUID: TimeInterval],
@@ -61,9 +55,6 @@ public enum RecordingProjectImport {
         return time
     }
 
-    /// A programme inserted through an existing effect splits that effect.
-    /// The right fragment resumes its original media/animation phase after
-    /// the imported interval rather than stretching music or covering it.
     static func splitEdits(_ original: ProjectTimeline, at time: Double) -> ProjectTimeline {
         var t = original
         t.zoomClips = t.zoomClips.flatMap { old -> [ZoomAnimationClip] in

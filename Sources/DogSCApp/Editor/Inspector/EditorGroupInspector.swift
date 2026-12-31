@@ -1,9 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// EDT-079: two or more clips picked together. The title counts them
-/// ("3 个柔化"); only the properties they share are shown, a value that
-/// differs reads "—", and one change applies to all of them.
 struct EditorGroupInspector: View {
     let editorStore: EditorStore
     let items: Set<EditorSelection>

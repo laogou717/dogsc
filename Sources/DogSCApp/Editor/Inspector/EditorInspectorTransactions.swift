@@ -1,23 +1,13 @@
 import RecorderCore
 import SwiftUI
 
-/// Semantic readout for inspector sliders. A raw "%.2f" for every control
-/// produced pixel values like "38.28" next to ratios like "0.28"; each
-/// semantic family now carries its own precision and unit.
 enum EditorSliderValueFormat: Equatable, Hashable, Sendable {
-    /// Pixel-like values: rounded integer, no unit ("38").
     case points
-    /// 0...1 ratios presented as a rounded percentage ("38%").
     case percent
-    /// Scale factors presented as a multiplier ("1.6×", "2.25×").
     case multiplier
-    /// Durations in seconds ("0.7s", "1.25s").
     case seconds
-    /// Angles in degrees ("180°").
     case degrees
-    /// One decimal for small spring-like quantities ("1.2").
     case decimal1
-    /// Legacy two-decimal readout where no clearer semantic exists.
     case decimal2
 
     func text(for value: Double) -> String {
@@ -40,9 +30,6 @@ enum EditorSliderValueFormat: Equatable, Hashable, Sendable {
         }
     }
 
-    /// Unit-free text used while the persistent readout is in exact-entry
-    /// mode. The visible readout keeps its semantic unit; the field itself
-    /// stays easy to select and replace.
     func editingText(for value: Double) -> String {
         guard value.isFinite else { return "" }
         switch self {
@@ -61,8 +48,6 @@ enum EditorSliderValueFormat: Equatable, Hashable, Sendable {
         }
     }
 
-    /// Parses the same units shown by `text(for:)`. A user may type either
-    /// the bare number or paste the visible value including its suffix.
     func value(from text: String) -> Double? {
         var normalized = text
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -78,8 +63,6 @@ enum EditorSliderValueFormat: Equatable, Hashable, Sendable {
         return self == .percent ? raw / 100 : raw
     }
 
-    /// Compact readout used everywhere a value is shown: no trailing zeros
-    /// ("0.7s", "1.25×", "2×"), with a unit glued on.
     static func compact(_ value: Double, unit: String = "", digits: Int = 2) -> String {
         guard value.isFinite else { return "–" }
         var text = String(format: "%.\(digits)f", value)
@@ -91,7 +74,6 @@ enum EditorSliderValueFormat: Equatable, Hashable, Sendable {
         return text + unit
     }
 
-    /// Up to two decimals, trailing zeros stripped ("1.60" → "1.6").
     private static func trimmed(_ value: Double) -> String {
         let raw = String(format: "%.2f", value)
         var trimmed = raw
@@ -126,7 +108,6 @@ struct EditorTransactionalSlider: View {
             scale: scale,
             onEditingChanged: { isEditing in
                 onInteractionChanged(isEditing)
-                // 与旧系统滑块同一事务边界：按下开始（幂等），松手提交。
                 if isEditing {
                     _ = editorStore.beginContinuousInteraction(commandScope: commandScope)
                 } else {
@@ -140,8 +121,6 @@ struct EditorTransactionalSlider: View {
         Binding(
             get: { value.wrappedValue },
             set: { newValue in
-                // Do not depend on whether SwiftUI delivers the setter or
-                // onEditingChanged(true) first.
                 _ = editorStore.beginContinuousInteraction(commandScope: commandScope)
                 value.wrappedValue = newValue
             }
@@ -159,9 +138,6 @@ struct EditorTransactionalSlider: View {
     }
 }
 
-/// Exact-entry fields keep valid previews on window deactivation. An invalid
-/// draft only downgrades its own interaction; it never starts a new one.
-/// Reacquiring before the value callback also keeps resumed typing continuous.
 @MainActor
 func updateEditorTextPreviewValidity(
     store: EditorStore,
@@ -185,10 +161,6 @@ func updateEditorTextPreviewValidity(
     }
 }
 
-/// Gives custom drag controls the same one-gesture/one-command lifecycle as
-/// `EditorTransactionalSlider`. Beginning is deliberately idempotent because
-/// SwiftUI controls do not promise whether their first value callback or their
-/// editing callback arrives first.
 @MainActor
 func updateEditorContinuousInteraction(
     store: EditorStore,
@@ -210,27 +182,17 @@ func updateEditorContinuousInteraction(
     }
 }
 
-/// One property per line: name, slider and value share fixed columns, so
-/// every parameter in every page lines up on the same vertical edges.
-/// Repositioning (not replacing) keeps an active text draft alive.
 enum EditorPropertyRowMetrics {
-    /// EDT-079 (界面细则): one line — name, track, number.
     static var labelWidth: CGFloat {
         AppLocalization.shared.locale.language.languageCode?.identifier == "en" ? 88 : 64
     }
     static let valueWidth: CGFloat = 52
     static let gap: CGFloat = 10
     static let height: CGFloat = 30
-    /// The number field's height inside the row.
     static let headHeight: CGFloat = 26
 }
 
-/// A parameter on one line: the name at the left (64), the track filling
-/// the middle, and the editable number at the right (52). The thumb travels
-/// inside the track, so nothing reaches the panel's edge.
 struct EditorSliderRowLayout: Layout {
-    // Resolve in the parent's body so a language switch also relays out
-    // existing slider rows without rebuilding the inspector.
     private let preferredLabelWidth = EditorPropertyRowMetrics.labelWidth
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -350,9 +312,6 @@ struct EditorTransactionalSliderRow: View {
             )
             return false
         }
-        // An external focus change may already have committed the previous
-        // valid draft. Start from that saved value when typing resumes, and
-        // restore autosave after a formerly invalid draft becomes valid.
         _ = editorStore.beginContinuousInteraction(
             commandScope: commandScope,
             commitsWhenReplacedAs: title

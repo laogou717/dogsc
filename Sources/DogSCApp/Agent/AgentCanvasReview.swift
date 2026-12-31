@@ -4,9 +4,6 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Quick source comparisons for dialogue editing. Decodes small primary
-/// frames off the UI thread. The full canvas snapshot remains authoritative
-/// for effects, geometry, subtitles and exact frame inspection.
 enum AgentCanvasReview {
     struct Item: Sendable {
         let outputTime: Double

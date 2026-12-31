@@ -2,17 +2,12 @@ import AppKit
 import Foundation
 import Observation
 
-/// One immutable language snapshot is shared by SwiftUI and native labels.
-/// Reads can also come from error-formatting workers: the lock protects only
-/// that snapshot, while all changes and UI notifications belong to MainActor.
 final class AppLocalization: Observable, @unchecked Sendable {
     static let shared = AppLocalization()
 
     private struct Language {
         let identifier: String
         let bundle: Bundle
-        /// Resolved strings for this language. View bodies ask for the same
-        /// labels on every update (a timeline drag re-runs hundreds of them).
         let cache = LocalizedStringCache()
         var locale: Locale { Locale(identifier: identifier) }
     }
@@ -27,9 +22,6 @@ final class AppLocalization: Observable, @unchecked Sendable {
         ))
     }
 
-    // Access is registered at the caller's body evaluation, including when a
-    // computed label calls appLocalized through another type. No view .id or
-    // hosting-root replacement is needed to invalidate those String labels.
     private var language: Language {
         registrar.access(self, keyPath: \.language)
         return lock.withLock { current }
@@ -56,8 +48,6 @@ final class AppLocalization: Observable, @unchecked Sendable {
     }
 
     private static func resolve(_ preference: AppLanguagePreference) -> Language {
-        // The application-domain AppleLanguages override must not feed back
-        // into System after the user removes it. Read the global domain first.
         let systemLanguages = CFPreferencesCopyValue(
             "AppleLanguages" as CFString,
             kCFPreferencesAnyApplication,
@@ -78,8 +68,6 @@ extension Notification.Name {
     static let appLanguageDidChange = Notification.Name("cn.laogou.dogsc.language.changed")
 }
 
-/// Native views retain their binding; its callback uses a weak owner. Selector
-/// registration is automatically removed when this binding is deallocated.
 @MainActor
 final class AppLanguageBinding: NSObject {
     private let refresh: @MainActor () -> Void
@@ -94,9 +82,6 @@ final class AppLanguageBinding: NSObject {
     @objc private func languageDidChange() { refresh() }
 }
 
-/// Track only titles explicitly supplied by the app. Weak window keys avoid
-/// extending a panel's lifetime; user-created project names stay with their
-/// existing owner rather than becoming translation keys.
 @MainActor
 private final class AppWindowLocalization: NSObject {
     static let shared = AppWindowLocalization()

@@ -1,8 +1,6 @@
 import AppKit
 import DogSCAgentProtocol
 
-/// Resolve only our containing application. Never use a bundle-ID lookup as
-/// the launch target: the user can have Dev and release installed together.
 @MainActor
 struct InstalledApplication {
     let url: URL

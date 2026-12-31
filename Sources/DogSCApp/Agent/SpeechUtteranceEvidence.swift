@@ -1,8 +1,5 @@
 import Foundation
 
-/// Larger language context alongside the small acoustic units. Silence does
-/// not split this context: slowly spoken parts of one sentence stay together.
-/// Punctuation remains recognizer evidence, not a completeness judgement.
 struct SpeechUtteranceEvidence: Sendable {
     struct Context: Sendable {
         let words: SpeechEditAnalysis.Unit
@@ -24,8 +21,6 @@ struct SpeechUtteranceEvidence: Sendable {
                let right = regions.first(where: { words[i + 1].start >= $0.start && words[i + 1].start < $0.end }) {
                 sourceChange = left.speechSourceID != right.speechSourceID || left.audible != right.audible
             } else { sourceChange = false }
-            // Bound unpunctuated recognizer runs without labelling the split
-            // as a sentence boundary or restricting the agent's edit range.
             let windowEnd = words[i].end - words[first].start >= 30
             if punctuation || sourceChange || windowEnd || i == words.count - 1 {
                 let ending = punctuation ? "recognizer_punctuation" : (sourceChange ? "recording_change" :

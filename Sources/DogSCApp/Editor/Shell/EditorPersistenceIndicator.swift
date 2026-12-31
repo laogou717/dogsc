@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Reflect the write pipeline, never a timer. A live editor draft has not
-/// been submitted yet; even a clean persisted snapshot cannot mark it saved.
 enum EditorPersistenceBadgeState: CaseIterable, Hashable {
     case saved, saving, editing, failed
 
@@ -41,8 +39,6 @@ enum EditorPersistenceBadgeState: CaseIterable, Hashable {
     }
 }
 
-/// Saving, saved and retrying are frequent transitions. Only this small
-/// surface needs to observe the persistence stream.
 struct EditorPersistenceIndicator: View {
     let hostActions: EditorHostActions
     let editorStore: EditorStore
@@ -67,9 +63,6 @@ struct EditorPersistenceIndicator: View {
     }
 }
 
-/// A quiet status beside the project title. Saved and mid-edit are the
-/// normal states and show nothing (every slider drag is "editing"); only a
-/// failure, which needs the user, takes space. Saving is a dim dot.
 struct EditorPersistenceBadge: View {
     let state: EditorPersistenceBadgeState
     @ObservedObject private var languageSettings = AppLanguageSettings.shared

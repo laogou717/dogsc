@@ -23,8 +23,6 @@ struct CameraRuntimeFormat: Equatable, Sendable {
     }
 }
 
-/// The AVFoundation boundary for device discovery. Discovery sessions are
-/// rebuilt for each catalog refresh and again for every recorder start.
 enum CaptureDeviceCatalog {
     struct Snapshot: Sendable {
         let screenDevices: [CaptureDeviceInfo]
@@ -32,8 +30,6 @@ enum CaptureDeviceCatalog {
         let microphones: [CaptureDeviceInfo]
     }
 
-    // UI refreshes must not wait for device discovery/driver format queries.
-    // Serialize them so connection bursts do not enumerate devices in parallel.
     private static let discoveryQueue = DispatchQueue(
         label: "cn.laogou.dogsc.device-catalog", qos: .userInitiated
     )
@@ -94,8 +90,6 @@ enum CaptureDeviceCatalog {
         deviceInfos(from: liveDevices(for: .microphone))
     }
 
-    /// Enumerates resolutions the selected device actually advertises. Frame
-    /// rate remains automatic and is measured from delivered sample PTS.
     static func cameraResolutions(deviceUniqueID: String?) -> [CameraCaptureResolution] {
         guard let device = try? resolveLiveDevice(
             role: .camera,
@@ -122,9 +116,6 @@ enum CaptureDeviceCatalog {
         }
     }
 
-    /// Rebuilds a discovery session at the actual preview/recording boundary.
-    /// An explicit identity never consults AVCaptureDevice.default; automatic
-    /// selection is available only to a genuinely unspecified camera or mic.
     static func resolveLiveDevice(
         role: CaptureInputDeviceRole,
         selectedUniqueID: String?

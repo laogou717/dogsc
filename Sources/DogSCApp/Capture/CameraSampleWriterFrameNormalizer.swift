@@ -2,9 +2,6 @@ import AVFoundation
 import Foundation
 import VideoToolbox
 
-/// Owns the fixed writer canvas and the VideoToolbox transfer session needed
-/// when a camera driver changes buffer dimensions during an active recording.
-/// The writer therefore keeps one aspect-preserving contract for the whole file.
 final class CameraSampleWriterFrameNormalizer {
     private var transferSession: VTPixelTransferSession?
     private var pool: CVPixelBufferPool?
@@ -125,10 +122,6 @@ final class CameraSampleWriterFrameNormalizer {
         return destination
     }
 
-    /// A UVC source can change its image attachments without changing its pixel
-    /// layout. Check the actual buffer *after* scaling. A format mismatch here
-    /// is recoverable, but inside the writer's pixel buffer adaptor it can
-    /// invalidate the entire file with kCMSampleBufferError_InvalidMediaFormat.
     func writerSample(
         from imageBuffer: CVPixelBuffer,
         presentationTime: CMTime,
@@ -149,8 +142,6 @@ final class CameraSampleWriterFrameNormalizer {
                 return try CMSampleBuffer(imageBuffer: image, formatDescription: format, sampleTiming: timing)
             } catch let error as NSError where error.domain == NSOSStatusErrorDomain
                 && error.code == Int(kCMSampleBufferError_InvalidMediaFormat) {
-                // An attachment may have changed between matching and wrapping.
-                // Retry once here, never on an invalidated writer.
                 writerFormat = nil
             }
         }

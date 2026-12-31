@@ -39,10 +39,6 @@ private struct PlaybackRateTimeTransform {
 }
 
 public extension ProjectTimelineEditing {
-    /// Changes one retained primary segment's media speed. Timed objects move
-    /// with the ripple edit, but their authored durations and easing windows
-    /// remain on the output clock so a 100× clip cannot turn a smooth 0.7 s
-    /// zoom/camera transition into an imperceptible flash.
     static func settingPlaybackRate(
         _ requestedRate: Double,
         for segmentID: UUID,
@@ -161,9 +157,6 @@ public extension ProjectTimelineEditing {
 }
 
 private extension ProjectTimelineEditing {
-    /// Preserving output-time animation durations can bring two animations
-    /// closer together when the media beneath them is compressed. Move the
-    /// later animation forward instead of shortening either transition.
     static func nonoverlappingZoomClips(
         _ clips: [ZoomAnimationClip]
     ) -> [ZoomAnimationClip] {

@@ -2,9 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// The scroll view keeps its real size and scroll position while the user
-/// scales. A viewport-sized layer tree draws from the edit's time coordinates
-/// without repeatedly laying out controls, hit areas or accessibility views.
 @MainActor
 final class TimelineScaleProjection: TimelineFilmView {
     private var scene: TimelineScaleScene
@@ -55,8 +52,6 @@ final class TimelineScaleProjection: TimelineFilmView {
         redraw()
     }
 
-    /// All sublayers of an identifiable clip share one interrupted motion.
-    /// The scale-only path continues to batch small lines into a single path.
     private func place(_ id: EditorSelection, at point: CGPoint) {
         guard let reflow, let layer else { return }
         groupLayers(in: reflow.place(id, at: CGPoint(x: point.x - origin, y: point.y), in: layer))
@@ -159,9 +154,6 @@ final class TimelineScaleProjection: TimelineFilmView {
                 rect(box.insetBy(dx: min(1, box.width / 4), dy: 0), panel.focus, 7)
                 continue
             }
-            // The overview already draws these as one band. Batch its
-            // waveform above the shared film instead of allocating empty
-            // groups behind the band for hundreds of cuts.
             let compact = overview.compact.contains(segment.id)
             if !compact { place(.primarySegment(segment.id), at: box.origin) }
             defer { if !compact { finishGroup() } }

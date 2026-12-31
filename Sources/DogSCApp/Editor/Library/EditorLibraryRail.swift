@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Keep a single moving highlight behind the buttons. Its background and
-/// leading tick share the same geometry, including during rapid reversals.
 struct EditorLibraryRail: View {
     typealias Page = EditorLibraryPanel.Page
     static let width: CGFloat = 60
@@ -92,7 +90,6 @@ struct EditorLibraryRail: View {
     }
 }
 
-/// Keep progress updates local to the footer, independent of shelf selection.
 private struct EditorShelfUtilities: View {
     @ObservedObject private var dialog = AppUpdateController.shared.updateDialog
     @ObservedObject private var recorder = WindowCoordinator.recorderControl
@@ -132,7 +129,6 @@ private struct EditorShelfUtilities: View {
     }
 }
 
-/// Keep the recorder and projects in the same positions throughout the update.
 private struct SidebarUpdateButton: View {
     let page: UpdateDialog.Page
     let progress: Double?

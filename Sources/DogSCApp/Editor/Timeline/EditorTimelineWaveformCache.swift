@@ -2,12 +2,6 @@ import CryptoKit
 import Foundation
 import RecorderCore
 
-/// Small, source-versioned waveform cache shared by editor generations.
-///
-/// A waveform contains at most 6,000 Doubles, so keeping the derived result is
-/// dramatically cheaper than decoding several minutes of PCM every time the
-/// user closes and reopens a project. It lives in Library/Caches rather than in
-/// the project package: cache failure can never damage or dirty authored data.
 actor EditorTimelineWaveformCache {
     static let shared = EditorTimelineWaveformCache()
 
@@ -88,8 +82,6 @@ actor EditorTimelineWaveformCache {
             )
             removeOverflowEntries()
         } catch {
-            // This is a disposable acceleration cache. Read-only volumes,
-            // storage pressure or cleanup races must never block the editor.
         }
     }
 

@@ -7,8 +7,6 @@ struct EditorCameraSyncCurveSample: Equatable {
     let offset: TimeInterval
 }
 
-/// The packing tolerance allows a very short clip to end just before
-/// its predecessor. Prefix maxima keep both binary searches monotonic.
 struct EditorTimelineOverlayRow: RandomAccessCollection {
     private struct Interval {
         let start: TimeInterval
@@ -46,13 +44,8 @@ struct EditorTimelineOverlayRow: RandomAccessCollection {
     }
 }
 
-/// Synchronous, non-observable memoization for full-document timeline values.
-/// Native viewport movement and hover chrome can rebuild the SwiftUI body, but
-/// they must not remap/sort every offscreen clip or publish another state
-/// change from inside that body evaluation.
 @MainActor
 final class EditorTimelineDerivedPresentationCache {
-    // MARK: Added-material lanes (EDT-061)
 
     private struct OverlayKey: Equatable {
         let effects: [ScreenEffectClip]
@@ -66,7 +59,6 @@ final class EditorTimelineDerivedPresentationCache {
         let recordingNames: [UUID: String]
     }
     private var overlayKey: OverlayKey?
-    /// Bumps whenever the overlay clip list is rebuilt.
     private(set) var overlayGeneration: UInt64 = 0
     private var cachedOverlayClips: [TimelineOverlayClip] = []
     private var cachedLaneRows: [TimelineLane: [EditorTimelineOverlayRow]] = [:]
@@ -74,11 +66,6 @@ final class EditorTimelineDerivedPresentationCache {
     private var overlayRevision: (session: EditorSessionID, revision: UInt64, preview: ProjectTimeline?)?
 
     func overlayClips(for store: EditorStore, reordering: ProjectTimeline? = nil) -> [TimelineOverlayClip] {
-        // A reorder is read by many labels, heights and lanes in the same
-        // layout pass. Different slots share a base revision but not a draft.
-        // Pack committed rows only. The live timing is overlaid in viewportClips.
-        // Observing interaction here would replace the entire scroll document
-        // when a caption is picked up, even if no row has changed.
         let revision = (store.sessionID, store.projectRevision, reordering)
         if let overlayRevision, overlayRevision == revision { return cachedOverlayClips }
         overlayRevision = revision
@@ -99,9 +86,6 @@ final class EditorTimelineDerivedPresentationCache {
         return cachedOverlayClips
     }
 
-    /// Per-group counts and occupied layer/audio rows. Every clip view reads
-    /// `trackScale`, which sums lane heights; deriving these from the full
-    /// clip list on each read made one timeline body O(clips²).
     struct LaneSummary {
         let counts: [TimelinePostLane: Int]
         let visualLayers: [Int]
@@ -135,7 +119,6 @@ final class EditorTimelineDerivedPresentationCache {
     }
     private var cachedLaneSummary: LaneSummary?
 
-    /// Hidden post-lane groups, parsed once per stored string.
     private var hiddenLanesRaw: String?
     private var hiddenLanes: Set<String> = []
 
@@ -150,8 +133,6 @@ final class EditorTimelineDerivedPresentationCache {
         return hiddenLanes
     }
 
-    /// Natural track height for one combination of visible lanes; every clip
-    /// view reads `trackScale`, so this must not re-walk the lanes each time.
     struct NaturalHeightKey: Equatable {
         let recordingLane: Int?
         let tracks: Int
@@ -174,7 +155,6 @@ final class EditorTimelineDerivedPresentationCache {
     func laneSummary(for clips: [TimelineOverlayClip]) -> LaneSummary {
         if let cachedLaneSummary { return cachedLaneSummary }
         var counts: [TimelinePostLane: Int] = [:]
-        // Resolve mixed rows, ordering and counts together, once per edit.
         var audible = Set<Int>()
         var voice = Set<Int>(), other = Set<Int>()
         var contents = [TimelineLane: Set<EditorTimelineHue>]()
@@ -198,7 +178,6 @@ final class EditorTimelineDerivedPresentationCache {
         return summary
     }
 
-    /// Rows of one lane for the current clips (cleared when clips change).
     func laneRows(_ lane: TimelineLane, for store: EditorStore, reordering: ProjectTimeline? = nil) -> [EditorTimelineOverlayRow] {
         let clips = overlayClips(for: store, reordering: reordering)
         if let rows = cachedLaneRows[lane] { return rows }
@@ -262,8 +241,6 @@ final class EditorTimelineDerivedPresentationCache {
             let item = mapped[index]
             return item.id != draft?.id && item.range.overlaps(range) ? item : nil
         }
-        // Keep the moving button on top with a stable identity. It must
-        // not truncate its own label or reorder the others as it crosses.
         if let draft { visible.append(draft) }
         return visible
     }
@@ -282,23 +259,15 @@ final class EditorTimelineDerivedPresentationCache {
     private var waveformPlanFastKey: WaveformPlanKey?
     private var waveformPlan: ProjectTimelineMediaPlan?
 
-    /// Pure media-time math over the existing PCM data. A ripple draft must
-    /// move every following audio slice with the same displayed segment map.
     func waveformPlan(
         for store: EditorStore,
         generation: UInt64,
         segments: [ResolvedRecordingSegment],
         sources: () -> [UUID: RecordingSourceMedia]
     ) -> ProjectTimelineMediaPlan? {
-        // A microphone offset can change while the old prepared generation
-        // is still on screen, even with an identical segment sequence.
         let key = WaveformPlanKey(session: store.sessionID, revision: store.projectRevision,
                                   generation: generation, segments: segments)
         if key == waveformPlanFastKey { return waveformPlan }
-        // Keep `media`: an inserted clip (black, an opening, a video) has no
-        // recording sound. Dropping it made its file time read as recording
-        // time (a waveform under black) or collide with the recording's own
-        // range, which failed the whole plan and blanked every waveform.
         let resolvedSources = sources()
         let sequence = SourceSequence.edited(segments.map {
             RecordingSegment(id: $0.id, sourceStart: $0.sourceStart,
@@ -361,8 +330,6 @@ final class EditorTimelineDerivedPresentationCache {
     private var overview: (revision: UInt64, duration: Double, segments: [ResolvedRecordingSegment],
                            markers: [EditorOverviewMarker])?
 
-    /// An overview is a map of the committed edit. Keep it stable while
-    /// moving the viewport, scrubbing and previewing an uncommitted drag.
     func overviewMarkers(for store: EditorStore, segments: [ResolvedRecordingSegment],
                          duration: Double) -> [EditorOverviewMarker] {
         let revision = store.timelineRevision
@@ -561,7 +528,6 @@ final class EditorTimelineDerivedPresentationCache {
         syncPathSamples = samples
         return samples
     }
-
 
     private func prepareCameraSyncPresentation(for anchors: [MediaSyncAnchor]) {
         guard syncAnchorsInput != anchors else { return }

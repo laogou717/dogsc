@@ -2,8 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// Lists are projections of the committed edit. They don't observe the
-/// playback clock or any in-flight trim and never own duplicate clip data.
 enum EditorShelfCommand {
     case addSticker, addMask
     case movement(ZoomPaceMode)

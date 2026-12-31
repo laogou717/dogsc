@@ -1,6 +1,5 @@
 import Foundation
 
-/// Anything placed on the output timeline for a span of time.
 public protocol TimedOverlayClip {
     var id: UUID { get }
     var timing: OverlayTiming { get set }
@@ -27,8 +26,6 @@ public enum MediaAssetKind: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// A file the user brought into this project. Referenced where it lives;
-/// never copied (EDT-054). Missing files are relinked by replacing `path`.
 public struct MediaAsset: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var path: String
@@ -44,9 +41,6 @@ public struct MediaAsset: Codable, Equatable, Identifiable, Sendable {
         self.importedAt = importedAt
     }
 
-    /// The label shown in the media library. The extension is dropped: a tile
-    /// is narrow, the kind is already shown as its own badge, and leaving it in
-    /// spends the only visible characters on ".dmhtml" for every motion.
     public var displayName: String {
         let trimmed = (name as NSString).deletingPathExtension
         return trimmed.isEmpty ? name : trimmed
@@ -61,7 +55,6 @@ public enum VideoMaskShape: String, Codable, CaseIterable, Sendable {
 
 public enum VideoCameraMode: String, Codable, CaseIterable, Sendable {
     case videoInFront, pictureInPicture
-    // Decoded from projects authored before explicit stacking order.
     case original, hidden, automatic
 }
 
@@ -79,8 +72,6 @@ public enum VideoSourceError: LocalizedError {
     }
 }
 
-/// A video placed over the recording for a span of time (picture-in-picture
-/// or full-frame B-roll), with its own sound.
 public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverlayClip {
     public var cameraMode: VideoCameraMode = .pictureInPicture {
         didSet {
@@ -89,31 +80,23 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
             }
         }
     }
-    // Legacy Auto used the opening layout to decide whether the video covered
-    // the canvas. Freeze its coverage threshold on load so moving or cropping
-    // an old video cannot silently reverse the order shown in the inspector.
     private struct LegacyAutoCoverage: Codable, Equatable, Sendable {
         let minimumCanvasAspect: Double?
     }
     private var legacyAutoCoverage: LegacyAutoCoverage?
-    // Round-trip old documents without using video-local camera appearance.
     private var cameraInsetMirrored: Bool?
     private var cameraInsetShape: CameraShape?
     private var cameraInsetPosition: NormalizedPoint?
     private var cameraInsetSize: Double?
     public static let maskRadiusRange = 0.0...0.5
     public static let defaultMaskRadius = 0.12
-    /// Radius as a fraction of the mask's shorter edge. Retained while another shape is selected.
     public var maskCornerRadius: Double = Self.defaultMaskRadius
     public var maskShape: VideoMaskShape = .rectangle
     public var contentPosition = NormalizedPoint(x: 0.5, y: 0.5)
     public var contentScale: Double = 1
     public static let sourceTimeTolerance: TimeInterval = 1.0 / 120_000
-    /// Recording-bin owner, retained across splits and track transfers.
     public var recordingSourceID: UUID?
-    /// A freeze uses a silent still movie. Its output span can exceed the file duration.
     public var isFreezeFrame = false
-    /// Playable source seconds measured from the video track start.
     public var sourceFileEnd: TimeInterval?
     public var playbackRate: Double = 1
     public var sourceDuration: TimeInterval { timing.duration * playbackRate }
@@ -132,7 +115,6 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
         }
     }
 
-    /// A speed change keeps the selected source frames. Only their output duration changes.
     public mutating func setPlaybackRate(_ rate: Double) throws {
         var updated = self
         updated.timing.duration = sourceDuration / rate
@@ -146,9 +128,7 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
     public var timing: OverlayTiming
     public var sourcePath: String
     public var sourceStart: TimeInterval
-    /// Centre, 0-1 from the canvas top-left.
     public var position: NormalizedPoint
-    /// Width relative to the canvas; height follows `aspect` (h / w).
     public var width: Double
     public var aspect: Double
     public var opacity: Double
@@ -234,7 +214,6 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
     }
 
     private var minimumAspectForAutomaticInset: Double? {
-        // Fitted video edges can be a fraction of a pixel shy of the canvas.
         let tolerance = 0.002
         guard maskShape == .rectangle, opacity >= 0.999, width > 0, aspect > 0,
               width + tolerance >= 1 + 2 * abs(position.x - 0.5) else { return nil }
@@ -253,8 +232,6 @@ public struct VideoClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
 }
 
 public extension ProjectTimeline {
-    /// The focus map follows the visible overlay under the playhead. When inspecting a zoom
-    /// from outside its range, use the first covered frame in that range.
     func focusMapVideo(for zoom: ZoomAnimationClip, at time: TimeInterval) -> VideoClip? {
         let candidates = videoClips.filter {
             $0.opacity > 0 && $0.timing.endTime > zoom.startTime && videoPresentationStart($0) < zoom.effectEndTime
@@ -265,16 +242,11 @@ public extension ProjectTimeline {
         return candidates.filter { presentsVideo($0, at: sample) }.max(by: VideoClip.layerOrder)
     }
 
-    /// Pictures, motion graphics and overlay videos share one stacking order;
-    /// a newly added item goes on a new layer above everything.
     var nextVisualLayer: Int {
         (stickerClips.map(\.layerIndex) + animationClips.map(\.layerIndex) + videoClips.map(\.layerIndex))
             .max().map { $0 + 1 } ?? 0
     }
 
-    /// The track a new picture/motion/video clip should go on: the lowest
-    /// layer that is free for its whole span and in front of everything it
-    /// overlaps. A new track opens only when it overlaps the top one.
     func visualLayer(for timing: OverlayTiming, excluding id: UUID? = nil) -> Int {
         let spans = stickerClips.filter { $0.id != id }.map { ($0.layerIndex, $0.timing) }
             + animationClips.filter { $0.id != id }.map { ($0.layerIndex, $0.timing) }
@@ -286,7 +258,6 @@ public extension ProjectTimeline {
         return overlapping.max().map { $0 + 1 } ?? lowest
     }
 
-    /// Renumbers visual layers to 0…n, keeping their order.
     mutating func compactVisualLayers() {
         let order = Set(stickerClips.map(\.layerIndex) + animationClips.map(\.layerIndex) + videoClips.map(\.layerIndex)).sorted()
         let rank = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
@@ -295,16 +266,12 @@ public extension ProjectTimeline {
         for i in videoClips.indices { videoClips[i].layerIndex = rank[videoClips[i].layerIndex] ?? 0 }
     }
 
-    /// Reuse visual gaps while preserving front/back order wherever clips
-    /// overlap. Audio lanes are independent of this operation.
     mutating func organizeVisualLayers() {
         enum Ref { case sticker(Int), animation(Int), video(Int) }
         var visual: [(layer: Int, rank: Int, id: String, start: TimeInterval, end: TimeInterval, ref: Ref)] =
             stickerClips.indices.map { (stickerClips[$0].layerIndex, 1, stickerClips[$0].id.uuidString, stickerClips[$0].timing.startTime, stickerClips[$0].timing.endTime, .sticker($0)) }
             + animationClips.indices.map { (animationClips[$0].layerIndex, 2, animationClips[$0].id.uuidString, animationClips[$0].timing.startTime, animationClips[$0].timing.endTime, .animation($0)) }
             + videoClips.indices.map { (videoClips[$0].layerIndex, 0, videoClips[$0].id.uuidString, videoClips[$0].timing.startTime, videoClips[$0].timing.endTime, .video($0)) }
-        // Match the shared renderer even when overlapping clips originally
-        // share a layer: video, picture, motion, then stable ID within kind.
         visual.sort {
             if $0.layer != $1.layer { return $0.layer < $1.layer }
             if $0.rank != $1.rank { return $0.rank < $1.rank }
@@ -323,8 +290,6 @@ public extension ProjectTimeline {
         }
     }
 
-    /// 整理轨道: visual clips reuse gaps without changing their stacking
-    /// order; audio keeps voiceovers, music and effects on separate rows.
     mutating func organizeTracks() {
         organizeVisualLayers()
         var rows: [[(TimeInterval, TimeInterval)]] = []
@@ -349,8 +314,6 @@ public extension ProjectTimeline {
         }
     }
 
-    /// A recorded take is speech even before transcription. Only audible
-    /// takes can lower a music bed. Ducking merges overlaps with captions.
     var speechForDucking: [OverlayTiming] {
         guard audioClips.contains(where: \.ducksUnderSpeech) else { return [] }
         return subtitleCues.map(\.timing) + audioClips.compactMap {
@@ -358,9 +321,6 @@ public extension ProjectTimeline {
         }
     }
 
-    /// Common program-audio inputs. Includes overlay videos even at
-    /// 0% volume and muted audio clips. Preview and export render the same
-    /// stable track structure into their shared program audio.
     var programAudioClips: [AudioClip] {
         programAudioClips(audio: .init())
     }
@@ -388,22 +348,18 @@ public enum AudioClipKind: String, Codable, Sendable {
     case voiceover
 }
 
-/// Background music, narration or a sound effect mixed with the recording.
 public struct AudioClip: Codable, Equatable, Identifiable, Sendable, TimedOverlayClip {
     public var playbackRate: Double = 1
     public var id: UUID
     public var timing: OverlayTiming
     public var sourcePath: String
-    /// Offset into the source file where playback starts.
     public var sourceStart: TimeInterval
     public var volume: Double
     public var isMuted: Bool = false
     public var fadeIn: TimeInterval
     public var fadeOut: TimeInterval
     public var kind: AudioClipKind
-    /// Lower this clip while someone is speaking (subtitle cues mark speech).
     public var ducksUnderSpeech: Bool
-    /// Audio row on the timeline (0 = first row under the recording).
     public var lane: Int
     public var videoOrigin: VideoAudioOrigin?
 
@@ -454,8 +410,6 @@ public struct AudioClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
         self.lane = kind == .music ? 0 : 1
     }
 
-    /// Whether two clips build identical `AVMutableCompositionTrack` time ranges.
-    /// Gain, mute, fades and ducking only affect `AVAudioMix`.
     public func matchesCompositionStructure(of other: AudioClip) -> Bool {
         id == other.id
             && timing == other.timing
@@ -466,19 +420,13 @@ public struct AudioClip: Codable, Equatable, Identifiable, Sendable, TimedOverla
     }
 }
 
-/// One subtitle line, optionally with a second language beneath it.
 public struct SubtitleCue: Codable, Equatable, Identifiable, Sendable, TimedOverlayClip {
     public var id: UUID
     public var timing: OverlayTiming
     public var text: String
     public var secondaryText: String?
-    /// Optional per-cue appearance. Existing documents continue to inherit
-    /// the subtitle track; a selected edit never changes a neighbour's text.
     public var styleOverride: SubtitleStyle?
 
-    /// Repeated timeline subtraction can leave an exact caption boundary a
-    /// few floating-point steps above the frame's timestamp. Use one lookup
-    /// clock for both sides of the handoff, without changing authored times.
     public static func lookupTime(at time: TimeInterval) -> TimeInterval {
         time + 4 * time.ulp
     }
@@ -500,15 +448,12 @@ public enum SubtitleEntrance: String, Codable, CaseIterable, Sendable {
 }
 
 public struct SubtitleStyle: Codable, Equatable, Sendable {
-    /// Font size relative to canvas height.
     public var fontScale: Double
-    /// Baseline distance from the bottom, relative to canvas height.
     public var bottomMargin: Double
     public var textColor: HexColor
     public var backgroundOpacity: Double
     public var showsSecondary: Bool
     public var font: SubtitleFont
-    /// A specific installed font family; nil uses `font`'s system design.
     public var fontFamily: String?
     public var bold: Bool
     public var entrance: SubtitleEntrance
@@ -534,8 +479,6 @@ public struct SubtitleStyle: Codable, Equatable, Sendable {
         self.entrance = entrance
     }
 
-    /// Used only before a project's first captions, never to restyle existing
-    /// subtitles or overwrite a user's custom appearance.
     public static let legacyDefault = SubtitleStyle(fontScale: 0.045, bottomMargin: 0.08,
         backgroundOpacity: 0.55, entrance: .fade)
 
@@ -558,19 +501,14 @@ public struct SubtitleStyle: Codable, Equatable, Sendable {
     }
 }
 
-/// Subtitle display text cleanup. Numeric and name notation is preserved.
 public enum SubtitleText {
-    /// Longest line, in Chinese-character widths (Latin letters count half).
     public static let maxUnits: Double = 16
-    /// Only sounds that never begin a real word (so not 额度、呐喊).
     static let fillers = "啊|呃|嗯|哦|噢|唉|诶|欸"
 
     public static func units(_ text: String) -> Double {
         text.unicodeScalars.reduce(0) { $0 + ($1.isASCII ? 0.5 : 1) }
     }
 
-    /// Surface candidates for semantic review; a long name, a list, or
-    /// whitespace between words does not determine a cut time.
     public static func segmentationReview(_ text: String) -> String? {
         if units(text) > maxUnits { return "long_line" }
         if text.range(of: #"[。！？!?；;]\s*[\p{L}\p{N}]"#, options: .regularExpression) != nil {
@@ -582,12 +520,10 @@ public enum SubtitleText {
         return nil
     }
 
-    /// Explicit subtitle cleanup also removes filler sounds.
     public static func clean(_ text: String) -> String {
         format(text, removesFillers: true)
     }
 
-    /// Format supplied display wording, including explicit text corrections.
     public static func speechDisplay(_ text: String) -> String {
         format(censoredSpeechTokens([text])[0], removesFillers: false)
     }
@@ -623,8 +559,6 @@ public enum SubtitleText {
         options: .caseInsensitive
     )
 
-    // Keep lexical expressions, quoted sounds, and explicit exclamations
-    // (e.g. 啊！, 哇 + 哦) intact even when the recognizer gives one char/token.
     private static let speechFillers = try? NSRegularExpression(
         pattern: #"([“‘「『"']\s*(?:\#(fillers))+\s*[”’」』"']|(?:\#(fillers))+\s*[!！]+|哇哦|吟哦|哦姆|哦豁|嗯哼|呃逆|啊[哈呀哟唷Qq这]|天[啊呐]|唉声叹气|欸乃)|(?:\#(fillers))"#)
 
@@ -634,8 +568,6 @@ public enum SubtitleText {
         }
     }
 
-    /// Match across recognizer tokens before grouping captions. A cue may
-    /// split a profane phrase, so retain one output element per original token.
     public static func censoredSpeechTokens(_ tokens: [String]) -> [String] {
         replacingSpeechMatches(in: tokens, using: profanity) { match in
             match.range(at: 1).location == NSNotFound ? " " : "TM"
@@ -651,8 +583,6 @@ public enum SubtitleText {
         let matches = expression.matches(in: joined, range: NSRange(location: 0, length: joined.utf16.count))
         var output = tokens
         var tokenIndex = tokens.count - 1
-        // Right-to-left replacements leave the original offsets of earlier
-        // matches valid, even when several of them are in the same token.
         for match in matches.reversed() {
             guard let value = replacement(match) else { continue }
             let start = match.range.location, end = NSMaxRange(match.range)
@@ -670,8 +600,6 @@ public enum SubtitleText {
         return output
     }
 
-    /// Retain notation present in the recognized audio text when generating
-    /// corrected/translated display text. Timing never depends on this text.
     public static func preservingNumericNotation(_ text: String, from reference: String) -> String {
         guard let numbers = numericNotationRule else { return text }
         let ns = reference as NSString
@@ -685,8 +613,6 @@ public enum SubtitleText {
         return result
     }
 
-    /// Cleans display text while preserving cue identity and timing. New
-    /// subtitle segments are authored from speech token boundaries instead.
     public static func normalized(_ cues: [SubtitleCue]) -> [SubtitleCue] {
         cues.compactMap { original in
             var cue = original

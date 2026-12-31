@@ -1,7 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// One quiet entry point; presets, orientation and custom input share a popover.
 struct EditorCanvasRatioSelector: View {
     @Binding var canvas: CanvasStyle
     @State private var isPresented = false
@@ -13,9 +12,6 @@ struct EditorCanvasRatioSelector: View {
 
     private enum CustomField: Hashable { case width, height }
 
-    /// The list follows the orientation switch: landscape shows the
-    /// widescreen formats, portrait the phone ones (each with where it is
-    /// used), so both sides get a real choice instead of a flipped copy.
     private struct Preset: Identifiable {
         let id: String
         let label: String
@@ -59,8 +55,6 @@ struct EditorCanvasRatioSelector: View {
         editingCustom || (canvas.aspectRatio == .custom && !presets.contains(where: isSelected))
     }
     private var valueLabel: String {
-        // Keep even very large user-entered pairs inside the popover; the
-        // toolbar must never grow wider because of the authored ratio text.
         if canvas.aspectRatio == .custom {
             let w = canvas.customAspectRatio.width, h = canvas.customAspectRatio.height
             if let exact = (Self.landscapePresets + Self.portraitPresets).first(where: {
@@ -105,16 +99,12 @@ struct EditorCanvasRatioSelector: View {
     }
 
     private var entryLabel: some View {
-        // 编辑器第二版: the ratio glyph and the value, no disclosure chevron.
         HStack(spacing: 6) {
             AppLineIcon(kind: .aspect, size: 16)
             Text(valueLabel).foregroundStyle(EditorTheme.focus).lineLimit(1).fixedSize()
         }
     }
 
-    /// A short list in the editor's menu language: each ratio with a small
-    /// outline of its shape, orientation as a two-way switch under it, and
-    /// a custom pair that applies on Return.
     private var panel: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 2) {
@@ -232,8 +222,6 @@ struct EditorCanvasRatioSelector: View {
     private func customRatioField(_ title: LocalizedStringKey, text: Binding<String>, field: CustomField) -> some View {
         TextField(title, text: text)
             .textFieldStyle(.plain)
-            // The workspace's pale graphite tint makes selected white text
-            // disappear in Dark Aqua. Text editing uses the system highlight.
             .tint(nil)
             .font(.appUI(size: 12, weight: .medium))
             .monospacedDigit()
@@ -247,8 +235,6 @@ struct EditorCanvasRatioSelector: View {
             .accessibilityIdentifier(field == .width ? "editor.canvas.custom.width" : "editor.canvas.custom.height")
     }
 
-    /// Presets reverse exactly. Never silently convert an authored cinema
-    /// shape to 9:16, or a custom photo ratio to 4:3, when switching lists.
     static func oriented(_ canvas: CanvasStyle, portrait: Bool) -> CanvasStyle {
         guard let value = canvas.resolvedFixedAspectRatio, (value < 1) != portrait else { return canvas }
         var result = canvas

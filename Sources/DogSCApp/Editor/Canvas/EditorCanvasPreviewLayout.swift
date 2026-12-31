@@ -1,8 +1,6 @@
 import RecorderCore
 import SwiftUI
 
-/// 画布场景求值（低清/完整栅格策略、播放求值上下文），从
-/// `EditorCanvasPreview.swift` 拆出以满足架构行数预算。
 extension CanvasPreview {
     func previewLayout(
         canvasSize: CGSize,
@@ -26,19 +24,9 @@ extension CanvasPreview {
                 height: max(Int(primarySize.height.rounded()), 2)
             )
         )
-        // The selected preview quality is a real rendering contract, not a
-        // paused-frame-only inspection hint. Flow mode uses a deliberate 1×
-        // view raster so it materially reduces work even on Retina screens;
-        // full mode keeps the source-native raster for both playback and
-        // pause. Silently forcing playback back to low made this control
-        // appear broken and made authored edges change at Play.
         let previewRasterCanvasSize = CanvasPreviewRasterPolicy.pixelSize(
             points: canvasSize,
             displayScale: displayScale,
-            // During a ratio morph render at the 1× view raster: the shape is
-            // in motion, and a source-native drawable reallocated on every
-            // frame would cost 4× the pixels for no visible gain. The settled
-            // frame returns to the selected quality.
             mode: transientAspectRatio == nil ? previewResolutionMode : .low,
             fullResolution: CGSize(
                 width: sourceCanvasDimensions.width,
@@ -69,9 +57,6 @@ extension CanvasPreview {
                 height: Double(canvasSize.height)
             ),
             sourceAspectRatio: Double(sourceAspect),
-            // contentFill 的缩放会作用在真实像素图像上：这里必须给真实像素
-            // 尺寸，给归一化宽高比会把图像放大数百倍，PIP 只剩左边缘一列
-            // 像素（表现为摄像头全黑）。
             cameraSourceSize: geometry?.cameraSize.map { CompositionSize(width: $0.width, height: $0.height) },
             pointerTrack: mediaPlan?.pointer,
             pointerEvaluation: pointerEvaluation,
@@ -127,24 +112,13 @@ extension CanvasPreview {
         )
     }
 
-    /// A newly inserted sticker normally begins at opacity zero because its
-    /// persisted entrance animation starts on that exact frame. While paused
-    /// and authoring that selected sticker, expose its final appearance so the
-    /// user can immediately position and style it. Playback and export still
-    /// evaluate the original 0.7-second animation from the persisted project.
     func overlayAuthoringProject(
         at playbackTime: TimeInterval,
         stickerTrack: StickerTransitionTrack
     ) -> RecorderProject {
         guard !playbackController.isPlaying else { return project }
         let frameDuration = 1 / Double(max(project.exportSettings.frameRate.rawValue, 1))
-        // Scrubbing and frame stepping land on authored values, never on an
-        // appearance mid-settle; playback and export use the timed blends.
         var authored = project.settlingSegmentAppearance(atOutputTime: playbackTime)
-        // Every sticker whose own first frame is under the paused playhead
-        // must be composable, not only the most recently selected one.
-        // Otherwise two images pasted together leave the earlier layer at
-        // opacity zero until playback starts.
         for index in stickerTrack.initialFrameIndices(at: playbackTime, frameDuration: frameDuration) {
             authored.timeline.stickerClips[index].enterDuration = 0
         }
@@ -153,9 +127,6 @@ extension CanvasPreview {
             let clip = project.timeline.mosaicClips[index]
             if clip.timing.contains(playbackTime),
                playbackTime - clip.timing.startTime <= frameDuration + 0.000_1 {
-                // The copy exists only for paused authoring. A newly inserted
-                // transitioning effect must still be fully visible while it is
-                // selected; playback/export retain the persisted entrance.
                 authored.timeline.mosaicClips[index].transitionInDuration = 0
             }
         }

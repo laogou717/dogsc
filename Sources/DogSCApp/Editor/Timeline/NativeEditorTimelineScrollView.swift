@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The document has a short margin at either end. All time, trim and snap
-/// calculations use media coordinates, where the first frame is still zero.
 enum TimelineAxis {
     static let inset: CGFloat = 12
     static func mediaWidth(_ width: CGFloat) -> CGFloat { max(1, width - 2 * inset) }
@@ -11,9 +9,6 @@ enum TimelineAxis {
 }
 
 extension NSScrollView {
-    /// The displayed rectangle while a zoom is in flight. Keep AppKit's
-    /// layout stable until the gesture settles. Resizing the NSView hierarchy
-    /// per display frame recomputes drag regions for the whole editor window.
     var timelineDocumentRect: CGRect {
         var result = documentVisibleRect
         if let offset = (documentView as? NativeTimelineDocument)?.projectedOffset {
@@ -22,14 +17,11 @@ extension NSScrollView {
         return result
     }
 
-    /// May start at -12 at the first frame. Keep that offset for pointer math.
     var timelineVisibleMediaRect: CGRect {
         let inset = (documentView as? NativeTimelineDocument)?.mediaInset ?? 0
         return timelineDocumentRect.offsetBy(dx: -inset, dy: 0)
     }
 
-    /// The overview spans the distance between the two resting playhead
-    /// positions. At fit it covers exactly the full edit, including at 4096×.
     var timelineOverviewRect: CGRect {
         let inset = (documentView as? NativeTimelineDocument)?.mediaInset ?? 0
         var visible = timelineDocumentRect
@@ -38,8 +30,6 @@ extension NSScrollView {
     }
 }
 
-/// One document point is always one layout point, even mid-gesture. Zoom
-/// changes the time-to-position mapping, never the scale of the hosted view.
 final class NativeTimelineDocument: NSView {
     override var isFlipped: Bool { true }
     let host: NSView
@@ -47,8 +37,6 @@ final class NativeTimelineDocument: NSView {
     static let projectionChanged = Notification.Name("DogSCTimelineProjectionChanged")
     private var target: (width: CGFloat, offset: CGFloat)?
     fileprivate var projectedOffset: CGFloat? { target?.offset }
-    // The transient projection and each resting row use identical label
-    // metrics. Retain one bounded cache for the lifetime of this document.
     var lettering: TimelineDrawingView.Lettering?
     private var projection: TimelineScaleProjection?
     private var settleTask: Task<Void, Never>?
@@ -79,8 +67,6 @@ final class NativeTimelineDocument: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    // A stationary thumb is still a drag. Keep its filmstrip and hit map
-    // until release, even if the user pauses and then changes direction.
     func setSliderEditing(_ editing: Bool) {
         guard adjustingSlider != editing else { return }
         adjustingSlider = editing
@@ -118,9 +104,6 @@ final class NativeTimelineDocument: NSView {
             break
         }
         guard !adjustingSlider else { return }
-        // At a reversal a wheel or pinch can stop producing deltas for
-        // several frames. Keep one scene across that gap, but let a single
-        // zoom step settle promptly. A press or pan still commits immediately.
         settle(after: .milliseconds(continuing ? 190 : 115))
     }
 
@@ -132,8 +115,6 @@ final class NativeTimelineDocument: NSView {
         }
     }
 
-    // Start drawing at the first real width change. A title-bar double
-    // click need not first rebuild all the rows at their old width.
     override func viewWillStartLiveResize() {
         super.viewWillStartLiveResize()
         guard let window, EditorWindowZoomState.activeTargetFrame(for: window) != nil else { return }
@@ -149,9 +130,6 @@ final class NativeTimelineDocument: NSView {
         }
     }
 
-    /// The controller keeps the same time scale while the window changes
-    /// width. Use the actual clip bounds, including the first frame that is
-    /// wider than the old document. Do not stretch text or waveform height.
     func updateWindowViewport() {
         guard let clip = enclosingScrollView?.contentView else { return }
         if let initialWindowWidth, initialWindowWidth != clip.bounds.width {
@@ -170,9 +148,6 @@ final class NativeTimelineDocument: NSView {
         }
     }
 
-    /// Keep the projected origin and scale in one transaction for the filmstrip,
-    /// playhead, hover pointer and overview. Decouple the viewport from the
-    /// document, which can span millions of points at maximum zoom.
     func setViewport(width: CGFloat, offset: CGFloat) {
         if isProjecting {
             target = (width, offset)
@@ -183,8 +158,6 @@ final class NativeTimelineDocument: NSView {
         }
     }
 
-    /// Only replace lanes when a horizontal scroll leaves their buffer.
-    /// The clamped range may omit one margin at either end of the edit.
     func projectPan(from previous: ClosedRange<CGFloat>, to visible: CGRect) -> Bool {
         guard !isProjecting, !isZoomingWindow, !adjustingSlider, window?.inLiveResize == false,
               previous.lowerBound != max(0, visible.minX),
@@ -198,9 +171,6 @@ final class NativeTimelineDocument: NSView {
         guard let projection, let scroll = enclosingScrollView else { return }
         let visible = scroll.documentVisibleRect
         if isPanning {
-            // AppKit still owns the horizontal offset. Draw against the
-            // actual viewport so the first label stays pinned to its edge,
-            // matching the editing rows when the native scroll ends.
             settle(after: .milliseconds(115))
             projection.update(viewport: visible, mediaWidth: mediaWidth, origin: mediaInset - visible.minX)
         } else if let target {
@@ -211,8 +181,6 @@ final class NativeTimelineDocument: NSView {
     private func install(width: CGFloat, offset: CGFloat) {
         let size = CGSize(width: width + 2 * mediaInset, height: bounds.height)
         if frame.size != size { setFrameSize(size) }
-        // A widening window can reach this size before the projection
-        // commits. The hosted hit regions still have the original width.
         if host.frame != bounds { host.frame = bounds }
         guard let scroll = enclosingScrollView else { return }
         let clip = scroll.contentView
@@ -240,19 +208,13 @@ final class NativeTimelineDocument: NSView {
                 commit?(destination?.width ?? mediaWidth, lower...upper)
                 if let destination { install(width: destination.width, offset: destination.offset) }
                 if flush {
-                    // Only the document's hit regions must settle before this
-                    // mouse event. The rest of the editor can update normally.
                     host.layoutSubtreeIfNeeded()
-                    // A layout queued before the gesture (e.g. focus loss)
-                    // can clamp a fresh pointer-down to the old scroll limit.
                     if let destination, let clip = enclosingScrollView?.contentView,
                        abs(clip.bounds.minX - destination.offset) > 0.5 {
                         install(width: destination.width, offset: destination.offset)
                     }
                 }
                 target = nil
-                // A gesture can finish back at precisely the initial width,
-                // with no bounds notification to reset the native readouts.
                 NotificationCenter.default.post(name: Self.projectionChanged, object: self)
             }
         }
@@ -275,7 +237,6 @@ private final class TimelineViewportScrollView: NSScrollView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // A wheel event that reaches AppKit is a pan, not a zoom.
         if let document = documentView as? NativeTimelineDocument, !document.isPanning {
             document.endProjection()
         }
@@ -283,8 +244,6 @@ private final class TimelineViewportScrollView: NSScrollView {
     }
 }
 
-/// AppKit owns the horizontal viewport and document geometry. Scrolling never
-/// enters SwiftUI ScrollView's synchronous commit/layout feedback path.
 struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     let playbackController: EditorPlaybackController
     private let resolveMediaWidth: () -> CGFloat
@@ -300,9 +259,6 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
     private let contentBuilder: () -> Content
     @Environment(\.colorScheme) private var colorScheme
 
-    /// The embedded hosting view receives a snapshot of the outer environment.
-    /// Observe the appearance explicitly so changing it while the viewport is
-    /// stationary updates the document as well as the surrounding controls.
     private func hostedContent(in context: Context) -> NativeTimelineHostedContent<Content> {
         var environment = context.environment
         environment.colorScheme = colorScheme
@@ -347,9 +303,6 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
             playbackController.addNativeTimelineObserver(self)
         }
 
-        // An onAppear monitor captures the first panel height forever. Keep
-        // one monitor per viewport, but refresh its handler on every update
-        // (including a resize while the document is not being laid out).
         private var monitor: Any?
         var onZoomEvent: ZoomHandler?
 
@@ -378,14 +331,9 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
         ) {
             let previous = previousIsPlaying
             previousIsPlaying = snapshot.isPlaying
-            // Initial attachment and ordinary clock ticks never move the
-            // viewport. Only a real play/pause transition may reveal it.
             guard let previous, previous != snapshot.isPlaying,
                   snapshot.allowsViewportReveal,
                   let playbackController else { return }
-            // Pause publishes its state before the final sampled time. Wait
-            // until that synchronous operation finishes, then use the actual
-            // stopped position rather than the preceding display refresh.
             DispatchQueue.main.async { [weak self, weak playbackController] in
                 guard let self, let playbackController,
                       self.playbackController === playbackController else { return }
@@ -439,8 +387,6 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
               !document.isProjecting,
               let host = document.host as? NSHostingView<NativeTimelineHostedContent<Content>> else { return }
         let size = CGSize(width: max(documentWidth, 1), height: max(documentHeight, 1))
-        // During a synchronous zoom commit ignore a layout produced with
-        // the preceding document width. The pending layout has the new one.
         guard document.projectedOffset == nil || abs(document.mediaWidth - mediaContentWidth) <= 0.5 else { return }
         host.rootView = hostedContent(in: context)
         if document.frame.size != size { document.setFrameSize(size) }
@@ -456,17 +402,11 @@ struct NativeEditorTimelineScrollView<Content: View>: NSViewRepresentable {
 }
 
 private struct NativeTimelineHostedContent<Content: View>: View {
-    // Read the lane models inside the hosted SwiftUI tree. Reading them in
-    // updateNSView makes every focus change replace the document root, which
-    // also invalidates all of its AppKit tracking areas and layout preferences.
     let content: () -> Content
     let environment: EnvironmentValues
     var body: some View { content().environment(\.self, environment) }
 }
 
-/// Stay in the scrolling document so AppKit converts mouse locations through
-/// the live viewport (including zoom). A cancelled SwiftUI drag in another
-/// view must not consume the next press or the playhead's mouse-up.
 struct NativeTimelineRulerInput: NSViewRepresentable {
     let markers: ArraySlice<EditorRecordingMarker>
     let scale: CGFloat
@@ -523,8 +463,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
             previewButton = nil
         }
 
-        // Use the very same hit-test as mouse-down, including the nearest
-        // handle rule for overlapping ranges. Only one bookmark may react.
         private func updatePreview(at location: CGPoint, option: Bool) {
             guard option, let input, input.dragging == nil, nameField == nil,
                   visibleRect.contains(convert(location, from: nil)),
@@ -538,9 +476,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
             hit.previewSplit(true)
         }
 
-        // One ruler owns the visible controls. A zoom moves the surviving
-        // buttons without rebuilding a SwiftUI button, overlay and menu per
-        // occurrence. Repeated takes of the same mark need separate controls.
         func update(_ next: NativeTimelineRulerInput, enabled: Bool) {
             input = enabled ? next : nil
             guard !buttons.isEmpty || !next.markers.isEmpty || nameField != nil else { return }
@@ -553,8 +488,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
                 let marker = next.markers[index]
                 let id = marker.id
                 let button = buttons.removeValue(forKey: id) ?? MarkerButton()
-                // The draft is drawn last. Do not use its moving edges
-                // as a layout constraint for the stationary captions.
                 let moving = id == next.dragging
                 let nextX = index + 1 < next.markers.endIndex && next.markers[index + 1].id != next.dragging
                     ? TimelineAxis.inset + next.markers[index + 1].outputTime * next.scale : .greatestFiniteMagnitude
@@ -576,9 +509,7 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
                     field.finish(save: false)
                 }
             }
-            // Preserve front-to-back hit order for tightly spaced marks.
             if !subviews.elementsEqual(controls, by: { $0 === $1 }) { subviews = controls }
-            // Option may change while the pointer is stationary.
             if next.optionHeld, let window, window.isKeyWindow {
                 updatePreview(at: window.mouseLocationOutsideOfEventStream, option: true)
             } else { clearPreview() }
@@ -608,8 +539,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
             } else { field.finish(save: false) }
         }
 
-        // A later range can cross an earlier handle. Prefer the nearest
-        // actual handle to the bar behind it, preserving z-order for ties.
         override func hitTest(_ point: NSPoint) -> NSView? {
             let hit = super.hitTest(point)
             guard let front = hit as? MarkerButton, buttons.count > 1 else { return hit }
@@ -626,8 +555,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
             return best
         }
 
-        // Always deliver the second press. Until mouse-up it may become a
-        // scrub, even if AppKit already counts it as part of a double-click.
         override func mouseDown(with event: NSEvent) { forward(event) }
         override func mouseDragged(with event: NSEvent) { forward(event) }
         override func mouseUp(with event: NSEvent) { forward(event) }
@@ -640,8 +567,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
         }
     }
 
-    /// Only the marker row owns these targets. The ruler and knob beneath
-    /// remain usable even when the playhead lines up with a range boundary.
     final class MarkerButton: NSButton {
         fileprivate private(set) var marker: EditorRecordingMarker?
         private var renamePress: CGPoint?
@@ -680,8 +605,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
         override var isFlipped: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-        // Only the two painted caps move. The hit area, caption, source time
-        // and the original grab point stay put until a real edit is committed.
         fileprivate func previewSplit(_ visible: Bool) {
             guard showsSplitPreview != visible else { return }
             showsSplitPreview = visible
@@ -692,7 +615,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
             needsDisplay = true
         }
 
-        // Draw from elapsed time, even after the window missed display ticks.
         private var offsets: CGPoint {
             guard link != nil else { return toOffsets }
             let t = min(max((CACurrentMediaTime() - started) / Self.splitDuration, 0), 1)
@@ -739,8 +661,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
                     enabled: Bool, selected: Bool, dragging: Bool) {
             if selected, !dragging, !self.dragging, let previousMark = marker,
                previousMark.marker.duration == nil, next.marker.duration != nil, end > x {
-                // Animate a click-open from the original tip, also when
-                // it opens to the left at the end of the program.
                 let current = offsets
                 let start = CGPoint(x: current.x + startX - x, y: current.y + endX - end)
                 transition(to: .zero, animated: true, from: start)
@@ -757,7 +677,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
                 toolTip = next.rangeLabel.map { $0 + " · " + timestamp } ?? timestamp
             }
             marker = next
-            // Do not recenter a moving name around changing time digits.
             let title = next.rangeLabel
             if title != caption {
                 caption = title
@@ -773,8 +692,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
                 needsDisplay = true
             }
 
-            // A range may last hours. Keep its backing store bounded by the
-            // buffered viewport, without manufacturing handles at clip edges.
             let radius = TimelineMarkerStrip.hitRadius
             let left = min(end, max(x, clip?.lowerBound ?? x))
             let right = max(left, min(end, clip?.upperBound ?? end))
@@ -832,7 +749,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
             let ink = active ? SkyInk.focus : SkyInk.body
             context.setAlpha(isEnabled ? 1 : 0.55)
             if dragging && geometry.isRange {
-                // Mask underlying characters when the draft crosses a label.
                 context.setFillColor(SkyInk.sheet.cgColor)
                 context.fill(geometry.band.intersection(bounds))
             }
@@ -845,8 +761,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
             context.addPath(geometry.glyph(filled: filled))
             context.fillPath()
             guard !isRenaming, let caption else { return }
-            // Anchor to the final interval. Wait until both caps have
-            // cleared the whole name before revealing it during a split.
             let visible = visibleRect.offsetBy(dx: frame.minX, dy: 0)
             let rect = strip.textRect(width: captionWidth, visible: visible.minX...visible.maxX)
                 .offsetBy(dx: -frame.minX, dy: 0)
@@ -889,7 +803,6 @@ struct NativeTimelineRulerInput: NSViewRepresentable {
             if endX > startX {
                 ruler?.rename(marker)
             } else if !showsSplitPreview, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                // Echo the Option gesture without silently changing the point's duration.
                 transition(to: .zero, animated: true, from: Self.splitPreview)
             }
         }

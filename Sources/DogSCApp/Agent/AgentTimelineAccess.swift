@@ -1,8 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// Native object edits use the same Codable data and validators as the
-/// inspector. A partial patch preserves every field it does not name.
 enum AgentTimelineAccess {
     static let legacyVideoCameraFields: Set<String> = [
         "cameraInsetMirrored", "cameraInsetShape", "cameraInsetSize", "cameraInsetPosition", "legacyAutoCoverage"
@@ -13,7 +11,6 @@ enum AgentTimelineAccess {
         var errorDescription: String? { message }
     }
 
-    /// Optional creation arguments use the same persisted field names as inspect/update.
     struct VideoPlacementAppearance: Decodable {
         let maskShape: VideoMaskShape?
         let maskCornerRadius: Double?
@@ -46,8 +43,6 @@ enum AgentTimelineAccess {
         try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] ?? [:]
     }
 
-    /// Prefer the originating template across copies and immutable revisions.
-    /// Custom artwork without provenance is counted by its actual source file.
     static func motionUsage(_ motions: [[String: Any]], entries: [AssetLibrary.Entry]) -> [[String: Any]] {
         var components: [String: String] = [:]
         for entry in entries where entry.kind == .animation {
@@ -67,8 +62,6 @@ enum AgentTimelineAccess {
         }
     }
 
-    /// Output-time footage, independent of the speech cache. A camera-only
-    /// recording also uses its movie as the primary timing track.
     static func footage(project: RecorderProject, durations: [UUID: Double],
                         from: Double = 0, to: Double = .infinity) -> [String: Any] {
         let timeline = project.timeline
@@ -266,8 +259,6 @@ enum AgentTimelineAccess {
         return t
     }
 
-    /// Reuse the editor's edge trims: media, captions and effects retain the
-    /// same ripple behaviour, and the entire batch remains one undoable edit.
     private static func updatingSource(_ patch: [String: Any], id: UUID, timeline: ProjectTimeline,
                                        durations: [UUID: Double], transition: Double) throws -> ProjectTimeline {
         let unknown = patch.keys.filter { !["start", "end", "speed"].contains($0) }
@@ -302,8 +293,6 @@ enum AgentTimelineAccess {
             result = try ProjectTimelineEditing.trimPrimarySegment(in: result, segmentID: id, edge: edge,
                 toOutputTime: outputTime, sourceDurations: durations, defaultTransitionDuration: transition)
         }
-        // Extend first, so moving a range wholly outside its former interval
-        // never temporarily removes the clip or loses its stable ID.
         if start < original.sourceStart { try trim(.left, to: start) }
         if end > original.sourceEnd { try trim(.right, to: end) }
         if start > original.sourceStart { try trim(.left, to: start) }

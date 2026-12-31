@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Physical keys keep working with a Chinese input source. The settings
-/// recorder, on-screen hints and event routers all consume this same map.
 enum EditorShortcutAction: String, CaseIterable, Identifiable {
     case split, marker, remove, trimBefore, trimAfter, select, blade, hand, snap, fit
     case play, focus, previousFrame, nextFrame, backFive, forwardFive, previousCut, nextCut
@@ -79,7 +77,6 @@ enum EditorShortcutAction: String, CaseIterable, Identifiable {
 }
 
 struct EditorKeyChord: Codable, Hashable {
-    /// Outside the macOS virtual key range. Never matched, recorded or persisted.
     static let unassigned = EditorKeyChord(.max)
     let code: UInt16
     private let flags: UInt
@@ -158,9 +155,6 @@ final class EditorShortcutMap {
                   key != action.standard else { return nil }
             return (action, key)
         }
-        // A new menu command can reclaim a custom key. Restoring the former
-        // owner's default may displace a second binding. Resolve only that
-        // chain, preserving independent overrides and valid key exchanges.
         var overrides = Dictionary(uniqueKeysWithValues: valid)
         while !overrides.isEmpty {
             let bindings = EditorShortcutAction.allCases.map { overrides[$0] ?? $0.standard }
@@ -174,8 +168,6 @@ final class EditorShortcutMap {
 
     subscript(_ action: EditorShortcutAction) -> EditorKeyChord { custom[action] ?? action.standard }
 
-    // A secondary chord is available only while the command still uses its
-    // default and the user hasn't assigned that chord to another command.
     private static let alternatives: [EditorShortcutAction: EditorKeyChord] = [
         .copy: .init(8, .control),
         .pasteAttributes: .init(9, [.command, .shift])
@@ -212,7 +204,6 @@ final class EditorShortcutMap {
 
     func action(for event: NSEvent) -> EditorShortcutAction? { action(for: EditorKeyChord(event)) }
 
-    // macOS / app menu commands, recording marker and inspector navigation.
     private static let reserved: Set<EditorKeyChord> = {
         var keys = Set([0, 1, 3, 4, 6, 12, 13, 14, 31, 40, 43, 44, 45, 49, 50, 29, 46, 30, 33, 47]
             .map { EditorKeyChord($0, .command) })

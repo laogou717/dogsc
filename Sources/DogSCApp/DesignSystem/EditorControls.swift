@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// In dark windows AppKit dims the placeholder even with a custom ink.
-/// Keep a native field and draw just its hint behind the insertion point.
 struct EditorPromptField: View {
     let title: String
     @Binding var text: String
@@ -16,8 +14,6 @@ struct EditorPromptField: View {
             .focused($editing)
             .accessibilityLabel(Text(verbatim: title))
             .onChange(of: editing) { if !editing { composing = false } }
-            // Marked text isn't in the binding yet. Track it across appearance
-            // changes, even when the system draws the light placeholder.
             .onReceive(NotificationCenter.default.publisher(for: NSText.didChangeNotification)) { note in
                 guard editing, let editor = note.object as? NSTextView,
                       editor.window?.firstResponder === editor else { return }
@@ -35,10 +31,6 @@ struct EditorPromptField: View {
     }
 }
 
-// MARK: - Slider
-
-/// One drag/one undo command, with a thin track and a raised thumb. The
-/// inspector pairs this control with a separate editable numeric readout.
 struct EditorSlider: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
@@ -87,8 +79,6 @@ struct EditorSlider: View {
                 let travel = max(width - inset * 2, 1)
                 let center = inset + fraction * travel
                 let engaged = isDragging || (isHovered && isEnabled)
-                // The rail spans the full column so its ends line up with the
-                // title and readout above; the thumb travels inside it.
                 ZStack(alignment: .leading) {
                     if let livePosition {
                         EditorLiveSliderTrack(position: livePosition, engaged: isFocused || engaged, dragging: isDragging)
@@ -119,7 +109,6 @@ struct EditorSlider: View {
                             if abs(drag.startLocation.x - (inset + fraction * travel)) <= 12 { dragStartValue = value }
                             onEditingChanged(true)
                         }
-                        // Treat a second press that becomes a drag as a normal drag.
                         if hypot(drag.translation.width, drag.translation.height) > 3 { moved = true }
                         if !moved && (pendingReset || (dragStartValue != nil && drag.translation.width == 0)) { return }
                         submitDrag(drag, inset: inset, travel: travel)
@@ -165,9 +154,6 @@ struct EditorSlider: View {
         }
     }
 
-    // Release may carry a newer position than the last drag event. Submit
-    // both at the same queue site so the release replaces any pending move,
-    // even if it returns to the value already on screen.
     private func submitDrag(_ drag: DragGesture.Value, inset: CGFloat, travel: CGFloat) {
         let proposed: Double
         if let dragStartValue {
@@ -184,8 +170,6 @@ struct EditorSlider: View {
         }
     }
 
-    // A rail click takes effect immediately. Its second click can replace
-    // the intermediate value without adding a second undo step.
     @TaskLocal static var clickID: UUID?
 
     private func applyDefault() {
@@ -205,9 +189,6 @@ struct EditorSlider: View {
 
 }
 
-/// Optional direct-entry lifecycle for a parameter readout. Parsing belongs
-/// to the semantic value format while this small configuration keeps the
-/// visual control independent from any particular editor command domain.
 struct EditorInspectorParameterEditConfiguration {
     let draftText: String
     let onBegin: () -> Void
@@ -216,11 +197,6 @@ struct EditorInspectorParameterEditConfiguration {
     let onCancel: () -> Void
 }
 
-/// A single visual header for inspector parameters. The value stays visible
-/// before, during, and after a drag, while the active surface and numeric
-/// transition make continuous edits readable without a second tooltip.
-/// When an edit configuration is supplied, the readout itself becomes the
-/// exact-value input instead of adding a second text field beside the slider.
 struct EditorInspectorParameterReadout: View {
     @Environment(\.isEnabled) private var isEnabled
 
@@ -267,8 +243,6 @@ struct EditorInspectorParameterReadout: View {
             }
         }
 
-        // Only hide the read-only group. An explicit visible override on the
-        // editable group can expose its decorative coordinate labels again.
         return Group {
             if editConfiguration == nil {
                 readout.accessibilityHidden(true)
@@ -305,8 +279,6 @@ struct EditorInspectorParameterReadout: View {
         isActive: Bool
     ) -> some View {
         if isTextEditing {
-            // The displayed value remains the layout anchor. An overlay cannot
-            // introduce the native field's wider ideal size or move the capsule.
             valueLabel(isActive: true, showsValue: false)
                 .overlay {
                     TextField("", text: $draftText)
@@ -367,11 +339,7 @@ struct EditorInspectorParameterReadout: View {
         }
     }
 
-    /// The value is plain text at rest; a soft well appears only while it is
-    /// hovered, dragged or typed into, telling the user it is editable.
     private func valueBackground(isActive: Bool) -> some View {
-        // EDT-079: the number sits in a filled box, a little darker when
-        // hovered, dragged or typed into.
         RoundedRectangle(cornerRadius: 7, style: .continuous)
             .fill(EditorTheme.chrome(isEmbedded ? 0 : isTextEditing ? 0.10 : isActive ? 0.08 : 0.045))
     }
@@ -408,10 +376,6 @@ struct EditorInspectorParameterReadout: View {
     }
 }
 
-/// Two related scalar values presented as one compact row. Spatial controls
-/// use this for X/Y coordinates and X/Y tilt so exact entry, validation,
-/// preview, commit and cancellation stay identical without duplicating focus
-/// state in every graphical pad.
 struct EditorPairedParameterValue {
     let title: String
     let accessibilityTitle: String
@@ -442,8 +406,6 @@ struct EditorPairedParameterReadouts: View {
 
     var body: some View {
         let layout = vertical ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
-        // EDT-079: two filled boxes; drag sideways on one to change it,
-        // double-click to type.
         return layout {
             field(first, slot: .first)
             field(second, slot: .second)
@@ -507,8 +469,6 @@ struct EditorPairedParameterReadouts: View {
     }
 }
 
-/// One number box: a grey label, the value on the right. Dragging sideways
-/// scrubs (a full range per 300 pt, ⇧ for fine steps); double-click types.
 struct EditorScrubField: View {
     let title: String
     let accessibilityTitle: String
@@ -616,9 +576,6 @@ struct EditorScrubField: View {
     }
 }
 
-// MARK: - Toggle
-
-/// 编辑器与设置共享语义：绿色表示开启，白色滑块跟随状态。
 struct EditorToggle: View {
     @FocusState private var hasFocus: Bool
     @Binding var isOn: Bool
@@ -659,8 +616,6 @@ struct EditorToggle: View {
     }
 }
 
-/// The row owns activation, but only the capsule owns visual feedback.
-/// Do not reuse toolbar press styling here: it transforms the entire label.
 private struct EditorToggleButtonStyle: ButtonStyle {
     let isOn: Bool
     let showsTitle: Bool
@@ -700,8 +655,6 @@ private struct EditorToggleButtonStyle: ButtonStyle {
     }
 }
 
-/// Both recording and editor panels use the same moving thumb. Its active
-/// ink reverses with the blue so that dark appearance stays legible.
 struct SkySwitchTrack: View {
     let isOn: Bool
     let hovered: Bool
@@ -726,24 +679,14 @@ struct SkySwitchTrack: View {
     }
 }
 
-// MARK: - Numeric step control
-
 struct EditorNumericStepEditConfiguration {
     let draftText: String
     var onBegin: () -> Void = {}
     let onPreview: (String) -> Bool
     var onCommit: () -> Void = {}
-    /// Receives the exact draft text captured when editing began, so a local
-    /// draft can restore only this value without cancelling its parent tool.
     let onCancel: (String) -> Void
 }
 
-/// Compact precision control used where dragging a timeline or canvas handle
-/// is the primary interaction but exact increments still matter. It keeps the
-/// current value visible, gives both directions a stable pointer target and
-/// supports optional press-and-hold repetition plus a single adjustable AX
-/// element. Persistent document values can keep repetition disabled when a
-/// direct-entry surface is the safer fast path.
 struct EditorNumericStepControl: View {
     let title: String
     let valueText: String
@@ -951,9 +894,6 @@ private struct EditorStepButtonStyle: ButtonStyle {
     }
 }
 
-// MARK: - Button Styles
-
-/// 次级动作与录制条同源：实心中性胶囊，悬停提亮，按压轻收。
 struct EditorQuietButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> Body {
         Body(configuration: configuration)
@@ -977,8 +917,6 @@ struct EditorQuietButtonStyle: ButtonStyle {
                 .frame(minHeight: EditorInterfaceHeight.compact)
                 .background(
                     RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                        // Inside a tile the button is cut out of it in the
-                        // panel tone; the state wash sits on top.
                         .fill(insideTile ? EditorTheme.panelSurface : .clear)
                         .overlay(RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous).fill(
                             EditorTheme.chrome(
@@ -1002,7 +940,6 @@ struct EditorQuietButtonStyle: ButtonStyle {
     }
 }
 
-/// 主动作使用主题中的石墨色，与次级动作保持相同的边缘与按压节奏。
 struct EditorPrimaryButtonStyle: ButtonStyle {
     var minHeight: CGFloat = EditorInterfaceHeight.selection
 
@@ -1010,7 +947,6 @@ struct EditorPrimaryButtonStyle: ButtonStyle {
         Body(configuration: configuration, minHeight: minHeight)
     }
 
-    /// 主按钮使用唯一强调色（EditorTheme.accent）。
     struct Body: View {
         @Environment(\.isEnabled) private var isEnabled
         @State private var isHovered = false
@@ -1043,7 +979,6 @@ struct EditorPrimaryButtonStyle: ButtonStyle {
     }
 }
 
-/// 低优先级按钮：默认透明，只在悬停或按压时出现表面。
 struct EditorGhostButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> Body {
         Body(configuration: configuration)
@@ -1081,9 +1016,6 @@ struct EditorGhostButtonStyle: ButtonStyle {
     }
 }
 
-/// Shared hover and press feedback; the overlay never intercepts clicks.
-/// Every free-standing button in the editor is a 6 pt rounded rectangle;
-/// rows and cards pass their own radius explicitly.
 struct EditorToolbarPressButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat = EditorInterfaceRadius.control
     var cornerStyle: RoundedCornerStyle = .continuous
@@ -1116,9 +1048,6 @@ struct EditorToolbarPressButtonStyle: ButtonStyle {
     }
 }
 
-/// Icon-only dismiss controls use one neutral surface across sheets, banners
-/// and lightweight reference panels. The style deliberately stays separate
-/// from cancellation and destructive actions: it only removes the visible UI.
 struct EditorDismissIconButtonStyle: ButtonStyle {
     var size: CGFloat = 30
 
@@ -1161,9 +1090,6 @@ struct EditorDismissIconButtonStyle: ButtonStyle {
     }
 }
 
-/// Timeline junction controls already draw their own compact identity. This
-/// style adds tactile hover/press feedback without adding another visible card
-/// or changing the existing 28pt hit target.
 struct EditorInlineActionButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> Body {
         Body(configuration: configuration)
@@ -1185,9 +1111,6 @@ struct EditorInlineActionButtonStyle: ButtonStyle {
     }
 }
 
-/// Destructive inspector actions stay visually quiet until the pointer is
-/// nearby, but keep a full-height target instead of falling back to tiny
-/// borderless macOS text.
 struct EditorDestructiveButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> Body {
         Body(configuration: configuration)
@@ -1199,8 +1122,6 @@ struct EditorDestructiveButtonStyle: ButtonStyle {
         let configuration: Configuration
 
         var body: some View {
-            // EDT-079: red text at the foot of a page; a faint red ground
-            // appears only under the pointer.
             HStack(spacing: 6) {
                 AppLineIcon(kind: .trash, size: 15)
                 configuration.label.lineLimit(1).fixedSize()
@@ -1231,8 +1152,6 @@ struct EditorDestructiveButtonStyle: ButtonStyle {
     }
 }
 
-/// Compact destructive icons used inside inspector rows. The glyph remains
-/// small, while the pointer target and hover surface match nearby controls.
 struct EditorDestructiveIconButtonStyle: ButtonStyle {
     var size: CGFloat = 28
 
@@ -1276,8 +1195,6 @@ struct EditorDestructiveIconButtonStyle: ButtonStyle {
     }
 }
 
-/// Visual preset cards lift on hover and settle under the pointer on press.
-/// The card itself continues to own its selected border and preview artwork.
 struct EditorThumbnailButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> Body {
         Body(configuration: configuration)
@@ -1302,8 +1219,6 @@ struct EditorThumbnailButtonStyle: ButtonStyle {
     }
 }
 
-/// Small colour and material swatches get a crisp hover lift without gaining
-/// another card surface around their own shape.
 struct EditorSwatchButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> Body {
         Body(configuration: configuration)
@@ -1383,9 +1298,6 @@ extension ButtonStyle where Self == EditorSwatchButtonStyle {
     static var editorSwatch: EditorSwatchButtonStyle { EditorSwatchButtonStyle() }
 }
 
-// MARK: - Camera layout preset tile
-
-/// 布局预设卡片按钮：图标 + 标题的大块可点面，悬停时底与描边同步提亮并微浮起。
 struct EditorCameraLayoutPresetButton: View {
     let title: String
     let icon: String
@@ -1394,8 +1306,6 @@ struct EditorCameraLayoutPresetButton: View {
 
     var body: some View {
         Button(action: action) {
-            // An action, not a choice: it looks like every other secondary
-            // button, with its picture on the left.
             HStack(spacing: 6) {
                 EditorSymbol(icon, size: 13)
                 Text(appLocalized(title))
@@ -1418,9 +1328,6 @@ struct EditorCameraLayoutPresetButton: View {
     }
 }
 
-// MARK: - Disclosure (平滑展开折叠卡片)
-
-/// 卡片式折叠组：标题行 + 弹簧旋转箭头，展开时内容平滑淡入。
 struct EditorDisclosure<Content: View>: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.editorInsideTile) private var insideTile

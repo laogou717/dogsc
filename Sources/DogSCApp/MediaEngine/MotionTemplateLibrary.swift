@@ -1,6 +1,5 @@
 import Foundation
 
-/// User-authored style packs. Browsing is read-only; placement creates a project asset.
 enum MotionTemplateLibrary {
     static let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("DogSC/模板", isDirectory: true)
@@ -17,8 +16,6 @@ enum MotionTemplateLibrary {
         return url
     }
 
-    // The AI edits cue timing and fields without round-tripping large audio payloads.
-    // Replace the reference with the real samples before saving the standalone project copy.
     static func embedReferencedSamples(in html: String) throws -> String {
         guard let range = try MotionSoundScore.jsonRange(id: "dogsc-samples", in: html),
               html[range].contains("$template"),
@@ -71,7 +68,6 @@ enum MotionTemplateLibrary {
         return result
     }
 
-    /// Include the applicable author notes even when a client opens a nested template directly.
     static func styleGuides(in directory: URL, relativeTo root: URL) -> [[String: String]] {
         let base = root.standardizedFileURL.resolvingSymlinksInPath()
         var current = directory.standardizedFileURL.resolvingSymlinksInPath()
@@ -96,7 +92,6 @@ enum MotionTemplateLibrary {
         return guides.reversed()
     }
 
-    /// List every candidate without loading HTML or its embedded media.
     static func listing(in url: URL, relativeTo root: URL) throws -> [String: [String]] {
         let manager = FileManager.default
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey]
@@ -133,8 +128,6 @@ enum MotionTemplateLibrary {
         return listing
     }
 
-    /// Read authored image elements without running scripts or loading their sources.
-    /// Keys follow the same precedence as the element inspector's dogscKey.
     static func imageSlots(in html: String) -> [[String: String]] {
         guard html.range(of: "<img", options: .caseInsensitive) != nil,
               let document = try? XMLDocument(data: Data(("\u{FEFF}" + html).utf8),

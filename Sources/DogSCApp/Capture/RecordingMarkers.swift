@@ -24,22 +24,19 @@ extension AppModel {
     func addRecordingMarker() {
         guard phase == .recording, !isRecordingPaused, !isPauseTransitioning,
               let sourceTime = recordingMarkerSourceTime(), sourceTime.isFinite else { return }
-        // Ignore key repeats/double clicks; this is a cue, not a frame sampler.
         if let previous = project.recordingMarkers.last, sourceTime - previous.sourceTime < 0.3 { return }
         let number = (project.recordingMarkers.map(\.number).max() ?? 0) + 1
         project.recordingMarkers.append(RecordingMarker(sourceTime: sourceTime, number: number))
     }
 }
 
-/// A registered shortcut works in other applications without an event tap or
-/// extra privacy permission. Its lifetime is limited to an active recording.
 @MainActor
 final class RecordingMarkerHotKey {
     private weak var model: AppModel?
     private var observation: AnyCancellable?
     private var handler: EventHandlerRef?
     private var hotKey: EventHotKeyRef?
-    private static let signature: OSType = 0x44474D4B // DGMK
+    private static let signature: OSType = 0x44474D4B
 
     init(model: AppModel) {
         self.model = model

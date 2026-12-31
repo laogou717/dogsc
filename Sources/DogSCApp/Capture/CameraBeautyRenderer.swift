@@ -4,25 +4,15 @@ import ImageIO
 import RecorderCore
 import Vision
 
-/// The same image operation is used by live preview, the editor and export.
-/// Each playback/capture stream owns its tracking state; still images use frame-local detection.
 enum CameraBeautyRenderer {
     struct FaceRegion: Equatable {
         var bounds: CGRect
         var protectedRegions: [CGRect] = []
-        /// Normalized image-space jawline/cheek contour from Vision (`faceContour`).
-        /// Empty when constructed synthetically in tests, which falls back to `bounds`.
         var contourPoints: [CGPoint] = []
-        /// Normalized image-space polygons for eyes, brows and lips.
         var protectedPolygons: [[CGPoint]] = []
-        /// Head tilt angle in radians (`VNFaceObservation.roll`), used to align
-        /// the forehead arch and neck bridge when the speaker tilts their head.
         var roll: Double = 0
         var opacity: Double = 1
 
-        /// Sub-pixel equivalence in the 320px mask raster space (~0.5 px) so
-        /// stabilized exponential tails reuse the cached face mask instead of
-        /// re-rasterizing CPU bitmaps every frame.
         func isMaskEquivalent(to other: FaceRegion, tolerance: Double = 0.0015) -> Bool {
             func close(_ a: Double, _ b: Double, _ tol: Double = tolerance) -> Bool {
                 abs(a - b) <= tol
@@ -128,12 +118,6 @@ enum CameraBeautyRenderer {
 
     private static let masks = FaceMasks()
 
-    /// Single-pass GPU kernel fusing:
-    /// 1) Wide-gamut sRGB YCbCr skin + dark-feature protection (handles both
-    ///    warm room lighting and cool Mac monitor glow without blotchy dropouts),
-    /// 2) Edge-preserving frequency-separation skin smoothing (evens pores and
-    ///    blemishes while keeping eyelashes, brows, glasses and hair crisp),
-    /// 3) Highlight-safe radiant whitening with subtle de-yellowing clarity.
     static var hasGPUKernel: Bool { beautyKernel != nil }
 
     private static let beautyKernel: CIColorKernel? = {
@@ -210,8 +194,6 @@ enum CameraBeautyRenderer {
         return apply(to: source, settings: settings, faceMask: mask)
     }
 
-    /// Explicit regions also let regression tests exercise skin/feature masking
-    /// independently of the OS face model's recognition of a test picture.
     static func apply(to source: CIImage, settings: CameraBeautySettings, regions: [FaceRegion]) -> CIImage {
         guard settings.isEnabled, valid(source.extent),
               let mask = faceMask(extent: source.extent, regions: regions) else { return source }
@@ -244,7 +226,6 @@ enum CameraBeautyRenderer {
            ) {
             return rendered.cropped(to: extent)
         }
-        // Fallback path if CIColorKernel is unavailable.
         let mask = faceMask.cropped(to: extent)
         var adjusted = settings.smoothing > 0
             ? source.applyingFilter("CIDissolveTransition", parameters: [
@@ -316,15 +297,11 @@ enum CameraBeautyRenderer {
                 hasContour = true
                 let contour = region.contourPoints.map(pixelPoint)
                 let center = CGPoint(x: faceRect.midX, y: faceRect.midY)
-                // Head-up unit vector rotated by face roll so forehead & neck
-                // stay aligned when the speaker tilts their head.
                 let sinR = CGFloat(sin(region.roll))
                 let cosR = CGFloat(cos(region.roll))
                 let up = CGPoint(x: -sinR, y: cosR)
                 let right = CGPoint(x: cosR, y: sinR)
 
-                // Soft neck bridge descending below the chin so neck and face
-                // brighten/smooth together without a floating-oval cutoff.
                 if let chin = contour.min(by: { $0.y < $1.y }) {
                     let neckWidth = faceRect.width * 0.56
                     let neckHeight = faceRect.height * 0.52
@@ -345,9 +322,6 @@ enum CameraBeautyRenderer {
                     baseContext.restoreGState()
                 }
 
-                // Expand jawline/cheek contour slightly outward and arch smoothly
-                // over the forehead above the eyebrows (Vision's boundingBox stops
-                // at the eyebrows).
                 let expandedContour = contour.map { pt -> CGPoint in
                     CGPoint(
                         x: center.x + (pt.x - center.x) * 1.04,
@@ -389,9 +363,6 @@ enum CameraBeautyRenderer {
         }
         guard let baseImage = baseContext.makeImage() else { return nil }
 
-        // Wide feathering on real face+forehead+neck contours eliminates any
-        // visible oval edge; tighter feather on synthetic fallback bounds keeps
-        // small-image geometry crisp.
         let baseBlurRadius: CGFloat = hasContour
             ? max(3.5, maxFaceDimension * 0.075)
             : max(size.width, size.height) * 0.006
@@ -400,9 +371,6 @@ enum CameraBeautyRenderer {
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: baseBlurRadius])
             .cropped(to: CGRect(origin: .zero, size: size))
 
-        // Render protected facial features (eyes, eyebrows, lips) with a much
-        // tighter feather than the outer face boundary so eyes & lips stay sharp
-        // without creating dark halos on surrounding cheek skin.
         let hasProtected = regions.contains { region in
             region.protectedPolygons.contains(where: { $0.count >= 3 })
                 || region.protectedRegions.contains(where: { !$0.isNull })

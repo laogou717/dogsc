@@ -15,20 +15,12 @@ enum ExportVideoCodecPolicy {
     }
 }
 
-/// A cut between two retained timeline segments is not a camera-availability
-/// gap. Keep a valid frame across that boundary until the new composition
-/// slice can provide its first decoded frame. Clearing the frame at every cut
-/// makes the camera layer transparent for ordinary VFR/decode latency.
 enum ExportCameraCutContinuity {
     static func frame<Frame>(previous: Frame?, firstFrameInNextSlice: Frame?) -> Frame? {
         firstFrameInNextSlice ?? previous
     }
 }
 
-/// One lock owner for cancellation visibility across the task, video queue
-/// and audio queue. The pipeline's completion lock protects group membership;
-/// it must not double as a cancellation flag on one queue while another queue
-/// reads that flag under an unrelated lock.
 final class ExportCancellationLatch: @unchecked Sendable {
     private let lock = NSLock()
     private var requested = false
@@ -76,7 +68,6 @@ final class ExportCancellationLatch: @unchecked Sendable {
     }
 }
 
-/// Owns one immutable export job and all serialized AVFoundation writer state.
 final class DirectExportPipeline: @unchecked Sendable {
     private static let logger = Logger(subsystem: "cn.laogou.dogsc", category: "export")
     private let videoReader: ExportTimelineVideoReader
@@ -89,7 +80,7 @@ final class DirectExportPipeline: @unchecked Sendable {
     private let ownsMotionSession: Bool
     struct UnverifiedMotion: Error {}
     private let videoDecoder = VideoOverlayDecoder()
-    private var videoScope = VideoOverlayDecoder.Scope() // videoQueue only
+    private var videoScope = VideoOverlayDecoder.Scope()
     private let recordingMatches: [UUID: NormalizedCrop]
     private let aspectTransitions: RecordingAspectTransitions
     private let primaryPlan: TimelineMediaPlan
@@ -100,15 +91,12 @@ final class DirectExportPipeline: @unchecked Sendable {
     private let audioInput: AVAssetWriterInput?
     enum VideoMode {
         case render
-        /// The selected range is a true edit; only defer the audio mux.
         case picturesOnly
         case segment(idle: Bool, parallel: Bool = false)
         case assemble([PreparedVideoFile])
     }
     private let preparedVideo: PreparedVideoReader?
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor?
-    // Owned by videoQueue. Accessing the adaptor again for every frame
-    // contends with the active compression session's encode lock.
     private var outputPool: CVPixelBufferPool?
     private let canvasSize: CGSize
     private let layoutAspectRatio: Double?
@@ -135,16 +123,11 @@ final class DirectExportPipeline: @unchecked Sendable {
     private let metalCommandQueue: MTLCommandQueue?
     private let context: CIContext
     private struct InFlightExportFrame {
-        /// Nil for static-frame reuses whose backing `pixelBuffer` was already
-        /// submitted by an earlier FIFO entry in `inFlightFrames` (which is
-        /// guaranteed to finish `waitUntilCompleted()` before this entry drains).
         let task: CIRenderTask?
         let pixelBuffer: CVPixelBuffer
         let outputTime: CMTime
         let frameNumber: Int
         let reviewPicture: PlaybackPreparation.Picture?
-        /// Retain input IOSurfaces/CVPixelBuffers until the async Metal render
-        /// task finishes reading them so the decoder never recycles in-use memory.
         let retainedInputs: [AnyObject]
     }
     private var inFlightFrames: [InFlightExportFrame] = []
@@ -159,9 +142,6 @@ final class DirectExportPipeline: @unchecked Sendable {
     }
     private var lastReusableFrame: ReusableRenderedFrame?
 
-    /// Retain the actual images, not just their addresses. Two times in a GIF
-    /// may name the same pixels, while a file replacement at the same path may
-    /// change them. A cache eviction can only cause a conservative re-render.
     private struct PictureInputs {
         var inserted: CIImage?
         var stickers: [UUID: CIImage] = [:]
@@ -216,15 +196,10 @@ final class DirectExportPipeline: @unchecked Sendable {
     private let cancellation = ExportCancellationLatch()
     private var watchdog: ExportActivityWatchdog?
     private var frameIndex = 0
-    // The video queue sets this once and drains every submitted frame.
-    // Read only after the video group has left, or after run() succeeds.
     private(set) var checkpointFrames: Int?
     private var currentCameraPixelBuffer: CVPixelBuffer?
     private var currentCameraSourceID: UUID?
     private let cameraBeautyTracker = CameraBeautyTracker()
-    /// Consecutive transient backpressure failures (append / pixel pool).
-    /// Reset on every successful append; a sustained run terminates the job
-    /// instead of busy-looping inside readiness callbacks.
     private var transientBackpressureCount = 0
 
     init(
@@ -285,8 +260,6 @@ final class DirectExportPipeline: @unchecked Sendable {
         }
         self.colorProfile = colorProfile
         let metalQueue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
-        // A review pass must never fall back to a CPU renderer while the
-        // transport is live. The normal exporter can still finish later.
         if preparationPacer?.requiresIdle == false && metalQueue == nil { throw CancellationError() }
         self.metalCommandQueue = metalQueue
         context = metalQueue.map {
@@ -308,8 +281,6 @@ final class DirectExportPipeline: @unchecked Sendable {
             frameRate: frameRate
         )
         self.outputFrameSchedule = outputFrameSchedule
-        // This CMTime only limits asset reading. Frame count and output PTS
-        // remain exclusively owned by OutputFrameSchedule above.
         let readerDuration = CMTime(
             seconds: outputFrameSchedule.duration,
             preferredTimescale: 1_000_000_000
@@ -322,8 +293,6 @@ final class DirectExportPipeline: @unchecked Sendable {
             frameStyles: Dictionary(uniqueKeysWithValues: project.sources.map {
                 ($0.id, $0.screenAppearance?.screenFrame ?? project.canvas.screenFrame)
             }), segmentStyles: project.segmentSceneStyles, segmentCrops: project.segmentCrops)
-        // Preserve VFR preroll across internal boundaries. An explicit
-        // selection still clips both picture sources on the authored clock.
         self.primaryPlan = clipRange.map { TimelineMediaPlan(clipping: media.plan.primary, to: $0) }
             ?? media.plan.primary
         self.cameraPlan = media.plan.camera.map { plan in
@@ -353,8 +322,6 @@ final class DirectExportPipeline: @unchecked Sendable {
         cameraReader = cameras.isEmpty || media.plan.camera == nil ? nil
             : ExportTimelineVideoReader(sources: cameras, role: .cameraRecording)
         writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
-        // Relocate the index in large, interruptible blocks once the writer
-        // has closed the file. Intermediate picture pieces never need it.
         deliveryURL = isSegment ? nil : outputURL
         writer.shouldOptimizeForNetworkUse = false
 
@@ -389,17 +356,11 @@ final class DirectExportPipeline: @unchecked Sendable {
                 AVVideoAllowFrameReorderingKey: true,
             ]
             if codec == .hevc, clipRange == nil {
-                // Keep B-frames within each independently reusable group.
-                // Open HEVC groups can reference the preceding edit.
                 compression[kVTCompressionPropertyKey_AllowOpenGOP as String] = false
             }
             let encoderKey: CFString
             if case .segment(_, parallel: true) = mode {
-                // Don't turn an unavailable second hardware session into a
-                // high-load software encode. The caller can retry with one.
                 encoderKey = kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder
-                // Tell the hardware where this independent GOP sits within
-                // the full program. Do not change the requested quality.
                 compression[kVTCompressionPropertyKey_SourceFrameCount as String] = outputFrameSchedule.frameCount
                 compression[kVTCompressionPropertyKey_MoreFramesBeforeStart as String] = renderRange.start > 0
                 compression[kVTCompressionPropertyKey_MoreFramesAfterEnd as String] =
@@ -420,9 +381,6 @@ final class DirectExportPipeline: @unchecked Sendable {
                     AVVideoEncoderSpecificationKey: [encoderKey as String: true],
                 ]
             )
-            // Both delivery codecs consume 8-bit 4:2:0 video. Render the
-            // final opaque composite into the encoder's format on Apple GPUs,
-            // leaving color-managed compositing itself in linear RGB.
             let planar = metalQueue?.device.supportsFamily(.apple7) == true &&
                 width.isMultiple(of: 2) && height.isMultiple(of: 2)
             let format = planar ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA
@@ -452,12 +410,7 @@ final class DirectExportPipeline: @unchecked Sendable {
             let encoded = preparedAudio?.soundtrack != nil
             let input: AVAssetWriterInput
             if encoded {
-                // The default movie clock (600 Hz) rounds the cached AAC
-                // edit list down on remux. Preserve sample-accurate tails.
                 writer.movieTimeScale = 48_000
-                // Keep the original AAC packets and both trim attachments.
-                // Decoding and re-encoding would introduce a second priming
-                // interval and another lossy generation at each title edit.
                 let formats = try await audioSource.track.load(.formatDescriptions)
                 guard formats.count == 1, let format = formats.first,
                       CMFormatDescriptionGetMediaSubType(format) == kAudioFormatMPEG4AAC,
@@ -558,7 +511,6 @@ final class DirectExportPipeline: @unchecked Sendable {
                 group.notify(
                     queue: finishQueue
                 ) { [self] in
-                    // Check the lease once more before closing the writer.
                     if currentError() == nil, let preparationPacer {
                         _ = preparationPacer.waitForFrame(cancellation)
                     }
@@ -583,9 +535,6 @@ final class DirectExportPipeline: @unchecked Sendable {
                         return
                     }
                     stageHandler(.finishing)
-                    // The final encoded frame/audio packet can extend past a
-                    // non-frame-aligned selection. End the file at the authored
-                    // boundary, rather than at the end of that packet.
                     writer.endSession(atSourceTime: CMTime(
                         seconds: checkpointFrames.map { Double($0) / Double(frameRate.rawValue) }
                             ?? outputFrameSchedule.duration,
@@ -609,8 +558,6 @@ final class DirectExportPipeline: @unchecked Sendable {
             requestCancellation()
         }
         if let deliveryURL {
-            // The writer is closed. A background job can now yield between
-            // blocks for as long as the editor is busy.
             watchdog?.cancel()
             do {
                 if try await !ExportMovieHeader.placeFirst(in: deliveryURL, pacer: preparationPacer) {
@@ -662,9 +609,6 @@ final class DirectExportPipeline: @unchecked Sendable {
             return
         }
 
-        // Overlap Decode (N+1) + Metal GPU Composite (N) + VideoToolbox Encode (N-2)
-        // using a 3-frame async CIRenderTask ring so none of the three hardware
-        // engines stalls waiting on the others.
         func drainOldestInFlight(transientFailure: inout Bool) -> Bool {
             guard let oldest = inFlightFrames.first else { return true }
             if let task = oldest.task {
@@ -682,9 +626,6 @@ final class DirectExportPipeline: @unchecked Sendable {
                     finishVideo(error: writer.error
                         ?? VideoExporterError.exportFailed("写入视频帧失败"))
                 } else {
-                    // Preserve the already-rendered frame at the front of the
-                    // queue so the next readiness callback appends it without
-                    // re-decoding or re-rendering.
                     transientFailure = true
                 }
                 return false
@@ -715,8 +656,6 @@ final class DirectExportPipeline: @unchecked Sendable {
                     return
                 }
 
-                // If the ring is full or all frames are submitted, retire the
-                // oldest completed GPU render into VideoToolbox first.
                 let limit = preparationPacer?.inFlightLimit ?? maxInFlightFrames
                 if inFlightFrames.count >= limit || submittedAll {
                     _ = drainOldestInFlight(transientFailure: &transientFailure)
@@ -765,17 +704,10 @@ final class DirectExportPipeline: @unchecked Sendable {
                     finishVideo(error: error)
                     return
                 }
-                // Bit-exact static-frame reuse: when the decoded screen & camera
-                // buffers and the time-normalized scene are identical to the
-                // previous frame (e.g. VFR pauses or 30fps footage in 60fps
-                // export), skip Core Image graph construction and Metal GPU
-                // rendering completely and reuse the read-only completed buffer.
                 let reusableCandidate: FrameScene?
                 if Self.isStaticReusableScene(renderPlan.scene) {
                     var normalized = renderPlan.scene
                     normalized.time = 0
-                    // Local clocks have already resolved to images above.
-                    // Keep every evaluated pose, effect, opacity and subtitle.
                     if normalized.insertedImage != nil { normalized.insertedImage?.localTime = 0 }
                     for index in normalized.stickers.indices { normalized.stickers[index].sourceTime = 0 }
                     reusableCandidate = normalized
@@ -814,8 +746,6 @@ final class DirectExportPipeline: @unchecked Sendable {
                 var destinationBuffer: CVPixelBuffer?
                 let status = CVPixelBufferPoolCreatePixelBuffer(nil, pool, &destinationBuffer)
                 guard status == kCVReturnSuccess, let destinationBuffer else {
-                    // If in-flight frames are holding pool buffers, drain one to
-                    // recycle it before yielding to backpressure.
                     if !inFlightFrames.isEmpty {
                         _ = drainOldestInFlight(transientFailure: &transientFailure)
                     } else {
@@ -872,8 +802,6 @@ final class DirectExportPipeline: @unchecked Sendable {
                         sourceID: cameraSlice?.sourceID)
                     resources.timedStickers = pictures.stickers
                     resources.insertedImage = pictures.inserted
-                    // Consume motion pictures in order. Once the raster is
-                    // immutable, overlap its upload with the next decode.
                     preparedFrame = nil
                     if let work = frame.motion {
                         defer { work.task.cancel() }
@@ -913,11 +841,7 @@ final class DirectExportPipeline: @unchecked Sendable {
                         at: .zero
                     )
                     var retained: [AnyObject] = [sourcePixelBuffer]
-                    // An overlay's CIImage owns the decoder's backing surface.
-                    // Its reader can recycle that surface as soon as it advances,
-                    // especially while the first GPU submission is still compiling.
                     for image in resources.videos.values { retained.append(image) }
-                    // Never recycle a motion IOSurface while the GPU can still read it.
                     for buffer in motionBuffers { retained.append(buffer) }
                     if let cameraBuffer { retained.append(cameraBuffer) }
                     if let wallpaperBuffer { retained.append(wallpaperBuffer) }
@@ -995,8 +919,6 @@ final class DirectExportPipeline: @unchecked Sendable {
             timeoutError: renderTimeout(at: outputTime))
     }
 
-    // videoQueue owns this slot. It survives a writer/pool retry, so the
-    // reader and HTML page never have to seek backwards to retry an append.
     private var preparedFrame: DecodedFrame?
 
     private struct DecodedFrame {
@@ -1019,10 +941,6 @@ final class DirectExportPipeline: @unchecked Sendable {
             value: outputFrame.presentationTimeValue,
             timescale: outputFrame.presentationTimescale
         )
-        // Add exact tick offsets before converting to seconds. Adding two
-        // rounded seconds (e.g. 0.15 + 0.95) can put the first frame of a
-        // 1.1 s overlay on the wrong side of its start. Never round an
-        // off-grid selection or change the writer's zero-based PTS.
         let scale = Double(outputFrame.presentationTimescale)
         let start = renderRange.start
         let startTick = (start * scale).rounded()
@@ -1057,9 +975,6 @@ final class DirectExportPipeline: @unchecked Sendable {
                 .flatMap { recordingSources[$0.sourceID]?.camera?.preferredTransform } ?? .identity
             let cameraContentCrop = cameraSlice
                 .flatMap { recordingSources[$0.sourceID]?.cameraContentCrop }
-            // Reuse the exact `CIImage` wrapper when the camera decoder
-            // repeats the same CVPixelBuffer (e.g. 30fps camera in 60fps
-            // export) so `CameraBeautyTracker` skips redundant Vision passes.
             if let cached = lastCameraImage,
                lastCameraImageBuffer === pixelBuffer,
                lastCameraImageTransform == preferredTransform,
@@ -1134,8 +1049,6 @@ final class DirectExportPipeline: @unchecked Sendable {
         let fps = Double(max(frameRate.rawValue, 1))
         let canvas = canvasSize
         let pages = scene.animations.filter { HTMLMotion.isHTMLMotion($0.sourcePath) }
-        // Speculate for at most one page, never beyond this writer or this
-        // placement. Multi-layer scenes keep the established serial ordering.
         let run: TimelineMotionQueue.Run?
         if ownsMotionSession, pages.count == 1, scene.insertedMotion == nil, let page = pages.first,
            let clip = project.timeline.animationClips.first(where: { $0.id == page.id }) {
@@ -1153,7 +1066,6 @@ final class DirectExportPipeline: @unchecked Sendable {
                 released = true
                 captured.complete(.success(()))
             }
-            // Errors before the last snapshot must wake the consumer too.
             defer { if !released { captured.complete(.success(())) } }
             var images = MotionImages()
             for (index, animation) in pages.enumerated() {
@@ -1202,9 +1114,6 @@ final class DirectExportPipeline: @unchecked Sendable {
     }
 
     private func cameraPixelBuffer(at time: TimeInterval, slice: TimelineMediaSlice?) throws -> CVPixelBuffer? {
-        // A source whose camera is hidden across every one of its segments is
-        // never loaded, yet the plan still carries that source's camera slices.
-        // Read it as "no camera here" instead of failing the whole export.
         guard let cameraReader, let slice,
               recordingSources[slice.sourceID]?.camera != nil else {
             self.cameraReader?.close()
@@ -1266,8 +1175,6 @@ final class DirectExportPipeline: @unchecked Sendable {
         preparedFrame?.motion?.task.cancel()
         preparedFrame = nil
         if let error { requestStop(error: error) }
-        // Wait for any in-flight GPU render tasks before closing readers or
-        // releasing input IOSurfaces so Metal never samples torn-down buffers.
         for pending in inFlightFrames {
             if let task = pending.task {
                 _ = try? task.waitUntilCompleted()
@@ -1318,9 +1225,6 @@ final class DirectExportPipeline: @unchecked Sendable {
         requestStop(error: VideoExporterError.cancelled)
     }
 
-    /// Publish the cause before waking either worker. A failure on one input
-    /// must also release the other input; otherwise the completion group can
-    /// wait forever for a writer that will never become ready again.
     private func requestStop(error: any Error) {
         completionLock.lock()
         guard !cancellation.isRequested else {
@@ -1335,8 +1239,6 @@ final class DirectExportPipeline: @unchecked Sendable {
             Self.logger.error("export stopped: \(error.localizedDescription, privacy: .public)")
         }
         guard shouldFinish else { return }
-        // Workers stop waiting through the latch. Readers are then closed on
-        // their own serial queues, after any in-flight sample copy has returned.
         videoQueue.async { [self] in finishVideo(error: nil) }
         if audioInput != nil {
             audioQueue.async { [self] in finishAudio(error: nil) }
@@ -1358,10 +1260,6 @@ final class DirectExportPipeline: @unchecked Sendable {
         let wallpaperID: ObjectIdentifier?
     }
 
-    /// Renders time-invariant solid/gradient/image/blurred backgrounds once into
-    /// a Metal-compatible IOSurface CVPixelBuffer so multi-thousand-frame exports
-    /// avoid re-uploading 5K wallpapers and re-running full-canvas Gaussian blurs
-    /// on every frame while keeping `cacheIntermediates: false`.
     private func preparedStaticBackground(
         scene: FrameBackgroundScene,
         canvasSize: CompositionSize,

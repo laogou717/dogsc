@@ -29,7 +29,7 @@ extension EditorTimelineView {
         if cache.busy {
             return [.init(title: appLocalized("取消预渲染")) { cache.cancel() }]
         }
-        guard !context.exporter.preparation.exporting, !WindowCoordinator.captureNeedsPriority else { return [] }
+        guard context.canPreRenderTimeline else { return [] }
         var actions: [TimelinePreviewAction] = []
         let missing = TimelinePreviewRange.subtract(cache.ready, from: ranges)
         if !missing.isEmpty {

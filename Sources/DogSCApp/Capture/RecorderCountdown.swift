@@ -6,13 +6,10 @@ enum RecorderCountdown {
     static let duration = "recorder.countdown.duration"
     static let openEditor = "recorder.after-take.edit"
 
-    /// The old Boolean remains authoritative for existing preferences.
     static func delay(_ defaults: UserDefaults = .standard) -> Int {
         defaults.bool(forKey: preference) ? (defaults.integer(forKey: duration) == 5 ? 5 : 3) : 0
     }
 
-    /// Skipping wakes only the current sleep. Cancelling the preparation
-    /// still throws, before a project or a writer can be created.
     @MainActor final class Skip {
         fileprivate var waiting: Task<Void, Error>?
         fileprivate var requested = false

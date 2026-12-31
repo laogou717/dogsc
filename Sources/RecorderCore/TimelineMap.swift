@@ -32,11 +32,8 @@ public struct ResolvedRecordingSegment: Equatable, Identifiable, Sendable {
     public let sourceDuration: TimeInterval
     public let playbackRate: Double
     public let outputStart: TimeInterval
-    /// Non-nil for an inserted video: source times are in that file and the
-    /// recording's camera, audio and pointer are absent for this span.
     public let media: InsertedMedia?
     public let sceneStyle: SegmentSceneStyle?
-    /// nil follows the recording source's crop; a value is this occurrence's own.
     public let crop: NormalizedCrop?
 
     public init(
@@ -68,15 +65,11 @@ public struct ResolvedRecordingSegment: Equatable, Identifiable, Sendable {
     public var outputDuration: TimeInterval { sourceDuration / playbackRate }
     public var outputEnd: TimeInterval { outputStart + outputDuration }
 
-
     public var outputRange: MediaTimeRange? {
         MediaTimeRange(start: outputStart, duration: outputDuration)
     }
 }
 
-/// Pointer events are kept in groups across cuts. Flattening them would let an
-/// interpolator travel through a deleted interval toward the next segment's
-/// first position, creating motion that never existed in the finished video.
 public struct TimelineMappedPointerSegment: Equatable, Identifiable, Sendable {
     public let id: UUID
     public let sourceID: UUID
@@ -96,7 +89,6 @@ public struct TimelineMappedPointerSegment: Equatable, Identifiable, Sendable {
     }
 }
 
-/// A recording time is meaningful only with its source and occurrence.
 public struct RecordingSourcePosition: Equatable, Sendable {
     public let sourceID: UUID
     public let segmentID: UUID
@@ -109,8 +101,6 @@ public struct RecordingOutputPosition: Equatable, Identifiable, Sendable {
     public var id: UUID { segmentID }
 }
 
-/// Array order is output order. A source interval may occur repeatedly; the
-/// segment ID disambiguates each independently editable use of that interval.
 public struct TimelineMap: Equatable, Sendable {
     public static let fullRecordingSegmentID = UUID(
         uuidString: "00000000-0000-4000-8000-000000000001"
@@ -245,8 +235,6 @@ public struct TimelineMap: Equatable, Sendable {
         outputPositions(forSourceTime: time, sourceID: RecordingSource.primaryID).first?.time
     }
 
-    /// Inserts are eligible for editorial marks only. Keep recording-only
-    /// queries (pointer events, camera and sound) isolated from their clocks.
     public func outputPositions(for marker: RecordingMarker) -> [RecordingOutputPosition] {
         if let origin = marker.insertedSourceID {
             return outputPositions(at: marker.sourceTime) { $0.insertedMarkerSourceID == origin }
@@ -274,8 +262,6 @@ public struct TimelineMap: Equatable, Sendable {
         return segment.outputStart + (time - segment.sourceStart) / segment.playbackRate
     }
 
-    /// Maps events into output time while retaining cut boundaries. Each group
-    /// receives the most recent source position as a move seed when possible.
     @available(*, deprecated, message: "Use mapPointerEventSegments(eventsBySource:) to avoid sharing primary pointer events.")
     public func mapPointerEventSegments(
         _ sourceEvents: [PointerEventRecord]
@@ -287,8 +273,6 @@ public struct TimelineMap: Equatable, Sendable {
         mapPointerEventSegments(eventsBySource: eventsBySource, joinContiguous: false)
     }
 
-    /// A blade edit changes clip ownership, but a continuous recording still
-    /// has one physical cursor path. Only seed a new path at a real splice.
     func mapPointerEventSegments(eventsBySource: [UUID: [PointerEventRecord]],
                                  joinContiguous: Bool) -> [TimelineMappedPointerSegment] {
         let orderedSources = eventsBySource.mapValues(PointerEventTimelineOrdering.normalized)

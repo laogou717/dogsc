@@ -7,8 +7,6 @@ struct WaveformEnvelopeResult: Sendable {
     let samples: [Double]
 }
 
-/// One running sample and one replaceable request. Old zoom/scroll requests
-/// cancel between small chunks instead of building a queue behind the pointer.
 final class WaveformEnvelopeWork: @unchecked Sendable {
     private struct State: Sendable {
         var pending: WaveformEnvelopeRequest?
@@ -72,9 +70,6 @@ final class WaveformEnvelopeModel: ObservableObject {
             worker?.cancel()
             displayed = hit
         } else {
-            // Keep the previous envelope visible while the background worker
-            // resamples (1–5 ms) so clicks, trims, splits, and reorders never
-            // flash the main-track audio blank. Only clear when no channels exist.
             if request.channels.isEmpty {
                 displayed = nil
             }

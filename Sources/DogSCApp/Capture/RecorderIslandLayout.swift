@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// The clock is also the collapse control. Keep its centre under the
-/// pointer, including on a fast second click while the panel is moving.
 enum RecorderIslandLayout {
     static let full = CGSize(width: 300, height: 48)
     static let mini = CGSize(width: 162, height: 40)
@@ -27,8 +25,6 @@ enum RecorderIslandLayout {
         return CGSize(width: width, height: base.height)
     }
 
-    /// Drive the real controls from the presented width. A second animation
-    /// clock would allow the counter to cover the outgoing pause key.
     static func expansion(at width: CGFloat, keyboard: Bool = false) -> CGFloat {
         let toolsWidth = width - (keyboard ? keyboardWidth : 0)
         return min(1, max(0, (toolsWidth - mini.width) / (full.width - mini.width)))
@@ -43,9 +39,6 @@ enum RecorderIslandLayout {
     }
 }
 
-/// Measure both natural widths even when the current window is narrower.
-/// Only the left side is cropped in flight. The action and the grip stay
-/// on the right edge of the live window, with ordinary AppKit hit testing.
 struct RecorderBarRow<Leading: View, Trailing: View>: View {
     let height: CGFloat
     @ViewBuilder var leading: () -> Leading
@@ -92,8 +85,6 @@ private struct RecorderControlArrival: ViewModifier {
 }
 
 extension AnyTransition {
-    /// The outgoing view has the previous window's size. Retire it before
-    /// the first resize so its rightmost control can never cross the edge.
     static var barControls: AnyTransition {
         guard !RecorderMotion.reduces else { return .identity }
         return .asymmetric(

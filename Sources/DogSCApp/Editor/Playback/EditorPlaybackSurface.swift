@@ -2,10 +2,6 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-// MARK: - Native timeline playback indicators
-
-/// A tiny AppKit label fed by the canvas's one transport sample. Updating one
-/// string does not invalidate the inspector, wallpaper grid or timeline lanes.
 struct NativePlaybackTimeView: NSViewRepresentable {
     let playbackController: EditorPlaybackController
     let duration: TimeInterval
@@ -29,8 +25,6 @@ struct NativePlaybackTimeView: NSViewRepresentable {
 @MainActor
 final class NativePlaybackTimeNSView: NSView {
     private weak var playbackController: EditorPlaybackController?
-    // Redrawing a CATextLayer on every scrub tick can block on its backing
-    // store while the window server is busy. Only replace changed glyphs.
     private let font = NSFont.monospacedSystemFont(ofSize: 14, weight: .medium)
     private lazy var advance = ("0" as NSString).size(withAttributes: [.font: font]).width
     private var glyphs: [Character: CGImage] = [:]
@@ -143,16 +137,8 @@ final class NativePlaybackTimeNSView: NSView {
     }
 
     private func updateText(_ time: TimeInterval) {
-        // Use the same clamped, floor-to-centisecond representation as the
-        // ruler and duration label. `String(format: "%.2f")` rounded the
-        // exact final media time up while the duration label rounded down, so
-        // the current time could visually read 13.58 / 13.57 at the endpoint
-        // even though both clocks were already clamped to the same instant.
         let total = EditorPlaybackClockPolicy.clampedTime(time - start, duration: duration)
         let centiseconds = max(Int((total * 100).rounded(.down)), 0)
-        // Consume every distinct time from the existing display-link sample.
-        // A five-centisecond gate made the label step at an uneven ~20 Hz even
-        // while the playhead was moving at the display cadence.
         guard centiseconds != lastDisplayedCentiseconds else { return }
         lastDisplayedCentiseconds = centiseconds
         let minutes = centiseconds / 6_000
@@ -184,16 +170,12 @@ enum TimelinePlayheadGeometry {
     }
 }
 
-/// A single viewport overlay lets the knob straddle the zero tick without
-/// clipping and keeps both parts on the same clock through edits and scrolls.
 struct NativeTimelinePlayheadView: NSViewRepresentable {
     let playbackController: EditorPlaybackController
     let duration: TimeInterval
     let scrollView: NSScrollView?
     let leadingInset: CGFloat
     let documentWidth: CGFloat
-    /// While the playhead is being dragged its knob grows, so the hand can
-    /// feel what it is holding.
     var isEmphasized = false
 
     func makeNSView(context: Context) -> NativeTimelinePlayheadNSView {
@@ -247,8 +229,6 @@ final class NativeTimelinePlayheadNSView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        // The point lands on the exact time. Keep the grip and its inset
-        // dot on the same native layer during a drag.
         knobLayer.lineWidth = 0.75
         let knobBounds = CGRect(origin: .zero, size: TimelinePlayheadGeometry.knobSize)
         let grip = CGMutablePath()
@@ -267,12 +247,7 @@ final class NativeTimelinePlayheadNSView: NSView {
         knobDot.frame = CGRect(x: 4.5, y: 9.5, width: 5, height: 5)
         knobDot.cornerRadius = 2.5
         knobLayer.addSublayer(knobDot)
-        // Keep the path and bounds in the same coordinate space. Updating
-        // frame while a scale transform is active changes bounds underneath
-        // the fixed path, leaving the grip off-centre after a seek.
         knobLayer.bounds = knobBounds
-        // A solid, narrow rim separates the line from media without a
-        // moving blur/shadow surface crossing the clip's selection glow.
         layer?.addSublayer(lineRimLayer)
         layer?.addSublayer(lineLayer)
         layer?.addSublayer(knobLayer)
@@ -390,15 +365,10 @@ final class NativeTimelinePlayheadNSView: NSView {
 
 extension NativeTimelinePlayheadNSView: EditorPlaybackTimelineObserver {
     func editorPlaybackTimelineDidUpdate(_ snapshot: EditorPlaybackTimelineSnapshot) {
-        // The transport can still be serving the previous composition.
-        // Only the ruler's layout pass owns the displayed duration.
         updateLayers(time: snapshot.outputTime)
     }
 }
 
-/// The monitor's one thin progress line (编辑器第二版 · 监视器): 3 pt, the
-/// played part in the accent; press or drag anywhere on it to seek. The hit
-/// area is taller than the line so it is easy to grab.
 struct NativeMonitorProgressView: NSViewRepresentable {
     let playbackController: EditorPlaybackController
     let duration: TimeInterval
@@ -550,8 +520,6 @@ final class NativeMonitorProgressNSView: NSView {
         let fraction = min(max((local.x - track.minX) / track.width, 0), 1)
         let target = duration * TimeInterval(fraction)
         time = target
-        // The segment end belongs to the next cut. Keep even the last
-        // pixel of a crop scrub on the source whose handles are visible.
         let position = Self.scrubTime(target, duration: duration, clipStart: clipStart)
         playbackController?.updateScrubbing(to: position)
         updateLayers()

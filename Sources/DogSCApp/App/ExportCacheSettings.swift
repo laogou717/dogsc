@@ -91,7 +91,6 @@ struct ExportCacheSettings: View {
             }
             SettingsRow("缓存占用", detail: breakdown, last: true) {
                 Button(appLocalized(clearing ? "正在清理" : currentPackage == nil ? "清空缓存" : "清理其他项目")) {
-                    // A session could have opened or switched behind Settings.
                     guard currentPackage == openPackage else { reload(); return }
                     clearing = true
                     Task {

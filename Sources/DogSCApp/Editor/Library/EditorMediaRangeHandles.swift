@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Video uses the exact bounds of the artwork. Its ears occupy the gap
-/// between cards. Only waveforms reserve space inside their transport.
 struct MediaExcerptScale {
     let width: CGFloat
     let duration: Double
@@ -32,8 +30,6 @@ struct MediaExcerptScale {
     }
 }
 
-/// A parent's rectangular card drag otherwise masks the part of the
-/// trim grips in the inter-column gap. Leave the caption and row gap alone.
 struct MediaCardHitRegion: Shape {
     let video: Bool
 
@@ -56,8 +52,6 @@ struct MediaTrim {
     var time: Double { leading ? bounds.lowerBound : bounds.upperBound }
 }
 
-/// Shared by the filmstrip, the bin waveform and the preview transport.
-/// The blue ears sit outside the chosen interval. Only the ears accept input.
 struct EditorMediaRangeHandles: View {
     let source: EditorMediaExcerpt
     let scale: MediaExcerptScale
@@ -87,8 +81,6 @@ struct EditorMediaRangeHandles: View {
                     .allowsHitTesting(false)
                 }
                 if marked || video {
-                    // Join a tall ear to a straight side. With a short
-                    // waveform there is no room for two more inner corners.
                     let outset: CGFloat = video ? 1.25 : 0
                     let radius = video ? (scale.width < 64 ? 4 : 9) + outset : min(4, max(0, (height - earHeight) / 2))
                     let left = video && start > 0 ? 3 : radius
@@ -116,8 +108,6 @@ struct EditorMediaRangeHandles: View {
         let outer = min((leading ? x : scale.width - x) + outside, min(16, max(11, scale.width * 0.12)))
         let overlap: CGFloat = video ? 0 : 1
         let label = appLocalized(leading ? "入点" : "出点")
-        // Apply only the latest movement at the current sensitivity, so
-        // pressing or releasing Option mid-drag never moves the cut.
         func adjusted(_ previous: MediaTrim?, _ drag: DragGesture.Value) -> MediaTrim {
             let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
             let translation = drag.translation.width
@@ -136,7 +126,6 @@ struct EditorMediaRangeHandles: View {
             }
             .frame(width: side + overlap, height: earHeight)
             .rotationEffect(.degrees(leading ? 0 : 180))
-            // Keep a clear path to drag even the shortest selected clip.
             .padding(leading ? .trailing : .leading, inset - overlap)
             .frame(width: outer + inset, height: hitHeight, alignment: leading ? .trailing : .leading)
             .contentShape(Rectangle())
@@ -148,8 +137,6 @@ struct EditorMediaRangeHandles: View {
                     trim = adjusted(trim, drag)
                 }
                 .onEnded { drag in
-                    // GestureState resets on mouse-up. Keep the accumulated
-                    // fine adjustments alive until this final update.
                     source.select(adjusted(trim, drag).bounds)
                     trim = nil
                 })

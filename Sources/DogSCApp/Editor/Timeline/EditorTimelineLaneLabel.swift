@@ -1,18 +1,13 @@
 import SwiftUI
 
-/// All track headers share the same three columns, including empty action
-/// slots. Different title lengths never move icons, actions or row boundaries.
 struct EditorTimelineLaneLabel: View {
     let title: String
     let symbol: TimelineGlyph.Kind
     var tint: Color = EditorTheme.chrome(0.48)
     var onHide: (() -> Void)?
     var horizontalInset: CGFloat = EditorTimelineLabelMetrics.inset
-    /// Icon-only column: the name moves into the tooltip.
     var collapsed = false
-    /// Clips on the lane, shown quietly at the end (mockup `.ct`).
     var count: Int? = nil
-    /// The main track reads as the primary row.
     var emphasized = false
     var fold: (() -> Void)?
     var folded = false
@@ -100,19 +95,14 @@ struct EditorTimelineLaneLabel: View {
     }
 }
 
-/// One geometry for every row in the label column, so icons, chevrons,
-/// names and counts sit on the same verticals whatever the row kind.
 enum EditorTimelineLabelMetrics {
     static let inset: CGFloat = 12
     static let icon: CGFloat = 15
     static let spacing: CGFloat = 4
-    /// Where names start: sub-rows (layer numbers) indent to this column.
     static var nameColumn: CGFloat { inset + icon + spacing }
-    /// Centres a 15 pt glyph in the 52 pt icon-only column.
     static let collapsedInset: CGFloat = 18.5
 }
 
-/// The quiet count at the end of a label row.
 struct EditorTimelineLabelCount: View {
     let count: Int
 
@@ -128,9 +118,6 @@ struct EditorTimelineLabelCount: View {
 
 extension EditorTimelineView {
     func timelineRowGrid(labelWidth: CGFloat) -> some View {
-        // Only the visible viewport spans these rows. Keep guides as simple
-        // rectangles so resizing can stretch them without allocating a new
-        // viewport-sized render target on each frame.
         var guides: [CGFloat] = []
         var top = timelineRulerHeight
         func append(_ height: CGFloat) {
@@ -172,10 +159,6 @@ extension EditorTimelineView {
     }
 }
 
-/// SwiftUI frames, lane dividers and native playhead layers must all see the same
-/// interpolated width. Animating only a frame leaves the latter two at the
-/// final position immediately, because time-bound geometry rejects implicit
-/// animation. Keep that protection and interpolate its input instead.
 struct EditorTimelineColumnLayout<Content: View>: View, Animatable {
     nonisolated var labelWidth: CGFloat
     @ViewBuilder var content: (CGFloat) -> Content
@@ -199,7 +182,6 @@ extension AnyTransition {
 }
 
 extension View {
-    /// The hairline under a timeline row (a lane or its header).
     func timelineRowDivider(strong: Bool = false) -> some View {
         overlay(alignment: .bottom) {
             Rectangle()

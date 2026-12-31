@@ -72,9 +72,6 @@ struct RecentProjectSummary: Identifiable, Equatable, Sendable {
     }
 }
 
-/// One source of truth for automatic recording names. The human-facing title
-/// and package filename intentionally share this value so Finder, the editor
-/// and the Dock never describe the same take differently.
 enum RecordingProjectNaming {
     static func title(
         for configuration: CaptureConfiguration,
@@ -130,7 +127,6 @@ enum RecordingProjectNaming {
         timestampFormatterLock.withLock { $0.string(from: date) }
     }
 }
-
 
 private let recentProjectsDefaultsKey = "cn.laogou.dogsc.recent-project-paths"
 @MainActor private var systemRecentProjectsSynchronizationToken: UInt64 = 0
@@ -190,10 +186,6 @@ extension ProjectStore {
         try data.write(to: session.recoveryManifestURL, options: .atomic)
     }
 
-    /// Updates only the final-file frame-rate measurement fields inside an
-    /// existing completed `recovery.json` manifest, preserving
-    /// `performanceSummary`, `performanceDiagnosticsFile`, and all other
-    /// diagnostic fields untouched.
     static func updateRecoveryManifestMeasurement(
         _ measurement: FrameRateMeasurement,
         session: RecordingSession
@@ -220,8 +212,6 @@ extension ProjectStore {
         try updated.write(to: session.recoveryManifestURL, options: .atomic)
     }
 
-    /// Keep the original measurements and diagnostics. A new file at the
-    /// same path must pass its own decode check before leaving recovery.
     static func markRecovered(session: RecordingSession, verified: EditorMediaFileVersion) throws {
         let data = try Data(contentsOf: session.recoveryManifestURL)
         var manifest = try JSONDecoder().decode(RecoveryManifest.self, from: data)
@@ -252,8 +242,6 @@ extension ProjectStore {
         )
     }
 
-    /// Appends one low-frequency sample without rewriting the growing history.
-    /// This runs from the two-second recovery heartbeat, never a media callback.
     static func appendRecordingPerformanceSample(
         _ sample: RecordingPerformanceSample,
         session: RecordingSession
@@ -306,9 +294,6 @@ extension ProjectStore {
         paths.insert(path, at: 0)
         defaults.set(Array(paths.prefix(20)), forKey: recentProjectsDefaultsKey)
 
-        // Opening/creating a project is the authoritative recency event. The
-        // Rebuild once after the current transition; the menu itself remains
-        // read-only and never guesses recency from package modification dates.
         scheduleSystemRecentProjectsSynchronization()
     }
 
@@ -324,11 +309,6 @@ extension ProjectStore {
         scheduleSystemRecentProjectsSynchronization()
     }
 
-    /// LaunchServices owns the Dock's recent-file section and may perform slow
-    /// bookmark work while rebuilding it. Never put that work between a
-    /// completed recording and `phase = .editor`; the app-owned recent list is
-    /// already updated synchronously, while the system list can safely follow
-    /// after the editor has been presented.
     @MainActor
     private static func scheduleSystemRecentProjectsSynchronization() {
         guard AppIdentity.isApplication else { return }
@@ -337,11 +317,6 @@ extension ProjectStore {
         }
     }
 
-    /// The Dock's file-icon section is owned by macOS, independently from the
-    /// app's own project catalog. Rebuild that list from valid project packages
-    /// so deleted paths, old test packages and rename aliases cannot survive as
-    /// stale or duplicate Dock entries. `noteNewRecentDocumentURL` promotes each
-    /// URL to the front, so publish oldest first and the newest one last.
     @MainActor
     @discardableResult
     static func synchronizeSystemRecentProjects(limit: Int = 20) -> Bool {
@@ -356,10 +331,6 @@ extension ProjectStore {
                     return
                 }
                 let controller = NSDocumentController.shared
-                // `clearRecentDocuments` persists through LaunchServices rather than
-                // completing synchronously. Publishing the newest project in the same
-                // run-loop turn races that clear; split clearing and publication into
-                // two phases guarded by the synchronization token.
                 controller.clearRecentDocuments(nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                     guard systemRecentProjectsSynchronizationToken == requestedSynchronization else {

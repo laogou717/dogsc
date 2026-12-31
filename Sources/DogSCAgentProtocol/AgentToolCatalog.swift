@@ -1,7 +1,5 @@
 import Foundation
 
-/// Typed, Sendable JSON Schema representation shared across `DogSCApp` (OpenAI tool
-/// calling & local RPC bridge) and `dogsc-mcp` (stdio MCP server).
 public indirect enum AgentToolSchema: Sendable {
     case string
     case number
@@ -54,8 +52,6 @@ public indirect enum AgentToolSchema: Sendable {
     }
 }
 
-/// Single source of truth for every tool exposed through MCP (`dogsc-mcp`),
-/// OpenAI-compatible tool calling (`AgentChat`), and the local bridge (`AgentBridgeServer`).
 public struct AgentToolSpec: Sendable {
     public let name: String
     public let method: String
@@ -542,8 +538,6 @@ public enum AgentToolCatalog {
         ),
     ]
 
-    /// A project-bound assistant must never be able to replace its own
-    /// document. These commands are exclusive to unbound external clients.
     public static let applicationTools: [AgentToolSpec] = [
         AgentToolSpec(name: "app_status", method: "app.status",
             description: "Check whether this DogSC installation is running and which project is active. Never starts the app or switches documents. An empty project awaits media_import."),
@@ -582,8 +576,6 @@ public enum AgentToolCatalog {
                     "Import local files into the active project. For a new empty project, the first batch must be ordered absolute video/image paths and becomes the main track. In an existing edit this copies files into the project bin without inserting clips.",
                     properties: properties, required: spec.required).mcpToolDictionary()
             }
-            // Sound belongs to the Codex host. DogSC handles placement of the
-            // result, while other clients retain the local synthesizer.
             if forCodex && spec.name == "sound_create" { return nil }
             if forCodex && spec.name == "html_create" {
                 var properties = spec.properties

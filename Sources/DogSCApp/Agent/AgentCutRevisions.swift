@@ -2,8 +2,6 @@ import Foundation
 import RecorderCore
 
 extension SourceSequence {
-    /// Cropping or restyling an occurrence never shifts the recording or
-    /// replaces its audio. Keep the identity, media and full source clock.
     var speechSequence: SourceSequence {
         guard case let .edited(segments) = self else { return self }
         return .edited(segments.map {
@@ -15,8 +13,6 @@ extension SourceSequence {
     }
 }
 
-/// Only a revision actually returned by this editor can be compared with a
-/// later cut. The saved value is a reference for validation, never for writing.
 struct AgentCutRevisions {
     struct Snapshot {
         let project: RecorderProject
@@ -57,8 +53,6 @@ struct AgentCutRevisions {
         if recent.count > 12 { recent.removeFirst() }
     }
 
-    /// A preview depends on a validated speech snapshot and the output clock.
-    /// A write also has to protect everything that will be moved by the ripple.
     func validate(_ revision: Any?, project: RecorderProject, durations: [UUID: TimeInterval],
                   rippleFrom first: TimeInterval?) throws {
         guard let revision else { return }
@@ -84,8 +78,6 @@ struct AgentCutRevisions {
               previous.audio == current.audio, previous.exportSettings.frameRate == current.exportSettings.frameRate
         else { throw Conflict.clock }
         guard let first else { return }
-        // Compare BOTH sides. A move across the boundary, deletion, addition,
-        // or a change to a clip straddling the first cut must all be detected.
         func unchanged<T: Equatable>(_ old: [T], _ new: [T], end: (T) -> Double) -> Bool {
             old == new || old.filter { end($0) > first } == new.filter { end($0) > first }
         }

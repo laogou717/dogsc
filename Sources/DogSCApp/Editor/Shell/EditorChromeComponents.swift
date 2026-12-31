@@ -7,9 +7,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension Notification.Name {
-    /// Sent synchronously before the editor handles a user-initiated Space
-    /// transport command. Timeline tools use it to release transient editing
-    /// state so a selected control cannot keep ownership of playback.
     static let editorWillTogglePlaybackFromSpace = Notification.Name(
         "cn.laogou.dogsc.editor-will-toggle-playback-from-space"
     )
@@ -43,8 +40,6 @@ enum EditorInspectorRouting {
         }
     }
 
-    /// Resolve the page before revealing a hidden column. A clip has its own
-    /// inspector. Selecting a track opens the controls for creating clips.
     static func page(for selection: EditorSelection?) -> EditorSettingsPage? {
         switch selection {
         case .screen: .layout
@@ -56,8 +51,6 @@ enum EditorInspectorRouting {
         }
     }
 
-    /// A primary clip starts in its own overview. Pushed pages on that clip
-    /// use the page's tab without changing the clip selection.
     static func explicitTabAfterSelectionChange(
         _ selection: EditorSelection?,
         current: InspectorTab?
@@ -81,9 +74,6 @@ struct EditorPlaybackInstallIdentity: Equatable {
     let normalizesAudioLoudness: Bool
 }
 
-/// The inspector is a workspace pane, not fixed chrome. Mirroring the
-/// timeline lane sizing (PRE-033): the drag writes only memory, mouse-up
-/// persists, double-click restores the default.
 enum EditorInspectorSizing {
     static let defaultContentWidth: CGFloat = 322
     static let minimumContentWidth: CGFloat = 320
@@ -101,8 +91,6 @@ struct EditorToolbarIconSurface: View {
     var isActive = false
     var body: some View {
         Group {
-            // Toolbar actions share the recorder's hand-drawn stroke family;
-            // anything without a drawn counterpart keeps its system symbol.
             if let kind = Self.lineIcon(for: systemName) {
                 AppLineIcon(kind: kind, size: 16)
             } else {
@@ -121,7 +109,6 @@ struct EditorToolbarIconSurface: View {
     }
 }
 
-/// The one filled action on the top edge.
 struct EditorPrimaryPillButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { Pill(configuration: configuration) }
 
@@ -136,7 +123,6 @@ struct EditorPrimaryPillButtonStyle: ButtonStyle {
                 .foregroundStyle(EditorTheme.onAccentFill)
                 .padding(.horizontal, 13)
                 .frame(height: 34)
-                // The window's one accent-filled action.
                 .background(EditorTheme.accent,
                             in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -179,8 +165,6 @@ enum EditorCanvasBarMetrics {
     static let progressHitHeight: CGFloat = 14
     static let gap: CGFloat = 3
 
-    // Reserve space from the monitor width alone. Crop, playback, and source
-    // preview must not move the picture when switching at the same width.
     static func stacked(width: CGFloat, focused: Bool) -> Bool {
         !focused && width < 940
     }
@@ -194,8 +178,6 @@ enum EditorCanvasBarMetrics {
     }
 }
 
-/// The transport row's quiet button (`.tbtn`): transparent, 30 high, 13-pt
-/// label in secondary ink; hover lays a light wash and lifts it to ink.
 struct EditorMonitorBarButtonSurface<Content: View>: View {
     let accessibilityTitle: String
     var isActive = false
@@ -220,7 +202,6 @@ struct EditorMonitorBarButtonSurface<Content: View>: View {
     }
 }
 
-/// Preview quality as a two-way switch, visible without opening a menu.
 struct EditorPreviewQualityToggle: View {
     var compact = false
     @Binding var mode: EditorPreviewResolutionMode
@@ -275,8 +256,6 @@ struct EditorPreviewQualityToggle: View {
     }
 }
 
-/// The transport's play disc presses down slightly (`.play:active`), with a
-/// round focus ring and no hover wash.
 struct EditorMonitorPlayButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> Body {
         Body(configuration: configuration)
@@ -296,7 +275,6 @@ struct EditorMonitorPlayButtonStyle: ButtonStyle {
     }
 }
 
-/// A short vertical rule between toolbar groups.
 struct EditorToolbarDivider: View {
     var body: some View {
         Rectangle().fill(EditorTheme.hairline).frame(width: 1, height: 16).padding(.horizontal, 6)
@@ -304,14 +282,12 @@ struct EditorToolbarDivider: View {
     }
 }
 
-
 struct EditorUndoToast: Equatable {
     let id: Int
     let isRedo: Bool
     let actionName: String
 }
 
-/// The chip shown at the top of the canvas after ⌘Z / ⇧⌘Z.
 struct EditorUndoToastView: View {
     let toast: EditorUndoToast
 

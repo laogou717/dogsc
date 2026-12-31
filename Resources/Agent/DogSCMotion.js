@@ -1,5 +1,3 @@
-// DogSC HTML motion helpers. All times are local seconds, angles in degrees.
-// No player, frame history or DOM ownership. A seek reconstructs the same pose.
 const DogSCMotion = (() => {
   const rad = Math.PI / 180;
   const clamp = (x, min = 0, max = 1) => Math.min(max, Math.max(min, x));
@@ -9,7 +7,6 @@ const DogSCMotion = (() => {
     return u * u * (3 - 2 * u);
   }
 
-  // cubic-bezier(x1,0,x2,1). Invert its time coordinate once per preset.
   function profile(x1, x2) {
     const n = 2048, values = new Float64Array(n + 1);
     for (let i = 1; i < n; i++) {
@@ -34,7 +31,6 @@ const DogSCMotion = (() => {
     sweep: profile(.878, 0), reframe: profile(.767, .032), detail: profile(.657, .065),
     reach: profile(.595, .003), flick: profile(.879, .06), point: profile(.61, .124)
   });
-  // beat means 50% displacement, independent of shot length.
   function move(t, beat, duration, kind = 'detail') {
     const curve = curves[kind];
     if (!(duration > 0) || !curve) throw new RangeError('Invalid motion duration or preset');
@@ -45,7 +41,6 @@ const DogSCMotion = (() => {
     return [move(t, beat, duration, lead), move(t, beat + lag, incoming, follow)];
   }
 
-  // The same plane drives CSS, pointer hit targets and screen-space reveals.
   function camera({x = 0, y = 0, anchor = [0, 0], scale = 1, pitch = 0, yaw = 0, roll = 0, distance = 2880} = {}) {
     const p = new DOMMatrix();
     p.m34 = -1 / distance;
@@ -65,8 +60,6 @@ const DogSCMotion = (() => {
     return {matrix: m, project, local};
   }
 
-  // Coordinates describe the tip at rest. During flight rotate about the
-  // body centre. Pass lock(t) for a drag to keep the tip on a moving handle.
   function pointer(t, {from, to, start, end, kind = 'reach', bend = .07, turn = .85,
                        size = 1, press, release = press, lock, rest = -34}) {
     const curve = curves[kind], span = end - start;
@@ -75,8 +68,6 @@ const DogSCMotion = (() => {
     const dx = to[0] - from[0], dy = to[1] - from[1], h = 4 * bend * k * (1 - k);
     let x = from[0] + dx * k - dy * h, y = from[1] + dy * k + dx * h;
     const tangent = 4 * bend * (1 - 2 * curve(u - .024 / span));
-    // Unwrap the chord once. A tangent crossing the opposite heading
-    // must not flip the pointer by a half turn during a fast exit.
     const heading = Math.atan2(dx, -dy) / rad;
     const mid = curve.mid + .02;
     const lean = smooth(u, 0, mid) * (kind === 'flick' ? 1 : 1 - smooth(u, mid, 1));
@@ -92,8 +83,6 @@ const DogSCMotion = (() => {
     return {x, y, angle, size: size * (1 - .188 * down), down};
   }
 
-  // Keep the entire line laid out, including the unrevealed suffix. Seeking
-  // backwards or replacing the editable text reconstructs the same prefix.
   const lines = new WeakMap();
   const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
   function typewriter(label, progress, caret) {
@@ -103,7 +92,6 @@ const DogSCMotion = (() => {
     if (!row || row.text !== text || label.firstChild !== row.first) {
       const units = Array.from(graphemes.segment(text), ({segment}) => {
         const unit = svg ? document.createElementNS(label.namespaceURI, 'tspan') : document.createElement('span');
-        // The editor still selects and edits the original line as one object.
         unit.setAttribute('class', 'dogsc-unit');
         unit.textContent = segment;
         unit.style.cssText = 'white-space:pre;padding:0;margin:0';

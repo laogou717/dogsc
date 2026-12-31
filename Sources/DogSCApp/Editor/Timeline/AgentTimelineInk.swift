@@ -2,8 +2,6 @@ import AppKit
 import QuartzCore
 import RecorderCore
 
-/// A fixed number of compositor layers regardless of the length of the
-/// recording. Only a different operation or viewport changes the paths.
 @MainActor
 final class AgentTimelineInk {
     private let root = CALayer()
@@ -50,7 +48,6 @@ final class AgentTimelineInk {
         defer { CATransaction.commit() }
         let opacity = root.presentation()?.opacity ?? root.opacity
         if handoff {
-            // Retain only the on-screen position, never the old time marks.
             hand.freezePosition()
             band.isHidden = true
             resumeUntil = CACurrentMediaTime() + 0.20
@@ -63,8 +60,6 @@ final class AgentTimelineInk {
         if immediately {
             hand.stop()
             stopBand()
-            // Keep the pointer through a one-frame reflow. If layout never
-            // catches up, it fades on its own, without a timer or stale span.
             if handoff { root.tween("opacity", from: opacity, to: 0, duration: 0.14, delay: 0.06) }
         } else {
             root.tween("opacity", from: opacity, to: 0, duration: 0.19)
@@ -117,8 +112,6 @@ final class AgentTimelineInk {
             if join {
                 stroke.move(to: .init(x: x, y: 1))
                 stroke.addLine(to: .init(x: x, y: height - 1))
-                // The ticks keep every join visible at low zoom. Space the
-                // pairs of folding brackets so dense batches stay readable.
                 if x - lastChevron >= 16 {
                     for (path, sign) in [(incoming, -1.0), (outgoing, 1.0)] {
                         path.move(to: .init(x: x + sign * 6, y: height / 2 - 4))
@@ -134,8 +127,6 @@ final class AgentTimelineInk {
             let corner = min(EditorTimelineClipGeometry.corner, height / 2, w / 2)
             tint.addRoundedRect(in: frame, cornerWidth: corner, cornerHeight: corner)
             if kind.isSelection {
-                // Draw inside the face. Even at a seam, the dotted line
-                // cannot bleed into the neighbouring clip's thumbnail.
                 let outline = frame.insetBy(dx: min(0.7, w / 3), dy: 0.7)
                 let radius = max(0, corner - 0.7)
                 stroke.addRoundedRect(in: outline, cornerWidth: radius, cornerHeight: radius)
@@ -171,16 +162,12 @@ final class AgentTimelineInk {
                 part.tween("transform.translation.x", from: offset, to: 0, duration: 0.32, delay: timing.arrival)
             }
         } else if let scan = timing.scan {
-            // Only the individual clip outlines are painted. The reveal
-            // follows the pointer's stops without shading the gaps.
             reveal.frame = band.bounds
             beyondDrag.frame = .zero
             band.mask = reveal
             reveal.keys("bounds.size.width", values: scan.widths, times: scan.times,
                         duration: scan.duration, curves: scan.curves, startTime: startTime)
         } else if let start = projection.dragFrom {
-            // The moving edge follows the tip, including when the range
-            // spans several faces. Other ranges remain independently visible.
             let end = projection.tip.x
             reveal.frame = CGRect(x: 0, y: 0, width: end, height: band.bounds.height)
             beyondDrag.frame = CGRect(x: end + 1, y: 0, width: max(0, bounds.width - end - 1), height: band.bounds.height)
@@ -188,8 +175,6 @@ final class AgentTimelineInk {
             reveal.tween("bounds.size.width", from: start, to: end,
                          duration: timing.drag, delay: timing.dragStart, curve: AgentPointerMotion.point, startTime: startTime)
         } else if kind == .listen || kind.isCaption || kind.isClip || kind == .prepare {
-            // One soft pass inside the actual ranges. No looping playhead
-            // or inferred percentage during an open-ended recognition job.
             let minX = max(extent.minX - 1, 0)
             sheen.frame = CGRect(x: minX, y: 0, width: max(4, extent.maxX - minX + 1), height: extent.height)
             sheen.colors = [accent.withAlphaComponent(0).cgColor, accent.withAlphaComponent(0.30).cgColor,
@@ -240,8 +225,6 @@ extension CALayer {
     }
 }
 
-// Match DogSCMotion's single-peak pointer profiles. Live feedback has a shorter
-// travel budget than a narrated shot and can be interrupted by the next tool.
 @MainActor
 private enum AgentPointerMotion {
     static let point = timing(.pointerPoint)
@@ -338,8 +321,6 @@ private final class AgentTimelinePointer {
         let edge = projection.edge
         let inspection = cue.kind.isInspection
         let pointer = (inspection || cue.kind.isCommit || cue.kind.isSelection) && edge == nil
-        // Resolve the text now too. CATextLayer may rasterize outside the
-        // overlay's drawing appearance, for example after a theme change.
         let ink = SkyInk.inverse.usingColorSpace(.sRGB) ?? SkyInk.inverse
         let fill = SkyInk.action.cgColor
         tag.backgroundColor = fill
@@ -363,8 +344,6 @@ private final class AgentTimelinePointer {
                              width: max(1, width - 28), height: ceil(size.height) + 1)
         if (label.string as? NSAttributedString) != attributed {
             label.string = attributed
-            // Leave the badge solid while the verb changes. Dimming the
-            // whole badge flashes the timeline thumbnails through it.
             if animate && continuing && cue.batchTotal == nil { label.tween("opacity", from: 0.56, to: 1, duration: 0.13) }
         }
         let left = tip.x + width + 16 > bounds.width
@@ -372,8 +351,6 @@ private final class AgentTimelinePointer {
         let sy: CGFloat = up ? -1 : 1
         arrow.setAffineTransform(CGAffineTransform(scaleX: sx, y: sy))
         press.isHidden = !pointer
-        // Keep the verb on the scale, clear of track text, even when
-        // the pointer is on a tightly packed row or near either edge.
         func badge(at point: CGPoint) -> CGPoint {
             let x = min(max(point.x, width / 2 + 3), bounds.width - width / 2 - 3)
             return CGPoint(x: x, y: 14)
@@ -394,8 +371,6 @@ private final class AgentTimelinePointer {
             return Timing(arrival: 0, drag: 0)
         }
 
-        // Always start from the presentation layer. A newer call can take
-        // over in the middle of a glide without jumping to its old target.
         let contact = CGPoint(x: projection.reviewStops.first ?? projection.dragFrom ?? tip.x, y: tip.y)
         let start = moving ? previous : CGPoint(x: contact.x + sx * 7, y: contact.y + sy * 8)
         let tagStart = moving ? previousTag : badge(at: start)
@@ -406,8 +381,6 @@ private final class AgentTimelinePointer {
         let drag = projection.dragFrom == nil ? 0 : min(0.36, 0.20 + abs(contact.x - tip.x) * 0.00045)
         var timing = Timing(arrival: approach, drag: drag)
         if projection.reviewStops.count > 1 {
-            // Hold on the recorded frame positions, sharing one clock for
-            // the pointer and badge. A new operation can interrupt this path.
             var points = [start, contact]
             var times = [0.0, approach]
             var curves = [travel]
@@ -447,7 +420,6 @@ private final class AgentTimelinePointer {
             cursor.tween("position", from: NSValue(point: start), to: NSValue(point: tip), duration: approach, curve: travel, startTime: startTime)
             tag.tween("position", from: NSValue(point: tagStart), to: NSValue(point: tag.position), duration: approach, curve: travel, startTime: startTime)
         }
-        // Reading is a hover. Only the selection and editing paths press down.
         guard !inspection, cue.batchTotal == nil else { return timing }
         ripple.position = contact
         ripple.tween("transform.scale", from: 0.32, to: 1.28, duration: 0.38, delay: approach, startTime: startTime)

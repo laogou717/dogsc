@@ -2,8 +2,6 @@ import CryptoKit
 import Foundation
 import RecorderCore
 
-/// Keep floating-point arithmetic noise from turning a split followed by
-/// a join into a new frame. A one-frame or sub-frame edit is still distinct.
 private func pictureTime(_ seconds: Double) -> Double {
     let ticks = (seconds * 1_000_000_000).rounded()
     return ticks == 0 ? 0 : ticks / 1_000_000_000
@@ -14,8 +12,6 @@ struct PreparedVideoLayout: Codable, Hashable, Sendable {
     let count: Int
     let fps: Int
 
-    /// An index hint, never proof of a hit. This records where to try the
-    /// first frame after ripple edits without storing filenames or text.
     struct Anchor: Codable, Hashable, Sendable {
         let source: String
         let time: Double
@@ -32,15 +28,12 @@ struct PreparedVideoLayout: Codable, Hashable, Sendable {
     }
     var anchor: Anchor?
 
-    /// Manual WebKit work has its own address. Only an isolated, subtitle-free
-    /// insert has a local frame index. Other previews use the full edit key.
     struct Monitor: Codable, Hashable, Sendable {
         let digest: String
         let localFirst: Int?
     }
     var monitor: Monitor?
 
-    // Never do range arithmetic on unchecked offsets from a disk index.
     var isValid: Bool {
         guard OutputFrameRate(rawValue: fps) != nil else { return false }
         if let local = monitor?.localFirst, !(0..<(fps * 86_400)).contains(local) { return false }
@@ -48,9 +41,6 @@ struct PreparedVideoLayout: Codable, Hashable, Sendable {
     }
 }
 
-/// The same picture can occur twice in a programme. Keep the presentation
-/// address in its public ID, and authenticate the content at the old address
-/// before reading an indexed piece from there.
 struct PreparedPicture {
     let digest: SHA256.Digest
     private static let hex = Array("0123456789abcdef".utf8)
@@ -70,9 +60,6 @@ struct PreparedPicture {
     }
 }
 
-/// Preserve the existing on-disk picture and soundtrack addresses even for
-/// movies made before rename support. Only the digest sees the original root.
-/// Current URLs and versions are still used for all file access and validation.
 struct PreparedVideoNamespace: Sendable {
     let owner: PreparedVideoOwner?
     let origin: PreparedVideoOwner?
@@ -88,8 +75,6 @@ struct PreparedVideoNamespace: Sendable {
     }
 }
 
-/// Hash each recording once, then describe only what can affect a section.
-/// The separate sound digest stays on the complete, absolute edit clock.
 struct PreparedVideoFingerprint {
     private struct Cursor: Encodable {
         let name: String
@@ -129,8 +114,6 @@ struct PreparedVideoFingerprint {
         try hash.append(dimensions, using: encoder)
         shared = hash
 
-        // The catalogue is UI state. Only measurements and colours the cut
-        // can draw belong in its cache key. Encode them once per plan.
         var fields: [CursorAssetID: Data] = [:]
         for (id, cursor) in cursors {
             var field = Data()
@@ -140,9 +123,6 @@ struct PreparedVideoFingerprint {
         }
         cursorFields = fields
 
-        // Prior builds signed every shape, even ones absent from the edit.
-        // Reproduce those exact prefixes for reads only. A missing shape or
-        // a changed measurement must never authorize an old picture.
         let systems: Set<CursorAssetID> = [
             .systemArrow, .systemPointingHand, .systemCrosshair, .systemIBeam,
             .systemOpenHand, .systemClosedHand, .systemNotAllowed, .touchDot
@@ -196,9 +176,6 @@ struct PreparedVideoFingerprint {
         sourceSignature = Data(sound.finalize())
     }
 
-    // Compare the visible events on this span, including short overlaps
-    // needed to ease into and out of a run. An audio-only exception must
-    // never invalidate a rendered picture. IDs can change on a razor cut.
     private struct Hint: Encodable {
         let start: Double
         let end: Double
@@ -231,8 +208,6 @@ struct PreparedVideoFingerprint {
         let end = span.range.end + 1
         try payload.appendField(span.frameCount, using: encoder)
         try payload.appendField(pictureTime(span.range.duration), using: encoder)
-        // Retire prepared pixels from the old cross-recording zoom blend
-        // without dropping unrelated sections, single-take projects or audio.
         if zip(cuts, cuts.dropFirst()).contains(where: { a, b in
             a.media == nil && b.media == nil && a.sourceID != b.sourceID
         }) {
@@ -258,8 +233,6 @@ struct PreparedVideoFingerprint {
             + project.timeline.screenEffectClips.map(\.lens)
         let looks = [project.motion.lens.texture] + cuts.compactMap { $0.sceneStyle?.motion.lens.texture }
             + overrides.map(\.style) + lenses.map(\.texture)
-        // A range flush with either end of the movie omits that feather.
-        // Its span-relative timings can be identical after a ripple edit.
         if !project.timeline.screenEffectClips.isEmpty {
             let edges = project.timeline.screenEffectClips.map {
                 [$0.timing.startTime <= 0, $0.timing.endTime >= map.outputDuration]
@@ -281,9 +254,6 @@ struct PreparedVideoFingerprint {
                 try payload.appendField(region, using: encoder)
             }
             if let recording = recordings[cut.sourceID], cut.media == nil { payload.append(recording) }
-            // Automatic camera motion integrates pointer history. For other
-            // takes compare the cursor that is actually drawn after smoothing
-            // and idle hiding, even across a deleted interval.
             let hasPointer = cut.media == nil && recordedShapes[cut.sourceID] != nil
             let style = cut.sceneStyle?.cursor ?? project.cursorStyle
             let visible = hasPointer && !pointer.hidesCursor(throughout: span.range, style: style)
@@ -328,8 +298,6 @@ struct PreparedVideoFingerprint {
             let samples = sampleCursor ? try visibleCursor(span, project: project) : Data()
             payload.append(Data(SHA256.hash(data: samples)))
         }
-        // A moving background is sampled on the programme clock, even
-        // when all other content moved exactly with the source recording.
         if fixed { try payload.appendField(span.firstFrame, using: encoder) }
         var local = project
         local.timeline.keyboardEdits = nil
@@ -345,7 +313,6 @@ struct PreparedVideoFingerprint {
             return PreparedPicture(digest: hash.finalize())
         }
         var prefix = shared
-        // Retired and unknown cursor IDs fall back to the system arrow.
         if used.contains(where: { cursorFields[$0] == nil }) { used.insert(.systemArrow) }
         for id in used.sorted(by: { $0.rawValue < $1.rawValue }) {
             if let field = cursorFields[id] { prefix.update(data: field) }
@@ -359,9 +326,6 @@ struct PreparedVideoFingerprint {
         return current
     }
 
-    /// Store only the digest. Include the exact local frame, visual pose,
-    /// recorded shape and click state for each visible cursor. Long idle
-    /// intervals require only the activity lookup above.
     private func visibleCursor(_ span: PreparedVideoSpan, project: RecorderProject) throws -> Data {
         let fps = Double(project.exportSettings.frameRate.rawValue)
         var data = Data()
@@ -392,12 +356,7 @@ private extension BackgroundSource {
 }
 
 private extension ProjectTimeline {
-    /// Only used on a copy sent to the hasher. A clip already under way
-    /// legitimately starts before zero on this local clock.
     mutating func makeRelative(to span: PreparedVideoSpan, fps: Int) -> [Double] {
-        // A start or end just above an exact frame can round to that frame
-        // when converted to local time. Preserve the original inclusive start
-        // and exclusive end decisions made on the renderer's frame grid.
         var boundaries: [Double] = []
         func record(_ time: Double, caption: Bool = false) {
             let nearest = (time * Double(fps)).rounded()
@@ -455,11 +414,7 @@ private extension EditorExportRequest {
     }
 }
 
-/// Delivery includes sound. A volume adjustment should keep every picture
-/// but must never return a previous mix, even on reopening the same project.
 struct PreparedMovieKey: Sendable {
-    /// Read only the immutable track inventory on the editor actor. A draft
-    /// lookup must never open a decoder or send the live composition away.
     struct LoadedAudio: Sendable {
         private(set) var system: Bool
         private(set) var microphone: Bool
@@ -473,9 +428,6 @@ struct PreparedMovieKey: Sendable {
             interaction = media.interactionSource?.cues ?? []
         }
 
-        /// Preview retains muted tracks and applies gain changes in place.
-        /// Predict the tracks the exporter will open from the frozen request.
-        /// An unavailable optional sound must still be absent from this list.
         func forDelivery(_ request: EditorExportRequest) -> Self {
             var result = self
             result.microphone = microphone && (request.assets.microphone != nil ||
@@ -512,14 +464,10 @@ struct PreparedMovieKey: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         var hash = SHA256()
-        // An old per-cut mix can contain a permanent mute after a fractional
-        // cut. Reuse the pictures, but do not deliver that cached soundtrack.
         let revisedMix = !project.timeline.primarySegmentAudioOverrides.isEmpty ||
             request.mediaPlan.primary.slices.contains { abs($0.sourceTimeScale - 1) > 0.000_001 }
         try hash.append(revisedMix ? "mix-v2" : "mix-v1", using: encoder)
         hash.update(data: plan.sourceSignature)
-        // Bind file versions to their roles. The same set of files can be
-        // assigned to different recordings without changing its membership.
         let digestVersion = plan.namespace.version
         try hash.append([digestVersion(request.assets.source.version),
                          request.assets.microphone.map { digestVersion($0.version) }], using: encoder)
@@ -538,8 +486,6 @@ struct PreparedMovieKey: Sendable {
         }
         let clips = request.deliveryAudioClips
         try hash.append(clips, using: encoder)
-        // Include the tracks actually loaded. An unavailable optional sound
-        // must not freeze a silent fallback into a later successful export.
         try hash.append([audio.system, audio.microphone], using: encoder)
         try hash.append(audio.external, using: encoder)
         if !audio.interaction.isEmpty {
@@ -554,10 +500,6 @@ struct PreparedMovieKey: Sendable {
         for source in request.assets.additionalSources.values {
             if let mic = source.microphone { files.insert(mic.version) }
         }
-        // Validate all picture assets before publishing, but include only
-        // sound sources in the mix digest. A new sticker or a silent HTML
-        // overlay must not invalidate a finished soundtrack. Recording and
-        // microphone versions are already bound to their roles above.
         for path in Set(clips.map(\.sourcePath)).sorted() {
             try Task.checkCancellation()
             let version = EditorMediaFileVersion(url: ProjectFiles.url(path))
@@ -576,9 +518,6 @@ struct PreparedMovieKey: Sendable {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Substitute only the recorded picture identities. The stored movie
-    /// digest must still match this request's full sound and source identity.
-    /// Older indexes and unindexed movies simply miss this optimization.
     func matchesSoundtrack(movieID: String, sections: [String: PreparedVideoLayout]) -> Bool {
         guard !sections.isEmpty, sections.allSatisfy({ $0.key.utf8.count == 64 && $0.value.isValid }) else { return false }
         let ordered = sections.sorted { $0.value.first < $1.value.first }.map(\.key)
@@ -594,8 +533,6 @@ struct PreparedMovieKey: Sendable {
 }
 
 private extension Data {
-    /// Same length-prefixed representation as SHA256.append. A compatibility
-    /// lookup reuses the encoded fields and pointer samples of the first pass.
     mutating func appendField(_ value: some Encodable, using encoder: JSONEncoder) throws {
         let data = try encoder.encode(value)
         var length = UInt64(data.count).bigEndian

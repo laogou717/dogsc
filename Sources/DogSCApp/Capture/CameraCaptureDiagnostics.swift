@@ -35,9 +35,6 @@ struct CameraPixelBufferLayout: Equatable, Sendable {
         }
     }
 
-
-    /// Validate metadata only. Locking and scanning a 1080p pixel buffer on
-    /// the capture callback would itself cause dropped frames.
     var isStructurallyValid: Bool {
         guard width > 0, height > 0,
               !planeWidths.isEmpty,
@@ -64,10 +61,6 @@ struct CameraPixelBufferLayout: Equatable, Sendable {
         }
     }
 
-    /// Compares the current buffer's metadata without constructing new Swift
-    /// arrays. Stable camera formats therefore reuse one validated layout for
-    /// the complete run, while any plane/stride renegotiation rebuilds and
-    /// revalidates the contract before preview or encoding sees the sample.
     func matchesMetadata(of imageBuffer: CVPixelBuffer) -> Bool {
         guard CVPixelBufferGetWidth(imageBuffer) == width,
               CVPixelBufferGetHeight(imageBuffer) == height,
@@ -228,9 +221,6 @@ struct CameraCaptureDiagnosticsAccumulator: Equatable, Sendable {
         sessionRuntimeErrorCount += 1
     }
 
-    /// A deliberate recording pause is not a capture stall. The first sample
-    /// after resume starts a new interval run while elapsed time continues to
-    /// be represented by the writer's own pause-compensated clock.
     mutating func beginNewIntervalRun() {
         finishCurrentIntervalRun()
         lastReceivedHostTime = nil
@@ -298,9 +288,6 @@ struct CameraCaptureDiagnosticsAccumulator: Equatable, Sendable {
     }
 }
 
-/// Owns one recording's diagnostics lifecycle and its rate-limited telemetry.
-/// `CameraRecorder` only reports capture events; it no longer coordinates four
-/// independent counters/snapshots alongside the recording state machine.
 final class CameraCaptureDiagnosticsMonitor {
 #if DEBUG
     private static let logger = Logger(

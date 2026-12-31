@@ -5,16 +5,12 @@ import Foundation
 import MotionPixels
 import RecorderCore
 
-/// A page's own clock and content, independent of the pixels underneath it.
-/// Never infer delivery-quality pixels from a monitor thumbnail or proxy.
 struct PreparedMotionSource: Hashable, Sendable {
     let content: MotionReplayCache.Content
     let digest: Data
     let images: [EditorMediaFileVersion]
 }
 
-/// Each worker must read exactly the bytes that were fingerprinted. Drop
-/// the HTML with the writer rather than keeping it in every cached key.
 struct PreparedMotionDocument: Sendable {
     let source: PreparedMotionSource
     let html: String
@@ -35,9 +31,6 @@ struct PreparedMotionDocument: Sendable {
     }
 }
 
-/// A patch may only refer to a single, immutable, full WebKit bitmap. Keep
-/// it alive for as long as any patch uses it and charge its storage once.
-/// A frame with neither bitmap nor reference is known to be transparent.
 struct PackedMotionFrame: Sendable {
     private let raster: PackedMotionBitmap?
     private let originX: Int
@@ -73,7 +66,6 @@ struct PackedMotionFrame: Sendable {
     }
 }
 
-/// Preserve the complete row, including WebKit's stride and premultiplied alpha.
 private struct PackedMotionBitmap: Sendable {
     private let width, height, count: Int
     private let planes: Bool
@@ -96,8 +88,6 @@ private struct PackedMotionBitmap: Sendable {
             let written = compression_encode_buffer(output, capacity, start, size, nil, COMPRESSION_LZ4)
             return written > 0 ? Data(bytes: output, count: written) : nil
         }
-        // Flat overlays usually fit in the first few hundred KiB. Give up
-        // early on noisy full-screen gradients and group like bits instead.
         if let packed = compress(source, capacity: min(1 << 20, max(4096, size / 16))) {
             bytes = packed
             planes = false
@@ -129,8 +119,6 @@ private struct PackedMotionBitmap: Sendable {
     }
 }
 
-/// Lives with a single editor's prepared video cache, across revisions and
-/// interrupted exports. No files, no change to the persistent movie quota.
 @MainActor
 final class PreparedMotionCache {
     struct Key: Hashable, Sendable {
@@ -139,8 +127,6 @@ final class PreparedMotionCache {
         let frame: Int
     }
 
-    // The dictionary owns every entry. Weak links keep eviction constant
-    // time without cycles or sorting thousands of keys on the UI thread.
     private final class Entry {
         let key: Key
         let frame: PackedMotionFrame
@@ -187,8 +173,6 @@ final class PreparedMotionCache {
         pending.removeAll()
     }
 
-    // Cheap scheduling hint for a playback pass. The writer rechecks the
-    // digest, local tick, edits and exact viewport before using each frame.
     func coverage(rate: Int) -> [String: IndexSet] {
         var result = [String: IndexSet]()
         for key in entries.keys where key.rate == rate {
@@ -216,8 +200,6 @@ final class PreparedMotionCache {
         if oldest == nil { oldest = entry }
     }
 
-    // Leave room for outstanding snapshots. The writer's current frame
-    // always wins over caching, even when the queue cannot take more work.
     func canPrefetch(size: CGSize, capturing: Int) -> Bool {
         guard limit > 0 else { return true }
         let bytes = size.width * size.height * 4
@@ -228,8 +210,6 @@ final class PreparedMotionCache {
     func offer(_ picture: HTMLMotionCapture, for key: Key) {
         guard limit > 0, entries[key] == nil else { return }
         let size = picture.bitmap.map { $0.bytesPerRow * $0.height } ?? 0
-        // Several web views can finish together. Absorb short bursts without
-        // blocking the encoder or allowing an unbounded backlog of 4K images.
         guard !PreparationMemoryPressure.shared.active, writing.count < 12, size <= writeBudget - queuedBytes,
               writing.insert(key).inserted else { return }
         if !observing {
@@ -261,8 +241,6 @@ final class PreparedMotionCache {
 
     private func insert(_ frame: PackedMotionFrame, for key: Key) {
         guard frame.cost + frame.baseCost <= limit else { return }
-        // Count an incoming reference before evicting its siblings. The last
-        // sibling leaving cannot accidentally free the incoming frame's base.
         if let id = frame.baseID {
             if references[id] == nil { retainedBytes += frame.baseCost }
             references[id, default: 0] += 1

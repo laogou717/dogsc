@@ -214,9 +214,6 @@ jobs:
           dmgbuild_env="$RUNNER_TEMP/dmgbuild"
           dmg_background="$RUNNER_TEMP/DMGBackground.png"
 
-          # Finder requires a 640 × 420 point representation. dmgbuild joins
-          # the matching 1x/2x files into a native HiDPI TIFF. The icon centers
-          # below match the drag instruction rendered by Tools/InstallerLayout.swift.
           sips --resampleHeightWidth 420 640 \
             --setProperty dpiWidth 72 --setProperty dpiHeight 72 \
             "$GITHUB_WORKSPACE/Resources/DMGBackground.png" \
@@ -239,10 +236,7 @@ jobs:
               ".VolumeIcon.icns": (1300, 176),
               ".DS_Store": (1500, 176),
           }
-          # Finder handles the .app label; additional FinderInfo edits after
-          # signing would invalidate strict signature verification.
           hide_extensions = []
-          # 640 × 420 points plus title/status-bar space.
           window_rect = ((200, 120), (640, 480))
           default_view = "icon-view"
           show_status_bar = False

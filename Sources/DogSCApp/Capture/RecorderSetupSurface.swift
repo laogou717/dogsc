@@ -75,8 +75,6 @@ struct RecorderSetupSurface: View {
             .animation(RecorderMotion.quick, value: enabled)
     }
 
-    // Keep all faces in the wheel so rapid input can reverse direction without
-    // stacking outgoing labels. The longest translation sets a stable width.
     private var wheel: some View {
         let modes = CaptureSource.allCases
         let index = modes.firstIndex(of: mode) ?? 0
@@ -180,9 +178,6 @@ struct RecorderModeGlyph: View {
 
 }
 
-/// The wheel's input surface: scroll to roll either way, click or press the
-/// arrow keys to step. One AppKit view so the first click lands even while
-/// another app is frontmost.
 struct RecorderModeWheelInput: NSViewRepresentable {
     static let arrowColumnWidth: CGFloat = 28
     static var helpText: String { appLocalized("上箭头选上一项，其他位置选下一项，也可滚动切换") }
@@ -221,12 +216,9 @@ struct RecorderModeWheelInput: NSViewRepresentable {
         }
 
         override func scrollWheel(with event: NSEvent) {
-            // A trackpad reports many small deltas; a mouse wheel reports lines.
             if event.phase == .began { travel = 0 }
             travel += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 14
             let notch: CGFloat = 26
-            // Scrolling has no mouse-down. Only a deliberate step should
-            // focus the bar, never trackpad noise or residual momentum.
             if abs(travel) >= notch, event.momentumPhase.isEmpty {
                 (window as? RecorderPanel)?.onUserInteraction?()
             }

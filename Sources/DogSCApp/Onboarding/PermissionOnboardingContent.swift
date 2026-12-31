@@ -7,8 +7,6 @@ enum PermissionOnboardingStyle {
     static let buttonRadius: CGFloat = 11
 }
 
-/// The welcome and permission states share one regular window. Returning
-/// from System Settings refreshes the rows without stealing focus.
 struct RequiredRecordingPermissionView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var presentation: PermissionOnboardingPresentation

@@ -52,7 +52,6 @@ final class RecorderMenuButtonNSView: NSButton {
     private var keyboardFocusObservation: AnyCancellable?
     private var tracksKeyboardFocus = false
     private var hasNativeFocus = false
-    // Artwork belongs to SwiftUI; AppKit owns first-click and mouse tracking only.
     override func draw(_ dirtyRect: NSRect) {}
     override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
@@ -213,8 +212,6 @@ final class RecorderMenuButtonNSView: NSButton {
         }
     }
 
-    /// A missed exit event must not leave a control lit. Whenever the pointer
-    /// crosses any of these controls, all of them re-read where it really is.
     private static let hoverDidChange = Notification.Name("cn.laogou.dogsc.recorder-hover-changed")
     private var hoverObservation: NSObjectProtocol?
 
@@ -234,7 +231,6 @@ final class RecorderMenuButtonNSView: NSButton {
         hoverObservation = NotificationCenter.default.addObserver(
             forName: Self.hoverDidChange, object: nil, queue: .main
         ) { [weak self] _ in
-            // Re-reading the pointer is idempotent, so the sender may join in.
             MainActor.assumeIsolated { self?.refreshHoverState() }
         }
     }
@@ -252,8 +248,6 @@ final class RecorderMenuButtonNSView: NSButton {
 
     private func setHoverAppearance(_ hovering: Bool) {
         let targetColor = hovering && isEnabled
-            // The hover wash is light on the dark glass, and a little stronger
-            // than it was on white so it reads at the same strength.
             ? SkyInk.title.withAlphaComponent(hoverHighlightOpacity * 1.6).cgColor
             : NSColor.clear.cgColor
         guard layer?.backgroundColor != targetColor else { return }
@@ -289,8 +283,6 @@ struct RecorderActionTrigger: NSViewRepresentable {
         button.focusRingType = .none
         button.target = context.coordinator
         button.action = #selector(Coordinator.performAction(_:))
-        // A selector overlay may become key immediately after this action. Send
-        // only on mouse-up so the opening click cannot be stolen mid gesture.
         button.sendAction(on: .leftMouseUp)
         button.hoverCornerRadius = cornerRadius
         button.hoverHighlightOpacity = highlightOpacity

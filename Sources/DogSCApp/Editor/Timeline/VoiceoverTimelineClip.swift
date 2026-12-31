@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Only this transient cell and the transport timecode observe recording
-/// ticks. No writes to the project or media cache while the take is open.
 struct VoiceoverTimelineClip: View {
     let session: EditorVoiceover
     let window: TimelineLaneWindow
@@ -9,8 +7,6 @@ struct VoiceoverTimelineClip: View {
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        // When zoomed out, a long recording can span many display ticks
-        // per pixel. Recompute its contour only as a new pixel is exposed.
         let scale = max(window.scale * displayScale, 0.000_001)
         let elapsed = (session.elapsed * scale).rounded() / scale
         let frame = window.frame(start: session.recordingStart, duration: elapsed, minimum: 0, height: height)
@@ -49,8 +45,6 @@ private struct VoiceoverBand: View, Equatable {
                              anchor: .leading)
             }
             guard area.width > 0 else { return }
-            // The transport may be slightly ahead of a USB packet. Leave the
-            // tail empty rather than stretching speech up to the playhead.
             let fraction = min(1, Double(peaks.count) / max(duration * VoiceoverWaveform.rate, 1))
             let width = area.width * fraction
             let samples = peaks.map { TimestampedWaveformAccumulator.narrationAmplitude(Double($0)) }

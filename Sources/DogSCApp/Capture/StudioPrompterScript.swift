@@ -44,7 +44,6 @@ struct StudioPrompterScript {
     }
 }
 
-/// All boundaries use the editor's UTF-16 offsets. Layout never rewrites the draft.
 private struct ReadingBreaks {
     private var sentences = IndexSet()
     private var clauses = IndexSet()
@@ -63,7 +62,6 @@ private struct ReadingBreaks {
             else { clauses.insert(end) }
         }
         sentences.insert(text.length)
-        // Keep a quantity, its magnitude and a following unit together if they fit on a fresh line.
         for match in Self.quantity.matches(in: source, range: range) {
             words.remove(integersIn: (match.range.location + 1)..<NSMaxRange(match.range))
             words.insert(match.range.location)
@@ -91,7 +89,6 @@ struct StudioPrompterCursor {
     private var lastHypothesis: [Character] = []
 
     func visibleLineIndices(rowCount: Int) -> Range<Int> {
-        // Leave the missing neighbour blank at the start and end of the script.
         let first = index - (rowCount >= 3 ? 1 : 0)
         return first..<(first + rowCount)
     }
@@ -111,8 +108,6 @@ struct StudioPrompterCursor {
     mutating func hear(_ text: String, in script: StudioPrompterScript) {
         let heard = StudioPrompterScript.normalize(text)
         guard !heard.isEmpty, heard != lastHypothesis, script.lines.indices.contains(index) else { return }
-        // Speech can shorten a partial result. Clamp the consumed prefix after a revision;
-        // if the recognizer has started a different, shorter hypothesis, listen from its start.
         if heard.count < lastHypothesis.count {
             if heard.prefix(4) != lastHypothesis.prefix(min(4, heard.count)) { consumed = 0 }
             consumed = min(consumed, heard.count)
@@ -123,7 +118,6 @@ struct StudioPrompterCursor {
         let recent = heard[start...]
         var best: SpeechAlignment?
         var bestLine = index
-        // Only search the local reading position. Equal evidence favors the nearest line.
         for line in index..<min(index + 5, script.lines.count) {
             let cue = script.lines[line].spoken
             if let match = SpeechAlignment.best(in: cue, heard: recent, distance: line - index),
@@ -132,8 +126,6 @@ struct StudioPrompterCursor {
                 bestLine = line
             }
         }
-        // Fresh speech can also be a retake of the line still visible above.
-        // On equal evidence keep reading forwards (consecutive cues may repeat).
         if index > 0,
            let previous = SpeechAlignment.best(in: script.lines[index - 1].spoken, heard: recent, distance: 1),
            previous.rank > (best?.rank ?? 0) {
@@ -156,8 +148,6 @@ struct StudioPrompterCursor {
     }
 }
 
-/// Local alignment lets a speaker pick up in the middle of a cue. Score only
-/// paths ending near the newest speech, so a long aside can't replay an old cue.
 private struct SpeechAlignment {
     let rank: Int
     let heardStart: Int
@@ -186,8 +176,6 @@ private struct SpeechAlignment {
                 if aligned.score == 0 { aligned.start = i }
                 aligned.score += equal ? 3 : -2
                 if equal { aligned.matches += 1 }
-                // Only a diagonal step consumes a spoken and a written character.
-                // A gap at the last written character cannot finish a cue early.
                 let lag = heard.endIndex - i - 1
                 if lag <= 2, aligned.matches >= required, aligned.score >= required * 2,
                    aligned.matches * 3 >= (i + 1 - aligned.start) * 2 {

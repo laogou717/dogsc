@@ -17,10 +17,7 @@ struct SharedRenderedPreviewView: NSViewRepresentable {
     let screenOutput: AVPlayerItemVideoOutput?
     let cameraOutput: AVPlayerItemVideoOutput?
     let renderTick: EditorPlaybackRenderTick?
-    /// The exact evaluated frame contract used by export.
     let renderPlan: FrameRenderPlan
-    /// Evaluation at the playhead. This drives colour/resource identity while
-    /// interaction overlays use the corresponding scene in `CanvasPreviewLayout`.
     let semanticScene: FrameScene
     var effectPrewarmPlans: [FrameRenderPlan] = []
     let pausedScreenImage: NSImage?
@@ -30,8 +27,6 @@ struct SharedRenderedPreviewView: NSViewRepresentable {
     var sceneWallpapers: [String: EditorSceneWallpaper] = [:]
     var defaultWallpaperKey: String? = nil
     let stickerImages: [String: NSImage]
-    /// 拖动摄像头期间由 SwiftUI 覆盖层直接绘制摄像头内容（与选择框同坐标、零滞后），
-    /// 合成帧里暂时不含摄像头层，避免滞后残影（拖得越远越明显的“闪烁/两个影”）。
     let suppressCameraContent: Bool
     let suppressScreenContent: Bool
     var playbackController: EditorPlaybackController? = nil
@@ -111,7 +106,7 @@ final class SharedRenderedPreviewNSView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.masksToBounds = true
-        _ = CursorAssetLibrary.renderAssets // Capture system cursor images on AppKit's thread.
+        _ = CursorAssetLibrary.renderAssets
         let presented = EditorMainDelivery<PreviewFrameReadiness> { [weak self] event in
             guard let self, self.presentationEpochID == event.epoch else { return }
             self.windowVisibilityController.previewFrameBecameReady(epochID: event.epoch)
@@ -168,9 +163,6 @@ final class SharedRenderedPreviewNSView: NSView {
         }
         playbackFrameProvider = frameProvider
     }
-    // Retain the last Metal drawable, including its original overlays.
-    // Replaying a new edit against a retiring player flashes an unrelated
-    // clip on screen. Invalidate queued work only on entering the hold.
     func holdDisplayedFrame(_ hold: Bool) {
         guard holdsDisplayedFrame != hold else { return }
         holdsDisplayedFrame = hold
@@ -186,14 +178,10 @@ final class SharedRenderedPreviewNSView: NSView {
         playbackController = nil; playbackFrameProvider = nil; input = nil
         imageCache.removeAll()
         engine.invalidate()
-        // A dismantled view releases its backing layer. Retirement is for a
-        // suspended view that stays alive, not a second job after shutdown.
         wantsLayer = false
     }
     func renderCurrentFrame() {
         guard !holdsDisplayedFrame, var input else { return }
-        // Geometry and live drag updates reuse the last scene. A pause needs
-        // a new scene and tick from update(), not that scene at a new mode.
         if input.source != nil, playbackController?.isPlaying == false { return }
         input.layer = layer as? CAMetalLayer
         input.bounds = bounds
@@ -221,8 +209,6 @@ final class SharedRenderedPreviewNSView: NSView {
         imageCache = imageCache.filter { usedImages.contains($0.key) }
         let source = playbackSource ?? playbackController?.previewPlaybackSource
         source?.preparation?.load.setDisplayRate(window?.screen?.maximumFramesPerSecond ?? 60)
-        // Play intent arrives before the transport has finished seeking. Use
-        // the paused pixels until there is a live source to replace them.
         let usesPausedFrame = source == nil && playbackController?.hoverPreviewTime == nil
         input = PreviewEngineInput(layer: layer as? CAMetalLayer, bounds: bounds,
             backingScale: window?.backingScaleFactor ?? 2, suspended: presentationIsSuspended,
@@ -236,9 +222,6 @@ final class SharedRenderedPreviewNSView: NSView {
             overlayIndex: overlayIndex,
             isPointerPreview: playbackController?.scrubIsActive == true || playbackController?.hoverPreviewTime != nil,
             awaitingCameraFrame: usesPausedFrame && awaitingCameraFrame)
-        // During native window zoom or live border drag, let CAMetalLayer
-        // hardware-scale the existing crisp drawable at 0 ms instead of
-        // reallocating 4K Metal textures on every animation tick.
         if isWindowLiveResizingOrZooming, playbackController?.isPlaying != true { return }
         if let input { engine.configure(input) }
     }
@@ -273,9 +256,6 @@ extension SharedRenderedPreviewNSView: EditorPlaybackTimelineObserver {
                   currentInput.tick?.mediaGeneration == liveSource.generation,
                   currentInput.screenOutput === playbackController.endpoints?.screenOutput,
                   currentInput.cameraOutput === playbackController.endpoints?.cameraOutput {
-            // Immediate handoff the instant an async seek-before-play (or live
-            // seek while playing) finishes and AVPlayer starts audio, without
-            // waiting for SwiftUI's next update pass to deliver CMTimebase.
             currentInput.source = liveSource
             currentInput.provider = playbackFrameProvider ?? currentInput.provider
             currentInput.paused = false

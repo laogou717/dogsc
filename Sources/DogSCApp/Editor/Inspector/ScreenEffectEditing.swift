@@ -2,8 +2,6 @@ import RecorderCore
 import SwiftUI
 
 extension RecordingLens {
-    /// A creation preference is a sparse patch. In particular, false is a
-    /// real override. Never freeze the parent scene's texture or tracking.
     func updatingShotDefaults(from value: Self, fields: LensComponents) -> Self {
         var patch = value
         patch.overrides = fields.intersection([.focus, .vignette])
@@ -14,9 +12,6 @@ extension RecordingLens {
 }
 
 extension ProjectTimeline {
-    /// Older documents have no edit order. Recover a field only when all
-    /// explicit choices agree. Inherited looks and legacy full-lens copies
-    /// are not evidence of a deliberate choice.
     var consistentShotEffects: RecordingLens? {
         var result = RecordingLens()
         var conflicts: LensComponents = []
@@ -38,8 +33,6 @@ extension ProjectTimeline {
         guard !reset.isEmpty else { return }
         let current = shotCreationLens ?? consistentShotEffects
         let saved = current?.overrides ?? []
-        // A reset must also survive reopening an older project where the
-        // remaining shots would suddenly agree once this override is removed.
         guard !saved.isDisjoint(with: reset) || (shotCreationLens == nil && (
             zoomClips.contains { $0.target == .recording && $0.lensOverride?.overrides?.isDisjoint(with: reset) == false }
             || screenMotionClips.contains { $0.lensOverride?.overrides?.isDisjoint(with: reset) == false }
@@ -83,8 +76,6 @@ extension ScreenEffectClip {
 }
 
 extension RecorderProject {
-    /// A programme edit includes occurrences with an independent background
-    /// or frame. Only the changed effect travels, never their motion or crop.
     mutating func applyProgrammeEffects(_ lens: RecordingLens) {
         let old = motion.lens
         let fields = lens.editedComponents(from: old).intersection(.appearance)
@@ -112,8 +103,6 @@ extension RecorderProject {
 }
 
 extension EditorStore {
-    /// Centre a short region on the frame the user is looking at. Selecting
-    /// the scope again reopens that region instead of stacking duplicates.
     @discardableResult
     func selectScreenEffect(at time: Double, duration: Double) throws -> UUID? {
         guard duration > 0, duration.isFinite, time.isFinite else { return nil }
@@ -183,7 +172,6 @@ func editorScreenEffectBinding(store: EditorStore, target: ScreenEffectTarget,
 }
 
 extension ScreenEffectClip {
-    /// Preserve inherited components when the inspector touches a single field.
     func applying(_ value: RecordingLens, over base: RecordingLens) -> RecordingLens {
         let changed = value.editedComponents(from: base).intersection(.appearance)
         guard !changed.isEmpty else { return lens }

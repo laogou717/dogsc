@@ -4,15 +4,10 @@ import ImageIO
 import RecorderCore
 import SwiftUI
 
-/// Grid artwork can be as small as 64 × 40. Shrink the badges, never
-/// their hit targets. Leave enough height for the time in the other corner.
 struct EditorMediaTileMetrics {
     let width: CGFloat
     static let hitSize: CGFloat = 22
     private var scale: CGFloat { min(1, max(0, (width - 64) / 82)) }
-    // Keep continuous tile sizing, but give both the plate and its glyph
-    // whole-point sides. Otherwise SwiftUI rounds their two edges separately
-    // at each grid origin and identical stars can be a pixel wider or taller.
     var iconPlate: CGFloat { (13 + 8 * scale).rounded(.down) }
     func symbolSize(for symbol: AppLineIcon.Kind) -> CGFloat {
         let star = symbol == .star || symbol == .starFilled
@@ -34,8 +29,6 @@ struct EditorMediaThumbnail<Content: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         let lift = hovered && !reduce && !SpringMotion.reducesMotion
-        // Each artwork clips its own pixels before drawing trim handles.
-        // Clipping this container would cut off both ears.
         shape.fill(EditorTheme.controlWell)
             .aspectRatio(1.6, contentMode: .fit)
             .overlay { content() }
@@ -50,8 +43,6 @@ struct EditorMediaThumbnail<Content: View>: View {
     }
 }
 
-/// The same skim path for a recording and an imported movie. The guide
-/// tracks the pointer immediately while decoding is quantized and cancellable.
 struct EditorMediaSkim: ViewModifier {
     let source: EditorMediaExcerpt?
     let hovered: Bool
@@ -110,8 +101,6 @@ struct EditorMediaSkim: ViewModifier {
             .padding(.horizontal, bleed)
             .contentShape(Rectangle())
             .onContinuousHover { phase in
-                // Keep the skim frame when moving onto the star or the plus.
-                // Only leaving the whole card should bring the poster back.
                 guard source != nil, editorIsActive, case let .active(point) = phase else {
                     overEdge = false
                     return
@@ -134,8 +123,6 @@ struct EditorMediaSkim: ViewModifier {
             }
             .overlay(alignment: width < 104 ? .topLeading : .bottomTrailing) {
                 if showsDuration, let source, source.duration > 0 {
-                    // Small cards keep the star and timestamp on one line.
-                    // During a trim the edge time replaces the duration.
                     let inset = EditorMediaTileMetrics(width: width).timeInset
                     let available = width - (width < 104 ? EditorMediaTileMetrics.hitSize + 2 : 0)
                     let selectedTime = trim?.time ?? source.range.map { $0.upperBound - $0.lowerBound }
@@ -148,7 +135,6 @@ struct EditorMediaSkim: ViewModifier {
                 }
             }
             .task(id: source?.path) {
-                // A recording supplies the screen track's duration itself.
                 guard loadsFileDuration, let source else { return }
                 let seconds = await MediaThumbnailCache.shared.duration(for: source.path)
                 if !Task.isCancelled { source.loadDuration(seconds) }
@@ -188,8 +174,6 @@ struct EditorMediaTimeBadge: View {
     }
 }
 
-/// One hover/press treatment for the name-row plus and the actions over
-/// artwork. Only the visible plate responds, its hit rectangle stays fixed.
 private struct MediaActionStyle: ButtonStyle {
     let corner: CGFloat
     let accent: Bool
@@ -263,7 +247,6 @@ struct EditorMediaCardActions: View {
     }
 
     let items: [Item]
-    /// A list row has no tile-width constraint.
     var tileWidth: CGFloat?
 
     var body: some View {
@@ -288,18 +271,12 @@ struct EditorMediaCardActions: View {
     }
 }
 
-/// What the monitor shows instead of the programme. Clicking an item in the
-/// bin previews that one file; the programme comes back from the notice's own
-/// way out, from the next click on the timeline, or when the bin selection
-/// goes. State only: the monitor renders it through
-/// `EditorAssetMonitorOverlay`, which the editor stage puts over the canvas.
 @MainActor
 final class EditorAssetMonitor: ObservableObject {
     static let shared = EditorAssetMonitor()
 
     struct Previewing: Equatable {
         let asset: MediaAsset
-        /// Absolute, so a library file and a project asset preview alike.
         let path: String
         var audioOrigin: EditorMediaDrag.AudioOrigin = .project
         var recording: RecordingSource? = nil
@@ -308,8 +285,6 @@ final class EditorAssetMonitor: ObservableObject {
     }
 
     @Published private(set) var previewing: Previewing?
-    /// The transport behind the preview. A separate object so a time tick
-    /// redraws the transport row and not the picture.
     let playback = EditorAssetPreviewPlayback()
     var isPreviewing: Bool { previewing != nil }
 
@@ -332,8 +307,6 @@ final class EditorAssetMonitor: ObservableObject {
         playback.loadRecording(source, audio: audio, camera: camera, video: video)
     }
 
-    /// Back to the edit. Safe to call from anywhere, including on every click
-    /// on the timeline, and cheap when nothing is being previewed.
     func returnToProgramme() {
         guard previewing != nil else { return }
         MediaAudition.shared.stop()
@@ -341,21 +314,12 @@ final class EditorAssetMonitor: ObservableObject {
         previewing = nil
     }
 
-    /// The span of `path` the bin should add, or nil for the whole file. The
-    /// marks describe the preview session, so they only answer for the file
-    /// that is in the monitor right now.
     func sourceRange(forPath path: String) -> ClosedRange<TimeInterval>? {
         guard previewing?.path == path else { return nil }
         return playback.markedRange
     }
 }
 
-/// Playback for the one file in the monitor. A preview opens parked on its
-/// first frame: the bin is a browser, and picking a two-hour recording out of
-/// it must not start a loop the viewer then has to chase. Video and audio run
-/// on an AVPlayer, an HTML motion on a frame clock, and both answer the same
-/// transport. The in/out marks live here too — they describe this preview
-/// session and never the project, so nothing about them is saved or undoable.
 @MainActor
 final class EditorAssetPreviewPlayback: ObservableObject {
     private let audioSeek = EditorAudioSeek()
@@ -370,9 +334,7 @@ final class EditorAssetPreviewPlayback: ObservableObject {
     }
     @Published private(set) var markIn: TimeInterval?
     @Published private(set) var markOut: TimeInterval?
-    /// Off by default: one pass, then the file stays where it stopped.
     @Published var loops = false
-    /// The rendered frame of an HTML motion; nil for every other kind.
     @Published private(set) var motionFrame: NSImage?
 
     private(set) var player: AVPlayer?
@@ -392,7 +354,6 @@ final class EditorAssetPreviewPlayback: ObservableObject {
     private var loader: Task<Void, Never>?
     private var readinessObservers: [NSKeyValueObservation] = []
 
-    /// A still has no length, so it gets no transport.
     var hasTransport: Bool { kind != nil && kind != .image }
 
     func loadRecording(_ source: RecordingSource, audio: AudioStyle, camera: CameraStyle, video: EditorMediaExcerpt? = nil) {
@@ -441,16 +402,12 @@ final class EditorAssetPreviewPlayback: ObservableObject {
 
     private static func makePlayer(_ item: AVPlayerItem, muted: Bool = false) -> AVPlayer {
         let player = AVPlayer(playerItem: item)
-        // Host-clock synchronized starts reject AVPlayer's automatic waiting
-        // mode. The programme transport uses the same configuration.
         player.automaticallyWaitsToMinimizeStalling = false
         player.isMuted = muted
         player.actionAtItemEnd = .pause
         return player
     }
 
-    /// The marked span, or nil when nothing usable is marked. One mark is
-    /// enough: an in point runs to the end, an out point from the start.
     var markedRange: ClosedRange<TimeInterval>? {
         guard duration > 0, markIn != nil || markOut != nil else { return nil }
         let start = min(max(markIn ?? 0, 0), duration)
@@ -463,8 +420,6 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         unload()
         self.kind = kind
         self.path = path
-        // One sound at a time: the bin's audition and the monitor would
-        // otherwise play over each other.
         MediaAudition.shared.stop()
         switch kind {
         case .video, .audio:
@@ -477,8 +432,6 @@ final class EditorAssetPreviewPlayback: ObservableObject {
                 duration = mediaSource.duration
                 syncMediaRange()
             }
-            // The real length of the file, so a long recording shows how long
-            // it is and the bar can be dragged across all of it.
             loader = Task { [weak self] in
                 let seconds = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
                 guard !Task.isCancelled, let self, self.path == path else { return }
@@ -541,8 +494,6 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         return markedRange
     }
 
-    /// Shelf clicks and the large waveform use the same player while
-    /// monitoring this file, including the first click while loading.
     func audition(from point: Double?) {
         guard let audioSource, loadError == nil else { return }
         if point == nil && isPlaying { pause(); return }
@@ -563,8 +514,6 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         MediaAudition.shared.stop()
         let start = playRange?.lowerBound ?? 0
         let end = playRange?.upperBound ?? duration
-        // Playing from the end, or from outside the marked span, starts again
-        // at the top of what is going to be added.
         if let audioSource {
             isPlaying = true
             seek(to: audioSource.start(at: nil))
@@ -575,9 +524,6 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         if player != nil { startWhenReady() } else { startClock() }
     }
 
-    /// Prepare both tracks before starting either. The .initial callbacks run
-    /// through the main actor, closing the race with observer registration.
-    /// A pause, switch of source, or dismissal cancels the pending start.
     private func startWhenReady() {
         guard isPlaying, let player else { return }
         let players = [player, cameraPlayer].compactMap { $0 }
@@ -645,9 +591,6 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         }
     }
 
-    /// Marks are set at the playhead, as an editor expects. An out point at
-    /// or before the in point drops the in point rather than leaving a span
-    /// that cannot be added.
     func markInHere() {
         markIn = time
         if let out = markOut, out <= time { markOut = nil }
@@ -680,7 +623,6 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         }
     }
 
-    /// The bin handles and the monitor's I/O shortcuts edit the same span.
     func syncMediaRange() {
         guard let mediaSource, duration > 0 else { return }
         markIn = mediaSource.range?.lowerBound
@@ -702,8 +644,6 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         reachedEnd()
     }
 
-    /// The end of the file, or of the marked span: one pass and stop, unless
-    /// the viewer asked for a loop.
     private func reachedEnd() {
         if audioSource != nil && (!isPlaying || audioSeek.pending) { return }
         guard loops else {
@@ -719,8 +659,6 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         play()
     }
 
-    /// An HTML motion has no player: a 30 fps clock carries the time and the
-    /// renderer draws whatever frame that time lands on.
     private func startClock() {
         clock?.cancel()
         clock = Task { @MainActor [weak self] in
@@ -746,8 +684,6 @@ final class EditorAssetPreviewPlayback: ObservableObject {
         }
     }
 
-    /// Keep a single in-flight snapshot. Cancelling at every tick can starve
-    /// the preview entirely when WebKit needs more than one frame interval.
     private func renderMotion() {
         guard var scene = motionScene, motionRender == nil else { return }
         let requested = time
@@ -761,19 +697,12 @@ final class EditorAssetPreviewPlayback: ObservableObject {
             }.value
             guard !Task.isCancelled, let self else { return }
             motionRender = nil
-            // Paused scrubbing should never flash an obsolete position.
             if let rendered, isPlaying || requested == time { motionFrame = rendered }
             if requested != time { renderMotion() }
         }
     }
 }
 
-/// The bin's preview, filling the monitor: the file plays as itself and
-/// nothing is drawn over it. The monitor's own bar underneath says what is
-/// being previewed and carries the transport and the way back, so auditioning
-/// a file never raises a second window of controls over the picture. Nothing
-/// of the edit is rendered here, so a preview can never be mistaken for the
-/// programme.
 struct EditorAssetMonitorOverlay: View {
     @ObservedObject private var monitor = EditorAssetMonitor.shared
 
@@ -790,8 +719,6 @@ struct EditorAssetMonitorOverlay: View {
     }
 }
 
-/// Both the capture review and the asset monitor render the full source
-/// clocks with the same camera framing, mirroring and content crop.
 struct RecordingSourcePicture: View {
     let playback: EditorAssetPreviewPlayback
     let style: CameraStyle
@@ -857,8 +784,6 @@ struct EditorAssetMonitorContent: View {
             case .image:
                 if let image { picture(image) } else { missing }
             case .animation:
-                // The first frame arrives from the renderer a moment later;
-                // the black stage is the right thing to show until it does.
                 if let frame = playback.motionFrame { picture(frame) } else { Color.clear }
             case .audio:
                 if let error = playback.loadError {
@@ -904,7 +829,6 @@ struct EditorAssetMonitorContent: View {
     }
 }
 
-/// Give long files the full monitor width for the same range handles.
 private struct EditorMonitoredAudio: View {
     let previewing: EditorAssetMonitor.Previewing
     let source: EditorMediaExcerpt
@@ -932,7 +856,6 @@ private struct EditorMonitoredAudio: View {
     }
 }
 
-/// Standalone exported audio has its own transport and no editable excerpt.
 private struct EditorAssetAudioStage: View {
     let samples: [Double]
     @ObservedObject var playback: EditorAssetPreviewPlayback
@@ -959,10 +882,6 @@ private struct EditorAssetAudioStage: View {
     }
 }
 
-/// An AVPlayerLayer in a plain NSView. AVKit's SwiftUI `VideoPlayer` aborts
-/// inside `_swift_initClassMetadataImpl` while its own generic metadata is
-/// built, which killed the app on the first preview, and the preview needs
-/// none of its chrome: the transport underneath is the editor's own.
 struct EditorAssetPlayerLayer: NSViewRepresentable {
     let player: AVPlayer?
     var overThumbnail = false
@@ -987,8 +906,6 @@ final class EditorAssetPlayerNSView: NSView {
     private let playerLayer = AVPlayerLayer()
     private var readiness: NSKeyValueObservation?
 
-    // A playable item may still be waiting for its first decoded frame.
-    // Keep the poster underneath visible until the layer can present it.
     func revealOnFirstFrame() {
         playerLayer.opacity = 0
         playerLayer.backgroundColor = NSColor.black.cgColor
@@ -1032,9 +949,6 @@ final class EditorAssetPlayerNSView: NSView {
     }
 }
 
-/// The transport bar's quiet text button, drawn exactly as the monitor bar
-/// draws its own. A preview borrows that bar rather than bringing its own, so
-/// its buttons must be the same object.
 struct EditorAssetPreviewBarButton: View {
     let title: String
     let help: String
@@ -1060,8 +974,6 @@ struct EditorAssetPreviewBarButton: View {
     }
 }
 
-/// What is in the monitor, named in the bar's left group — the one place a
-/// preview says it is a preview, where the canvas controls would otherwise be.
 private struct EditorAssetPreviewBarLeading: View {
     let previewing: EditorAssetMonitor.Previewing
 
@@ -1081,9 +993,6 @@ private struct EditorAssetPreviewBarLeading: View {
     }
 }
 
-/// The preview's transport, in the bar's centre group: the same play disc as
-/// the programme, with the in and out marks standing where the frame steps do
-/// — the picture is a file being auditioned, not a cut being trimmed.
 private struct EditorAssetPreviewBarCenter: View {
     @ObservedObject var playback: EditorAssetPreviewPlayback
     let playKey: String
@@ -1106,8 +1015,6 @@ private struct EditorAssetPreviewBarCenter: View {
     }
 }
 
-/// A preview borrows the same clock, playback and tool positions as the edit.
-/// Keep the file name flexible and the sole Escape target visible at all sizes.
 struct EditorAssetPreviewControls: View {
     let previewing: EditorAssetMonitor.Previewing
     @ObservedObject var playback: EditorAssetPreviewPlayback
@@ -1200,10 +1107,6 @@ struct EditorAssetPreviewControls: View {
     }
 }
 
-/// The preview's progress line, in the monitor's own progress row: the same
-/// 3 pt as the programme's, with the marked span raised behind it so the part
-/// that will be added is plain to see, and draggable anywhere along its
-/// height. A still has no length, so it gets no line.
 struct EditorAssetPreviewProgress: View {
     @ObservedObject var playback: EditorAssetPreviewPlayback
 

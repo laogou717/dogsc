@@ -183,8 +183,6 @@ final class IOSDeviceCaptureSelector {
     }
 }
 
-/// iOS uses a list, so the native panel occupies only the space of the list.
-/// Other apps and the recorder remain reachable while a cable is connected.
 private final class IOSDeviceSelectionPanel: NSPanel {
     var onSelect: ((String) -> Void)?
     var onStart: (() -> Void)?

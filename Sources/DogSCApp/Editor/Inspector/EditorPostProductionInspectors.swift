@@ -8,7 +8,6 @@ import RecorderCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// One undoable edit of the timeline from an inspector control.
 @MainActor
 func commitTimelineEdit(_ store: EditorStore, action: String, scope: EditorInteractionCommandScope = .selection,
                         _ body: @escaping (inout ProjectTimeline) -> Void) {
@@ -103,7 +102,6 @@ struct EditorAudioClipInspector: View {
 }
 
 extension EditorStore {
-    /// A new subtitle at the playhead (two seconds, never overlapping).
     func addSubtitleAtPlayhead() {
         let duration = outputDuration()
         var start = min(max(playheadTime(), 0), max(duration - 0.3, 0))
@@ -323,8 +321,6 @@ struct EditorSubtitleStyleControls: View {
     }
 }
 
-/// Right inspector for a selected subtitle: its words (and second
-/// language), its time, and its individual appearance.
 struct EditorSubtitleInspector: View {
     let editorStore: EditorStore
     let selectedID: UUID?
@@ -377,9 +373,6 @@ struct EditorSubtitleInspector: View {
     }
 }
 
-/// Enumerate fonts away from the menu's first render. Core Text is safe to
-/// query on a background task; NSFontManager's initial catalog lookup was
-/// blocking the main thread before the popover could appear.
 @MainActor
 final class EditorFontFamilyCatalog: ObservableObject {
     static let shared = EditorFontFamilyCatalog()
@@ -399,7 +392,6 @@ final class EditorFontFamilyCatalog: ObservableObject {
     }
 }
 
-/// Every installed font family, searchable, each shown in its own face.
 struct FontFamilyPicker: View {
     let selected: String?
     var mixedValues = false
@@ -453,8 +445,6 @@ struct FontFamilyPicker: View {
     }
 }
 
-/// Left 字幕 page: add subtitles, bring them in or out, ask the AI, proofread
-/// every line in one list, and set the look all subtitles share.
 struct EditorTextLibrary: View {
     let editorStore: EditorStore
     @ObservedObject private var timelineChannel: EditorPreviewChannel
@@ -535,11 +525,6 @@ struct EditorTextLibrary: View {
     }
 }
 
-/// One subtitle line. Typing previews live (canvas and inspector follow
-/// each keystroke) and is written to the project once, when focus leaves,
-/// as one undo step. Return with the caret inside the text splits the line
-/// there into two, timed from the speech; clicking a line moves the
-/// playhead to it.
 private struct EditorSubtitleLine: View, @MainActor Equatable {
     let editorStore: EditorStore
     let cue: SubtitleCue
@@ -579,9 +564,6 @@ private struct EditorSubtitleLine: View, @MainActor Equatable {
         .onDisappear(perform: commit)
     }
 
-    /// Splits a translation at about `share` of its length, on the closest
-    /// break (space or punctuation) so words stay whole. Either half can be
-    /// nil when the translation is too short to split.
     static func splitSecondary(_ text: String, share: Double) -> (String?, String?) {
         let chars = Array(text)
         guard chars.count > 1 else { return (text.isEmpty ? nil : text, nil) }
@@ -595,7 +577,6 @@ private struct EditorSubtitleLine: View, @MainActor Equatable {
         return (head.isEmpty ? nil : head, tail.isEmpty ? nil : tail)
     }
 
-    /// Selecting a line puts the playhead on it, so the picture shows it.
     private func select() {
         if editorStore.selection != .subtitle(cue.id) { editorStore.selection = .subtitle(cue.id) }
         let t = editorStore.playheadTime()
@@ -604,7 +585,6 @@ private struct EditorSubtitleLine: View, @MainActor Equatable {
         }
     }
 
-    /// The draft shows on the canvas and in the inspector as it is typed.
     private func preview(_ value: String) {
         let id = cue.id
         if editorStore.interaction?.selection != .subtitle(id) {
@@ -628,7 +608,6 @@ private struct EditorSubtitleLine: View, @MainActor Equatable {
         }
     }
 
-    /// Splits at the caret into two lines with matching times.
     private func split(at offset: Int) {
         let text = draft ?? cue.text
         guard offset > 0, offset < text.count else { return }
@@ -645,8 +624,6 @@ private struct EditorSubtitleLine: View, @MainActor Equatable {
         var first = original
         first.text = head
         first.timing = OverlayTiming(startTime: original.timing.startTime, duration: max(at - original.timing.startTime, 0.1))
-        // The second language is split too, at the same share of its text,
-        // nudged to the nearest space or punctuation so no word is cut.
         let secondary = original.secondaryText.map { Self.splitSecondary($0, share: Double(offset) / Double(max(text.count, 1))) }
         first.secondaryText = secondary?.0
         var second = original
@@ -663,8 +640,6 @@ private struct EditorSubtitleLine: View, @MainActor Equatable {
     }
 }
 
-/// An AppKit text field: it knows the caret, so Return can split there, and
-/// keeps its own typing undo while it has focus.
 private struct SubtitleLineField: NSViewRepresentable {
     @Environment(\.libraryPageActive) private var pageActive
     @Binding var text: String
@@ -692,8 +667,6 @@ private struct SubtitleLineField: NSViewRepresentable {
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.parent = self
         if !pageActive, field.currentEditor() != nil {
-            // AppKit field editors outlive a page fade. Finish the edit once,
-            // after this SwiftUI update, without stealing focus from the new page.
             DispatchQueue.main.async { [weak field, coordinator = context.coordinator] in
                 guard let field, !coordinator.parent.pageActive,
                       let editor = field.currentEditor(), field.window?.firstResponder === editor else { return }
@@ -722,9 +695,6 @@ private struct SubtitleLineField: NSViewRepresentable {
             parent.text = field.stringValue
         }
 
-        /// Return splits the line at the caret into two lines (at either end
-        /// it just finishes the edit). ⌥Return or ⇧Return inserts nothing and
-        /// finishes too.
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             guard selector == #selector(NSResponder.insertNewline(_:))
                     || selector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)) else { return false }
@@ -755,8 +725,6 @@ enum SubtitleSRTDisplay {
     }
 }
 
-/// The editor's own bar slider for post-production values: live preview while
-/// dragging, one undo step on release, double-click for precise entry.
 @MainActor
 func timelineSlider(
     _ store: EditorStore,

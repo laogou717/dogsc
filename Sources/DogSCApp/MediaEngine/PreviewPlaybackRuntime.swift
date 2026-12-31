@@ -5,8 +5,6 @@ import os
 import QuartzCore
 import RecorderCore
 
-/// AVFoundation owns this clock. Its rate becomes zero when audio waits;
-/// neither a UI timer nor the renderer may advance it independently.
 struct PreviewPlaybackSource: @unchecked Sendable {
     let clock: CMTimebase
     let cameraPlayer: AVPlayer?
@@ -21,9 +19,6 @@ struct PreviewPlaybackSource: @unchecked Sendable {
     func tick(target: CFTimeInterval) -> EditorPlaybackRenderTick? {
         let rate = CMTimebaseGetEffectiveRate(clock)
         let lead = target - CACurrentMediaTime()
-        // Convert the display's host deadline through the audio timebase's
-        // current anchors, including its latest seek/rate. A video-output
-        // mapping may still describe a retired seek and is not a second clock.
         let displayTime: Double? = lead >= 0 && lead <= 0.1
             ? CMSyncConvertTime(CMTime(seconds: target, preferredTimescale: 1_000_000_000),
                 from: CMClockGetHostTimeClock(), to: clock).seconds : nil
@@ -31,8 +26,6 @@ struct PreviewPlaybackSource: @unchecked Sendable {
             playerTime: CMTimebaseGetTime(clock).seconds, rate: rate,
             displayTime: displayTime, duration: metadata.plan.outputDuration,
             maximumLead: 0.1 * max(rate, 1)) else { return nil }
-        // During audio preroll the timebase may point into the previous
-        // scene. Keep the exact paused image until the requested cut.
         guard time >= startTime else { return nil }
         let frame = metadata.frame(at: time)
         return EditorPlaybackRenderTick(mediaGeneration: generation, discontinuityID: discontinuityID,
@@ -46,8 +39,6 @@ struct PreviewSceneWallpaper: Sendable {
     var videoURL: URL?
 }
 
-/// NSView geometry and immutable media inputs cross this boundary only when
-/// they change. Mutable AppKit objects never participate in the frame loop.
 struct PreviewEngineInput: @unchecked Sendable {
     var layer: CAMetalLayer?
     var bounds: CGRect
@@ -94,8 +85,6 @@ struct PreviewDisplayFrame: @unchecked Sendable {
     }
 }
 
-/// One pending configuration and one pending display request, regardless of
-/// event frequency. No completion needs MainActor to release the next slot.
 final class PreviewEngineMailbox: @unchecked Sendable {
     struct Configuration: Sendable {
         var input: PreviewEngineInput

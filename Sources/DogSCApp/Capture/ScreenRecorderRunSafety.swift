@@ -1,8 +1,5 @@
 import Foundation
 
-/// One resume boundary for every track. Native video segments are concatenated
-/// at their actual file durations; rebuilding a stream must not count its
-/// startup latency as microphone/camera/pointer recording time.
 struct RecordingResumeTiming: Sendable {
     let hostTime: TimeInterval
     let accumulatedPauseDuration: TimeInterval
@@ -59,9 +56,6 @@ enum ScreenRecorderRunBeginResult: Equatable, Sendable {
     case alreadyActive(RecordingRunID)
 }
 
-/// Value-semantic ownership for one ScreenCaptureKit run. Every asynchronous
-/// completion carries both the user-visible run identity and the concrete
-/// stream generation, so a late callback cannot mutate a replacement stream.
 struct ScreenRecorderRunSafetyState: Sendable {
     private struct ActiveRun: Sendable {
         let token: ScreenRecorderRunToken
@@ -103,9 +97,6 @@ struct ScreenRecorderRunSafetyState: Sendable {
         return true
     }
 
-    /// Retire an intentionally stopped primary before awaiting framework
-    /// callbacks. A paused native run remains active, but no old stream may
-    /// terminate its replacement or accept a queued surface update.
     @discardableResult
     mutating func retirePrimaryStream(for token: ScreenRecorderRunToken) -> Bool {
         guard active?.token == token else { return false }
@@ -126,10 +117,6 @@ struct ScreenRecorderRunSafetyState: Sendable {
         return true
     }
 
-    /// A terminal callback may reach the main actor while `start` is suspended
-    /// after the first frame but before ownership becomes capturing. Preserve
-    /// it for the throwing start path without publishing an unexpected-stop
-    /// event that would race preparation cleanup.
     @discardableResult
     mutating func deferTerminalDuringStart(
         _ error: any Error,
@@ -149,9 +136,6 @@ struct ScreenRecorderRunSafetyState: Sendable {
         return active.token
     }
 
-    /// Whether the stream that stopped is the primary screen stream or the
-    /// auxiliary (selected-app audio) stream. The auxiliary stream must never
-    /// terminate the whole recording: its loss only degrades one audio track.
     func role(
         for streamIdentity: ObjectIdentifier,
         in token: ScreenRecorderRunToken
@@ -270,8 +254,6 @@ private extension CaptureOutputTerminalStage {
     }
 }
 
-/// `CaptureOutput` is serialized on its sample queue, but keeping the one-shot
-/// claim as a value policy makes the terminal-event contract directly testable.
 struct CaptureOutputTerminalState: Equatable, Sendable {
     private(set) var stage: CaptureOutputTerminalStage?
 

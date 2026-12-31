@@ -2,7 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// Only this view and the small time label read the playback clock.
 struct EditorAudioWaveform: View {
     let source: EditorMediaExcerpt
     let title: String
@@ -69,8 +68,6 @@ struct EditorAudioWaveform: View {
         }
     }
 
-    /// The moving boundary is the colour of the actual peaks. There is no
-    /// second progress strip or playhead line obscuring the waveform.
     private func bars(scale: MediaExcerptScale, start: CGFloat, end: CGFloat, marked: Bool) -> some View {
         let origin = scale.x(source.listeningBounds.lowerBound)
         let played = trim == nil ? max(0, scale.x(source.position) - origin) : 0

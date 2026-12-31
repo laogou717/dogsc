@@ -2,9 +2,6 @@ import AVFoundation
 import CoreImage
 import Foundation
 
-/// EDT-054: frames of overlay videos for preview and export. One reader per
-/// clip reads forward sequentially (cheap during playback and export) and is
-/// recreated at the requested time after a backwards or long jump.
 actor VideoOverlayDecoder {
 
     private final class Reader {
@@ -34,8 +31,6 @@ actor VideoOverlayDecoder {
         }
     }
 
-    // A scope is issued on the surface's serial render queue. Delivery to
-    // this actor can be reordered, including across asynchronous track loads.
     struct Scope: Sendable {
         private(set) var revision: UInt64 = 0
         private(set) var ids = Set<UUID>()
@@ -71,9 +66,6 @@ actor VideoOverlayDecoder {
         if let reader = readers[id], reader.path == path, time >= reader.trackRange.duration.seconds { return nil }
         if let reader = readers[id], reader.path == path, let current = reader.current,
            time >= current.time - 0.0005 {
-            // Decoded VFR samples often have no duration. The next timestamp
-            // bounds the current frame, even across a multi-second still.
-            // Only fetch a lookahead here if we'd otherwise reopen the file.
             if reader.next == nil, time - current.time >= 0.5, reader.reader.status == .reading {
                 reader.next = reader.output.copyNextSampleBuffer()
             }
@@ -98,8 +90,6 @@ actor VideoOverlayDecoder {
         return advance(reader, to: time)
     }
 
-    /// Only the preview can skip a covered background. A BGRA output buffer
-    /// alone says nothing about whether the source had transparency.
     func previewFrame(clip id: UUID, path: String, at time: Double, scope: Scope) async -> (CIImage, Bool)? {
         guard let image = await frame(clip: id, path: path, at: time, scope: scope) else { return nil }
         guard let reader = readers[id], reader.current?.image === image else { return (image, false) }
@@ -159,8 +149,6 @@ actor VideoOverlayDecoder {
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { return nil }
         reader.add(output)
-        // AVAssetReader handles GOP preroll internally. Leave just enough
-        // margin for advance() to resolve timestamps on a sample boundary.
         let start = range.start + CMTime(seconds: max(time - 0.001, 0), preferredTimescale: 60_000)
         reader.timeRange = CMTimeRange(start: start, end: range.end)
         guard !Task.isCancelled, reader.startReading() else { return nil }
@@ -176,10 +164,6 @@ private extension CIImage {
     }
 }
 
-
-/// Keep decode starts bounded across the visible stack. Queued entries hold
-/// IDs only, so a seek always picks up fresh times and never replays a backlog.
-/// Round robin also gives a slow layer a slot during continuous playback.
 struct PreviewVideoSlots {
     static let limit = 3
     private var waiting: [UUID] = []

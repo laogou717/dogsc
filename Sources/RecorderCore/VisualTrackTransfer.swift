@@ -1,6 +1,5 @@
 import Foundation
 
-/// Presentation saved while an authored visual changes track roles.
 public struct MainTrackVisualStyle: Codable, Equatable, Sendable {
     public var usesFrameStyle: Bool
     public var screenAppearance: ScreenCardAppearance?
@@ -52,9 +51,6 @@ public enum VisualTrackTransferError: Error {
 }
 
 public enum VisualTrackTransfer {
-    /// Source metadata supplied by the app when lifting a recording segment
-    /// (primary or imported `RecordingSource`) from the main track up to an
-    /// overlay video layer.
     public struct RecordingOverlayInfo: Equatable, Sendable {
         public let sourceID: UUID
         public let sourcePath: String
@@ -77,8 +73,6 @@ public enum VisualTrackTransfer {
         }
     }
 
-    /// A cross-track move ripples the other tracks. Keep the video's detached
-    /// sounds out of that edit so their source ranges and reattachment IDs survive.
     private struct DetachedAudio {
         let group: UUID
         let clips: [AudioClip]
@@ -92,11 +86,8 @@ public enum VisualTrackTransfer {
             timeline.audioClips.removeAll { $0.videoOrigin?.group == group }
         }
 
-        /// Call before attaching the moved video at its destination. A group
-        /// shared with other split occurrences keeps its own timeline placement.
         func place(in timeline: inout ProjectTimeline, movingBy delta: TimeInterval, outputDuration: TimeInterval) {
             var shift = timeline.hasDetachedVideo(group: group) ? 0 : delta
-            // Slide the sounds together at a programme edge when they fit as a group.
             if let first = clips.map(\.timing.startTime).min(), let last = clips.map(\.timing.endTime).max(),
                last - first <= outputDuration {
                 shift = min(max(shift, -first), outputDuration - last)
@@ -109,8 +100,6 @@ public enum VisualTrackTransfer {
         }
     }
 
-    /// Source is removed before the insertion ripples the remaining tracks.
-    /// Media preparation (stand-in/image video) is owned by the app, not this edit.
     public static func moveToMain(_ id: UUID, media prepared: InsertedMedia, at time: TimeInterval,
                                   in original: ProjectTimeline, sourceDurations: [UUID: TimeInterval]) throws -> ProjectTimeline {
         guard let clip = TransferableVisualClip.find(id, in: original) else { throw VisualTrackTransferError.unsupportedClip }
@@ -199,8 +188,6 @@ public enum VisualTrackTransfer {
                                     videoSourceEnd: videoSourceEnd, recording: recording, copying: false)
     }
 
-    /// A copy stays at the same output time and never ripples the programme.
-    /// It starts muted to avoid doubling the same recording at playback.
     public static func copyToOverlay(_ id: UUID, copyID: UUID, in original: ProjectTimeline,
                                      sourceDurations: [UUID: TimeInterval],
                                      newVideoCameraMode: VideoCameraMode = .pictureInPicture,
@@ -215,7 +202,6 @@ public enum VisualTrackTransfer {
         }
         let timing = OverlayTiming(startTime: segment.outputStart, duration: segment.outputDuration)
         var overrides = original.primarySegmentAudioOverrides[id]
-        // Reattachment ownership stays with the video whose sound was detached.
         if overrides?.videoAudio?.detachedGroup != nil { overrides?.videoAudio = nil }
         return try placingOnOverlay(id: copyID, segment: segment, timing: timing, layer: nil, in: original,
                                     overrides: overrides, sourceDurations: sourceDurations, newVideoCameraMode: newVideoCameraMode,

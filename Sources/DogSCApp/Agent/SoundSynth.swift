@@ -1,18 +1,12 @@
 import AVFoundation
 import Foundation
 
-/// EDT-068: sound effects DogSC makes itself, so the AI can score a motion
-/// (whoosh in, hit on the title, shimmer, click) without fetching anything.
-/// A sound is a list of short layered events; each event is a few
-/// oscillators or filtered noise with an envelope and a pitch glide.
 enum SoundSynth {
     struct Event: Decodable {
-        /// whoosh, riser, hit, boom, click, pop, ding, chime, shimmer, swoosh_down, tick, glitch, tone
         var type: String
         var at: Double = 0
         var duration: Double?
         var volume: Double = 0.8
-        /// Overrides the preset's pitch (Hz) where it has one.
         var pitch: Double?
         var pan: Double = 0
         var rate: Double?
@@ -51,7 +45,6 @@ enum SoundSynth {
         }
     }
 
-    /// Renders events into a stereo 48 kHz M4A at `url`. Returns its length.
     @discardableResult
     static func render(_ events: [Event], length: Double? = nil, to url: URL) throws -> Double {
         guard !events.isEmpty else { throw SpecError(message: "sound needs at least one event") }
@@ -115,7 +108,6 @@ enum SoundSynth {
             let gain = Float(min(max(event.volume, 0), 1.5))
             if let pcm = samples[index] {
                 let step = Double(MotionSoundScore.rate) * (event.rate ?? 1) / sampleRate
-                // Match the 65% HTML placement gain after centre pan and limiting.
                 let scale = gain * Float(MotionSoundScore.defaultVolume * sqrt(2.0) / 0.9 / 32768)
                 for i in 0..<count {
                     let (l, r) = MotionSoundScore.frame(in: pcm, at: Double(i) * step, channels: 2)
@@ -132,7 +124,6 @@ enum SoundSynth {
                 right[start + i] += mono[i] * gain * gr
             }
         }
-        // Soft limiter so layered events never clip.
         for i in 0..<frames {
             left[i] = tanhf(left[i] * 0.9)
             right[i] = tanhf(right[i] * 0.9)
@@ -157,8 +148,6 @@ enum SoundSynth {
         }
     }
 
-    // MARK: Voices
-
     private static func voice(_ e: Event, duration: Double, count: Int, seed: UInt64) -> [Float] {
         var out = [Float](repeating: 0, count: count)
         var rng = DeterministicRNG(state: seed)
@@ -167,7 +156,6 @@ enum SoundSynth {
         func p(_ i: Int) -> Double { Double(i) / Double(max(count - 1, 1)) }
         switch e.type {
         case "whoosh", "swoosh_down":
-            // Band-passed noise whose centre sweeps up (or down), bell-shaped.
             var low: Float = 0, band: Float = 0
             let up = e.type == "whoosh"
             for i in 0..<count {
@@ -191,7 +179,6 @@ enum SoundSynth {
                 out[i] = Float(tone) * Float(pow(x, 2)) * 0.6 + noise() * Float(pow(x, 3)) * 0.25
             }
         case "hit", "boom":
-            // Pitch-dropping sine thump plus a noise transient.
             let base = e.pitch ?? (e.type == "boom" ? 55 : 90)
             var phase = 0.0
             for i in 0..<count {
@@ -218,7 +205,6 @@ enum SoundSynth {
                 out[i] = Float(sin(phase) * exp(-time * 35))
             }
         case "ding", "chime", "shimmer", "tone":
-            // Bell partials (or a plain tone) with a soft attack.
             let base = e.pitch ?? (e.type == "shimmer" ? 1320 : e.type == "chime" ? 660 : 880)
             let partials: [(Double, Double, Double)] = e.type == "tone"
                 ? [(1, 1, 3)]
@@ -248,7 +234,6 @@ enum SoundSynth {
         default:
             break
         }
-        // 3 ms fades at both ends to avoid clicks.
         let fade = min(Int(0.003 * sampleRate), count / 2)
         for i in 0..<fade {
             let g = Float(i) / Float(max(fade, 1))
@@ -257,8 +242,6 @@ enum SoundSynth {
         }
         return out
     }
-
-    // MARK: File
 
     private static func write(left: [Float], right: [Float], to url: URL) throws {
         try? FileManager.default.removeItem(at: url)

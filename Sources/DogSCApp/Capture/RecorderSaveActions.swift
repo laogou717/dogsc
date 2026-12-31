@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// The same full-width native first-click target as the recorder toolbar.
-/// Labels and glyphs are visual only; one target owns the entire row.
 struct RecorderSaveActionRow: View {
     let title: String
     let symbol: String
@@ -38,8 +36,6 @@ struct RecorderSaveActionRow: View {
     }
 }
 
-/// Fixed leading labels and a shared trailing switch edge; native Toggle keeps
-/// keyboard/accessibility semantics and makes the whole row clickable.
 struct RecorderSaveToggleRow: View {
     let title: String
     var symbol: String? = nil
@@ -62,8 +58,6 @@ struct RecorderSaveToggleRow: View {
     }
 }
 
-/// An untouched switch follows the default scene, including custom
-/// cursor packs. Changing back to the inherited setting clears the override.
 struct RecordingPointerChoice: View {
     var inRecorder = false
     @AppStorage(AppPreferences.recordingShowsPointerKey) private var override: Bool?

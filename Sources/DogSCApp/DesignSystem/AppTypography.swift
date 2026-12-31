@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Keep native measurement and SwiftUI labels in the same font. Movie text
-/// is resolved independently by the project and its renderer.
 enum AppTypography {
     static func font(size: CGFloat, weight: Font.Weight, design: Font.Design) -> Font {
         .system(size: size, weight: weight, design: design)

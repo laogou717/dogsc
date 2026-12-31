@@ -4,9 +4,6 @@ import RecorderCore
 import SwiftUI
 
 extension CATextLayer {
-    /// The backing image can update after the transaction that set the
-    /// string. A default contents fade superimposes successive timecodes.
-    /// Keep the glyphs current even when their container is in motion.
     static func timelineReadout() -> CATextLayer {
         let layer = CATextLayer()
         layer.actions = ["contents": NSNull()]
@@ -14,9 +11,6 @@ extension CATextLayer {
     }
 }
 
-/// Pointer coordinates and draft values belong to a single press. Publishing
-/// these at mouse frequency would invalidate the document, filmstrip and audio
-/// cache even when only the trim handle moved by a pixel.
 @MainActor
 final class TimelineInteractionMotion {
     var primaryPointerSession: PrimarySegmentPointerSession?
@@ -53,8 +47,6 @@ final class TimelineInteractionMotion {
         }
     }
 
-    // Reuse a completed draft only for the exact edit just shown. A fast
-    // release may reach a new slot before the worker has even started.
     func resolveReorder(_ draft: PrimarySegmentReorderDraft, timeline: ProjectTimeline,
                         durations: [UUID: TimeInterval]) throws -> ProjectTimeline {
         if let projection, projection.slot == draft.destination, projection.ids == draft.segmentIDs,
@@ -110,8 +102,6 @@ struct TimelineInteractionSurface: NSViewRepresentable {
     }
 }
 
-/// A viewport-sized, non-interactive surface in the same coordinate system
-/// as the playhead. It never owns the edit or intercepts a mouse-up.
 @MainActor
 final class TimelineInteractionView: NSView {
     weak var scroll: NSScrollView?
@@ -211,8 +201,6 @@ final class TimelineInteractionView: NSView {
         chip.position = CGPoint(x: min(max(half + 4, x), bounds.width - half - 4), y: max(14, top - 18))
     }
 
-    // Only capture the visible part of the picked-up clip, once. In particular
-    // a 4096× timeline must never allocate a document-sized backing store.
     private func snapshot(_ rect: CGRect) -> (CGImage, CGRect)? {
         guard let scroll, let document = scroll.documentView as? NativeTimelineDocument else { return nil }
         let area = rect.offsetBy(dx: document.mediaInset, dy: 0).intersection(scroll.documentVisibleRect)
@@ -226,8 +214,6 @@ final class TimelineInteractionView: NSView {
             bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
-        // Use the last drawn layers. Asking the hosting view to cacheDisplay
-        // here would synchronously lay out the entire document a second time.
         context.translateBy(x: 0, y: CGFloat(context.height))
         context.scaleBy(x: scale, y: -scale)
         context.translateBy(x: -areaInHost.minX, y: -areaInHost.minY)
@@ -236,9 +222,6 @@ final class TimelineInteractionView: NSView {
         return (image, area.offsetBy(dx: -document.mediaInset, dy: 0))
     }
 
-    // A small output bitmap alone doesn't prevent CALayer from drawing
-    // unrelated tracks. Cull off-clip siblings on a flat hosting layer.
-    // Keep the normal compositor for transformed or grouped content.
     private func renderVisibleLayers(of host: CALayer, in area: CGRect, context: CGContext) {
         guard host.contents == nil, host.backgroundColor == nil, host.mask == nil,
               !host.isGeometryFlipped, CATransform3DIsIdentity(host.sublayerTransform),
@@ -260,8 +243,6 @@ final class TimelineInteractionView: NSView {
         }
     }
 
-    /// The pickup bitmap follows the hand directly. The real row is free
-    /// to rearrange into the eventual order independently, at slot crossings.
     @discardableResult
     func move(id: UUID, frame: CGRect, hue: EditorTimelineHue, offset: CGSize, target: CGPoint,
               caption: String, cursor: CGFloat, shadeOrigin: Bool = false, transferring: Bool = false) -> Bool {
@@ -312,8 +293,6 @@ final class TimelineInteractionView: NSView {
         return true
     }
 
-    /// Both grips and the entire filmstrip move together in the lane.
-    /// Keep only the ruler span and the duration readout on this surface.
     func primaryEdge(id: UUID, frame: CGRect, leading: Bool, edge: CGFloat,
                      length: TimeInterval, delta: TimeInterval) {
         immediate {
@@ -328,9 +307,6 @@ final class TimelineInteractionView: NSView {
         label(item, text: String(format: "%.2f s", length) + change, x: x, above: top)
     }
 
-    /// Only a lifted clip replaces the lane's own drawing. On an edge drag
-    /// the lane redraws its draft (shape, handles, curve and label) as one
-    /// unit. The pointer surface owns only the time readout in that case.
     func present(id: UUID, frame: CGRect, hue: EditorTimelineHue, mode: EditorMotionTimelineEditMode,
                  start: CGFloat, end: CGFloat, scale: CGFloat, yOffset: CGFloat,
                  cursor: CGFloat, caption: String) -> Bool {
@@ -361,9 +337,6 @@ final class TimelineInteractionView: NSView {
         immediate { active?.dim.isHidden = true }
     }
 
-    /// On a main-track reorder, start settling the lifted pixels before
-    /// the inspector and the new mix are laid out. The next click can
-    /// interrupt the movement immediately.
     func land(beforeReorder: Bool = false) {
         guard let item = active, !reduceMotion, let destination = item.destination else {
             cancel()
@@ -385,13 +358,9 @@ final class TimelineInteractionView: NSView {
             }
             retire(item.root, handoff: beforeReorder)
         }
-        // Otherwise the first frame of the drop waits for the entire new
-        // workspace to commit. Only flush this one noninteractive layer move.
         if beforeReorder { CATransaction.flush() }
     }
 
-    /// During leading trims the entire pre-cut side travelled with the
-    /// pointer. Restore the origin as a single row, without a second ripple.
     func recenterPrimary(by delta: CGFloat, frame: CGRect) {
         cancel()
         guard !reduceMotion, abs(delta) >= 1, abs(delta) < bounds.width else { return }
@@ -448,8 +417,6 @@ final class TimelineInteractionView: NSView {
     private func retire(_ root: CALayer, exit: Bool = false, handoff: Bool = false) {
         retiring = root
         if handoff {
-            // Keep the lifted card opaque until both the landing and the
-            // replacement row are ready, even on a slow first edit.
             let deadline = ContinuousClock.now + .milliseconds(145)
             removal = Task { [weak self, weak root] in
                 do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
@@ -489,8 +456,6 @@ final class TimelineInteractionView: NSView {
 }
 
 extension EditorTimelineView {
-    /// Zoom, screen motion and camera motion share a gesture model. Use
-    /// the same packed geometry as the AI indicator, once per pickup.
     func presentEffectDrag(_ value: DragGesture.Value, selection: EditorSelection, id: UUID,
                            mode: EditorMotionTimelineEditMode, original: ClosedRange<Double>,
                            result: ClosedRange<Double>, width: CGFloat, duration: TimeInterval,
@@ -502,8 +467,6 @@ extension EditorTimelineView {
             if interactionMotion.effectFrame == nil {
                 let layout = agentTimelineLayout(duration: duration, width: width)
                 if let row = layout.row(selection) {
-                    // Only a pickup needs the full painted width. A grip on
-                    // a tiny clip may sit outside its actual time range.
                     let minimum: CGFloat = mode == .move ? (hue == .zoom ? 14 : 7) : 0
                     interactionMotion.effectFrame = CGRect(x: original.lowerBound * scale, y: row.lowerBound,
                         width: max(minimum, (original.upperBound - original.lowerBound) * scale),

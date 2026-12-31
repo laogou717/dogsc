@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Shared timeline geometry, frame snapping and gesture lifecycle. Keeping
-/// these responsibilities outside the zoom lane prevents zoom editing from
-/// becoming the owner of transport behavior used by every visible track.
 extension EditorTimelineView {
     var timelineCanvasHeight: CGFloat {
         timelineRulerHeight + primaryTimelineHeight
@@ -14,8 +11,6 @@ extension EditorTimelineView {
             + postLanesHeight
     }
 
-    // Keep a readable minimum. Extra tracks scroll vertically rather than
-    // compressing text and trim targets to the height of a hairline.
     var trackScale: CGFloat {
         let natural = naturalTracksHeight
         return Self.resolvedTrackScale(natural: natural, viewport: timelineViewportHeight, ruler: timelineRulerHeight)
@@ -24,18 +19,11 @@ extension EditorTimelineView {
     static func resolvedTrackScale(natural: CGFloat, viewport: CGFloat, ruler: CGFloat) -> CGFloat {
         let available = viewport - ruler
         guard natural > 0, available > 0 else { return 1 }
-        // Extra panel space belongs below the last row. A change of
-        // visible lanes must not enlarge the picture or its waveform.
         let padding = 2 * EditorTimelineClipGeometry.pictureInset
         return min(max((available - padding) / max(1, natural - padding), 0.86), 1)
     }
 
-    /// The monitor and ruler follow explicit track visibility, not the number
-    /// of clips that happen to overlap at a given edit. Packed rows still
-    /// contribute to timelineCanvasHeight and remain vertically scrollable.
     var naturalTracksHeight: CGFloat {
-        // Lane rows only change when the overlay clips do (cached), so the
-        // cheap identity of the clip cache plus visibility is a sound key.
         _ = overlayTimelineClips
         let key = EditorTimelineDerivedPresentationCache.NaturalHeightKey(
             recordingLane: playbackController.voiceover.recordingLane,
@@ -60,11 +48,8 @@ extension EditorTimelineView {
     var motionTimelineHeight: CGFloat { baseMotionHeight * trackScale }
     var zoomTimelineHeight: CGFloat { baseMotionHeight * trackScale }
     var zoomBarHeight: CGFloat { zoomTimelineHeight - 2 * TimelineRowMetrics.inset(for: zoomTimelineHeight) }
-    // Keep the scrub ruler in place when the first or last bookmark changes.
     var timelineMarkerHeight: CGFloat { TimelineMarkerStrip.height }
     var timelineScaleHeight: CGFloat { timelineMarkerHeight + layout.value(regular: 32, compact: 28) }
-    // The temporary row shares the ruler's fixed-height region. Everything
-    // below (including native hit testing and drag previews) uses this origin.
     var keyboardRowHeight: CGFloat { showsKeyboardRow ? layout.value(regular: 34, compact: 30) : 0 }
     var timelineRulerHeight: CGFloat { timelineScaleHeight + keyboardRowHeight }
     var timelineControlsHeight: CGFloat { layout.value(regular: 48, compact: 42) }
@@ -75,17 +60,13 @@ extension EditorTimelineView {
         if AppLocalization.shared.locale.language.languageCode?.identifier == "en" { return 146 }
         return (hasEffectsLane || showsCameraSyncTimeline) ? 128 : 106
     }
-    /// What the tracks need at their natural size (never the scaled size,
-    /// which depends on the panel and would feed back into it).
     var preferredPanelHeight: CGFloat {
         timelineRulerHeight + naturalTracksHeight
             + timelineControlsHeight + timelineOverviewHeight + timelineDividerHeight
             + layout.value(regular: 16, compact: 0)
     }
-    // Compact windows use one row geometry for drawing, labels and hit testing.
     var primaryTimelineHeight: CGFloat { primaryVideoHeight + 2 * EditorTimelineClipGeometry.pictureInset }
     var waveformContentHeight: CGFloat { primaryVideoHeight }
-    // Display mode changes the contents, never the workspace geometry.
     var primaryVideoHeight: CGFloat { basePrimaryVideoHeight * trackScale }
     var timelineViewportHeight: CGFloat {
         max(panelHeight - timelineControlsHeight - timelineOverviewHeight - timelineDividerHeight, 80)
@@ -97,8 +78,6 @@ extension EditorTimelineView {
         seekToEditPoint(snappedTimelineTime(time))
     }
 
-    /// A retimed clip can start between project grid ticks. Rounding an
-    /// authored cut backwards would land on the preceding clip.
     func seekToEditPoint(_ time: TimeInterval) {
         playbackController.seek(to: time, pausing: true)
         scrollTimelineToEndpointIfNeeded(time)
@@ -115,9 +94,6 @@ extension EditorTimelineView {
         return (time / timelineFrameDuration).rounded() * timelineFrameDuration
     }
 
-    /// Snap ordinary playhead/edit positions to the project frame grid while
-    /// preserving the media's exact final duration even when it is not an
-    /// integer multiple of the nominal frame interval.
     func snappedTimelineTime(_ time: TimeInterval) -> TimeInterval {
         let clamped = min(max(time.isFinite ? time : 0, 0), timelineDuration)
         if clamped <= timelineFrameDuration / 2 { return 0 }
@@ -209,8 +185,6 @@ extension EditorTimelineView {
         overlayCreateRange = nil
         overlayCreateStart = nil
         overlayCreateLane = nil
-        // Recovery is allowed to retire its own draft only. A delayed mouse-up
-        // must never cancel a crop/inspector interaction started since then.
         if let owned = timelineInteractionID, editorStore.interaction?.id == owned {
             editorStore.cancelInteraction()
         }

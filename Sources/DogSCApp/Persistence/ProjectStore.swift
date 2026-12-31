@@ -33,9 +33,6 @@ struct RecordingSession: Sendable {
     }
 }
 
-/// One project-owned copy created from the persistent user asset library.
-/// The value is kept until the matching timeline command commits so a failed
-/// command can remove exactly the file created for that attempt.
 struct ImportedProjectOverlayAsset: Equatable, Sendable {
     let relativePath: String
     let url: URL
@@ -55,9 +52,6 @@ enum ProjectAssetTransferError: LocalizedError, Equatable, Sendable {
     }
 }
 
-/// Heavy library-to-project copies never run on MainActor. Regular file-panel
-/// and pasteboard imports intentionally keep their existing synchronous API;
-/// only the persistent library uses this transaction boundary.
 struct EditorProjectAssetTransfer: Sendable {
     private let session: RecordingSession?
 
@@ -108,8 +102,6 @@ struct EditorProjectAssetTransfer: Sendable {
 
 enum ProjectStore {
     static var defaults: UserDefaults {
-        // Only the installed builds share the project folder and recent paths.
-        // A test host opening a temporary bundle must not prune that list.
         guard AppIdentity.isApplication else { return .standard }
         return UserDefaults(suiteName: "cn.laogou.dogsc") ?? .standard
     }
@@ -149,8 +141,6 @@ enum ProjectStore {
         return RecordingSession(packageURL: packageURL)
     }
 
-    /// User-configurable destination for saved projects. When unset, the
-    /// default is 影片/DogSC/项目.
     static let projectsFolderDefaultsKey = "cn.laogou.dogsc.projects-folder"
 
     static var savedProjectsFolder: URL {
@@ -175,9 +165,6 @@ enum ProjectStore {
         defaults.set(folder.path, forKey: projectsFolderDefaultsKey)
     }
 
-    /// Fresh recordings are first finalized in the private recovery area and
-    /// are then archived here before the editor opens. Automatic archival must
-    /// never replace an existing project merely because two titles match.
     static func automaticSaveDestination(
         for project: RecorderProject,
         session: RecordingSession
@@ -229,11 +216,7 @@ enum ProjectStore {
         let target = destination.standardizedFileURL.resolvingSymlinksInPath()
         guard !ExportFileTransaction.collides(outputURL: target, inputURLs: [source]) else { return session }
         let exists = fm.fileExists(atPath: target.path)
-        // Automatic archiving and title edits pick a free name before the
-        // asynchronous save. A different project can claim it in the interim.
         guard !exists || replacingExisting else { throw CocoaError(.fileWriteFileExists) }
-        // Reject both directions before creating folders or moving anything
-        // to the Trash, including paths reached through aliases.
         var relationship: FileManager.URLRelationship = .other
         if exists {
             try fm.getRelationship(&relationship, ofDirectoryAt: target, toItemAt: source)
@@ -246,8 +229,6 @@ enum ProjectStore {
         try fm.getRelationship(&relationship, ofDirectoryAt: source, toItemAt: parent)
         guard relationship == .other else { throw CocoaError(.fileWriteInvalidFileName) }
 
-        // A title edit keeps this exact directory and its media. Rebind the
-        // cache before background maintenance can discard the old name.
         if !exists, source.deletingLastPathComponent().path == parent.path,
            let cache, let owner = PreparedVideoOwner(source) {
             try cache.renamePackage(owner, to: destination) {
@@ -267,8 +248,6 @@ enum ProjectStore {
             }
             throw error
         }
-        // Only a committed move invalidates the old paths. A failed
-        // replacement can restore the original package and its cache.
         for owner in priorOwners { try? cache?.remove(owner) }
         return RecordingSession(packageURL: destination)
     }
@@ -279,9 +258,6 @@ enum ProjectStore {
         )
     }
 
-
-    /// Builds one revision in a private file beside project.json. The caller
-    /// decides whether that revision is still current before publishing it.
     static func stageProject(_ project: RecorderProject, session: RecordingSession) throws -> URL {
         try ProjectValidator.validate(project)
         let encoder = JSONEncoder()
@@ -291,9 +267,6 @@ enum ProjectStore {
         let stagedURL = session.packageURL.appendingPathComponent(
             ".project-save-\(UUID().uuidString).json.tmp"
         )
-        // `stagedURL` is a private per-save temp file published atomically by
-        // `commitStagedProject` via `replaceItemAt`, so a second `.atomic` temp
-        // rename here is redundant I/O.
         try data.write(to: stagedURL)
         return stagedURL
     }
@@ -306,9 +279,6 @@ enum ProjectStore {
         let fm = FileManager.default
         let destination = session.packageURL.appendingPathComponent("project.json")
         if fm.fileExists(atPath: destination.path) {
-            // Opening, explicit save and window close can submit identical
-            // snapshots. Rotating those would erase the last distinct backup
-            // and make an untouched project look recently modified.
             if fm.contentsEqual(atPath: stagedURL.path, andPath: destination.path) {
                 discardStagedProject(at: stagedURL)
                 return
@@ -317,9 +287,6 @@ enum ProjectStore {
                 "project.previous.json"
             )
             if assumeExistingIsValid {
-                // This epoch already committed the current project.json, so rotate
-                // it into project.previous.json via an atomic CoW copy without
-                // re-reading, JSON-decoding, and re-validating on every autosave.
                 let previousTemp = session.packageURL.appendingPathComponent(
                     ".project-previous-\(UUID().uuidString).json.tmp"
                 )
@@ -338,9 +305,6 @@ enum ProjectStore {
                 }
             } else if let currentData = try? Data(contentsOf: destination),
                       (try? decodeProjectData(currentData)) != nil {
-                // First commit of an epoch: preserve one known-good revision before
-                // publishing the next one so a corrupt/truncated primary never
-                // replaces an older valid recovery snapshot.
                 try currentData.write(to: previousURL, options: .atomic)
             }
             _ = try fm.replaceItemAt(
@@ -357,7 +321,6 @@ enum ProjectStore {
     static func discardStagedProject(at stagedURL: URL) {
         try? FileManager.default.removeItem(at: stagedURL)
     }
-
 
     static func importWallpaper(from sourceURL: URL, session: RecordingSession) throws -> (relativePath: String, url: URL) {
         try importImageAsset(
@@ -378,8 +341,6 @@ enum ProjectStore {
         )
     }
 
-    /// Use only the existing package and its own assets folder. A deleted or
-    /// relocated project must not be recreated by a late artwork commit.
     static func destinationForArtwork(_ path: String, in package: URL) throws -> URL {
         let root = package.standardizedFileURL.resolvingSymlinksInPath()
         let folder = root.appendingPathComponent("assets", isDirectory: true)
@@ -474,8 +435,6 @@ enum ProjectStore {
         return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
     }
 
-    /// Imported references may deliberately point outside the package. Keep
-    /// the strict package-relative resolver above unchanged for legacy uses.
     static func resolveMediaPath(_ path: String, session: RecordingSession) -> URL? {
         if path.hasPrefix("/") {
             let url = URL(fileURLWithPath: path).standardizedFileURL
@@ -484,10 +443,6 @@ enum ProjectStore {
         return resolve(relativePath: path, session: session)
     }
 
-    /// Repairs stale package-relative declarations without ever consulting an
-    /// external directory. A relocation is accepted only when exactly one
-    /// regular file with the same basename exists below the allowed package
-    /// folders; ambiguous matches remain unresolved for explicit user action.
     static func relocatedRelativePath(
         for stalePath: String,
         session: RecordingSession,
@@ -528,18 +483,6 @@ enum ProjectStore {
         return matches.first
     }
 
-    /// Collects the media of imported recordings that the project no longer
-    /// references.
-    ///
-    /// Removing a recording only edits the model, because undo (and redo)
-    /// must be able to bring its files back. Opening a package is the first
-    /// moment at which no edit history can reach those files again, so the
-    /// collection happens here rather than on save or on removal.
-    ///
-    /// Membership is decided on the encoded project, not on a hand-written
-    /// list of path fields: an import also relocates wallpapers, stickers,
-    /// audio and inserted videos into its directory, and a forgotten field
-    /// would delete media that is still on the timeline.
     @discardableResult
     static func collectUnusedImportedSources(
         project: RecorderProject,
@@ -552,8 +495,6 @@ enum ProjectStore {
               let names = try? fm.contentsOfDirectory(atPath: root.path), !names.isEmpty,
               let packageFiles = try? fm.contentsOfDirectory(atPath: package.path) else { return 0 }
 
-        // A rolling snapshot (or a pre-migration copy) can still be opened
-        // after this visit. Preserve its imported files for as long as it exists.
         let snapshots = packageFiles.filter {
             $0 == "project.previous.json" || ($0.hasPrefix("project-v") && $0.hasSuffix("-before-migration.json"))
         }
@@ -571,8 +512,6 @@ enum ProjectStore {
         }
         var collected = 0
         for name in names {
-            // `.import-*` is a staging directory an interrupted import left
-            // behind; it is never referenced by a saved project.
             let isStaging = name.hasPrefix(".import-")
             guard isStaging || UUID(uuidString: name) != nil else { continue }
             let prefix = "sources/\(name.lowercased())/"
@@ -581,8 +520,6 @@ enum ProjectStore {
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory),
                   isDirectory.boolValue else { continue }
-            // An import into this package could in principle still be staging
-            // files while it is being reopened; only cold leftovers go.
             if isStaging {
                 let modified = (try? directory.resourceValues(forKeys: [.contentModificationDateKey]))?
                     .contentModificationDate ?? .distantPast
@@ -603,8 +540,6 @@ enum ProjectStore {
                 try? JSONDecoder().decode(ProjectVersionHeader.self, from: data).version
             ) ?? 1
 
-            // 先保护原始字节再尝试解码：若未来 schema 不兼容导致 decode 失败，
-            // 备份必须已经落盘，否则旧项目将完全无法恢复。
             if !readOnly, sourceVersion < ProjectSchema.currentVersion {
                 let backupURL = packageURL.appendingPathComponent(
                     "project-v\(sourceVersion)-before-migration.json"
@@ -620,10 +555,6 @@ enum ProjectStore {
                 upgradedSchema: sourceVersion < ProjectSchema.currentVersion
             )
         } catch let schemaError as ProjectSchemaError {
-            // A project written by a newer DogSC is not corruption. Falling
-            // back to an older snapshot would let the current app later
-            // overwrite unknown future fields, exactly what the schema guard
-            // exists to prevent.
             if case .unsupportedFutureVersion = schemaError {
                 throw schemaError
             }
@@ -651,15 +582,9 @@ enum ProjectStore {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         var project = try decoder.decode(RecorderProject.self, from: data)
-        // EDT-072: Rive (.riv) and DogSC Motion JSON (.dmotion) are retired;
-        // their clips and bin entries would only draw empty boxes. The file
-        // on disk changes at the next save, like any edit.
         let retired: (String) -> Bool = { ["riv", "dmotion"].contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }
         project.timeline.animationClips.removeAll { retired($0.sourcePath) }
         project.timeline.mediaAssets.removeAll { retired($0.path) }
-        // Validation rejects a main-track segment whose recording is missing,
-        // so the repair must run before it: a dangling reference must not
-        // make an otherwise healthy project unopenable.
         let repaired = RecordingSourceEditing.droppingMissingSources(from: project)
         project = repaired.project
         try ProjectValidator.validate(project)
@@ -674,9 +599,6 @@ enum ProjectStore {
         )
         defer { try? fileManager.removeItem(at: temporaryURL) }
 
-        // Write complete bytes first, then atomically publish them with a
-        // same-volume rename. If two opens race, the first completed backup
-        // wins and the later one is intentionally discarded.
         try data.write(to: temporaryURL, options: .atomic)
         do {
             try fileManager.moveItem(at: temporaryURL, to: backupURL)
@@ -684,8 +606,6 @@ enum ProjectStore {
             guard fileManager.fileExists(atPath: backupURL.path) else { throw error }
         }
     }
-
-
 
     static var workingProjectsFolder: URL {
         let applicationSupport = FileManager.default.urls(

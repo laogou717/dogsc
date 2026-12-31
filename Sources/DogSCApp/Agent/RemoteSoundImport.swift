@@ -12,7 +12,6 @@ enum RemoteSoundImport {
         library.entries.first { $0.kind == .audio && $0.exists && $0.remoteSource?.url == url }
     }
 
-    /// A content hash deduplicates the same sound reached by different URLs.
     static func save(_ download: RemoteSoundDownloader.Download, name: String?, library: AssetLibrary) throws -> Result {
         defer { try? FileManager.default.removeItem(at: download.file) }
         try Task.checkCancellation()
@@ -38,8 +37,6 @@ enum RemoteSoundImport {
         return Result(entry: entry, reused: false)
     }
 
-    /// Bin registration is an ordinary undoable project edit. Undo leaves the
-    /// downloaded project file available for redo.
     @discardableResult
     static func register(_ entry: AssetLibrary.Entry, store: EditorStore) throws -> UUID {
         var timeline = store.project.timeline

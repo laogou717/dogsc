@@ -1,8 +1,6 @@
 import Foundation
 import RecorderCore
 
-/// Source revisions are immutable files. Project commands switch references,
-/// so undo, exports and other projects can keep using the exact old source.
 @MainActor
 enum HTMLMotionEditing {
     private static let revisionPrefix = ".motion-"
@@ -54,8 +52,6 @@ enum HTMLMotionEditing {
         var affectedClipIDs: Set<UUID> = []
     }
 
-    // Expand before deduplication. The saved revision must keep working offline
-    // even if the app's motion library changes or the project moves elsewhere.
     static func embeddingMotionLibrary(in page: String, libraryURL: URL?) throws -> String {
         let marker = "<!--dogsc-motion-v1-->"
         guard let range = page.range(of: marker) else { return page }
@@ -80,8 +76,6 @@ enum HTMLMotionEditing {
         return (content, score)
     }
 
-    /// A visual revision may retime or remove legacy cues. Only additional
-    /// locally synthesized sounds need to go through the host generator.
     private static func checkLocalSounds(_ score: MotionSoundScore?, replacing previous: MotionSoundScore? = nil) throws {
         guard let score else { return }
         func counts(_ value: MotionSoundScore) -> [String: Int] {
@@ -163,8 +157,6 @@ enum HTMLMotionEditing {
         return File(url: url, entry: entry, reused: false)
     }
 
-    /// Keep one bin tile for all versions of this logical asset. Native IDs,
-    /// names and import dates survive a revision or another placement.
     @discardableResult
     static func register(_ file: File, in timeline: inout ProjectTimeline, replacing original: URL? = nil) -> UUID {
         let matches = timeline.mediaAssets.indices.filter {
@@ -207,7 +199,6 @@ enum HTMLMotionEditing {
             entry = local
             localURL = url
         } else {
-            // Editing an older external source must leave other projects and the favorite untouched.
             entry = try library.keepCopy(of: url, kind: .animation, name: binAsset?.name ?? url.lastPathComponent)
             localURL = URL(fileURLWithPath: entry.revisionPaths?.first ?? entry.path)
         }
@@ -300,7 +291,7 @@ enum HTMLMotionEditing {
         do { try store.replaceTimeline(with: next, actionName: "更新动效") }
         catch {
             do { try library.publish(entry) }
-            catch { removeOnFailure = false } // Keep the published file valid if rollback I/O fails.
+            catch { removeOnFailure = false }
             throw error
         }
         removeOnFailure = false

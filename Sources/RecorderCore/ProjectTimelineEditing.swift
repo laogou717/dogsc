@@ -104,10 +104,6 @@ private extension ProjectTimelineTrack {
     }
 }
 
-/// Pure edit decisions for the lightweight primary-recording timeline.
-///
-/// Source intervals can be reused independently; array order is output order. Splitting preserves duration; trims,
-/// removal and reordering transform every time-varying track with the edit.
 public enum ProjectTimelineEditing {
     static let epsilon = 1.0 / 120_000.0
 
@@ -118,12 +114,6 @@ public enum ProjectTimelineEditing {
         timeline.primarySegmentAudioOverrides[segmentID] ?? PrimarySegmentAudioOverrides()
     }
 
-
-
-    /// Repairs projects that were saved by the old ripple implementation with
-    /// a consumed (`progressOffset == 1`) zero-length return at a real source
-    /// gap. Those values encode a one-frame jump, so reopening the project must
-    /// restore the transition just as a newly performed deletion now does.
     public static func repairingPersistedRippleTransitions(
         _ timeline: ProjectTimeline,
         defaultTransitionDuration: TimeInterval = 0.7
@@ -385,9 +375,6 @@ public enum ProjectTimelineEditing {
         )
     }
 
-    /// Moves one retained source segment to a new output-order index. Media,
-    /// audio, camera and pointer tracks follow through TimelineMap; authored
-    /// visual tracks are translated with the segment that owns their start.
     public static func movePrimarySegment(
         in timeline: ProjectTimeline,
         segmentID: UUID,
@@ -398,9 +385,6 @@ public enum ProjectTimelineEditing {
                                 sourceDurations: sourceDurations)
     }
 
-    /// Moves a selection as one block, retaining its timeline order. The index
-    /// is in the sequence after removing all selected segments. Remap effects
-    /// once so a multi-clip move is one atomic edit, including undo.
     public static func movePrimarySegments(
         in timeline: ProjectTimeline,
         segmentIDs: Set<UUID>,
@@ -493,10 +477,6 @@ public enum ProjectTimelineEditing {
         return result
     }
 
-    /// CUT-001: restore one deleted source interval without collapsing or
-    /// replacing any other authored cut. All media tracks inherit this source
-    /// sequence; existing timed effects at/after the junction are moved through
-    /// the inverse ripple so they keep their output-relative placement.
     public static func restorePrimaryGap(
         in timeline: ProjectTimeline,
         previousSegmentID: UUID,
@@ -549,9 +529,6 @@ public enum ProjectTimelineEditing {
         return result
     }
 
-    /// Restores source material removed before the first retained segment.
-    /// The former UI only described junctions between two clips, making an
-    /// opening trim impossible to undo from the timeline.
     public static func restorePrimaryLeadingGap(
         in timeline: ProjectTimeline,
         restoredSegmentID: UUID,
@@ -588,10 +565,6 @@ public enum ProjectTimelineEditing {
         return result
     }
 
-    /// Restores source material removed after the final retained segment.
-    /// This is the right-edge counterpart of `restorePrimaryLeadingGap`:
-    /// earlier cuts and every existing timed effect remain unchanged because
-    /// the insertion happens strictly after the current output duration.
     public static func restorePrimaryTrailingGap(
         in timeline: ProjectTimeline,
         restoredSegmentID: UUID,
@@ -631,8 +604,6 @@ public enum ProjectTimelineEditing {
         return result
     }
 
-    /// Given two neighbours from a resolved timeline, predict exactly the
-    /// same refusal that a merge would produce without performing the edit.
     public static func primaryMergeIssue(
         _ previous: ResolvedRecordingSegment,
         _ next: ResolvedRecordingSegment,
@@ -665,9 +636,6 @@ public enum ProjectTimelineEditing {
         return nil
     }
 
-    /// CUT-002: remove a structural split between two source-contiguous
-    /// segments. Output time and every timed effect stay unchanged because no
-    /// media interval is inserted or removed.
     public static func mergeAdjacentPrimarySegments(
         in timeline: ProjectTimeline,
         previousSegmentID: UUID,
@@ -702,12 +670,6 @@ public enum ProjectTimelineEditing {
         return result
     }
 
-    /// EDT-054: inserts an outside video into the main track at an output
-    /// time. A segment under that time is split; everything from there on —
-    /// recording, effects, overlays, audio and subtitles — moves later by the
-    /// inserted length, so the programme grows.
-    /// `sourceStart` is the in point inside the file: a drop that carries in
-    /// and out marks places that span, not the head of the file.
     public static func insertMediaSegment(
         in timeline: ProjectTimeline,
         media: InsertedMedia,
@@ -725,8 +687,6 @@ public enum ProjectTimelineEditing {
             atOutputTime: requestedTime, sourceDurations: sourceDurations, splitEffectsAtInsertion: false)
     }
 
-    /// Inserts authored recording/media segments without losing source ranges,
-    /// playback rates or per-segment appearance. Existing tracks ripple once.
     public static func insertPrimarySegments(
         in original: ProjectTimeline,
         segments inserted: [RecordingSegment],
@@ -747,12 +707,8 @@ public enum ProjectTimelineEditing {
         }
         var segments = map.segments.map(Self.authoredSegment)
         var overrides = timeline.primarySegmentAudioOverrides
-        // The resolved insertion time is already snapped when the caller requests it.
         var insertIndex = segments.count
         var insertionTime = map.outputDuration
-        // Never split off a sub-frame micro-sliver (< 2 ms) at a cut point.
-        // Snapping within this tolerance keeps AVFoundation's 60_000-timescale
-        // composition ranges strictly positive when freezing/inserting on a cut.
         let cutBoundaryTolerance: TimeInterval = 0.002
         if let resolved = map.segment(atOutputTime: min(max(requestedTime, 0), map.outputDuration)) {
             let index = segments.firstIndex { $0.id == resolved.id } ?? segments.count
@@ -818,7 +774,6 @@ public enum ProjectTimelineEditing {
         var result = timeline
         result.screenMotionClips.removeAll { $0.id == id }
         sortScreenMotion(&result.screenMotionClips)
-        // A removed successor frees room for the originally authored return.
         if let predecessorID,
            let index = result.screenMotionClips.firstIndex(where: { $0.id == predecessorID }) {
             let original = result.screenMotionClips[index].timing
@@ -889,7 +844,6 @@ public enum ProjectTimelineEditing {
         var result = timeline
         result.cameraMotionClips.removeAll { $0.id == id }
         sortCameraMotion(&result.cameraMotionClips)
-        // A removed successor frees room for the originally authored return.
         if let predecessorID,
            let index = result.cameraMotionClips.firstIndex(where: { $0.id == predecessorID }) {
             let original = result.cameraMotionClips[index].timing
@@ -933,9 +887,6 @@ public enum ProjectTimelineEditing {
         return result
     }
 
-    /// Structural validation used by the reducer when the source asset duration
-    /// is not available. Edit operations additionally validate against the real
-    /// duration through `TimelineMap` before returning.
     public static func validate(_ timeline: ProjectTimeline) throws {
         try validateSourceSequence(timeline.sourceSequence)
         try validatePrimarySegmentAudioOverrides(

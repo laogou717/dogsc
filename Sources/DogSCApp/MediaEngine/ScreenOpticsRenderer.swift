@@ -1,8 +1,6 @@
 import CoreImage
 import RecorderCore
 
-/// Work on the isolated screen and its attached pointer, never the wallpaper.
-/// Only the CRT changes the silhouette of the complete decorated screen.
 enum ScreenOpticsRenderer {
     private static let shutter = CIKernel(source: """
         kernel vec4 screenShutter(sampler screen, vec2 halfSize, vec2 c, vec2 h, vec2 v,
@@ -32,9 +30,6 @@ enum ScreenOpticsRenderer {
                        vec(exposure.xx), vec(exposure.yy), vec(exposure.xy), Float(cap)]) ?? image
     }
 
-    // Each look compiles separately so the inexpensive color passes do not pay
-    // for spatial resampling. All coordinates and temporal phases are derived
-    // from the output frame, including on a seek or out-of-order export.
     private static func kernel(_ body: String, coordinates: String = "destCoord()") -> CIKernel? {
         CIKernel(source: """
             vec3 readColor(sampler src, vec2 p, vec3 base) {
@@ -63,9 +58,6 @@ enum ScreenOpticsRenderer {
             """)
     }
 
-    // Inverse barrel map. The midpoints of the four canvas edges stay fixed.
-    // The corners tuck in so even a full-bleed menu bar fits. Use the same
-    // address for premultiplied colour, coverage, scanlines and spotlight.
     private static let curvature = 0.0575
     private static let tubeAddress = """
         destCoord() + (destCoord() - 0.5 * size) * (\(curvature) * power *
@@ -87,8 +79,6 @@ enum ScreenOpticsRenderer {
         }
         """)
 
-    // A zoomed card may extend past the output. Keep the extra samples that
-    // the curved corners can see, without changing the canvas coordinate space.
     private static func tubeRegion(_ rect: CGRect, extent: CGRect, amount: Double) -> CGRect {
         let k = 0.5 * curvature * amount
         return rect.insetBy(dx: -ceil(k * extent.width + 1), dy: -ceil(k * extent.height + 1))
@@ -109,7 +99,6 @@ enum ScreenOpticsRenderer {
 
     static func focus(_ point: CGPoint, extent: CGRect, screen: FrameScreenScene) -> CGPoint {
         guard screen.texture == .crt, screen.textureAmount > 0 else { return point }
-        // Invert the shader's monotonic radial polynomial for the focal plane.
         let x = point.x - extent.midX, y = point.y - extent.midY
         let u = x / extent.midX, v = y / extent.midY
         let k = curvature * screen.textureAmount
@@ -121,8 +110,6 @@ enum ScreenOpticsRenderer {
         }
         return CGPoint(x: extent.midX + x * scale, y: extent.midY + y * scale)
     }
-    // Separate the luminance carrier from the slower, softer chroma.
-    // Tracking drift is continuous across rows and frames. Only noise flickers.
     private static let vhs = kernel("""
         float y = dot(pos-origin,axisY)/unit;
         float phase = fract(y * 0.46 + time * 0.19 + 0.5) - 0.5;
@@ -161,8 +148,6 @@ enum ScreenOpticsRenderer {
         stock += grain * (0.017 + 0.13*sqrt(max(0.0,luma))) + (noiseAt(vec2(tick, 1.0))-0.5)*0.012;
         rgb = mix(base,stock,a);
         """)
-    // Keep the working area clean. RGB emitters gradually resolve outside
-    // that area while the pixel grid stays fixed to the display.
     private static let macro = kernel("""
         float pitch = max(6.0,unit/155.0) * magnification;
         vec2 delta = pos - origin;
@@ -177,8 +162,6 @@ enum ScreenOpticsRenderer {
         vec3 cellColor = mix(base,readColor(src,center,base),0.44);
         rgb = mix(base,cellColor*(0.50+1.12*emitters)*(1.0-0.36*smoothstep(0.75,1.0,vertical)),amount);
         """)
-    // A bevel at the edge of the lens. Continuously varying displacement
-    // avoids cutting a pair of hard strips through buttons or labels.
     private static let prism = kernel("""
         vec2 delta = (pos-focus)/unit;
         float radius = length(p);
@@ -211,8 +194,6 @@ enum ScreenOpticsRenderer {
         case .macro: (effect, reach) = (macro, 0.03 * min(extent.width, extent.height) + 16)
         case .prism: (effect, reach) = (prism, 0.022 * min(extent.width, extent.height))
         }
-        // Anchor display textures to the projected card, not to a travelling
-        // mouse. Sample its local horizontal at the centre to include pitch/yaw.
         var origin = CIVector(x: extent.midX, y: extent.midY)
         var axis = CIVector(x: 1, y: 0)
         if let screen, let mapper = screen.projectedQuad.projector(from: screen.projectionRect),

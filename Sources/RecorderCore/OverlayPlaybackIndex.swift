@@ -1,7 +1,5 @@
 import Foundation
 
-/// Immutable lookup tables for one playback snapshot. They never enter the
-/// saved project. Each interval is half-open; ties preserve authoring order.
 public struct OverlayPlaybackIndex: Sendable, Equatable {
     struct Intervals: Sendable, Equatable {
         struct Entry: Sendable, Equatable {
@@ -18,8 +16,6 @@ public struct OverlayPlaybackIndex: Sendable, Equatable {
                 guard a < b else { return nil }
                 return Entry(index: i, start: a, end: b, subtreeEnd: b)
             }.sorted { $0.start < $1.start }
-            // Balanced interval tree stored in start order. A long overlay
-            // must not force a backwards scan across thousands of short ones.
             func build(_ lo: Int, _ hi: Int) -> Double {
                 guard lo < hi else { return -.infinity }
                 let mid = (lo + hi) / 2
@@ -72,7 +68,6 @@ public struct OverlayPlaybackIndex: Sendable, Equatable {
     public init(_ timeline: ProjectTimeline) {
         animations = timeline.animationClips
         videos = timeline.videoClips
-        // Sorted non-overlapping subtitles already use a binary search.
         cues = timeline.subtitleCuesAreSorted ? [] : timeline.subtitleCues
         animationTimes = Intervals(animations, start: { $0.timing.startTime }, end: { $0.timing.endTime })
         videoTimes = Intervals(videos, start: timeline.videoPresentationStart, end: { $0.timing.endTime })
@@ -89,7 +84,6 @@ public struct OverlayPlaybackIndex: Sendable, Equatable {
         lhs.animations == rhs.animations && lhs.videos == rhs.videos && lhs.cues == rhs.cues
     }
 
-    /// A rounded playback sample must not cross a visual edit, in either direction.
     public func crossesBoundary(_ a: Double, _ b: Double) -> Bool {
         guard a != b else { return false }
         let lower = min(a, b)
@@ -113,8 +107,6 @@ public struct OverlayPlaybackIndex: Sendable, Equatable {
         cueTimes.matches(cues, from: time, through: time)
     }
 
-    /// Only the nearest visible cut is eligible. Several layers can enter on
-    /// the same frame, and presentation needs a first picture from each.
     public func nextVideos(after time: Double, within horizon: Double, limit: Int) -> [FrameVideoScene] {
         guard limit > 0 else { return [] }
         let i = videoTimes.after(time)

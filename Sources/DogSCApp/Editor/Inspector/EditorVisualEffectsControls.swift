@@ -2,8 +2,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// Original vector frame family. Device shells follow the actual recording
-/// rectangle; legacy portrait/landscape projects retain their source plane.
 private enum ScreenFrameFamily: CaseIterable, Hashable {
     case none, window, browser, phone, tablet
 
@@ -207,10 +205,6 @@ enum ScreenFrameMetadataKind {
     }
 }
 
-/// Screen-frame cards are discrete commands, while metadata fields are one
-/// continuous edit per focus session. Keeping those semantics explicit avoids
-/// a card click disappearing into an unrelated canvas-slider draft and lets
-/// title/address text reach the shared preview renderer while it is typed.
 @MainActor
 enum ScreenFrameEditorCommand {
     static func select(
@@ -399,11 +393,6 @@ private struct ScreenFrameMetadataField: View {
     }
 }
 
-// MARK: - Mockup cards
-
-/// One mockup option shown the way it will look: the project's own paused
-/// frame, dressed in that frame's chrome, standing on a soft studio plate.
-/// The current choice is ringed in ink; everything else stays quiet.
 struct EditorMockupCard: View {
     let style: ScreenFrameStyle
     let screenImage: NSImage?

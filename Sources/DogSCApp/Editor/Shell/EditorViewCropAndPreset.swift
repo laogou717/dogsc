@@ -58,8 +58,6 @@ extension EditorView {
             enterCrop()
             return
         }
-        // Pausing playback or choosing a different recording can require a decode.
-        // Keep the programme visible until that frame can appear with its handles.
         let seek = playbackController.seekToken
         let generation = editorStore.recordingImportGeneration
         let selection = editorStore.selection
@@ -107,7 +105,6 @@ extension EditorView {
             cropDraftBinding.wrappedValue = .full
         }
     }
-
 
     var cropDraftBinding: Binding<NormalizedCrop> {
         Binding(

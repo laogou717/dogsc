@@ -1,8 +1,5 @@
 import Foundation
 
-/// Model messages arrive before process exit. A final response may be a
-/// repeat of the last block, a concatenation of blocks, or the only reply.
-/// Partial thought/text deltas never qualify as a completed request.
 struct AgentCLIReply: Sendable {
     private var blocks: [String] = []
     private var terminalSuccess: Bool?
@@ -56,8 +53,6 @@ struct AgentCLIReply: Sendable {
     }
 
     func completion(status: Int32, lastMessageFile: String? = nil) -> Completion {
-        // Codex can deliver a final message via its output file even if the
-        // terminal JSON event was lost. An explicit failure always wins.
         let fileText = lastMessageFile?.trimmingCharacters(in: .whitespacesAndNewlines)
         let success = status == 0 && (terminalSuccess ?? (fileText?.isEmpty == false))
         return Completion(succeeded: success,

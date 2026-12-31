@@ -1,7 +1,5 @@
 import Foundation
 
-/// Scope of the shared screen look. A time selection is a separate, timed
-/// edit so creating it never removes an existing programme look.
 public enum ScreenEffectScope: String, Codable, Sendable {
     case whole, shotsOnly
 }
@@ -25,8 +23,6 @@ public extension RecordingLens {
         usesDiagonalFocus || vignetteEnabled || texture != .none
     }
 
-    /// Empty projects open on the useful default, including projects with no
-    /// camera clips. An authored legacy effect keeps its original coverage.
     var editingScope: ScreenEffectScope {
         effectScope ?? (hasScreenEffects ? .shotsOnly : .whole)
     }
@@ -57,8 +53,6 @@ public extension RecordingLens {
         return result
     }
 
-    /// Compare to the value before this edit, not to factory defaults. An
-    /// explicit "off" is meaningful if a parent turns the effect back on.
     func editedComponents(from old: Self) -> LensComponents {
         var fields: LensComponents = []
         if mode != old.mode || threshold != old.threshold { fields.insert(.tracking) }
@@ -73,8 +67,6 @@ public extension RecordingLens {
     }
 }
 
-/// A range on the programme clock. It owns no position, scale, audio cue,
-/// pointer tracking or camera movement. Its timing follows the other overlays.
 public struct ScreenEffectClip: Identifiable, TimedOverlayClip, Codable, Equatable, Sendable {
     public var id: UUID
     public var timing: OverlayTiming
@@ -88,7 +80,6 @@ public struct ScreenEffectClip: Identifiable, TimedOverlayClip, Codable, Equatab
 
     public var components: LensComponents { (lens.overrides ?? .appearance).intersection(.appearance) }
 
-    /// Feather inside the region, never into a neighbouring unselected frame.
     func weight(at time: Double, duration: Double) -> Double {
         guard timing.contains(time) else { return 0 }
         let fade = min(0.18, timing.duration * 0.3)

@@ -3,8 +3,6 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-/// The resting ruler and the temporary zoom surface use identical label
-/// metrics, ink and tick placement. Only the visible document range changes.
 struct EditorRulerTicks: TimelineLaneContent {
     let width: CGFloat
     let duration: TimeInterval
@@ -44,7 +42,6 @@ struct EditorRulerTicks: TimelineLaneContent {
         }
     }
 
-    /// Ruler marks drop zero hundredths: "0:18", but "0:18.50".
     static func label(_ time: TimeInterval) -> String {
         let centiseconds = max(Int((time * 100).rounded()), 0)
         let minutes = centiseconds / 6_000
@@ -56,8 +53,6 @@ struct EditorRulerTicks: TimelineLaneContent {
     }
 }
 
-/// Index across the whole clip, allocate views only for the viewport.
-/// A fixed cap on the *total* tile count left the rest of a long clip blank.
 struct InsertedFilmstripLayout {
     let tile: CGFloat
     let count: Int
@@ -74,8 +69,6 @@ struct InsertedFilmstripLayout {
     }
 }
 
-/// Frames of a main-track inserted video across the part it plays, with its
-/// name, in the video colour so it reads apart from the recording.
 struct InsertedMediaFilmstrip: View {
     let media: InsertedMedia
     let input: EditorMediaInput?
@@ -204,13 +197,10 @@ actor InsertedMediaFrameCache {
     func motionFrame(path: String, properties: [String: AnimationPropertyValue],
                      edits: [String: MotionElementEdit], time: TimeInterval) async -> NSImage? {
         let url = ProjectFiles.url(path)
-        // Build the string once per asynchronous request, off the UI thread.
         let parameters = String(describing: properties.sorted { $0.key < $1.key })
             + String(describing: edits.sorted { $0.key < $1.key })
         let key = "motion:\(MediaFileRevision.key(url))|\(Int(time * 10))|\(parameters)" as NSString
         if let cached = frames.object(forKey: key) { return cached }
-        // Only the WebKit snapshot runs on MainActor. Bake and store the
-        // thumbnail on this actor using the same context as still images.
         guard !Task.isCancelled, let ci = await HTMLMotion.image(path: url.path, properties: properties, time: time,
             pixelSize: CGSize(width: 256, height: 144), edits: edits), !Task.isCancelled else { return nil }
         let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: ci.extent)
@@ -243,8 +233,6 @@ actor InsertedMediaFrameCache {
 }
 
 extension EditorTimelineView {
-    /// Drop time on the main track, snapped to clip edges, the playhead, or
-    /// the timeline's end append zone (`endAppendHitZoneWidth` from right edge).
     func mainTrackDropTime(atX x: CGFloat, width: CGFloat, duration: TimeInterval) -> TimeInterval {
         if width > EditorTimelineGeometry.endAppendHitZoneWidth,
            x >= width - EditorTimelineGeometry.endAppendHitZoneWidth {
@@ -254,7 +242,6 @@ extension EditorTimelineView {
         return magneticTime(raw, width: width, duration: duration)
     }
 
-    /// EDT-067: a 2 s black card on the main track at the playhead.
     func insertBlackAtPlayhead() {
         let source = sourceDurations
         guard !source.isEmpty else { return }

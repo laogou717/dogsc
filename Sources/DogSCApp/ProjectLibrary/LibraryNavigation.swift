@@ -14,8 +14,6 @@ enum LibrarySort: String, CaseIterable {
     case name = "名称"
 }
 
-/// Store the view the user actually left, including a search or expanded trace.
-/// Changing those controls alone doesn't add a navigation step.
 @MainActor @Observable
 final class LibraryNavigation {
     struct Page {
