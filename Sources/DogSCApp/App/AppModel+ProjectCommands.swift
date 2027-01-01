@@ -1069,7 +1069,8 @@ extension AppModel {
 
     private func applyCaptureDeviceCatalog(_ snapshot: CaptureDeviceCatalog.Snapshot) {
         let screenDevices = snapshot.screenDevices
-        let cameras = snapshot.cameras
+        var cameras = snapshot.cameras
+        if pocketAddress != nil { cameras.append(PocketCamera.device) }
         let microphones = snapshot.microphones
         if availableCameras != cameras { availableCameras = cameras }
         if availableMicrophones != microphones { availableMicrophones = microphones }
@@ -1151,6 +1152,9 @@ extension AppModel {
         // already owns its own configuration and camera appearance.
         let canReusePreview = device != nil && configuration.cameraDeviceID == device?.id
             && configuration.cameraCaptureResolution == resolutionBeforeStudio && cameraRuntimeFormat != nil
+        if pocketAddress != nil, device?.id != PocketCamera.id {
+            closePocket()
+        }
         captureSetup.setCamera(device)
         captureSetup.setCameraCaptureResolution(resolutionBeforeStudio)
         if phase == .setup {
@@ -1177,6 +1181,44 @@ extension AppModel {
         }
     }
 
+    func closePocket() {
+        guard pocketAddress != nil else { return }
+        cameraRecorder.stopPocket()
+        pocketAddress = nil
+        availableCameras.removeAll { $0.id == PocketCamera.id }
+        _ = captureSetup.clearCamera(ifMatching: PocketCamera.id)
+    }
+
+    func togglePocket() {
+        guard phase == .setup else { return }
+        if pocketAddress != nil {
+            selectCamera(nil)
+            return
+        }
+        guard let executable = PocketCamera.executable else {
+            errorMessage = "请先安装支持 RTMP 的 FFmpeg"
+            return
+        }
+        guard let address = PocketCamera.address else {
+            errorMessage = "请连接使用私有 IPv4 地址的局域网"
+            return
+        }
+        do {
+            try cameraRecorder.startPocket(executable: executable, address: address) { [weak self] in
+                guard let self, self.pocketAddress == address else { return }
+                self.pocketAddress = nil
+                self.availableCameras.removeAll { $0.id == PocketCamera.id }
+                if self.phase == .setup { self.selectCamera(nil) }
+                self.errorMessage = "Pocket 3 连接已结束，请检查端口和网络后重新开启"
+            }
+            pocketAddress = address
+            availableCameras.append(PocketCamera.device)
+            selectCamera(PocketCamera.device)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func selectCamera(_ device: CaptureDeviceInfo?) {
         selectCamera(device, clearingError: true)
     }
@@ -1186,10 +1228,13 @@ extension AppModel {
         let operation = captureDeviceLifecycle.begin(.camera)
         cameraPreviewTask?.cancel()
         cameraPreviewTask = nil
+        if pocketAddress != nil, device?.id != PocketCamera.id {
+            closePocket()
+        }
         captureSetup.setCamera(device)
         cameraRuntimeFormat = nil
         refreshAvailableCameraResolutions(deviceUniqueID: device?.id)
-        if !cameraStudioIsPresented { saveCameraPreference(device) }
+        if !cameraStudioIsPresented, device?.id != PocketCamera.id { saveCameraPreference(device) }
         if clearingError { errorMessage = nil }
         if let device {
             startCameraPreview(device, operation: operation)

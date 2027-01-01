@@ -131,7 +131,9 @@ extension AppModel {
         }
         cameraPreviewTask = Task { @MainActor [weak self, recorder = cameraRecorder] in
             do {
-                let startupDeadline = ContinuousClock.now.advanced(by: .seconds(12))
+                // Wireless publishers need time to enter the URL on the phone.
+                let waitSeconds = device.id == PocketCamera.id ? 300 : 12
+                let startupDeadline = ContinuousClock.now.advanced(by: .seconds(waitSeconds))
                 try await self?.startCameraPreviewSession(
                     recorder: recorder,
                     deviceUniqueID: device.id,
@@ -183,6 +185,9 @@ extension AppModel {
                     recorder.requestPreviewStop()
                 } else {
                     await recorder.stopPreview()
+                }
+                if device.id == PocketCamera.id {
+                    self.closePocket()
                 }
                 _ = self.captureSetup.clearCamera(ifMatching: device.id)
                 self.cameraRuntimeFormat = nil
@@ -262,6 +267,7 @@ extension AppModel {
         // does not run its cancellation handler. Explicitly stop both idle
         // capture sessions; otherwise opening a saved project merely hides the
         // UI while macOS correctly keeps showing the camera privacy light.
+        closePocket()
         cameraRecorder.requestIdleResourceRelease()
         cameraBeautyPreviewProcessor.reset()
         microphoneRecorder.requestIdleResourceRelease()
@@ -318,6 +324,7 @@ extension AppModel {
         microphoneMeterTask = nil
         cameraPreviewController.releaseResources()
         _ = pointerRecorder.stop()
+        closePocket()
         cameraRecorder.releaseIdleResourcesSynchronously()
         microphoneRecorder.releaseIdleResourcesSynchronously()
         deviceRecorder.releaseIdleResourcesSynchronously()

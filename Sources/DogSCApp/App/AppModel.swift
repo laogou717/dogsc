@@ -151,6 +151,7 @@ final class AppModel: ObservableObject {
     @Published var pointerEvents: [PointerEventRecord] = []
     @Published var recentProjects: [URL] = []
     @Published var recoverableProjects: [URL] = []
+    @Published var pocketAddress: String?
     @Published var availableCameras: [CaptureDeviceInfo] = []
     @Published var availableMicrophones: [CaptureDeviceInfo] = []
     @Published var availableCameraResolutions: [CameraCaptureResolution] = []
@@ -566,7 +567,7 @@ final class AppModel: ObservableObject {
                 } else if plan.configuration.source.capturesDesktop && !hasRequiredRecordingPermissions {
                     throw ScreenRecorderError.permissionDenied
                 }
-                if plan.configuration.recordsCamera {
+                if plan.configuration.recordsCamera, plan.configuration.cameraDeviceID != PocketCamera.id {
                     let permitted = await cameraRecorder.requestPermission()
                     guard recordingRuns.isCurrent(run.id) else { return }
                     try Task.checkCancellation()

@@ -13,6 +13,39 @@ final class CameraRecorder: NSObject,
         subsystem: "cn.laogou.dogsc",
         category: "camera-recorder"
     )
+    private var pocket: PocketReceiver?
+
+    func startPocket(executable: String, address: String,
+                     ended: @escaping @MainActor @Sendable () -> Void) throws {
+        let receiver = PocketReceiver()
+        let result = syncOnSessionQueue { Result {
+            try receiver.start(executable: executable, address: address, queue: sessionQueue,
+                frame: { [weak self, weak receiver] sample in
+                    guard let self, let receiver, self.pocket === receiver,
+                          self.configuredDeviceUniqueID == PocketCamera.id else { return }
+                    if case .idle = self.activity { return }
+                    self.consumeVideoLocked(sample)
+                }, ended: { [weak self, weak receiver] in
+                    guard let self, let receiver, self.pocket === receiver else { return }
+                    self.pocket = nil
+                    receiver.stop()
+                    if self.configuredDeviceUniqueID == PocketCamera.id {
+                        self.reportCaptureSessionFailureLocked(reason: "Pocket 3 无线视频已断开")
+                    }
+                    Task { @MainActor in ended() }
+                })
+            pocket = receiver
+        } }
+        try result.get()
+    }
+
+    func stopPocket() {
+        syncOnSessionQueue {
+            pocket?.stop()
+            pocket = nil
+        }
+    }
+
     private let session = AVCaptureSession()
     private let synchronizedVideoOutput = AVCaptureVideoDataOutput()
     private let deviceAudioOutput = AVCaptureAudioDataOutput()
@@ -166,7 +199,7 @@ final class CameraRecorder: NSObject,
         captureResolution: CameraCaptureResolution? = nil
     ) async throws {
         guard case .camera = role else { return }
-        guard await requestPermission() else {
+        if deviceUniqueID != PocketCamera.id, !(await requestPermission()) {
             throw CameraRecorderError.permissionDenied(role.displayName)
         }
         try Task.checkCancellation()
@@ -197,7 +230,7 @@ final class CameraRecorder: NSObject,
                             throw CancellationError()
                         }
                         activity = .livePreview(requestID)
-                        if !session.isRunning { session.startRunning() }
+                        if deviceUniqueID != PocketCamera.id, !session.isRunning { session.startRunning() }
                         continuation.resume()
                     } catch {
                         continuation.resume(throwing: error)
@@ -261,7 +294,7 @@ final class CameraRecorder: NSObject,
         captureCodec: CaptureCodec = .h264,
         isCompanionCamera: Bool = false
     ) async throws {
-        guard await requestPermission() else {
+        if deviceUniqueID != PocketCamera.id, !(await requestPermission()) {
             throw CameraRecorderError.permissionDenied(role.displayName)
         }
         try Task.checkCancellation()
@@ -314,7 +347,7 @@ final class CameraRecorder: NSObject,
                         deviceVideoURL = role == .iosDevice ? outputURL : nil
                         deviceLastAudioTime = nil
                         deviceLastVideoSize = nil
-                        if !session.isRunning { session.startRunning() }
+                        if deviceUniqueID != PocketCamera.id, !session.isRunning { session.startRunning() }
                         scheduleStartTimeoutLocked(requestID: requestID)
                     } catch {
                         continuation.resume(throwing: error)
@@ -401,7 +434,11 @@ final class CameraRecorder: NSObject,
             appendDeviceAudioLocked(incoming)
             return
         }
-        guard output === synchronizedVideoOutput else { return }
+        guard output === synchronizedVideoOutput, configuredDeviceUniqueID != PocketCamera.id else { return }
+        consumeVideoLocked(incoming)
+    }
+
+    private func consumeVideoLocked(_ incoming: CMSampleBuffer) {
         let sampleBuffer: CMSampleBuffer
         if let sourceFraming {
             guard let framed = sourceFraming.sample(from: incoming, settling: sampleWriter == nil) else { return }
@@ -749,6 +786,14 @@ final class CameraRecorder: NSObject,
         captureResolution: CameraCaptureResolution?
     ) throws {
         dispatchPrecondition(condition: .onQueue(sessionQueue))
+        if role == .camera, deviceUniqueID == PocketCamera.id {
+            guard pocket != nil else { throw CameraRecorderError.cannotConfigure(role.displayName) }
+            if configuredDeviceUniqueID != PocketCamera.id {
+                releaseIdleResourcesLocked()
+                configuredDeviceUniqueID = PocketCamera.id
+            }
+            return
+        }
         let device = try CaptureDeviceCatalog.resolveLiveDevice(
             role: role.inputDeviceRole,
             selectedUniqueID: deviceUniqueID

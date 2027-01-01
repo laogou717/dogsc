@@ -185,6 +185,7 @@ final class DogSCApplicationDelegate: NSObject,
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        model?.cameraRecorder.stopPocket()
         PreparedVideoDirectory.removeOnTermination()
         AgentChatModel.shared.closeIdleSessionsForTermination()
         if let settingsShortcutMonitor {

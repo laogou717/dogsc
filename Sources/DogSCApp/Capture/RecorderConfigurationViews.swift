@@ -83,6 +83,7 @@ struct RecorderInputPopover: View {
                 .padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            PocketControls(model: model)
             if expandedDevices {
                 deviceList(model.availableCameras, selectedID: model.configuration.cameraDeviceID) { device in
                     model.selectCamera(device)
@@ -484,5 +485,28 @@ private struct RecorderCadenceRow: View {
         .help(appLocalized("30 帧适合讲解，60 帧适合快速运动。空间按录屏主轨估算，实际大小随内容变化。"))
         .onAppear { setup.refreshReadiness() }
         .onChange(of: frameRate) { _, _ in setup.refreshReadiness() }
+    }
+}
+
+private struct PocketControls: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Button(model.pocketAddress == nil ? "开启 Pocket 3 无线接收" : "停止 Pocket 3 无线接收") {
+                model.togglePocket()
+            }
+            .disabled(model.phase != .setup)
+            if let address = model.pocketAddress {
+                Text(address).font(.caption.monospaced()).textSelection(.enabled)
+                Button("复制 DJI Mimo 推流地址") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(address, forType: .string)
+                }
+            } else {
+                Text("仅限可信局域网，RTMP 无加密或认证").font(.caption)
+            }
+        }
+        .padding(.horizontal, 8)
     }
 }
